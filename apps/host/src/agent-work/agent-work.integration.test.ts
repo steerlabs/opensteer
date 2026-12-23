@@ -1754,6 +1754,45 @@ describeStore("a connected agent's direct work", (it) => {
     }
   });
 
+  it("checks the current grant before looking up an explicitly named profile", async ({
+    storeFixture,
+  }) => {
+    const profiles = vi.fn(async () => [
+      { id: profile, name: "Work", home: null },
+      { id: other, name: "Other", home: null },
+    ]);
+    const s = await setUp(storeFixture, "browser-grant-lookup", { profiles });
+    const offered = (await s.agent.client.listTools()).tools
+      .map(({ name }) => name)
+      .filter((name) => name.startsWith("browser_"))
+      .sort();
+    expect(offered).toEqual(["browser_connect", "browser_use"]);
+    const call = (name: string, profileId: string) =>
+      s.call(name, { profileId, ...(name === "browser_use" ? { code: script.code } : {}) });
+    for (const name of offered) {
+      const hidden = await call(name, other);
+      expect(hidden).toEqual(await call(name, createId("browserProfile")));
+      expect(hidden.structuredContent).toEqual({
+        error: { code: "not_found", message: hiddenTargetMessage, next: null },
+      });
+    }
+
+    // Keep the client and its old tool list while the person withdraws the last profile.
+    await commands(storeFixture, s.f.userId).update(s.agent.id, {
+      grant: { scope: "selected", tasks: true, resources: [] },
+    });
+    const unknown = "opensteer_unknown_fixture_tool";
+    const absent = await s.call(unknown, {});
+    for (const name of offered) {
+      const hidden = await call(name, profile);
+      expect(hidden).toEqual(await call(name, createId("browserProfile")));
+      expect(hidden.isError).toBe(true);
+      expect(JSON.stringify(hidden).replaceAll(name, unknown)).toBe(JSON.stringify(absent));
+    }
+    expect(profiles).not.toHaveBeenCalled();
+    expect(s.runBrowserScript).not.toHaveBeenCalled();
+  });
+
   it("hides a completed operation when narrowing removes its tool", async ({ storeFixture }) => {
     const s = await setUp(storeFixture, "session-unlisted-receipt");
     const completed = await s.ok("browser_use", script);

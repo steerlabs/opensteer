@@ -14,9 +14,11 @@ const factSymbol = (fact: PluginConsentLine) =>
       : "lock"
     : fact.key === "trust"
       ? "bolt"
-      : fact.tone === "warn"
-        ? "exclamationmark.triangle.fill"
-        : "shield";
+      : fact.key === "ai"
+        ? "sparkles"
+        : fact.tone === "warn"
+          ? "exclamationmark.triangle.fill"
+          : "shield";
 
 /**
  * One thing connecting an account agrees to, wherever it is asked: a mark, a few words, and each

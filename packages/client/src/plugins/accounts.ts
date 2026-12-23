@@ -79,7 +79,7 @@ export function pluginAccountRemoval(account: PluginAccountView) {
     : "No plugin uses it.";
   return {
     title: `Remove ${label}?`,
-    message: `${breaks} It's removed from this computer even if ${account.providerName} can't be reached. Opensteer requests revocation when supported. Revoke API keys at ${account.providerName}.`,
+    message: `${breaks} Opensteer deletes its saved login. To end access at ${account.providerName} too, remove Opensteer or the API key there.`,
     confirm: "Remove account",
   };
 }

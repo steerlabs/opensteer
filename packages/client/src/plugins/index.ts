@@ -543,12 +543,27 @@ export function pluginConsentLines(input: {
             note: sites.length ? "It only goes to" : "It doesn't say where it goes",
             sites,
           };
-  return given.tone === "warn" ? [given, code, trust] : [code, trust, given];
+  return [
+    ...(given.tone === "warn" ? [given, code, trust] : [code, trust, given]),
+    // Google allows sending its data to an AI provider only with the person's consent, and never
+    // for training.
+    ...(sites.some((site) => /(?:^|\.)googleapis\.com$/iu.test(site))
+      ? [
+          {
+            key: "ai" as const,
+            tone: "plain" as const,
+            text: "What agents read from this account goes to the AI account running the task",
+            note: "Make sure model training is off there.",
+            sites: [],
+          },
+        ]
+      : []),
+  ];
 }
 
 /** One fact of a plugin's consent: words, and the sites it is about, drawn apart from them. */
 export interface PluginConsentLine {
-  readonly key: "author" | "trust" | "credential";
+  readonly key: "author" | "trust" | "credential" | "ai";
   /** `warn` is a risk to weigh before going on. */
   readonly tone: "plain" | "warn";
   readonly text: string;

@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { personTaskReader } from "@opensteer/database";
 import { OpensteerError } from "@opensteer/core";
 import { sql } from "kysely";
@@ -50,6 +51,7 @@ import {
 } from "@opensteer/triggers";
 import { expect, vi } from "vitest";
 import { MemoryPassService, memoryPassWaitingReason } from "./memory-pass-service.js";
+import { TriggerScheduleLoop } from "../triggers/trigger-service.js";
 import { memoryPassScript } from "./memory-pass-script.js";
 import { initializePersonalState } from "../runtime/personal-state.js";
 import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
@@ -971,6 +973,65 @@ describeStore("managed memory passes", (it) => {
     expect((await role(f, base.userId)).revision.id).toBe(current.revision.id);
   });
 
+  it("fires its schedules after the time limit they were made under is over", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "limit-over");
+    const s = service(f);
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const armed: (() => void)[] = [];
+    const queued: Trigger["id"][] = [];
+    const onError = vi.fn();
+    const loop = new TriggerScheduleLoop({
+      onChanged: vi.fn(),
+      onError,
+      onOccurrenceQueued: ({ triggerId }) => queued.push(triggerId),
+      store: f.triggers,
+      // A real timer runs in the context it was set in; this one does too, when the test says so.
+      clock: {
+        now: Date.now,
+        schedule: (callback) => {
+          const fire = AsyncResource.bind(callback);
+          armed.push(fire);
+          return () => armed.splice(armed.indexOf(fire), 1);
+        },
+      },
+    });
+    const pass = Promise.withResolvers<void>();
+    const unobserve = f.observePersonalReactions({
+      notice: () => undefined,
+      reaction: (reaction) => {
+        if (reaction.type !== "triggerSchedulesChanged") return;
+        loop.wake();
+        pass.resolve();
+      },
+    });
+    try {
+      s.instance.wake();
+      await s.instance.idle();
+      await pass.promise;
+      await vi.waitFor(() => expect(armed).toHaveLength(1));
+      expect(s.instance.settled).toBe(true);
+      const light = (await role(f, base.userId)).trigger;
+      unobserve();
+      limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      await f.database
+        .updateTable("triggers")
+        .set({ nextFireAt: new Date() })
+        .where("id", "=", light.id)
+        .execute();
+      armed.shift()!();
+      await vi.waitFor(() => expect(armed).toHaveLength(1));
+      expect(onError).not.toHaveBeenCalled();
+      expect(queued).toEqual([light.id]);
+    } finally {
+      timeout.mockRestore();
+      unobserve();
+      await loop.close();
+      await s.instance.close();
+    }
+  });
   it("creates exactly one atomic pair under concurrent provisioning in the personal agent home, and never recreates paused/Done identities", async ({
     storeFixture: f,
   }) => {

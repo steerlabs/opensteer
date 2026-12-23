@@ -2100,6 +2100,7 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
           headless: true,
           ...(proxyUrl ? { proxyUrl } : {}),
         }),
+        refusal: "page-script",
       });
       await writeFile(
         join(artifactDirectory, `${engine}.json`),

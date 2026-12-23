@@ -656,7 +656,9 @@ describe("saved accounts", () => {
     expect(pluginAccountRemoval(linear).message).toContain("Linear loses this account");
     const orphan = accounts.find(({ id }) => id === "acc_github_old")!;
     expect(orphan.links).toEqual([]);
-    expect(pluginAccountRemoval(orphan).message).toMatch(/^No plugin uses it\. .*even if/u);
+    expect(pluginAccountRemoval(orphan).message).toBe(
+      "No plugin uses it. Opensteer deletes its saved login. To end access at GitHub too, remove Opensteer or the API key there.",
+    );
   });
 });
 
@@ -704,6 +706,21 @@ describe("words a person reads", () => {
     expect(lines[0]!.sites).toEqual(["http://evil.example", "api.example.com"]);
     for (const { note, text } of lines) expect(`${text} ${note}`).not.toMatch(/example/u);
     for (const other of lines.slice(1)) expect(other.sites).toEqual([]);
+  });
+
+  it("says where Google data goes, and only for a plugin that reaches Google", () => {
+    const line = (...sites: string[]) =>
+      pluginConsentLines({ consent: consent("sealed", ...sites), author: "catalog" }).find(
+        ({ key }) => key === "ai",
+      );
+    for (const site of ["https://docsmcp.googleapis.com", "https://*.googleapis.com"])
+      expect(line(site)).toMatchObject({
+        text: "What agents read from this account goes to the AI account running the task",
+        note: "Make sure model training is off there.",
+      });
+    expect(line("api.linear.app", "googleapis.com.evil.example", "notgoogleapis.com")).toBe(
+      undefined,
+    );
   });
 
   it("finds a service by its name or a plugin's, the ones a name starts with it first", () => {

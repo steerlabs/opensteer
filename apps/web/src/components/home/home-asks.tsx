@@ -1,4 +1,4 @@
-import { requestScope, type HostSnapshot } from "@opensteer/client/host";
+import { requestScope, type HostClient, type HostSnapshot } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { requestOrigin, type Request } from "@opensteer/core";
 import { useEffect, useState } from "react";
@@ -17,6 +17,10 @@ const selectHomeAsks = (snapshot: HostSnapshot): readonly Request[] =>
 const sameRequests = (left: readonly Request[], right: readonly Request[]) =>
   left.length === right.length && left.every((request, index) => request === right[index]);
 
+export function useHomeAsks(hostClient: HostClient): readonly Request[] {
+  return useHostSelector(hostClient, selectHomeAsks, sameRequests);
+}
+
 /**
  * What the Home itself asks the person, which belongs to no task and no connected agent: answered
  * in place on Home, above the composer, where Needs you and a notification for one land.
@@ -24,7 +28,7 @@ const sameRequests = (left: readonly Request[], right: readonly Request[]) =>
 export function HomeAsks() {
   const { hostClient } = useShell();
   const location = useLocation();
-  const requests = useHostSelector(hostClient, selectHomeAsks, sameRequests);
+  const requests = useHomeAsks(hostClient);
   const items = useDockedRequests(hostClient, scope, requests, false);
   const [chosen, setChosen] = useState<string | null>(null);
   const focus = focusedRequest(location.state);

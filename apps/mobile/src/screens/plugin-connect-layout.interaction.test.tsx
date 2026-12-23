@@ -146,6 +146,13 @@ const screens: Readonly<Record<string, PluginConnectView>> = {
         note: "It only goes to",
         sites: ["bigquery.googleapis.com", "uploads.github.com"],
       },
+      {
+        key: "ai",
+        text: "What agents read from this account goes to the AI account running the task",
+        tone: "plain",
+        note: "Make sure model training is off there.",
+        sites: [],
+      },
     ],
     links: [
       { label: "Use an API key", press },

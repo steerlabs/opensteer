@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { copyText } from "@opensteer/shared/clipboard";
 import {
@@ -147,11 +147,17 @@ function ConnectScreen({ view }: { readonly view: PluginConnectView }) {
       screen.current?.querySelector<HTMLElement>(".connect-window__primary");
     next?.focus({ preventScroll: true });
   }, [view.screen]);
+  // Never shorter than a screen before it, so the main button stays where it was pressed.
+  const tallest = useRef(0);
+  useLayoutEffect(() => {
+    tallest.current = Math.max(tallest.current, screen.current?.offsetHeight ?? 0);
+  });
   const { copy, permissions, primary } = view;
   return (
     <form
       className="connect-window"
       key={view.screen}
+      style={{ minHeight: tallest.current || undefined }}
       onSubmit={(event) => {
         event.preventDefault();
         if (primary && !primary.disabled && !primary.busy && !primary.url) primary.press();
@@ -234,9 +240,11 @@ const factIcon = (fact: PluginConsentLine) =>
       : "lock"
     : fact.key === "trust"
       ? "bolt"
-      : fact.tone === "warn"
-        ? "code"
-        : "shield";
+      : fact.key === "ai"
+        ? "brain"
+        : fact.tone === "warn"
+          ? "code"
+          : "shield";
 
 export function ConnectFact({ fact }: { readonly fact: PluginConsentLine }) {
   return (

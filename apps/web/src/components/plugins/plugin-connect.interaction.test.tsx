@@ -166,6 +166,8 @@ it("signs in with one button, says it worked, and is done", async () => {
     "Made by an agent, not reviewed",
     "Can use your account right away",
     "Can't see your sign-inIt only goes to bigquery.googleapis.com",
+    // Google's own condition for its data, said before the person agrees.
+    "What agents read from this account goes to the AI account running the taskMake sure model training is off there.",
   ]);
   expect(links()).toEqual(["Use my own Google app"]);
   await go("Sign in");
