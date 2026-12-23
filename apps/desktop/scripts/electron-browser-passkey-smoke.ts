@@ -69,7 +69,7 @@ async function run(): Promise<void> {
   const report = await runPasskeyPolicyScenario({
     engine: "electron",
     launcher,
-    mode: "native-permissions-policy",
+    refusal: "permissions-policy",
   });
   const authenticator = new PasskeyProviderTestAuthenticator();
   const engine = new ElectronBrowserLauncher({
