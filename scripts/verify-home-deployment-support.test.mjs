@@ -260,8 +260,7 @@ await test("the managed proof waits for each Home to ask its Account and never s
   const body = managed.slice(0, managed.indexOf("\nfunction prepareBuilder("));
   assert.doesNotMatch(body, /auth\.password\.signIn|auth\.setup\.(exchange|claim)/u);
   assert.match(body, /managedHome: \{ cloudComputerId/u);
-  assert.match(body, /await claimed\(generations\[0\]\)/u);
-  assert.match(body, /await claimed\(generations\[1\]\)/u);
+  assert.match(body, /await claimed\(\)/u);
 });
 
 await test("Colima test input keeps whitespace, quotes and shell metacharacters literal", () => {
