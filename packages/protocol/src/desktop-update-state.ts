@@ -65,6 +65,8 @@ export const DesktopUpdateStateSchema = z.object({
   downloadPercent: z.number().int().min(0).max(100).nullable(),
   /** With `error`: whether the check or the download failed. */
   failed: z.enum(["check", "download"]).nullable(),
+  /** With `downloaded`: a restart was asked for, and the update is unpacked before the app closes. */
+  preparing: z.boolean().optional(),
   /** The update the last restart was for, when this launch is still the old version. */
   notAppliedVersion: z.string().min(1).max(64).nullable().optional(),
   /** Set on a computer that follows the account's main computer; the main computer's own state

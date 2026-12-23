@@ -193,6 +193,9 @@ describe("update menu", () => {
     expect(shown({ status: "downloading" })).toEqual(["Downloading Update… (disabled)"]);
     expect(shown({ status: "error", failed: "download" })).toEqual(["Download Update…"]);
     expect(shown({ status: "downloaded" })).toEqual(["Restart to Update"]);
+    expect(shown({ status: "downloaded", preparing: true })).toEqual([
+      "Restart to Update (disabled)",
+    ]);
     expect(shown({ status: "downloaded", reservedBy: "remote" })).toEqual([
       "Restart to Update (disabled)",
     ]);

@@ -95,6 +95,16 @@ it("offers stage, progress, install, and settings actions through the unified up
   expect(bridge.update).toHaveBeenCalledTimes(callsBeforeDownloadingClick);
   expect(document.body.textContent).not.toContain("Update downloaded");
 
+  // A restart asked for anywhere, the menu too, leaves nothing to click while it is prepared.
+  show({ status: "downloaded", preparing: true });
+  expect(button().getAttribute("aria-label")).toBe(
+    "Preparing update… Opensteer will close and reopen by itself.",
+  );
+  expect(settingsAction().disabled).toBe(true);
+  await act(async () => button().click());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  show({ status: "downloading", downloadPercent: 41, preparing: false });
+
   // Settings or a collapsed sidebar hides the button while the download finishes.
   await render(false);
   show({ status: "downloaded" });

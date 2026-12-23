@@ -819,6 +819,24 @@ describe("a device's own copy of the tabs", () => {
     expect(shown.deviceTabs!.saved()).toEqual(store.deviceTabs!.saved());
   });
 
+  it("works out what is kept of a tab once, not again at every save", () => {
+    const store = makeStore();
+    const rows = Array.from({ length: 300 }, (_, at) => page(`tab-${at}`));
+    store.seed(list(1, ...rows));
+    const checked = vi.spyOn(TabSchema, "safeParse");
+    try {
+      const first = store.deviceTabs!.saved()!;
+      expect(checked).toHaveBeenCalledTimes(300);
+      expect(store.deviceTabs!.saved()).toEqual(first);
+      expect(checked).toHaveBeenCalledTimes(300);
+      store.replaceRows([page("tab-0", { title: "Renamed" }), ...rows.slice(1)], true);
+      expect(store.deviceTabs!.saved()!.tabs[0]).toMatchObject({ title: "Renamed" });
+      expect(checked).toHaveBeenCalledTimes(301);
+    } finally {
+      checked.mockRestore();
+    }
+  });
+
   it("counts an empty restored list as held, and clears it on clear()", () => {
     const store = makeStore();
     const heard = vi.fn();

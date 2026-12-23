@@ -17,20 +17,23 @@ import {
 import type { DesktopUpdates } from "../config.js";
 import type { DesktopUpdateHandoffControls, ShutdownLog } from "./desktop-shutdown.js";
 import {
+  forgetUpdateInstall,
   readNotAppliedUpdate,
   recordUpdateInstall,
   recordUpdateInstallFailed,
+  updateInstallGraceMs,
 } from "./update-install-record.js";
+import type { MacUpdateInstall } from "./mac-update-install.js";
 import { updateFeedFetch } from "./electron-update-network.js";
 import { installUpdateTransfer } from "./electron-update-transfer.js";
 import { resolvePlatformInsiderVersion, type ResolvedInsiderRelease } from "./insider-release.js";
 import { z } from "zod";
 
 /**
- * Hands a locally downloaded update to Squirrel.Mac after clean desktop shutdown.
- * Registers `update-downloaded` before `quitAndInstall()` so `markArmed()` runs
- * before MacUpdater invokes Squirrel's quit-and-install. Windows and Linux install
- * from the downloaded installer or package instead: see `handOffInstallerUpdate`.
+ * Hands a downloaded update to its installer after clean desktop shutdown. On a Mac the update is
+ * prepared by then (`DesktopUpdater.prepareInstall`): ShipIt waits for this process to exit, and
+ * Squirrel's own quit has it reopen the app. Windows and Linux install from the downloaded
+ * installer or package instead: see `handOffInstallerUpdate`.
  */
 export async function handOffDesktopUpdate(options: {
   readonly isReady: () => boolean;
@@ -38,34 +41,19 @@ export async function handOffDesktopUpdate(options: {
   readonly destroyWindows: () => void;
   readonly controls: DesktopUpdateHandoffControls;
 }): Promise<void> {
+  if (process.platform === "darwin") {
+    options.destroyWindows();
+    return new Promise<void>((_resolve, reject) => {
+      nativeUpdater.once("error", (error: unknown) =>
+        reject(error instanceof Error ? error : new Error("Native update handoff failed.")),
+      );
+      autoUpdater.quitAndInstall();
+    });
+  }
   if (!options.isReady()) throw new Error("The desktop update is no longer ready.");
   if (options.verifyArchive && !(await options.verifyArchive()))
     throw new Error("The desktop update archive is no longer available.");
-  if (process.platform !== "darwin") return handOffInstallerUpdate(options);
-  await new Promise<void>((_resolve, reject) => {
-    if (!options.isReady()) {
-      reject(new Error("The desktop update is no longer ready."));
-      return;
-    }
-    options.destroyWindows();
-    const onError = (error: unknown) => {
-      nativeUpdater.off("update-downloaded", onArmed);
-      reject(error instanceof Error ? error : new Error("Native update handoff failed."));
-    };
-    const onArmed = () => {
-      nativeUpdater.off("error", onError);
-      options.controls.markArmed();
-    };
-    nativeUpdater.once("error", onError);
-    nativeUpdater.once("update-downloaded", onArmed);
-    try {
-      autoUpdater.quitAndInstall();
-    } catch (error) {
-      nativeUpdater.off("error", onError);
-      nativeUpdater.off("update-downloaded", onArmed);
-      reject(error);
-    }
-  });
+  return handOffInstallerUpdate(options);
 }
 
 /**
@@ -593,9 +581,9 @@ function updateFailureReason(error: unknown): "downgrade" | "other" | "signature
 
 /**
  * Checks on its own; downloads and restarts only when the person asks.
- * Downloads stay local until an explicit restart-to-update handoff succeeds, so
- * plain quits never install, newer releases can supersede a stale download, and
- * channel switching stays available until shutdown begins.
+ * Downloads stay local until an explicit restart to update, so plain quits never
+ * install, newer releases can supersede a stale download, and channel switching
+ * stays available until that restart is under way.
  */
 export class DesktopUpdater {
   readonly #enabled: boolean;
@@ -659,10 +647,13 @@ export class DesktopUpdater {
   };
   /** Where a restart to update says what it installs, for the next launch to check. */
   readonly #installRecordPath: string | undefined;
+  readonly #macInstall: Pick<MacUpdateInstall, "cancel" | "prepare"> | undefined;
 
   constructor(options: {
     readonly updates: Pick<DesktopUpdates, "owner" | "repo" | "host"> | undefined;
     readonly installRecordPath?: string;
+    /** Set on a Mac, whose installer prepares an update before the app closes. */
+    readonly macInstall?: Pick<MacUpdateInstall, "cancel" | "prepare"> | undefined;
     readonly preference?: {
       channel: DesktopUpdateChannel;
       save(channel: DesktopUpdateChannel): Promise<void>;
@@ -696,6 +687,7 @@ export class DesktopUpdater {
           fetchImpl: updateFeedFetch,
         }));
     this.#installRecordPath = options.installRecordPath;
+    this.#macInstall = options.macInstall;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
     const unavailableReason = desktopUpdateUnavailableReason({
       packaged: app.isPackaged,
@@ -735,8 +727,8 @@ export class DesktopUpdater {
     installUpdateTransfer(autoUpdater, { log: options.log });
     this.#applyFeed();
     autoUpdater.autoDownload = false;
-    // Keep Squirrel.Mac unarmed until clean shutdown succeeds inside quitAndInstall(),
-    // so ordinary quits never install and failed shutdowns can relaunch without racing ShipIt.
+    // Keep Squirrel.Mac unarmed until a restart is asked for (`prepareInstall`), so ordinary
+    // quits never install.
     autoUpdater.autoInstallOnAppQuit = false;
     // Every check, download and native failure passes through here exactly once.
     autoUpdater.on("error", (error: unknown) => {
@@ -773,7 +765,7 @@ export class DesktopUpdater {
     return this.#state;
   }
 
-  /** Revalidates the downloaded archive right before native Squirrel handoff. */
+  /** Revalidates the downloaded archive right before an installer takes it. */
   async hasReadyArchive(): Promise<boolean> {
     if (this.#state.status !== "downloaded") return false;
     const retained = await this.#retainedDownloadStatus();
@@ -872,6 +864,46 @@ export class DesktopUpdater {
   }
 
   /**
+   * Everything about an install that can be slow or fail while the app is still open: on a Mac
+   * the archive is unpacked and verified, and its installer waits for this app to exit. A failure
+   * leaves the app as it was. `cancelInstall` takes a prepared install back.
+   */
+  async prepareInstall(): Promise<void> {
+    if (!(await this.hasReadyArchive()))
+      throw new Error("The desktop update archive is no longer available.");
+    if (process.platform !== "darwin") return;
+    const record = this.#installRecord();
+    if (!this.#macInstall || !this.#installRecordPath || !record)
+      throw new Error("This copy of the app cannot be updated in place.");
+    this.#set({ preparing: true });
+    try {
+      // First, and only if it can be written: from here on an exit of any kind may install, and
+      // an old copy opened meanwhile knows it from this record alone (`yieldToMacInstall`).
+      await recordUpdateInstall(this.#installRecordPath, record);
+      await this.#macInstall.prepare();
+    } catch (error) {
+      this.#log("desktop.update.prepare-failed", {});
+      // The same archive fails again: only the person's own click tries it again.
+      this.#set({ notAppliedVersion: record.targetVersion });
+      this.cancelInstall();
+      throw error;
+    }
+  }
+
+  /** The restart was called off: quitting installs nothing again. Synchronous, for an exit. */
+  cancelInstall(): void {
+    if (!this.#macInstall) return;
+    this.#macInstall.cancel();
+    if (this.#installRecordPath) forgetUpdateInstall(this.#installRecordPath);
+    if (!this.#stopped) this.#set({ preparing: false });
+  }
+
+  /** Whether the staged release is still the one to install: the main computer may have moved. */
+  installStillWanted(): boolean {
+    return this.#state.status === "downloaded" && this.#settled();
+  }
+
+  /**
    * Records the update the installer is taking over, right before the handoff,
    * so the next launch can tell whether it installed.
    */
@@ -901,7 +933,12 @@ export class DesktopUpdater {
   async #checkLastInstall(signal: AbortSignal): Promise<void> {
     const recordPath = this.#installRecordPath;
     if (!recordPath) return;
-    const last = await readNotAppliedUpdate(recordPath, this.#state.currentVersion);
+    const last = await readNotAppliedUpdate(
+      recordPath,
+      this.#state.currentVersion,
+      Date.now(),
+      this.#macInstall ? 0 : updateInstallGraceMs,
+    );
     if (!last || signal.aborted) return;
     if (last.pendingMs > 0) {
       this.#installPending = last.version;

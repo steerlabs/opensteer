@@ -133,7 +133,7 @@ async function openWorld(
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${web.origin}/?mock-world=${options.world ?? "busy"}`);
   await page.locator(".side-section--tabs .side-list > li").first().waitFor();
-  await page.locator(".side-section--tasks .side-list > li").first().waitFor();
+  await page.locator(".side-section--tasks .side-list > li[data-thread-id]").first().waitFor();
   // The world stops moving on its own, so every change is one a check makes.
   await page.evaluate(() =>
     (Reflect.get(window, "opensteerMock") as { scriptPlaces(): unknown }).scriptPlaces(),

@@ -21,26 +21,25 @@ const web = await openMockWeb("opensteer-task-arrange-web");
 
 const listSelector = ".side-section--tasks .side-list";
 const pinnedHeading = "tasks:pinned";
-const pinnedEnd = "tasks:pinned-end";
+const tasksHead = "tasks:head";
 
-/** The task list's rows as drawn: task ids, "Pinned" for its heading and "—" for the line under it. */
+/** The task list's rows as drawn: task ids, under "Pinned" and "Tasks" for the two headings. */
 async function drawn(page: Page): Promise<string[]> {
   return page.locator(listSelector).evaluate(
     (list, keys) =>
       [...list.querySelectorAll<HTMLElement>(":scope > [data-motion-key]")].flatMap((row) => {
         const key = row.dataset.motionKey!;
         if (key === keys.heading) return ["Pinned"];
-        if (key === keys.end) return ["—"];
+        if (key === keys.head) return ["Tasks"];
         return row.dataset.threadId ? [row.dataset.threadId] : [];
       }),
-    { heading: pinnedHeading, end: pinnedEnd },
+    { heading: pinnedHeading, head: tasksHead },
   );
 }
 /** The open tasks drawn below Pinned, in order. */
 async function rest(page: Page): Promise<string[]> {
   const rows = await drawn(page);
-  const end = rows.indexOf("—");
-  return rows.slice(end + 1).filter((row) => row !== "Pinned");
+  return rows.slice(rows.indexOf("Tasks") + 1);
 }
 const rowAt = (page: Page, key: string) =>
   page.locator(`${listSelector} > [data-motion-key="${key}"]`);
@@ -382,38 +381,42 @@ try {
   });
 
   await check(
-    "Pin from the menu heads Pinned; a drag above the line pins, below it unpins",
+    "Pin from the menu heads Pinned; a drag above the Tasks heading pins, below it unpins",
     async () => {
       const [first, second, third] = await rest(page);
       await menu(page, first!, "pin");
       let rows = await drawn(page);
-      expectThat({ rows }, rows.slice(0, 3).join() === ["Pinned", first, "—"].join(), "no Pinned");
-      // Drop `third` with its middle at the line's top: under the pinned task, above the line.
-      const line = await box(page, pinnedEnd);
+      expectThat(
+        { rows },
+        rows.slice(0, 3).join() === ["Pinned", first, "Tasks"].join(),
+        "no Pinned",
+      );
+      // Drop `third` with its middle at the heading's top: under the pinned task, above Tasks.
+      const head = await box(page, tasksHead);
       await watchRows(page, "pointerup");
-      await drag(page, third!, line.y + 1, {
+      await drag(page, third!, head.y + 1, {
         during: () => shot(page, "drag-into-pinned-mid.png"),
       });
       expectSteady(await rowsAfter(page, third!), "the drop into Pinned");
       rows = await drawn(page);
       expectThat(
         { rows: rows.slice(0, 5) },
-        rows.slice(0, 5).join() === ["Pinned", first, third, "—", second].join(),
-        "the drag above the line did not pin the task below the first",
+        rows.slice(0, 5).join() === ["Pinned", first, third, "Tasks", second].join(),
+        "the drag above the heading did not pin the task below the first",
       );
       expectThat(
         await homePlace(page, third!),
         (await homePlace(page, third!)).pinned,
         "not pinned at home",
       );
-      // And `first` down below the line, under `second`.
+      // And `first` down below the heading, under `second`.
       const target = await box(page, second!);
       await drag(page, first!, target.y + target.height / 2 + 4);
       rows = await drawn(page);
       expectThat(
         { rows: rows.slice(0, 5) },
-        rows.slice(0, 5).join() === ["Pinned", third, "—", second, first].join(),
-        "the drag below the line did not unpin the task",
+        rows.slice(0, 5).join() === ["Pinned", third, "Tasks", second, first].join(),
+        "the drag below the heading did not unpin the task",
       );
       expectThat(
         await homePlace(page, first!),
@@ -548,6 +551,239 @@ try {
     expectThat({ before, after, sorting }, before === after && sorting === 0, "a Done task moved");
     return { rows: done.length };
   });
+  await check(
+    "with more pinned than fits, the Tasks heading and New task stay in view wherever it is scrolled",
+    async () => {
+      const { page } = stress;
+      // Short enough that Pinned alone outruns the list.
+      await page.setViewportSize({ width: 1440, height: 700 });
+      await page.getByRole("button", { name: /^Show tasks:/u }).click();
+      await page.getByRole("menuitemradio", { name: /^Active(?: \d+)?$/u }).click();
+      const pins = (await rest(page)).slice(0, 12);
+      await page.evaluate(async (ids) => {
+        const mock = Reflect.get(window, "opensteerMock") as MockHostClient;
+        for (const id of ids) await mock.placeTask(id, { pinned: true, after: null });
+      }, pins);
+      await settle(page);
+      const list = page.locator(listSelector);
+      const seen: Record<string, unknown>[] = [];
+      for (const at of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+        await list.evaluate((node, share) => {
+          node.scrollTop = (node.scrollHeight - node.clientHeight) * share;
+        }, at);
+        await settle(page);
+        const view = (await list.boundingBox())!;
+        const head = await box(page, tasksHead);
+        const edge = await list.getAttribute("data-head-at");
+        const whole = head.y >= view.y - 0.5 && head.y + head.height <= view.y + view.height + 0.5;
+        const scrolled = () => list.evaluate((node) => node.scrollTop);
+        const before = await scrolled();
+        await rowAt(page, tasksHead).getByRole("button", { name: "New task" }).focus();
+        await settle(page);
+        seen.push({ at, edge, whole, moved: Math.abs((await scrolled()) - before) });
+      }
+      await shot(page, "heading-at-top.png");
+      expectThat(
+        { seen },
+        seen.every(({ whole }) => whole) && seen[0]!.edge === "bottom" && seen[5]!.edge === "top",
+        "the Tasks heading left the list's view",
+      );
+      expectThat(
+        { seen },
+        seen.every(({ moved }) => moved === 0),
+        "New task taking the focus scrolled the list",
+      );
+      return { seen };
+    },
+  );
+  await check("a row under the heading comes clear of it as it takes the focus", async () => {
+    const { page } = stress;
+    const [, second, third] = await rest(page);
+    // Scrolled until the second task is half under the heading.
+    await page.locator(listSelector).evaluate(
+      (list, keys) => {
+        const at = (key: string) =>
+          list.querySelector<HTMLElement>(`:scope > [data-motion-key="${key}"]`)!;
+        const head = at(keys.head).getBoundingClientRect();
+        const row = at(keys.row).getBoundingClientRect();
+        list.scrollTop += row.top + row.height / 2 - head.bottom;
+      },
+      { head: tasksHead, row: second! },
+    );
+    await settle(page);
+    await rowAt(page, third!).locator(".side-task__main").focus();
+    await rowAt(page, second!).locator(".side-task__main").focus();
+    await settle(page);
+    const head = await box(page, tasksHead);
+    const row = await box(page, second!);
+    expectThat({ head, row }, row.y >= head.y + head.height - 1, "the heading covers the row");
+    return { head, row };
+  });
+  await check("a drag in a list scrolled past Pinned lands where it is dropped", async () => {
+    const { page } = stress;
+    const before = await drawn(page);
+    const [first, , third] = await rest(page);
+    await page.locator(listSelector).evaluate((list, key) => {
+      const row = list.querySelector<HTMLElement>(`:scope > [data-motion-key="${key}"]`)!;
+      list.scrollTop = row.offsetTop - 60;
+    }, first!);
+    await settle(page);
+    expectThat(
+      {},
+      (await page.locator(listSelector).getAttribute("data-head-at")) === "top",
+      "this check needs the heading at the list's top",
+    );
+    const target = await box(page, third!);
+    await watchRows(page, "pointerup");
+    await drag(page, first!, target.y + target.height / 2 + 2, {
+      during: () => shot(page, "drag-under-heading.png"),
+    });
+    expectSteady(await rowsAfter(page, first!), "the drop under the heading");
+    const after = await drawn(page);
+    const at = before.indexOf("Tasks");
+    expectThat(
+      { before: before.slice(0, at + 4), after: after.slice(0, at + 4) },
+      after.indexOf("Tasks") === at && after.indexOf(first!) === at + 3,
+      "the task did not land two rows down, or something was pinned or unpinned",
+    );
+    return { at: after.indexOf(first!) };
+  });
+  await check("a drag across the heading, either way, never carries it out of view", async () => {
+    const { page } = stress;
+    const list = page.locator(listSelector);
+    const view = (await list.boundingBox())!;
+    const seen: Record<string, unknown>[] = [];
+    // How the heading stands every frame while a row is held past an edge and the list scrolls.
+    const across = async (key: string, from: number, y: number) => {
+      await list.evaluate((node, top) => {
+        node.scrollTop = top;
+      }, from);
+      await settle(page);
+      await drag(page, key, y, {
+        release: "escape",
+        hold: 0,
+        during: async () => {
+          const held = await list.evaluate(
+            (node, head) =>
+              new Promise<{ out: number; scrolled: number; shifted: boolean }>((resolve) => {
+                const heading = node.querySelector<HTMLElement>(`[data-motion-key="${head}"]`)!;
+                const start = node.scrollTop;
+                const until = performance.now() + 2500;
+                let out = 0;
+                let shifted = false;
+                const tick = () => {
+                  const box = node.getBoundingClientRect();
+                  const at = heading.getBoundingClientRect();
+                  out = Math.max(out, box.top - at.top, at.bottom - box.bottom);
+                  shifted ||= heading.style.getPropertyValue("--sort-shift") !== "";
+                  if (performance.now() < until) requestAnimationFrame(tick);
+                  else resolve({ out, scrolled: Math.abs(node.scrollTop - start), shifted });
+                };
+                tick();
+              }),
+            tasksHead,
+          );
+          seen.push(held);
+        },
+      });
+    };
+    const before = await drawn(page);
+    await across(before[1]!, 0, view.y + view.height + 30);
+    const [first] = await rest(page);
+    const top = await rowAt(page, first!).evaluate((row) => (row as HTMLElement).offsetTop - 60);
+    await across(first!, top, view.y - 30);
+    const after = await drawn(page);
+    expectThat({ before, after }, before.join() === after.join(), "Escape moved something");
+    expectThat(
+      { seen },
+      seen.every(({ scrolled, shifted }) => Number(scrolled) > 40 && shifted === true),
+      "this check needs each drag to scroll the list and cross the heading",
+    );
+    expectThat(
+      { seen },
+      seen.every(({ out }) => Number(out) <= 1),
+      "the heading left the view",
+    );
+    return { seen };
+  });
+  await check(
+    "Done and Scheduled take Tasks' place under its heading, from their first row, and leave Pinned",
+    async () => {
+      const { page } = stress;
+      const pinned = async () => {
+        const rows = await drawn(page);
+        return rows.slice(0, rows.indexOf("Tasks"));
+      };
+      const before = await pinned();
+      const list = page.locator(listSelector);
+      // From the top the heading waits at the foot, from the end it is held at the top.
+      for (const [view, from] of [
+        ["Done", 0],
+        ["Scheduled", 1e6],
+      ] as const) {
+        await list.evaluate((node, top) => {
+          node.scrollTop = top;
+        }, from);
+        await settle(page);
+        await page.getByRole("button", { name: /^Show tasks:/u }).click();
+        await page
+          .getByRole("menuitemradio", { name: new RegExp(`^${view}(?: \\d+)?$`, "u") })
+          .click();
+        await page.getByRole("list", { name: `Pinned and ${view}`, exact: true }).waitFor();
+        await settle(page);
+        const during = await pinned();
+        expectThat({ view, before, during }, during.join() === before.join(), "Pinned changed");
+        const clear = await list.evaluate((list) => {
+          const head = list.querySelector<HTMLElement>(":scope > [data-list-head]")!;
+          const first = head.nextElementSibling!.getBoundingClientRect();
+          return {
+            gap: first.top - head.getBoundingClientRect().bottom,
+            inView: first.bottom <= list.getBoundingClientRect().bottom,
+          };
+        });
+        expectThat(
+          { view, clear },
+          clear.gap >= -0.5 && clear.inView,
+          "its first row is not under the heading",
+        );
+        await shot(page, `pinned-and-${view.toLowerCase()}.png`);
+      }
+      // With a Done task left open, the first way back to Tasks shows its line, where it went.
+      // Every one after starts at the heading.
+      const show = async (view: "Active" | "Done") => {
+        await page.getByRole("button", { name: /^Show tasks:/u }).click();
+        await page
+          .getByRole("menuitemradio", { name: new RegExp(`^${view}(?: \\d+)?$`, "u") })
+          .click();
+        await settle(page);
+      };
+      await show("Active");
+      const settled = await rowAt(page, tasksHead)
+        .locator("xpath=following-sibling::li[contains(@class, 'is-quiet')][@data-thread-id]")
+        .last()
+        .getAttribute("data-thread-id");
+      await page.evaluate(
+        (id) => (Reflect.get(window, "opensteerMock") as MockHostClient).setTaskDone(id, true),
+        settled!,
+      );
+      await show("Done");
+      await rowAt(page, settled!).locator(".side-task__main").click();
+      for (const view of ["Active", "Done", "Active"] as const) await show(view);
+      const back = await list.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const inView = (selector: string) => {
+          const row = node.querySelector(selector)!.getBoundingClientRect();
+          return row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+        };
+        return {
+          first: inView(":scope > [data-list-head] + li"),
+          doneOpen: node.querySelector(".side-done.is-filled, .side-done.is-open") !== null,
+        };
+      });
+      expectThat({ back }, back.first && back.doneOpen, "Tasks did not start at its first row");
+      return { pinned: before.length, back };
+    },
+  );
   await check("no page error in the long list", async () => {
     expectThat({ errors: stress.errors }, stress.errors.length === 0, "the page threw");
     return { errors: stress.errors };

@@ -12,6 +12,7 @@ import { once } from "node:events";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
+import { endFailedWebSocket } from "../server/connection-drain.js";
 import { installPersonalVersionGate } from "../server/host-api-registration.js";
 import { installHostHttpBoundary } from "../server/host-http-boundary.js";
 import {
@@ -113,7 +114,10 @@ async function fixture(liveWork?: StandardCdpLiveWork) {
   const app = Fastify();
   installPersonalVersionGate(app);
   installHostHttpBoundary(app);
-  await app.register(websocket, { options: { maxPayload: standardCdpMessageMaxBytes } });
+  await app.register(websocket, {
+    errorHandler: endFailedWebSocket,
+    options: { maxPayload: standardCdpMessageMaxBytes },
+  });
   registerStandardCdpRoute(
     app,
     { standardCdpTickets: tickets, attachStandardCdpForAgent: attach },

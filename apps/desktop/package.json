@@ -74,6 +74,7 @@
     "test:electron-browser:run": "electron .electron-smoke/electron-browser-smoke.js",
     "test:electron-capture-lifecycle:build": "tsup --config scripts/tsup.electron-capture-lifecycle.config.ts",
     "test:electron-capture-lifecycle": "pnpm run test:electron-capture-lifecycle:build && electron .electron-capture-lifecycle/electron-capture-lifecycle-smoke.mjs",
+    "test:electron-update-install": "tsx scripts/test-electron-update-install.ts",
     "test:electron-update-network:build": "tsup --config scripts/tsup.electron-update-network.config.ts",
     "test:electron-update-network": "pnpm run test:electron-update-network:build && electron .electron-update-network/electron-update-network-smoke.mjs",
     "test:electron-media-plane": "tsup --config scripts/tsup.electron-smoke.config.ts && electron .electron-smoke/electron-media-plane-smoke.js",

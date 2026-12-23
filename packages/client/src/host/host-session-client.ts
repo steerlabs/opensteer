@@ -662,6 +662,8 @@ export class HttpHostClient {
   };
   readonly placeActivity = this.#placeActivity.get;
   readonly subscribePlaceActivity = this.#placeActivity.subscribe;
+  readonly activePlaces = this.#placeActivity.places;
+  readonly subscribeActivePlaces = this.#placeActivity.subscribeAny;
   readonly runPlace = this.#runPlaces.get;
   readonly subscribeRunPlace = this.#runPlaces.subscribe;
   readonly browserWatchState = this.#targetedWatch.get;
@@ -995,12 +997,9 @@ export class HttpHostClient {
     this.#realtimeLiveness = options.realtimeLiveness;
     this.#reportRealtimeFrame = options.reportRealtimeFrame;
     this.#resources = new PersonalResourceReads({
-      read: (kind, cursor, signal) => {
-        if (kind === "tab" && !cursor) this.#currentTabReadEpoch = ++this.#tabBindingEpoch;
-        return this.rpc["resources.detail.get"](
-          { kind, ...(cursor ? { cursor } : {}) },
-          { signal },
-        );
+      read: (kind, from, signal) => {
+        if (kind === "tab" && !from.cursor) this.#currentTabReadEpoch = ++this.#tabBindingEpoch;
+        return this.rpc["resources.detail.get"]({ kind, ...from }, { signal });
       },
       apply: (pages, revision) => this.#applyResource(pages, revision),
       // Signed out, nothing can be read; signing in attaches, which reads what is watched.

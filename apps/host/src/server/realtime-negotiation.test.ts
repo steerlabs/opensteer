@@ -113,25 +113,28 @@ describe("personal realtime negotiation", () => {
     );
   });
 
-  it("rejects an oversized input while the scoped read is pending", async () => {
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    readCut.mockReset().mockImplementation(async () => {
-      entered.resolve();
-      await release.promise;
-      return { throughSequence: "0", cursor: shellCursor, frames: [] };
-    });
-    await using peer = await realtimeSocket();
-    try {
-      peer.socket.send(JSON.stringify(attach));
-      await deadline(entered.promise);
-      const closed = once(peer.socket, "close");
-      peer.socket.send(JSON.stringify({ type: "client.ping", nonce: "x".repeat(32 * 1024) }));
-      await expect(deadline(closed)).resolves.toEqual([1009, expect.any(Buffer)]);
-    } finally {
-      release.resolve();
-    }
-  });
+  it.each([32, 8 * 1024])(
+    "rejects a %i KiB input while the scoped read is pending",
+    async (size) => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      readCut.mockReset().mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return { throughSequence: "0", cursor: shellCursor, frames: [] };
+      });
+      await using peer = await realtimeSocket();
+      try {
+        peer.socket.send(JSON.stringify(attach));
+        await deadline(entered.promise);
+        const closed = once(peer.socket, "close");
+        peer.socket.send(JSON.stringify({ type: "client.ping", nonce: "x".repeat(size * 1024) }));
+        await expect(deadline(closed)).resolves.toEqual([1009, expect.any(Buffer)]);
+      } finally {
+        release.resolve();
+      }
+    },
+  );
 });
 
 const deadline = <T>(pending: Promise<T>) =>
