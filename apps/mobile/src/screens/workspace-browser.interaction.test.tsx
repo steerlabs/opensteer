@@ -5669,6 +5669,24 @@ describe("a page this phone draws itself", () => {
     expect(state.hostClient.sendBrowserCommand).not.toHaveBeenCalled();
   });
 
+  it("shows the answer a page's prompt suggests, and gives it unless another is typed", async () => {
+    const prompt = { surfaceId: "page-1", type: "prompt", message: "Your word?" } as const;
+    const { container, manager, update } = await openLocal({
+      dialog: { ...prompt, id: "first" },
+      dialogDefault: "start",
+    });
+    const field = () => container.querySelector<HTMLInputElement>("[aria-label='Your answer']")!;
+    expect(field().value).toBe("start");
+    press(container, "OK");
+    expect(manager.respondDialog).toHaveBeenLastCalledWith("page-1", {
+      accept: true,
+      dialogId: "first",
+      promptText: "start",
+    });
+    update({ dialog: { ...prompt, id: "second" }, dialogDefault: "" });
+    expect(field().value).toBe("");
+  });
+
   it("offers Stop in Reload's place while its page loads", async () => {
     const { manager, update } = await openLocal();
     update({ loading: true });

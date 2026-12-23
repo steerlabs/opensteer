@@ -148,7 +148,12 @@ export type PhoneBrowserNativeEvent =
       readonly consumerToken?: string;
     })
   | (NativeDocumentRef & { readonly type: "dialog" } & (
-        { readonly dialog: BrowserDialog } | { readonly dialog: null; readonly dialogId: string }
+        | {
+            readonly dialog: BrowserDialog;
+            /** The answer a prompt suggests. For this phone's screen alone. */
+            readonly defaultText?: string;
+          }
+        | { readonly dialog: null; readonly dialogId: string }
       ))
   | (NativeDocumentRef & {
       readonly type: "upload";
