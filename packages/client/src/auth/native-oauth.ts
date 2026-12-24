@@ -757,18 +757,14 @@ export class NativeOAuthManager implements HostCredentialProvider {
             "That verification returned a different Opensteer account. Sign out before switching accounts.",
           );
         }
-        const previousCredential = this.#accountSession?.credential ?? null;
         const credential = AccountCredentialSchema.parse({
           ...credentialTokens,
-          // Confirming it's the person signed in here is no new sign-in: what this device keeps
-          // under that one stays its own.
-          viewLoginId:
-            (flow.reauthorization ? previousCredential?.viewLoginId : undefined) ??
-            globalThis.crypto.randomUUID(),
+          viewLoginId: globalThis.crypto.randomUUID(),
           ...(identity.email ? { email: identity.email } : {}),
           issuerOrigin: flow.issuerOrigin,
           subject: identity.subject,
         });
+        const previousCredential = this.#accountSession?.credential ?? null;
         const committed = await this.#mutateCredentials(async () => {
           if (!this.#isFlowCurrent(flow)) return false;
           if (

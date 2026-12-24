@@ -1,6 +1,4 @@
-import type { DeploymentId } from "@opensteer/core";
 import {
-  desktopHostLoginHeader,
   desktopHostTransportErrorHeader,
   parseDesktopHostRoute,
   parseDesktopHostStreamErrorRoute,
@@ -21,8 +19,6 @@ export async function forwardHostRoute(
   transport: Pick<DesktopHostTransport, "forward"> &
     Partial<Pick<DesktopHostTransport, "takeStreamError">>,
   admitsHomeUi: (origin: string) => boolean = () => false,
-  /** The login main names now for the Deployment, or null. */
-  heldLogin: (deploymentId: DeploymentId) => string | null = () => null,
 ): Promise<Response> {
   const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
   const caller = admittedDesktopUi(initiator, admitsHomeUi);
@@ -41,14 +37,5 @@ export async function forwardHostRoute(
   if (!route) return new Response(null, { status: 404 });
   if (caller.kind === "home" && route.deploymentId !== caller.deploymentId)
     return new Response(null, { status: 403 });
-  // As when a connection drops, so what it carried still waits under its own login.
-  const login = request.headers.get(desktopHostLoginHeader);
-  if (login !== null && login !== heldLogin(route.deploymentId)) {
-    void request.body?.cancel().catch(() => undefined);
-    return new Response(null, {
-      status: 502,
-      headers: { [desktopHostTransportErrorHeader]: "unreachable" },
-    });
-  }
   return transport.forward(route.deploymentId, route.path, request);
 }

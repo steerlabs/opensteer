@@ -641,8 +641,7 @@ async function runDesktop(
     path.join(import.meta.dirname, "web"),
     (request) => reportEvent("desktop.app-protocol.slow", request),
     {
-      host: (request) =>
-        forwardHostRoute(request, hostTransport, admitsHomeUi, (id) => access.heldLogin(id)),
+      host: (request) => forwardHostRoute(request, hostTransport, admitsHomeUi),
       media: (request) =>
         forwardMedia(request, (id) => hostTransport.mediaTransport(id), admitsHomeUi),
       homeUi: (deploymentId) => homeUi?.files(deploymentId) ?? null,
@@ -1344,7 +1343,6 @@ async function runDesktop(
   });
   const accessProjection = new DesktopAccessProjection({
     catalog: deploymentCatalog,
-    hostLogin: (connection) => nativeAuth.hostViewLoginId(connection) ?? null,
     localRuntime: personal,
     supervisedDeploymentId: async () => (await personalFiles.load())?.deploymentId ?? null,
   });
@@ -2217,9 +2215,6 @@ async function runDesktop(
       signInUrl: () => nativeAuth.accountSignInUrl(),
       reopenSignIn: () => nativeAuth.reopenAccountSignIn(),
       currentState: () => nativeAuth.state(),
-      ...(loaded.config.accountUrl
-        ? { loginId: () => nativeAuth.accountViewLoginId() ?? null }
-        : {}),
       signOut: () => nativeAuth.signOutAccount(),
       credentialRetained: () => nativeAuth.accountCredentialRetained,
       subscribe: (listener) => nativeAuth.subscribe(listener),

@@ -25,6 +25,7 @@ import {
   typeInto,
 } from "../components/composer-editor.test-support.js";
 import { taskPath } from "../components/workspace/paths.js";
+import { clearLocalDraftsAndSetup } from "../components/places/place-account.js";
 import { DesktopApp } from "./desktop-app.js";
 import { desktopPreviewBridge } from "./desktop-preview-bridge.js";
 
@@ -97,7 +98,7 @@ function desktop() {
           availableActions: [],
           ...(phase === "starting" ? {} : { capabilities: [], currentApiVersion: 1 }),
           failure: null,
-          heldLogin: "login-1",
+          heldAccount: "ada",
           source: "this-device",
           status:
             phase === "starting" ? "idle" : phase === "attaching" ? "connecting" : "connected",
@@ -404,14 +405,14 @@ describe("a Mac last used on its list of tasks", () => {
     expect(opened.drawn.filter(({ text }) => !text.includes(mac.title))).toEqual([]);
   });
 
-  it("a window in use saves nothing under the next login, however long it stays open", async () => {
+  it("another account meets nothing a window in use saved, and the first finds it again at once", async () => {
     // Before the window opens, so that its client reads this clock.
     vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] });
     const opened = await mac.open(mac.at("starting"));
     await mac.goLive(opened);
-    // Main names another login; the Host is away, so it has confirmed nothing to that one.
+    // Main names another account; the Host is away, so it has confirmed nothing to that one.
     mac.state.up = false;
-    opened.emit(mac.at("connected", { heldLogin: "login-2" }));
+    opened.emit(mac.at("connected", { heldAccount: "bea" }));
     // Past the hourly renewal of what a window may save under, with something new to save.
     vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1_000);
     await mac.seed.renameThread(mac.taskId, "Written after the change");
@@ -420,10 +421,13 @@ describe("a Mac last used on its list of tasks", () => {
       await savedCount();
     }
     opened.close();
-    const next = await mac.open(mac.at("starting", { heldLogin: "login-2" }));
+    const next = await mac.open(mac.at("starting", { heldAccount: "bea" }));
     await next.shows("Starting Opensteer");
-    await vi.waitFor(async () => expect(await savedCount()).toBe(0), 4_000);
-    expect(saved(next.drawn, "Written after the change")).toEqual([]);
+    next.close();
+    expect(next.drawn.filter(({ text }) => text.includes(mac.title))).toEqual([]);
+    const again = await mac.open(mac.at("starting"));
+    await again.shows(mac.title);
+    expect(again.container.textContent).not.toContain("Written after the change");
   });
 
   it("clears what it showed when the Host answers as another viewer's session", async () => {
@@ -502,32 +506,74 @@ describe("a Mac last used on a conversation", () => {
     expect(mac.early).toEqual([]);
   });
 
-  it("neither shows nor sends it under another login, though the Host's session is the same", async () => {
+  /** The next message in the same conversation would wait behind one that is this account's too. */
+  const sendsOnly = async (opened: Awaited<ReturnType<typeof mac.open>>, text: string) => {
+    await send(opened, text);
+    await vi.waitFor(() => expect(mac.messages).toContain(text), 4_000);
+    expect(mac.messages).toEqual([text]);
+    expect(opened.container.textContent).not.toContain("from Ada");
+  };
+
+  it.each([
+    ["confirming it's them", { ...ada, status: "authorizing" }],
+    [
+      "their sign-in ending on its own, whose window stays open",
+      { available: true, detail: "Sign in again.", status: "error" },
+    ],
+  ] as const)("still shows it and sends it once, through %s", async (_, account) => {
     const opened = await mac.open(mac.at("starting"));
-    await send(opened, "from the first login");
+    await send(opened, "from Ada");
     await opened.shows("Waiting to send");
-    opened.emit(mac.at("starting", { heldLogin: "login-2" }));
-    await mac.goLive(opened, { heldLogin: "login-2" });
-    // The next message in the same conversation would wait behind it, were it this login's.
-    await send(opened, "from the second login");
-    await vi.waitFor(() => expect(mac.messages).toContain("from the second login"), 4_000);
-    expect(mac.messages).toEqual(["from the second login"]);
-    expect(opened.container.textContent).not.toContain("from the first login");
+    // Main still names the account: the message is theirs to see, and to have sent.
+    opened.emit(mac.at("starting", {}, { account }));
+    expect(opened.container.textContent).toContain("from Ada");
+    opened.emit(mac.at("starting"));
+    await mac.goLive(opened);
+    await vi.waitFor(() => expect(mac.messages).toEqual(["from Ada"]), 4_000);
   });
 
-  it("still holds it for the login it was made under", async () => {
-    const first = await mac.open(mac.at("starting"));
-    await send(first, "from the first login");
-    await first.shows("Waiting to send");
-    first.emit(mac.at("starting", { heldLogin: "login-2" }));
-    first.close();
-    const again = await mac.open(mac.at("starting"));
-    await mac.goLive(again);
-    await vi.waitFor(() => expect(mac.messages).toEqual(["from the first login"]), 4_000);
-  });
+  it.each([
+    ["a sign-out", "starting", "parked"],
+    // One no account has runs on, in the very same session, whoever signs in next.
+    ["unlinking it from the account and signing out", "connected", "unlinked"],
+  ] as const)(
+    "neither shows nor sends it to anyone else after %s, and sends it once for the same account again",
+    async (_, phase, here) => {
+      const opened = await mac.open(mac.at("starting"));
+      await send(opened, "from Ada");
+      await opened.shows("Waiting to send");
+      const out = () =>
+        mac.at(
+          phase,
+          { heldAccount: null },
+          {
+            account: { available: true, status: "signed-out" },
+            mainComputer: {
+              accountKnown: false,
+              elsewhere: null,
+              here,
+              hereName: "Workshop",
+              online: true,
+            },
+          },
+        );
+      mac.state.up = phase === "connected";
+      opened.emit(out());
+      // As the dialog does once the person has signed out.
+      await clearLocalDraftsAndSetup();
+      expect(await savedCount()).toBe(0);
+      expect(opened.container.textContent).not.toContain("from Ada");
+      await mac.goLive(opened, { heldAccount: "bea" });
+      await sendsOnly(opened, "from Bea");
+      opened.emit(out());
+      await mac.goLive(opened);
+      await vi.waitFor(() => expect(mac.messages).toEqual(["from Bea", "from Ada"]), 4_000);
+      expect(mac.early).toEqual([]);
+    },
+  );
 });
 
-describe("a message left waiting by the version before this one, whose main named no login", () => {
+describe("a message left waiting by the version before this one, whose main named no account", () => {
   let mac: ReturnType<typeof desktop>;
   beforeEach(async () => {
     mac = desktop();
@@ -536,56 +582,51 @@ describe("a message left waiting by the version before this one, whose main name
     const task = threads.find(({ title }) => title === "Weekly inbox triage")!;
     window.history.replaceState(null, "", taskPath(task.id));
     mac.state.up = true;
-    const before = await mac.open(mac.at("connected", { heldLogin: undefined }));
+    const before = await mac.open(mac.at("connected", { heldAccount: undefined }));
     await before.shows("Launch plan");
     await send(before, "from before the update", before.drop);
     await before.shows("Waiting to send");
     before.close();
   });
 
-  it("goes out once, for the first login named since", async () => {
-    const opened = await mac.open(mac.at("starting"));
+  it("is kept while main can't say who is signed in, and goes out once, for the account it then names", async () => {
+    // A keychain that can't be read, on a Host that isn't there yet either.
+    const locked = { account: { available: false, detail: "Locked.", status: "error" as const } };
+    const opened = await mac.open(mac.at("starting", { heldAccount: null }, locked));
+    await opened.shows("Starting Opensteer");
+    expect(mac.messages).toEqual([]);
+    opened.emit(mac.at("starting"));
     await mac.goLive(opened);
     await vi.waitFor(() => expect(mac.messages).toEqual(["from before the update"]), 4_000);
     await vi.waitFor(() => expect(opened.container.textContent).not.toContain("Waiting to send"));
-    expect(mac.messages).toHaveLength(1);
-  });
-
-  it("never goes out for a login that came after a sign-out", async () => {
-    const out = { account: { available: true, status: "signed-out" as const } };
-    const opened = await mac.open(mac.at("starting", { heldLogin: null }, out));
-    // The window heard it, and forgot the session the message was kept under.
-    const recorded = () =>
-      Object.keys(window.localStorage).filter((key) => key.includes("personal-stream.session"));
-    await vi.waitFor(() => expect(recorded()).toEqual([]));
-    opened.emit(mac.at("starting", { heldLogin: "login-2" }));
-    await mac.goLive(opened, { heldLogin: "login-2" });
-    await send(opened, "from the second login");
-    await vi.waitFor(() => expect(mac.messages).toContain("from the second login"), 4_000);
-    expect(mac.messages).toEqual(["from the second login"]);
+    // Taken over, it isn't there for the next account.
+    await mac.goLive(opened, { heldAccount: "bea" });
+    await send(opened, "from Bea");
+    await vi.waitFor(() => expect(mac.messages).toContain("from Bea"), 4_000);
+    expect(mac.messages).toEqual(["from before the update", "from Bea"]);
   });
 });
 
 it.each([
-  ["another login", "login-2"],
-  ["no login", null],
+  ["another account", "bea"],
+  ["nobody main can name", null],
   ["an app that can't say", undefined],
-])("shows nothing saved before the Host answers under %s", async (_, heldLogin) => {
+])("shows nothing saved before the Host answers to %s", async (_, heldAccount) => {
   const mac = desktop();
-  // An older app saved without naming a login, and may still resume from it once confirmed.
-  await mac.usedBefore(heldLogin === undefined ? { heldLogin } : {});
-  const opened = await mac.open(mac.at("starting", { heldLogin }));
+  // An older app saved without naming an account, and may still resume from it once confirmed.
+  await mac.usedBefore(heldAccount === undefined ? { heldAccount } : {});
+  const kept = await savedCount();
+  const opened = await mac.open(mac.at("starting", { heldAccount }));
   await opened.shows("Starting Opensteer");
-  // Another person's window opened the storage: what the last one saved is gone from it.
-  if (heldLogin) await vi.waitFor(async () => expect(await savedCount()).toBe(0), 4_000);
-  await mac.goLive(opened, { heldLogin });
+  expect(await savedCount()).toBe(kept);
+  await mac.goLive(opened, { heldAccount });
   expect(saved(opened.drawn, mac.title)).toEqual([]);
 });
 
 it.each([
   [
     "a Sign out",
-    { heldLogin: null },
+    { heldAccount: null },
     { account: { available: true, status: "signed-out" }, signOutState: "finishing" },
   ],
   [
@@ -593,7 +634,7 @@ it.each([
     {},
     { deployments: [], personalSetup: null, selectedDeploymentId: null },
   ],
-  ["this computer being removed", { heldLogin: null }, {}],
+  ["this computer being removed", { heldAccount: null }, {}],
   ["Opensteer moving to another main computer", { authorityKey: "the-other-host" }, {}],
 ] as const)("takes saved tasks off the screen at once on %s", async (_, row, rest) => {
   const mac = desktop();
@@ -623,24 +664,10 @@ it("opens an Opensteer on another computer on its saved tasks too, until this Ma
   const opened = await mac.open(mac.at("attaching", elsewhere, none));
   await opened.shows(mac.title);
   opened.drawn.length = 0;
-  opened.emit(mac.at("attaching", { ...elsewhere, heldLogin: null }, none));
+  opened.emit(mac.at("attaching", { ...elsewhere, heldAccount: null }, none));
   expect(opened.container.textContent).not.toContain(mac.title);
   await opened.shows("Opening Opensteer");
   expect(saved(opened.drawn, mac.title)).toEqual([]);
-});
-
-it("erases everything saved once signed out, so the next sign-in starts with nothing", async () => {
-  const mac = desktop();
-  await mac.usedBefore();
-  const opened = await mac.open(
-    mac.at("starting", { heldLogin: null }, { account: { available: true, status: "signed-out" } }),
-  );
-  await vi.waitFor(async () => expect(await savedCount()).toBe(0), 4_000);
-  expect(saved(opened.drawn, mac.title)).toEqual([]);
-  opened.close();
-  const again = await mac.open(mac.at("starting", { heldLogin: "login-2" }));
-  await mac.goLive(again, { heldLogin: "login-2" });
-  expect(saved(again.drawn, mac.title)).toEqual([]);
 });
 
 it("shows nothing saved again once the Host said this Mac lost access, even if erasing it failed", async () => {

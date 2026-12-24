@@ -23,8 +23,20 @@ import {
   dropOtherCheckpointFormats,
   indexedDbCheckpointStorage,
   keepCheckpointSession,
-  type ClientLogin,
 } from "./personal-checkpoint-storage.js";
+
+/**
+ * The Opensteer account the desktop app uses this Host under, which its own session doesn't tell: on
+ * the Mac it runs on, that session outlives whoever is signed in. All a client saves or queues is
+ * kept under the account, and is shown, saved and sent only while the app still names that one, so
+ * another account never meets it and the same one finds it again.
+ */
+export interface ClientAccount {
+  /** Its stable id, or null while the app can't say whose it is: nothing kept is shown or sent. */
+  readonly id: string | null;
+  /** Whether the app still says so, at this moment. */
+  readonly stands: () => boolean;
+}
 
 export interface BrowserHostClientOptions {
   readonly desktopMedia?: boolean;
@@ -38,8 +50,8 @@ export interface BrowserHostClientOptions {
   /** The Desktop renderer attaches to a selected Deployment rather than to the
    * origin that served this bundle. */
   readonly baseUrl?: string;
-  /** The desktop app's login this client is made under. A browser has only the Host's session. */
-  readonly login?: ClientLogin;
+  /** Absent in a browser, and for a Host no account has: its session tells people apart. */
+  readonly account?: ClientAccount;
   /** Settles once the Host may be asked anything; the socket opens after it. */
   readonly prepareSocket?: HttpHostClientOptions["prepareSocket"];
   readonly fetch?: typeof globalThis.fetch;
@@ -65,21 +77,17 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     if (key.startsWith("opensteer.personal-stream.v")) window.sessionStorage.removeItem(key);
   void dropOtherCheckpointFormats(personalCacheFormat, origin);
   // Saved private state is kept and read only under the session the Host last confirmed here.
-  const { login } = options;
-  const session = checkpointSessionMarker(origin, Date.now, login);
-  // Before the app named its logins, a message waited under the session alone. The first login
-  // named since takes those over; a sign-out in between forgets that session, and them with it.
-  const adoptsUnnamed = login
-    ? login.name !== null && checkpointSessionMarker(origin).holds()
-    : true;
+  const { account } = options;
+  // Each account has a copy of its own, of this very Host: another may come up at its address.
+  const place = account?.id ? [origin, account.id, options.authorityKey].join("#") : origin;
+  const session = checkpointSessionMarker(place, Date.now, account?.stands);
   const savedState =
-    typeof indexedDB === "undefined"
+    typeof indexedDB === "undefined" || account?.id === null
       ? undefined
       : indexedDbCheckpointStorage(
-          checkpointDatabaseName(personalCacheFormat, origin),
+          checkpointDatabaseName(personalCacheFormat, place),
           session.current,
           session.holds,
-          login?.name,
         );
   const streamCache = savedState === undefined ? undefined : createPersonalStreamCache(savedState);
   const client = new HttpHostClient({
@@ -87,7 +95,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     ...(options.desktopMedia ? { desktopMedia: true } : {}),
     ...(options.presentation ? { presentation: options.presentation } : {}),
     clientScope: () => {
-      if (login && !login.stands()) return null;
+      if (account && !account.stands()) return null;
       const snapshot = client.getSnapshot();
       return snapshot.deploymentId && snapshot.user && snapshot.sessionId
         ? {
@@ -95,7 +103,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
             deploymentId: snapshot.deploymentId,
             viewerId: snapshot.user.id,
             loginId: clientLoginId(snapshot.sessionId),
-            ...(login ? { accountLoginId: login.name ?? "none" } : {}),
+            ...(account?.id ? { accountLoginId: account.id } : {}),
           }
         : null;
     },
@@ -107,7 +115,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     baseUrl,
     ...(streamCache ? { streamCache, savedStart: "immediate" as const } : {}),
     ...(options.prepareSocket ? { prepareSocket: options.prepareSocket } : {}),
-    ...(options.fetch ? { fetch: whileStanding(login, options.fetch) } : {}),
+    ...(options.fetch ? { fetch: whileStanding(account, options.fetch) } : {}),
     ...(options.pacedUploads ? { pacedUploads: true } : {}),
     ...(options.realtimeLiveness ? { realtimeLiveness: options.realtimeLiveness } : {}),
     lifecycle: options.lifecycle ?? browserClientLifecycle(),
@@ -119,7 +127,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     viewerPlatform: /Mac|iPhone|iPad|iPod/u.test(navigator.platform) ? "mac" : "pc",
     origin: { app: desktopBridge() ? "desktop" : "web", device: browserDevice() },
     ...(options.webSocketFactory
-      ? { webSocketFactory: whileStanding(login, options.webSocketFactory) }
+      ? { webSocketFactory: whileStanding(account, options.webSocketFactory) }
       : {}),
   });
   if (options.openMediaPort) {
@@ -130,20 +138,20 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     disposeWebMediaViewer(client);
     baseDispose();
   };
-  initializeBrowserMessageOutbox(client, undefined, adoptsUnnamed);
-  keepCheckpointSession(client, session, savedState);
+  initializeBrowserMessageOutbox(client);
+  if (account?.id !== null) keepCheckpointSession(client, session, savedState);
   window.addEventListener("pagehide", () => client.flushSavedState());
   void client.load().catch(() => undefined);
   return client;
 }
 
-/** As when a connection drops, nothing leaves for a login the app no longer names. */
+/** As when a connection drops, nothing leaves for an account the app no longer names. */
 function whileStanding<Args extends unknown[], Result>(
-  login: ClientLogin | undefined,
+  account: ClientAccount | undefined,
   send: (...args: Args) => Result,
 ): (...args: Args) => Result {
   return (...args) => {
-    if (login && !login.stands()) throw new HostTransportError("unreachable");
+    if (account && !account.stands()) throw new HostTransportError("unreachable");
     return send(...args);
   };
 }

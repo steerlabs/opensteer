@@ -1,13 +1,8 @@
 import { hostKeyFingerprint, type HostCapability } from "@opensteer/deployment-authority";
 import type { DeploymentId } from "@opensteer/core";
 import type { DesktopDeploymentSummary } from "@opensteer/protocol/desktop";
-import {
-  describeConnectionAccess,
-  usesHostNativeOAuth,
-  type DeploymentCatalogStore,
-  type DeploymentConnection,
-  type LocalHostRuntime,
-} from "@opensteer/client/connections";
+import { describeConnectionAccess, type LocalHostRuntime } from "@opensteer/client/connections";
+import type { DeploymentCatalogStore } from "@opensteer/client/connections";
 import type {
   PersonalHostRuntimeRecord,
   PersonalHostRuntimeSource,
@@ -30,11 +25,6 @@ export interface DeploymentAccessCatalogDeployment extends DesktopDeploymentSumm
   readonly mainComputerAsleep?: boolean;
   /** True when the Account listing says the person signed out on the main computer. */
   readonly mainComputerSignedOut?: boolean;
-  /**
-   * The login held for a Home that signs people in itself, as it is when asked: a sign-out changes
-   * it without changing the catalog. Absent for a Home signed in to any other way.
-   */
-  readonly hostLogin?: () => string | null;
   /** The attachment key, or null for a row with no live route. */
   readonly key: string | null;
   readonly source: "account" | "manual" | "this-device";
@@ -53,19 +43,15 @@ export interface CatalogProjection {
  */
 export class DesktopAccessProjection {
   readonly #catalog: Pick<DeploymentCatalogStore, "load">;
-  readonly #hostLogin: (connection: DeploymentConnection) => string | null;
   readonly #localRuntime: PersonalHostRuntimeSource;
   readonly #supervisedDeploymentId: () => Promise<DeploymentId | null>;
 
   constructor(options: {
     readonly catalog: Pick<DeploymentCatalogStore, "load">;
-    /** The login held for a Home that signs people in itself. */
-    readonly hostLogin?: (connection: DeploymentConnection) => string | null;
     readonly localRuntime: PersonalHostRuntimeSource;
     readonly supervisedDeploymentId: () => Promise<DeploymentId | null>;
   }) {
     this.#catalog = options.catalog;
-    this.#hostLogin = options.hostLogin ?? (() => null);
     this.#localRuntime = options.localRuntime;
     this.#supervisedDeploymentId = options.supervisedDeploymentId;
   }
@@ -99,9 +85,6 @@ export class DesktopAccessProjection {
           canonicalOrigin: document.canonicalOrigin,
           hasAccountConnectRoute: fromAccount && facts.hasSignedRoute,
           hasVerifiedAccountRoute: fromAccount && facts.hasVerifiedRoute,
-          ...(!onThisComputer && usesHostNativeOAuth(connection)
-            ? { hostLogin: () => this.#hostLogin(connection) }
-            : {}),
           ...(facts.mainComputerAsleep ? { mainComputerAsleep: true } : {}),
           ...(facts.mainComputerSignedOut ? { mainComputerSignedOut: true } : {}),
           id: document.deploymentId,

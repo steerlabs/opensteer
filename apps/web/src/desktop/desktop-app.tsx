@@ -68,7 +68,6 @@ import {
 } from "./desktop-deployment-selection.js";
 import { PopUpProvider } from "../components/pop-up.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
-import { forgetSavedState } from "../host/personal-checkpoint-storage.js";
 import { HostAdmission } from "./host-admission.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
 import { disposeMessageOutbox, type HttpHostClient } from "@opensteer/client/host";
@@ -167,14 +166,14 @@ export function desktopHostTransportIdentity(
 }
 
 /**
- * The login main names for the open Deployment, as this Host: what a client is made under. Null
- * while main names none, and undefined from a main that predates saying so.
+ * What a client is made for: the open Deployment, as this Host, and the account main names there.
+ * Null while main can't say whose it is, and undefined where no account has it.
  */
-function loginOf(snapshot: DeploymentAccessSnapshot | null): string | null | undefined {
+function clientFor(snapshot: DeploymentAccessSnapshot | null): string | null | undefined {
   const open = snapshot?.deployments.find(({ id }) => id === snapshot.selectedDeploymentId);
-  return open?.heldLogin
-    ? JSON.stringify([open.id, open.canonicalOrigin, open.authorityKey, open.heldLogin])
-    : open?.heldLogin;
+  return open?.heldAccount
+    ? JSON.stringify([open.id, open.canonicalOrigin, open.authorityKey, open.heldAccount])
+    : open?.heldAccount;
 }
 
 /** Whether what was saved is on screen: still being read, there, or nothing to show. */
@@ -352,10 +351,11 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       admitted: admits ? hostTransportIdentity : null,
       client: slot.admitted === null ? slot.client : slot.client + 1,
     });
-  const login = loginOf(snapshot);
+  const wanted = clientFor(snapshot);
+  const heldAccount = selectedConnection?.heldAccount;
   const admitted = slot.admitted === hostTransportIdentity;
-  const opens = admitted || (slot.admitted === null && Boolean(login));
-  // One client is made under one login, and ends the moment main names another, or none.
+  const opens = admitted || (slot.admitted === null && Boolean(wanted));
+  // A client is made for one account, and ends the moment main names another, or none.
   const opened = useMemo(() => {
     if (!selected || passkeyMode === null || !opens) return null;
     const deploymentId = DeploymentIdSchema.parse(selected.id);
@@ -370,13 +370,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       },
       admission,
     );
-    const hostFetch = createDesktopHostFetch(
-      bridge,
-      selected.canonicalOrigin,
-      deploymentId,
-      undefined,
-      selectedConnection?.heldLogin,
-    );
+    const hostFetch = createDesktopHostFetch(bridge, selected.canonicalOrigin, deploymentId);
     const openSocket = createDesktopHostWebSocketFactory(
       bridge,
       selected.canonicalOrigin,
@@ -384,9 +378,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     );
     const client = createBrowserHostClient({
       desktopMedia: true,
-      ...(login === undefined
+      ...(heldAccount === undefined
         ? {}
-        : { login: { name: login, stands: () => loginOf(latest.current) === login } }),
+        : { account: { id: heldAccount, stands: () => clientFor(latest.current) === wanted } }),
       ...(admission ? { prepareSocket: () => admission.admitted } : {}),
       ...(selectedConnection?.authorityKey
         ? { authorityKey: selectedConnection.authorityKey }
@@ -445,9 +439,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       admission,
       client,
       // The app stays mounted while its client does, whichever address the Host came up at.
-      key: `${selected.id}:${selected.activeOrigin}:${login ?? ""}`,
+      key: `${selected.id}:${selected.activeOrigin}:${wanted ?? ""}`,
     };
-  }, [slot.client, opens, bridge, login, passkeyMode]);
+  }, [slot.client, opens, bridge, wanted, passkeyMode]);
   const hostClient = opened?.client ?? null;
   // Main has attached it: its connection may speak for the Home, on a gate as in the app.
   const attachedClient = admitted ? hostClient : null;
@@ -458,16 +452,10 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
   const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
-  const savedState = useSavedState(hostClient, !everReady && Boolean(login));
+  const savedState = useSavedState(hostClient, !everReady && Boolean(wanted));
   useEffect(() => {
     if (hostClient) void loadSignedInApp().catch(() => undefined);
   }, [hostClient]);
-  // Signed out, nothing saved under any login outlives it, a sign-out finished at launch included.
-  const signedOut =
-    snapshot !== null && snapshot.account.available && snapshot.account.status === "signed-out";
-  useEffect(() => {
-    if (signedOut) void forgetSavedState().catch(() => undefined);
-  }, [signedOut]);
   const selectedAsleep = selectedConnection?.mainComputerAsleep === true;
   const selectedSignedOut = selectedConnection?.mainComputerSignedOut === true;
   const appliedAsleepRef = useRef<{

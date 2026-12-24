@@ -64,11 +64,6 @@ interface AccountPort {
   /** Opens the waiting sign-in in the browser again. */
   reopenSignIn?(): Promise<void>;
   currentState(): Promise<DesktopAccountAuthState>;
-  /**
-   * This sign-in, apart from any before it by the same person, and the same one through confirming
-   * it's them; null while nobody is signed in.
-   */
-  loginId?(): string | null;
   signOut(): Promise<DesktopAccountAuthState>;
   /**
    * Whether the last sign-out left the account's saved credential on disk, so a relaunch
@@ -302,6 +297,8 @@ export class DeploymentAccessService {
   #stagedPersonal: DesktopPersonalDeploymentStatus | null = null;
   #publishingSuspended = false;
   #publishPending = false;
+  /** Who last signed in here since the app opened, until they sign out. */
+  #person: AccountIdentity | null = null;
   #personalLink: DesktopPersonalAccountLinkStatus = unavailablePersonalAccountLink();
   readonly #probes = new Map<
     string,
@@ -401,6 +398,7 @@ export class DeploymentAccessService {
         const previous = this.#account;
         this.#account = accountState(state);
         if (this.#account.status === "signed-in") this.#signOutIncomplete = false;
+        this.#followPerson();
         // A list read for the account before says nothing about this one.
         if (this.#account.status !== "signed-in" || !sameSignedInAccount(previous, this.#account))
           this.#forgetAccountList();
@@ -516,6 +514,7 @@ export class DeploymentAccessService {
       this.#loadSignOutIntent(),
     ]);
     this.#account = accountState(account);
+    this.#followPerson();
     // A Sign out that didn't finish before this launch is finished first, before any pass of
     // the reconciler could start what it stopped: its suspension is held until it is settled.
     if (this.#signOutInterrupted()) this.#interruptedSignOut = await this.#suspendAccountWork();
@@ -590,14 +589,13 @@ export class DeploymentAccessService {
             accountOwner: _accountOwner,
             hasAccountConnectRoute: _hasAccountConnectRoute,
             hasVerifiedAccountRoute: _hasVerifiedAccountRoute,
-            hostLogin: _hostLogin,
             key: _key,
             ...publicDeployment
           } = deployment;
           return {
             ...publicDeployment,
             attachmentKey: deployment.key,
-            heldLogin: this.#heldLogin(deployment),
+            heldAccount: this.#heldAccount(deployment),
             availableActions: this.#connectionActions(deployment.id, info),
             failure: connection.failure,
             status: connection.status,
@@ -986,6 +984,7 @@ export class DeploymentAccessService {
    */
   async #finishAccountSignOut(parked: string | null): Promise<DesktopAccountAuthState> {
     let state: DesktopAccountAuthState;
+    this.#person = null;
     try {
       state = await this.#ports.account.signOut();
       this.#signOutIncomplete = this.#ports.account.credentialRetained?.() === true;
@@ -994,7 +993,10 @@ export class DeploymentAccessService {
       // account was dropped: still signed out, and the sign-out stays pending for a retry or
       // the next launch. Only one the account came back from is undone.
       this.#signOutIncomplete = this.#account.status !== "signed-in";
-      if (!this.#signOutIncomplete) await this.#settleSignOut(parked);
+      if (!this.#signOutIncomplete) {
+        this.#followPerson();
+        await this.#settleSignOut(parked);
+      }
       throw error;
     }
     // Until the saved credential is gone, a relaunch would restore the account and read as it
@@ -1821,48 +1823,46 @@ export class DeploymentAccessService {
   };
 
   /**
-   * The login this computer holds for the Opensteer it has open. A window shows what it saved
-   * before that Opensteer answers only while this vouches for it, so anything short of certain is
-   * null: nobody signed in, a Sign out not finished, an Opensteer that isn't the signed-in
-   * account's or is moving, and a computer removed from it, confirming that it wasn't, or asked to
-   * sign in to it again. Each sign-in is another login, so nothing made under one is ever shown,
-   * saved or sent under another.
+   * The account the open Opensteer is used under here, by its stable id. A window keeps what it
+   * saves and queues under it, so another account never meets it and the same one finds it again.
+   * Null, which shows and sends nothing kept, while main can't say: nobody has signed in, a Sign
+   * out isn't finished, this Mac's Opensteer is another account's or its marks can't be read, it
+   * is moving, or this computer was removed from it or may have been. Undefined for an Opensteer that no
+   * account has: its own session is all there is to tell people apart.
    */
-  #heldLogin(deployment: DeploymentAccessCatalogDeployment): string | null {
-    if (deployment.id !== this.#selectedDeployment()?.id) return null;
+  #heldAccount(deployment: DeploymentAccessCatalogDeployment): string | null | undefined {
+    const { accountOwner: owner, id, onThisComputer } = deployment;
+    if (!this.#ports.account.available || !(onThisComputer || owner)) return undefined;
+    const who = this.#person;
     if (
-      this.#operation?.kind === "sign-out-of-app" ||
-      this.#signOutIncomplete ||
-      this.#signOutInterrupted() ||
+      !who ||
+      id !== this.#selectedDeployment()?.id ||
+      this.#signingOut() ||
       this.#ports.moves?.move()
     )
       return null;
-    // Only a development build has no account to sign in to.
-    const needsAccount = this.#ports.account.available;
-    // Confirming it's them, the person is still signed in as themselves.
-    const { issuer, status, subject } = this.#account;
-    const who =
-      (status === "signed-in" || status === "authorizing") && issuer && subject
-        ? { issuer, subject }
-        : null;
-    const account = who ? (this.#ports.account.loginId?.() ?? null) : null;
-    if (needsAccount && !account) return null;
-    if (deployment.onThisComputer) {
-      const facts = { ...this.#mainComputerFacts(), account: who && { ...who, email: null } };
-      const { here } = mainComputerStanding(facts);
-      const ours = !needsAccount || here === "main" || here === "unlinked";
-      return ours ? (account ?? withoutAccount) : null;
+    if (onThisComputer) {
+      const account = { ...who, email: null };
+      const { here } = mainComputerStanding({ ...this.#mainComputerFacts(), account });
+      return here === "main" || here === "unlinked" || here === "unknown" ? who.subject : null;
     }
-    if (
-      this.#refusedSignIns?.has(deployment.id) !== false ||
-      this.#ports.devices.signInDoubted?.(deployment.id)
-    )
-      return null;
-    const owner = deployment.accountOwner;
-    if (owner && !(who && sameIdentity(owner, who))) return null;
-    const host = deployment.hostLogin?.() ?? null;
-    if (deployment.hostLogin && !host) return null;
-    return host ? JSON.stringify([account, host]) : (account ?? withoutAccount);
+    const stands =
+      this.#refusedSignIns?.has(id) === false && !this.#ports.devices.signInDoubted?.(id);
+    return stands && owner && sameIdentity(owner, who) ? who.subject : null;
+  }
+
+  /** A sign-in that ended on its own is no sign-out: the window it left open is still theirs. */
+  #followPerson(): void {
+    this.#person = accountIdentity(this.#account) ?? this.#person;
+  }
+
+  /** A Sign out is under way here, or one began and never finished. */
+  #signingOut(): boolean {
+    return (
+      this.#operation?.kind === "sign-out-of-app" ||
+      this.#signOutIncomplete ||
+      this.#signOutInterrupted()
+    );
   }
 
   /**
@@ -1876,12 +1876,6 @@ export class DeploymentAccessService {
       this.#publish();
     }
     void this.#reloadJoined();
-  }
-
-  /** The login held for a Deployment right now, as a snapshot taken now would say it. */
-  heldLogin(deploymentId: string): string | null {
-    const open = this.#selectedDeployment();
-    return open?.id === deploymentId ? this.#heldLogin(open) : null;
   }
 
   /**
@@ -2338,9 +2332,6 @@ export class DeploymentAccessService {
     if (this.#disposed) throw new Error("Deployment access service is disposed.");
   }
 }
-
-/** The login of a development build, which has no account to sign in to. */
-const withoutAccount = "without-account";
 
 /** How long a foreground request waits for the one running before it is refused. */
 const foregroundTurnWaitMilliseconds = 2 * 60_000;

@@ -1,5 +1,6 @@
 import { discardAllStagedFiles } from "../attachments/use-staged-attachments.js";
 import { composerDrafts } from "../composer-drafts.js";
+import { forgetSavedState } from "../../host/personal-checkpoint-storage.js";
 import { createContext, use, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { Dialog, DialogFacts, type DialogFact, type DialogQuestion } from "../dialog.js";
@@ -98,11 +99,16 @@ function sameMemberships(before: Memberships, after: Memberships) {
   );
 }
 
-/** What Opensteer kept in this app for the person signing out: drafts, files, a setup begun. */
-export function clearLocalDraftsAndSetup(): Promise<void> {
+/**
+ * What Opensteer kept in this app for the person signing out: drafts, files, a setup begun, and
+ * the copy of their tasks it opens on. A message still waiting to be sent stays, for their return.
+ */
+export async function clearLocalDraftsAndSetup(): Promise<void> {
   forgetAddThisMac();
   discardAllStagedFiles();
-  return composerDrafts.clearAll().catch(() => {});
+  await Promise.all(
+    [composerDrafts.clearAll(), forgetSavedState()].map((done) => done.catch(() => {})),
+  );
 }
 
 /**
