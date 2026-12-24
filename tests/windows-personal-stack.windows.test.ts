@@ -540,10 +540,10 @@ describe("the personal stack from source", () => {
       page.kind === "page" ? page.items.find((item) => item.kind === "plugin") : null;
     if (published?.kind !== "plugin") throw new Error("The task never published its plugin");
     const pluginId = published.pluginId;
-    expect(await rpc("plugins.get", { pluginId })).toMatchObject({
-      plugin: { name: "Greeting" },
-      server: { kind: "start", installations: [{ state: "running" }] },
-    });
+    const { plugin } = await rpc("plugins.get", { pluginId });
+    expect(plugin.name).toBe("Greeting");
+    expect(plugin.server?.kind).toBe("start");
+    expect(plugin.server?.installations.map(({ state }) => state)).toEqual(["running"]);
     expect((await rpc("tabs.state", {})).tabs).toEqual([]);
 
     // The page is reached through the Host, which tunnels to the Runner's loopback server.
