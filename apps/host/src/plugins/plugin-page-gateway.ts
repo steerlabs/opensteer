@@ -109,8 +109,8 @@ export { appAddressUnavailableReason, pluginNoPageReason, pluginOffReason };
 /**
  * Whether a request is the app gateway's, to serve or refuse, before any of the Home's own routes
  * see it: on a Home with an app host suffix, that is everything addressed under the suffix. The
- * Connect edge's header counts only on a Mac Home, the one place a Connect route reaches; on a
- * networked Home any process on the machine could send it, so it is ignored there.
+ * Connect edge's header counts only on a Mac's Home and a Cloud Computer's, where a Connect route
+ * reaches; on any other networked Home it is ignored.
  */
 export function hasAppAuthority(
   headers: IncomingHttpHeaders,

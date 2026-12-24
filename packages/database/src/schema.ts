@@ -133,6 +133,7 @@ import type {
   TriggerScriptEvent,
   TriggerSource,
 } from "@opensteer/triggers";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { ColumnType, Generated, Selectable } from "kysely";
 import type {
   ClientChangesTable,
@@ -153,6 +154,8 @@ export type NullableTimestamp = ColumnType<
   Date | string | null
 >;
 export type JsonColumn<T> = ColumnType<T, T, T>;
+
+export type MainComputerStayed = NonNullable<MainComputerStatus["stayed"]>;
 
 export interface DeploymentTable {
   id: DeploymentId;
@@ -205,6 +208,8 @@ export interface MainComputerTable {
   backupStartedAt: NullableTimestamp;
   /** The move this Home started, step by step (`MainComputerChangeRecord`). */
   change: JsonColumn<Record<string, unknown>> | null;
+  /** Why the last move ended by itself; null after any other, and once a new one starts. */
+  stayed: Generated<MainComputerStayed | null>;
   /** Durable pending completion written by `deployment-transfer adopt` until the Account confirms. */
   pendingCompletionTransferId: Generated<string | null>;
   pendingCompletionToken: Generated<string | null>;

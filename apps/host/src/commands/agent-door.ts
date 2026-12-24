@@ -38,6 +38,7 @@ export const agentAutomationTypes: ReadonlySet<CommandType> = new Set([
   "trigger.create",
   "trigger.update",
   "trigger.status.set",
+  "trigger.reschedule",
   "trigger.run",
   "trigger.cancel",
   "trigger.secrets.set",
@@ -76,6 +77,8 @@ export type AgentThreads = Pick<
   | "move"
   | "configure"
   | "interrupt"
+  | "stopBackgroundWork"
+  | "recheckThreadStop"
   | "stopTask"
 >;
 
@@ -100,6 +103,8 @@ const agentThreadTypes: ReadonlySet<CommandType> = new Set([
   "thread.input.move",
   "thread.execution.update",
   "run.interrupt",
+  "thread.stop.recheck",
+  "thread.backgroundWork.stop",
   "thread.stop",
 ]);
 
@@ -202,6 +207,14 @@ async function threadCommand(
   door: CommandAuthority,
 ) {
   switch (command.type) {
+    case "thread.stop.recheck":
+      return {
+        type: command.type,
+        ...(await threads.recheckThreadStop(agent, command, AbortSignal.timeout(35_000))),
+      };
+    case "thread.backgroundWork.stop":
+      await threads.stopBackgroundWork(agent, command, door);
+      return { type: command.type };
     case "thread.stop":
       return { type: command.type, ...(await threads.stopTask(agent, command, door)) };
     case "thread.start":

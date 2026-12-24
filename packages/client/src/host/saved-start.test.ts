@@ -387,7 +387,10 @@ function warmClient(
     socket: MockPersonalSocket,
     attach: Extract<ScopedClientMessage, { type: "client.attach" }>,
   ) => void,
-  options: Pick<HttpHostClientOptions, "savedStart" | "cacheDeploymentId" | "prepareSocket"> = {},
+  options: Pick<
+    HttpHostClientOptions,
+    "authorizationHeader" | "savedStart" | "cacheDeploymentId" | "prepareSocket"
+  > = {},
 ) {
   const reads: string[] = [];
   const order: string[] = [];
@@ -1066,6 +1069,27 @@ test("a stalled saved read never holds a task's subscription on a healthy socket
 });
 
 const immediate = { savedStart: "immediate", cacheDeploymentId: deploymentId } as const;
+
+test.each([
+  ["a browser's cookie goes by itself", undefined, true],
+  ["a phone waits for its verified header", () => null, false],
+] as const)(
+  "after a saved start, a tab's picture: %s",
+  async (_name, authorizationHeader, shown) => {
+    const { cache } = await savedCache();
+    const { client } = warmClient(cache, () => {}, {
+      ...immediate,
+      ...(authorizationHeader ? { authorizationHeader } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(client.getSnapshot().deploymentId).toBe(deploymentId));
+      const picture = client.tabPreviewSource(createId("tab"), { ref: "r", width: 10, height: 10 });
+      expect(picture !== null).toBe(shown);
+    } finally {
+      client.dispose();
+    }
+  },
+);
 
 test("a login-bound start shows the shell and observed details without opening a socket or reading the Host", async () => {
   const { cache } = await savedCache();

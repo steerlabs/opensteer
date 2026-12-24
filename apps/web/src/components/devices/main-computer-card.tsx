@@ -1,12 +1,13 @@
-import { DeviceIdSchema } from "@opensteer/core";
 import {
   computerGlyph,
   hostsDeployment,
+  mainComputerChangeCommand,
   mainComputerChangeConsequences,
   mainComputerChoiceName,
   mainComputerChoices,
   mainComputerHold,
   mainComputerMovedLine,
+  mainComputerStayedLine,
   mainComputerWords,
   waitingCloudComputer,
   type DeviceScreenRow,
@@ -63,6 +64,7 @@ export function MainComputerCard({
   // Only a main computer the Opensteer account manages can be changed: the Home says so by
   // publishing its status.
   const changeable = snapshot.mainComputer !== undefined;
+  const stayed = mainComputerStayedLine(snapshot.mainComputer);
   const body = <DeviceRowContents row={row} main={main} />;
   return (
     <section aria-labelledby="devices-main-lead devices-main-title" className="devices-main">
@@ -85,6 +87,11 @@ export function MainComputerCard({
         ) : null}
       </div>
       <CloudComputerReadyStatus />
+      {stayed ? (
+        <p className="settings-footnote" role="status">
+          {stayed}
+        </p>
+      ) : null}
       {changing ? (
         <ChangeMainComputerDialog
           from={main.name}
@@ -380,6 +387,7 @@ export function ChangeMainComputerDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const choices = mainComputerChoices({
+    devices: work?.devices,
     machines: snapshot.machines,
     mainMachineId,
     onCloudComputer,
@@ -400,15 +408,7 @@ export function ChangeMainComputerDialog({
     void act(
       hostClient,
       { label: "move Opensteer", done: "moved", happened: "Opensteer started moving" },
-      () =>
-        hostClient.dispatch({
-          idempotencyKey: mutationIdempotencyKey("main-computer-change"),
-          type: "mainComputer.change.start",
-          target:
-            sent.kind === "device"
-              ? { kind: "device", deviceId: DeviceIdSchema.parse(sent.deviceId) }
-              : sent,
-        }),
+      () => hostClient.dispatch(mainComputerChangeCommand(sent)),
     )
       .then(() => onClose())
       .catch((reason: unknown) => setError(failureWords(reason)))

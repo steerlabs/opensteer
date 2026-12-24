@@ -29,7 +29,7 @@ import { color, radius, space, type } from "../theme.js";
 import { useConversationLinks, type LinkAction } from "../thread/link-context.js";
 import { monoFontFamily } from "../ui/primitives.js";
 import { AssetImage } from "./asset-image.js";
-import { prepareMarkdown } from "./prepare-markdown.js";
+import { createMarkdownPreparer } from "./prepare-markdown.js";
 import { useReferenceNavigation } from "./reference-context.js";
 import { TextLines } from "./text-lines.js";
 import { useMarkdownLinks } from "./use-markdown-links.js";
@@ -208,15 +208,16 @@ export const Markdown = memo(function Markdown(props: {
 
   const allowInternalLinks = navigation !== null;
 
-  const prepared = useMemo(
+  const prepare = useMemo(
     () =>
-      prepareMarkdown(props.text, {
+      createMarkdownPreparer({
         allowInternalLinks,
         hasTranscriptImages,
         streaming,
       }),
-    [allowInternalLinks, hasTranscriptImages, props.text, streaming],
+    [allowInternalLinks, hasTranscriptImages, streaming],
   );
+  const prepared = useMemo(() => prepare(props.text), [prepare, props.text]);
 
   const [nativeLinks, setNativeLinks] = useState<readonly MarkdownLinkOccurrence[]>([]);
   const handleLinksChange = useCallback((links: MarkdownLinkOccurrence[]) => {

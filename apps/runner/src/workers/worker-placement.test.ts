@@ -1347,6 +1347,30 @@ it("caps even a worker whose runs look very small", async () => {
   await f.pool.shutdown();
 });
 
+it("joins refused SSH cleanup on shutdown while local fallback proceeds", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const cleanup = Promise.withResolvers<{ empty: boolean; oom: boolean }>();
+  f.close.mockReturnValueOnce(cleanup.promise);
+  f.start.mockImplementationOnce(() => {
+    f.available.mockReturnValue(8 * allowance);
+    return { ready: Promise.reject(new Error("refused")), close: f.close, wrap: f.input.contain };
+  });
+  const placing = f.place();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await placing).toBeUndefined();
+  expect(f.close).toHaveBeenCalledOnce();
+  const done = vi.fn();
+  const closing = f.pool.shutdown().then(done);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.client.release).not.toHaveBeenCalled();
+  expect(done).not.toHaveBeenCalled();
+  cleanup.resolve({ empty: true, oom: false });
+  await closing;
+  expect(f.close).toHaveBeenCalledOnce();
+  expect(f.client.release).toHaveBeenCalledOnce();
+});
+
 it("syncs the marker during SSH startup and forgets it if the handshake then fails", async (t) => {
   const records = await mkdtemp(join(tmpdir(), "runner-marker-"));
   t.onTestFinished(() => rm(records, { force: true, recursive: true }));
@@ -2346,5 +2370,80 @@ it("preserves an order failure across queue handoff while the successor's worker
     "run.placement",
     expect.objectContaining({ outcome: "fallback", reason: "worker-limit" }),
   );
+  await f.pool.shutdown();
+});
+
+it("shares one PCC socket check per interval across many unresolved releases and stops on resolution or shutdown", async () => {
+  vi.useFakeTimers();
+  await onLinux(async ({ socket, local }) => {
+    const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const runIds = ids.map(() => createId("run"));
+    await mkdir(local, { recursive: true });
+    for (let i = 0; i < ids.length; i++) {
+      await writeFile(join(local, [ids[i], runIds[i], 1, createId("thread")].join(".")), "");
+    }
+    const pool = WorkerPlacement.onComputer("runner")!;
+    const canPlace = vi.spyOn(pool, "canPlace", "get");
+    const list = vi.spyOn(PccClient.prototype, "list").mockResolvedValue([]);
+    const release = vi
+      .spyOn(PccClient.prototype, "release")
+      .mockImplementation(async (id) =>
+        id === ids[0] ? { state: "released", accessClosed: true } : { state: "released" },
+      );
+    const proofs = new Map<string, Promise<void>>();
+    try {
+      await pool.sweep((attempt, proof) => {
+        proofs.set(attempt.runId, proof);
+      });
+      // Five pending retries (four markers + deferred listing) share one check per 2 s tick.
+      canPlace.mockClear();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(canPlace).toHaveBeenCalledTimes(5);
+      expect(release).not.toHaveBeenCalled();
+
+      // Socket returns: all four releases + list attempt once; ids[0] resolves and removes its marker,
+      // while the remaining three keep their independent backoffs.
+      await writeFile(socket, "");
+      canPlace.mockClear();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(canPlace).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(4);
+      await proofs.get(runIds[0]!);
+      expect(await readdir(local)).toHaveLength(3);
+
+      // Next 2 s tick retries only the three still-unproven releases with one shared socket check.
+      release.mockResolvedValue({ state: "released", accessClosed: true });
+      canPlace.mockClear();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(canPlace).toHaveBeenCalledTimes(1);
+      await Promise.all(proofs.values());
+      expect(await readdir(local)).toEqual([]);
+
+      // Once all releases and listing resolve, zero further socket checks run.
+      canPlace.mockClear();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(canPlace).not.toHaveBeenCalled();
+    } finally {
+      await pool.shutdown();
+    }
+  });
+});
+
+it("does not stall unproven release recovery when the wall clock jumps backwards", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const run = await f.place();
+  f.close.mockResolvedValueOnce({ empty: false, oom: false });
+  const release = vi.mocked(f.client.release).mockResolvedValue({ state: "released" });
+  const { unproven } = await run!.finish(false);
+  expect(release).toHaveBeenCalledTimes(1);
+
+  // Set the wall clock back one hour; monotonic backoff must still retry after 2 s.
+  vi.setSystemTime(Date.now() - 60 * 60_000);
+  release.mockResolvedValueOnce({ state: "released", accessClosed: true });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(release).toHaveBeenCalledTimes(2);
+  await unproven;
   await f.pool.shutdown();
 });

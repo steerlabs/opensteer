@@ -61,6 +61,8 @@ import { browserFrameFits, browserFrameLimits } from "./browser-frame-limits.js"
 export type CdpParameters = Readonly<Record<string, unknown>>;
 
 export interface CdpCommand {
+  /** Local only. Observe replacement inside the physical work tracked for this channel. */
+  readonly dispatchInput?: (send: () => Promise<unknown>) => Promise<unknown>;
   readonly method: string;
   readonly replyBudget?: JsonSizeBudget & { readonly maxImageBytes?: number | undefined };
   readonly scriptAttachmentId?: string;
@@ -2275,10 +2277,12 @@ export class SessionCdpRouter {
         );
       if (answerDialog && command.method === "Page.handleJavaScriptDialog")
         return answerDialog(attached.physicalTargetId, parameters ?? {});
-      return attached.channel.send(
-        command.method,
-        agentObjectGroups(parameters, attached.virtualSessionId),
-      );
+      const forward = () =>
+        attached.channel.send(
+          command.method,
+          agentObjectGroups(parameters, attached.virtualSessionId),
+        );
+      return command.dispatchInput ? command.dispatchInput(forward) : forward();
     };
     const tracked = () =>
       this.#trackPhysicalWork(state, () => this.#trackTargetWork(attached.physicalTargetId, send));

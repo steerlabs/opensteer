@@ -639,12 +639,16 @@ async function run(): Promise<void> {
       catalog = { ...catalog, revision: 4, selectedDeploymentId: null };
       await transport.selection();
       assert(!heldAttention!.destroyed, "A selection move cut a pinned read of another Home.");
-      heldAttention!.end('{"homeName":"Mac mini"}}');
+      heldAttention!.end('{"homeName":"Mac mini","needsYou":0,"unread":false}}');
       heldAttention = null;
       const pinned = z
         .strictObject({
           ok: z.literal(true),
-          data: z.strictObject({ homeName: z.literal("Mac mini") }),
+          data: z.strictObject({
+            homeName: z.literal("Mac mini"),
+            needsYou: z.literal(0),
+            unread: z.literal(false),
+          }),
         })
         .parse(await pinnedMidBody);
       cases.push({ case: "renderer-unselected-home-unaffected-by-selection-move", ...pinned });

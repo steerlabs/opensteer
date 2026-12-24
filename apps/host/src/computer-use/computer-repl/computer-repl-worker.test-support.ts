@@ -1,10 +1,9 @@
 import { parentPort, workerData } from "node:worker_threads";
 
 // Preloaded into a computer REPL worker. `workerData.preempted` maps a context
-// to `{afterPrints, ms, release?}`: after that context's print number
-// `afterPrints`, inside its slice, the thread sleeps off-CPU for `ms`, as a
-// thread preempted on a busy machine does. No guest code runs meanwhile. With a
-// `release` SharedArrayBuffer it also sleeps until the test stores 1 there.
+// to `{afterPrints, ms}`: after that context's print number `afterPrints`,
+// inside its slice, the thread sleeps off-CPU for `ms`, as a thread preempted
+// on a busy machine does. No guest code runs meanwhile.
 const data: unknown = workerData;
 const plans =
   typeof data === "object" && data !== null && "preempted" in data ? data.preempted : undefined;
@@ -32,13 +31,8 @@ if (port && typeof plans === "object" && plans !== null) {
         "ms" in plan &&
         plan.afterPrints === count &&
         typeof plan.ms === "number"
-      ) {
-        const started = performance.now();
-        if ("release" in plan && plan.release instanceof SharedArrayBuffer)
-          Atomics.wait(new Int32Array(plan.release), 0, 0, 10_000);
-        const remaining = plan.ms - (performance.now() - started);
-        if (remaining > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, remaining);
-      }
+      )
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, plan.ms);
       return;
     }
     post(message);
@@ -46,40 +40,24 @@ if (port && typeof plans === "object" && plans !== null) {
 }
 
 /**
- * Makes this worker a slow one. `cpuScale`: every microsecond of CPU this thread
- * spends counts `cpuScale` times, as the same work on a machine that many times
- * slower: the guest's own code and the Host's alike. `hostParseMs`: the Host's
- * JSON.parse (the guest has QuickJS's own) of a string over 64 KiB first spends
- * that much real CPU, as a Host slow to take in what a guest hands it.
+ * The entry of a slow worker: its CPU counts `cpuScale` times, and its clock runs `clockScale`
+ * times as fast, as where it gets that small a share of a processor. A worker copies the
+ * environment as it starts, so ask for this entry just before the service's first script.
  */
-export function slowThisThread(slowed: { cpuScale?: number; hostParseMs?: number }): void {
-  const realCpu = process.threadCpuUsage.bind(process);
-  const scale = slowed.cpuScale;
-  if (scale !== undefined)
-    process.threadCpuUsage = (previous?: NodeJS.CpuUsage) => {
-      const { user, system } = realCpu();
-      return {
-        user: user * scale - (previous?.user ?? 0),
-        system: system * scale - (previous?.system ?? 0),
-      };
-    };
-  if (slowed.hostParseMs !== undefined) {
-    const burnUs = slowed.hostParseMs * 1000;
-    const parse = JSON.parse;
-    JSON.parse = (text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
-      if (typeof text === "string" && text.length > 64 * 1024) {
-        const start = realCpu();
-        for (;;) {
-          const { user, system } = realCpu(start);
-          if (user + system >= burnUs) break;
-        }
-      }
-      return parse(text, reviver) as unknown;
-    };
-  }
+export function slowWorker(cpuScale: number, clockScale: number): URL {
+  process.env.OPENSTEER_TEST_SLOW_WORKER = `${cpuScale},${clockScale}`;
+  return new URL("./computer-repl-worker.slow.test-support.ts", import.meta.url);
 }
 
-// Preloaded with `workerData.slowed = {cpuScale?, hostParseMs?}`: a slow worker.
-const slowed =
-  typeof data === "object" && data !== null && "slowed" in data ? data.slowed : undefined;
-if (typeof slowed === "object" && slowed !== null) slowThisThread(slowed);
+export function slowThisThread(cpuScale: number, clockScale: number): void {
+  const realCpu = process.threadCpuUsage.bind(process);
+  process.threadCpuUsage = (previous?: NodeJS.CpuUsage) => {
+    const { user, system } = realCpu();
+    return {
+      user: user * cpuScale - (previous?.user ?? 0),
+      system: system * cpuScale - (previous?.system ?? 0),
+    };
+  };
+  const realNow = performance.now.bind(performance);
+  performance.now = () => realNow() * clockScale;
+}

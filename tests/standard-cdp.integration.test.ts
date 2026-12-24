@@ -1065,35 +1065,37 @@ async function directFixture(signal: AbortSignal) {
 const text = (result: Record<string, unknown>) => JSON.stringify(result.content);
 const directTest = it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL);
 
-directTest("recovers at the page-handle limit after failed scripts", async ({ signal }) => {
-  const work = await directFixture(signal);
-  const left: string[] = [];
-  // Each call leaves its real Chromium pages open when it throws. Blank pages and batches
-  // exercise accumulation across failed calls without navigating or serially opening 16 pages.
-  for (let batch = 0; batch < 4; batch++) {
-    const result = await work.use(`
+directTest(
+  "recovers at the page-handle limit after failed scripts",
+  async ({ signal }) => {
+    const work = await directFixture(signal);
+    const left: string[] = [];
+    // Each call leaves its real Chromium pages open when it throws. Blank pages and batches
+    // exercise accumulation across failed calls without navigating or serially opening 16 pages.
+    for (let batch = 0; batch < 4; batch++) {
+      const result = await work.use(`
         const opened = await Promise.all(Array.from({ length: 4 }, () => newPage("about:blank")));
         for (const page of opened) print(page.tabId);
         throw new Error("before its close");
       `);
-    expect(result.isError, text(result)).toBe(true);
-    expect(text(result)).toContain("before its close");
-    const tabIds = text(result).match(/(?:tab|surface)_[A-Za-z0-9-]+/gu) ?? [];
-    expect(tabIds, text(result)).toHaveLength(4);
-    left.push(...tabIds);
-  }
-  expect(new Set(left).size).toBe(16);
+      expect(result.isError, text(result)).toBe(true);
+      expect(text(result)).toContain("before its close");
+      const tabIds = text(result).match(/(?:tab|surface)_[A-Za-z0-9-]+/gu) ?? [];
+      expect(tabIds, text(result)).toHaveLength(4);
+      left.push(...tabIds);
+    }
+    expect(new Set(left).size).toBe(16);
 
-  const refused = await work.use('return (await newPage("about:blank")).tabId;');
-  expect(refused.isError, text(refused)).toBe(true);
-  expect(text(refused)).toContain(
-    "At most 16 page handles may be open in a browser context, and pages your earlier scripts opened stay open until they are closed.",
-  );
-  expect(text(refused)).toContain(
-    "List them with pages(), and close each one you no longer need with (await openPage(tabId)).close().",
-  );
+    const refused = await work.use('return (await newPage("about:blank")).tabId;');
+    expect(refused.isError, text(refused)).toBe(true);
+    expect(text(refused)).toContain(
+      "At most 16 page handles may be open in a browser context, and pages your earlier scripts opened stay open until they are closed.",
+    );
+    expect(text(refused)).toContain(
+      "List them with pages(), and close each one you no longer need with (await openPage(tabId)).close().",
+    );
 
-  const cleared = await work.use(`
+    const cleared = await work.use(`
       const left = new Set(${JSON.stringify(left)});
       const listed = (await pages()).filter(({ tabId }) => left.has(tabId));
       if (listed.length !== left.size) throw new Error("Some of the pages left open were missing from pages().");
@@ -1103,15 +1105,17 @@ directTest("recovers at the page-handle limit after failed scripts", async ({ si
       }));
       return (await pages()).map(({ tabId }) => tabId);
     `);
-  expect(cleared.isError, text(cleared)).not.toBe(true);
-  for (const tabId of left) expect(text(cleared)).not.toContain(tabId);
+    expect(cleared.isError, text(cleared)).not.toBe(true);
+    for (const tabId of left) expect(text(cleared)).not.toContain(tabId);
 
-  // Closed pages count no more: the agent opens a new one.
-  const next = await work.use(
-    'const page = await newPage("about:blank"); const id = page.tabId; await page.close(); return id;',
-  );
-  expect(next.isError, text(next)).not.toBe(true);
-});
+    // Closed pages count no more: the agent opens a new one.
+    const next = await work.use(
+      'const page = await newPage("about:blank"); const id = page.tabId; await page.close(); return id;',
+    );
+    expect(next.isError, text(next)).not.toBe(true);
+  },
+  60_000,
+); // 22 s on GitHub's machines when all is well
 
 directTest(
   "drops script globals and handles when the grant narrows, keeping the agent's page",

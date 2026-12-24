@@ -10,6 +10,8 @@ Keep the app mounted in `#root`, the startup and consent routes intact and Setti
 4. From a clean tree, run `pnpm install --frozen-lockfile`, then `OPENSTEER_INTERFACE_BASE=<sourceRevision> pnpm --filter @opensteer/web build --outDir "$PWD/../web-dist-<unique>" --emptyOutDir`. Keep the generated stamp and hashed asset names.
 5. Publish the folder relative to Agent home with `ui.publish`, platform `web`, `activate: false` and the source `fromBuildId` when applicable. Ask for the exact switch as described in the skill.
 
+A custom build draws marks of running work with masks, which fit any background but keep the GPU busy. Once every background you changed has `--solid` beside it (its exact opaque colour, or `initial`), add `--solid-holds: yes;` to `:root` in `apps/web/src/styles/tokens.css`.
+
 ## Runtime
 
 Call a plugin's declared tools with the `plugins.call` RPC (`callPluginTool` in

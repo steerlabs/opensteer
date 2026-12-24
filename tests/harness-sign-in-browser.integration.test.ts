@@ -305,6 +305,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     expect(await tabs()).toEqual([]);
     await cancel(stack);
   },
+  60_000, // 16 s on GitHub's machines when all is well
 );
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(

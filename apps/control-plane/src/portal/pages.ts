@@ -488,14 +488,14 @@ export function whereBody(input: {
     description: "You can reach them from this browser and your phone either way.",
     content: choices,
     foot: accountFoot(input.account, `${download}${checkout}`),
-  })}${
-    input.downloadUrl
-      ? script(
-          input.nonce,
-          `document.getElementById("download").addEventListener("click",()=>setTimeout(()=>location.assign("/install"),300));`,
-        )
-      : ""
-  }`;
+  })}${script(
+    input.nonce,
+    `${pollScript()}${
+      input.downloadUrl
+        ? `document.getElementById("download").addEventListener("click",()=>setTimeout(()=>location.assign("/install"),300));`
+        : ""
+    }`,
+  )}`;
 }
 
 /** `opensteer.com/download`: a download link as a person would type it. */

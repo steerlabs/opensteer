@@ -1,3 +1,4 @@
+import type { ModelUsage } from "@anthropic-ai/claude-agent-sdk";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,20 +15,6 @@ const INTERRUPTED_FOR_TOOL_USE = "[Request interrupted by user for tool use]";
 const TOOL_USE_DECLINED_PREFIX = "The user doesn't want to proceed with this tool use.";
 
 const transcriptTailReadSizes = [16_384, 2_097_152, 33_554_432] as const;
-
-/**
- * True when the conversation history ends on a synthetic failed request
- * (`model: "<synthetic>"`), in which case Claude must not be told to resume an
- * interrupted turn.
- */
-export function claudeHistoryEndsOnFailedRequest(
-  messages: readonly ClaudeTranscriptMessage[],
-): boolean {
-  const last = messages.at(-1);
-  return (
-    last?.type === "assistant" && isRecord(last.message) && last.message.model === "<synthetic>"
-  );
-}
 
 /**
  * Counts how many leading messages precede any trailing interrupted-turn /
@@ -95,31 +82,6 @@ export function claudeResumeSessionAt(
     end -= 1;
   }
   return messages[end - 1]?.uuid;
-}
-
-/**
- * True when the conversation transcript ended mid-turn (on a user message or an
- * assistant message awaiting tool results) rather than a completed assistant
- * reply or a `<synthetic>` failed request.
- */
-export function claudeHistoryEndedMidTurn(messages: readonly ClaudeTranscriptMessage[]): boolean {
-  if (messages.length === 0 || claudeHistoryEndsOnFailedRequest(messages)) return false;
-  const last = messages.at(-1);
-  if (!last || !isRecord(last.message)) return false;
-  if (last.type === "user") return true;
-  if (last.type === "assistant") {
-    const stopReason = last.message.stop_reason;
-    if (stopReason === "tool_use") return true;
-    const content = last.message.content;
-    if (
-      Array.isArray(content) &&
-      content.some((block) => isRecord(block) && block.type === "tool_use") &&
-      typeof stopReason !== "string"
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function isClaudeTranscriptConversationLine(value: unknown): value is {
@@ -277,6 +239,57 @@ async function readTranscriptTailLines(
   } finally {
     await handle.close();
   }
+}
+
+/** Claude Code's running count for a conversation, under the names its results use. */
+export interface ClaudeRunningCount {
+  readonly modelUsage: Readonly<Record<string, ModelUsage>>;
+  readonly total_cost_usd: number;
+}
+
+/** The count a transcript line states; none for a message that only mentions one, or a cut line. */
+function runningCount(line: string): ClaudeRunningCount | undefined {
+  if (!line.includes('"type":"cost-state"')) return undefined;
+  let state: unknown;
+  try {
+    state = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  return isRecord(state) &&
+    state.type === "cost-state" &&
+    isRecord(state.modelUsage) &&
+    typeof state.totalCostUSD === "number"
+    ? {
+        modelUsage: state.modelUsage as Record<string, ModelUsage>,
+        total_cost_usd: state.totalCostUSD,
+      }
+    : undefined;
+}
+
+/**
+ * What Claude Code had counted when a process last left this conversation. The next process counts
+ * on from there, not from zero, so a Run it starts is charged only what comes on top.
+ */
+export async function readClaudeRunningCount(
+  claudeConfigDir: string,
+  sessionId: string,
+): Promise<ClaudeRunningCount | undefined> {
+  try {
+    const transcriptPath = await findClaudeTranscriptFile(claudeConfigDir, sessionId);
+    if (!transcriptPath) return undefined;
+    for (const tailBytes of transcriptTailReadSizes) {
+      const { lines, wholeFile } = await readTranscriptTailLines(transcriptPath, tailBytes);
+      for (const line of lines.toReversed()) {
+        const count = runningCount(line);
+        if (count) return count;
+      }
+      if (wholeFile) return undefined;
+    }
+  } catch {
+    // Without the count nothing is known to come on top of anything.
+  }
+  return undefined;
 }
 
 /**

@@ -93,6 +93,35 @@ integration.sequential("Host attachment originals", () => {
     });
     expect((await service.contentForUser(reserved.id, f.userId)).bytes).toEqual(bytes);
   });
+  it("says that there is no room for a file, and takes it once there is", async () => {
+    const f = await fixture("full-disk");
+    const reserved = await service.reserve({
+      idempotencyKey: "full-disk-upload",
+      mediaType: "application/octet-stream",
+      name: "dataset.bin",
+      sizeBytes: 8,
+      uploaderId: f.userId,
+    });
+    const upload = (body: () => AsyncIterable<Uint8Array>) =>
+      service.upload({ attachmentId: reserved.id, userId: f.userId, body: body() });
+    await expect(
+      upload(async function* () {
+        yield randomBytes(4);
+        throw Object.assign(new Error("ENOSPC: no space left on device, write"), {
+          code: "ENOSPC",
+        });
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      reason: "disk-full",
+      message: expect.stringContaining("no room for this file"),
+    });
+    expect(
+      await upload(async function* () {
+        yield randomBytes(8);
+      }),
+    ).toMatchObject({ state: "ready" });
+  });
   it("returns a conflict when concurrent uploads reuse a key with different intent", async () => {
     const first = await fixture("cross-workspace-key");
     const input = {

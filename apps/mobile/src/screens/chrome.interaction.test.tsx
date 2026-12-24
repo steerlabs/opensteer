@@ -8,6 +8,7 @@ import { addressValue, addressWords } from "../ui/address-words.js";
 
 const state = vi.hoisted(() => ({
   alert: null as null | { buttons: { onPress?: () => void; text: string }[]; message: string },
+  focused: true,
   hostClient: null as unknown,
   announce: vi.fn(async (_message: string) => undefined),
 }));
@@ -30,7 +31,7 @@ vi.mock("../thread/composer-menu.js", () => ({
     </div>
   ),
 }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+vi.mock("@react-navigation/native", () => ({ useIsFocused: () => state.focused }));
 vi.mock("@opensteer/client/react", async (load) => ({
   ...(await load<typeof import("@opensteer/client/react")>()),
   useHostSelector: (client: { getSnapshot: () => unknown }, select: (value: unknown) => unknown) =>
@@ -174,6 +175,8 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
+  state.focused = true;
+  vi.useRealTimers();
   state.alert = null;
   state.announce.mockClear();
 });
@@ -309,4 +312,29 @@ describe("mobile Chrome", () => {
       "github.com removed. Your agent asks before using it again.",
     );
   });
+});
+
+it("stops polling under another screen and rereads immediately on return", async () => {
+  vi.useFakeTimers();
+  const { get } = host([]);
+  await render();
+  expect(get).toHaveBeenCalledTimes(1);
+  const focus = async (focused: boolean) => {
+    state.focused = focused;
+    await act(async () =>
+      roots[0]!.render(<ChromeScreen route={{ params: { deploymentId: "deployment-a" } }} />),
+    );
+    await flush();
+  };
+  await focus(false);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expect(get).toHaveBeenCalledTimes(1);
+  await focus(true);
+  expect(get).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(get).toHaveBeenCalledTimes(3);
 });

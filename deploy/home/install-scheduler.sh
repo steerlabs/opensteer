@@ -81,9 +81,10 @@ Persistent=true"
   # its own fixed offset, so it still checks once an hour.
   if [[ $task == update ]]; then timer+=$'\nRandomizedDelaySec=15min\nFixedRandomDelay=true'; fi
   if [[ $task == maintain ]]; then
+    # Each pass rests by itself, and ends its rest when a container dies.
     timer='OnBootSec=30s
-OnUnitInactiveSec=15s
-AccuracySec=1s'
+OnUnitInactiveSec=1s
+AccuracySec=100ms'
   fi
   cat > "$staged/$unit-$task.timer" <<UNIT
 [Unit]

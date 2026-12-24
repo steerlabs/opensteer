@@ -174,7 +174,7 @@ describeStore("the door with the Home's own admission", (it) => {
             await expect(outcome, `${agent.key} ${type}`).rejects.toMatchObject({
               code: "forbidden",
               reason:
-                type === "backup.run" || type === "connection.authorize"
+                type === "connection.authorize"
                   ? "person-only"
                   : type === "harness.rename"
                     ? "selected-grant"

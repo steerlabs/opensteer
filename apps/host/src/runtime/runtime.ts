@@ -373,14 +373,17 @@ import {
   NotificationPublicationClient,
   type NotificationPublicationTarget,
 } from "../notifications/notification-publication-client.js";
-import { createHostServer } from "../server.js";
+import { createHostServer, type HomeReads } from "../server.js";
 import { FollowingWork } from "../main-computer/following-work.js";
 import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import { MainComputerAccountClient } from "../main-computer/main-computer-account-client.js";
 import { databaseMainComputerState } from "../main-computer/main-computer-state.js";
 import { MainComputerSeal } from "../main-computer/seal.js";
 import { SealedHome } from "../main-computer/sealed-home.js";
-import { MainComputerChange } from "../main-computer/main-computer-change.js";
+import {
+  MainComputerChange,
+  requireReadyMoveDevice,
+} from "../main-computer/main-computer-change.js";
 import {
   removeTransferArchive,
   removeTransferArchivesExcept,
@@ -396,7 +399,7 @@ import {
 import { CommandRequestService } from "../commands/requests.js";
 import { agentCommandRegistry } from "../commands/agent-door.js";
 import { deriveCommandSecretDigestKey } from "../commands/secret-digest.js";
-import { CommandTools, type OwnerStateReads } from "../mcp/handlers/commands.js";
+import { CommandTools } from "../mcp/handlers/commands.js";
 import { CommandRequestStore } from "@opensteer/database";
 import { UiBuildService } from "../ui/ui-build-service.js";
 import { HostStaticDistribution } from "../server/static-distribution.js";
@@ -725,7 +728,7 @@ export async function createHostRuntime(
   // The agents' tools are built before the Home's command Requests; they read it when called.
   let commandRequestsForTools: CommandRequestService | undefined;
   // The person's read handlers, handed over when the server builds them; read by the state tool.
-  let personReadHandlers: OwnerStateReads | undefined;
+  let personReadHandlers: HomeReads | undefined;
   // The owner's own commands the agents' door runs for an admitted agent, once the server is up.
   let accessCommand: import("../commands/registry.js").AccessCommand | undefined;
   let ownerCommandRun: OwnerCommandRun | undefined;
@@ -5346,6 +5349,14 @@ export async function createHostRuntime(
         longRequestHold(caller.claims.runId),
     };
     const transcriptFileServices = createTranscriptFileServices({
+      wake: async (runnerId, signal) =>
+        computerWakes.wakes(runnerId) &&
+        (await computerWakes.wake({
+          runnerId,
+          ownerId: (await personalSettings(database)).ownerId,
+          here: () => runners.isRunnerConnected(runnerId),
+          signal,
+        })) === null,
       authSecret: config.authSecret,
       dataDirectory,
       deploymentId: deployment.id,
@@ -6074,10 +6085,18 @@ export async function createHostRuntime(
           },
           deploymentId: deployment.id,
           hostInstanceId: deployment.activeHostInstanceId,
-          resolveTarget: (target) =>
-            resolveMainComputerTarget(database, target, {
+          resolveTarget: async (target) => {
+            const resolved = await resolveMainComputerTarget(database, target, {
               cloudComputerId: config.managedHome?.cloudComputerId,
-            }),
+            });
+            if (resolved.kind === "device") {
+              const { machines } = await mainComputerReady(personReadHandlers).machines(
+                await personalOwnerId(database),
+              );
+              requireReadyMoveDevice(machines, resolved.deviceId);
+            }
+            return resolved;
+          },
           estimateBytes: () => readHomeDatabaseBytes(database),
           renewLease: async () => {
             await leaseKeeper?.renewNow();
@@ -6094,7 +6113,9 @@ export async function createHostRuntime(
           hostInstanceId: deployment.activeHostInstanceId,
           kind: mainComputerKind,
           bootTimeoutMs: 1_000,
-          fallbackName: () => hostname(),
+          // A Cloud Computer's machine name says nothing to a person.
+          fallbackName: () =>
+            mainComputerKind === "mac" ? hostname().replace(/\.local$/u, "") : "",
           completionProof: (transfer) => ({
             authorityEnvelope: discoveryEnvelope,
             proof: signMainComputerTransferProof(keys, {
@@ -6189,6 +6210,7 @@ export async function createHostRuntime(
             ...(options.managedClaimRetryMs === undefined
               ? {}
               : { retryMs: options.managedClaimRetryMs }),
+            onRecorded: () => managedConnector?.linked(),
             onError: (error) =>
               app.log.warn({ err: error }, "This Cloud Computer is not claimed for its owner yet"),
           })
@@ -6506,15 +6528,19 @@ function requiredService<Value>(value: Value | undefined, label: string): Value 
 export { ensureDefaultHarnesses };
 
 /**
- * Apps open on an origin of their own: `*.localhost` beside a loopback Host, or a Remote access
- * route's app hosts; on a networked Home, `<appkey>.<suffix>` when it is told an app host suffix.
- * A networked Home without one has no app address, so its apps report themselves unavailable
- * rather than open on its origin.
+ * Apps open on an origin of their own: `*.localhost` beside a loopback Host, or the app hosts of
+ * the Connect route that reaches a Mac's Home and a Cloud Computer's alike; on a self-hosted
+ * networked Home, `<appkey>.<suffix>` when it is told an app host suffix. Without one it has no
+ * app address, so its apps report themselves unavailable rather than open on its origin.
  */
 export function hostAppRealOrigins(
-  config: Pick<HostConfig, "exposure" | "appHostSuffix">,
+  config: Pick<HostConfig, "exposure" | "appHostSuffix" | "managedHome">,
 ): boolean {
-  return config.exposure === "loopback" || config.appHostSuffix !== undefined;
+  return (
+    config.exposure === "loopback" ||
+    config.managedHome !== undefined ||
+    config.appHostSuffix !== undefined
+  );
 }
 
 /**

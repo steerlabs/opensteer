@@ -21,6 +21,19 @@ describe("Host runtime configuration", () => {
       hostAppRealOrigins({ exposure: "networked", appHostSuffix: "cc-1234.apps.example.net" }),
     ).toBe(true);
   });
+  it("gives apps their own origins on a Cloud Computer's Home, which a Connect route reaches", () => {
+    expect(
+      hostAppRealOrigins({
+        exposure: "networked",
+        managedHome: {
+          accountOrigin: new URL("https://accounts.example.test"),
+          cloudComputerId: "cc_1",
+          generation: 1,
+          oidc: { clientId: "id", clientSecret: "secret" },
+        },
+      }),
+    ).toBe(true);
+  });
   it("rejects an invalid configuration before creating local state", async () => {
     const parent = mkdtempSync(join(tmpdir(), "opensteer-invalid-runtime-"));
     temporaryDirectories.push(parent);

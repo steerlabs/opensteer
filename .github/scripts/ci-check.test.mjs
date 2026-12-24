@@ -294,7 +294,10 @@ test("Go caches restore explicitly and only successful compiling shards publish"
   assert.match(restore.with.key, /runner.arch/);
   assert.match(restore.with.key, /version/);
   assert.match(restore.with.key, /go\.mod.*go\.sum/);
-  assert.match(restore.with.key, /github.sha/);
+  // One entry for each state of the Go sources. One for each commit filled the repository's 10 GB
+  // of caches, and GitHub threw out Gradle's: every Android job then built from nothing.
+  assert.match(restore.with.key, /hashFiles\('apps\/\*\*\/\*\.go'\)/);
+  assert.doesNotMatch(restore.with.key, /github\.(sha|ref|run)/);
   assert.ok(restore.with["restore-keys"]);
   const pnpmRestore = setup.runs.steps.find(
     (s) => s.id === "pnpm-cache" && s.uses?.startsWith("actions/cache/restore@"),
@@ -316,6 +319,10 @@ test("Go caches restore explicitly and only successful compiling shards publish"
   assert.ok(gradleSave);
   assert.match(gradleSave.if, /github\.ref == 'refs\/heads\/main'/);
   assert.match(gradleSave.if, /steps\.gradle-cache\.outputs\.cache-hit != 'true'/);
+  // One entry serves both apps, so only a run that built both writes it.
+  for (const task of ["agent-phone", "mobile-android"])
+    assert.ok(gradleSave.if.includes(`needs.changes.outputs.${task} != 'false'`), task);
+  assert.doesNotMatch(gradleRestore.with.key, /needs\.changes/);
   const writers = [];
   for (const [name, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps) {
@@ -328,6 +335,7 @@ test("Go caches restore explicitly and only successful compiling shards publish"
       assert.match(step.if, /success\(\)/);
       assert.match(step.if, /matrix.shard == 1/);
       assert.match(step.if, /cache-hit != 'true'/);
+      assert.match(step.if, /github\.ref == 'refs\/heads\/main'/);
       assert.equal(step.with.key, "${{ steps.setup.outputs.go-cache-key }}");
       assert.equal(step.with.path, "${{ steps.setup.outputs.go-cache-paths }}");
       const earlier = job.steps.slice(0, job.steps.indexOf(step));
@@ -527,7 +535,7 @@ test("real-browser command fails its existing job and Check and uploads inventor
     assert.ok(step.run.includes(flag), flag);
   assert.equal(step.env.CI_LANE, "browser");
   // Each shard runs its share of the browser files and of the web journeys, and Check reads both.
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2]);
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4]);
   assert.equal(job.strategy["fail-fast"], false);
   assert.match(
     step.run,
