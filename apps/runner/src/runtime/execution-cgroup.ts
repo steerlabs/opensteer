@@ -63,7 +63,6 @@ export interface LinuxExecutionCgroupsOptions {
   readonly root: string;
   readonly leafRoot?: string | undefined;
   readonly memoryMaxBytes?: number | undefined;
-  readonly oomGroupOnDedicatedLeaf?: boolean | undefined;
   readonly shell?: string | undefined;
   readonly fs?: ExecutionCgroupFs | undefined;
   readonly killPid?: ((pid: number, signal: NodeJS.Signals) => void) | undefined;
@@ -327,7 +326,6 @@ export class LinuxExecutionCgroups {
   readonly #root: string;
   readonly #leafRoot: string;
   readonly #memoryMaxBytes: number | undefined;
-  readonly #oomGroupOnDedicatedLeaf: boolean;
   readonly #shell: string;
   readonly #fs: ExecutionCgroupFs;
   readonly #killPid: (pid: number, signal: NodeJS.Signals) => void;
@@ -339,7 +337,6 @@ export class LinuxExecutionCgroups {
     this.#root = options.root;
     this.#leafRoot = options.leafRoot ?? options.root;
     this.#memoryMaxBytes = options.memoryMaxBytes;
-    this.#oomGroupOnDedicatedLeaf = options.oomGroupOnDedicatedLeaf ?? false;
     this.#shell = options.shell ?? "/bin/sh";
     this.#fs = options.fs ?? nodeExecutionCgroupFs;
     this.#killPid = options.killPid ?? ((pid, signal) => process.kill(pid, signal));
@@ -426,16 +423,6 @@ export class LinuxExecutionCgroups {
             this.#fs.writeFile(memoryMaxPath, `${this.#memoryMaxBytes}\n`);
           } catch {
             // Memory controller may not be enabled in subtree_control; keep cgroup isolation.
-          }
-        }
-      }
-      if (this.#oomGroupOnDedicatedLeaf && !executionId.startsWith("engine-")) {
-        const oomGroupPath = path.posix.join(dir, "memory.oom.group");
-        if (this.#fs.exists(oomGroupPath)) {
-          try {
-            this.#fs.writeFile(oomGroupPath, "1\n");
-          } catch {
-            // Keep cgroup isolation if the kernel lacks memory.oom.group.
           }
         }
       }

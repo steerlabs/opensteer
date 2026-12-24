@@ -276,7 +276,6 @@ export async function runRunnerDaemon(
           .slice(0, 16),
         leafRoot: runsRoot ?? candidateRoot,
         memoryMaxBytes,
-        oomGroupOnDedicatedLeaf: runsRoot !== null,
         root: candidateRoot,
       });
       logger.info("Linux execution cgroup v2 containment active", {

@@ -272,19 +272,19 @@ describe("LinuxExecutionCgroups", () => {
     // Idempotent on second call.
     expect(enableRunsMemoryDomain("/unit", limit, fs)).toBe("/unit/runs");
 
-    // Dedicated run leaves sit inside runs/ with memory.oom.group=1; shared engine leaves keep 0.
+    // Out of memory the kernel ends one process, the command that grew, and never the whole Run:
+    // the agent reads "Killed" and goes on.
     const cgroups = new LinuxExecutionCgroups({
       fs,
       installation: "inst-1",
       leafRoot: runsRoot!,
-      oomGroupOnDedicatedLeaf: true,
       root: "/unit",
     });
     const runLeaf = cgroups.prepare("rbt_cur", "run_1")!;
     const sharedLeaf = cgroups.prepare("rbt_cur", "engine-hin_1")!;
     expect(runLeaf.startsWith("/unit/runs/opensteer-")).toBe(true);
     expect(sharedLeaf.startsWith("/unit/runs/opensteer-")).toBe(true);
-    expect(fs.files.get(path.posix.join(runLeaf, "memory.oom.group"))).toBe("1\n");
+    expect(fs.files.get(path.posix.join(runLeaf, "memory.oom.group"))).toBe("0\n");
     expect(fs.files.get(path.posix.join(sharedLeaf, "memory.oom.group"))).toBe("0\n");
 
     // Pre-upgrade stale leaf sitting directly under /unit is still reaped alongside /unit/runs.
