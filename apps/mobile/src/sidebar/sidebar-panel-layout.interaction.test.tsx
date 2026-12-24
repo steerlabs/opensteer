@@ -343,6 +343,7 @@ async function draw(
           scroll={{ offset: 0 }}
           selectedThreadId={null}
           shelves={{ list: null }}
+          viewed={{ current: null }}
           viewedThreadId={null}
           visible
           width={stage.width}

@@ -38,6 +38,8 @@ const harness = vi.hoisted(() => ({
   order: [] as string[],
   /** How many of them an agent is acting in right now. */
   acting: 0,
+  /** Each task marked Done: the client, the task, Done or not, and what moves the reader on. */
+  done: [] as unknown[][],
   account: {
     available: true,
     detail: null,
@@ -283,10 +285,11 @@ vi.mock("../threads/task-row.js", () => ({
   plainTaskTextInset: 24,
   TaskGroupStem: () => null,
   plainRowSize: { minHeight: 52, paddingVertical: 8 },
-  setTaskDone: () => undefined,
+  setTaskDone: (...args: unknown[]) => harness.done.push(args),
   TaskRowView: (props: {
     menu?: readonly { title: string; onPress: () => void }[];
     onOpen: (threadId: string) => void;
+    onSetDone: (row: object, done: boolean) => void;
     plain?: boolean;
     branch?: { active: boolean; last: boolean };
     row: { threadId: string; title: string };
@@ -301,6 +304,8 @@ vi.mock("../threads/task-row.js", () => ({
         data-task
         data-thread={props.row.threadId}
         onClick={() => props.onOpen(props.row.threadId)}
+        // The row's swipe, which marks it Done.
+        onDoubleClick={() => props.onSetDone(props.row, true)}
       >
         {props.row.title}
       </button>
@@ -379,6 +384,7 @@ afterEach(() => {
   document.body.replaceChildren();
   harness.order = [];
   harness.acting = 0;
+  harness.done = [];
   harness.agents = [];
   harness.signIns = [];
   harness.viewport = { top: -100, bottom: 5000 };
@@ -488,6 +494,7 @@ async function panel(
     readonly ownerName?: string | null;
     readonly pinned?: boolean;
     readonly status?: string;
+    readonly viewed?: { current: string | null };
     readonly visible?: boolean;
     readonly width?: number;
   } = {},
@@ -530,6 +537,7 @@ async function panel(
           scroll={scroll}
           selectedThreadId={options.selected ?? null}
           shelves={shelves}
+          viewed={options.viewed ?? { current: null }}
           viewedThreadId={null}
           visible={visible}
           width={options.width ?? 340}
@@ -552,6 +560,29 @@ function control(container: HTMLElement, label: RegExp): HTMLButtonElement {
   if (found.length !== 1) throw new Error(`${found.length} controls named ${label}`);
   return found[0]!;
 }
+
+// The drawer closes and marks the next place a moment late, and Done can be answered in between.
+it("moves on from a task marked Done only while it is still the one in view", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  const viewed = { current: null as string | null };
+  const { actions, container } = await panel({ host, viewed });
+  const task = container.querySelector<HTMLButtonElement>("[data-task]")!;
+  const markDone = () => {
+    viewed.current = task.dataset["thread"]!;
+    act(() => void task.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    const [, threadId, done, advance] = harness.done.at(-1)!;
+    expect([threadId, done]).toEqual([task.dataset["thread"], true]);
+    return advance as (next: string | null) => void;
+  };
+  const answered = markDone();
+  viewed.current = "thread-gone-to-since";
+  act(() => answered("thread-next"));
+  expect(actions.onOpenTask).not.toHaveBeenCalled();
+  const stillThere = markDone();
+  act(() => stillThere("thread-next"));
+  expect(actions.onOpenTask).toHaveBeenCalledExactlyOnceWith("dep_1", "thread-next", undefined);
+});
 
 it("opens a task from the real tree while the client shows an offline shell", async () => {
   const host = new MockHostClient({ latencyMs: 0 });
@@ -659,6 +690,7 @@ it("keeps task rows mounted without remounting when reordering across the stagge
         scroll={scroll}
         selectedThreadId={null}
         shelves={shelves}
+        viewed={{ current: null }}
         viewedThreadId={null}
         visible
         width={340}

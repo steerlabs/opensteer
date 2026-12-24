@@ -195,6 +195,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   // The screen in front, sheets included: Find over a task is not the task.
   const front = props.state.routes[props.state.index];
   const viewedThreadId = front?.name === "Thread" ? threadIdOf(front.params) : null;
+  const viewed = useRef(viewedThreadId);
+  viewed.current = viewedThreadId;
   // The drawer's swipe belongs to roots. A nested conversation still gets the dock.
   const atRoot = focused !== undefined && focused.key === current?.key;
   // Sheets keep the underlying field's geometry while taking all input themselves.
@@ -496,6 +498,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             scroll={scrollMemory}
             shelves={shelfMemory}
             selectedThreadId={selectedThreadId}
+            viewed={viewed}
             viewedThreadId={viewedThreadId}
             visible={visible}
             width={drawerWidth}
@@ -548,6 +551,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                 scroll={scrollMemory}
                 shelves={shelfMemory}
                 selectedThreadId={selectedThreadId}
+                viewed={viewed}
                 viewedThreadId={viewedThreadId}
                 visible
                 width={column.width}

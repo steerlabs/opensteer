@@ -457,6 +457,7 @@ async function panel(host: HostClient, visible = true) {
             scroll={scroll}
             selectedThreadId={null}
             shelves={shelves}
+            viewed={{ current: null }}
             viewedThreadId={null}
             visible={shown}
             width={width}
