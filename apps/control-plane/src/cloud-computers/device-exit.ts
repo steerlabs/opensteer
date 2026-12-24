@@ -14,6 +14,8 @@ import { AppliedExits, pinned, verified, type Managed } from "./applied-exit.js"
 import type { CloudBrowserTable } from "./tables.js";
 
 const stale = () => new ControlPlaneError("conflict", "Browser exit changed or unavailable");
+/** How many devices of closed browsers one pass marks for removal. */
+const orphanBatch = 100;
 type Database = Kysely<ControlPlaneDatabaseSchema>;
 type Browser = Selectable<CloudBrowserTable>;
 
@@ -372,19 +374,41 @@ export class DeviceExits {
       };
     });
   }
+  /** What `jobs` looks for, each as a query that finds a row while there is some. */
+  owed() {
+    return [this.live.changing(), this.#unsettled(), this.#orphaned()];
+  }
+  /** Devices the browser service is still to be told of. */
+  #unsettled() {
+    return this.db
+      .selectFrom("cloudBrowserExitDevices")
+      .where("state", "in", ["removing", "pending"])
+      .select(["browser", "deviceId"]);
+  }
+  /** Devices of a browser that is gone. */
+  #orphaned() {
+    return this.db
+      .selectFrom("cloudBrowserExitDevices as d")
+      .innerJoin("cloudComputerBrowsers as b", "b.browser", "d.browser")
+      .where("d.state", "in", ["enabled", "pending"])
+      .where("b.state", "in", ["closing", "closed"])
+      .select("d.registration");
+  }
   async jobs(queue: BrowserJob[]) {
     await this.live.jobs(queue);
     // A local change may briefly lock a device row. Pick that one up on
-    // the next scan rather than delaying unrelated stops.
-    await sql`update cloud_browser_exit_devices set state='removing', up=false
-      where registration in (select d.registration from cloud_browser_exit_devices d
-        join cloud_computer_browsers b on d.browser=b.browser
-        where d.state in ('enabled','pending') and b.state in ('closing','closed')
-        for no key update of d skip locked)`.execute(this.db);
-    const jobs = await this.db
-      .selectFrom("cloudBrowserExitDevices")
-      .where("state", "in", ["removing", "pending"])
-      .select(["browser", "deviceId"])
+    // the next scan rather than delaying unrelated stops. Those left over
+    // a batch wait for it too: the removals below are fewer than a batch.
+    await this.db
+      .updateTable("cloudBrowserExitDevices")
+      .set({ state: "removing", up: false })
+      .where(
+        "registration",
+        "in",
+        this.#orphaned().limit(orphanBatch).forNoKeyUpdate("d").skipLocked(),
+      )
+      .execute();
+    const jobs = await this.#unsettled()
       .orderBy(sql`random()`)
       .limit(16)
       .execute();

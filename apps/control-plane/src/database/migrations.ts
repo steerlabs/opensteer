@@ -829,6 +829,19 @@ const migrationProvider = {
           `.execute(db);
         },
       },
+      // What the browser pass asks every second. An app that renews leaves its earlier tokens
+      // behind, revoked, so the check of its sign-in looks only among the live ones.
+      "0083_browser_pass_indexes": {
+        up: async (db) => {
+          await sql`
+            set local lock_timeout = '10s';
+            create index oauth_refresh_token_live on oauth_refresh_token(user_id)
+              where revoked is null;
+            create index cloud_browser_exit_owed on cloud_browser_exit_devices(browser)
+              where state in ('pending','removing')
+          `.execute(db);
+        },
+      },
     };
   },
 };

@@ -207,8 +207,9 @@ export class AppliedExits {
     }
   }
 
-  async jobs(queue: BrowserJob[]) {
-    const changes = await this.db
+  /** Browsers whose change of exit is not confirmed yet. */
+  changing() {
+    return this.db
       .selectFrom("cloudComputerBrowsers as b")
       .innerJoin("cloudComputers as c", "c.id", "b.computerId")
       .select("b.browser")
@@ -216,7 +217,11 @@ export class AppliedExits {
       .where(sql<boolean>`b.exit_change->>'conflict' is null`)
       .where("b.state", "in", ["first", "open"])
       .where("c.state", "=", "active")
-      .where("c.billingStatus", "=", "active")
+      .where("c.billingStatus", "=", "active");
+  }
+
+  async jobs(queue: BrowserJob[]) {
+    const changes = await this.changing()
       // Bound the worker batch without letting stuck holders monopolize it.
       .orderBy(sql`random()`)
       .limit(16)

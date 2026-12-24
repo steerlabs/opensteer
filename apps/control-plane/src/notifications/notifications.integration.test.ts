@@ -27,6 +27,7 @@ import {
   reportNotificationMigration,
 } from "../database/migrations.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { statementsSent } from "../database/statements.test-support.js";
 import { ControlPlaneStore } from "../database/store.js";
 import {
   NotificationDeliveryWorker,
@@ -470,6 +471,61 @@ integration("control-plane notification boundary", () => {
           .executeTakeFirstOrThrow()
       ).preview,
     ).toBeNull();
+  });
+
+  it("asks once and changes nothing while no delivery is due", async () => {
+    const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
+    await registerPhone({ accountId: ownerId });
+    await notifications.ingest(authority, publication());
+    expect(await sendDue()).toHaveLength(1);
+    // One sent, and one waiting for its next attempt.
+    const later = publication();
+    await notifications.ingest(authority, later);
+    const [claimed] = await notifications.claimDueDeliveries({ now });
+    await notifications.retryDelivery({
+      deviceId: claimed!.deviceId,
+      leaseToken: claimed!.leaseToken,
+      nextAttemptAt: new Date(+now + 60_000),
+      notificationId: claimed!.notificationId,
+      outcome: "fcm:503",
+    });
+    const idle = await statementsSent(async () => {
+      expect(await notifications.claimDueDeliveries({ now })).toEqual([]);
+    });
+    expect(idle).toHaveLength(1);
+    expect(idle[0]).toMatch(/^select /);
+    now = new Date(+now + 60_000);
+    expect(await notifications.claimDueDeliveries({ now })).toMatchObject([
+      { notificationId: later.notificationId, attempts: 2 },
+    ]);
+  });
+
+  it("sees at its next look what another replica committed, and shares it without sending twice", async () => {
+    const replica = createControlPlaneDatabase({
+      connectionString: databaseUrl!,
+      maxConnections: 2,
+    });
+    try {
+      const other = new ControlPlaneNotificationStore(replica, { cipher, now: () => now });
+      await registerPhone({ accountId: ownerId });
+      expect(await other.claimDueDeliveries()).toEqual([]);
+      const authority = await store.authenticateHostCredential(`Bearer ${hostCredential}`);
+      now = new Date();
+      const published = Array.from({ length: 12 }, () => publication());
+      for (const one of published) await notifications.ingest(authority, one);
+      const claims = await Promise.all([
+        notifications.claimDueDeliveries({ limit: 6 }),
+        other.claimDueDeliveries({ limit: 6 }),
+      ]);
+      const ids = claims.flat().map(({ notificationId }) => notificationId);
+      expect(new Set(ids).size).toBe(ids.length);
+      const rest = await other.claimDueDeliveries({ limit: 12 });
+      expect([...ids, ...rest.map(({ notificationId }) => notificationId)].toSorted()).toEqual(
+        published.map(({ notificationId }) => notificationId).toSorted(),
+      );
+    } finally {
+      await replica.destroy();
+    }
   });
 
   it("turns one publication into a delivery for the owner's phone, and no one else's", async () => {
