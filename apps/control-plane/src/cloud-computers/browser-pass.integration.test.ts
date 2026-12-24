@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { opensteerAccountNativeOAuthClients, opensteerDesktopOAuthClientId } from "@opensteer/core";
 import { sql } from "kysely";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { statementsSent } from "../database/statements.test-support.js";
 import { ControlPlaneStore } from "../database/store.js";
@@ -41,6 +41,9 @@ integration("the pass over browsers each second", () => {
     workspaces: { ...workspaces, browserController: told },
   }).browsers;
   afterAll(() => replicaDb.destroy());
+  beforeEach(() => {
+    told.mockReset().mockImplementation(answer);
+  });
 
   /** A person's browser, and an app of theirs signed in to it. */
   async function signedIn() {
@@ -91,20 +94,44 @@ integration("the pass over browsers each second", () => {
       .execute();
     return { id, browser, who, authorizationCodeId };
   }
-  const devices = (browser: string, count: number) =>
+  /** Devices of a browser, in the order the pass takes them. */
+  const devices = async (
+    browser: string,
+    count: number,
+    state: "enabled" | "pending" | "removing" = "enabled",
+  ) =>
+    (
+      await db
+        .insertInto("cloudBrowserExitDevices")
+        .values(
+          Array.from({ length: count }, () => ({
+            browser,
+            deviceId: randomUUID(),
+            revision: 1,
+            registration: randomUUID(),
+            publicKey: randomUUID(),
+            state,
+          })),
+        )
+        .returning(["registration", "deviceId"])
+        .execute()
+    )
+      .toSorted((a, b) => (a.deviceId < b.deviceId ? -1 : 1))
+      .map(({ registration }) => registration);
+  const close = (id: Awaited<ReturnType<typeof f.buy>>["id"]) =>
     db
-      .insertInto("cloudBrowserExitDevices")
-      .values(
-        Array.from({ length: count }, () => ({
-          browser,
-          deviceId: randomUUID(),
-          revision: 1,
-          registration: randomUUID(),
-          publicKey: randomUUID(),
-          state: "enabled" as const,
-        })),
-      )
+      .updateTable("cloudComputerBrowsers")
+      .set({ state: "closed", closedAt: f.now, closeMs: 0, closeDueAt: null })
+      .where("computerId", "=", id)
       .execute();
+  const states = async () => {
+    const rows = await db
+      .selectFrom("cloudBrowserExitDevices")
+      .select((eb) => ["state", eb.fn.countAll<string>().as("count")])
+      .groupBy("state")
+      .execute();
+    return Object.fromEntries(rows.map(({ state, count }) => [state, Number(count)]));
+  };
   /** One tick of the replica's timer, and the calls it made. */
   async function tick() {
     f.now = new Date();
@@ -162,25 +189,62 @@ integration("the pass over browsers each second", () => {
     expect(rows).toEqual([{ owed: "0" }]);
   });
 
-  it("marks the devices of closed browsers a batch at a time, until none is left", async () => {
+  it(
+    "removes every device of a closed browser a batch at a time, and enrols none",
+    { timeout: 120_000 },
+    async () => {
+      const { id, browser } = await signedIn();
+      const all = [
+        ...(await devices(browser, 110, "pending")),
+        ...(await devices(browser, 10, "enabled")),
+      ];
+      await close(id);
+      const calls = await tick();
+      const { enabled = 0, pending = 0 } = await states();
+      expect(enabled + pending).toBe(20);
+      for (let pass = 0; pass < 20 && (await states()).removed !== 120; pass++)
+        calls.push(...(await tick()));
+      expect(await states()).toEqual({ removed: 120 });
+      expect(new Set(calls.map(({ path }) => path))).toEqual(new Set(["/device/remove"]));
+      expect(calls.map(({ body }) => "device" in body && body.device).toSorted()).toEqual(
+        all.toSorted(),
+      );
+    },
+  );
+
+  it("takes back, and does not enrol, a device whose browser closed after the pass listed it", async () => {
     const { id, browser } = await signedIn();
-    await devices(browser, 130);
-    await db
-      .updateTable("cloudComputerBrowsers")
-      .set({ state: "closed", closedAt: f.now, closeMs: 0, closeDueAt: null })
-      .where("computerId", "=", id)
-      .execute();
-    const enabled = async () =>
-      (
-        await db
-          .selectFrom("cloudBrowserExitDevices")
-          .select("deviceId")
-          .where("state", "=", "enabled")
-          .execute()
-      ).length;
-    await tick();
-    expect(await enabled()).toBe(30);
-    await tick();
-    expect(await enabled()).toBe(0);
+    const [first, second] = await devices(browser, 2, "pending");
+    const sent = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    told.mockImplementation(async (call) => {
+      if (call.path !== "/device") return answer(call);
+      sent.resolve();
+      await gate.promise;
+      return { device: call.body.device };
+    });
+    const pass = tick();
+    await sent.promise;
+    await close(id);
+    gate.resolve();
+    expect(await pass).toMatchObject([
+      { path: "/device", body: { device: first } },
+      { path: "/device/remove", body: { device: second } },
+    ]);
+    // The first was on its way when the browser closed.
+    expect(await tick()).toMatchObject([{ path: "/device/remove", body: { device: first } }]);
+    expect(await states()).toEqual({ removed: 2 });
+  });
+
+  it("comes to every device in turn, though those before it always fail", async () => {
+    const { browser } = await signedIn();
+    const all = await devices(browser, 40, "removing");
+    const stuck = new Set(all.slice(0, 20));
+    told.mockImplementation(async (call) =>
+      call.path === "/device/remove" && stuck.has(call.body.device) ? {} : answer(call),
+    );
+    const calls = [...(await tick()), ...(await tick()), ...(await tick())];
+    expect(calls.slice(0, 40).map(({ body }) => "device" in body && body.device)).toEqual(all);
+    expect(await states()).toEqual({ removing: 20, removed: 20 });
   });
 });

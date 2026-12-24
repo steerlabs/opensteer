@@ -24,6 +24,8 @@ export class DeviceExits {
   private readonly now: () => Date;
   private readonly live: AppliedExits;
   private readonly managed: Managed;
+  /** The device `jobs` last came to. The next is the one after it, and after the last the first. */
+  #reached = { browser: "", deviceId: "" };
   constructor(db: Database, now: () => Date, managed: Managed) {
     this.live = new AppliedExits(db, managed);
     this.managed = managed;
@@ -340,14 +342,27 @@ export class DeviceExits {
   async reconcile(operation: BrowserOperation, browser: string, deviceId: string) {
     return operation.dispatch<void>(browser, async (tx) => {
       const d = await tx
-        .selectFrom("cloudBrowserExitDevices")
-        .where("browser", "=", browser)
-        .where("deviceId", "=", deviceId)
-        .selectAll()
+        .selectFrom("cloudBrowserExitDevices as d")
+        .innerJoin("cloudComputerBrowsers as b", "b.browser", "d.browser")
+        .where("d.browser", "=", browser)
+        .where("d.deviceId", "=", deviceId)
+        .selectAll("d")
+        .select("b.state as browserState")
         .executeTakeFirst();
       if (!d || d.state === "enabled" || d.state === "removed") return { done: undefined };
-      const device = d.registration,
-        remove = d.state === "removing";
+      const device = d.registration;
+      // The browser may have closed since this was asked for. It is locked now, and a closed one
+      // takes no device: one still pending is taken back, for an earlier try may have reached the
+      // browser service with its answer lost.
+      const gone = d.browserState === "closing" || d.browserState === "closed";
+      const remove = gone || d.state === "removing";
+      const state = remove ? ("removing" as const) : d.state;
+      if (state !== d.state)
+        await tx
+          .updateTable("cloudBrowserExitDevices")
+          .where("registration", "=", device)
+          .set({ state, up: false })
+          .execute();
       return {
         request: remove
           ? { path: "/device/remove", body: { device } }
@@ -364,7 +379,7 @@ export class DeviceExits {
           await tx
             .updateTable("cloudBrowserExitDevices")
             .where("registration", "=", device)
-            .where("state", "=", d.state)
+            .where("state", "=", state)
             .where("revision", "=", d.revision)
             .set(
               remove ? { state: "removed", publicKey: null, seenAt: null } : { state: "enabled" },
@@ -397,27 +412,38 @@ export class DeviceExits {
   async jobs(queue: BrowserJob[]) {
     await this.live.jobs(queue);
     // A local change may briefly lock a device row. Pick that one up on
-    // the next scan rather than delaying unrelated stops. Those left over
-    // a batch wait for it too: the removals below are fewer than a batch.
+    // the next scan rather than delaying unrelated stops. What is over a
+    // batch waits for the next scans, and leaves in this order.
     await this.db
       .updateTable("cloudBrowserExitDevices")
       .set({ state: "removing", up: false })
       .where(
         "registration",
         "in",
-        this.#orphaned().limit(orphanBatch).forNoKeyUpdate("d").skipLocked(),
+        this.#orphaned()
+          .orderBy("d.browser")
+          .orderBy("d.deviceId")
+          .limit(orphanBatch)
+          .forNoKeyUpdate("d")
+          .skipLocked(),
       )
       .execute();
+    // In turn, so that one the browser service never answers for holds up no other.
+    const { browser, deviceId } = this.#reached;
     const jobs = await this.#unsettled()
-      .orderBy(sql`random()`)
+      .orderBy(sql`(browser, device_id) <= (${browser}, ${deviceId})`)
+      .orderBy("browser")
+      .orderBy("deviceId")
       .limit(16)
       .execute();
     for (const job of jobs)
       queue.push({
         lane: "exit",
         browser: job.browser,
-        run: (operation) =>
-          this.reconcile(operation, job.browser, job.deviceId).catch(() => undefined),
+        run: async (operation) => {
+          this.#reached = job;
+          await this.reconcile(operation, job.browser, job.deviceId).catch(() => undefined);
+        },
       });
   }
 }
