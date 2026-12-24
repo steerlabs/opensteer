@@ -34,10 +34,16 @@ describe("ChannelService announcing deliveries", () => {
   beforeAll(async () => {
     storeFixture = await createStoreFixture();
     channels = new ChannelStore(storeFixture.database);
-    const read = channels.claimableDeliveryRunners.bind(channels);
-    channels.claimableDeliveryRunners = async () => {
+    const drain = channels.claimableDeliveryRunners.bind(channels);
+    const probe = channels.hasOpenDeliveries.bind(channels);
+    channels.hasOpenDeliveries = async () => {
       reads.started += 1;
-      const found = await read();
+      const open = await probe();
+      if (!open) reads.ended += 1;
+      return open;
+    };
+    channels.claimableDeliveryRunners = async () => {
+      const found = await drain();
       reads.ended += 1;
       return found;
     };
@@ -114,10 +120,8 @@ describe("ChannelService announcing deliveries", () => {
     const retried = await started();
     expect(retried.deliveryId).toBe(first.deliveryId);
 
-    // Sent: the one behind it may go, announced again in case another computer now holds it.
-    deliveriesAvailable.mockClear();
+    // Sent: its computer claims the one behind it by itself, as it does after every send.
     await service.finishDelivery({ ...retried, outcome: "sent", receipt: {} });
-    await announced();
 
     // Its account is not connected: held, not announced. Connected again, it is.
     const health = (status: "connecting" | "connected") =>

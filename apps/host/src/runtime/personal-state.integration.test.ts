@@ -304,15 +304,15 @@ it("runs no PostgreSQL queries from idle queue and execution owners for five min
   // Each of the channel service's two passes ends with one of these reads: the startup reads are
   // done when both return.
   const nextIngressDeadline = channelStore.nextIngressDeadline.bind(channelStore);
-  const claimableDeliveryRunners = channelStore.claimableDeliveryRunners.bind(channelStore);
+  const hasOpenDeliveries = channelStore.hasOpenDeliveries.bind(channelStore);
   const nextContinuationDeadline = store.requests.nextContinuationDeadline.bind(store.requests);
   vi.spyOn(channelStore, "nextIngressDeadline").mockImplementation(async (asOf) => {
     const result = await nextIngressDeadline(asOf);
     channelPlanned.resolve();
     return result;
   });
-  vi.spyOn(channelStore, "claimableDeliveryRunners").mockImplementation(async () => {
-    const result = await claimableDeliveryRunners();
+  vi.spyOn(channelStore, "hasOpenDeliveries").mockImplementation(async () => {
+    const result = await hasOpenDeliveries();
     deliveriesPlanned.resolve();
     return result;
   });

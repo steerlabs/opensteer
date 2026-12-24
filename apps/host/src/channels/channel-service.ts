@@ -94,6 +94,7 @@ export class ChannelService {
   readonly #restorePending: () => boolean;
   #ensureRuntimeInFlight: Promise<void> | null = null;
   #closed = false;
+  #started = false;
   readonly #ingress: DeadlineDrain;
   readonly #deliveries: DeadlineDrain;
   #nextPruneAt = 0;
@@ -121,6 +122,7 @@ export class ChannelService {
   }
 
   start(): void {
+    this.#started = true;
     this.#ingress.start();
     this.#deliveries.start();
   }
@@ -136,9 +138,13 @@ export class ChannelService {
     this.wakeDeliveries();
   }
 
-  /** Something to send was made, or what held it back may have changed. */
+  /**
+   * Something to send was made, or what held it back may have changed. Before the service starts
+   * there is nothing to do: its start looks at all there is, and on a Home that moved to another
+   * computer it never starts. (`DeadlineDrain` itself runs on a wake alone, which others start by.)
+   */
   wakeDeliveries(): void {
-    this.#deliveries.wake();
+    if (this.#started) this.#deliveries.wake();
   }
 
   /**
@@ -737,9 +743,10 @@ export class ChannelService {
         ? { retryAfterMs: Math.min(86_400, Math.max(1, input.retryAfterSeconds)) * 1_000 }
         : {}),
     });
-    // Its retry is a deadline the drain keeps, or it reached the retry limit and is settled. What
-    // waited behind it may go now, which another computer sends if the account moved meanwhile.
-    this.wakeDeliveries();
+    // Its retry is a deadline the drain keeps, or it reached the retry limit and is settled. After
+    // any other outcome its computer claims what waited behind it by itself, and the drain looks
+    // again when the lease would have run out, should the account have moved meanwhile.
+    if (input.outcome === "retryable-failed") this.wakeDeliveries();
   }
 
   async runtimeConnected(runnerIdInput: string): Promise<void> {
@@ -858,6 +865,7 @@ export class ChannelService {
     // Nothing leaves a Home that may not start work: the drain is woken when it may again.
     if (mainComputerStanding(await readMainComputer(this.#store.database), new Date()) !== "ok")
       return null;
+    if (!(await this.#channels.hasOpenDeliveries())) return null;
     const leases = await this.#channels.settleDeliveryLeases(new Date());
     const { nextDue, runnerIds } = await this.#channels.claimableDeliveryRunners();
     for (const runnerId of runnerIds) this.#relay.deliveriesAvailable(runnerId);

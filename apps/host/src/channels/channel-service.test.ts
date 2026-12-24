@@ -25,6 +25,7 @@ function channelServiceFixture(
   let remaining = options.pending ?? 1;
   const channels = {
     nextIngressDeadline: vi.fn(async (_asOf: Date): Promise<Date | null> => null),
+    hasOpenDeliveries: vi.fn(async () => true),
     settleDeliveryLeases: vi.fn(async (_asOf: Date): Promise<Date | null> => null),
     claimableDeliveryRunners: vi.fn(
       async (): Promise<Awaited<ReturnType<ChannelStore["claimableDeliveryRunners"]>>> => ({
@@ -103,8 +104,7 @@ describe("ChannelService", () => {
         }),
         assignedRuntimeConnections: async () => [],
         nextIngressDeadline: async () => null,
-        settleDeliveryLeases: async () => null,
-        claimableDeliveryRunners: async () => ({ nextDue: null, runnerIds: [] }),
+        hasOpenDeliveries: async () => false,
         pruneHistory: async () => {},
         setConnectionStatus: async () => {},
         setRuntimeConnectionHealth: async () => {},
@@ -202,14 +202,35 @@ describe("ChannelService", () => {
     beforeEach(() => void vi.useFakeTimers());
     afterEach(() => void vi.useRealTimers());
 
-    it("reads nothing in an idle hour", async () => {
+    it("looks once whether anything is open as it starts, and at nothing in an idle hour", async () => {
       const { channels, deliveriesAvailable, service } = channelServiceFixture({ pending: 0 });
+      channels.hasOpenDeliveries.mockResolvedValue(false);
       service.start();
       await vi.advanceTimersByTimeAsync(60 * 60_000);
-      expect(channels.claimableDeliveryRunners).toHaveBeenCalledOnce();
+      expect(channels.hasOpenDeliveries).toHaveBeenCalledOnce();
+      expect(channels.settleDeliveryLeases).not.toHaveBeenCalled();
+      expect(channels.claimableDeliveryRunners).not.toHaveBeenCalled();
       expect(deliveriesAvailable).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
       await service.close();
+    });
+
+    it("looks at nothing before it starts, as on a Home that moved away, nor once closed", async () => {
+      const mainComputer = vi.fn(() => undefined);
+      const { channels, service } = channelServiceFixture({ mainComputer, pending: 0 });
+      service.wakeDeliveries();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mainComputer).not.toHaveBeenCalled();
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(channels.hasOpenDeliveries).toHaveBeenCalledOnce();
+      await service.close();
+      mainComputer.mockClear();
+      service.wakeDeliveries();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mainComputer).not.toHaveBeenCalled();
+      expect(channels.hasOpenDeliveries).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it("tells the computer once when a delivery is made, and again when its retry is due", async () => {
@@ -266,7 +287,7 @@ describe("ChannelService", () => {
       service.start();
       service.wakeDeliveries();
       await vi.advanceTimersByTimeAsync(10 * 60_000);
-      expect(channels.settleDeliveryLeases).not.toHaveBeenCalled();
+      expect(channels.hasOpenDeliveries).not.toHaveBeenCalled();
       expect(deliveriesAvailable).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
       sealedAt = null;

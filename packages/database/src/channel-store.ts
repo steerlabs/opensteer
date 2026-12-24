@@ -1135,6 +1135,11 @@ export class ChannelStore {
     return deadline(asOf);
   }
 
+  /** Whether anything is still to be sent, is being sent, or waits for its lease: one cheap probe. */
+  async hasOpenDeliveries(): Promise<boolean> {
+    return (await openDeliveryProbe(this.#database).executeTakeFirst()) !== undefined;
+  }
+
   /**
    * The computers a claim would hand a delivery to now, and when the next delivery falls due:
    * one that waits for its retry, at the head of its conversation. Read with the same conditions
@@ -1144,8 +1149,6 @@ export class ChannelStore {
     readonly nextDue: Date | null;
     readonly runnerIds: readonly RunnerId[];
   }> {
-    const candidate = await openDeliveryProbe(this.#database).executeTakeFirst();
-    if (!candidate) return { nextDue: null, runnerIds: [] };
     const rows = await claimableDeliveries(this.#database)
       .select([
         "channelConnections.runnerId",
