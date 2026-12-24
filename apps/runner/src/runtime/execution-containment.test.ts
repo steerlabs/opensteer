@@ -651,6 +651,88 @@ describe("ExecutionContainment from supervised scopes, as on Windows", () => {
   });
 });
 
+describe("ExecutionContainment when many executions end together", () => {
+  it("reads the computer's processes once for all that ask before it begins", async () => {
+    const listProcesses = vi.fn(async () => []);
+    const containment = new ExecutionContainment({
+      bootId: "boot",
+      dataDirectory: "/data",
+      listProcesses,
+      platform: "linux",
+    });
+    const proofs = await Promise.all(
+      Array.from({ length: 50 }, (_, index) => containment.terminate(`run-${index}`)),
+    );
+    expect(proofs).toEqual(Array.from({ length: 50 }, () => "proven"));
+    expect(listProcesses).toHaveBeenCalledTimes(1);
+  });
+
+  it("proves an execution gone only by a listing that began after its end was asked for", async () => {
+    const signalled = vi.fn();
+    type Listed = {
+      readonly identity: string;
+      readonly pid: number;
+      readonly ppid: number;
+      readonly scope: string;
+      readonly signal: typeof signalled;
+    };
+    const listings: PromiseWithResolvers<readonly Listed[]>[] = [];
+    const listProcesses = () => {
+      const listing = Promise.withResolvers<readonly Listed[]>();
+      listings.push(listing);
+      return listing.promise;
+    };
+    const containment = new ExecutionContainment({
+      bootId: "boot",
+      dataDirectory: "/data",
+      listProcesses,
+      platform: "linux",
+      probeAlive: () => "gone",
+    });
+    const first = containment.terminate("first");
+    await vi.waitFor(() => expect(listings).toHaveLength(1));
+
+    // The first listing is under way and may already have passed where these are found.
+    const settled = vi.fn();
+    const later = ["second", "third"].map((id) => containment.terminate(id));
+    void Promise.all(later).then(settled);
+    listings[0]!.resolve([]);
+    await expect(first).resolves.toBe("proven");
+    await vi.waitFor(() => expect(listings).toHaveLength(2));
+    expect(settled).not.toHaveBeenCalled();
+
+    // The second one still runs: the third is proven gone by the same listing, the second is not.
+    const running = {
+      identity: "4242@1",
+      pid: 4242,
+      ppid: 1,
+      scope: containment.scope("second"),
+      signal: signalled,
+    };
+    listings[1]!.resolve([running]);
+    await expect(later[1]).resolves.toBe("proven");
+    await vi.waitFor(() => expect(listings).toHaveLength(3));
+    expect(signalled).toHaveBeenCalledWith("SIGTERM");
+    expect(settled).not.toHaveBeenCalled();
+    listings[2]!.resolve([]);
+    await expect(later[0]).resolves.toBe("proven");
+  });
+
+  it("goes on after a listing that failed", async () => {
+    const listProcesses = vi
+      .fn(async () => [])
+      .mockRejectedValueOnce(new Error("Could not list processes"));
+    const containment = new ExecutionContainment({
+      bootId: "boot",
+      dataDirectory: "/data",
+      listProcesses,
+      platform: "linux",
+    });
+    await expect(containment.terminate("first")).rejects.toThrow("Could not list processes");
+    await expect(containment.terminate("second")).resolves.toBe("proven");
+  });
+});
+
 describe("ExecutionContainment without process environments", () => {
   it("says it cannot verify rather than claiming proof", async () => {
     const containment = new ExecutionContainment({
