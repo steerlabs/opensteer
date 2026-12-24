@@ -1625,7 +1625,9 @@ describe("MediaHub + registerMediaRoutes", () => {
       const second = b.received.at(-1)!;
       if (first.type !== MediaRecordType.FRAME || second.type !== MediaRecordType.FRAME)
         throw new Error("Missing frame");
-      expect(first.payload).toEqual(patched);
+      expect(new Uint8Array(first.payload.buffer)).toEqual(
+        encodeFrameRecord(readFrameHeader(record), patched),
+      );
       expect(second.payload.buffer).toBe(first.payload.buffer);
       if (index) expect(first.payload.buffer).toBe(record.buffer);
     }

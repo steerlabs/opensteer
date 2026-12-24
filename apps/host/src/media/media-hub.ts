@@ -32,7 +32,7 @@ import {
   defaultViewerPacingLimits,
   encodeAckRecord,
   encodeControlRecord,
-  encodeFrameRecord,
+  writeFrameHeaderInto,
   encodeKeyReqRecord,
   encodeRateRecord,
   isKeyFrame,
@@ -1124,9 +1124,12 @@ export class MediaHub {
     if (key) {
       if (header.codec === MediaCodec.H264_ANNEX_B) {
         const payload = raw.subarray(MEDIA_FRAME_HEADER_BYTES);
-        const normalized = normalizeH264ZeroReorder(payload);
-        if (normalized !== payload && normalized.byteLength <= MEDIA_MAX_FRAME_PAYLOAD_BYTES)
-          raw = encodeFrameRecord(header, normalized);
+        normalizeH264ZeroReorder(payload, (payloadLength) => {
+          if (payloadLength > MEDIA_MAX_FRAME_PAYLOAD_BYTES) return null;
+          raw = new Uint8Array(MEDIA_FRAME_HEADER_BYTES + payloadLength);
+          writeFrameHeaderInto(raw, { ...header, payloadLength });
+          return raw.subarray(MEDIA_FRAME_HEADER_BYTES);
+        });
         diagnostics.idrCount++;
         diagnostics.idrBytes += raw.byteLength - MEDIA_FRAME_HEADER_BYTES;
         diagnostics.idrPixels += header.width * header.height;
