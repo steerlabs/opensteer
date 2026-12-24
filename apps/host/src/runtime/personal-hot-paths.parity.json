@@ -169,6 +169,7 @@
       "select \"kind\", \"owner_kind\", \"owner_user_id\" from \"devices\" where \"id\" = $1 and \"removed_at\" is null",
       "select \"kind\", \"runner_id\" from \"execution_environments\" where \"id\" = $1 for no key update",
       "select \"mode\", \"route_origin\" from \"personal_remote_access\" where \"singleton_key\" = $1",
+      "select \"name\" from \"runners\" where \"id\" = $1",
       "select \"origin\" from \"browser_history_icons\" order by \"profile_id\", \"origin\" for update",
       "select \"owner_id\" from \"personal_settings\"",
       "select \"owner_id\", \"id\", \"preview_ref\", (\"kind\" = $1 and preview_ref !~ $2 and (\"page_binding\" is not null or \"generation\" > $3) and (\"profile_id\" is null or \"profile_id\" not in (select \"id\" from \"browser_profiles\" where \"storage_engine\" in ($4, $5)))) as \"unchecked\" from \"personal_tabs\" where \"preview_ref\" is not null",
