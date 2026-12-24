@@ -1,7 +1,9 @@
 import { createId, harnessSessionBrokenFailureCode } from "@opensteer/core";
 import { expect } from "vitest";
-import { jsonValue } from "./store-primitives.js";
+import { jsonValue, threadPathLinks } from "./store-primitives.js";
 import { migrationProvider } from "./migrations.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { recoverLostRunTransaction } from "./run-recovery.js";
 import {
   describeStore,
   pendingEvent,
@@ -665,6 +667,127 @@ describeStore("Broken provider session recovery", (it) => {
       .where("id", "=", turn2.run.id)
       .executeTakeFirstOrThrow();
     expect(terminalRun.status).toBe("failed");
+  });
+
+  it("starts anew with the lost message where a power loss took the conversation as well, once", async ({
+    storeFixture,
+  }) => {
+    const { store, database, createRunFixture, enqueueHumanTrigger } = storeFixture;
+    const { userId, thread, runnerId, environmentId } = await createRunFixture("power-loss");
+    await database
+      .updateTable("runners")
+      .set({ capabilities: jsonValue(["earlier-boots-contained-v1"]) })
+      .where("id", "=", runnerId)
+      .execute();
+    const turn = await enqueueHumanTrigger({
+      threadId: thread.id,
+      requestedBy: userId,
+      content: [{ type: "text", text: "Answer the customer" }],
+      idempotencyKey: "power-loss-turn",
+    });
+    /** Claims the Run's waiting command, as its computer would on this boot. */
+    const attempt = async (boot: string) => {
+      const command = await database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", turn.run.id)
+        .where("type", "=", "run.execute")
+        .where("status", "=", "pending")
+        .executeTakeFirstOrThrow();
+      await store.claimCommand(command.id, boot);
+      const { firstOrdinal, initialContext, inputs } = await store.loadRunDispatchContext(
+        command.id,
+      );
+      const binding = await store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity: testContinuationIdentity,
+        harnessInstanceId: thread.harnessInstanceId,
+        leaseTokenHash: boot,
+        runnerBootId: boot,
+        runnerId,
+        runId: turn.run.id,
+        threadId: thread.id,
+      });
+      const report = (event: object) =>
+        store.commitRunnerEvent({
+          environmentId,
+          runnerId,
+          runnerBootId: boot,
+          event: pendingEvent({
+            bindingGeneration: binding.bindingGeneration,
+            environmentId,
+            runId: turn.run.id,
+            threadId: thread.id,
+            ...event,
+          } as never),
+        });
+      return { binding, initialContext, inputs, report, ordinal: firstOrdinal };
+    };
+    const missing = {
+      type: "run.failed",
+      data: {
+        code: harnessSessionBrokenFailureCode,
+        message: "Claude Code could not find this conversation to resume.",
+        retryable: true,
+        status: "failed",
+      },
+    };
+    const run = () =>
+      database
+        .selectFrom("runs")
+        .select(["status", "providerSessionId"])
+        .where("id", "=", turn.run.id)
+        .executeTakeFirstOrThrow();
+
+    const lose = () =>
+      commitPersonalMutation(database, (tx) =>
+        recoverLostRunTransaction(tx, {
+          failure: {
+            code: "runner_restarted",
+            message: "The Runner restarted before the Run reached a terminal event",
+            retryable: false,
+            status: "failed",
+          },
+          links: threadPathLinks,
+          mayStillRun: false,
+          now: new Date(),
+          runId: turn.run.id,
+        }),
+      );
+
+    // Handed to a computer that was already dead: nothing had begun, and it begins once more.
+    await attempt("dead-on-arrival");
+    await lose();
+    expect(await run()).toMatchObject({ status: "queued" });
+
+    const lost = await attempt("before-the-loss");
+    expect(JSON.stringify(lost.inputs)).toMatch(/could not confirm.*Answer the customer/u);
+    await store.bindProviderSession({
+      bindingGeneration: lost.binding.bindingGeneration,
+      harnessInstanceId: thread.harnessInstanceId,
+      providerSessionId: lost.binding.providerSessionId,
+      providerSessionReference: "written-nowhere",
+      runId: turn.run.id,
+      runnerBootId: "before-the-loss",
+      runnerId,
+      threadId: thread.id,
+    });
+    await lost.report({ ordinal: lost.ordinal, type: "run.started", data: { status: "running" } });
+    await lose();
+
+    // The engine finds no conversation. The same Run goes on in a new one, and reads the note.
+    const resumed = await attempt("after-the-loss");
+    expect(resumed.binding.providerSessionReference).toBe("written-nowhere");
+    await resumed.report({ ordinal: resumed.ordinal, ...missing });
+    expect(await run()).toMatchObject({ status: "queued" });
+    expect((await run()).providerSessionId).not.toBe(lost.binding.providerSessionId);
+    const anew = await attempt("anew");
+    expect(anew.binding.providerSessionReference).toBeNull();
+    expect(JSON.stringify(anew.inputs)).toMatch(/turn was cut off.*Answer the customer/u);
+
+    // It has nothing left to lose, so it is not tried again.
+    await anew.report({ ordinal: anew.ordinal, ...missing });
+    expect(await run()).toMatchObject({ status: "failed" });
   });
 
   it("0131 migration rotates idle pre-overhaul (personal_context=true, person_lineage=false) sessions while preserving own and non-personal sessions", async ({

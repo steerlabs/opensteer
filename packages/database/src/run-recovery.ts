@@ -237,7 +237,9 @@ export async function recoverLostRunTransaction(
       status: "failed",
     });
   }
-  if (!current || !lost || session.providerSessionReference === null) return fail("failed");
+  // Without a reference its conversation never began, or was lost before the Home heard of it. The
+  // next attempt begins one with the task's history, and the note says what nobody confirmed.
+  if (!current || !lost) return fail("failed");
   // Restarts someone asked for (an update, a quit) do not count as crashes, but
   // every recovery counts toward the overall limit.
   const plannedStop = await lostToPlannedStop(transaction, lost);
@@ -326,7 +328,7 @@ export async function recoverLostRunTransaction(
         ? "Opensteer restarted while you were working on this, and your turn was cut off."
         : "The computer running this task stopped responding, and your turn was cut off.",
       "",
-      "Continue the task from where you left off. Your conversation is kept, but its last steps may be missing from it.",
+      `Continue the task from where you left off. ${plannedStop ? "Your conversation is kept, but its last steps may be missing from it." : "The end of your conversation may be missing, or all of it."}`,
       "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
       "",
       ...(run.phase === "background"
@@ -683,8 +685,8 @@ export async function completeRunReplacement(
 }
 
 /**
- * Transparent same-turn recovery when an attempt fails BEFORE start (`status === "starting"`,
- * `startedAt === null`) with `harness_session_broken` while trying to resume an existing
+ * Transparent same-turn recovery when an attempt fails BEFORE it starts (`status === "starting"`,
+ * no event of its own yet) with `harness_session_broken` while trying to resume an existing
  * native provider session (for example, a missing Codex rollout or vanished ACP session).
  *
  * Same-turn resume fallback:
@@ -695,8 +697,8 @@ export async function completeRunReplacement(
  *    Thread history.
  *  - Re-queues the exact same Run on Attempt 2 without cancelling the user's input or
  *    surfacing `"Not sent: run ended before start"`.
- *  - Strictly capped at one recovery per Run and skipped if the Run was stopped, had no
- *    prior native reference, or lost execution standing.
+ *  - Never twice in a row, and skipped if the Run was stopped, had no prior native reference, or
+ *    lost execution standing.
  */
 export async function recoverPreStartBrokenSessionTransaction(
   tx: Transaction<DatabaseSchema>,
@@ -712,7 +714,6 @@ export async function recoverPreStartBrokenSessionTransaction(
   const { attempt, now, run } = input;
   if (
     run.status !== "starting" ||
-    run.startedAt !== null ||
     run.finishIntent ||
     run.voiceSessionId ||
     run.maintenance ||
@@ -738,23 +739,17 @@ export async function recoverPreStartBrokenSessionTransaction(
   });
   if (standing.kind !== "admitted") return false;
 
-  const priorRecovery = await tx
-    .selectFrom("runAttempts")
-    .select("id")
-    .where("runId", "=", run.id)
-    .where(sql<boolean>`reason = 'recovery'`)
-    .limit(1)
-    .executeTakeFirst();
-  if (priorRecovery) return false;
-
-  const current = await tx
+  const [current, before] = await tx
     .selectFrom("runAttempts")
     .selectAll()
     .where("runId", "=", run.id)
-    .where("status", "=", "current")
-    .limit(1)
-    .executeTakeFirst();
-  if (!current || current.id !== attempt.id) return false;
+    .orderBy("ordinal", "desc")
+    .limit(2)
+    .execute();
+  if (!current || current.id !== attempt.id || current.firstEventAt) return false;
+  // Only this recovery ends an attempt that goes on as failed, so this is its second try in a row.
+  // One that was lost ended as interrupted: a power loss may have taken its conversation with it.
+  if (before?.outcome === "failed") return false;
 
   const children = await readFinishChildren(tx, run.id, undefined, {
     runnerProvenExecute: true,

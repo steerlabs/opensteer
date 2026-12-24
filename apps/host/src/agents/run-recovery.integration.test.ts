@@ -1720,7 +1720,7 @@ integration.sequential("Run recovery acceptance", () => {
     expect((await row(current.active, runId)).status).toBe("completed");
   }, 120_000);
   for (const mode of ["no native reference", "resume failure"] as const) {
-    it(`17. fails visibly on ${mode} without silently starting a fresh conversation`, async () => {
+    it(`17. begins a new conversation on ${mode}, and it reads what was lost`, async () => {
       let lostBoot: unknown;
       const current = await start(
         mode === "resume failure"
@@ -1744,19 +1744,17 @@ integration.sequential("Run recovery acceptance", () => {
         "initial conversation opened",
       );
       await current.active.restartRunner();
-      await waitFor(
-        async () => terminal.includes((await row(current.active, runId)).status),
-        "visible resume failure",
-      );
-      expect((await row(current.active, runId)).status).toBe("failed");
+      const said = textOf((await recovery(current, runId)).content);
+      expect(said).toContain("Quoted input");
+      await finish(current, runId);
       expect(
         (await current.captures()).filter((entry) => entry.method === "thread/start"),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
       if (mode === "no native reference") {
         expect(
           (await current.captures()).filter((entry) => entry.method === "thread/resume"),
         ).toHaveLength(0);
-        expect(await attempts(current.active, runId)).toHaveLength(1);
+        expect(await attempts(current.active, runId)).toHaveLength(2);
       } else {
         expect((await attempts(current.active, runId))[1]).toMatchObject({
           reason: "recovery",
@@ -1765,9 +1763,7 @@ integration.sequential("Run recovery acceptance", () => {
         expect(
           (await current.captures()).filter((entry) => entry.method === "thread/resume"),
         ).toHaveLength(1);
-        expect(JSON.stringify((await row(current.active, runId)).failure)).toMatch(
-          /resume|rollout|conversation/iu,
-        );
+        expect(await attempts(current.active, runId)).toHaveLength(3);
       }
     }, 120_000);
   }
