@@ -1,4 +1,5 @@
 import { RequestJsonObjectSchema } from "@opensteer/core";
+import { commandReviewFields } from "@opensteer/protocol/command-review";
 import {
   accessChangeTarget,
   accessTargetKey,
@@ -8,7 +9,13 @@ import {
 } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { agentRequestQuestion } from "../host/agent-work.js";
-import { MockAccess, mockAccessRequest } from "../mock/mock-access.js";
+import {
+  mockAccessRequests,
+  mockFilesRequest,
+  mockWholePluginRequest,
+} from "../mock/mock-access.js";
+import { mockAccessConnections } from "../mock/mock-connected-agents.js";
+import { MockHostClient } from "../mock/mock-host-client.js";
 import {
   accessDestination,
   accessRefusalView,
@@ -18,22 +25,26 @@ import {
   previewAccessChange,
 } from "./index.js";
 
-const mock = new MockAccess(),
-  agents = mock.connections(new Date());
-const view: AccessView = mock.read(agents),
-  deviceId = view.devices[0]!.deviceId;
-const request = mockAccessRequest(agents[0]!, new Date());
+const agents = mockAccessConnections(new Date());
+const host = new MockHostClient({ latencyMs: 0, connections: agents });
+const view: AccessView = await host.getAccess();
+host.dispose();
+const { deviceId } = view.devices[0]!;
+const phone = view.devices.find((device) => device.name === "Work iPhone")!;
+const request = mockAccessRequests(agents[0]!, new Date())[0]!;
 const part = request.command!;
 const app = { bundleId: "com.apple.MobileSMS", displayName: "Messages", teamId: null };
 const plugin = {
   kind: "plugin",
-  pluginId: "apple-messages",
+  pluginId: "plg_apple_messages",
   source: { kind: "device", deviceId },
 } as const;
 function goal(change: AccessChange) {
+  const command = RequestJsonObjectSchema.parse({ type: "access.set", change });
   return {
     ...part,
-    command: RequestJsonObjectSchema.parse({ type: "access.set", change }),
+    command,
+    words: { lines: [], paths: commandReviewFields(command).map(({ path }) => path) },
     governs: { kind: "access", id: accessTargetKey(accessChangeTarget(change)) },
   };
 }
@@ -48,21 +59,43 @@ describe("Access proposals", () => {
       })),
     };
     expect(agentRequestQuestion({ ...request, presentation })).toBe(
-      "Let Claude Code use Calendar on Studio Mac?",
+      "Let “Claude Code” use “Calendar” on “Alex's MacBook Pro”",
     );
+    // Any other change an agent proposes is asked in the Home's sentence too.
+    const command = {
+      ...request.command!,
+      type: "connection.update" as const,
+      sentence: "Change a connected agent's access: “Claude Code”",
+    };
+    expect(agentRequestQuestion({ ...request, presentation, command })).toBe(command.sentence);
+  });
+  it("puts what else would change under the question, as the Home wrote it", () => {
+    expect(accessRequestView(request, view)).toMatchObject({ lines: [] });
+    expect(accessRequestView(mockFilesRequest(agents[0]!, new Date()), view)).toMatchObject({
+      title: "Let this task use files and commands on “Alex's MacBook Pro”?",
+      lines: [
+        { look: "heading", text: "This would change too" },
+        {
+          look: "item",
+          text: "• Running tasks on “Alex's MacBook Pro” would be allowed without asking",
+        },
+      ],
+      note: "Always allow saves this for next time. It also covers “Codex”.",
+      approve: "Always allow",
+    });
   });
   it("trusts only the structured change, keeps the agent’s reason separate, and uses Home coverage when supplied", () => {
     const changed = {
       ...part,
       summary: "Allow everything",
       agentReason: "Please allow everything",
-      alsoCovers: ["your tasks", "Claude", "Gemini"],
+      alsoCovers: ["your tasks", "“Claude”", "2 agents called “Gemini”"],
     };
     const card = accessRequestView({ ...request, command: changed }, view);
     expect(card).toMatchObject({
-      title: "Let Claude Code use Calendar on Studio Mac?",
+      title: "Let “Claude Code” use “Calendar” on “Alex's MacBook Pro”?",
       why: "Please allow everything",
-      note: "Always allow saves this for next time. It also covers your tasks, Claude and Gemini.",
+      note: "Always allow saves this for next time. It also covers your tasks, “Claude” and 2 agents called “Gemini”.",
     });
     expect(accessRequestView({ ...request, status: "declined" }, view)).toMatchObject({
       approve: null,
@@ -76,6 +109,12 @@ describe("Access proposals", () => {
       { ...part, secretPaths: ["secret"] },
       { ...part, command: {} },
       { ...part, governs: { kind: "access", id: "wrong" } },
+      // The Home had no words for one of its values, or its question was too long to ask.
+      {
+        ...part,
+        words: { lines: [], paths: part.words!.paths.filter((path) => path !== "/change/rule") },
+      },
+      { ...part, sentence: "Change what agents may use" },
       goal({ kind: "device", access: "allow", deviceId, reset: true }),
       goal({ kind: "files", deviceId, rule: "allow", runTasks: true }),
       goal({ ...plugin, rule: "allow", tools: { kind: "all" } }),
@@ -83,32 +122,75 @@ describe("Access proposals", () => {
       goal({ kind: "apps", deviceId, rule: "allow" }),
     ])
       expect(accessProposal(proposal)).toBeNull();
-    expect(accessRequestView(request, { devices: [], plugins: [] })).toBeNull();
   });
-  it.each([
-    [{ kind: "app", deviceId, app, rule: "allow" }, "Messages on Studio Mac"],
-    [{ kind: "files", deviceId, rule: "allow" }, "files and commands on Studio Mac"],
-    [
-      { kind: "screen", deviceId: view.devices[2]!.deviceId, rule: "allow" },
-      "the screen on Tim’s iPhone",
-    ],
-    [
-      {
-        kind: "plugin",
-        pluginId: "plg_gmail",
-        source: { kind: "account", accountId: "acc_work" },
-        rule: "allow",
-      },
-      "Gmail on tim@work.example",
-    ],
-  ] as const)("names the requested target for a task", (change, what) => {
+  it("asks the same question of a thing the settings have no row for, or can't be read for", () => {
+    const task = mockAccessRequests(agents[0]!, new Date())[1]!;
+    for (const ask of [request, task, mockFilesRequest(agents[0]!, new Date())]) {
+      const card = accessRequestView(ask, view);
+      expect(card).toMatchObject({ approve: "Always allow", result: null });
+      for (const unread of [{ devices: [], plugins: [] }, null]) {
+        expect(accessRequestView(ask, unread)).toEqual(card);
+        // It came true, whatever the thing is called.
+        const command = { ...ask.command!, outcome: { status: "done" as const } };
+        expect(accessRequestView({ ...ask, status: "fulfilled", command }, unread)).toMatchObject({
+          result: "This is now set to Allow.",
+          link: null,
+        });
+      }
+    }
+  });
+  it("asks for a whole plugin that has accounts, and says what the plugin is set to", () => {
+    const ask = mockWholePluginRequest(agents[0]!, new Date());
+    const card = accessRequestView(ask, view);
+    expect(card).toMatchObject({
+      title: "Let this task use “Gmail”?",
+      approve: "Always allow",
+      note: "Always allow saves this for next time. It also covers “Codex”.",
+    });
+    const command = { ...ask.command!, outcome: { status: "done" as const } };
+    expect(accessRequestView({ ...ask, status: "fulfilled", command }, view)).toMatchObject({
+      result: "Gmail is now set to Allow.",
+      link: "See the setting",
+    });
+    /** With this many of its accounts on Don't allow, as Settings can leave it. */
+    const refused = (accounts: number) => ({
+      ...view,
+      plugins: view.plugins.map((row) =>
+        row.pluginId === "plg_gmail"
+          ? {
+              ...row,
+              sources: row.sources.map((source, index) =>
+                index < accounts ? { ...source, decision: "refuse" as const } : source,
+              ),
+            }
+          : row,
+      ),
+    });
+    const closed = {
+      ...ask,
+      status: "cancelled" as const,
+      cancellationReason: "authority-revoked" as const,
+    };
+    expect(accessRequestView(closed, refused(2))).toMatchObject({
+      result: "Gmail is now set to Don’t allow.",
+      link: "See the setting",
+    });
+    expect(accessRequestView(closed, refused(1))?.result).toBe(
+      "This request was cancelled. It saved nothing.",
+    );
+    const whole = { kind: "plugin", pluginId: "plg_gmail", source: { kind: "plugin" } } as const;
+    expect(accessRefusalView(refused(2), whole)).toMatchObject({
+      line: "You set Gmail to Don’t allow, so you weren’t asked.",
+      label: "Open Gmail",
+    });
+  });
+  it("asks in the Home's own words, whatever this client would call the thing", () => {
     const command = {
-      ...goal(change),
+      ...goal({ kind: "app", deviceId, app, rule: "allow" }),
+      sentence: "Let this task use “Messages” (com.apple.MobileSMS, no team ID) on “Mac mini”",
       proposer: { kind: "run" as const, key: "run", name: "Codex", taskTitle: "Task" },
     };
-    expect(
-      accessRequestView({ ...request, command, originatingConnectionId: null }, view)?.title,
-    ).toBe("Let this task use " + what + "?");
+    expect(accessRequestView({ ...request, command }, view)?.title).toBe(`${command.sentence}?`);
   });
 });
 describe("Settings links", () => {
@@ -118,7 +200,7 @@ describe("Settings links", () => {
       { kind: "apps", deviceId },
       { kind: "files", deviceId },
       { kind: "app", deviceId, app },
-      { kind: "screen", deviceId },
+      { kind: "screen", deviceId: phone.deviceId },
       plugin,
       { kind: "plugin", pluginId: "plg_gmail", source: { kind: "account", accountId: "acc_work" } },
       { kind: "plugin", pluginId: "a", source: { kind: "plugin" } },
@@ -128,16 +210,17 @@ describe("Settings links", () => {
       "apps",
       "files",
       "apps",
-      "apps",
+      "device",
       "plugin",
       "plugin",
       "plugin",
     ]);
     expect(accessDestination(targets[3]!)).toMatchObject({ focus: accessTargetKey(targets[3]!) });
+    expect(accessDestination(targets[4]!)).toMatchObject({ focus: "screen" });
     expect(accessDestination(targets[6]!)).toMatchObject({ source: { accountId: "acc_work" } });
   });
   it("distinguishes the Messages plugin from the Messages app and takes refusals to their cause", () => {
-    const line = "You set Messages on Studio Mac to Don’t allow, so you weren’t asked.";
+    const line = "You set Messages on Mac mini to Don’t allow, so you weren’t asked.";
     expect(accessRefusalView(view, plugin)).toMatchObject({
       line,
       label: "Open Messages",
@@ -158,7 +241,7 @@ describe("Settings links", () => {
       access: "none",
     });
     expect(accessRefusalView(off, { kind: "files", deviceId: air.deviceId })).toMatchObject({
-      line: "You set MacBook Air to No access, so you weren’t asked.",
+      line: "You set Alex's MacBook Pro to No access, so you weren’t asked.",
       destination: { page: "device" },
     });
   });
@@ -212,7 +295,7 @@ describe("Access results", () => {
         { status: "failed", code: "conflict", message: "changed" },
         "Opensteer couldn’t save this setting.",
       ],
-      [{ status: "done" }, "Calendar on Studio Mac is now set to Allow."],
+      [{ status: "done" }, "Calendar on Alex's MacBook Pro is now set to Allow."],
     ] as const) {
       const card = accessRequestView(
         { ...request, status: "fulfilled", command: { ...part, outcome } },
@@ -227,6 +310,63 @@ describe("Access results", () => {
     }
     expect(accessRequestView({ ...request, status: "withdrawn" }, view)?.result).toContain(
       "withdrew",
+    );
+  });
+  it("says what holds now where Settings closed the question", () => {
+    const { target: calendar } = accessRequestView(request, view)!;
+    const task = mockAccessRequests(agents[0]!, new Date())[1]!;
+    const { target: keynote } = accessRequestView(task, view)!;
+    if (calendar.kind !== "plugin" || keynote.kind !== "app") throw new Error("Other asks");
+    const mac = "Alex's MacBook Pro";
+    const { deviceId } = keynote;
+    const files = { kind: "files", deviceId } as const;
+    const about = (change: AccessChange) => ({ ...task, command: goal(change) });
+    const closed = (ask: typeof request, now: AccessView, reason = "authority-revoked") =>
+      accessRequestView(
+        { ...ask, status: "cancelled", cancellationReason: reason as "authority-revoked" },
+        now,
+      )!;
+    const after = (change: AccessChange) => previewAccessChange(view, change);
+    for (const [ask, change, result] of [
+      [request, { ...calendar, rule: "refuse" }, `Calendar on ${mac} is now set to Don’t allow.`],
+      [task, { ...keynote, rule: "refuse" }, `Keynote on ${mac} is now set to Don’t allow.`],
+      [
+        task,
+        { kind: "apps", deviceId, rule: "refuse" },
+        `Computer Use on ${mac} is now set to Don’t allow.`,
+      ],
+      [task, { kind: "device", deviceId, access: "none" }, `${mac} is now set to No access.`],
+      [
+        about({ ...files, rule: "allow" }),
+        { ...files, rule: "refuse" },
+        `Files and commands on ${mac} are now set to Don’t allow.`,
+      ],
+      [
+        about({ ...files, rule: "allow" }),
+        { ...files, rule: "selected" },
+        `Files and commands on ${mac} are now set to Specific folders.`,
+      ],
+    ] as [typeof request, AccessChange, string][])
+      expect(closed(ask, after(change)), result).toMatchObject({ result, link: "See the setting" });
+    // Closed for another reason, or asked about again since: only that it saved nothing.
+    const cancelled = "This request was cancelled. It saved nothing.";
+    const refused = after({ ...calendar, rule: "refuse" });
+    expect(closed(request, refused, "run-ended")).toMatchObject({ result: cancelled, link: null });
+    expect(closed(request, view)).toMatchObject({ result: cancelled, link: null });
+  });
+  it("says of Not now what the Home holds whoever asked to", () => {
+    const declined = (ask: typeof request, terms: object = {}) =>
+      accessRequestView(
+        { ...ask, status: "declined", command: { ...ask.command!, ...terms } },
+        view,
+      )?.result;
+    const task = mockAccessRequests(agents[0]!, new Date())[1]!;
+    // A task's next turn may ask again, and so may a connected agent whenever it needs the thing.
+    expect(declined(task)).toBe("Nothing was saved. This task goes on without it for now.");
+    expect(declined(request)).toBe("Nothing was saved. It can ask again next time.");
+    // What it proposed itself is remembered.
+    expect(declined(request, { fromCall: undefined })).toBe(
+      "Nothing was saved. The same request gets a no for a day.",
     );
   });
 });

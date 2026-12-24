@@ -18,6 +18,7 @@ import { Dialog } from "../dialog.js";
 import { ExternalLink } from "../external-link.js";
 import { Icon } from "../icon.js";
 import { PluginIcon } from "../integration-icon.js";
+import { restoreFocus } from "../restore-focus.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 
 /** What the connect window is opened for. `useShell().openPluginConnect` opens it from anywhere. */
@@ -29,7 +30,15 @@ export interface PluginConnectInput {
   readonly installed?: boolean;
   /** An account was connected, or an app saved. */
   readonly onChanged?: () => void;
+  /**
+   * The window went, done or not: what opened it may be gone, so the keyboard needs a place.
+   * Without it that is the heading of the page underneath.
+   */
+  readonly onClosed?: () => void;
 }
+
+const toHeading = () =>
+  restoreFocus(null, () => document.querySelector<HTMLElement>('h1[tabindex="-1"]'));
 
 /**
  * The one window that connects an account to a plugin, over the whole app: what asked for it, such
@@ -37,7 +46,7 @@ export interface PluginConnectInput {
  */
 export function PluginConnectWindow({
   input,
-  onClose,
+  onClose: close,
 }: {
   readonly input: PluginConnectInput;
   readonly onClose: () => void;
@@ -45,7 +54,11 @@ export function PluginConnectWindow({
   const { desktopBridge, hostClient } = useShell();
   const navigate = useNavigate();
   const titleId = useId();
-  const { installed = false, onChanged, purpose = "connect", target } = input;
+  const { installed = false, onChanged, onClosed = toHeading, purpose = "connect", target } = input;
+  const onClose = () => {
+    close();
+    onClosed();
+  };
   const read = useSettingsRead(
     () => readPluginAccountReview(hostClient, target),
     `plugin-account:${target.pluginId}:${target.requirement}:${target.scope}`,
@@ -138,15 +151,24 @@ export function PluginConnectWindow({
 function ConnectScreen({ view }: { readonly view: PluginConnectView }) {
   const screen = useRef<HTMLFormElement>(null);
   const shown = useRef(view.screen);
+  const held = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (shown.current === view.screen) return;
+    const moved = shown.current !== view.screen;
     shown.current = view.screen;
-    // The control that led here is gone: start at this screen's first field, or its main button.
+    const pressed = held.current;
+    const lost = pressed?.isConnected === false && document.activeElement === document.body;
+    if (!moved && !lost) return;
+    // The control that led here is gone, with its screen or alone: start at this screen's first
+    // field, or its main button. What took the main button's own place is that button.
+    const main = screen.current?.querySelector<HTMLElement>(
+      "a.connect-window__primary, button.connect-window__primary",
+    );
     const next =
-      screen.current?.querySelector<HTMLElement>("input, select") ??
-      screen.current?.querySelector<HTMLElement>(".connect-window__primary");
+      !moved && pressed?.matches(".connect-window__primary")
+        ? main
+        : (screen.current?.querySelector<HTMLElement>("input, select") ?? main);
     next?.focus({ preventScroll: true });
-  }, [view.screen]);
+  });
   // Never shorter than a screen before it, so the main button stays where it was pressed.
   const tallest = useRef(0);
   useLayoutEffect(() => {
@@ -157,6 +179,9 @@ function ConnectScreen({ view }: { readonly view: PluginConnectView }) {
     <form
       className="connect-window"
       key={view.screen}
+      onFocus={(event) => {
+        held.current = event.target;
+      }}
       style={{ minHeight: tallest.current || undefined }}
       onSubmit={(event) => {
         event.preventDefault();

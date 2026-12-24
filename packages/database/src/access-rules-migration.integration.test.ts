@@ -1,3 +1,4 @@
+import { beforePluginCutover } from "./migration-replay.test-support.js";
 import { randomUUID } from "node:crypto";
 import { MachineAccessPolicyViewSchema } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -102,6 +103,7 @@ const policyOf = async (id: string) =>
   ).accessPolicy;
 const ruleOf = async (id: string) =>
   db
+    .withTables<import("./schema.js").PrePluginTables>()
     .selectFrom("integrationConnections as c")
     .leftJoin("integrationGrants as g", (join) =>
       join.onRef("g.connectionId", "=", "c.id").on("g.revokedAt", "is", null),
@@ -119,7 +121,7 @@ it("turns what each device allowed into rules that give no more", async () => {
   await device("dev_windows", on, "windows", true);
   await device("dev_old", { reach: "nobody", commands: false, forwarding: false, shares: [] });
 
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
 
   expect(await policyOf("dev_all")).toMatchObject({
     use: true,
@@ -154,7 +156,7 @@ it("keeps a temporary computer running the task it was added for", async () => {
   await sql`insert into device_drivers(device_id,role,runner_id,generation,created_at,updated_at)
     values('dev_worker','self','rnr_worker',1,now(),now())`.execute(db);
 
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
 
   expect(await policyOf("dev_worker")).toMatchObject({
     agents: true,
@@ -178,7 +180,7 @@ it("keeps blocked, read-only and never-enabled apps as strict as they were", asy
   const deviceOff = await approval("dev_off", "DeviceOff", { grant: "read-write" });
   const appsOff = await approval("dev_apps_off", "AppsOff", { grant: "read-write" });
 
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
 
   expect(await ruleOf(allowed)).toEqual({
     rule: "allow",
@@ -206,6 +208,7 @@ it("reads and reconnects a device whose stored folders were damaged", async () =
   };
   for (const [id, policy] of Object.entries(damaged)) await device(id, policy);
 
+  // The Home that reads and reconnects them has every migration.
   await migrateToLatest(db);
 
   for (const id of Object.keys(damaged)) {
@@ -233,7 +236,7 @@ it("keeps plugin switches and account limits, and treats a damaged list as no ac
     { accountId: account(1), access: "read" },
   ]);
 
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
 
   const rows = Object.fromEntries(
     (

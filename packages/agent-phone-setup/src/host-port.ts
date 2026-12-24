@@ -5,7 +5,7 @@ import {
   unwrapRpcResult,
   type HostClient,
 } from "@opensteer/client/host";
-import { AgentPhoneHostTargetSchema, androidPhoneDefinitionId } from "@opensteer/protocol";
+import { AgentPhoneHostTargetSchema } from "@opensteer/protocol";
 import type { AgentPhoneSetupHostPort } from "./setup-agent-phone.js";
 
 /** What setup needs of a Host client: its commands and its reads. */
@@ -60,7 +60,7 @@ export function agentPhoneSetupHost(client: AgentPhoneSetupHostClient): AgentPho
         const result = await client.dispatch({
           idempotencyKey,
           name,
-          ...(screen === undefined ? {} : { screen }),
+          screen,
           type: "runner.enrollment.createPhone",
         });
         if (result.type !== "runner.enrollment.createPhone") {
@@ -97,29 +97,6 @@ export function agentPhoneSetupHost(client: AgentPhoneSetupHostClient): AgentPho
       } catch (error) {
         if (remoteAccessOff(error)) return { kind: "remote-access-off" };
         throw error;
-      }
-    },
-    phoneConnected: async ({ runnerId }) =>
-      unwrapRpcResult(await client.rpc["integrations.get"]({})).connections.some(
-        (connection) =>
-          connection.definitionId === androidPhoneDefinitionId &&
-          connection.computer?.runnerId === runnerId &&
-          connection.status !== "revoked",
-      ),
-    setInitialAccess: async ({ runnerId }) => {
-      const result = await client.dispatch({
-        idempotencyKey: mutationIdempotencyKey(`agent-phone-access:${runnerId}`),
-        input: {
-          access: "read-write",
-          app: null,
-          definitionId: androidPhoneDefinitionId,
-          kind: "app",
-          runnerId,
-        },
-        type: "integration.computer.setup.set",
-      });
-      if (result.type !== "integration.computer.setup.set") {
-        throw new Error("Access to the phone was not set.");
       }
     },
     retireEnrollment: async ({ enrollmentId }) => {

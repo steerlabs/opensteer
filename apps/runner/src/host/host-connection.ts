@@ -71,7 +71,12 @@ import type {
   RunnerCapability,
   ToolOutputImage,
 } from "@opensteer/core";
-import { deviceFactsChanged, mergeDeviceFacts, sameStringSet } from "@opensteer/core";
+import {
+  deviceFactsChanged,
+  macPluginAppsCapability,
+  mergeDeviceFacts,
+  sameStringSet,
+} from "@opensteer/core";
 import {
   HostToRunnerMessageSchema,
   RunnerAuxiliaryRequestIdSchema,
@@ -897,10 +902,7 @@ export class ReconnectingHostConnection {
     const module = this.#integrationsModule;
     if (!advertised || !module || advertised.socket !== this.#socket) return;
     if (advertised.socket.readyState !== WebSocket.OPEN) return;
-    const signature = descriptorSignature(
-      this.#integrationsDescriptorNow(module),
-      module.servesBuiltinPlugins?.(),
-    );
+    const signature = descriptorSignature(this.#integrationsDescriptorNow(module));
     if (signature === advertised.signature) return;
     const serving = this.#work;
     if (serving?.socket === advertised.socket && !serving.work.settled()) {
@@ -1211,10 +1213,7 @@ export class ReconnectingHostConnection {
     const advertisedIntegrations = descriptor.modules.integrations;
     this.#advertisedIntegrations = advertisedIntegrations
       ? {
-          signature: descriptorSignature(
-            advertisedIntegrations,
-            descriptor.capabilities.includes("builtin-plugins-v1"),
-          ),
+          signature: descriptorSignature(advertisedIntegrations),
           socket,
         }
       : undefined;
@@ -1284,9 +1283,7 @@ export class ReconnectingHostConnection {
             ]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
-        ...(this.#integrationsModule?.servesBuiltinPlugins?.()
-          ? ["builtin-plugins-v1" as const]
-          : []),
+        ...(this.#integrationsModule?.macApps ? [macPluginAppsCapability] : []),
         runnerPlannedStopCapability,
         ...(this.#agentsStoppedSince === undefined ? [] : [runnerAgentStopCapability]),
         ...(agents
@@ -1375,15 +1372,15 @@ export class ReconnectingHostConnection {
     // `host.welcome` — never copy stale cached grants that may have been revoked.
     const computerUse = this.#computerUseOnMac && !options.startup ? this.#computerUse : undefined;
     const fresh = options.fresh ? { fresh: true } : {};
-    const [fullDiskAccess, computerUsePermissions, dataGrants] = await Promise.all([
+    const [fullDiskAccess, computerUsePermissions, pluginApps] = await Promise.all([
       shell?.descriptor.platform === "darwin"
         ? this.#probeFullDiskAccess(shell.helperBinary).catch(() => undefined)
         : undefined,
-      // macOS grants and Apple data grants are a Mac's facts. A Windows or Linux driver's
+      // macOS permissions, Opensteer's and its plugins' apps', are a Mac's facts. A Windows or Linux driver's
       // remedies travel as structured codes on the integrations status instead, never as
       // "Screen Recording" or "Accessibility" on a computer that has neither.
       computerUse?.permissions(fresh).catch(() => undefined),
-      computerUse?.dataGrants(fresh).catch(() => undefined),
+      computerUse?.pluginApps(fresh).catch(() => undefined),
     ]);
     // What could not be read is left out, and the Home keeps what this device last said of it.
     if (fullDiskAccess !== undefined)
@@ -1392,16 +1389,19 @@ export class ReconnectingHostConnection {
       permissions.accessibility = computerUsePermissions.accessibility;
       permissions["screen-recording"] = computerUsePermissions.screenRecording;
     }
-    if (dataGrants) {
-      permissions.automation = dataGrants.automation;
-      permissions.calendars = dataGrants.calendars;
-      permissions.contacts = dataGrants.contacts;
-      permissions.reminders = dataGrants.reminders;
-      // The Apple data helper's own Full Disk Access reads Messages and nothing else.
-      permissions.messages = dataGrants["full-disk-access"];
-    }
     return {
       permissions,
+      ...(pluginApps && Object.keys(pluginApps).length > 0
+        ? {
+            // Of Automation, for one, macOS says nothing while Messages is closed.
+            plugins: Object.fromEntries(
+              Object.entries(pluginApps).map(([bundleId, { permissions: said }]) => [
+                bundleId,
+                Object.fromEntries(Object.entries(said).filter(([, state]) => state !== "unknown")),
+              ]),
+            ),
+          }
+        : {}),
       power: "awake",
       asleepSince: null,
       runtimeVersion: this.#runtimeVersion,
@@ -1947,7 +1947,7 @@ export class ReconnectingHostConnection {
     });
     const stopGrantsWatch =
       reportDeviceFacts && this.#computerUse?.onGrantsChanged(reportDeviceFacts);
-    // Populate live macOS Computer Use permissions & data grants asynchronously now
+    // Populate live macOS permissions asynchronously now
     // that registration has succeeded, so helper install/launch never stalls connect.
     if (this.#computerUseOnMac && this.#computerUse) reportDeviceFacts?.();
     let initialAttachError: unknown;

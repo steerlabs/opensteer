@@ -1,8 +1,6 @@
-import { messagesSourceOn } from "./connection-liveness.js";
+import { messagesSourceOn, messagesHeld } from "./connection-liveness.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { computerConnectionDeviceId } from "./integration-connections.js";
-import { getDeviceSelfRunnerId, getSelfDeviceId } from "./device-inventory-store.js";
 import {
   administrationCommand,
   type AdministrationCommandIdentity,
@@ -25,6 +23,7 @@ import {
   createChannelId,
   type ChannelAccount,
   type ChannelAccountId,
+  type ChannelComputer,
   type ChannelDelivery,
   type ChannelDeliveryId,
   type ChannelIngressId,
@@ -35,6 +34,7 @@ import {
   type IntegrationConnectionId,
   type NormalizedChannelEvent,
 } from "@opensteer/channel-core";
+import type { MacAppLaunch } from "@opensteer/integration-core/local-mcp";
 import type { IntegrationConnectionMethod } from "@opensteer/integration-core/models";
 import {
   chatAddRefusals,
@@ -44,8 +44,10 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { type Kysely, type Selectable, sql, type Transaction } from "kysely";
-import type { ChannelAccountTable, DatabaseSchema, IntegrationConnectionTable } from "./schema.js";
+import type { PluginServerDescriptor } from "./plugin-server-store.js";
+import type { ChannelAccountTable, DatabaseSchema, ChannelConnectionTable } from "./schema.js";
 import { assertPersonalOwner } from "./private-resource-owner.js";
+import { defaultPluginRules, installationRule } from "./plugin-rule-store.js";
 
 import {
   channelSourceAllows,
@@ -75,7 +77,7 @@ export interface CreateChannelConnectionInput {
     readonly provider: ChannelProvider;
     readonly runnerId: RunnerId;
     /** For a computer transport, the app connection it is a use of. */
-    readonly sourceConnectionId?: IntegrationConnectionId;
+    readonly pluginInstallationId?: string;
     readonly transportKind: ChannelTransportKind;
   };
   readonly createdBy: UserId;
@@ -171,6 +173,9 @@ export function channelRetryDelayMs(attempts: number, retryAfterMs: number | nul
   return Math.round(base * (0.8 + Math.random() * 0.4));
 }
 
+const appLaunch = (server: PluginServerDescriptor | null | undefined) =>
+  server?.kind === "app" ? server.launch : undefined;
+
 export class ChannelStore {
   readonly #database: Kysely<DatabaseSchema>;
 
@@ -182,26 +187,22 @@ export class ChannelStore {
     ownerUserId: UserId,
     providers: readonly ChannelProviderManifest[],
     connectedRunnerIds: readonly RunnerId[],
+    computers: readonly ChannelComputer[] = [],
   ): Promise<ReturnType<typeof ChannelDashboardSchema.parse>> {
     const [connections, accounts, attention] = await Promise.all([
       this.#database
-        .selectFrom("integrationConnections")
+        .selectFrom("channelConnections")
         .selectAll()
         .where("ownerUserId", "=", ownerUserId)
-        .where("connectionKind", "=", "channel")
         .where("status", "!=", "revoked")
         .orderBy("updatedAt", "desc")
         .limit(500)
         .execute(),
       this.#database
         .selectFrom("channelAccounts")
-        .innerJoin(
-          "integrationConnections",
-          "integrationConnections.id",
-          "channelAccounts.connectionId",
-        )
+        .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
         .selectAll("channelAccounts")
-        .where("integrationConnections.ownerUserId", "=", ownerUserId)
+        .where("channelConnections.ownerUserId", "=", ownerUserId)
         .where("channelAccounts.status", "!=", "revoked")
         .orderBy("channelAccounts.updatedAt", "desc")
         .limit(500)
@@ -209,13 +210,9 @@ export class ChannelStore {
       this.#database
         .selectFrom("bridgeDeliveries")
         .innerJoin("channelAccounts", "channelAccounts.id", "bridgeDeliveries.accountId")
-        .innerJoin(
-          "integrationConnections",
-          "integrationConnections.id",
-          "channelAccounts.connectionId",
-        )
+        .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
         .select(({ fn }) => fn.countAll<string>().as("count"))
-        .where("integrationConnections.ownerUserId", "=", ownerUserId)
+        .where("channelConnections.ownerUserId", "=", ownerUserId)
         .where("bridgeDeliveries.status", "in", ["unknown", "dead"])
         .executeTakeFirstOrThrow(),
     ]);
@@ -238,6 +235,7 @@ export class ChannelStore {
       // Routes and approvals are gone: what a chat may do is its connection, listed with the
       // connected agents. The rows the previous image wrote are never read again.
       accounts: accounts.map(channelAccountFromRow),
+      computers,
       me,
       connections: connections.map((connection) =>
         integrationConnectionFromRow(
@@ -282,7 +280,7 @@ export class ChannelStore {
           createdBy: input.createdBy,
           provider: input.connection.provider,
           runnerId: input.connection.runnerId,
-          sourceConnectionId: input.connection.sourceConnectionId ?? null,
+          pluginInstallationId: input.connection.pluginInstallationId ?? null,
         });
       } else if (
         input.credential === null ||
@@ -296,7 +294,7 @@ export class ChannelStore {
       }
       if (externalIdentityId) {
         const claimed = await transaction
-          .selectFrom("integrationConnections")
+          .selectFrom("channelConnections")
           .select("id")
           .where("provider", "=", input.connection.provider)
           .where(
@@ -329,13 +327,11 @@ export class ChannelStore {
           .executeTakeFirstOrThrow();
       }
       const connectionRow = await transaction
-        .insertInto("integrationConnections")
+        .insertInto("channelConnections")
         .values({
           accountIdentifier: null,
           capabilities: jsonValue(input.connection.capabilities ?? []),
-          computerAccess: null,
           runnerId: input.connection.runnerId,
-          connectionKind: "channel",
           connectionMethod: input.connection.connectionMethod,
           credentialId: input.credential?.id ?? null,
           displayName:
@@ -345,10 +341,9 @@ export class ChannelStore {
           externalIdentityId,
           externalTenantId: input.connection.externalTenantId ?? null,
           id: createChannelId("connection"),
-          integrationDefinitionId: null,
           ownerUserId: input.createdBy,
           provider: input.connection.provider,
-          sourceConnectionId: input.connection.sourceConnectionId ?? null,
+          pluginInstallationId: input.connection.pluginInstallationId ?? null,
           status: "pending",
           statusDetail: "Checking messaging provider setup",
           transportKind: input.connection.transportKind,
@@ -391,11 +386,10 @@ export class ChannelStore {
     await commitPersonalMutation(this.#database, (transaction) =>
       administrationCommand(transaction, administration, async () => {
         const connection = await transaction
-          .selectFrom("integrationConnections")
+          .selectFrom("channelConnections")
           .select("id")
           .where("id", "=", connectionId)
           .where("ownerUserId", "=", ownerUserId)
-          .where("connectionKind", "=", "channel")
           .where("status", "!=", "revoked")
           .forNoKeyUpdate()
           .executeTakeFirst();
@@ -408,7 +402,7 @@ export class ChannelStore {
         }
         const updatedAt = new Date();
         await transaction
-          .updateTable("integrationConnections")
+          .updateTable("channelConnections")
           .set({
             status: status === "connected" ? "pending" : status,
             statusDetail: status === "connected" ? "Reconnecting to messaging provider" : null,
@@ -416,7 +410,6 @@ export class ChannelStore {
             updatedAt,
           })
           .where("id", "=", connectionId)
-          .where("connectionKind", "=", "channel")
           .executeTakeFirstOrThrow();
         // A connection may hold several accounts (a shared bot): they are taken in id order.
         await transaction
@@ -476,6 +469,7 @@ export class ChannelStore {
         /** Null for a computer transport, which holds no secret. */
         readonly credentialId: CredentialId | null;
         readonly externalTenantId: string | null;
+        readonly pluginInstallationId: string | null;
         readonly provider: ChannelProvider;
         readonly runnerId: RunnerId;
         readonly transportKind: ChannelTransportKind;
@@ -484,11 +478,17 @@ export class ChannelStore {
     | null
   > {
     const row = await this.#database
-      .selectFrom("integrationConnections")
-      .select(["credentialId", "externalTenantId", "provider", "runnerId", "transportKind"])
+      .selectFrom("channelConnections")
+      .select([
+        "credentialId",
+        "externalTenantId",
+        "pluginInstallationId",
+        "provider",
+        "runnerId",
+        "transportKind",
+      ])
       .where("id", "=", connectionId)
       .where("ownerUserId", "=", ownerUserId)
-      .where("connectionKind", "=", "channel")
       .where("status", "!=", "revoked")
       .executeTakeFirst();
     if (!row) return null;
@@ -496,6 +496,7 @@ export class ChannelStore {
     return {
       credentialId: row.credentialId,
       externalTenantId: row.externalTenantId,
+      pluginInstallationId: row.pluginInstallationId,
       provider: ChannelProviderSchema.parse(row.provider),
       runnerId: row.runnerId,
       transportKind: ChannelTransportKindSchema.parse(row.transportKind),
@@ -503,26 +504,67 @@ export class ChannelStore {
   }
 
   /**
-   * The owner's live connection to one computer app on one computer — the
-   * app a computer transport is a use of — or null when it is off there.
+   * Each computer this person's Messages plugin is on: whether a channel may run through it there,
+   * by `messagesSourceOn` alone, or else how the plugin's own page says it is, and what the Mac
+   * last said macOS allows it.
    */
-  async computerAppConnectionId(input: {
-    readonly definitionId: string;
-    readonly ownerUserId: UserId;
-    readonly runnerId: RunnerId;
-  }): Promise<IntegrationConnectionId | null> {
-    const deviceId = await getSelfDeviceId(this.#database, input.runnerId);
-    if (!deviceId) return null;
-    const row = await this.#database
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("connectionKind", "=", "computer")
-      .where("integrationDefinitionId", "=", input.definitionId)
-      .where("ownerUserId", "=", input.ownerUserId)
-      .where(computerConnectionDeviceId, "=", deviceId)
-      .where(messagesSourceOn())
-      .executeTakeFirst();
-    return row?.id ?? null;
+  async messagesComputers(ownerUserId: UserId) {
+    const rows = await this.#database
+      .selectFrom("pluginServers")
+      .innerJoin("plugins", "plugins.id", "pluginServers.pluginId")
+      .innerJoin("deviceDrivers as driver", (join) =>
+        join
+          .onRef("driver.runnerId", "=", "pluginServers.computerId")
+          .on("driver.role", "=", "self")
+          .on("driver.detachedAt", "is", null),
+      )
+      .innerJoin("devices as device", "device.id", "driver.deviceId")
+      .leftJoin("pluginVersions as placed", (join) =>
+        join
+          .onRef("placed.pluginId", "=", "pluginServers.pluginId")
+          .onRef("placed.version", "=", "pluginServers.version"),
+      )
+      .leftJoin("pluginAgentSettings as settings", (join) =>
+        join
+          .onRef("settings.pluginId", "=", "plugins.id")
+          .onRef("settings.ownerUserId", "=", "plugins.ownerId"),
+      )
+      .select([
+        "pluginServers.installationId",
+        "pluginServers.pluginId",
+        "pluginServers.computerId as runnerId",
+        "pluginServers.version",
+        "pluginServers.accessRule",
+        "pluginServers.accessLevel",
+        "pluginServers.accessTools",
+        "device.name",
+        "device.accessPolicy",
+        "settings.decision",
+        "settings.tools",
+      ])
+      .select([
+        messagesSourceOn().as("on"),
+        sql<readonly string[]>`coalesce(placed.server->'permissions', '[]'::jsonb)`.as("asks"),
+        sql<Readonly<
+          Record<string, string>
+        > | null>`device.facts->'plugins'->(placed.server#>>'{launch,bundleId}')`.as("permissions"),
+      ])
+      .where("plugins.ownerId", "=", ownerUserId)
+      .where(messagesSourceOn("plugin_servers", false))
+      .orderBy("device.name")
+      .orderBy("pluginServers.installationId")
+      .execute();
+    return rows.map(({ on, decision, tools, ...row }) => {
+      const parent = decision && tools ? { decision, tools } : defaultPluginRules;
+      return {
+        ...row,
+        standing: on
+          ? ("on" as const)
+          : installationRule(parent, row).decision === "refuse"
+            ? ("off" as const)
+            : ("read-only" as const),
+      };
+    });
   }
 
   async runtimeConnection(input: {
@@ -538,23 +580,24 @@ export class ChannelStore {
     readonly transportKind: ChannelTransportKind;
   } | null> {
     const row = await this.#database
-      .selectFrom("integrationConnections")
-      .innerJoin("channelAccounts", "channelAccounts.connectionId", "integrationConnections.id")
+      .selectFrom("channelConnections")
+      .innerJoin("channelAccounts", "channelAccounts.connectionId", "channelConnections.id")
       .select([
         "channelAccounts.externalAccountId",
         "channelAccounts.id as accountId",
-        "integrationConnections.credentialId",
-        "integrationConnections.ownerUserId",
-        "integrationConnections.transportKind",
+        "channelConnections.credentialId",
+        "channelConnections.ownerUserId",
+        "channelConnections.transportKind",
       ])
-      .where("integrationConnections.id", "=", input.connectionId)
-      .where("integrationConnections.provider", "=", input.provider)
+      .where("channelConnections.id", "=", input.connectionId)
+      .where("channelConnections.provider", "=", input.provider)
       .where(
-        sql<boolean>`(integration_connections.transport_kind <> 'computer' or exists(select from integration_connections messages where messages.id=integration_connections.source_connection_id and ${messagesSourceOn("messages")}))`,
+        sql<boolean>`(channel_connections.transport_kind <> 'computer' or ${messagesHeld("channel_connections")})`,
       )
-      .where("integrationConnections.runnerId", "=", input.runnerId)
-      .where("integrationConnections.status", "in", ["pending", "connected", "needs-attention"])
-      .where("channelAccounts.status", "=", "connected")
+      .where("channelConnections.runnerId", "=", input.runnerId)
+      .where("channelConnections.status", "in", ["pending", "connected", "needs-attention"])
+      // One that needs attention is tried again, so it is found as `assignedRuntimeConnections` does.
+      .where("channelAccounts.status", "not in", ["paused", "revoked"])
       .executeTakeFirst();
     if (!row) return null;
     const transportKind = ChannelTransportKindSchema.parse(row.transportKind);
@@ -562,9 +605,25 @@ export class ChannelStore {
     return { ...row, transportKind };
   }
 
+  /** The app of a Messages installation, at the version that Mac is on. */
+  async messagesApp(installationId: string): Promise<MacAppLaunch | undefined> {
+    const row = await this.#database
+      .selectFrom("pluginServers")
+      .innerJoin("pluginVersions", (join) =>
+        join
+          .onRef("pluginVersions.pluginId", "=", "pluginServers.pluginId")
+          .onRef("pluginVersions.version", "=", "pluginServers.version"),
+      )
+      .select("pluginVersions.server")
+      .where("pluginServers.installationId", "=", installationId)
+      .executeTakeFirst();
+    return appLaunch(row?.server);
+  }
+
   async assignedRuntimeConnections(runnerId: RunnerId): Promise<
     readonly {
       readonly accountId: ChannelAccountId;
+      readonly app?: MacAppLaunch;
       readonly connectionId: IntegrationConnectionId;
       readonly credentialGeneration: number;
       readonly externalAccountId: string;
@@ -574,29 +633,43 @@ export class ChannelStore {
     }[]
   > {
     const rows = await this.#database
-      .selectFrom("integrationConnections")
-      .innerJoin("channelAccounts", "channelAccounts.connectionId", "integrationConnections.id")
+      .selectFrom("channelConnections")
+      .innerJoin("channelAccounts", "channelAccounts.connectionId", "channelConnections.id")
+      .leftJoin(
+        "pluginServers",
+        "pluginServers.installationId",
+        "channelConnections.pluginInstallationId",
+      )
+      .leftJoin("pluginVersions", (join) =>
+        join
+          .onRef("pluginVersions.pluginId", "=", "pluginServers.pluginId")
+          .onRef("pluginVersions.version", "=", "pluginServers.version"),
+      )
       .select([
         "channelAccounts.externalAccountId",
         "channelAccounts.id as accountId",
         "channelAccounts.metadata",
-        "integrationConnections.id as connectionId",
-        "integrationConnections.credentialGeneration",
-        "integrationConnections.provider",
-        "integrationConnections.transportKind",
+        "channelConnections.id as connectionId",
+        "channelConnections.credentialGeneration",
+        "channelConnections.provider",
+        "channelConnections.transportKind",
+        "pluginVersions.server",
       ])
-      .where("integrationConnections.runnerId", "=", runnerId)
-      .where("integrationConnections.connectionKind", "=", "channel")
-      .where("integrationConnections.status", "in", ["pending", "connected", "needs-attention"])
+      .where("channelConnections.runnerId", "=", runnerId)
+      .where("channelConnections.status", "in", ["pending", "connected", "needs-attention"])
       .where("channelAccounts.status", "not in", ["paused", "revoked"])
-      .orderBy("integrationConnections.createdAt", "asc")
+      .orderBy("channelConnections.createdAt", "asc")
       .execute();
-    return rows.map(({ metadata, ...row }) => ({
-      ...row,
-      initialCursor: accountInitialCursor(metadata),
-      provider: ChannelProviderSchema.parse(row.provider),
-      transportKind: ChannelTransportKindSchema.parse(row.transportKind),
-    }));
+    return rows.map(({ metadata, server, ...row }) => {
+      const app = appLaunch(server);
+      return {
+        ...row,
+        ...(app ? { app } : {}),
+        initialCursor: accountInitialCursor(metadata),
+        provider: ChannelProviderSchema.parse(row.provider),
+        transportKind: ChannelTransportKindSchema.parse(row.transportKind),
+      };
+    });
   }
 
   async reassignDisconnectedRuntimeConnections(input: {
@@ -613,9 +686,8 @@ export class ChannelStore {
     await commitPersonalMutation(this.#database, async (transaction) => {
       if (!input.capabilities.length) return;
       const candidates = transaction
-        .selectFrom("integrationConnections")
+        .selectFrom("channelConnections")
         .select("id")
-        .where("connectionKind", "=", "channel")
         .where("transportKind", "!=", "computer")
         .where("status", "in", ["pending", "connected", "needs-attention"])
         .where((eb) =>
@@ -634,7 +706,7 @@ export class ChannelStore {
       const rows = await candidates.orderBy("id", "asc").forNoKeyUpdate().execute();
       if (rows.length)
         await transaction
-          .updateTable("integrationConnections")
+          .updateTable("channelConnections")
           .set({ runnerId: input.runnerId, updatedAt: new Date() })
           .where(
             "id",
@@ -663,7 +735,7 @@ export class ChannelStore {
       // the whole report, as we do when creating or pausing a connection.
       const updatedAt = new Date();
       const result = await transaction
-        .updateTable("integrationConnections")
+        .updateTable("channelConnections")
         .set({
           status,
           statusDetail: input.detail,
@@ -671,7 +743,6 @@ export class ChannelStore {
           updatedAt,
         })
         .where("id", "=", input.connectionId)
-        .where("connectionKind", "=", "channel")
         .where("runnerId", "=", input.runnerId)
         .where("status", "not in", ["paused", "revoked"])
         .executeTakeFirst();
@@ -723,17 +794,13 @@ export class ChannelStore {
       await assertHomeTakesChanges(transaction);
       const account = await transaction
         .selectFrom("channelAccounts")
-        .innerJoin(
-          "integrationConnections",
-          "integrationConnections.id",
-          "channelAccounts.connectionId",
-        )
+        .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
         .select("channelAccounts.id")
-        .where("integrationConnections.id", "=", connectionId)
+        .where("channelConnections.id", "=", connectionId)
         .where("channelAccounts.provider", "=", event.provider)
         .where("channelAccounts.externalAccountId", "=", event.accountExternalId)
         .where("channelAccounts.status", "=", "connected")
-        .where("integrationConnections.status", "=", "connected")
+        .where("channelConnections.status", "=", "connected")
         .executeTakeFirst();
       if (!account) {
         throw new OpensteerError({ code: "not_found", message: "Channel account not found" });
@@ -1093,11 +1160,7 @@ export class ChannelStore {
         )
         .innerJoin("agentConnections", "agentConnections.id", "bridgeDeliveries.bridgeId")
         .innerJoin("channelAccounts", "channelAccounts.id", "bridgeDeliveries.accountId")
-        .innerJoin(
-          "integrationConnections",
-          "integrationConnections.id",
-          "channelAccounts.connectionId",
-        )
+        .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
         .select([
           "bridgeDeliveries.accountId",
           "bridgeDeliveries.attempts",
@@ -1117,11 +1180,11 @@ export class ChannelStore {
           "bridgeConversations.externalScopeId",
           "bridgeConversations.externalThreadId",
           "channelAccounts.externalAccountId",
-          "integrationConnections.credentialId",
-          "integrationConnections.runnerId",
-          "integrationConnections.id as connectionId",
-          "integrationConnections.ownerUserId",
-          "integrationConnections.provider",
+          "channelConnections.credentialId",
+          "channelConnections.runnerId",
+          "channelConnections.id as connectionId",
+          "channelConnections.ownerUserId",
+          "channelConnections.provider",
         ])
         .where("bridgeDeliveries.status", "in", ["pending", "retryable-failed"])
         .where("bridgeDeliveries.nextAttemptAt", "<=", sql<Date>`statement_timestamp()`)
@@ -1143,8 +1206,8 @@ export class ChannelStore {
         )
         .where(liveConnection())
         .where("channelAccounts.status", "=", "connected")
-        .where("integrationConnections.status", "=", "connected")
-        .where("integrationConnections.runnerId", "=", workerId as RunnerId)
+        .where("channelConnections.status", "=", "connected")
+        .where("channelConnections.runnerId", "=", workerId as RunnerId)
         .orderBy("bridgeDeliveries.createdAt", "asc")
         .orderBy("bridgeDeliveries.part", "asc")
         .forNoKeyUpdate("bridgeDeliveries")
@@ -1381,39 +1444,25 @@ async function requireComputerChannelSource(
     readonly createdBy: UserId;
     readonly provider: ChannelProvider;
     readonly runnerId: RunnerId;
-    readonly sourceConnectionId: IntegrationConnectionId | null;
+    readonly pluginInstallationId: string | null;
   },
 ): Promise<void> {
   const manifest: ChannelProviderManifest | undefined = channelProviderCatalog.find(
     ({ provider }) => provider === input.provider,
   );
-  const source = input.sourceConnectionId
+  const source = input.pluginInstallationId
     ? await transaction
-        .selectFrom("integrationConnections")
-        .select([
-          "computerAccess",
-          "connectionKind",
-          "integrationDefinitionId",
-          "ownerUserId",
-          computerConnectionDeviceId.as("deviceId"),
-          "status",
-        ])
-        .where("id", "=", input.sourceConnectionId)
+        .selectFrom("pluginServers")
+        .innerJoin("plugins", "plugins.id", "pluginServers.pluginId")
+        .select("installationId")
+        .where("plugins.ownerId", "=", input.createdBy)
+        .where("computerId", "=", input.runnerId)
+        .where("installationId", "=", input.pluginInstallationId)
         .where(messagesSourceOn())
-        .forNoKeyUpdate()
+        .forShare("pluginServers")
         .executeTakeFirst()
     : undefined;
-  if (
-    !manifest?.computerApp ||
-    !source ||
-    source.connectionKind !== "computer" ||
-    source.integrationDefinitionId !== manifest.computerApp ||
-    source.ownerUserId !== input.createdBy ||
-    !source.deviceId ||
-    (await getDeviceSelfRunnerId(transaction, source.deviceId)) !== input.runnerId ||
-    source.computerAccess !== "read-write" ||
-    source.status === "revoked"
-  ) {
+  if (manifest?.computerApp !== "apple-messages" || !source) {
     throw new OpensteerError({
       code: "forbidden",
       message: `${manifest?.label ?? "This channel"} needs its app on this computer, allowed to read and send.`,
@@ -1493,7 +1542,7 @@ function channelAccountFromRow(row: Selectable<ChannelAccountTable>): ChannelAcc
 }
 
 function integrationConnectionFromRow(
-  row: Selectable<IntegrationConnectionTable>,
+  row: Selectable<ChannelConnectionTable>,
   runtimeConnected = true,
 ) {
   const runtimeOffline =

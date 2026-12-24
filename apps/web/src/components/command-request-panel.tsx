@@ -9,31 +9,22 @@ import { useShellChromeEnvironment } from "./chrome/use-shell-chrome-environment
 import { WebhookSetup } from "./plugins/plugin-page.js";
 import {
   chatLinkAction,
-  commandApproval,
-  commandApprovalRefusal,
-  commandDecline,
-  commandDoneMyself,
+  commandCardLines,
   commandRequestWords,
-  mutationIdempotencyKey,
   requestedSignIn,
   signInUnavailable,
+  type CommandCardLine,
   type CommandRequestView,
   type PersonalCommandAction,
   type RequestView,
 } from "@opensteer/client/host";
-import type { CommandRequestOutcome } from "@opensteer/core";
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { ActionLine } from "./action-line.js";
 import { useShell } from "./app-shell.js";
+import { restoreFocus } from "./restore-focus.js";
 import { InterfaceRequestAction } from "./settings/sections/interface.js";
 import { Refusal, requestAnswer, useAction } from "./use-action.js";
-
-const approveAction = {
-  label: "approve it",
-  done: "approved",
-  happened: "your approval was sent",
-} as const;
 
 /** Where each screen that performs a command is, in this app. */
 const screenPaths: Readonly<Record<string, string>> = {
@@ -53,12 +44,12 @@ const screenPaths: Readonly<Record<string, string>> = {
 };
 
 /**
- * What an agent proposed, all of it: the Home's sentence, who asked, every argument of the
- * command whole with what the Home knows beside it, the agent's words kept as its own, then
- * Approve or Decline. The sentence and the buttons stay in view while everything else scrolls
- * inside the card. Approve waits until the arguments were seen to their end and for a moment
+ * What an agent proposed, all of it: the Home's sentence, who asked, the change in the Home's
+ * words, every argument those do not say whole with what the Home knows beside it, the agent's
+ * words kept as its own, then Not now or Allow. The sentence and the buttons stay in view while
+ * everything else scrolls inside the card. Allow waits until all of it was seen and for a moment
  * after this revision of the card appears, so a click meant for something else never approves
- * it; a new revision starts at its top, unarmed. After Approve it says what the command came to.
+ * it; a new revision starts at its top, unarmed. After Allow it says what the command came to.
  */
 export function CommandRequestPanel({
   disabled,
@@ -78,7 +69,9 @@ export function CommandRequestPanel({
     loading,
     armed,
     offline,
-    record,
+    changed,
+    approve: allow,
+    decline,
     view: shown,
   } = useCommandReview(hostClient, request, view);
   const notesId = useId();
@@ -96,47 +89,38 @@ export function CommandRequestPanel({
   const seenEnd = seenFor === identity;
   const approve = useAction(
     hostClient,
-    {
-      ...approveAction,
-      execute: async () => {
-        try {
-          const answered = (await hostClient.dispatch(commandApproval(request))) as {
-            readonly outcome?: CommandRequestOutcome;
-          };
-          if (answered.outcome) record(answered.outcome);
-          return answered;
-        } catch (error) {
-          // The Home's reason, where it says one: changed since it was read, or no longer asked.
-          const refused = commandApprovalRefusal(error);
-          if (refused) throw new Refusal(refused.words);
-          throw error;
-        }
-      },
-    },
+    { ...requestAnswer, execute: () => allow(({ words }) => new Refusal(words)) },
     `command-approve:${view.identity}`,
   );
   const answer = useAction(
     hostClient,
-    {
-      ...requestAnswer,
-      execute: async (done: boolean) => {
-        const result = await hostClient.dispatch(
-          (done ? commandDoneMyself : commandDecline)(
-            request,
-            mutationIdempotencyKey(`request:${request.id}`),
-          ),
-        );
-        if (access && !done) record(null);
-        return result;
-      },
-    },
+    { ...requestAnswer, execute: decline },
     `request:${request.id}`,
+  );
+  const receipt = useRef<HTMLDivElement>(null);
+  /** Answered, the card's buttons go: the keyboard goes to what it came to, else to writing. */
+  const settle = (answering: Promise<unknown>) => {
+    const pressed = document.activeElement;
+    void answering.finally(() =>
+      restoreFocus(
+        pressed,
+        () => receipt.current ?? document.querySelector<HTMLElement>("[data-composer-input]"),
+      ),
+    );
+  };
+  const lines = [changed, approve.line, answer.line].flatMap((line) =>
+    line ? <ActionLine key={line.key} line={line} wrap /> : [],
   );
   const busy = disabled || offline || approve.running || answer.running;
   const ready = armed && seenEnd;
   if (loading) return <p role="status">{view.sentence}</p>;
   if (access) {
-    if (access.result) return <AccessReceipt card={access} />;
+    if (access.result)
+      return (
+        <div ref={receipt} tabIndex={-1}>
+          <AccessReceipt card={access} />
+        </div>
+      );
     return (
       <fieldset
         className="action-panel operation-request command-request access-request"
@@ -148,41 +132,48 @@ export function CommandRequestPanel({
           <p className="action-panel__title">{access.title}</p>
           <RequestExtrasSlot />
         </div>
-        <div className="command-request__scroll" onScroll={check} ref={scroller}>
+        <div
+          className="command-request__scroll"
+          onScroll={check}
+          ref={scroller}
+          {...(access.lines.length
+            ? { role: "region", "aria-label": access.title, tabIndex: 0 }
+            : {})}
+        >
           {access.why && (
             <blockquote className="operation-request__says">
               <span className="operation-request__says-label">{accessCopy.agentSays}</span>
               <span className="operation-request__says-text">{access.why}</span>
             </blockquote>
           )}
+          <CardLines lines={access.lines} />
           <div className="operation-request__answers">
-            <button
-              type="button"
-              className="btn btn--primary"
-              disabled={busy || !ready}
-              onClick={() => void approve.run()}
-            >
-              {access.approve}
-            </button>
             <button
               type="button"
               className="btn"
               disabled={busy}
-              onClick={() => void answer.run(false)}
+              onClick={() => settle(answer.run(false))}
             >
               {access.decline}
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy || !ready}
+              onClick={() => settle(approve.run())}
+            >
+              {access.approve}
             </button>
           </div>
           <p className="operation-request__after">{access.note}</p>
         </div>
-        {!seenEnd && <p className="command-request__more">{commandRequestWords.more}</p>}
-        {offline && !approve.line && !answer.line && (
+        {!seenEnd && <p className="command-request__more">{accessCopy.requestMore}</p>}
+        {offline && !lines.length && (
           <p role="status" className="command-request__more">
             {accessCopy.offline}
           </p>
         )}
-        {approve.line && <ActionLine line={approve.line} wrap />}
-        {answer.line && <ActionLine line={answer.line} wrap />}
+        {lines}
       </fieldset>
     );
   }
@@ -239,6 +230,14 @@ export function CommandRequestPanel({
         ) : null}
         {pending ? (
           <div className="operation-request__answers">
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() => void answer.run(false)}
+              type="button"
+            >
+              {shown.decline?.label}
+            </button>
             {action?.type === "harness.authentication.begin" &&
             signIn &&
             openHarnessAuthentication ? (
@@ -280,14 +279,6 @@ export function CommandRequestPanel({
                 Add this Mac
               </button>
             ) : null}
-            <button
-              className="btn"
-              disabled={busy}
-              onClick={() => void answer.run(false)}
-              type="button"
-            >
-              {shown.decline?.label}
-            </button>
           </div>
         ) : null}
         {answer.line ? <ActionLine line={answer.line} wrap /> : null}
@@ -321,50 +312,53 @@ export function CommandRequestPanel({
         onScroll={check}
         ref={scroller}
         role="region"
-        aria-label={shown.rowsHeading}
+        aria-label={shown.rowsHeading ?? shown.sentence}
         tabIndex={0}
       >
-        {shown.gives ? <p className="command-request__gives">{shown.gives}</p> : null}
-        {shown.personOnly ? (
-          <p className="command-request__gives">
-            {commandRequestWords.needs}: {shown.personOnly.needs}
-          </p>
-        ) : null}
+        {/* First, so that a long card never cuts it off where it starts. */}
         {shown.agentWords ? (
           <blockquote className="operation-request__says">
             <span className="operation-request__says-label">{shown.agentWords.label}</span>
             <span className="operation-request__says-text">{shown.agentWords.text}</span>
           </blockquote>
         ) : null}
-        <p className="command-request__heading">{shown.rowsHeading}</p>
-        <dl className="command-request__rows">
-          {shown.rows.map((row, index) => (
-            <div
-              className="command-request__row"
-              data-depth={row.depth}
-              data-path={row.path}
-              key={`${index}:${row.path}`}
-              style={{ paddingInlineStart: `${row.depth * 12}px` }}
-            >
-              <dt className="command-request__label">{row.label}</dt>
-              {row.value === null ? null : (
-                <dd className="command-request__value">
-                  <span className="command-request__proposed">{row.value}</span>
-                  {row.meaning ? (
-                    <span className="command-request__name">{row.meaning}</span>
-                  ) : null}
-                  {row.name ? <span className="command-request__name">{row.name}</span> : null}
-                </dd>
-              )}
-              {row.current === null ? null : (
-                <dd className="command-request__current">
-                  <span className="command-request__now">{commandRequestWords.now}</span>
-                  <span className="command-request__proposed">{row.current}</span>
-                </dd>
-              )}
-            </div>
-          ))}
-        </dl>
+        <CardLines lines={commandCardLines(shown)} />
+        {shown.personOnly ? (
+          <p className="command-request__gives">
+            {commandRequestWords.needs}: {shown.personOnly.needs}
+          </p>
+        ) : null}
+        {shown.rowsHeading ? <p className="command-request__heading">{shown.rowsHeading}</p> : null}
+        {shown.rows.length ? (
+          <dl className="command-request__rows">
+            {shown.rows.map((row, index) => (
+              <div
+                className="command-request__row"
+                data-depth={row.depth}
+                data-path={row.path}
+                key={`${index}:${row.path}`}
+                style={{ paddingInlineStart: `${row.depth * 12}px` }}
+              >
+                <dt className="command-request__label">{row.label}</dt>
+                {row.value === null ? null : (
+                  <dd className="command-request__value">
+                    <span className="command-request__proposed">{row.value}</span>
+                    {row.meaning ? (
+                      <span className="command-request__name">{row.meaning}</span>
+                    ) : null}
+                    {row.name ? <span className="command-request__name">{row.name}</span> : null}
+                  </dd>
+                )}
+                {row.current === null ? null : (
+                  <dd className="command-request__current">
+                    <span className="command-request__now">{commandRequestWords.now}</span>
+                    <span className="command-request__proposed">{row.current}</span>
+                  </dd>
+                )}
+              </div>
+            ))}
+          </dl>
+        ) : null}
       </div>
       {shown.approve && !seenEnd ? (
         <p className="command-request__more" id={`${notesId}-more`}>
@@ -385,54 +379,6 @@ export function CommandRequestPanel({
       {shown.next ? <p className="command-request__next">{shown.next}</p> : null}
       {shown.decline ? (
         <div className="operation-request__answers">
-          {action?.type === "harness.authentication.begin" ? (
-            signIn && openHarnessAuthentication ? (
-              <button
-                className="btn btn--primary"
-                disabled={busy}
-                type="button"
-                onClick={() =>
-                  openHarnessAuthentication(signIn.placement, { request: signIn.request })
-                }
-              >
-                {signIn.label}
-              </button>
-            ) : (
-              <p role="status">{signInUnavailable(placements, action)}</p>
-            )
-          ) : null}
-          {action?.type === "ui.activate" ? (
-            <InterfaceRequestAction key={identity} goal={action} disabled={busy} />
-          ) : null}
-          {action?.type === "browser.source.pair" ? (
-            <ChromeAction key={identity} goal={action} disabled={busy} />
-          ) : null}
-          {action?.type === "plugins.account.link" ||
-          action?.type === "plugins.webhook.setup.complete" ? (
-            <PluginAction key={identity} goal={action} disabled={busy} />
-          ) : null}
-          {action?.type === "channel.me.link" ? (
-            <ChatAction key={identity} goal={action} disabled={busy} />
-          ) : null}
-          {addMac && hereId === addMac.driverRunnerId && hostClient.iphoneSetup ? (
-            <button
-              className="btn btn--primary"
-              disabled={busy}
-              type="button"
-              onClick={() =>
-                void navigate(deviceRoute(addMac.deviceId), {
-                  state: { addIphoneMac: { ...addMac, deploymentId: snapshot.deploymentId } },
-                })
-              }
-            >
-              Add this Mac
-            </button>
-          ) : null}
-          {screen && screenPath ? (
-            <button className="btn" onClick={() => void navigate(screenPath)} type="button">
-              {`Open ${screen.label}`}
-            </button>
-          ) : null}
           <button
             className="btn"
             disabled={busy}
@@ -441,6 +387,11 @@ export function CommandRequestPanel({
           >
             {shown.decline.label}
           </button>
+          {screen && screenPath ? (
+            <button className="btn" onClick={() => void navigate(screenPath)} type="button">
+              {`Open ${screen.label}`}
+            </button>
+          ) : null}
           {shown.doneMyself ? (
             <button
               className="btn"
@@ -470,8 +421,7 @@ export function CommandRequestPanel({
           ) : null}
         </div>
       ) : null}
-      {approve.line ? <ActionLine line={approve.line} wrap /> : null}
-      {answer.line ? <ActionLine line={answer.line} wrap /> : null}
+      {lines}
     </fieldset>
   );
 }
@@ -479,6 +429,19 @@ export function CommandRequestPanel({
 interface ActionProps<Type extends PersonalCommandAction["type"]> {
   readonly goal: Extract<PersonalCommandAction, { type: Type }>;
   readonly disabled: boolean;
+}
+
+/** The Home's words, just as it wrote them. */
+function CardLines({ lines }: { readonly lines: readonly CommandCardLine[] }) {
+  return (
+    <div className="command-request__words">
+      {lines.map(({ look, text }, index) => (
+        <p className="command-request__gives" data-look={look} key={`${index}:${text}`}>
+          {text}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 function PluginAction({

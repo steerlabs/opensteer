@@ -31,10 +31,10 @@ describe("access_request", () => {
     const reason = "Read the task's project";
     for (const ask of [
       { kind: "computer", computerId, access: "full_disk_access" },
+      { kind: "computer", computerId, access: "files" },
       { kind: "app", app: "Notes", access: "read-write" },
       { kind: "app", computerId, app: "com.apple.Notes", access: "read" },
       { kind: "phone", computerId, access: "read-write" },
-      { kind: "data-app", dataApp: "calendar", access: "read" },
       { kind: "plugin-account", pluginId: "gmail", requirement: "google", scope: "user" },
       { kind: "browser-profile" },
       { kind: "browser-profile", name: "Work" },
@@ -54,9 +54,8 @@ describe("access_request", () => {
     for (const ask of [
       { kind: "computer", computerId, access: "full_disk_access", allowForTask: true },
       { kind: "app", computerId, access: "read" },
-      { kind: "app", app: "Notes", dataApp: "calendar", access: "read" },
+      { kind: "computer", computerId, access: "browser" },
       { kind: "phone", access: "read" },
-      { kind: "data-app", access: "read" },
       { kind: "browser-profile", profileId: createId("browserProfile"), name: "Work" },
       { kind: "saved-login", site: "https://example.com" },
     ])

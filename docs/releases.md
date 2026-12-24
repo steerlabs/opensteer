@@ -9,9 +9,15 @@ guides cover local builds and App Store preparation.
 ## Keeping devices in sync
 
 Desktop and phone updates can arrive in either order. Every release, including
-a rollback or Expo update, must support [API 80](../packages/deployment-authority/src/released-api.ts).
-That includes a phone that has never downloaded an Expo update. Older API 67
-builds need an app update to connect to an API 80 Home.
+a rollback or Expo update, must support [API 81](../packages/deployment-authority/src/released-api.ts).
+That includes a phone that has never downloaded an Expo update.
+
+API 80 is retired, with everything before it. An app that stops there can't open
+a Home at API 81, nor can a new app open a Home that stops there. In both orders the
+side that is behind is named, with an **Update Opensteer** button. The audit below lists
+the published copies that stop at a retired API and does not fail on them. A
+candidate that stops there is refused, so a rollback goes no further back than the
+first API 81 release.
 
 Keep both API numbers unchanged for routine changes.
 
@@ -22,7 +28,7 @@ Keep both API numbers unchanged for routine changes.
   Hide the feature on older Homes. Send new event types only to clients that
   opted in. A new kind of `host.changes` row needs no opt-in: apps leave out
   rows they cannot read. Raise `personalCacheFormat` with it, so an app that left
-  some out reads its state again once it updates. Group related features that ship together. API 80 descriptors
+  some out reads its state again once it updates. Group related features that ship together. Descriptors
   accept at most 64 names. Older apps store at most 32 names they recognize.
 - Record compatible wire changes in the same pull request. The test checks the
   previous contract before writing. CI also checks the base branch so refreshing
@@ -50,6 +56,11 @@ Play tags record submissions. Verify rollout status in Play Console.
 node .github/scripts/ci-released-api.mjs --candidate "$SURFACE" "$SHA"
 node .github/scripts/ci-released-api.mjs --live
 ```
+
+A phone Beta installs itself. Its candidate is refused until the newest published desktop Beta serves
+an API it can open. After retiring an API, publish the desktop Beta, then run the iOS workflow with
+`build-beta`. Get the App Store build approved before promoting the desktop to Stable, and release
+both together.
 
 The supported surfaces are `desktop-stable`, `desktop-beta`, `ios-app-store`,
 `ios-testflight`, `android-stable` and `android-beta`.
@@ -101,6 +112,25 @@ Agent Phone updates require the original Android signing identity.
 
 Physical devices are needed to verify Mac permission prompts, iPhone trust and
 reconnection, and Android recovery after reboot.
+
+## Mac plugins
+
+Calendar, Contacts, Messages and Reminders are signed apps of their own, which the catalog serves
+and Opensteer installs. Each answers only Opensteer, from the version that
+[`minimumDesktopVersion`](../packages/mac-plugin-kit/Sources/MacPluginKit/PluginAppIdentity.swift)
+names: 0.2.99, the first whose packaged app takes no source-build setting. Never lower it. When it
+has to go up, raise each app's build number too. A signed test build is held to the same number: give
+the test Opensteer a version at least as high.
+
+To ship a change to one of these apps:
+
+1. Raise its build number and merge that to `main`.
+2. Run the [Mac plugins workflow](../.github/workflows/mac-plugins.yml), which signs the apps and has
+   Apple notarize them.
+3. Give its artifact to `pnpm plugins:lock --artifacts` and `pnpm catalog:snapshot --artifacts`, as
+   [Plugins](../plugins/README.md) says, and publish that catalog.
+4. Merge the new lock. The release that carries it downloads each app from the catalog and checks
+   Apple's ticket on it.
 
 ## Personal database snapshots
 

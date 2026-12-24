@@ -337,7 +337,7 @@ export async function connectionAttempts(
       from bridge_deliveries d join floor f on f.id = d.bridge_id
       join bridge_conversations c on c.id = d.conversation_id
       join channel_accounts account on account.id = d.account_id
-      join integration_connections channel on channel.id = account.connection_id
+      join channel_connections channel on channel.id = account.connection_id
       where f.disconnected and (
         d.status in ('pending', 'leased', 'attempt-started', 'retryable-failed')
         or (d.status = 'unknown' and d.updated_at >= f.cleanup_requested_at))
@@ -690,12 +690,21 @@ export async function requestExpiredCleanups(
     });
 }
 
-export async function openCleanups(database: Kysely<DatabaseSchema>): Promise<string[]> {
+/** The cleanups to drive, a plugin's before its agent's: every one, or one connection's own. */
+export async function openCleanups(
+  database: Kysely<DatabaseSchema>,
+  connectionId?: string,
+): Promise<string[]> {
   // Removing a connection hides it; it never stops or skips its Disconnect.
   const rows = await database
     .selectFrom("agentConnections")
     .select("id")
     .where("cleanupRequestedAt", "is not", null)
+    .$if(connectionId !== undefined, (query) =>
+      query.where((eb) =>
+        eb.or([eb("id", "=", connectionId!), eb("parentConnectionId", "=", connectionId!)]),
+      ),
+    )
     .where((eb) => eb.or([eb("removedAt", "is", null), eb("cleanupCompletedAt", "is", null)]))
     .orderBy(sql`parent_connection_id is null`)
     .orderBy("cleanupRequestedAt")

@@ -4,8 +4,13 @@ import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { ModelSelectionSchema, type AgentGrant, type ThreadAccessMode } from "@opensteer/core";
-import { PluginAgentStore, PluginStore } from "@opensteer/database";
+import {
+  ModelSelectionSchema,
+  type AgentGrant,
+  type RequestId,
+  type ThreadAccessMode,
+} from "@opensteer/core";
+import { PluginStore } from "@opensteer/database";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -32,9 +37,9 @@ const calendar = {
   target: { kind: "installed", pluginId: "calendar" },
   access: "read",
 } as const;
-const legacyCalendar = { scope: "selected" as const, tasks: true, resources: [calendar] };
+const everyAccount = { scope: "selected" as const, tasks: true, resources: [calendar] };
 const limitedCalendar = {
-  ...legacyCalendar,
+  ...everyAccount,
   resources: [{ ...calendar, accounts: [{ accountId: "acc_work", access: "read" as const }] }],
 };
 const everything: AgentGrant = { scope: "everything" };
@@ -52,9 +57,9 @@ async function pluginHome(owner: FixtureOwner) {
   const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
   owner.onTestFinished(() => registry.close());
   const home = await runnerHome(owner, {
+    pluginCatalog: { url: `${registry.origin}/catalog` },
     pluginEngine: {
       npmRegistry: registry.origin,
-      catalogUrl: `${registry.origin}/catalog`,
       selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     },
   });
@@ -129,68 +134,6 @@ beforeEach(async () => {
   await home.makeStale();
 });
 
-it("applies a reviewed account change only while the other plugin accounts are unchanged", async (test) => {
-  const published = await home.dispatch({
-    type: "plugins.publish",
-    name: "Account settings",
-    idempotencyKey: randomUUID(),
-    parts: { pages: { path: "site" } },
-  });
-  if (!published.ok) throw new Error(published.error.message);
-  const pluginId = published.data.pluginId as string;
-  const { host } = home;
-  const settings = new PluginAgentStore(host.store.database);
-  const agent = await connectAgent(host, everything, "full-access");
-  test.onTestFinished(() => agent.close());
-  const personal = { accountId: "acc_personal", access: "read-write" as const };
-  const work = { accountId: "acc_work", access: "read-write" as const };
-  const initial = [personal, work];
-  const changed = [personal, { ...work, access: "read" as const }];
-  const set = { type: "plugins.access.set", pluginId, access: "all" };
-  const propose = async (command: typeof set & Readonly<Record<string, unknown>>) => {
-    const proposed = await agent.call("opensteer_command", { command });
-    const { requestId } = z
-      .object({ status: z.literal("pending"), requestId: z.string() })
-      .parse(proposed.structuredContent);
-    const revision = (await host.store.requests.revision(requestId as never))!;
-    return () =>
-      home.dispatch({
-        type: "request.command.approve",
-        requestId,
-        expectedRevision: revision,
-        idempotencyKey: randomUUID(),
-      });
-  };
-  await settings.setAccess(host.ownerId, pluginId, "all", initial);
-  const valid = await propose({ ...set, accountAccess: changed, expectedAccountAccess: initial });
-  expect(await valid()).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
-  expect(await settings.settings(host.ownerId)).toContainEqual(
-    expect.objectContaining({ pluginId, accountAccess: changed }),
-  );
-  // An older Settings screen changes Personal after the agent changed Work.
-  const olderEdit = {
-    ...set,
-    accountAccess: [{ ...personal, access: "read" }, work],
-    expectedAccountAccess: initial,
-  };
-  expect(await home.dispatch({ ...olderEdit, idempotencyKey: randomUUID() })).toMatchObject({
-    ok: false,
-    error: { code: "conflict" },
-  });
-  expect(await settings.settings(host.ownerId)).toContainEqual(
-    expect.objectContaining({ pluginId, accountAccess: changed }),
-  );
-  const stale = await propose({ ...set, accountAccess: initial, expectedAccountAccess: changed });
-  await settings.setAccess(host.ownerId, pluginId, "all", []);
-  expect(await stale()).toMatchObject({
-    ok: true,
-    data: { outcome: { status: "failed", code: "conflict" } },
-  });
-  expect(await settings.settings(host.ownerId)).toContainEqual(
-    expect.objectContaining({ pluginId, accountAccess: [] }),
-  );
-});
-
 it("lets the owner create, change and remove a plugin connection directly", async () => {
   const published = await home.dispatch({
     type: "plugins.publish",
@@ -206,7 +149,6 @@ it("lets the owner create, change and remove a plugin connection directly", asyn
     connection: {
       grant: AgentGrant;
       accessMode: ThreadAccessMode;
-      resetPluginAccounts?: string[];
     } | null,
   ) => {
     const command = {
@@ -244,14 +186,11 @@ it("lets the owner create, change and remove a plugin connection directly", asyn
     accessMode: "full-access",
   });
 
-  // An older client restating a plugin must not accidentally restore all accounts.
-  const edit = { grant: legacyCalendar, accessMode: "full-access" as const };
-  expect(await set({ ...edit, grant: limitedCalendar })).toMatchObject({ ok: true });
-  expect(await set(edit)).toMatchObject({ ok: true });
-  expect((await home.liveBinding(pluginId))?.grant).toEqual(limitedCalendar);
-  const reset = { ...edit, resetPluginAccounts: ["calendar"] };
-  expect(await set(reset)).toMatchObject({ ok: true });
-  expect((await home.liveBinding(pluginId))?.grant).toEqual(legacyCalendar);
+  // The grant is what was sent: accounts left out are every account.
+  for (const grant of [limitedCalendar, everyAccount]) {
+    expect(await set({ grant, accessMode: "full-access" })).toMatchObject({ ok: true });
+    expect((await home.liveBinding(pluginId))?.grant).toEqual(grant);
+  }
 
   // Narrowing grant, lowering mode, and removing never ask.
   expect(await set({ grant: tasksOnly, accessMode: "full-access" })).toMatchObject({ ok: true });
@@ -323,17 +262,19 @@ it.for(["pages", "sandbox"] as const)(
       accessMode: "auto",
       pluginVersion: 6,
     });
-    // Both the build preflight and the commit must retain an omitted selection.
-    expect(
-      await publish({ pluginId, connection: { grant: limitedCalendar, accessMode: "auto" } }),
-    ).toMatchObject({ ok: true });
-    expect(
-      await publish({ pluginId, connection: { grant: legacyCalendar, accessMode: "auto" } }),
-    ).toMatchObject({ ok: true });
+    // The grant is what was sent: accounts left out are every account.
+    for (const grant of [everyAccount, limitedCalendar]) {
+      expect(await publish({ pluginId, connection: { grant, accessMode: "auto" } })).toMatchObject({
+        ok: true,
+      });
+      expect((await home.liveBinding(pluginId))?.grant).toEqual(grant);
+    }
+    // Without `connection` the next version keeps exactly what is stored.
+    expect(await publish({ pluginId })).toMatchObject({ ok: true });
     expect((await home.liveBinding(pluginId))?.grant).toEqual(limitedCalendar);
     expect(await publish({ pluginId, connection: null })).toMatchObject({
       ok: true,
-      data: { pluginId, version: 9 },
+      data: { pluginId, version: 10 },
     });
     expect(await home.liveBinding(pluginId)).toBeUndefined();
   },
@@ -527,7 +468,6 @@ it(
         name: unconfirmedName,
         callerKey: "person",
         publishKey: key,
-        source: { origin: "files" },
       });
       if (reservation.kind !== "reserved") throw new Error("Expected reserved draft");
       await expect(
@@ -869,6 +809,128 @@ it(
         ).structuredContent,
       ).toMatchObject({ status: "done", result: { type: "plugins.connection.set" } });
       expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
+
+      // Accounts left out are every account, so sending that over a limited one asks, says so, and
+      // writes nothing until the person says yes.
+      const limit = { grant: limitedCalendar, accessMode: "auto" as const };
+      const bind = (connection: typeof limit | null) =>
+        home.dispatch({
+          type: "plugins.connection.set",
+          pluginId: plainPlugin.id,
+          idempotencyKey: randomUUID(),
+          connection,
+        });
+      expect(await bind(limit)).toMatchObject({ ok: true });
+      const every = { ...limit, grant: everyAccount };
+      const wider = {
+        type: "plugins.connection.set" as const,
+        pluginId: plainPlugin.id,
+        idempotencyKey: randomUUID(),
+        connection: every,
+      };
+      for (const command of [
+        wider,
+        {
+          type: "plugins.publish" as const,
+          pluginId: plainPlugin.id,
+          name: "Run plain plugin",
+          idempotencyKey: randomUUID(),
+          parts: { pages: { path: "site" } },
+          connection: every,
+        },
+      ])
+        expect(await dispatchCommand(runCaller, command, door)).toEqual({
+          status: "ask",
+          reason: "approval",
+        });
+      const askedWider = callTool(runClient, "opensteer_command", { command: wider });
+      const widerReq = await pendingRequest("plugins.connection.set");
+      expect((await host.store.requests.get(widerReq.id))?.command?.gives).toBe(
+        "It could also use a plugin (shown below), every account: can only read.",
+      );
+      expect((await home.liveBinding(plainPlugin.id))?.grant).toEqual(limitedCalendar);
+      expect(
+        await home.dispatch({
+          type: "request.command.approve",
+          requestId: widerReq.id,
+          expectedRevision: (await host.store.requests.revision(widerReq.id))!,
+          idempotencyKey: randomUUID(),
+        }),
+      ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
+      await askedWider;
+      expect((await home.liveBinding(plainPlugin.id))?.grant).toEqual(everyAccount);
+      expect(await bind(null)).toMatchObject({ ok: true });
+
+      // The same for a plugin a connected agent made: the yes does what the card says, and from then
+      // on that agent's new code asks, as it runs with what the person gave.
+      const approve = async (requestId: RequestId) =>
+        expect(
+          await home.dispatch({
+            type: "request.command.approve",
+            requestId,
+            expectedRevision: (await host.store.requests.revision(requestId))!,
+            idempotencyKey: randomUUID(),
+          }),
+        ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
+      const maker = await connectAgent(host, everything, "full-access");
+      try {
+        const connection = { grant: everything, accessMode: "full-access" as const };
+        const made = {
+          type: "plugins.publish" as const,
+          name: "Agent-made plugin",
+          parts: { pages: { path: "site" } },
+        };
+        expect(
+          (
+            await maker.call("opensteer_command", {
+              command: { ...made, idempotencyKey: randomUUID(), connection },
+            })
+          ).structuredContent,
+        ).toMatchObject({ status: "done" });
+        const { id: pluginId } = await db
+          .selectFrom("plugins")
+          .select("id")
+          .where("ownerId", "=", host.ownerId)
+          .where("name", "=", made.name)
+          .executeTakeFirstOrThrow();
+        const askedOwn = callTool(runClient, "opensteer_command", {
+          command: {
+            type: "plugins.connection.set",
+            pluginId,
+            idempotencyKey: randomUUID(),
+            connection,
+          },
+        });
+        const ownReq = await pendingRequest("plugins.connection.set");
+        expect((await host.store.requests.get(ownReq.id))?.command?.gives).toMatch(
+          /^This plugin would keep its access after you disconnect .+, which ends it now\.$/u,
+        );
+        await approve(ownReq.id);
+        expect((await askedOwn).structuredContent).toMatchObject({ outcome: { status: "done" } });
+        expect(await home.liveBinding(pluginId)).toMatchObject({
+          ...connection,
+          parentConnectionId: null,
+          pluginVersion: 1,
+        });
+
+        const askedCode = maker.call("opensteer_command", {
+          command: { ...made, pluginId, idempotencyKey: randomUUID() },
+        });
+        const codeReq = await pendingRequest("plugins.publish");
+        expect((await host.store.requests.get(codeReq.id))?.command?.gives).toBe(
+          "Its new code runs with all the access this plugin has.",
+        );
+        expect(await home.liveBinding(pluginId)).toMatchObject({ pluginVersion: 1 });
+        await approve(codeReq.id);
+        await askedCode;
+        expect(await home.liveBinding(pluginId)).toMatchObject({
+          ...connection,
+          parentConnectionId: null,
+          pluginVersion: 2,
+        });
+      } finally {
+        await maker.close();
+      }
 
       // 4. Creating a connection via `plugins.publish` also gets an approval request and writes nothing.
       const publishWithConn = {

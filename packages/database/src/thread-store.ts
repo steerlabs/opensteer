@@ -112,6 +112,7 @@ import {
   type ChannelLinks,
   lockThreadRow,
 } from "./store-primitives.js";
+import { assertCompared } from "./store-primitives.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   keptMessageSql,
@@ -2574,6 +2575,8 @@ export async function updateThreadAccessMode(
   input: {
     readonly person?: true;
     readonly accessMode: ThreadAccessMode;
+    /** The mode it had when the person read and said yes to this one (`comparedDigest`). */
+    readonly compared?: string | undefined;
     readonly requestedBy: UserId;
     readonly threadId: ThreadId;
   },
@@ -2618,6 +2621,7 @@ export async function updateThreadAccessMode(
       .where("id", "=", input.threadId)
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
+    assertCompared(input.compared, thread.accessMode);
     if (input.person)
       await rememberExecutionChoice(transaction, input.requestedBy, {
         accessMode,

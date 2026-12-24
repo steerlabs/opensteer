@@ -271,6 +271,11 @@ const HostEnvironmentSchema = z.object({
   ),
   /** V8's old space for the plugin engine, sized by a Cloud Computer's Home for its container. */
   OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB: optionalPositiveInteger,
+  /** A development plugin catalog's `index.json`, read unsigned: only from this computer. */
+  OPENSTEER_PLUGIN_CATALOG_URL: z
+    .url({ protocol: /^https?$/u })
+    .refine((url) => isLoopbackHostname(new URL(url).hostname), "must be a loopback address")
+    .optional(),
   OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS: optionalPositiveInteger.refine(
     (days) => days === undefined || days <= 30,
     "Workspace payload retention must be at most 30 days",
@@ -391,6 +396,8 @@ export interface HostConfig {
   readonly portalOrigin?: URL;
   /** V8's old space for the plugin engine in MiB; unset, the engine keeps its own 1,024. */
   readonly pluginEngineOldSpaceMb?: number;
+  /** A development plugin catalog on loopback; unset, the official one. */
+  readonly pluginCatalogUrl?: string;
   readonly workspacePayloadTtlDays?: number;
   /**
    * Optional loopback hook to start an on-demand messaging service (e.g.
@@ -785,6 +792,9 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
     ...(portalOrigin ? { portalOrigin } : {}),
     ...(parsed.OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB
       ? { pluginEngineOldSpaceMb: parsed.OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB }
+      : {}),
+    ...(parsed.OPENSTEER_PLUGIN_CATALOG_URL
+      ? { pluginCatalogUrl: parsed.OPENSTEER_PLUGIN_CATALOG_URL }
       : {}),
     ...(parsed.OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS
       ? { workspacePayloadTtlDays: parsed.OPENSTEER_WORKSPACE_PAYLOAD_TTL_DAYS }

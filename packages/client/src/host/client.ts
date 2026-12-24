@@ -2,7 +2,7 @@ import type { WorkspaceRequest, WorkspaceResult, PluginChange } from "@opensteer
 import type { ClientScope } from "../connections/connection-controller.js";
 import { failureProvenance } from "../connections/operation-error.js";
 import type { ClientCommandInput } from "./device-commands.js";
-import type { MachineAccessUpdateInput, IphoneScreenAttachInput } from "./device-commands.js";
+import type { IphoneScreenAttachInput } from "./device-commands.js";
 import type { TabsClient } from "./tabs-contract.js";
 import type { AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
 import type { PersonShowMessage, PluginEngineStateView } from "@opensteer/protocol";
@@ -1147,19 +1147,7 @@ export interface HostSnapshot {
   tabCloseGenerationAvailable?: boolean;
   /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
   browserProfileManageAvailable?: boolean;
-  /** The Host serves `programmable-apps-v1`: static bundles, API bridge grants, rollback, and UI surfaces. */
-  programmableAppsAvailable?: boolean;
   searchSuggestionsAvailable?: boolean;
-  iphoneAppsAvailable: boolean;
-  /** The Host serves `devices-v1`: device setup choices, session binding and the Browser and Apps switches. */
-  devicesAvailable?: boolean;
-  /** The Host serves `multi-mac-screen-drivers-v1`: one iPhone can pair with multiple Macs. */
-  multiMacScreenDriversAvailable?: boolean;
-  /**
-   * The Host serves `unified-phones-v1`: one phone is one device, screen control is set up with
-   * its access in one step, and an Android phone's screen can be turned off on its own.
-   */
-  unifiedPhonesAvailable?: boolean;
   ownerViewWindowsAvailable?: boolean;
   /** The Host advertises voice-run-v1: a call's agent runs as a Run with Opensteer's tools. */
   voiceAvailable?: boolean;
@@ -1268,10 +1256,6 @@ export interface MachineAccessHistoryPage {
   readonly nextCursor: string | null;
   readonly sessions: readonly ShellSessionHistoryEntry[];
 }
-
-/** A conflict is not a failure: it means somebody else wrote first. */
-export type MachineAccessUpdateOutcome =
-  { readonly outcome: "conflict" } | { readonly outcome: "updated"; readonly revision: number };
 
 /**
  * One device editing one waiting message. `revision` is the version the
@@ -1611,13 +1595,11 @@ export interface HostClient extends TabsClient {
     },
   ) => () => void;
   readonly automaticModelsAvailable?: () => boolean;
-  accessRulesAvailable(): boolean;
   getAccess(signal?: AbortSignal): Promise<import("@opensteer/protocol").AccessView>;
   setAccess(
     change: import("@opensteer/protocol").AccessChange,
     expectedRevision?: string,
   ): Promise<import("../access/client.js").AccessSaveResult>;
-  readonly pluginAccountAccessAvailable?: () => boolean;
   readonly modelAccessAvailable?: () => boolean;
   /** Reads the verified Host descriptor's optional target-control capability. */
   readonly browserTargetControlAvailable?: () => Promise<boolean | null>;
@@ -1771,7 +1753,6 @@ export interface HostClient extends TabsClient {
     readonly expectedGeneration: number;
     readonly idempotencyKey?: string;
   }): Promise<import("@opensteer/protocol").IphoneScreenDetachResult>;
-  updateMachineAccess(input: MachineAccessUpdateInput): Promise<MachineAccessUpdateOutcome>;
   /** Dev mock preview only: executes a `window.opensteer` bridge call against a mock client. */
   handleAppBridgeMock?(
     pluginId: string,

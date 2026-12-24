@@ -1,5 +1,6 @@
 import { sql, type Kysely } from "kysely";
-import { randomUUID } from "node:crypto";
+import { deviceThingId, DeviceIdSchema } from "@opensteer/core";
+import { thingKey } from "./device-access-compiler.js";
 import type { DatabaseSchema } from "./schema.js";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 
@@ -38,11 +39,6 @@ export async function seedDevice(
     .execute();
 }
 
-/**
- * One approval the person made on a device (a Mac app or a phone screen), stored as the Home
- * stores it, with the installation and server it belongs to: what the one rule
- * (`grantedDeviceApprovals`) reads.
- */
 export async function seedDeviceApproval(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -57,63 +53,21 @@ export async function seedDeviceApproval(
     readonly blockedAt?: Date | null;
   },
 ) {
-  const installationId = `iin_${randomUUID()}`;
-  const serverId = `isv_${randomUUID()}`;
-  const definitionId = input.definitionId ?? "macos-app";
-  await database
-    .insertInto("integrationInstallations")
-    .values({
-      id: installationId,
-      name: `approval-${randomUUID()}`,
-      title: input.name,
-      description: "",
-      sourceKind: "built-in",
-      trust: "built-in",
-      manifest: sql`'{}'::jsonb`,
-      provenance: sql`'{}'::jsonb`,
-      status: "active",
-      revision: 1,
-    } as never)
-    .execute();
-  await database
-    .insertInto("integrationServers")
-    .values({
-      id: serverId,
-      installationId,
-      name: "device",
-      transport: sql`${JSON.stringify({ type: "computer", definitionId })}::jsonb`,
-      connectionRequirement: sql`${JSON.stringify({ kind: "computer", definitionId })}::jsonb`,
-      status: "active",
-      toolGeneration: 1,
-    } as never)
-    .execute();
-  await database
-    .insertInto("integrationConnections")
-    .values({
-      id: input.id,
-      ownerUserId: input.ownerUserId,
-      deviceId: input.deviceId,
-      runnerId: null,
-      connectionKind: "computer",
-      computerAccess: "read-write",
-      computerRule: input.blockedAt ? "refuse" : "allow",
-      computerApp: input.app ? sql`${JSON.stringify({ ...input.app, teamId: null })}::jsonb` : null,
-      computerAppKey: input.app ? input.app.bundleId.toLowerCase() : null,
-      provider: definitionId,
-      integrationDefinitionId: definitionId,
-      displayName: input.name,
-      status: input.status ?? (input.blockedAt ? "paused" : "connected"),
-      connectionMethod: "computer",
-      capabilities: sql`'[]'::jsonb`,
-      accountIdentifier: null,
-      credentialId: null,
-      integrationServerId: serverId,
-      externalIdentityId: null,
-      externalTenantId: null,
-      statusDetail: null,
-      transportKind: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    } as never)
-    .execute();
+  const app = input.app ? { ...input.app, teamId: null } : null;
+  const thing = thingKey(input.definitionId ?? "macos-app", app);
+  const deviceId = DeviceIdSchema.parse(input.deviceId);
+  if (input.status !== "revoked")
+    await database
+      .insertInto("deviceRules")
+      .values({
+        deviceId,
+        thing,
+        app: app ? sql`${JSON.stringify(app)}::jsonb` : null,
+        access: "read-write",
+        rule: input.blockedAt ? "refuse" : "allow",
+        tools: null,
+        updatedAt: new Date(),
+      })
+      .execute();
+  return deviceThingId(deviceId, thing);
 }

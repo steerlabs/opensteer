@@ -1,13 +1,9 @@
-import { readFile, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import { defineApp, defineProvider, oauth2, router } from "apps";
 import { workspaceMcpServers } from "apps/contracts";
 import { createAppHandler, hostContext, type HostContext } from "apps/host";
 import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { CatalogFeed, CatalogFeedSource } from "@opensteer/plugin-engine-catalog/contracts";
 import { providerScenario } from "../apps/control-plane/src/auth/hosted-oauth-broker-provider.test-support.ts";
 import { HostedOAuthProviderRegistrySchema } from "../apps/control-plane/src/auth/hosted-oauth-provider-registry.ts";
 import calendarOAuth from "../deploy/account/oauth-google-calendar-mcp.json" with { type: "json" };
@@ -15,23 +11,24 @@ import driveOAuth from "../deploy/account/oauth-google-drive-mcp.json" with { ty
 import gmailOAuth from "../deploy/account/oauth-google-gmail-mcp.json" with { type: "json" };
 import rolloutOAuth from "../deploy/account/oauth-google-rollout.json" with { type: "json" };
 import legacyOAuth from "../deploy/account/oauth-providers.json" with { type: "json" };
-import docs from "../experiments/google-connectors/google-docs-mcp/index.ts";
-import sheets from "../experiments/google-connectors/google-sheets-mcp/index.ts";
-import slides from "../experiments/google-connectors/google-slides-mcp/index.ts";
-import tasks from "../experiments/google-connectors/google-tasks-mcp/index.ts";
-import people from "../experiments/google-connectors/google-people-mcp/index.ts";
-import chat from "../experiments/google-connectors/google-chat-mcp/index.ts";
-import gmail from "../experiments/google-connectors/google-gmail-mcp/index.ts";
-import drive from "../experiments/google-connectors/google-drive-mcp/index.ts";
-import photos from "../experiments/google-connectors/google-photos-picker/index.ts";
-import consoleApp from "../experiments/google-connectors/google-search-console-rest/index.ts";
-import analytics from "../experiments/google-connectors/google-analytics-rest/index.ts";
-import bigquery from "../experiments/google-connectors/google-bigquery-rest/index.ts";
-import gmailRestricted from "../experiments/google-connectors/google-gmail-restricted-mcp/index.ts";
-import driveRestrictedRead from "../experiments/google-connectors/google-drive-restricted-read-mcp/index.ts";
-import driveRestrictedWrite from "../experiments/google-connectors/google-drive-restricted-write-mcp/index.ts";
-import chatRestricted from "../experiments/google-connectors/google-chat-restricted-mcp/index.ts";
-import { exportCatalogEntries } from "../scripts/google-connectors/export-catalog-entries.ts";
+import docs from "../plugins/google-docs-mcp/index.ts";
+import sheets from "../plugins/google-sheets-mcp/index.ts";
+import slides from "../plugins/google-slides-mcp/index.ts";
+import tasks from "../plugins/google-tasks-mcp/index.ts";
+import people from "../plugins/google-people-mcp/index.ts";
+import chat from "../plugins/google-chat-mcp/index.ts";
+import gmail from "../plugins/google-gmail-mcp/index.ts";
+import drive from "../plugins/google-drive-mcp/index.ts";
+import photos from "../plugins/google-photos-picker/index.ts";
+import consoleApp from "../plugins/google-search-console-rest/index.ts";
+import analytics from "../plugins/google-analytics-rest/index.ts";
+import bigquery from "../plugins/google-bigquery-rest/index.ts";
+import gmailRestricted from "../plugins/google-gmail-restricted-mcp/index.ts";
+import driveRestrictedRead from "../plugins/google-drive-restricted-read-mcp/index.ts";
+import driveRestrictedWrite from "../plugins/google-drive-restricted-write-mcp/index.ts";
+import chatRestricted from "../plugins/google-chat-restricted-mcp/index.ts";
+import { readPluginFolder } from "../scripts/catalog-snapshot/disk.ts";
+import { firstPartyDocument } from "../scripts/catalog-snapshot/first-party.ts";
 import type { ElicitationResponse } from "../packages/plugin-engine/apps/src/contracts/elicitation.ts";
 import {
   DeclaredRequirements,
@@ -48,7 +45,7 @@ const token = "fixture-token";
 const accountId = "acc_google_suite";
 const protocolVersion = "2026-07-28";
 const authPrefix = "https://www.googleapis.com/auth/";
-const sourceRoot = new URL("../experiments/google-connectors/", import.meta.url);
+const sourceRoot = new URL("../plugins/", import.meta.url);
 
 type Profile = {
   readonly id: string;
@@ -1355,87 +1352,21 @@ test("Photos Picker refuses API redirects", async () => {
   expect(requests).toEqual(["https://photospicker.googleapis.com/v1/sessions/photo_session"]);
 });
 
-test("catalog exports all 16 independent two-file sources with matching manifests and hashes", async () => {
-  const temp = await mkdtemp(join(tmpdir(), "google-catalog-"));
-  try {
-    const out = join(temp, "all");
-    const { entries } = await exportCatalogEntries({ out, track: "all" });
-    expect(entries.map(({ id }) => id).toSorted()).toEqual(matrix.map(({ id }) => id).toSorted());
-    const feed = Schema.decodeUnknownSync(Schema.fromJsonString(CatalogFeed))(
-      await readFile(join(out, "index.json"), "utf8"),
-    );
-    expect(feed.apps).toEqual(entries);
-    for (const entry of entries) {
-      const bytes = await readFile(join(out, entry.source));
-      const hash = createHash("sha256").update(bytes).digest("hex");
-      expect(entry.sha256).toBe(hash);
-      expect(entry.source).toBe(`apps/${entry.id}/${hash}.json`);
-      const source = Schema.decodeUnknownSync(Schema.fromJsonString(CatalogFeedSource))(
-        bytes.toString("utf8"),
-      );
-      expect(source.package).toBe(entry.package);
-      expect(
-        Object.fromEntries(
-          source.files.map((file) => [file.path, "content" in file ? file.content : undefined]),
-        ),
-      ).toEqual(
-        Object.fromEntries(
-          await Promise.all(
-            ["index.ts", "package.json"].map(async (file) => [
-              file,
-              await readFile(new URL(`${entry.id}/${file}`, sourceRoot), "utf8"),
-            ]),
-          ),
-        ),
-      );
-    }
-  } finally {
-    await rm(temp, { recursive: true, force: true });
-  }
-});
-
-test("catalog exports add one verified track to a baseline and refuse collisions and in-repo targets", async () => {
-  const temp = await mkdtemp(join(tmpdir(), "google-catalog-"));
-  try {
-    const baseIndex = join(temp, "current.json");
-    const baseline = {
-      id: "google-calendar-mcp",
-      package: "@opensteer-plugins/google-calendar-mcp",
-      name: "Google Calendar",
-      description: "Calendar",
-      auth: [{ kind: "oauth2", method: "oauth" }],
-      icons: [],
-      source: "apps/google-calendar-mcp/calendar.json",
-      futureField: "preserved",
-    };
-    await writeFile(baseIndex, JSON.stringify({ version: 1, apps: [baseline] }));
-    for (const track of ["2a", "2b", "3"] as const) {
-      const out = join(temp, track);
-      const result = await exportCatalogEntries({ out, track, baseIndex });
-      expect(result.entries.map(({ id }) => id).toSorted()).toEqual(
-        matrix
-          .filter((row) => row.track === track)
-          .map(({ id }) => id)
-          .toSorted(),
-      );
-      const index = JSON.parse(await readFile(join(out, "index.json"), "utf8"));
-      expect(index.apps).toEqual([baseline, ...result.entries]);
-      await expect(exportCatalogEntries({ out, track })).rejects.toThrow("already exists");
-    }
-    await expect(
-      exportCatalogEntries({
-        out: join(temp, "duplicate"),
-        track: "2b",
-        baseIndex: join(temp, "2b/index.json"),
-      }),
-    ).rejects.toThrow("Duplicate catalog ID");
-    await mkdir(join(temp, "directory"));
-    const linked = join(temp, "directory/repo");
-    await symlink(new URL("../", import.meta.url).pathname, linked);
-    await expect(
-      exportCatalogEntries({ out: join(linked, "google-staging"), track: "2b" }),
-    ).rejects.toThrow("outside");
-  } finally {
-    await rm(temp, { recursive: true, force: true });
+test("the 16 connectors are the only Google ones beside Calendar, each a complete package the catalog can list", async () => {
+  const repository = new URL("../", import.meta.url).pathname;
+  const folders = (await readdir(sourceRoot)).filter((name) => name.startsWith("google-"));
+  expect(folders.toSorted()).toEqual(
+    ["google-calendar-mcp", ...matrix.map(({ id }) => id)].toSorted(),
+  );
+  for (const { id } of matrix) {
+    const files = await readPluginFolder(repository, id);
+    const { document, ...listed } = firstPartyDocument(id, files);
+    expect(listed).toEqual({
+      id,
+      package: `@opensteer-plugins/${id}`,
+      name: expect.any(String),
+      description: expect.any(String),
+    });
+    expect(document.files.map(({ path }) => path)).toEqual(["index.ts", "package.json"]);
   }
 });

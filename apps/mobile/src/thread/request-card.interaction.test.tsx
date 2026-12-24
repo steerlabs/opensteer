@@ -95,9 +95,6 @@ vi.mock("./composer-menu.js", () => ({
     </div>
   ),
 }));
-vi.mock("./integration-connect-sheet.js", () => ({
-  IntegrationConnectCard: () => <span>Inline Connect card</span>,
-}));
 
 const { RequestCard } = await import("./request-card.js");
 const { resetRequestSessionsForTests } = await import("./request-session.js");
@@ -505,15 +502,5 @@ describe("RequestCard", () => {
     await render(surfaceOf(approval()), { waiting: [approval()] });
     expect(text()).not.toContain("1/");
     expect(document.body.querySelector('[aria-label="Next request"]')).toBeNull();
-  });
-
-  it("renders an integration's access inline, as its own card", async () => {
-    const request = approval({
-      kind: "integration.access",
-      payload: { kind: "integration.access" },
-      presentation: { kind: "external", title: "Connect Gmail" },
-    });
-    await render(surfaceOf(request));
-    expect(text()).toContain("Inline Connect card");
   });
 });

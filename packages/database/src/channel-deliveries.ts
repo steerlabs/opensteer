@@ -1,6 +1,4 @@
-import { messagesSourceOn } from "./connection-liveness.js";
-import { computerConnectionDeviceId } from "./integration-connections.js";
-import { getDeviceSelfRunnerId } from "./device-inventory-store.js";
+import { messagesHeld } from "./connection-liveness.js";
 import { stripRefs } from "@opensteer/shared/stripRefs";
 import { placeContentLabel } from "@opensteer/core";
 import {
@@ -29,54 +27,103 @@ export async function channelSourceAllows(
   accountId: ChannelAccountId,
   lock = true,
 ): Promise<boolean> {
-  const channel = await transaction
+  const query = transaction
     .selectFrom("channelAccounts")
-    .innerJoin(
-      "integrationConnections",
-      "integrationConnections.id",
-      "channelAccounts.connectionId",
-    )
-    .select([
-      "integrationConnections.id",
-      "integrationConnections.ownerUserId",
-      "integrationConnections.runnerId",
-      "integrationConnections.sourceConnectionId",
-      "integrationConnections.transportKind",
-    ])
+    .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
     .where("channelAccounts.id", "=", accountId)
-    .executeTakeFirst();
-  if (!channel) return false;
+    .where("channelConnections.status", "!=", "revoked");
   if (lock) {
-    // Source and channel are the same table; fence both IDs in the shared order
-    // before callers acquire the Account or other channel rows.
+    const row = await query
+      .select(["channelConnections.id", "runnerId", "pluginInstallationId"])
+      .executeTakeFirst();
+    if (!row) return false;
+    if (row.runnerId && row.pluginInstallationId)
+      await transaction
+        .selectFrom("devices")
+        .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+        .select("devices.id")
+        .where("deviceDrivers.runnerId", "=", row.runnerId)
+        .where("deviceDrivers.role", "=", "self")
+        .where("deviceDrivers.detachedAt", "is", null)
+        .forShare("devices")
+        .executeTakeFirst();
     await transaction
-      .selectFrom("integrationConnections")
+      .selectFrom("channelConnections")
       .select("id")
-      .where("id", "in", [
-        channel.id,
-        ...(channel.sourceConnectionId ? [channel.sourceConnectionId] : []),
-      ])
-      .orderBy("id", "asc")
+      .where("id", "=", row.id)
       .forShare()
-      .execute();
+      .executeTakeFirst();
+    if (row.pluginInstallationId) {
+      const source = await transaction
+        .selectFrom("plugins")
+        .innerJoin("pluginServers", "pluginServers.pluginId", "plugins.id")
+        .select("plugins.id")
+        .where("installationId", "=", row.pluginInstallationId)
+        .forShare("plugins")
+        .executeTakeFirst();
+      if (!source) return false;
+      await transaction
+        .selectFrom("pluginServers")
+        .select("installationId")
+        .where("installationId", "=", row.pluginInstallationId)
+        .forShare()
+        .executeTakeFirst();
+    }
   }
-  if (channel.transportKind !== "computer") return true;
-  if (channel.sourceConnectionId === null) return false;
-  // Admission holds this fence until commit. An unlocked early check must be
-  // repeated under the fence before admission. Revocation locks Workspaces,
-  // then the source, then the channel; callers needing a Workspace lock it first.
-  const source = await transaction
-    .selectFrom("integrationConnections")
-    .select(["ownerUserId", computerConnectionDeviceId.as("deviceId")])
-    .where(messagesSourceOn())
-    .where("id", "=", channel.sourceConnectionId)
-    .$if(lock, (query) => query.forShare())
-    .executeTakeFirst();
-  return (
-    source !== undefined &&
-    source.ownerUserId === channel.ownerUserId &&
-    source.deviceId !== null &&
-    (await getDeviceSelfRunnerId(transaction, source.deviceId)) === channel.runnerId
+  return !!(await query
+    .select("channelConnections.id")
+    .where(
+      sql<boolean>`(channel_connections.transport_kind <> 'computer' or ${messagesHeld("channel_connections")})`,
+    )
+    .executeTakeFirst());
+}
+
+/** Take the channel and account locks before the plugin and placement locks. */
+export async function lockPluginChannels(tx: Transaction<DatabaseSchema>, pluginId: string) {
+  const channels = await tx
+    .selectFrom("channelConnections")
+    .select("id")
+    .where("pluginInstallationId", "in", (q) =>
+      q.selectFrom("pluginServers").select("installationId").where("pluginId", "=", pluginId),
+    )
+    .where("status", "!=", "revoked")
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (channels.length)
+    await tx
+      .selectFrom("channelAccounts")
+      .select("id")
+      .where(
+        "connectionId",
+        "in",
+        channels.map((r) => r.id),
+      )
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+}
+export async function endPluginChannels(
+  tx: Transaction<DatabaseSchema>,
+  pluginId: string,
+  installationId?: string,
+) {
+  const rows = await tx
+    .selectFrom("channelConnections")
+    .select("id")
+    .where("status", "!=", "revoked")
+    .where("pluginInstallationId", "in", (q) =>
+      q
+        .selectFrom("pluginServers")
+        .select("installationId")
+        .where("pluginId", "=", pluginId)
+        .$if(!!installationId, (b) => b.where("installationId", "=", installationId!)),
+    )
+    .orderBy("id")
+    .execute();
+  await revokeChannelConnectionsInTransaction(
+    tx,
+    rows.map((r) => r.id),
   );
 }
 
@@ -92,10 +139,9 @@ export async function revokeChannelConnectionsInTransaction(
   if (connectionIds.length === 0) return;
   const now = new Date();
   await transaction
-    .updateTable("integrationConnections")
+    .updateTable("channelConnections")
     .set({ status: "revoked", statusDetail: null, statusReason: null, updatedAt: now })
     .where("id", "in", connectionIds)
-    .where("connectionKind", "=", "channel")
     .execute();
   await transaction
     .selectFrom("channelAccounts")

@@ -4,7 +4,11 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostClient } from "../host/client.js";
-import { homeSetupStarter, type HomeSuggestion } from "../host/home-suggestions.js";
+import {
+  homeSetupStarter,
+  unfinishedHomeSetupStarter,
+  type HomeSuggestion,
+} from "../host/home-suggestions.js";
 import { MockHostClient, type MockHostClientOptions } from "../mock/mock-host-client.js";
 import { useHomeSuggestions } from "./index.js";
 
@@ -98,19 +102,14 @@ it("reads the recorded plugin by its ID and shows nothing while it is off or rem
   expect(list).toHaveBeenLastCalledWith({ pluginId }, expect.anything());
   expect(call).toHaveBeenCalledTimes(1);
 
-  const access = (value: "all" | "off") =>
+  const access = (rule: "allow" | "refuse") =>
     act(async () => {
-      await host.dispatch({
-        type: "plugins.access.set",
-        pluginId,
-        access: value,
-        idempotencyKey: crypto.randomUUID(),
-      });
+      await host.setAccess({ kind: "plugin", pluginId, source: { kind: "plugin" }, rule });
     });
-  await access("off");
+  await access("refuse");
   expect(result.starters).toEqual([]);
   expect(call).toHaveBeenCalledTimes(1);
-  await access("all");
+  await access("allow");
   expect(result.starters).toEqual([homeSetupStarter]);
   expect(call).toHaveBeenCalledTimes(2);
 
@@ -121,7 +120,7 @@ it("reads the recorded plugin by its ID and shows nothing while it is off or rem
   expect(call).toHaveBeenCalledTimes(2);
 });
 
-it("aborts a read a newer notice replaces and shows nothing after a failed read until the next", async () => {
+it("aborts a read a newer notice replaces and keeps what was shown after a failed read", async () => {
   const { host, call } = mock({ setup: "done", items: [one] });
   const stale = Promise.withResolvers<CallResult>();
   call.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(response([two]));
@@ -137,8 +136,38 @@ it("aborts a read a newer notice replaces and shows nothing after a failed read 
 
   call.mockRejectedValueOnce(new Error("Read failed"));
   await act(async () => host.pluginsChanged(change));
-  expect(result.starters).toEqual([]);
+  expect(result.starters).toEqual([two]);
   await act(async () => host.pluginsChanged(change));
+  expect(result.starters).toEqual([one]);
+});
+
+it("shows Set up my Home once plugins answer, where the Home was still starting", async () => {
+  const { host, call } = mock({ items: [] });
+  let engine: Parameters<HostClient["subscribePluginEngine"]>[0] = () => undefined;
+  vi.spyOn(host, "subscribePluginEngine").mockImplementation((listener) => {
+    engine = listener;
+    return () => undefined;
+  });
+  const down = new Error("Plugins are starting");
+  call.mockRejectedValueOnce(down).mockRejectedValueOnce(down);
+  await render(host);
+  expect(result.starters).toEqual([]);
+  // It is asked once more at first; still down, it waits and does not ask again and again.
+  await act(async () => engine({ status: "ready" }));
+  await act(async () => engine({ status: "ready" }));
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(result.starters).toEqual([]);
+  await act(async () => engine({ status: "starting" }));
+  await act(async () => engine({ status: "ready" }));
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(result.starters).toEqual([homeSetupStarter]);
+});
+
+it("keeps a way back for someone who began setup and did not finish", async () => {
+  const { host } = mock({ setup: "started", items: [one] });
+  await render(host);
+  expect(result.starters).toEqual([unfinishedHomeSetupStarter, one]);
+  await act(async () => result.dismiss(homeSetupStarter.id));
   expect(result.starters).toEqual([one]);
 });
 
@@ -210,7 +239,7 @@ it("routes the setup starter's dismissal to setSetup and shows the suggestions b
 it("checks suggestion expiry again when rendering", async () => {
   const time = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-07T12:00:00Z"));
   const { host } = mock({
-    setup: "started",
+    setup: "done",
     items: [{ ...one, expiresAt: "2026-12-07T12:00:01Z" }, two],
   });
   await render(host);

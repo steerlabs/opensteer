@@ -1,7 +1,6 @@
 import { DeviceIdSchema } from "@opensteer/core";
 import { OwnerViewRecords } from "../host/owner-view-records.js";
 import { TabViewers } from "../host/tab-viewers.js";
-import { setPhoneUseAccess } from "./computer-use.js";
 import { mockIphoneScreenDevice, mockIphoneScreenSource } from "../mock/mock-screen-devices.js";
 import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import type { NativeViewerSource } from "../host/surfaces.js";
@@ -2910,23 +2909,13 @@ it("mock phone views cancel a hidden Open intent and withdraw write access live"
       expect(lease.getSnapshot()).toMatchObject({ power: "available", input: "unavailable" });
       expect(lease.power("wake")).toBe(true);
       expect(lease.getSnapshot().input).toBe("available");
-      await client.dispatch({
-        type: "integration.computer.setup.set",
-        idempotencyKey: "lower-phone",
-        input: {
-          kind: "app",
-          runnerId: phone.machineId,
-          definitionId: "android-phone",
-          app: null,
-          access: "read",
-        },
+      await client.setAccess({
+        kind: "screen",
+        deviceId: DeviceIdSchema.parse(phone.machineId),
+        rule: "refuse",
       });
       await vi.waitFor(() =>
-        expect(lease.getSnapshot()).toMatchObject({
-          connection: "open",
-          input: "unavailable",
-          power: "unavailable",
-        }),
+        expect(lease.getSnapshot()).toMatchObject({ input: "unavailable", power: "unavailable" }),
       );
     } finally {
       lease.release();
@@ -3124,11 +3113,11 @@ it("requires fresh owner authority and a new tab activation after a driver repla
   expect(tabs.get("phone-tab", [reopened])).toMatchObject({ view: { generation: 2 } });
 });
 
-it("streams the iPhone mock with its access ceiling and hides its picture when locked", async () => {
+it("streams the iPhone mock and hides its picture when locked", async () => {
   vi.useRealTimers();
   const client = new MockHostClient({
     latencyMs: 0,
-    iphoneScreen: "read-only",
+    iphoneScreen: "ready",
     iphoneScreenHolding: true,
   });
   const pool = sharedDisplayStreams(client);
@@ -3138,11 +3127,6 @@ it("streams the iPhone mock with its access ceiling and hides its picture when l
   const lease = pool.retain({ scope: scope!, source });
   try {
     await vi.waitFor(() => expect(lease.getSnapshot().display?.state).toBe("live"));
-    expect(lease.getSnapshot().input).toBe("unavailable");
-    const phone = client
-      .getSnapshot()
-      .machines.find((machine) => machine.phoneDisplay?.definitionId === "iphone-screen")!;
-    await setPhoneUseAccess(client, phone, "read-write");
     await vi.waitFor(() => expect(lease.getSnapshot().input).toBe("available"));
     client.setIphoneScreenState("locked");
     expect(lease.getSnapshot()).toMatchObject({

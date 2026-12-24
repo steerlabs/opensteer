@@ -1,0 +1,1746 @@
+{
+  "epoch": 1797989461,
+  "plugins": [
+    {
+      "document": {
+        "files": [
+          {
+            "content": "import { array, defineApp, jsonSchema, mutation, object, query, router, string } from \"apps\";\n\ntype Setup = \"offered\" | \"started\" | \"done\" | \"dismissed\";\ntype Suggestion = { id: string; title: string; detail: string; text: string };\ntype SuggestionRow = Suggestion & { expires_at: number | null };\n\nconst id = string({ minLength: 1 });\nconst item = object({\n  id,\n  title: string(),\n  detail: string(),\n  text: string(),\n  expiresAt: string().optional(),\n});\nconst setupState = jsonSchema({\n  type: \"string\",\n  enum: [\"offered\", \"started\", \"done\", \"dismissed\"],\n});\nconst isoTimestamp = /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:\\d{2})$/u;\n\nfunction expiration(value: string | undefined): number | null {\n  if (value === undefined) return null;\n  const time = isoTimestamp.test(value) ? Date.parse(value) : NaN;\n  if (\n    !Number.isFinite(time) ||\n    new Date(value.slice(0, 10) + \"T00:00:00Z\").toISOString().slice(0, 10) !== value.slice(0, 10)\n  ) {\n    throw new Error(\"expiresAt must be an ISO timestamp.\");\n  }\n  return time;\n}\n\nconst get = query(\n  {\n    description:\n      \"Read Home's setup state (offered, started, done or dismissed) and its unexpired task suggestions, newest first.\",\n    input: object({}),\n  },\n  async ({ sql }) => {\n    const { value: setup } = sql\n      .exec<{ value: Setup }>(\"SELECT value FROM state WHERE key = 'setup'\")\n      .one();\n    const rows = sql.exec<SuggestionRow>(\n      \"SELECT id, title, detail, text, expires_at FROM suggestions \" +\n        \"WHERE expires_at IS NULL OR expires_at > ? ORDER BY updated_at DESC, id ASC LIMIT 12\",\n      Date.now(),\n    );\n    const items: (Suggestion & { expiresAt?: string })[] = [];\n    // Leave room in the engine's 48 KB response for the call envelope.\n    const encoder = new TextEncoder();\n    let bytes = 0;\n    for (const { expires_at, ...fields } of rows) {\n      const item =\n        expires_at === null ? fields : { ...fields, expiresAt: new Date(expires_at).toISOString() };\n      bytes += encoder.encode(JSON.stringify(item)).byteLength + 1;\n      if (bytes > 44_000) break;\n      items.push(item);\n    }\n    return { setup, items };\n  },\n);\n\nconst upsert = mutation(\n  {\n    description:\n      \"Save up to 24 task suggestions for the person's Home by id: a short title, a detail line, the task text choosing it fills in, and an optional ISO expiresAt. Ids the person dismissed come back in skipped and are not saved.\",\n    input: object({ items: array(item) }),\n  },\n  async (ctx, { items }) => {\n    if (items.length > 24) throw new Error(\"Save up to 24 suggestions per call.\");\n    const now = Date.now();\n    const { saved, skipped, expired } = ctx.sql.transaction((tx) => {\n      const saved: string[] = [];\n      const skipped: string[] = [];\n      for (const item of items) {\n        const { id, title, detail, text } = item;\n        if (id === \"home-setup\") {\n          throw new Error('Suggestion id \"home-setup\" is reserved.');\n        }\n        if (id.length > 64 || title.length > 120 || detail.length > 200 || text.length > 4000) {\n          throw new Error(\n            \"Suggestion limits are 64 characters for id, 120 for title, 200 for detail, and 4000 for text.\",\n          );\n        }\n        const expiresAt = expiration(item.expiresAt);\n        const result = tx.exec<{ id: string }>(\n          \"INSERT INTO suggestions (id, title, detail, text, expires_at, updated_at) \" +\n            \"SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM dismissed WHERE id = ?) \" +\n            \"ON CONFLICT (id) DO UPDATE SET title = excluded.title, detail = excluded.detail, \" +\n            \"text = excluded.text, expires_at = excluded.expires_at, updated_at = excluded.updated_at RETURNING id\",\n          id,\n          title,\n          detail,\n          text,\n          expiresAt,\n          now,\n          id,\n        );\n        (result.rowsWritten ? saved : skipped).push(id);\n      }\n      const expired = tx.exec(\"DELETE FROM suggestions WHERE expires_at <= ?\", now).rowsWritten;\n      if (saved.length) {\n        tx.exec(\n          \"DELETE FROM suggestions WHERE id IN (SELECT id FROM suggestions ORDER BY updated_at DESC, id ASC LIMIT -1 OFFSET 24)\",\n        );\n      }\n      return { saved, skipped, expired };\n    });\n    if (saved.length || expired) await ctx.opensteer.changed();\n    return { saved, skipped };\n  },\n);\n\nconst remove = mutation(\n  {\n    description: \"Remove suggestions by id; a later upsert may save them again.\",\n    input: object({ ids: array(id) }),\n  },\n  async (ctx, { ids }) => {\n    const removed = ctx.sql.transaction((tx) =>\n      ids.filter((id) => tx.exec(\"DELETE FROM suggestions WHERE id = ?\", id).rowsWritten > 0),\n    );\n    if (removed.length) await ctx.opensteer.changed();\n    return { removed };\n  },\n);\n\nconst dismiss = mutation(\n  {\n    description:\n      \"Dismiss a suggestion for good, as the person does on Home: it is removed and a later upsert of its id is skipped.\",\n    input: object({ id }),\n  },\n  async (ctx, { id }) => {\n    if (id.length > 64) throw new Error(\"Suggestion ids are limited to 64 characters.\");\n    ctx.sql.transaction((tx) => {\n      tx.exec(\"DELETE FROM suggestions WHERE id = ?\", id);\n      tx.exec(\n        \"INSERT INTO dismissed (id, dismissed_at) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET dismissed_at = excluded.dismissed_at\",\n        id,\n        Date.now(),\n      );\n      tx.exec(\n        \"DELETE FROM dismissed WHERE id IN (SELECT id FROM dismissed ORDER BY dismissed_at DESC, id ASC LIMIT -1 OFFSET 200)\",\n      );\n    });\n    await ctx.opensteer.changed();\n    return { dismissed: id };\n  },\n);\n\nconst setSetup = mutation(\n  {\n    description:\n      'Record where Home setup stands: started, done or dismissed; offered shows the \"Set up my Home\" starter again.',\n    input: object({ state: setupState }),\n  },\n  async (ctx, { state }) => {\n    const setup = String(state);\n    ctx.sql.exec(\"UPDATE state SET value = ? WHERE key = 'setup'\", setup);\n    await ctx.opensteer.changed();\n    return { setup };\n  },\n);\n\nexport default defineApp({}, { tools: router({ get, upsert, remove, dismiss, setSetup }) });\n",
+            "path": "index.ts"
+          },
+          {
+            "content": "CREATE TABLE suggestions (\n  id text PRIMARY KEY NOT NULL,\n  title text NOT NULL,\n  detail text NOT NULL,\n  text text NOT NULL,\n  expires_at integer,\n  updated_at integer NOT NULL\n);\nCREATE TABLE dismissed (\n  id text PRIMARY KEY NOT NULL,\n  dismissed_at integer NOT NULL\n);\nCREATE TABLE state (\n  key text PRIMARY KEY NOT NULL,\n  value text NOT NULL\n);\nINSERT INTO state (key, value) VALUES ('setup', 'offered');\n",
+            "path": "migrations/0001_suggestions.sql"
+          },
+          {
+            "content": "{\n  \"name\": \"@opensteer-plugins/suggestions\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"dependencies\": {\n    \"apps\": \"*\"\n  },\n  \"pluginEngine\": {\n    \"title\": \"Suggestions\",\n    \"description\": \"Task suggestions and setup state for your Home, which agents keep through its tools.\"\n  }\n}\n",
+            "path": "package.json"
+          }
+        ],
+        "package": "@opensteer-plugins/suggestions"
+      },
+      "entry": {
+        "auth": [],
+        "description": "Task suggestions and setup state for your Home, which agents keep through its tools.",
+        "icons": [],
+        "id": "suggestions",
+        "name": "Suggestions",
+        "package": "@opensteer-plugins/suggestions",
+        "sha256": "1279082e7f5d001ef5e4e918e6eeb76f56cf05069e26b748f7e74326455021a8"
+      }
+    },
+    {
+      "document": {
+        "package": "@opensteer-plugins/apple-messages",
+        "server": {
+          "kind": "app",
+          "launch": {
+            "build": 1,
+            "bundleId": "com.opensteer.plugin.apple-messages",
+            "name": "Opensteer Messages",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "size": 1,
+            "type": "mac-app",
+            "url": "https://catalog.opensteer.com/blobs/0000000000000000000000000000000000000000000000000000000000000000.zip"
+          },
+          "platforms": [
+            "macos"
+          ]
+        },
+        "tools": [
+          {
+            "annotations": {
+              "readOnlyHint": true
+            },
+            "description": "Run one read-only SQLite SELECT on this Mac's Messages database (chat.db): messages, chats, handles, attachments, reactions, edits, anything it holds. Read the Apple Messages reference in opensteer:integrations for the schema and examples. Helpers: message_text(text, attributedBody) gives a message's text, contact_name(handle) a name from Contacts, message_time(date) an ISO time. Returns columns, rows, and truncated: true when more rows matched than fit, so narrow the query or page on ROWID. Integers past 2^53 arrive as strings and blobs as a size note; use hex() or substr() to see one.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "sql": {
+                  "description": "One SELECT, WITH or read-only schema statement.",
+                  "maxLength": 16384,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sql"
+              ],
+              "type": "object"
+            },
+            "name": "query_messages",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "columns": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "rows": {
+                  "items": {
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "columns",
+                "rows",
+                "truncated"
+              ],
+              "type": "object"
+            },
+            "title": "Query messages"
+          },
+          {
+            "_meta": {
+              "opensteer/files": "receive"
+            },
+            "annotations": {
+              "readOnlyHint": true
+            },
+            "description": "Copy one attachment's original file to a path this task can read: photo, document, voice note, video, any type. Find attachmentId as attachment.guid with query_messages. The file is unchanged, so inspect or convert it yourself with your own tools and scripts (on a Mac, sips converts HEIC). The copy lasts until this task's turn ends; copy anything you keep into the Workspace.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "attachmentId": {
+                  "description": "attachment.guid from query_messages.",
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "attachmentId"
+              ],
+              "type": "object"
+            },
+            "name": "export_attachment",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "mediaType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "sizeBytes": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path",
+                "name",
+                "mediaType",
+                "sizeBytes"
+              ],
+              "type": "object"
+            },
+            "title": "Export attachment"
+          },
+          {
+            "_meta": {
+              "opensteer/files": "send"
+            },
+            "annotations": {
+              "readOnlyHint": false
+            },
+            "description": "Ask Messages to send text, files or both to one named conversation or address. A group is reachable only by conversationId. Text goes first, then each file in order. files are paths in Agent home or its exported attachments; copy a file there first if it is elsewhere. {accepted: true} means Messages accepted the send, not that it was delivered.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "anyOf": [
+                {
+                  "required": [
+                    "text"
+                  ]
+                },
+                {
+                  "required": [
+                    "files"
+                  ]
+                }
+              ],
+              "properties": {
+                "files": {
+                  "description": "Paths of images or other files to send.",
+                  "items": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 20,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "text": {
+                  "description": "The message body.",
+                  "maxLength": 4000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "to": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "conversationId": {
+                          "description": "Conversation to send to, from query_messages (chat.guid).",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "conversationId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "address": {
+                          "description": "Phone number or email address.",
+                          "type": "string"
+                        },
+                        "service": {
+                          "description": "How to reach the address; defaults to iMessage.",
+                          "enum": [
+                            "imessage",
+                            "sms"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "address"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "to"
+              ],
+              "type": "object"
+            },
+            "name": "send_message",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "accepted": {
+                  "enum": [
+                    true
+                  ],
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "accepted"
+              ],
+              "type": "object"
+            },
+            "title": "Send message"
+          }
+        ]
+      },
+      "entry": {
+        "description": "Search and read the conversations on a Mac, and send messages and files as you.",
+        "icons": [],
+        "id": "apple-messages",
+        "minimumOS": "14.0",
+        "name": "Messages",
+        "permissions": [
+          "full-disk-access",
+          "contacts",
+          "automation"
+        ],
+        "platforms": [
+          "macos"
+        ],
+        "sha256": "74c96d8c3f8aa2e493ffaf1e0e23cab2bcf6699f7175855edd7742cbbc0e2985",
+        "size": 1
+      },
+      "fixture": true
+    },
+    {
+      "document": {
+        "package": "@opensteer-plugins/apple-calendar",
+        "server": {
+          "kind": "app",
+          "launch": {
+            "build": 1,
+            "bundleId": "com.opensteer.plugin.apple-calendar",
+            "name": "Opensteer Calendar",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "size": 1,
+            "type": "mac-app",
+            "url": "https://catalog.opensteer.com/blobs/0000000000000000000000000000000000000000000000000000000000000000.zip"
+          },
+          "platforms": [
+            "macos"
+          ]
+        },
+        "tools": [
+          {
+            "annotations": {
+              "readOnlyHint": true
+            },
+            "description": "List the calendars on this device, with which of them take new events and which one is the default.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {},
+              "type": "object"
+            },
+            "name": "list_calendars",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "calendars": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "account": {
+                        "description": "The account holding the calendar, such as iCloud or an email address.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "isDefault": {
+                        "description": "Where a new item goes when no calendar is named.",
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "writable": {
+                        "description": "Whether events can be created, changed and deleted in it.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "title",
+                      "account",
+                      "writable",
+                      "isDefault"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "calendars"
+              ],
+              "type": "object"
+            },
+            "title": "List calendars"
+          },
+          {
+            "annotations": {
+              "readOnlyHint": true
+            },
+            "description": "List the events between start and end, earliest first, one entry per occurrence of a repeating event. An end date includes that whole day; the range is at most 366 days. query matches the title, location and notes. Keep calling with the returned nextCursor until it is null; a cursor is valid only for the same operation and arguments.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "calendarIds": {
+                  "description": "Only these calendars, from list_calendars.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "cursor": {
+                  "description": "Opaque cursor returned by an earlier call.",
+                  "type": "string"
+                },
+                "end": {
+                  "description": "The end of the range. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+                  "type": "string"
+                },
+                "limit": {
+                  "description": "Maximum events to return; defaults to 50.",
+                  "maximum": 200,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "query": {
+                  "description": "Text to find in the title, location or notes.",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "start": {
+                  "description": "The start of the range. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "type": "object"
+            },
+            "name": "list_events",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "events": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allDay": {
+                        "type": "boolean"
+                      },
+                      "attendees": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "email": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "isMe": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "status": {
+                              "enum": [
+                                "accepted",
+                                "declined",
+                                "tentative",
+                                "pending",
+                                "delegated",
+                                "completed",
+                                "in-process",
+                                "unknown"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "email",
+                            "status",
+                            "isMe"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "calendarId": {
+                        "type": "string"
+                      },
+                      "end": {
+                        "description": "An all-day event's last day (YYYY-MM-DD); otherwise when it ends, with this Mac's UTC offset.",
+                        "type": "string"
+                      },
+                      "id": {
+                        "description": "This occurrence on this Mac. A change can give it a new id; use the one the change returns.",
+                        "type": "string"
+                      },
+                      "location": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "notes": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "notesTruncated": {
+                        "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+                        "type": "boolean"
+                      },
+                      "recurring": {
+                        "description": "Part of a repeating series.",
+                        "type": "boolean"
+                      },
+                      "start": {
+                        "description": "An all-day event's first day (YYYY-MM-DD); otherwise when it starts, with this Mac's UTC offset.",
+                        "type": "string"
+                      },
+                      "status": {
+                        "enum": [
+                          "confirmed",
+                          "tentative",
+                          "canceled",
+                          "none"
+                        ],
+                        "type": "string"
+                      },
+                      "timeZone": {
+                        "description": "The event's own time zone; null for an all-day or floating event.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "calendarId",
+                      "title",
+                      "start",
+                      "end",
+                      "allDay",
+                      "timeZone",
+                      "location",
+                      "notes",
+                      "notesTruncated",
+                      "url",
+                      "recurring",
+                      "status",
+                      "attendees"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "events",
+                "nextCursor"
+              ],
+              "type": "object"
+            },
+            "title": "List events"
+          },
+          {
+            "annotations": {
+              "readOnlyHint": false
+            },
+            "description": "Create an event. For an all-day event set allDay and give start and end as dates, end being its last day; otherwise give times, end after start. Without calendarId it goes to the default calendar. Attendees cannot be invited here.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "allDay": {
+                  "type": "boolean"
+                },
+                "calendarId": {
+                  "description": "A calendar from list_calendars.",
+                  "type": "string"
+                },
+                "end": {
+                  "description": "When it ends. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+                  "type": "string"
+                },
+                "location": {
+                  "maxLength": 1000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "notes": {
+                  "maxLength": 100000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "start": {
+                  "description": "When it starts. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+                  "type": "string"
+                },
+                "title": {
+                  "maxLength": 1000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "url": {
+                  "maxLength": 2000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "start",
+                "end"
+              ],
+              "type": "object"
+            },
+            "name": "create_event",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "event": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allDay": {
+                      "type": "boolean"
+                    },
+                    "attendees": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "email": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "isMe": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "accepted",
+                              "declined",
+                              "tentative",
+                              "pending",
+                              "delegated",
+                              "completed",
+                              "in-process",
+                              "unknown"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "email",
+                          "status",
+                          "isMe"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "calendarId": {
+                      "type": "string"
+                    },
+                    "end": {
+                      "description": "An all-day event's last day (YYYY-MM-DD); otherwise when it ends, with this Mac's UTC offset.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "This occurrence on this Mac. A change can give it a new id; use the one the change returns.",
+                      "type": "string"
+                    },
+                    "location": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "notes": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "notesTruncated": {
+                      "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+                      "type": "boolean"
+                    },
+                    "recurring": {
+                      "description": "Part of a repeating series.",
+                      "type": "boolean"
+                    },
+                    "start": {
+                      "description": "An all-day event's first day (YYYY-MM-DD); otherwise when it starts, with this Mac's UTC offset.",
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "confirmed",
+                        "tentative",
+                        "canceled",
+                        "none"
+                      ],
+                      "type": "string"
+                    },
+                    "timeZone": {
+                      "description": "The event's own time zone; null for an all-day or floating event.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "calendarId",
+                    "title",
+                    "start",
+                    "end",
+                    "allDay",
+                    "timeZone",
+                    "location",
+                    "notes",
+                    "notesTruncated",
+                    "url",
+                    "recurring",
+                    "status",
+                    "attendees"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "event"
+              ],
+              "type": "object"
+            },
+            "title": "Create event"
+          },
+          {
+            "annotations": {
+              "readOnlyHint": false
+            },
+            "description": "Change an event. Give only what changes; null clears location, notes or url. A new start alone keeps the event's length. Switching allDay needs both start and end. Returns the event, whose id may have changed.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "allDay": {
+                  "type": "boolean"
+                },
+                "end": {
+                  "description": "When it ends. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "The event, from list_events.",
+                  "type": "string"
+                },
+                "location": {
+                  "maxLength": 1000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "notes": {
+                  "maxLength": 100000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "span": {
+                  "description": "For a repeating event: this (the default) reaches only this occurrence; future reaches it and every later one.",
+                  "enum": [
+                    "this",
+                    "future"
+                  ],
+                  "type": "string"
+                },
+                "start": {
+                  "description": "When it starts. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+                  "type": "string"
+                },
+                "title": {
+                  "maxLength": 1000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "url": {
+                  "maxLength": 2000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "name": "update_event",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "event": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allDay": {
+                      "type": "boolean"
+                    },
+                    "attendees": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "email": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "isMe": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "accepted",
+                              "declined",
+                              "tentative",
+                              "pending",
+                              "delegated",
+                              "completed",
+                              "in-process",
+                              "unknown"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "email",
+                          "status",
+                          "isMe"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "calendarId": {
+                      "type": "string"
+                    },
+                    "end": {
+                      "description": "An all-day event's last day (YYYY-MM-DD); otherwise when it ends, with this Mac's UTC offset.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "This occurrence on this Mac. A change can give it a new id; use the one the change returns.",
+                      "type": "string"
+                    },
+                    "location": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "notes": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "notesTruncated": {
+                      "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+                      "type": "boolean"
+                    },
+                    "recurring": {
+                      "description": "Part of a repeating series.",
+                      "type": "boolean"
+                    },
+                    "start": {
+                      "description": "An all-day event's first day (YYYY-MM-DD); otherwise when it starts, with this Mac's UTC offset.",
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "confirmed",
+                        "tentative",
+                        "canceled",
+                        "none"
+                      ],
+                      "type": "string"
+                    },
+                    "timeZone": {
+                      "description": "The event's own time zone; null for an all-day or floating event.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "calendarId",
+                    "title",
+                    "start",
+                    "end",
+                    "allDay",
+                    "timeZone",
+                    "location",
+                    "notes",
+                    "notesTruncated",
+                    "url",
+                    "recurring",
+                    "status",
+                    "attendees"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "event"
+              ],
+              "type": "object"
+            },
+            "title": "Update event"
+          },
+          {
+            "annotations": {
+              "readOnlyHint": false
+            },
+            "description": "Delete an event.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "description": "The event, from list_events.",
+                  "type": "string"
+                },
+                "span": {
+                  "description": "For a repeating event: this (the default) reaches only this occurrence; future reaches it and every later one.",
+                  "enum": [
+                    "this",
+                    "future"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "name": "delete_event",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "deleted": {
+                  "enum": [
+                    true
+                  ],
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "deleted"
+              ],
+              "type": "object"
+            },
+            "title": "Delete event"
+          }
+        ]
+      },
+      "entry": {
+        "description": "Read, add and change events in the calendars on a Mac.",
+        "icons": [],
+        "id": "apple-calendar",
+        "minimumOS": "14.0",
+        "name": "Calendar",
+        "permissions": [
+          "calendars"
+        ],
+        "platforms": [
+          "macos"
+        ],
+        "sha256": "e869a1200d98fac3495c23e10d82fcb1e15e76e574c5e58d449847046470d135",
+        "size": 1
+      },
+      "fixture": true
+    },
+    {
+      "document": {
+        "package": "@opensteer-plugins/apple-contacts",
+        "server": {
+          "kind": "app",
+          "launch": {
+            "build": 1,
+            "bundleId": "com.opensteer.plugin.apple-contacts",
+            "name": "Opensteer Contacts",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "size": 1,
+            "type": "mac-app",
+            "url": "https://catalog.opensteer.com/blobs/0000000000000000000000000000000000000000000000000000000000000000.zip"
+          },
+          "platforms": [
+            "macos"
+          ]
+        },
+        "tools": [
+          {
+            "annotations": {
+              "readOnlyHint": true
+            },
+            "description": "Find people in Contacts. query matches a name, an organization, an email address or a phone number, whose digits are compared however either side is formatted; without query, every shared contact is listed in this device's sort order. Keep calling with the returned nextCursor until it is null; a cursor is valid only for the same operation and arguments.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "cursor": {
+                  "description": "Opaque cursor returned by an earlier call.",
+                  "type": "string"
+                },
+                "limit": {
+                  "description": "Maximum contacts to return; defaults to 25.",
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "query": {
+                  "description": "A name, organization, email address or phone number.",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "name": "search_contacts",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "contacts": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "birthday": {
+                        "description": "YYYY-MM-DD, or --MM-DD when the year is not recorded; null when none.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "emails": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "label": {
+                              "description": "What the person called this entry, such as \"mobile\" or \"work\"; null when unlabeled.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "label",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "id": {
+                        "description": "This contact on this Mac. Another Mac names the same person differently.",
+                        "type": "string"
+                      },
+                      "name": {
+                        "description": "The name as Contacts displays it; null for a contact with no name.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "organization": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "phones": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "label": {
+                              "description": "What the person called this entry, such as \"mobile\" or \"work\"; null when unlabeled.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "label",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "organization",
+                      "emails",
+                      "phones",
+                      "birthday"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "contacts",
+                "nextCursor"
+              ],
+              "type": "object"
+            },
+            "title": "Search contacts"
+          }
+        ]
+      },
+      "entry": {
+        "description": "Find people in Contacts on a Mac: names, addresses, phone numbers and birthdays.",
+        "icons": [],
+        "id": "apple-contacts",
+        "minimumOS": "14.0",
+        "name": "Contacts",
+        "permissions": [
+          "contacts"
+        ],
+        "platforms": [
+          "macos"
+        ],
+        "sha256": "ad446b2d0755cb53f7f41434f8767db0ff7dbd56c1f01b62f448fc11a6316ce7",
+        "size": 1
+      },
+      "fixture": true
+    },
+    {
+      "document": {
+        "package": "@opensteer-plugins/apple-reminders",
+        "server": {
+          "kind": "app",
+          "launch": {
+            "build": 1,
+            "bundleId": "com.opensteer.plugin.apple-reminders",
+            "name": "Opensteer Reminders",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "size": 1,
+            "type": "mac-app",
+            "url": "https://catalog.opensteer.com/blobs/0000000000000000000000000000000000000000000000000000000000000000.zip"
+          },
+          "platforms": [
+            "macos"
+          ]
+        },
+        "tools": [
+          {
+            "annotations": {
+              "readOnlyHint": true
+            },
+            "description": "List the reminder lists on this device, with which of them take new reminders and which one is the default.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {},
+              "type": "object"
+            },
+            "name": "list_reminder_lists",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "lists": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "account": {
+                        "description": "The account holding the list, such as iCloud or an email address.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "isDefault": {
+                        "description": "Where a new item goes when no list is named.",
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "writable": {
+                        "description": "Whether reminders can be created, changed and deleted in it.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "title",
+                      "account",
+                      "writable",
+                      "isDefault"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "lists"
+              ],
+              "type": "object"
+            },
+            "title": "List reminder lists"
+          },
+          {
+            "annotations": {
+              "readOnlyHint": true
+            },
+            "description": "List reminders. Incomplete ones come soonest due first, then those with no due date; completed ones come most recently completed first. query matches the title and notes. Keep calling with the returned nextCursor until it is null; a cursor is valid only for the same operation and arguments.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "cursor": {
+                  "description": "Opaque cursor returned by an earlier call.",
+                  "type": "string"
+                },
+                "limit": {
+                  "description": "Maximum reminders to return; defaults to 50.",
+                  "maximum": 200,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "listIds": {
+                  "description": "Only these lists, from list_reminder_lists.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "query": {
+                  "description": "Text to find in the title or notes.",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "status": {
+                  "description": "Which reminders; defaults to incomplete.",
+                  "enum": [
+                    "incomplete",
+                    "completed"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "name": "list_reminders",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reminders": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "completed": {
+                        "type": "boolean"
+                      },
+                      "completedAt": {
+                        "description": "When it was completed, with this Mac's UTC offset.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "due": {
+                        "description": "A due day (YYYY-MM-DD) or a due time with this Mac's UTC offset.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "listId": {
+                        "type": "string"
+                      },
+                      "notes": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "notesTruncated": {
+                        "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+                        "type": "boolean"
+                      },
+                      "priority": {
+                        "enum": [
+                          "none",
+                          "low",
+                          "medium",
+                          "high"
+                        ],
+                        "type": "string"
+                      },
+                      "recurring": {
+                        "description": "Repeats once completed.",
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "listId",
+                      "title",
+                      "due",
+                      "priority",
+                      "completed",
+                      "completedAt",
+                      "notes",
+                      "notesTruncated",
+                      "url",
+                      "recurring"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "reminders",
+                "nextCursor"
+              ],
+              "type": "object"
+            },
+            "title": "List reminders"
+          },
+          {
+            "annotations": {
+              "readOnlyHint": false
+            },
+            "description": "Create a reminder. A due time also alerts at that time; a due date alone does not. Without listId it goes to the default list.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "due": {
+                  "description": "When it is due. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+                  "type": "string"
+                },
+                "listId": {
+                  "description": "A list from list_reminder_lists.",
+                  "type": "string"
+                },
+                "notes": {
+                  "maxLength": 100000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "priority": {
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high"
+                  ],
+                  "type": "string"
+                },
+                "title": {
+                  "maxLength": 1000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "url": {
+                  "maxLength": 2000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "title"
+              ],
+              "type": "object"
+            },
+            "name": "create_reminder",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "reminder": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "completed": {
+                      "type": "boolean"
+                    },
+                    "completedAt": {
+                      "description": "When it was completed, with this Mac's UTC offset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "due": {
+                      "description": "A due day (YYYY-MM-DD) or a due time with this Mac's UTC offset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "listId": {
+                      "type": "string"
+                    },
+                    "notes": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "notesTruncated": {
+                      "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+                      "type": "boolean"
+                    },
+                    "priority": {
+                      "enum": [
+                        "none",
+                        "low",
+                        "medium",
+                        "high"
+                      ],
+                      "type": "string"
+                    },
+                    "recurring": {
+                      "description": "Repeats once completed.",
+                      "type": "boolean"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "listId",
+                    "title",
+                    "due",
+                    "priority",
+                    "completed",
+                    "completedAt",
+                    "notes",
+                    "notesTruncated",
+                    "url",
+                    "recurring"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "reminder"
+              ],
+              "type": "object"
+            },
+            "title": "Create reminder"
+          },
+          {
+            "annotations": {
+              "readOnlyHint": false
+            },
+            "description": "Change or complete a reminder. Give only what changes; null clears due, notes or url. Setting due replaces the reminder's alerts: a due time alerts then, and a date alone or null leaves none.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "completed": {
+                  "type": "boolean"
+                },
+                "due": {
+                  "description": "When it is due. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "description": "The reminder, from list_reminders.",
+                  "type": "string"
+                },
+                "notes": {
+                  "maxLength": 100000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "priority": {
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high"
+                  ],
+                  "type": "string"
+                },
+                "title": {
+                  "maxLength": 1000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "url": {
+                  "maxLength": 2000,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "name": "update_reminder",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "reminder": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "completed": {
+                      "type": "boolean"
+                    },
+                    "completedAt": {
+                      "description": "When it was completed, with this Mac's UTC offset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "due": {
+                      "description": "A due day (YYYY-MM-DD) or a due time with this Mac's UTC offset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "listId": {
+                      "type": "string"
+                    },
+                    "notes": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "notesTruncated": {
+                      "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+                      "type": "boolean"
+                    },
+                    "priority": {
+                      "enum": [
+                        "none",
+                        "low",
+                        "medium",
+                        "high"
+                      ],
+                      "type": "string"
+                    },
+                    "recurring": {
+                      "description": "Repeats once completed.",
+                      "type": "boolean"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "listId",
+                    "title",
+                    "due",
+                    "priority",
+                    "completed",
+                    "completedAt",
+                    "notes",
+                    "notesTruncated",
+                    "url",
+                    "recurring"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "reminder"
+              ],
+              "type": "object"
+            },
+            "title": "Update reminder"
+          },
+          {
+            "annotations": {
+              "readOnlyHint": false
+            },
+            "description": "Delete a reminder.",
+            "inputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "description": "The reminder, from list_reminders.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "name": "delete_reminder",
+            "outputSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "deleted": {
+                  "enum": [
+                    true
+                  ],
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "deleted"
+              ],
+              "type": "object"
+            },
+            "title": "Delete reminder"
+          }
+        ]
+      },
+      "entry": {
+        "description": "Read, add and change reminders on a Mac.",
+        "icons": [],
+        "id": "apple-reminders",
+        "minimumOS": "14.0",
+        "name": "Reminders",
+        "permissions": [
+          "reminders"
+        ],
+        "platforms": [
+          "macos"
+        ],
+        "sha256": "0c41156b49581527d73b8812b1d9408b8bd962c9c736aaf4f76412871fafe8ba",
+        "size": 1
+      },
+      "fixture": true
+    }
+  ]
+}

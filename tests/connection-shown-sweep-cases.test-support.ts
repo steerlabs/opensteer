@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
+import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 
 import {
   createMachineAccessDatabase,
@@ -32,13 +33,12 @@ let database: Awaited<ReturnType<typeof createMachineAccessDatabase>> | undefine
 /**
  * What a connection is shown, swept across every tool it is listed.
  *
- * A grant that names an approval the one rule no longer lends (`grantedDeviceApprovals`: the
- * device removed, the approval blocked, revoked and made again as a new row, the app's signer
- * changed, or an app on a device the grant does not name) shows a connection exactly what a grant
- * without it shows: every reply, byte for byte, ids aside. And what the rule does lend but cannot
- * reach now (the Apps switch off, the device offline, a macOS permission missing, the helper not
- * running) is listed with the reason its call gives, for a connected agent and for a Run of the
- * person's own agents alike, and asks the person nothing.
+ * A grant that names something the one rule no longer lends (its device removed, the plugin
+ * removed and installed again as a new one, the app's signer changed) shows a connection exactly
+ * what a grant without it shows: every reply, byte for byte, ids aside. And what the rule does
+ * lend but cannot reach now (agents refused on the device, the device offline) is listed with the
+ * reason its call gives, for a connected agent and for a Run of the person's own agents alike, and
+ * asks the person nothing.
  */
 /** The sweep over the named invalidations. Each file sweeps a few, so no shard waits long on one. */
 export function connectionShownSweep(cases: readonly string[]) {
@@ -72,7 +72,7 @@ export function connectionShownSweep(cases: readonly string[]) {
             .where("id", "=", w.mac as never)
             .execute();
           return {
-            naming: { calendar: w.calendar, notes: { id: w.notes, device: w.mac } },
+            naming: { notes: { device: w.mac } },
             known: [],
           };
         },
@@ -96,28 +96,27 @@ export function connectionShownSweep(cases: readonly string[]) {
             .where("id", "=", w.mac as never)
             .execute();
           return {
-            naming: { calendar: w.calendar, notes: { id: w.notes, device: w.mac } },
+            naming: { notes: { device: w.mac } },
             known: [],
           };
         },
       ],
       [
-        "the approval was revoked and made again as a new row",
+        "the plugin was removed and installed again",
         async (w) => {
-          await w.host.store.database
-            .updateTable("integrationConnections")
-            .set({ status: "revoked" })
-            .where("id", "in", [w.calendar, w.notes] as never)
-            .execute();
-          const calendar = await w.approveCalendar("calendar-again");
-          const notes = await w.seedNotes();
-          // The new rows are the person's and lent to Everything; the grant names the old ones.
-          expect([calendar, notes]).not.toContain(w.calendar);
+          await testRpcData(
+            w.host.origin,
+            "commands.dispatch",
+            { type: "plugins.remove", idempotencyKey: randomUUID(), pluginId: w.calendar },
+            { headers: w.host.ownerHeaders },
+          );
+          // The new one is the person's and lent to Everything; the grant names the old one.
+          const calendar = await w.installCalendar();
+          expect(calendar).not.toBe(w.calendar);
           return {
-            naming: { calendar: w.calendar, notes: { id: w.notes, device: w.mac } },
+            naming: { calendar: w.calendar },
             known: [
               calendar,
-              notes,
               namespaceOf(calendar),
               ...calendarTools.flatMap((tool) => pathForms(namespaceOf(calendar), tool)),
             ],
@@ -128,36 +127,24 @@ export function connectionShownSweep(cases: readonly string[]) {
         "the app's signer changed",
         async (w) => {
           await w.host.store.database
-            .updateTable("integrationConnections")
-            .set({
-              computerApp: sql`jsonb_set(computer_app, '{teamId}', '"NEWSIGNER1"')`,
-            } as never)
-            .where("id", "=", w.notes as never)
+            .updateTable("deviceRules")
+            .set({ app: sql`jsonb_set(app, '{teamId}', '"NEWSIGNER1"')` } as never)
+            .where("deviceId", "=", w.mac)
             .execute();
-          return { naming: { notes: { id: w.notes, device: w.mac } }, known: [] };
+          return { naming: { notes: { device: w.mac } }, known: [] };
         },
-      ],
-      [
-        "the grant names the app on another device",
-        async (w) => ({ naming: { notes: { id: w.notes, device: w.callerDevice } }, known: [] }),
       ],
     ];
 
     const unknown = cases.filter((name) => !invalidations.some(([known]) => known === name));
     if (unknown.length) throw new Error(`No such sweep case: ${unknown.join(", ")}`);
     it.each(invalidations.filter(([name]) => cases.includes(name)))(
-      "shows a grant naming an approval the rule does not lend (%s) exactly what a grant without it shows",
+      "shows a grant naming what the rule does not lend (%s) exactly what a grant without it shows",
       async (_, invalidate) => {
         const w = await world();
         const everything = keep(await connectAgent(w.host, { scope: "everything" }));
         // Every id the fixtures know, as an Everything connection is shown them before the change.
-        const harvested = new Set<string>([
-          w.calendar,
-          w.notes,
-          w.mac,
-          w.callerDevice,
-          w.profileId,
-        ]);
+        const harvested = new Set<string>([w.calendar, w.mac, w.callerDevice, w.profileId]);
         const root = (await everything.call("discover", {})).structuredContent as {
           items: { id: string }[];
         };
@@ -170,16 +157,14 @@ export function connectionShownSweep(cases: readonly string[]) {
         }
         const { naming, known } = await invalidate(w);
         for (const id of known) harvested.add(id);
-        // Grant A names the approval; B names only the browser profile; C names, in A's shape, an
-        // approval and a device that never existed.
+        // Grant A names it; B names only the browser profile; C names, in A's shape, a plugin and a
+        // device that never existed.
         const invented: Naming = {
-          ...(naming.calendar ? { calendar: `con_${randomUUID()}` } : {}),
+          ...(naming.calendar ? { calendar: `app_${randomUUID()}` } : {}),
           ...(naming.notes
             ? {
                 notes: {
-                  id: `con_${randomUUID()}`,
                   device: `rnr_${randomUUID()}`,
-                  ...(naming.notes.teamId ? { teamId: naming.notes.teamId } : {}),
                 },
               }
             : {}),
@@ -222,7 +207,6 @@ export function connectionShownSweep(cases: readonly string[]) {
         const ids: Value[] = [
           ...fixtures,
           { named: "calendar" },
-          { named: "notes" },
           { named: "device" },
           { named: "app" },
           { named: "namespace", form: (namespace) => `tools[${JSON.stringify(namespace)}]` },
@@ -266,7 +250,7 @@ export function connectionShownSweep(cases: readonly string[]) {
             ]);
 
         // Connecting the browser profile itself starts its browser, which this Home has none of: it
-        // names no approval and is the same profile in every grant, so it is not swept.
+        // names nothing else and is the same profile in every grant, so it is not swept.
         const startsTheProfile = ([name, args]: [string, Args]) =>
           name === "browser_connect" &&
           (args.profileId === w.profileId || (args.profileId === undefined && !args.tabId));
@@ -310,15 +294,18 @@ export function connectionShownSweep(cases: readonly string[]) {
               };
               const [a, b, c] = await Promise.all([replyOf("a"), replyOf("b"), replyOf("c")]);
               const label = `${name} ${JSON.stringify(resolve(args, grants.a.values))}`;
-              // Against a grant naming an approval that never existed: always the same.
+              // Against a grant naming what never existed: always the same.
               expect(a === c, `${label} (C)${parting(a, c)}`).toBe(true);
               seen.c++;
               // Against the browser profile alone: the same wherever both are listed the tool, and
               // the reply is not the connection's own grant (what the person consented to, as the
-              // tool list is: that it names an approval is the grant, not what is lent).
+              // tool list is: that it names something is the grant, not what is lent).
               const ownGrant = name === "opensteer_state" && args.area === "connections";
-              // The devices area, like computer_use, is there for a grant that names a device app.
-              const shape = name === "opensteer_state" && !areasOfB.has(String(args.area));
+              // The devices area, like computer_use, is there for a grant that names a device app,
+              // and a grant that names a plugin or an app may ask for the rule of one.
+              const shape =
+                name === "opensteer_commands" ||
+                (name === "opensteer_state" && !areasOfB.has(String(args.area)));
               if (listed.a.has(name) === listed.b.has(name) && !ownGrant && !shape) {
                 expect(a === b, `${label} (B)${parting(a, b)}`).toBe(true);
                 seen.b++;
@@ -328,7 +315,7 @@ export function connectionShownSweep(cases: readonly string[]) {
           );
         expect(seen.b).toBeGreaterThan(0);
         // Nothing reached the device, and no one was asked.
-        expect(w.helper.invocations).toEqual([]);
+        expect(w.computer.calls).toEqual([]);
         expect(await w.waitingRequests()).toEqual([]);
       },
       // Hundreds of calls by three connections: as many as the tools and ids a connection is shown.

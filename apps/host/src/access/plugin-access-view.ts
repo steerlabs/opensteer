@@ -1,8 +1,10 @@
 import {
   decideAccess,
   allTools,
+  coversTool,
   pluginGrantResource,
   intersectToolNames,
+  limitedTools,
   toolScopeOf,
   type RuledTool,
   type AgentGrant,
@@ -13,17 +15,26 @@ import {
   PluginAgentStore,
   PluginStore,
   coveredPluginServers,
+  deviceRules,
+  grantedInstallation,
   connectionGrantsAsHeld,
   defaultPluginRules,
   effectivePluginRule,
   installationRule,
-  type PluginInstallation,
+  type PluginInventoryInstallation,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { integrationToolEffect } from "@opensteer/integration-core/effect";
-import type { AccessPluginView, AccessPluginSourceView } from "@opensteer/protocol";
+import {
+  pluginMark,
+  type AccessPluginView,
+  type AccessPluginSourceView,
+} from "@opensteer/protocol";
 import type { Kysely } from "kysely";
 import { installedPluginSources } from "../plugins/engine-storage.js";
+import { originView, pluginSlug } from "../plugins/plugin-catalogue.js";
+import { pluginIconRefOf } from "../plugins/plugin-icons.js";
+import type { PluginUpdater } from "../plugins/plugin-updater.js";
 
 function given(
   grant: AgentGrant | null,
@@ -33,22 +44,19 @@ function given(
   installationId?: string,
 ) {
   if (!grant || grant.scope === "everything") return true;
+  if (installationId) {
+    const scope = grantedInstallation(grant, installationId, tool);
+    return scope !== null && (!tool || coversTool(scope, tool));
+  }
   const resource = pluginGrantResource(grant, { kind: "installed", pluginId });
-  const held =
-    resource ??
-    (!accountId
-      ? coveredPluginServers(grant).find(
-          (part) =>
-            part.pluginId === pluginId &&
-            (!installationId || (part.installationId ?? part.pluginId) === installationId),
-        )
-      : undefined);
-  if (!held) return false;
+  if (!accountId && !tool && coveredPluginServers(grant).some((part) => part.pluginId === pluginId))
+    return true;
+  if (!resource) return false;
   const account = resource?.accounts?.find((row) => row.accountId === accountId);
   if (accountId && resource?.accounts && !account) return false;
-  const names = intersectToolNames(held.tools, account?.tools);
+  const names = intersectToolNames(resource.tools, account?.tools);
   if (!tool) return names?.length !== 0;
-  const read = held.access === "read" || account?.access === "read";
+  const read = resource.access === "read" || account?.access === "read";
   return (
     decideAccess({
       given: toolScopeOf(read ? "read" : "read-write"),
@@ -58,29 +66,37 @@ function given(
   );
 }
 
+type OfferedTool = NonNullable<AccessPluginSourceView["offers"]>[number];
+const listed = (tools: readonly OfferedTool[]) => (tools.length ? tools.slice(0, 1000) : null);
+/** What several places offer, by name. A tool only reads where it only reads at each. */
+function everywhere(places: readonly (readonly OfferedTool[])[]): OfferedTool[] {
+  const tools = new Map<string, OfferedTool>();
+  for (const tool of places.flat()) {
+    const known = tools.get(tool.name);
+    tools.set(
+      tool.name,
+      known ? { ...known, readOnly: known.readOnly && tool.readOnly } : { ...tool },
+    );
+  }
+  return [...tools.values()];
+}
+
+/** The rules of every plugin, or of the one named, at each place it works. */
 export async function pluginAccessView(
   database: Kysely<DatabaseSchema>,
   owner: UserId,
   grant: AgentGrant | null,
+  catalog?: Pick<PluginUpdater, "standing">,
+  pluginId?: string,
 ): Promise<AccessPluginView[]> {
-  const { items } = await new PluginStore(database).inventoryPage(owner, { limit: 500 });
+  const { items } = await new PluginStore(database).inventoryPage(owner, {
+    limit: 500,
+    ...(pluginId ? { pluginIds: [pluginId] } : {}),
+  });
   const plugins = items.filter((row) => given(grant, row.id));
   if (!plugins.length) return [];
   const settings = await new PluginAgentStore(database).settings(owner);
-  const ids = plugins.flatMap((p) =>
-    p.installations.flatMap((i) => (i.deviceId ? [i.deviceId] : [])),
-  );
-  const devices = new Map(
-    ids.length
-      ? (
-          await database
-            .selectFrom("devices")
-            .select(["id", "name"])
-            .where("id", "in", ids)
-            .execute()
-        ).map((d) => [d.id, d.name])
-      : [],
-  );
+  const standing = await catalog?.standing();
   const linked = await installedPluginSources(
     database,
     plugins.filter((row) => row.sandbox).map((row) => row.id),
@@ -94,14 +110,7 @@ export async function pluginAccessView(
         .onRef("server.generation", "=", "tool.generation")
         .onRef("server.version", "=", "tool.version"),
     )
-    .select([
-      "tool.installationId",
-      "tool.pluginId",
-      "tool.version",
-      "tool.name",
-      "tool.title",
-      "tool.annotations",
-    ])
+    .select(["tool.installationId", "tool.name", "tool.title", "tool.annotations"])
     .where(
       "tool.pluginId",
       "in",
@@ -131,40 +140,34 @@ export async function pluginAccessView(
     const rules = saved ?? defaultPluginRules;
     const sandbox = linked.find((row) => row.id === pluginId);
     const accounts = sandbox?.accounts.filter((row) => given(grant, pluginId, row.accountId)) ?? [];
-    const available = [
-      ...(sandbox?.tools ?? []).map((tool) => ({ ...tool, title: tool.name })),
-      ...servers
-        .filter(
-          (row) =>
-            row.pluginId === pluginId &&
-            row.version === plugin.version &&
-            (!grant ||
-              grant.scope === "everything" ||
-              coveredPluginServers(grant).some(
-                (part) => (part.installationId ?? part.pluginId) === row.installationId,
-              )),
-        )
-        .map((row) => ({
-          name: row.name,
-          title: row.title,
-          readOnly: integrationToolEffect(row.annotations) === "read",
-        })),
-    ].filter((tool) => given(grant, pluginId, undefined, tool));
-    const tools = [...new Map(available.map((tool) => [tool.name, tool])).values()];
-    const needs = sandbox?.missing
-      ? { title: "Link an account", detail: null }
-      : plugin.sandbox && !sandbox
-        ? { title: "Plugin unavailable", detail: null }
-        : plugin.server && !plugin.placement
-          ? { title: "Choose a computer", detail: null }
-          : null;
+    /** The tools there now, each as its own version has it. */
+    const installed = (installation: PluginInventoryInstallation): OfferedTool[] =>
+      servers.flatMap((row) => {
+        if (!installation.answers || row.installationId !== installation.installationId) return [];
+        const readOnly = integrationToolEffect(row.annotations) === "read";
+        const tool = { name: row.name, title: row.title, readOnly };
+        return given(grant, pluginId, undefined, tool, row.installationId) ? [tool] : [];
+      });
+    const own = (accountId?: string): OfferedTool[] =>
+      (sandbox?.tools ?? [])
+        .filter((tool) => given(grant, pluginId, accountId, tool))
+        .map((tool) => ({ ...tool, title: tool.name }));
+    const tools = everywhere([own(), ...plugin.installations.map(installed)]);
     const source = (
       name: string,
       accountId?: string,
-      installation?: PluginInstallation,
+      installation?: PluginInventoryInstallation,
     ): AccessPluginSourceView => {
+      const offers = installation ? installed(installation) : own(accountId);
       const rule = installation
-        ? installationRule(rules, installation)
+        ? {
+            ...installationRule(rules, installation),
+            tools: limitedTools(
+              rules.tools,
+              toolScopeOf(installation.accessLevel ?? "read-write", installation.accessTools),
+              offers,
+            ),
+          }
         : effectivePluginRule(rules, accountId);
       return {
         source: installation?.deviceId
@@ -173,28 +176,26 @@ export async function pluginAccessView(
             ? { kind: "account", accountId }
             : { kind: "plugin" },
         name,
-        grantTarget: { kind: "installed", pluginId },
+        device: installation
+          ? !installation.accessPolicy || installation.accessPolicy.use === false
+            ? "none"
+            : deviceRules(installation.accessPolicy).preset
+          : null,
         ...rule,
         ...(grant?.scope === "selected" && rule.tools.kind === "selected"
           ? {
               tools: {
                 kind: "selected",
-                names: rule.tools.names.filter((name) =>
-                  tools.some(
-                    (tool) =>
-                      tool.name === name &&
-                      given(grant, pluginId, accountId, tool, installation?.installationId),
-                  ),
-                ),
+                names: rule.tools.names.filter((name) => offers.some((tool) => tool.name === name)),
               },
             }
           : {}),
+        offers: listed(offers),
         own: installation
           ? installation.accessRule
           : accountId
             ? (rules.accountRules.find((row) => row.accountId === accountId)?.decision ?? null)
             : rules.decision,
-        needs,
         agents: agents.flatMap((agent, i) =>
           given(held[i]!, pluginId, accountId, undefined, installation?.installationId)
             ? [
@@ -211,15 +212,24 @@ export async function pluginAccessView(
     return {
       pluginId,
       name: plugin.name,
-      icon: null,
-      fromDevice: false,
+      iconRef: plugin.sandbox
+        ? pluginIconRefOf(sandbox?.icons, "plugin")
+        : (standing?.(plugin)?.iconRef ?? null),
+      mark: pluginMark({ origin: originView(plugin.source), slug: pluginSlug(plugin) }),
       revision: String(saved?.revision ?? 0),
-      tools: tools.length ? tools.slice(0, 1000) : null,
+      limit:
+        grant?.scope === "selected" && rules.tools.kind === "selected"
+          ? {
+              kind: "selected",
+              names: rules.tools.names.filter((name) => tools.some((tool) => tool.name === name)),
+            }
+          : rules.tools,
+      tools: listed(tools),
       sources: [
         ...accounts.map((row) => source(row.label, row.accountId)),
         ...plugin.installations.flatMap((row) =>
           row.deviceId && given(grant, pluginId, undefined, undefined, row.installationId)
-            ? [source(devices.get(row.deviceId) ?? plugin.name, undefined, row)]
+            ? [source(row.deviceName ?? plugin.name, undefined, row)]
             : [],
         ),
         ...(!accounts.length && !plugin.installations.length ? [source(plugin.name)] : []),

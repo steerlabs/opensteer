@@ -6,11 +6,11 @@ import { connection, serveMcp } from "../mcp/connection-caller.test-support.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { TabLocalSyncResultSchema } from "@opensteer/protocol";
-import { createIntegrationId } from "@opensteer/integration-core";
 import { upsertSelfDeviceInTransaction } from "@opensteer/database";
 import { DeviceIdSchema, workOwnerKey } from "@opensteer/core";
 import { createId, TabIdSchema, WindowIdSchema, type TabId } from "@opensteer/core";
 import { AgentConnectionStore, TabStore } from "@opensteer/database";
+import { chooseAccess } from "../mcp/device-things.test-support.js";
 import { createStoreFixture } from "@opensteer/database/test-support/store";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
@@ -938,7 +938,6 @@ integration("production tab authority", () => {
     const t = await fixture();
     try {
       const deviceId = createId("device");
-      const connectionId = createIntegrationId("connection");
       const home = await t.f.store.getDevice(await t.f.store.requireSelfDeviceId(t.run.runnerId));
       if (!home) throw new Error("Fixture Device missing");
       await t.f.database
@@ -952,36 +951,17 @@ integration("production tab authority", () => {
           form: "phone",
           ownerKind: "user",
           ownerUserId: t.run.userId,
-          accessPolicy: sql`'{"browser":false,"apps":true,"reach":"nobody"}'::jsonb`,
+          accessPolicy: sql`'{"browser":false,"apps":true,"reach":"nobody","commands":false,"forwarding":false,"shares":[]}'::jsonb`,
         })
         .execute();
-      await t.f.database
-        .insertInto("integrationConnections")
-        .values({
-          id: connectionId,
-          ownerUserId: t.run.userId,
+      const rule = (tools: "all" | "readOnly") =>
+        chooseAccess(t.f.database, t.run.userId, {
+          kind: "screen",
           deviceId,
-          runnerId: null,
-          connectionKind: "computer",
-          computerAccess: "read-write",
-          computerRule: "allow",
-          provider: "iphone-screen",
-          integrationDefinitionId: "iphone-screen",
-          displayName: "Travel iPhone",
-          status: "connected",
-          connectionMethod: "computer",
-          capabilities: sql`'[]'::jsonb`,
-          accountIdentifier: null,
-          credentialId: null,
-          integrationServerId: null,
-          externalIdentityId: null,
-          externalTenantId: null,
-          statusDetail: null,
-          transportKind: null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .execute();
+          rule: "allow",
+          tools: { kind: tools },
+        });
+      await rule("all");
       const person = { kind: "person", ownerId: t.run.userId } as const;
       const first = await t.service.open(
         person,
@@ -1006,11 +986,7 @@ integration("production tab authority", () => {
       expect((await t.service.list(t.actor, {})).tabs).toMatchObject([
         { tabId: first.tab.tabId, computer: { computerId: deviceId, name: "Travel iPhone" } },
       ]);
-      await t.f.database
-        .updateTable("integrationConnections")
-        .set({ computerAccess: "read" })
-        .where("id", "=", connectionId)
-        .execute();
+      await rule("readOnly");
       await expect(t.service.authorizeBind(t.claims, first.tab.tabId)).resolves.toBeUndefined();
       await expect(
         t.service.acquired({ ...acquisition, key: "read-only-acquisition" }),

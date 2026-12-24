@@ -1,3 +1,4 @@
+import { everythingAgentGrant } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
@@ -21,6 +22,7 @@ async function connectedAgent(f: StoreFixture, ownerId: string) {
   const connections = new AgentConnectionStore(f.database);
   const connection = await connections.create({
     accessMode: "full-access",
+    grant: everythingAgentGrant,
     clientName: "Agent",
     expiresAt: new Date(Date.now() + 60_000),
     label: "Agent",

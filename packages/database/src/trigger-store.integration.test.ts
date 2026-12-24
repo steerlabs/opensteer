@@ -11,6 +11,7 @@ import {
 import { pauseAfterLock } from "./lock-race.test-support.js";
 import { randomUUID } from "node:crypto";
 import {
+  everythingAgentGrant,
   HarnessIdSchema,
   ModelSelectionSchema,
   ThreadAccessModeSchema,
@@ -652,6 +653,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       label: "Connected agent",
       clientName: "Connected agent",
       accessMode: "full-access",
+      grant: everythingAgentGrant,
       resource: "https://home.example.test/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });

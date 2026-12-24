@@ -1,3 +1,4 @@
+import { everythingAgentGrant } from "@opensteer/core";
 import type { AgentGrant, RunId, ThreadId } from "@opensteer/core";
 import { describeStore, testModelSelection } from "@opensteer/database/test-support/store";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
@@ -11,12 +12,8 @@ import { connection, createTask, queuedRun, serveMcp } from "./connection-caller
  * `hold.statement` is sent only once one matching `hold.until` has been sent: one concurrent
  * branch made late, as a slower machine may run it.
  */
-async function statements(
-  action: () => Promise<unknown>,
-  hold?: { readonly statement: RegExp; readonly until: RegExp },
-): Promise<string[]> {
+async function statements(action: () => Promise<unknown>): Promise<string[]> {
   const sent: string[] = [];
-  const reached = Promise.withResolvers<void>();
   const prototype: { query(...args: unknown[]): unknown } = pg.Client.prototype;
   const query = prototype.query;
   const text = (first: unknown) =>
@@ -29,13 +26,8 @@ async function statements(
     this: pg.Client,
     ...args: unknown[]
   ) {
-    const sql = text(args[0]);
-    const send = () => {
-      sent.push(sql);
-      if (hold?.until.test(sql)) reached.resolve();
-      return Reflect.apply(query, this, args);
-    };
-    return hold?.statement.test(sql) ? reached.promise.then(send) : send();
+    sent.push(text(args[0]));
+    return Reflect.apply(query, this, args);
   });
   try {
     await action();
@@ -45,9 +37,8 @@ async function statements(
   return sent;
 }
 
-/** The rule's read of what a connection's grant covers of the person's device approvals. */
-const lendingStatement =
-  /from "integration_connections" inner join "integration_servers".*inner join "devices"/su;
+/** The read of the choices the person saved on the devices a connection's grant covers. */
+const lendingStatement = /^select \* from "device_rules"/u;
 
 describeStore("a connected agent's reads stay within their statement budgets", (it) => {
   it("discovers, waits on a child task and reads a task in a fixed number of statements", async ({
@@ -58,6 +49,7 @@ describeStore("a connected agent's reads stay within their statement budgets", (
     const everything = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const tasksOnly: AgentGrant = { scope: "selected", tasks: true, resources: [] };
     const selected = await connection(storeFixture.store, url, {
@@ -204,21 +196,10 @@ describeStore("a connected agent's reads stay within their statement budgets", (
         expect((warm.structuredContent as { status?: string }).status).toBe("timed_out");
       if (name === "taskRead")
         for (const id of requestIds) expect(JSON.stringify(warm.structuredContent)).toContain(id);
-      // discover's owner Requests are read beside its tool listing (gatherComputerAccess): that
-      // read is sent only after the listing's lending, as a slower machine may send it.
-      listed[name] = await statements(
-        call,
-        name === "discover"
-          ? {
-              statement: /from "requests" inner join "integration_request_details"/u,
-              until: lendingStatement,
-            }
-          : undefined,
-      );
+      listed[name] = await statements(call);
       counts[name] = listed[name].length;
     }
-    // Discover still reads the grant's device lending once when the concurrent owner
-    // Requests branch sends its read after the lending.
+    // Discover reads the person's saved device choices once, for the whole listing.
     const discovered = listed.discover!;
     const sent = (shape: RegExp) => discovered.filter((sql) => shape.test(sql)).length;
     const discoverQueries = {
@@ -233,11 +214,11 @@ describeStore("a connected agent's reads stay within their statement budgets", (
     // first settled or timed-out wait snapshot and on task read. A task's taskId names no kind of
     // work: a connected agent's direct work is in no task, so no snapshot reads the task's worker.
     expect({ ...counts, discoverQueries }).toEqual({
-      discover: 22,
+      discover: 17,
       childWaitSettled: 82,
       childWaitTimedOut: 82,
       taskRead: 31,
-      discoverQueries: { lending: 1, standing: 4, owner: 3, home: 2 },
+      discoverQueries: { lending: 1, standing: 3, owner: 2, home: 1 },
     });
   });
 });

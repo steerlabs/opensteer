@@ -44,7 +44,7 @@ export class DeviceAccessRefusal extends OpensteerError {
                 ? `Agents can't use ${machineName ?? "this device"}. Do not request access.`
                 : capability === "agents"
                   ? "Tasks and plugin servers don't run on this device. The person can allow all its files and commands, with Run tasks here on, in Devices."
-                  : `${capability} is off. Use access_request if needed.`,
+                  : `${capability} is off.${["apps", "files", "commands"].includes(capability) ? " Use access_request if needed." : ""}`,
       details: {
         machineId,
         ...(capability === "agents" ? {} : { capability }),

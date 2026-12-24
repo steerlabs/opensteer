@@ -5,8 +5,8 @@ import PackageDescription
 /// Accessibility and Screen Recording grants.
 ///
 /// The helper is signed as one executable. Its designated requirement is what
-/// the desktop app trusts, so it links only the wire values it shares with
-/// Opensteer Apple Data, never the providers that read the person's data.
+/// the desktop app trusts, so it links only the wire values it shares with the
+/// plugins that are Mac apps, never the providers that read the person's data.
 ///
 /// Swift 5 language mode with complete strict-concurrency *diagnostics*: the
 /// AppKit, Accessibility and CoreGraphics surfaces this helper lives on are

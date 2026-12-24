@@ -80,8 +80,8 @@ describe("deriveSurface", () => {
         fields: [
           {
             id: "decision",
-            prompt: "Approve runs it as you, exactly as shown. Decline tells the agent no.",
-            choices: [{ label: "Decline", value: "decline" }],
+            prompt: "Allow runs it as you, exactly as shown. Not now tells the agent no.",
+            choices: [{ label: "Not now", value: "decline" }],
             custom: true,
             multiSelect: false,
             secret: false,
@@ -123,7 +123,7 @@ describe("deriveSurface", () => {
       kind: "integration.access",
       createdAt: "2026-08-12T00:00:00.000Z",
       mode: "durable",
-      payload: integrationAccessPayload(),
+      payload: { kind: "integration.access" },
       presentation: {
         kind: "external",
         subject: { id: "req", kind: "integration.access" },
@@ -141,7 +141,7 @@ describe("deriveSurface", () => {
     const durable = pendingRequest({
       kind: "integration.access",
       mode: "durable",
-      payload: integrationAccessPayload(),
+      payload: { kind: "integration.access" },
       presentation: {
         kind: "external",
         subject: { id: "req", kind: "integration.access" },
@@ -184,11 +184,7 @@ describe("deriveSurface", () => {
       requiredActor: "owner",
       kind: "integration.access",
       mode: "durable",
-      payload: {
-        ...integrationAccessPayload(),
-        installationId: null,
-        manifest: catalogManifest(),
-      },
+      payload: { kind: "integration.access" },
       presentation: {
         kind: "external",
         subject: { id: "calendar", kind: "integration.access" },
@@ -203,7 +199,7 @@ describe("deriveSurface", () => {
           {
             ...preinstall,
             requiredActor: "requester",
-            payload: integrationAccessPayload(),
+            payload: { kind: "integration.access" },
           },
         ],
         administrator,
@@ -211,38 +207,3 @@ describe("deriveSurface", () => {
     ).toBe("requester");
   });
 });
-
-function catalogManifest() {
-  return {
-    definition: {
-      adapter: "openapi",
-      authMethods: [
-        {
-          id: "api-key",
-          inputs: [{ label: "API key", secret: true, variable: "apiKey" }],
-          kind: "api-key",
-          label: "API key",
-          placements: [{ carrier: "header", name: "Authorization", variable: "apiKey" }],
-        },
-      ],
-      description: "Scheduling for the test suite.",
-      id: "google-calendar",
-      name: "Test Calendar",
-      provider: "google",
-    },
-    digest: "c".repeat(43),
-    kind: "catalog",
-  };
-}
-
-function integrationAccessPayload() {
-  return {
-    access: "read" as const,
-    installationId: "installation",
-    kind: "integration.access" as const,
-    manifest: null,
-    requestedConnectionId: null,
-    reason: "Read mail",
-    requestedServerId: null,
-  };
-}

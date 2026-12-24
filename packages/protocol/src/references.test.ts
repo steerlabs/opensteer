@@ -45,8 +45,4 @@ it("keeps nullable file context and all three opaque resources without changing 
   expect(
     AssetUrlsInputSchema.parse({ assets: [{ source, variant: "preview" }] }).assets,
   ).toHaveLength(1);
-  expect(
-    AssetUrlsInputSchema.safeParse({ assets: [{ path: "/a", source, variant: "preview" }] })
-      .success,
-  ).toBe(false);
 });

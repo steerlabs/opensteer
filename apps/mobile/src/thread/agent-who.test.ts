@@ -34,7 +34,7 @@ describe("who the agent is, on the phone", () => {
     });
   });
 
-  it("guesses nothing from a domain for an older Home, and says when verification was withdrawn", () => {
+  it("guesses nothing from a domain, and says when verification was withdrawn", () => {
     expect(readAsDrawn(whoLines(who("Shop helper"), { consent: true }))).toMatchObject({
       heading: "Says it is “Shop helper”",
       detail: "https://shophelper.example",

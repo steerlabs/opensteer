@@ -52,13 +52,15 @@ export const BlockedSchema = z.strictObject({
   next: z.string().min(1).max(2000),
 });
 export type Blocked = z.infer<typeof BlockedSchema>;
+/** A refused call: why, with the person's setting that refused it where one did. */
+export const BlockedCallSchema = BlockedSchema.extend({ access: ToolErrorSchema.shape.access });
+export type BlockedCall = z.infer<typeof BlockedCallSchema>;
 
 export class ToolBlockedError extends Error {
-  /** With the person's setting that refused it, where one did. */
-  readonly blocked: Blocked & Pick<ToolError, "access">;
+  readonly blocked: BlockedCall;
   readonly receipt: ToolFailureReceipt | undefined;
 
-  constructor(blocked: Blocked & Pick<ToolError, "access">, receipt?: ToolFailureReceipt) {
+  constructor(blocked: BlockedCall, receipt?: ToolFailureReceipt) {
     super(blocked.message);
     this.blocked = blocked;
     this.receipt = receipt;

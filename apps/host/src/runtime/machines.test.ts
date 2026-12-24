@@ -2,6 +2,7 @@ import { createId, DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import {
   MachineListSummarySchema,
   DeviceMachineSummarySchema,
+  iphoneIntegrationsProtocolVersion,
   machineAccessPolicyDefault,
   mintComputerUseSessionId,
   type ComputerUseSessionSummary,
@@ -300,6 +301,35 @@ describe("Machines projection", () => {
     expect(Object.keys(machine?.modules ?? {})).toEqual(["agents", "browser"]);
   });
 
+  it("lists a computer still being added, but none of the Home's own services", () => {
+    const pending = (name: string, fields: Partial<MachinePendingRunnerInput>) => ({
+      deviceProfile: null,
+      allowedModules: ["agents", "browser"] as const,
+      expiresAt: new Date("2026-08-12T19:14:00.000Z"),
+      id: `ren_${name}`,
+      name,
+      ownerKind: "user" as const,
+      ...fields,
+    });
+    const machines = projectMachines({
+      apps: new Map(),
+      access: new Map(),
+      deploymentOwnsMainComputer: true,
+      devices: [],
+      pendingRunners: [
+        pending("Laptop", {}),
+        pending("Main", { ownerKind: "deployment" }),
+        pending("Messaging service", {
+          allowedModules: ["integrations", "messaging"],
+          ownerKind: "deployment",
+        }),
+      ],
+      threadsByEnvironment: new Map(),
+      runners: [],
+    });
+    expect(machines.map(({ name }) => name)).toEqual(["Laptop", "Main"]);
+  });
+
   it("exposes the grant on every row shape, whatever the computer advertises", () => {
     // The grant is what a computer may ever advertise, so it is not read off
     // the modules: a connected one advertising less than it was granted still
@@ -367,6 +397,7 @@ describe("Machines projection", () => {
         {
           activeSessions: [],
           ownerReachAvailable: true,
+          preset: "ask" as const,
           policy: { commands: true, forwarding: false, reach: "owner" as const, shares: [] },
           revision: 7,
         },
@@ -395,6 +426,7 @@ describe("Machines projection", () => {
       activeSessions: [],
       ownerReachAvailable: true,
       policy: { commands: true, forwarding: false, reach: "owner", shares: [] },
+      preset: "ask",
       revision: 7,
     });
     // Reach is never disclosed beyond a person's own ability to connect, and a
@@ -1813,7 +1845,9 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
     deviceProfile: "iphone",
     device: { form: "phone", platform: "ios" },
     allowedModules: ["browser", "integrations"],
-    modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+    modules: {
+      integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+    },
     readiness: new Map([["integrations", ready]]),
   });
   const calendar = {
@@ -1937,5 +1971,4 @@ it("lists one iPhone: the app's own row, under Phones, with its Screen through t
     "apple-calendar",
     "iphone-screen",
   ]);
-  expect(after[0]?.capabilities?.map(({ name }) => name)).toContain("Calendar");
 });

@@ -275,7 +275,6 @@ function baseSnapshot(): TranscriptFixtureSnapshot {
     threadRenameAvailable: true,
     taskMarksAvailable: true,
     messageExecutionAvailable: true,
-    iphoneAppsAvailable: true,
     assignments: {},
     threadAutomations: {},
     waitingRequests: [],

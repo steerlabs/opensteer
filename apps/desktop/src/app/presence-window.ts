@@ -26,8 +26,7 @@ export interface PresenceWindowScope {
  * cover the next changes to that device; null for anything else. Only what is listed here is ever
  * covered: removing a device, signing out a session, moving Opensteer, agents' connections and
  * their tokens, plugins, chats others can write in, downloading everything, adding a new device,
- * and answering an agent (a Request, a proposal the person approves, a review of its ask) always
- * ask. A device named by its Runner is a scope of its own, never the same as its device's.
+ * and answering an agent (a Request, a proposal the person approves) always ask.
  */
 export function presenceWindowDevice(
   subject: NonNullable<DesktopPresenceProveInput["subject"]>,
@@ -42,13 +41,6 @@ export function presenceWindowDevice(
   switch (command.type) {
     case "access.set":
       return command.change.kind === "plugin" ? null : `device:${command.change.deviceId}`;
-    case "machine.access.update":
-      if ("runnerId" in command) return `runner:${command.runnerId}`;
-      return command.requestReview ? null : `device:${command.deviceId}`;
-    case "integration.computer.setup.set":
-      return "deviceId" in command.input
-        ? `device:${command.input.deviceId}`
-        : `runner:${command.input.runnerId}`;
     case "iphone.screen.attach":
       return command.target.kind === "new" ? null : `device:${command.target.deviceId}`;
     case "phone.screen.attach":

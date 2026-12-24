@@ -97,12 +97,12 @@ final class IphoneDispatchCancellationTests: XCTestCase {
       "auxiliaryStreamId": "stream", "module": "integrations"])
     let gate = AdmissionGate(runnerId: "rnr_test", bootId: "rbt_test", clock: clock)
     gate.activate(); gate.attach(fence: fence.tag, leaseSeconds: 30)
-    return (IphoneDispatch(gate: gate, clock: clock, providers: ["apple-calendar": provider]), gate, fence)
+    return (IphoneDispatch(gate: gate, clock: clock, providers: ["calendar": provider]), gate, fence)
   }
   private func run(_ dispatch: IphoneDispatch, _ fence: AuxiliaryFence, write: Bool = false) async
     -> Result<JSONValue, IphoneDispatchFailure> {
     await dispatch.execute(callId: "request", fence: fence, receivedAt: 0, timeoutMs: 30_000,
-      definitionId: "apple-calendar", operation: write ? "create_event" : "list_calendars",
+      feature: "calendar", operation: write ? "create_event" : "list_calendars",
       effect: write ? .write : .read, arguments: [:], permission: .granted, deviceName: "Test iPhone")
   }
   private func dropped(_ result: Result<JSONValue, IphoneDispatchFailure>) -> Bool {

@@ -1,5 +1,4 @@
 import { BrowserSessionIdSchema, createId, TabIdSchema, WindowIdSchema } from "@opensteer/core";
-import { createIntegrationId } from "@opensteer/integration-core";
 import { randomUUID } from "node:crypto";
 import { TabStore } from "@opensteer/database";
 import { withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
@@ -11,8 +10,8 @@ import {
 } from "@opensteer/protocol";
 import { browserRuntimeWireVersion } from "@opensteer/protocol/browser";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { sql } from "kysely";
 import { describe, expect, it, vi } from "vitest";
+import { chooseAccess } from "../mcp/device-things.test-support.js";
 import { openAuxiliaryStream } from "./computer-apps.test-support.js";
 import {
   closed,
@@ -167,34 +166,12 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("tab computer connecti
               displayName: "WhatsApp",
               teamId: null,
             };
-            await host.store.database
-              .insertInto("integrationConnections")
-              .values({
-                id: createIntegrationId("connection"),
-                ownerUserId: host.ownerId,
-                deviceId: remoteDeviceId,
-                runnerId: null,
-                connectionKind: "computer",
-                computerAccess: "read-write",
-                computerApp: sql`${JSON.stringify(app)}::jsonb`,
-                computerRule: "allow",
-                provider: "macos-app",
-                integrationDefinitionId: "macos-app",
-                displayName: "WhatsApp",
-                status: "connected",
-                connectionMethod: "computer",
-                capabilities: sql`'[]'::jsonb`,
-                accountIdentifier: null,
-                credentialId: null,
-                integrationServerId: null,
-                externalIdentityId: null,
-                externalTenantId: null,
-                statusDetail: null,
-                transportKind: null,
-                createdAt: new Date(),
-                updatedAt: new Date(),
-              })
-              .execute();
+            await chooseAccess(host.store.database, host.ownerId, {
+              kind: "app",
+              deviceId: remoteDeviceId,
+              app,
+              rule: "allow",
+            });
 
             const tabs = new TabStore(host.store.database);
             const pageTabId = TabIdSchema.parse(`tab_${randomUUID()}`);

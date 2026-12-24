@@ -158,6 +158,8 @@ function declaredValues(
 type InputCaller = Pick<ToolCaller, "run" | "elicit">;
 type FormParams = Exclude<ElicitRequest["params"], { mode: "url" }>;
 
+/** How long a tool call may take, and how long one that asked the person something may. */
+export const serverCallTimeoutMs = 60_000;
 export const serverInputTimeoutMs = 180_000;
 
 export class InputCall {
@@ -174,7 +176,7 @@ export class InputCall {
     this.caller = caller;
     this.secrets = secrets;
     this.signal = AbortSignal.any([signal, this.#ending.signal]);
-    this.#timer = setTimeout(() => this.abort(), 60_000);
+    this.#timer = setTimeout(() => this.abort(), serverCallTimeoutMs);
     this.#timer.unref();
   }
 

@@ -42,7 +42,7 @@ export async function applySetupRules(
   if (!drawnFrom && target.access !== "none") throw new AlreadyOn();
   let latest = current;
   const id = target.deviceId;
-  const chosen = setupAccessChanges(draft, choice, id);
+  const chosen = setupAccessChanges(choice, id);
   // The draft is the whole answer for apps and files, so choices the Home holds there and the draft
   // doesn't are cleared. A computer that is off is its setup's until setup turns it on: no agent can
   // use it, and what the person confirms on its own screen replaces what it holds there, from an
@@ -132,7 +132,7 @@ export function setupAppSource(
     session: client,
     read: async (query, offset, signal) =>
       unwrapRpcResult(
-        await client.rpc["integration.computer.apps.installed"](
+        await client.rpc["computer.apps.installed"](
           { runnerId: runner.data, query, offset, limit: computerUseMaxInstalledApps, icons: true },
           { signal },
         ),

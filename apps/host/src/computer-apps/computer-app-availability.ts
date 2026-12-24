@@ -155,8 +155,3 @@ export function phoneAvailabilityDetail(input: {
       return `${input.phone} is unavailable.`;
   }
 }
-
-/** iPhone app transport is available only while its first-party app is open. */
-export function iphoneAppsUnavailableDetail(name: string): string {
-  return `${name} is an iPhone, and agents can use its apps only while Opensteer is open on it. Ask the person to open Opensteer on ${name}, then try again; don't retry in a loop.`;
-}

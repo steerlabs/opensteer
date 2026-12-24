@@ -236,10 +236,7 @@ export function AddDeviceDialog({
   );
 }
 
-/**
- * The person's phones that have no screen control yet, then a phone Opensteer hasn't met. An
- * older Home makes an Android phone's screen control a phone of its own, so it lists only iPhones.
- */
+/** The person's phones that have no screen control yet, then a phone Opensteer hasn't met. */
 function WhichPhone({
   onChoose,
 }: {
@@ -247,15 +244,13 @@ function WhichPhone({
 }) {
   const { hostClient } = useShell();
   const machines = useHostSelector(hostClient, (snapshot) => snapshot.machines);
-  const unified = useHostSelector(hostClient, (snapshot) => snapshot.unifiedPhonesAvailable);
   const phones = machines.flatMap((machine) => {
     const platform = phonePlatform(machine);
     return platform &&
       machine.ownership === "mine" &&
       machine.status !== "pending" &&
       isPhoneMachine(machine) &&
-      !machine.phoneDisplay &&
-      (platform === "ios" || unified === true)
+      !machine.phoneDisplay
       ? [{ machine, platform }]
       : [];
   });

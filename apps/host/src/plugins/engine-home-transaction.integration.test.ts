@@ -143,7 +143,7 @@ it("delivers transcript card changes from settlePageDeclaration on commit and no
         name: "Legacy Settle",
         namespace: null,
         description: null,
-        source: { origin: "files" },
+        source: { origin: "agent" },
         originConnectionId: null,
         creationKey: null,
         runId: null,

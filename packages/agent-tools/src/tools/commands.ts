@@ -1,5 +1,6 @@
 import {
   commandRequestOutcomeSchema,
+  givesNothing,
   HarnessInstanceIdSchema,
   RequestIdSchema,
   ThreadIdSchema,
@@ -127,7 +128,6 @@ export const stateAreas = [
   "connections",
   "devices",
   "access",
-  "device-apps",
   "chats",
   "engines",
   "sessions",
@@ -153,21 +153,25 @@ export function connectionStateAreas(
     | {
         readonly scope: "selected";
         readonly files?: readonly string[] | undefined;
-        readonly resources: readonly { readonly kind: string }[];
+        readonly resources: readonly {
+          readonly kind: string;
+          readonly tools?: readonly string[] | undefined;
+        }[];
       },
 ): readonly StateArea[] {
   return stateAreas.filter((area) => {
     if (area === "chats" || area === "view") return false;
     if (grant.scope === "everything") return true;
+    const given = grant.resources.filter((resource) => !givesNothing(resource));
     if (area === "devices")
-      return grant.resources.some((resource) =>
-        ["computer-app", "device", "device-apps", "guest-browser"].includes(resource.kind),
+      return given.some((resource) =>
+        ["device-thing", "device", "device-apps", "guest-browser"].includes(resource.kind),
       );
     if (area === "access")
       return (
         Boolean(grant.files?.length) ||
-        grant.resources.some((resource) =>
-          ["computer-app", "device", "device-apps", "plugin"].includes(resource.kind),
+        given.some((resource) =>
+          ["device-thing", "device", "device-apps", "plugin"].includes(resource.kind),
         )
       );
     return area === "connections" || area === "requests" || area === "activity";
@@ -177,14 +181,12 @@ export function connectionStateAreas(
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
   view: "view: the foreground app during a live call.",
   settings:
-    "settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume and taskGroups[].id (task-list sections).",
+    "settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id (task-list sections) and skills in Agent home with their switch.",
   ui: "ui: Home source revision and interface builds.",
   connections:
     "connections: connected agents (other AI apps the person connected) and what each may use.",
   access: "access: devices, apps, folders and plugin rules you may see.",
   devices: "devices: devices and what each allows.",
-  "device-apps":
-    "device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills.",
   chats: "chats: chat accounts/chats.",
   engines:
     "engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs.",

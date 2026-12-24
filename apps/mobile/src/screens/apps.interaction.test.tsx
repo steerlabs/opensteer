@@ -5,6 +5,7 @@ import { MockHostClient } from "@opensteer/client/mock";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { homeOff } from "./home-off.test-support.js";
 
 /*
  * The Apps page on a phone: a launcher of the plugins that have a page, read
@@ -63,7 +64,7 @@ vi.mock("../ui/screen.js", () => ({
   useReadingColumn: () => ({}),
 }));
 vi.mock("./deployment-gate.js", () => ({
-  DeploymentGate: () => null,
+  DeploymentGate: () => <p>Gate</p>,
   useAttachedHost: () => harness.client,
 }));
 vi.mock("@react-navigation/native", () => ({
@@ -144,6 +145,26 @@ async function waitFor(condition: () => boolean, what: string): Promise<void> {
   );
 }
 describe("the Apps page", () => {
+  it("says why while its Home is off, not that the apps couldn't load, and loads once it is back", async () => {
+    const host = new MockHostClient({ automations: "absent", latencyMs: 0 });
+    hosts.push(host);
+    await host.load();
+    const { back } = homeOff(host, "plugins.installed.list");
+    harness.client = host;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(<AppsScreen route={{ params: { deploymentId } } as never} />),
+    );
+    expect(container.textContent).toBe("Gate");
+    await act(back);
+    await waitFor(
+      () => container.textContent?.includes("Ferry tracker") === true,
+      "the list loaded by itself",
+    );
+  });
+
   it("shows the Host's logo and falls back to initials if it fails to decode", async () => {
     const { container } = await mount();
     const reading = button(container, "Open Reading list");
@@ -163,7 +184,7 @@ describe("the Apps page", () => {
       true,
     );
     // Plugins without a page are managed in Settings → Plugins, never launched from here.
-    expect(container.textContent).not.toContain("Linear");
+    expect(container.textContent).not.toContain("GitHub");
     await act(async () => void (await changed("Ferry times")));
     await waitFor(() => container.textContent?.includes("Ferry times") === true, "a reread");
     const seen = reads();

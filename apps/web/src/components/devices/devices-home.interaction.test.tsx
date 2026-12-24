@@ -128,13 +128,26 @@ describe("Devices: the main computer says what kind it is", () => {
     );
   });
 
+  it("draws its row once it can open: not from the Home's name alone, before the devices come", async () => {
+    const early = await render(<DevicesSection />, {
+      machines: () => [],
+      patch: ({ loadedResources }) => ({
+        loadedResources: loadedResources.filter((kind) => kind !== "machine"),
+      }),
+    });
+    expect(mainRow(early.container)).toBeNull();
+    expect(early.container.querySelector('[aria-label="Loading devices"]')).not.toBeNull();
+    act(() => root?.unmount());
+    const { container, snapshot } = await render(<DevicesSection />);
+    expect(mainRow(container)?.querySelector("a")?.getAttribute("href")).toContain(
+      snapshot.machines.find(hostsDeployment)!.id,
+    );
+  });
+
   it("is this computer when this window runs on the main computer", async () => {
     const { container } = await render(<DevicesSection />, { onThisComputer: true });
     await vi.waitFor(() =>
       expect(mainRow(container)?.textContent).toContain("This computer · Awake"),
-    );
-    expect(container.textContent).toContain(
-      "Agents reach your other devices through the computer they run on.",
     );
     // The summary names the computer once; it is not said again in a lead above it.
     expect(container.textContent).not.toContain("Opensteer runs on");
@@ -143,9 +156,7 @@ describe("Devices: the main computer says what kind it is", () => {
       "devices-main-lead devices-main-title",
     );
     expect(container.textContent).not.toMatch(/main computer/iu);
-    const firstComputer = container.querySelector(
-      '[aria-labelledby="devices-computers-title"] .devices-row',
-    );
+    const firstComputer = container.querySelector(".devices-row, .devices-main__inner");
     expect(firstComputer).toBe(mainRow(container));
     expect(firstComputer?.textContent).toContain("Your agents run on");
     const name = firstComputer?.querySelector(".devices-row__name")?.textContent;
@@ -159,13 +170,13 @@ describe("Devices: the main computer says what kind it is", () => {
 
   it("is another Mac, awake, from anywhere else", async () => {
     const { container } = await render(<DevicesSection />);
-    await vi.waitFor(() => expect(mainRow(container)?.textContent).toMatch(/Awake$/u));
+    await vi.waitFor(() => expect(mainRow(container)?.textContent).toMatch(/AwakeFull access$/u));
     expect(mainRow(container)?.textContent).not.toContain("Home");
   });
 
   it("is a plain server that is On when the Host is networked and the Account doesn't list it", async () => {
     const { container } = await render(<DevicesSection />, { exposure: "networked" });
-    await vi.waitFor(() => expect(mainRow(container)?.textContent).toMatch(/On$/u));
+    await vi.waitFor(() => expect(mainRow(container)?.textContent).toMatch(/OnFull access$/u));
     expect(mainRow(container)?.textContent).not.toMatch(/Home|Server/u);
   });
 
@@ -184,7 +195,7 @@ describe("Devices: the main computer says what kind it is", () => {
   });
 });
 
-describe("Devices: Computers and Phones groups and statuses", () => {
+describe("Devices: the other devices", () => {
   it("shows asleep in amber, offline quietly, an update by name, and what's on when online", async () => {
     const since = new Date(Date.now() - 20 * 60_000).toISOString();
     let names: string[] = [];
@@ -224,47 +235,26 @@ describe("Devices: Computers and Phones groups and statuses", () => {
       },
     });
     const row = (name: string) =>
-      [
-        ...container.querySelectorAll('[aria-labelledby="devices-computers-title"] .devices-row'),
-      ].find((entry) => entry.querySelector(".devices-row__name")?.textContent === name);
+      [...container.querySelectorAll(".devices-row--machine")].find(
+        (entry) => entry.querySelector(".devices-row__name")?.textContent === name,
+      );
     await vi.waitFor(() => expect(row(names[0]!)?.textContent).toContain("Asleep · seen 20m"));
     expect(row(names[0]!)?.querySelector(".status-dot--warn")).not.toBeNull();
     // A computer that doesn't answer is asleep too; only the dot says it has been a while.
     expect(row(names[1]!)?.textContent).toMatch(/Asleep · seen |Asleep$/u);
     expect(row(names[1]!)?.querySelector(".status-dot--muted")).not.toBeNull();
     expect(row(names[2]!)?.textContent).toContain(`Update Opensteer on ${names[2]}`);
-    const online = [
-      ...container.querySelectorAll(
-        '[aria-labelledby="devices-computers-title"] .devices-row__status',
-      ),
-    ].map((entry) => entry.textContent ?? "");
-    expect(online.some((line) => line.startsWith("Awake"))).toBe(true);
-    expect(container.querySelector("section.devices-main")).not.toBeNull();
-    expect(container.querySelector('[aria-labelledby="devices-phones-title"]')).not.toBeNull();
+    // How it is, and at the end of its row what agents may use there.
+    const online = row("Alex's MacBook Pro");
+    expect(online?.querySelector(".devices-row__status")?.textContent).toBe("Awake");
+    expect(online?.querySelector(".rule-summary")?.textContent).toBe("Ask first");
+    expect(row("Alex's iPhone")).toBeDefined();
     expect(container.textContent).not.toMatch(/Agent Phone|\bServer\b/u);
-  });
-
-  it("omits the Phones heading and shows a quiet invite when there are no phones", async () => {
-    const { container } = await render(<DevicesSection />, {
-      machines: (machines) =>
-        machines.filter(
-          (machine) =>
-            machine.kind !== "phone" && machine.kind !== "agent-phone" && !machine.phoneDisplay,
-        ),
-    });
-    await vi.waitFor(() =>
-      expect(container.textContent).toContain(
-        "No phones yet. Add a phone to use Opensteer on the go.",
-      ),
-    );
-    expect(container.querySelector('[aria-labelledby="devices-phones-title"]')).toBeNull();
   });
 
   it("offers no Linux computer: Add device is a Mac or a phone", async () => {
     const { container } = await render(<DevicesSection />);
-    await vi.waitFor(() =>
-      expect(container.querySelector('[aria-labelledby="devices-computers-title"]')).not.toBeNull(),
-    );
+    await vi.waitFor(() => expect(container.querySelector(".devices-row--machine")).not.toBeNull());
     expect(container.textContent).not.toContain("Linux");
   });
 });

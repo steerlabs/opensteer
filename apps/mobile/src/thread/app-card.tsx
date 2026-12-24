@@ -95,7 +95,7 @@ function Card(props: { readonly client: HostClient; readonly entry: PluginEntry 
         <Symbol name="chevron.right" size={13} tint={color.mutedDim} />
       </Pressable>
     );
-  const off = plugin?.plugin.access === "off";
+  const off = plugin?.plugin.decision === "refuse";
   return (
     <View style={styles.card}>
       <View style={styles.header}>

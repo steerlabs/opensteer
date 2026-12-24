@@ -1,54 +1,38 @@
-import { answerPhonePlugins } from "./swift-plugin-responder.test-support.js";
-import { localNamespace } from "../plugins/provider-names.js";
-import {
-  AgentConnectionStore,
-  DROP_STORED_DEFINITION_API_KEY_SQL,
-  IntegrationPlatformStore,
-  grantedDeviceApprovals,
-} from "@opensteer/database";
-import type {
-  ComputerAppApprovalAnswer,
-  ComputerAppApprovalOutcome,
-} from "./computer-apps.test-support.js";
+import { randomUUID, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { channelProviderCatalog } from "@opensteer/channel-core";
-import { createId } from "@opensteer/core";
-
-import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
-import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
-import { type ComputerAppSetupSummary } from "@opensteer/integration-core/computer-app-setup";
-import { type IntegrationAccess } from "@opensteer/integration-core/access";
+import {
+  createId,
+  deviceFeatures,
+  deviceThingId,
+  type AccessDecision,
+  type AgentGrant,
+  type DeviceId,
+  type DevicePermissionsMap,
+} from "@opensteer/core";
+import { AgentConnectionStore, lentDeviceThings } from "@opensteer/database";
 import {
   RunnerChallengeSchema,
   RunnerDescriptorSchema,
   hostApi,
+  iphoneIntegrationsProtocolVersion,
   pluginServersPhoneReason,
   runEventsCapability,
+  runnerDeviceFactsCapability,
   type RunnerDescriptor,
-  type ComputerAppStatusEntry,
 } from "@opensteer/protocol";
 import {
-  createDeviceLeaveSignature,
   createRunnerAuthenticationSignature,
   createRunnerEnrollmentSignature,
 } from "@opensteer/runner-auth";
-
-import { sql } from "kysely";
-import { generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { z } from "zod";
+import { deviceFeatureProviderId, localNamespace } from "../plugins/provider-names.js";
 import { testRpcData, testRpcRequest } from "../server/test-host-api-request.js";
 import { connectAgent } from "./connected-agent.test-support.js";
 import {
-  connectComputerAppMachine,
   integrationGateway,
   openAuxiliaryStream,
   pluginCall,
-  requestComputerAppSetup,
-  setComputerApp,
   waitForClose,
   waitForMessage,
 } from "./computer-apps.test-support.js";
@@ -59,63 +43,33 @@ import {
   connectPrimary,
   createMachineAccessDatabase,
   dispatchCallerRun,
-  openRealtime,
   resetMachineAccessDatabase,
   revokeMachine,
   startMachineAccessWireHost,
   waitForCondition,
   type MachineAccessWireHost,
 } from "./machine-access-protocol.test-support.js";
+import { answerPhonePlugins } from "./swift-plugin-responder.test-support.js";
 
-// H1–H16, written before implementation. The phone is scripted, not Swift/EventKit.
+// The phone is scripted, not Swift/EventKit.
 const baseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 const integration = baseUrl ? describe : describe.skip;
-const methods = [
-  "personal.shell.get",
-  "machines.list",
-  "integrations.get",
-  "integration.platform.get",
-  "integration.computer.setup.list",
-] as const;
-/** A `host.resource` push names each changed kind's revision (e522ce7fd); apps live in `machine`. */
-function machineRevision(message: Record<string, unknown>) {
-  const revisions = message.revisions;
-  return (
-    message.type === "host.resource" &&
-    typeof revisions === "object" &&
-    revisions !== null &&
-    "machine" in revisions
-  );
-}
-const envelope = z.object({ ok: z.literal(true), data: z.unknown() });
-const apps = ["apple-calendar", "apple-contacts", "apple-reminders"];
-const iphoneAppAccess = {
-  "apple-calendar": "read-write",
-  "apple-contacts": "read",
-  "apple-reminders": "read-write",
-  "iphone-photos": "read",
-  "iphone-location": "read",
-} as const;
+/** What an iPhone's app has of its own; its screen goes through a Mac. */
+const features = deviceFeatures.filter((feature) => feature !== "screen");
+type Feature = (typeof features)[number];
 const mismatch = "runner-device-profile-mismatch";
 
-integration.sequential("iPhone integrations Host contract", () => {
+integration.sequential("iPhone Host contract", () => {
   let database: Awaited<ReturnType<typeof createMachineAccessDatabase>>;
   let host: MachineAccessWireHost;
-  let directory: string;
   const closers: (() => Promise<void>)[] = [];
-  const results: { name: string; state: string; errors: string[] }[] = [];
   beforeAll(async () => {
-    directory =
-      process.env.OPENSTEER_IPHONE_APPS_EVIDENCE_DIR ??
-      (await mkdtemp(join(tmpdir(), "opensteer-iphone-apps-")));
-    await mkdir(directory, { recursive: true });
     database = await createMachineAccessDatabase(baseUrl!);
-    console.info(`iPhone Host evidence: ${directory}`);
   }, 120_000);
   beforeEach(async () => {
     await resetMachineAccessDatabase(database.url);
   });
-  afterEach(async ({ task }) => {
+  afterEach(async () => {
     const failures: unknown[] = [];
     for (const close of closers.splice(0)) {
       try {
@@ -124,23 +78,6 @@ integration.sequential("iPhone integrations Host contract", () => {
         failures.push(error);
       }
     }
-    results.push({
-      name: task.name,
-      state: task.result?.state ?? "unknown",
-      errors: task.result?.errors?.map(({ message }) => message) ?? [],
-    });
-    await writeFile(
-      join(directory, "result.json"),
-      JSON.stringify(
-        {
-          boundary: "real PostgreSQL and Host; scripted phone, not Swift/EventKit",
-          results,
-          passed: results.every(({ state }) => state === "pass"),
-        },
-        null,
-        2,
-      ),
-    );
     if (failures.length) throw new AggregateError(failures, "iPhone journey cleanup");
   }, 60_000);
   afterAll(async () => {
@@ -155,112 +92,82 @@ integration.sequential("iPhone integrations Host contract", () => {
     closers.unshift(() => value.close());
     return value;
   };
+  /** The person's choice for one of a phone's features, on its page. */
+  const choose = async (
+    deviceId: DeviceId,
+    kind: Feature,
+    rule: AccessDecision,
+    tools: "readOnly" | "all" = "all",
+  ) =>
+    expect(
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "access.set",
+          idempotencyKey: randomUUID(),
+          change: { kind, deviceId, rule, tools: { kind: tools } },
+        },
+        { headers: host.ownerHeaders },
+      ),
+    ).toMatchObject({ outcome: "saved", decision: rule });
+  /** A tool's path on one phone, in the form the engine writes or, bracketed, also takes. */
+  const path = (
+    phone: { readonly name: string; readonly deviceId: DeviceId },
+    tool = "list_calendars",
+    bracket = false,
+  ) => {
+    const namespace = localNamespace(
+      `calendar-${phone.name.toLowerCase().replaceAll(" ", "-")}`,
+      deviceFeatureProviderId(deviceThingId(phone.deviceId, "calendar")),
+    );
+    return `tools[${JSON.stringify(namespace)}]${bracket ? `[${JSON.stringify(tool)}]` : `.${tool}`}`;
+  };
 
-  /**
-   * Calendar on a Mac and on an iPhone, each turned on by the person from its device page: their
-   * own request for the data app, allowed, and no task of theirs asking for it.
-   */
-  const calendarsTurnedOn = async (
-    access: IntegrationAccess = "read",
-    phoneAccess: IntegrationAccess = access,
+  /** Two iPhones, each with its Calendar set to Allow by the person from its page. */
+  const calendarsAllowed = async (
+    firstTools: "readOnly" | "all" = "readOnly",
+    secondTools = firstTools,
   ) => {
     await start(true);
     // The Home's own computer is connected first, as it is whenever other devices join.
-    keep(
+    const caller = keep(
       await connectCallerMachine(host, {
         name: "Caller",
         token: host.hostingRunnerEnrollmentToken,
       }),
     );
-    const macCalls: unknown[] = [];
-    // What the Mac reports of Calendar's operations: ready unless a test says otherwise.
-    const macStatus: Pick<ComputerAppStatusEntry, "operations"> = status("apple-calendar");
-    const mac = keep(
-      await connectComputerAppMachine(
-        host,
-        {
-          definitionId: "apple-calendar",
-          platforms: ["darwin"],
-          inspect: async () => macStatus.operations,
-          call: async (...args) => {
-            macCalls.push(args);
-            return { calendars: [] };
-          },
-        },
-        { device: { form: "laptop", platform: "macos" } },
-      ),
-    );
-    const phone = keep(await connectPhone(host, (await mint(host, "data-app-phone")).token));
-    const turnOn = async (
-      runnerId: string,
-      answer: (
-        request: ComputerAppSetupSummary,
-        answer: ComputerAppApprovalAnswer,
-      ) => Promise<ComputerAppApprovalOutcome>,
-      key: string,
-      approved: IntegrationAccess,
-    ) => {
-      const setup = await requestComputerAppSetup(
-        host,
-        runnerId as never,
-        approved,
-        key,
-        "apple-calendar",
+    const add = async (name: string, tools: "readOnly" | "all") => {
+      const slug = name.toLowerCase().replaceAll(" ", "-");
+      const phone = keep(
+        await connectPhone(host, (await mint(host, slug, "iphone", name)).token, {
+          ...iphoneDescriptor(),
+          name,
+        }),
       );
-      expect(await answer(setup, { kind: "allow", setupRequestId: setup.id })).toEqual({
-        kind: "allowed",
-      });
-      return (
-        await host.store.database
-          .selectFrom("integrationConnections")
-          .select("id")
-          .where("deviceId", "=", await host.store.requireSelfDeviceId(runnerId as never))
-          .where("integrationDefinitionId", "=", "apple-calendar")
-          .where("status", "=", "connected")
-          .executeTakeFirstOrThrow()
-      ).id;
+      const deviceId = await host.store.requireSelfDeviceId(phone.runnerId);
+      await choose(deviceId, "calendar", "allow", tools);
+      return Object.assign(phone, { name, deviceId });
     };
-    const macCalendar = await turnOn(
-      mac.runnerId,
-      (r, a) => mac.answer(r.id, a),
-      "mac-calendar",
-      access,
-    );
-    const phoneCalendar = await turnOn(
-      phone.runnerId,
-      (r, a) => phone.answer(r, a),
-      "phone-calendar",
-      phoneAccess,
-    );
-    // Each approval also covers the person’s tasks.
-    expect(
-      await host.store.database
-        .selectFrom("integrationGrants")
-        .select("id")
-        .where("connectionId", "in", [macCalendar, phoneCalendar])
-        .where("status", "=", "active")
-        .execute(),
-    ).toHaveLength(2);
-    const path = (slug: string, connectionId: string, tool = "list_calendars") =>
-      `tools[${JSON.stringify(localNamespace(slug, `app_device_${connectionId}`))}].${tool}`;
     return {
-      mac,
-      macCalls,
-      macStatus,
-      phone,
-      macCalendar,
-      phoneCalendar,
-      macPath: (tool?: string) => path("calendar-studio-mac", macCalendar, tool),
-      phonePath: (tool?: string) => path("calendar-test-iphone", phoneCalendar, tool),
+      caller,
+      first: await add("Test iPhone", firstTools),
+      second: await add("Travel iPhone", secondTools),
     };
   };
+  type Phone = Awaited<ReturnType<typeof calendarsAllowed>>["first"];
+  const named = (phone: Phone, access: "read" | "read-write"): AgentGrant => ({
+    scope: "selected",
+    tasks: false,
+    resources: [{ kind: "device-thing", deviceId: phone.deviceId, thing: "calendar", access }],
+  });
   /** One plugin call as a connected agent reads it: the tool's value, or why it failed. */
   const agentPluginCall = async (
     agent: Awaited<ReturnType<typeof connectAgent>>,
-    path: string,
+    toolPath: string,
     input: Record<string, unknown> = {},
   ) => {
-    const raw = await agent.call("plugin_call", { calls: { path, input } });
+    const raw = await agent.call("plugin_call", { calls: { path: toolPath, input } });
     const result = raw.structuredContent as Record<string, unknown> | undefined;
     const execution = (result?.result as { execution?: { ok?: boolean; value?: unknown } })
       ?.execution;
@@ -273,16 +180,15 @@ integration.sequential("iPhone integrations Host contract", () => {
   };
 
   const dentist = { title: "Dentist", start: "2026-10-01T09:00", end: "2026-10-01T10:00" };
-  /** The Mac's create_event frames, which is what reaching the Mac with a write means here. */
-  const creates = (calls: readonly unknown[]) =>
-    calls.filter((call) => JSON.stringify(call).includes("create_event")).length;
+  /** What reached a phone as a write. */
+  const creates = (phone: Phone) =>
+    phone.invocations.filter(({ operation }) => operation === "create_event").length;
   const waitingRequests = () =>
     host.store.database
       .selectFrom("requests")
       .select(["id", "status"])
       .where("status", "=", "pending")
       .execute();
-  /** The person answers an operation's Request in Needs you. */
   const answerRequest = async (requestId: string, decision: "allow" | "deny") =>
     testRpcData(
       host.origin,
@@ -307,20 +213,21 @@ integration.sequential("iPhone integrations Host contract", () => {
   };
 
   /**
-   * The reasons discover gives for the Mac's Calendar: on the app in the root listing, on the
+   * The reasons discover gives for a phone's Calendar: on the app in the root listing, on the
    * app's own page, on each of its tools, and on one tool asked by id; and where each tool sends
    * the agent. One reason everywhere, the call's own, or none.
    */
   const discoverReasons = async (
     agent: Awaited<ReturnType<typeof connectAgent>>,
-    toolPath: string,
+    phone: Phone,
+    tool: string,
   ) => {
-    const { item, detail } = await discovered(agent, "Calendar on Studio Mac");
+    const { item, detail } = await discovered(agent, `Calendar on ${phone.name}`);
     const page = detail.structuredContent as {
       item?: { blocked?: unknown; reachable?: boolean };
       items: { blocked?: unknown; use: { tool: string } }[];
     };
-    const byId = (await agent.call("discover", { id: toolPath })).structuredContent as {
+    const byId = (await agent.call("discover", { id: path(phone, tool) })).structuredContent as {
       item?: { blocked?: unknown; use: { tool: string } };
     };
     return {
@@ -344,21 +251,21 @@ integration.sequential("iPhone integrations Host contract", () => {
     toolUse: "discover",
   });
 
-  it("asks a supervised connected agent before it writes to a data app: allowed it writes once, refused nothing", async () => {
-    const world = await calendarsTurnedOn("read-write");
+  it("asks a supervised connected agent before it writes to a feature: allowed it writes once, refused nothing", async () => {
+    const { first } = await calendarsAllowed("all");
     const agent = keep(await connectAgent(host, { scope: "everything" }, "approval-required"));
-    const { item, detail } = await discovered(agent, "Calendar on Studio Mac");
+    const { item, detail } = await discovered(agent, "Calendar on Test iPhone");
     expect(item.access).toBe("read-write");
     // Its write tools are offered as usable: supervised asks, it does not forbid.
     expect(JSON.stringify(detail)).toContain("create_event");
     expect(JSON.stringify(detail)).not.toContain("runs read-only");
     const create = (operationKey: string) =>
       agent.call("plugin_call", {
-        calls: { path: world.macPath("create_event"), input: dentist },
+        calls: { path: path(first, "create_event"), input: dentist },
         operationKey,
       });
     // The Host holds the call while the person is asked: exactly one Request waits and nothing
-    // reached the Mac; the person's answer settles the same call.
+    // reached the phone; the person's answer settles the same call.
     const asked = async (operationKey: string) => {
       const call = create(operationKey);
       await waitForCondition(async () => (await waitingRequests()).length > 0);
@@ -367,988 +274,439 @@ integration.sequential("iPhone integrations Host contract", () => {
       return { call, requestId: request!.id };
     };
     const allowed = await asked("supervised-create");
-    expect(creates(world.macCalls)).toBe(0);
+    expect(creates(first)).toBe(0);
     await answerRequest(allowed.requestId, "allow");
     const done = (await allowed.call).structuredContent;
     expect(done, JSON.stringify(done)).toMatchObject({ status: "completed" });
-    expect(creates(world.macCalls)).toBe(1);
+    expect(creates(first)).toBe(1);
 
     const refused = await asked("supervised-refused");
     await answerRequest(refused.requestId, "deny");
     expect(JSON.stringify(await refused.call)).toContain("The person did not allow it.");
-    expect(creates(world.macCalls)).toBe(1);
+    expect(creates(first)).toBe(1);
     expect(await waitingRequests()).toEqual([]);
   });
 
-  it("refuses a write a see-only data app or a read grant does not allow, asking nobody", async () => {
-    const world = await calendarsTurnedOn("read", "read-write");
-    const supervised = keep(await connectAgent(host, { scope: "everything" }, "approval-required"));
-    const seeOnly = await agentPluginCall(supervised, world.macPath("create_event"), dentist);
-    expect(seeOnly.failure, JSON.stringify(seeOnly.raw)).toBe(
-      "Calendar on Studio Mac allows reading only.",
-    );
-    // A read grant of the person's read-write iPhone Calendar: the write is not in the grant.
-    const readGrant = keep(
-      await connectAgent(
-        host,
-        {
-          scope: "selected",
-          tasks: false,
-          resources: [
-            {
-              kind: "plugin",
-              target: {
-                kind: "device-account",
-                integrationConnectionId: world.phoneCalendar as never,
-              },
-              access: "read",
-            },
-          ],
-        },
-        "approval-required",
-      ),
-    );
-    const outsideGrant = await agentPluginCall(readGrant, world.phonePath("create_event"), dentist);
-    expect(outsideGrant.raw).toMatchObject({
-      structuredContent: {
-        error: {
-          code: "not_found",
-        },
-      },
-    });
-    expect(await waitingRequests()).toEqual([]);
-    expect(creates(world.macCalls)).toBe(0);
-    expect(creates(world.phone.invocations)).toBe(0);
-  });
-
-  it.each([
-    ["Everything", { scope: "everything" }],
-    ["a read-write selection", "read-write"],
-  ] as const)(
-    "gives tools the narrowed access when %s is narrowed to read between the lending and the standing",
-    async (_, from) => {
-      const world = await calendarsTurnedOn("read-write");
-      const account = (access: "read" | "read-write") => ({
-        scope: "selected" as const,
-        tasks: false,
-        resources: [
-          {
-            kind: "plugin" as const,
-            target: {
-              kind: "device-account" as const,
-              integrationConnectionId: world.macCalendar as never,
-            },
-            access,
-          },
-        ],
-      });
-      const agent = keep(await connectAgent(host, typeof from === "string" ? account(from) : from));
-      const listing = new IntegrationPlatformStore(host.store.database);
-      const watched = listing.grants as unknown as {
-        resolveCallableTools: (input: unknown, grants?: unknown) => Promise<unknown>;
-      };
-      const resolve = watched.resolveCallableTools.bind(listing.grants);
-      let narrowed = false;
-      watched.resolveCallableTools = async (input, grants) => {
-        const resolved = await resolve(input, grants);
-        if (grants !== undefined && !narrowed) {
-          narrowed = true;
-          const { grantRevision } = await host.store.database
-            .selectFrom("agentConnections")
-            .select("grantRevision")
-            .where("id", "=", agent.id)
-            .executeTakeFirstOrThrow();
-          await new AgentConnectionStore(host.store.database).update(host.ownerId, {
-            connectionId: agent.id,
-            expectedRevision: grantRevision,
-            grant: account("read"),
-          });
-        }
-        return resolved;
-      };
-      const tools = (
-        await listing.listCallableTools({ ownerUserId: host.ownerId, connectionId: agent.id })
-      ).filter(({ grant }) => grant.connectionId === world.macCalendar);
-      expect(narrowed).toBe(true);
-      expect(tools.length).toBeGreaterThan(0);
-      expect(tools.map(({ grant }) => grant.access)).toEqual(tools.map(() => "read"));
-    },
-  );
-
-  it("lends an Everything connection Calendar the person turned on from a Mac's and an iPhone's page", async () => {
-    const world = await calendarsTurnedOn();
+  it("asks before a feature set to Ask first is used, and remembers nothing but the answer", async () => {
+    const { first } = await calendarsAllowed();
+    await choose(first.deviceId, "calendar", "ask");
     const agent = keep(await connectAgent(host, { scope: "everything" }));
-    const onMac = await agentPluginCall(agent, world.macPath());
-    expect(onMac, JSON.stringify(onMac.raw)).toMatchObject({ value: { calendars: [] } });
-    expect(world.macCalls).toHaveLength(1);
-    const onPhone = await agentPluginCall(agent, world.phonePath());
-    expect(onPhone, JSON.stringify(onPhone.raw)).toMatchObject({ value: { calendars: [] } });
-    expect(world.phone.invocations).toHaveLength(1);
-    // At the approval's own access: a read approval lends no change.
-    const change = await agentPluginCall(agent, world.macPath("create_event"), {
-      title: "Dentist",
-      start: "2026-10-01T09:00",
-      end: "2026-10-01T10:00",
+    const calling = agentPluginCall(agent, path(first));
+    await waitForCondition(async () => (await waitingRequests()).length === 1);
+    const [asked] = await waitingRequests();
+    expect(first.invocations).toEqual([]);
+    const request = await host.store.requests.get(asked!.id);
+    expect(request?.command?.command).toMatchObject({
+      type: "access.set",
+      change: { kind: "calendar", deviceId: first.deviceId, rule: "allow" },
     });
-    expect(change.failure, JSON.stringify(change.raw)).toBeDefined();
-    expect(world.macCalls).toHaveLength(1);
+    // Always allow is the same change the phone's page makes, and the held call goes on.
+    await choose(first.deviceId, "calendar", "allow");
+    const answered = await calling;
+    expect(answered, JSON.stringify(answered.raw)).toMatchObject({ value: { calendars: [] } });
+    expect(first.invocations).toHaveLength(1);
+    expect(await waitingRequests()).toEqual([]);
   });
 
-  it("lends a selected connection only the data app it names; one it does not name reads as absent", async () => {
-    const world = await calendarsTurnedOn();
-    const agent = keep(
-      await connectAgent(host, {
-        scope: "selected",
-        tasks: false,
-        resources: [
-          {
-            kind: "plugin",
-            target: { kind: "device-account", integrationConnectionId: world.macCalendar as never },
-            access: "read",
-          },
-        ],
+  it("lends and asks for a phone's feature on a Home whose own computer has never connected", async () => {
+    await start(true);
+    await configurePersonalRemoteAccess(host, {
+      schemaVersion: 1,
+      mode: "private",
+      routeOrigin: "https://personal-iphone.example.test",
+    });
+    const name = "Test iPhone";
+    const phone = keep(
+      await connectPhone(host, (await mint(host, "first-device", "iphone", name)).token, {
+        ...iphoneDescriptor(),
+        name,
       }),
     );
+    const deviceId = await host.store.requireSelfDeviceId(phone.runnerId);
+    const first = Object.assign(phone, { name, deviceId });
+    const settings = () =>
+      host.store.database.selectFrom("personalSettings").select("ownerId").execute();
+    expect(await settings()).toEqual([]);
+    await choose(deviceId, "calendar", "allow");
+    const agent = keep(await connectAgent(host, { scope: "everything" }));
+    expect((await discovered(agent, `Calendar on ${name}`)).item).toMatchObject({
+      reachable: true,
+    });
+    const allowed = await agentPluginCall(agent, path(first));
+    expect(allowed, JSON.stringify(allowed.raw)).toMatchObject({ value: { calendars: [] } });
+    await choose(deviceId, "calendar", "ask");
+    const asking = agentPluginCall(agent, path(first));
+    await waitForCondition(async () => (await waitingRequests()).length === 1);
+    await choose(deviceId, "calendar", "allow");
+    const answered = await asking;
+    expect(answered, JSON.stringify(answered.raw)).toMatchObject({ value: { calendars: [] } });
+    expect(await settings()).toEqual([]);
+  });
+
+  it("refuses a write a see-only feature or a read grant does not allow, asking nobody", async () => {
+    const { first, second } = await calendarsAllowed("readOnly", "all");
+    const supervised = keep(await connectAgent(host, { scope: "everything" }, "approval-required"));
+    const seeOnly = await agentPluginCall(supervised, path(first, "create_event"), dentist);
+    expect(seeOnly.failure, JSON.stringify(seeOnly.raw)).toBe(
+      "Calendar on Test iPhone allows reading only.",
+    );
+    const readGrant = keep(await connectAgent(host, named(second, "read"), "approval-required"));
+    const outsideGrant = await agentPluginCall(readGrant, path(second, "create_event"), dentist);
+    expect(outsideGrant.raw).toMatchObject({
+      structuredContent: { error: { code: "not_found" } },
+    });
+    expect(await waitingRequests()).toEqual([]);
+    expect([creates(first), creates(second)]).toEqual([0, 0]);
+  });
+
+  it("lends an Everything connection the Calendar of each phone it is allowed on, at that phone's access", async () => {
+    const { first, second } = await calendarsAllowed();
+    const agent = keep(await connectAgent(host, { scope: "everything" }));
+    for (const phone of [first, second]) {
+      const read = await agentPluginCall(agent, path(phone));
+      expect(read, JSON.stringify(read.raw)).toMatchObject({ value: { calendars: [] } });
+      expect(phone.invocations).toHaveLength(1);
+    }
+    const change = await agentPluginCall(agent, path(first, "create_event"), dentist);
+    expect(change.failure, JSON.stringify(change.raw)).toBeDefined();
+    expect(first.invocations).toHaveLength(1);
+  });
+
+  it("lends a selected connection only the feature it names; one it does not name reads as absent", async () => {
+    const { first, second } = await calendarsAllowed();
+    const agent = keep(await connectAgent(host, named(first, "read")));
     const access = await agent.call("opensteer_state", { area: "access" });
     expect(access.structuredContent).toMatchObject({
       area: "access",
       view: {
-        devices: [{ deviceId: world.mac.runnerId, files: null, apps: null }],
-        plugins: [
+        devices: [
           {
-            pluginId: "apple-calendar",
-            sources: [
-              {
-                grantTarget: { kind: "device-account", integrationConnectionId: world.macCalendar },
-              },
-            ],
+            deviceId: first.deviceId,
+            files: null,
+            apps: null,
+            features: [{ kind: "calendar", decision: "allow", tools: { kind: "readOnly" } }],
           },
         ],
+        plugins: [],
       },
     });
-    expect(JSON.stringify(access)).not.toContain(world.phone.runnerId);
-    const propose = (deviceId: string) =>
-      agent.call("opensteer_command", {
-        command: {
-          type: "access.set",
-          change: {
-            kind: "plugin",
-            pluginId: "apple-calendar",
-            source: { kind: "device", deviceId },
-            rule: "allow",
-          },
-        },
-        reason: "Use Calendar",
-      });
-    const other = await propose(world.phone.runnerId);
+    expect(JSON.stringify(access)).not.toContain(second.deviceId);
+    const other = await agent.call("opensteer_command", {
+      command: {
+        type: "access.set",
+        change: { kind: "calendar", deviceId: second.deviceId, rule: "allow" },
+      },
+      reason: "Use Calendar",
+    });
     expect(other.structuredContent).toMatchObject({ error: { code: "not_found" } });
-    const named = await agentPluginCall(agent, world.macPath());
-    expect(named, JSON.stringify(named.raw)).toMatchObject({ value: { calendars: [] } });
-    const unnamed = await agentPluginCall(agent, world.phonePath());
-    const absentId = `con_${randomUUID()}`;
-    const absent = await agentPluginCall(
-      agent,
-      `tools[${JSON.stringify(localNamespace("calendar-test-iphone", `app_device_${absentId}`))}].list_calendars`,
-    );
+    const lent = await agentPluginCall(agent, path(first));
+    expect(lent, JSON.stringify(lent.raw)).toMatchObject({ value: { calendars: [] } });
+    const nowhere = { name: second.name, deviceId: createId("device") };
+    const unnamed = await agentPluginCall(agent, path(second));
+    const absent = await agentPluginCall(agent, path(nowhere));
     expect(unnamed.failure).toBeDefined();
-    expect(unnamed.failure!.replaceAll(world.phoneCalendar, "ID")).toBe(
-      absent.failure!.replaceAll(absentId, "ID"),
+    expect(unnamed.failure!.replaceAll(path(second), "PATH")).toBe(
+      absent.failure!.replaceAll(path(nowhere), "PATH"),
     );
-    expect(world.phone.invocations).toHaveLength(0);
+    expect(second.invocations).toHaveLength(0);
+  });
+
+  it("follows a grant narrowed to read while its connection is open", async () => {
+    const { first } = await calendarsAllowed("all");
+    const agent = keep(await connectAgent(host, named(first, "read-write")));
+    const wrote = await agentPluginCall(agent, path(first, "create_event"), dentist);
+    expect(wrote.failure, JSON.stringify(wrote.raw)).toBeUndefined();
+    const { grantRevision } = await host.store.database
+      .selectFrom("agentConnections")
+      .select("grantRevision")
+      .where("id", "=", agent.id)
+      .executeTakeFirstOrThrow();
+    await new AgentConnectionStore(host.store.database).update(host.ownerId, {
+      connectionId: agent.id,
+      expectedRevision: grantRevision,
+      grant: named(first, "read"),
+    });
+    const refused = await agentPluginCall(agent, path(first, "create_event"), dentist);
+    expect(refused.raw).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
+    expect((await agentPluginCall(agent, path(first))).value).toEqual({ calendars: [] });
+    expect(creates(first)).toBe(1);
   });
 
   it.each(["everything", "selected"] as const)(
-    "restores a %s connection's selection and replay when a removed data app is allowed again",
+    "gives %s connections nothing while a feature is refused, and the same replay once allowed again",
     async (scope) => {
-      const world = await calendarsTurnedOn();
+      const { first } = await calendarsAllowed();
       const agent = keep(
         await connectAgent(
           host,
-          scope === "everything"
-            ? { scope: "everything" }
-            : {
-                scope: "selected",
-                tasks: false,
-                resources: [
-                  {
-                    kind: "plugin",
-                    target: {
-                      kind: "device-account",
-                      integrationConnectionId: world.macCalendar as never,
-                    },
-                    access: "read",
-                  },
-                ],
-              },
+          scope === "everything" ? { scope: "everything" } : named(first, "read"),
         ),
       );
-      const input = { calls: { path: world.macPath(), input: {} } };
-      const first = await agent.call("plugin_call", input);
-      const { operationId } = first.structuredContent as { operationId?: string };
-      expect(operationId, JSON.stringify(first)).toMatch(/^aop_/u);
-      // The approval keeps its identity but lends nothing until allowed again.
-      expect(
-        (
-          await command(host, {
-            type: "integration.disconnect",
-            idempotencyKey: randomUUID(),
-            connectionId: world.macCalendar,
-          })
-        ).ok,
-      ).toBe(true);
-      const paused = await agent.call("plugin_call", { ...input, operationId });
-      expect(paused.structuredContent).toMatchObject({ error: { code: "not_found" } });
-      const again = await requestComputerAppSetup(
-        host,
-        world.mac.runnerId as never,
-        "read",
-        "mac-calendar-again",
-        "apple-calendar",
-      );
-      expect(await world.mac.answer(again.id, { kind: "allow", setupRequestId: again.id })).toEqual(
-        { kind: "allowed" },
-      );
+      const input = { calls: { path: path(first), input: {} } };
+      const before = await agent.call("plugin_call", input);
+      const { operationId } = before.structuredContent as { operationId?: string };
+      expect(operationId, JSON.stringify(before)).toMatch(/^aop_/u);
+      await choose(first.deviceId, "calendar", "refuse", "readOnly");
+      const off = await agent.call("plugin_call", { ...input, operationId });
+      expect(off.structuredContent, JSON.stringify(off)).toHaveProperty("error");
+      await choose(first.deviceId, "calendar", "allow", "readOnly");
       const replay = await agent.call("plugin_call", { ...input, operationId });
       expect(replay.structuredContent).toMatchObject({ operationId, status: "completed" });
-      expect(world.macCalls).toHaveLength(1);
+      expect(first.invocations).toHaveLength(1);
     },
   );
 
-  it("lends nothing of a data app the person removed, or on a device that is gone", async () => {
-    const world = await calendarsTurnedOn();
+  it("lends nothing of a refused feature, or on a device that is gone", async () => {
+    const { first, second } = await calendarsAllowed();
     const agent = keep(await connectAgent(host, { scope: "everything" }));
-    expect(
-      (
-        await command(host, {
-          type: "integration.disconnect",
-          idempotencyKey: randomUUID(),
-          connectionId: world.macCalendar,
-        })
-      ).ok,
-    ).toBe(true);
-    // The Mac asks first, so removing the app makes it ask again. The person says no.
-    const calling = agentPluginCall(agent, world.macPath());
-    await waitForCondition(async () => (await waitingRequests()).length === 1);
-    const [asked] = await waitingRequests();
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "request.respond",
-        idempotencyKey: randomUUID(),
-        requestId: asked!.id,
-        expectedRevision: (await host.store.requests.revision(asked!.id))!,
-        response: { kind: "external", value: { decision: "declined" } },
-      },
-      { headers: host.ownerHeaders },
-    );
-    const removed = await calling;
-    expect(removed.failure, JSON.stringify(removed.raw)).toBeDefined();
-    expect(world.macCalls).toHaveLength(0);
-    // A device marked removed lends nothing, whatever its rows still say: the rule reads the
-    // device itself, not only the removal's revocation of its rows.
+    await choose(first.deviceId, "calendar", "refuse");
+    const refused = await agentPluginCall(agent, path(first));
+    expect(refused.failure, JSON.stringify(refused.raw)).toBeDefined();
+    expect(first.invocations).toHaveLength(0);
     const covered = async () =>
-      (
-        await grantedDeviceApprovals(host.store.database, host.ownerId, { scope: "everything" })
-      ).map(({ id }) => id);
-    expect(await covered()).toEqual([world.phoneCalendar]);
+      (await lentDeviceThings(host.store.database, host.ownerId, { scope: "everything" })).map(
+        ({ id }) => id,
+      );
+    expect(await covered()).toEqual([deviceThingId(second.deviceId, "calendar")]);
     await host.store.database
       .updateTable("devices")
       .set({ removedAt: new Date() })
-      .where("id", "=", await host.store.requireSelfDeviceId(world.phone.runnerId as never))
+      .where("id", "=", second.deviceId)
       .execute();
     expect(await covered()).toEqual([]);
-    const gone = await agentPluginCall(agent, world.phonePath());
-    expect(gone.failure, JSON.stringify(gone.raw)).toBeDefined();
-    expect(world.phone.invocations).toHaveLength(0);
+    // A removed phone's Calendar reads exactly like one that never existed.
+    const nowhere = { name: second.name, deviceId: createId("device") };
+    for (const bracket of [false, true]) {
+      const gone = await agent.call("plugin_call", {
+        calls: { path: path(second, "list_calendars", bracket), input: {} },
+      });
+      const absent = await agent.call("plugin_call", {
+        calls: { path: path(nowhere, "list_calendars", bracket), input: {} },
+      });
+      const same = (value: unknown, phone: typeof nowhere) =>
+        JSON.stringify(value).replaceAll(
+          JSON.stringify(path(phone, "list_calendars", bracket)).slice(1, -1),
+          "PATH",
+        );
+      expect(same(gone, second)).toBe(same(absent, nowhere));
+      expect(JSON.stringify(gone)).not.toContain("Travel iPhone");
+    }
+    const listed = (await agent.call("discover", { query: "Calendar" })).structuredContent;
+    expect(JSON.stringify(listed)).not.toContain("Travel iPhone");
+    expect(second.invocations).toHaveLength(0);
   });
 
-  it("keeps a device plugin available while GUI apps are off", async () => {
-    const world = await calendarsTurnedOn();
+  it("keeps a feature available while the phone's screen is refused, and none with the device off", async () => {
+    const { first } = await calendarsAllowed();
     const agent = keep(await connectAgent(host, { scope: "everything" }));
-    await host.store.database
-      .updateTable("devices")
-      .set({
-        accessPolicy: sql`${JSON.stringify({ reach: "nobody", commands: false, forwarding: false, shares: [], apps: false })}::jsonb`,
-        accessPolicyRevision: sql`access_policy_revision + 1`,
-      })
-      .where("id", "=", await host.store.requireSelfDeviceId(world.mac.runnerId as never))
-      .execute();
-    const read = await agentPluginCall(agent, world.macPath());
-    expect(read.failure, JSON.stringify(read.raw)).toBeUndefined();
-    expect(world.macCalls).toHaveLength(1);
+    const set = (change: object) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        { type: "access.set", idempotencyKey: randomUUID(), change } as never,
+        { headers: host.ownerHeaders },
+      );
+    await set({ kind: "screen", deviceId: first.deviceId, rule: "refuse" });
+    expect((await agentPluginCall(agent, path(first))).value).toEqual({ calendars: [] });
+    await set({ kind: "device", deviceId: first.deviceId, access: "none" });
+    const off = await agentPluginCall(agent, path(first));
+    expect(off.failure, JSON.stringify(off.raw)).toBeDefined();
+    expect(first.invocations).toHaveLength(1);
+    // Turned on again, its choice is as the person left it.
+    await set({ kind: "device", deviceId: first.deviceId, access: "ask" });
+    expect((await agentPluginCall(agent, path(first))).value).toEqual({ calendars: [] });
   });
 
-  /** macOS has not yet let the Mac's helper read calendars: the person allows it on the Mac. */
-  const calendarPermission =
-    "Calendar needs macOS full access to calendars for Opensteer Apple Data.";
-  const macPermissionMissing = async (world: Awaited<ReturnType<typeof calendarsTurnedOn>>) => {
-    world.macStatus.operations = world.macStatus.operations.map((operation) => ({
-      ...operation,
-      state: "permission-required",
-      detail: calendarPermission,
-      remedy: "calendars",
-    }));
-    // The Mac reports its apps again, as it does when its helper's state changes.
-    await world.mac.disconnectModule();
-    await world.mac.reconnectModule();
-    const watcher = keep(await connectAgent(host, { scope: "everything" }));
-    await waitForCondition(async () => {
-      const { item } = await discovered(watcher, "Calendar on Studio Mac");
-      return (item as { reachable?: boolean }).reachable === false;
-    });
+  /** iOS has not let Opensteer read calendars: the person allows it on the phone. */
+  const calendarPermission = "Calendar is off on Test iPhone.";
+  const permissionMissing = async (phone: Phone) => {
+    phone.says({ calendars: "requestable" });
+    await waitForCondition(
+      async () =>
+        (await machines(host)).find((machine) => machine.selfRunnerId === phone.runnerId)?.facts
+          ?.permissions.calendars === "requestable",
+    );
   };
   /** What a connected agent reads for a call: the whole reply, as it is sent. */
   const reply = async (
     agent: Awaited<ReturnType<typeof connectAgent>>,
-    path: string,
+    toolPath: string,
     input: Record<string, unknown> = {},
-  ) => (await agent.call("plugin_call", { calls: { path, input } })).structuredContent;
-  const permissionReply = async (world: Awaited<ReturnType<typeof calendarsTurnedOn>>) => ({
-    error: {
-      code: "permission_required",
-      message: "Calendar is off on Studio Mac.",
-      next: `Tell the person to turn it on at https://personal.machine-access.test/settings/devices/${await host.store.requireSelfDeviceId(world.mac.runnerId as never)}, then try again.`,
-    },
-  });
+  ) => (await agent.call("plugin_call", { calls: { path: toolPath, input } })).structuredContent;
 
-  it.each([
-    ["Everything", { scope: "everything" }],
-    ["a read selection of it", "selected"],
-  ] as const)(
-    "tells a connected agent holding a data app (%s) the macOS permission it still needs, and that the person gives it on that device",
-    async (_, grant) => {
-      const world = await calendarsTurnedOn("read-write");
+  it.each(["everything", "selected"] as const)(
+    "tells a connected agent (%s) the iOS permission a feature still needs, in the same words everywhere",
+    async (scope) => {
+      const { first } = await calendarsAllowed();
       const agent = keep(
         await connectAgent(
           host,
-          grant === "selected"
-            ? {
-                scope: "selected",
-                tasks: false,
-                resources: [
-                  {
-                    kind: "plugin",
-                    target: {
-                      kind: "device-account",
-                      integrationConnectionId: world.macCalendar as never,
-                    },
-                    access: "read",
-                  },
-                ],
-              }
-            : grant,
+          scope === "everything" ? { scope: "everything" } : named(first, "read"),
         ),
       );
-      await macPermissionMissing(world);
-      const off = await permissionReply(world);
-      // Discover says the app is there and cannot be reached now; the call says why and whose
-      // move it is, in the Home's words, never that it does not exist.
-      expect(
-        await reply(agent, world.macPath("list_events"), {
-          start: "2026-11-26",
-          end: "2026-11-27",
-        }),
-      ).toEqual(off);
-      expect(await reply(agent, world.macPath())).toEqual(off);
-      // Discover says it in the same words, on the app, its tools and a tool by id.
-      expect(await discoverReasons(agent, world.macPath("list_events"))).toEqual(
-        saysEverywhere(off.error),
-      );
-      expect(world.macCalls).toHaveLength(0);
+      await permissionMissing(first);
+      const off = (await reply(agent, path(first))) as { error: { message: string } };
+      expect(off.error.message).toContain(calendarPermission);
+      for (const bracket of [false, true])
+        expect(
+          await reply(agent, path(first, "list_events", bracket), {
+            start: "2026-11-26",
+            end: "2026-11-27",
+          }),
+        ).toEqual(off);
+      if (scope === "selected")
+        expect(await discoverReasons(agent, first, "list_events")).toEqual(
+          saysEverywhere(off.error),
+        );
+      // A change it allows to nobody says that, whatever the phone lacks.
+      const change = await agentPluginCall(agent, path(first, "create_event"), dentist);
+      if (scope === "everything")
+        expect(change.failure).toBe("Calendar on Test iPhone allows reading only.");
+      else
+        expect(change.raw).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
+      expect(first.invocations).toHaveLength(0);
     },
   );
 
-  it("reads a data app outside a connection's grant exactly like one that does not exist, while its device lacks a permission", async () => {
-    const world = await calendarsTurnedOn("read-write");
-    const named = (access: "read" | "read-write", connectionId: string) =>
-      ({
-        kind: "plugin",
-        target: { kind: "device-account", integrationConnectionId: connectionId as never },
-        access,
-      }) as const;
-    // One grant names only the iPhone's Calendar; another names the Mac's for reading only.
-    const phoneOnly = keep(
-      await connectAgent(host, {
-        scope: "selected",
-        tasks: false,
-        resources: [named("read", world.phoneCalendar)],
-      }),
-    );
-    const readOnly = keep(
-      await connectAgent(host, {
-        scope: "selected",
-        tasks: false,
-        resources: [named("read", world.macCalendar)],
-      }),
-    );
-    await macPermissionMissing(world);
-    const inventedId = `con_${randomUUID()}`;
-    const invented = (tool: string) =>
-      `tools[${JSON.stringify(localNamespace("calendar-studio-mac", `app_device_${inventedId}`))}].${tool}`;
-    const same = (value: unknown, id: string) => JSON.stringify(value).replaceAll(id, "ID");
-    // The Mac's Calendar, which the grant does not name, and an app that never existed.
-    const uncovered = await phoneOnly.call("plugin_call", {
-      calls: { path: world.macPath(), input: {} },
-    });
-    const absent = await phoneOnly.call("plugin_call", {
-      calls: { path: invented("list_calendars"), input: {} },
-    });
-    expect(same(uncovered, world.macCalendar)).toBe(same(absent, inventedId));
-    expect(JSON.stringify(uncovered)).not.toMatch(/macOS|Studio Mac|person/u);
-    // A change the grant does not allow, in the app it names for reading.
+  it("reads a feature outside a connection's grant exactly like one that does not exist, while its phone lacks a permission", async () => {
+    const { first, second } = await calendarsAllowed("all");
+    const secondOnly = keep(await connectAgent(host, named(second, "read")));
+    const readOnly = keep(await connectAgent(host, named(first, "read")));
+    await permissionMissing(first);
+    const nowhere = { name: first.name, deviceId: createId("device") };
+    const same = (value: unknown, phone: typeof nowhere, tool: string, bracket = false) =>
+      JSON.stringify(value).replaceAll(
+        JSON.stringify(path(phone, tool, bracket)).slice(1, -1),
+        "PATH",
+      );
+    for (const bracket of [false, true]) {
+      const call = (phone: typeof nowhere) =>
+        secondOnly.call("plugin_call", {
+          calls: { path: path(phone, "list_calendars", bracket), input: {} },
+        });
+      const uncovered = await call(first);
+      expect(same(uncovered, first, "list_calendars", bracket)).toBe(
+        same(await call(nowhere), nowhere, "list_calendars", bracket),
+      );
+      expect(JSON.stringify(uncovered)).not.toMatch(/Settings|Test iPhone|person/u);
+    }
+    // A change the grant does not allow, on the feature it names for reading.
     const write = await readOnly.call("plugin_call", {
-      calls: { path: world.macPath("create_event"), input: dentist },
+      calls: { path: path(first, "create_event"), input: dentist },
     });
-    const absentWrite = await readOnly.call("plugin_call", {
-      calls: { path: invented("create_event"), input: dentist },
-    });
-    // Only the caller's own read ceiling and the app it holds may be named.
-    expect(write).toMatchObject({
-      structuredContent: {
-        error: {
-          code: "not_found",
-        },
-      },
-    });
-    expect(absentWrite).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
-    // Nothing sets the tool it wasn't given apart from one that isn't there.
-    expect(JSON.stringify(write)).not.toContain(world.mac.runnerId);
-    expect(JSON.stringify(absentWrite)).not.toContain(world.mac.runnerId);
+    expect(write).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
+    expect(JSON.stringify(write)).not.toMatch(/Settings|Test iPhone|person/u);
     expect(await waitingRequests()).toEqual([]);
-    // Discover leaves that change out of the app's tools, and asked by id it reads as absent.
-    const { detail } = await discovered(readOnly, "Calendar on Studio Mac");
+    // Discover leaves that change out of the feature's tools, and asked by id it reads as absent.
+    const { detail } = await discovered(readOnly, "Calendar on Test iPhone");
     expect(JSON.stringify(detail)).toContain("list_events");
     expect(JSON.stringify(detail)).not.toContain("create_event");
-    const writeById = await readOnly.call("discover", { id: world.macPath("create_event") });
-    const absentById = await readOnly.call("discover", { id: invented("create_event") });
-    expect(same(writeById, world.macCalendar)).toBe(same(absentById, inventedId));
-    // The same in bracket form.
-    const uncoveredBracket = await phoneOnly.call("plugin_call", {
-      calls: { path: bracketPath(world.macCalendar, "list_calendars"), input: {} },
-    });
-    const absentBracket = await phoneOnly.call("plugin_call", {
-      calls: { path: bracketPath(inventedId, "list_calendars"), input: {} },
-    });
-    expect(same(uncoveredBracket, world.macCalendar)).toBe(same(absentBracket, inventedId));
-    expect(JSON.stringify(write)).not.toMatch(/macOS|Studio Mac|person/u);
-    expect(world.macCalls).toHaveLength(0);
+    const byId = (phone: typeof nowhere) =>
+      readOnly.call("discover", { id: path(phone, "create_event") });
+    expect(same(await byId(first), first, "create_event")).toBe(
+      same(await byId(nowhere), nowhere, "create_event"),
+    );
+    expect(first.invocations).toHaveLength(0);
   });
 
-  /** A tool's path in the bracket form the engine also takes: `tools["ns"]["tool"]`. */
-  const bracketPath = (connectionId: string, tool: string, slug = "calendar-studio-mac") =>
-    `tools[${JSON.stringify(localNamespace(slug, `app_device_${connectionId}`))}][${JSON.stringify(tool)}]`;
-
-  it("says the same reason for a tool named in bracket form", async () => {
-    const world = await calendarsTurnedOn("read-write");
-    const agent = keep(await connectAgent(host, { scope: "everything" }));
-    await macPermissionMissing(world);
-    expect(await reply(agent, bracketPath(world.macCalendar, "list_calendars"))).toEqual(
-      await permissionReply(world),
+  it("tells a connected agent when Opensteer is closed on the phone, or the phone is offline", async () => {
+    const { first } = await calendarsAllowed();
+    const agent = keep(await connectAgent(host, named(first, "read")));
+    const away = "Test iPhone is not reachable. It works while Opensteer is open on it.";
+    await first.disconnectStream();
+    const closedThere = await agentPluginCall(agent, path(first));
+    expect(closedThere.failure, JSON.stringify(closedThere.raw)).toBe(away);
+    expect(await discoverReasons(agent, first, "list_events")).toEqual(
+      saysEverywhere((closedThere.raw.structuredContent as { error: unknown }).error),
     );
-    expect(world.macCalls).toHaveLength(0);
-  });
-
-  it("says a read-only data app allows reading only for a change, while its device lacks a permission", async () => {
-    const world = await calendarsTurnedOn("read");
-    const agent = keep(await connectAgent(host, { scope: "everything" }));
-    await macPermissionMissing(world);
-    const change = await agentPluginCall(agent, world.macPath("create_event"), dentist);
-    expect(change.failure, JSON.stringify(change.raw)).toBe(
-      "Calendar on Studio Mac allows reading only.",
+    await first.close();
+    await waitForCondition(
+      async () =>
+        (await machines(host)).find(({ id }) => id === first.deviceId)?.status === "offline",
     );
-    // Its reads still say what keeps them.
-    expect(await reply(agent, world.macPath())).toEqual(await permissionReply(world));
-    expect(world.macCalls).toHaveLength(0);
-  });
-
-  it("reads a data app on a removed device exactly like one that does not exist, whatever its server's state", async () => {
-    const world = await calendarsTurnedOn("read-write");
-    const agent = keep(await connectAgent(host, { scope: "everything" }));
-    const macDevice = await host.store.requireSelfDeviceId(world.mac.runnerId as never);
-    const { integrationServerId } = await host.store.database
-      .selectFrom("integrationConnections")
-      .select("integrationServerId")
-      .where("id", "=", world.macCalendar as never)
-      .executeTakeFirstOrThrow();
-    // The device is removed, its approval row still says connected, and its server needs
-    // attention: nothing the one rule lends, so nothing of it is said.
-    await host.store.database
-      .updateTable("devices")
-      .set({ removedAt: new Date() })
-      .where("id", "=", macDevice)
-      .execute();
-    await host.store.database
-      .updateTable("integrationServers")
-      .set({ status: "needs-attention", statusDetail: "Server needs attention" })
-      .where("id", "=", integrationServerId!)
-      .execute();
-    const inventedId = `con_${randomUUID()}`;
-    const same = (value: unknown, id: string) => JSON.stringify(value).replaceAll(id, "ID");
-    for (const path of [
-      (id: string) =>
-        `tools[${JSON.stringify(localNamespace("calendar-studio-mac", `app_device_${id}`))}].list_calendars`,
-      (id: string) => bracketPath(id, "list_calendars"),
-    ]) {
-      const removed = await agent.call("plugin_call", {
-        calls: { path: path(world.macCalendar), input: {} },
-      });
-      const absent = await agent.call("plugin_call", {
-        calls: { path: path(inventedId), input: {} },
-      });
-      expect(same(removed, world.macCalendar)).toBe(same(absent, inventedId));
-      expect(JSON.stringify(removed)).not.toMatch(/Studio Mac|attention|macOS/u);
-    }
-    // Discover does not list it either. The server is the built-in one every device's Calendar
-    // shares, so the iPhone's Calendar, still lent, says that server's state as its call does.
-    const listed = (await agent.call("discover", { query: "Calendar" })).structuredContent;
-    expect(JSON.stringify(listed)).not.toContain("Studio Mac");
-    expect(JSON.stringify(listed)).not.toContain(world.macCalendar);
-    expect(JSON.stringify(listed)).toContain("Calendar on Test iPhone");
-    expect(world.macCalls).toHaveLength(0);
-  });
-
-  it.each([
-    ["removed device", "active"],
-    ["removed device", "needs-attention"],
-    ["blocked approval", "active"],
-    ["blocked approval", "needs-attention"],
-  ] as const)(
-    "keeps a %s's readiness out of an Everything connection's inventory, its server %s",
-    async (change, serverState) => {
-      const world = await calendarsTurnedOn("read-write");
-      const agent = keep(await connectAgent(host, { scope: "everything" }));
-      const { integrationServerId, deviceId } = await host.store.database
-        .selectFrom("integrationConnections")
-        .select(["integrationServerId", "deviceId"])
-        .where("id", "=", world.macCalendar as never)
-        .executeTakeFirstOrThrow();
-      if (change === "removed device")
-        await host.store.database
-          .updateTable("devices")
-          .set({ removedAt: new Date() })
-          .where("id", "=", deviceId!)
-          .execute();
-      else
-        await host.store.database
-          .updateTable("integrationConnections")
-          .set({ computerRule: "refuse" as const, status: "paused" })
-          .where("id", "=", world.macCalendar as never)
-          .execute();
-      if (serverState === "needs-attention")
-        await host.store.database
-          .updateTable("integrationServers")
-          .set({ status: "needs-attention", statusDetail: "Server needs attention on Studio Mac" })
-          .where("id", "=", integrationServerId!)
-          .execute();
-      // Nothing the one rule does not lend is in what the connection's listing is built from:
-      // not its account, not its tools, and no readiness the Home works out for it, which reads
-      // byte for byte as for an approval that never existed.
-      const inventory = await new IntegrationPlatformStore(
-        host.store.database,
-      ).listDiscoveryInventory({
-        ownerUserId: host.ownerId,
-        connectionId: agent.id,
-        includeTargetReadiness: true,
-      });
-      expect(JSON.stringify(inventory)).not.toContain(world.macCalendar);
-      expect(JSON.stringify(inventory)).toContain(world.phoneCalendar);
-      const inventedId = `con_${randomUUID()}`;
-      const readiness = (connectionId: string) =>
-        JSON.stringify(
-          inventory.flatMap((entry) =>
-            entry.servers.map((server) =>
-              entry.readiness.forTarget?.(server.id, {
-                access: "read",
-                connectionId: connectionId as never,
-              }),
-            ),
-          ),
-        ).replaceAll(connectionId, "ID");
-      expect(readiness(world.macCalendar)).toBe(readiness(inventedId));
-    },
-  );
-
-  it("tells a connected agent holding a data app when the device's helper is not running, or the device is offline", async () => {
-    const world = await calendarsTurnedOn();
-    const agent = keep(await connectAgent(host, { scope: "everything" }));
-    await world.mac.disconnectModule();
-    const helperDown = await agentPluginCall(agent, world.macPath());
-    expect(helperDown.failure, JSON.stringify(helperDown.raw)).toBe(
-      "Opensteer's integrations service is unavailable on Studio Mac.",
-    );
-    // Its reads say the device's reason; its changes, which this read-only approval does not
-    // allow, say that, as their call does.
-    const change = await agentPluginCall(agent, world.macPath("create_event"), dentist);
-    expect(change.failure).toBe("Calendar on Studio Mac allows reading only.");
-    const helperReason = (helperDown.raw.structuredContent as { error: unknown }).error;
-    const { access, ...reason } = (
-      change.raw.structuredContent as { error: Record<string, unknown> }
-    ).error;
-    expect(access).toMatchObject({ because: "tools", tool: "create_event" });
-    expect(await discoverReasons(agent, world.macPath("list_events"))).toEqual({
-      ...saysEverywhere(helperReason),
-      tools: [helperReason, reason],
-    });
-    await world.mac.close();
-    // Discover lists it as there and not reachable now, as the call says it.
-    await waitForCondition(async () => {
-      const { item } = await discovered(agent, "Calendar on Studio Mac");
-      return (item as { reachable?: boolean }).reachable === false;
-    });
-    const offline = await agentPluginCall(agent, world.macPath());
-    // In the words a Mac app on an offline Mac reads.
-    expect(offline.failure, JSON.stringify(offline.raw)).toBe("Studio Mac is offline.");
-    expect(JSON.stringify(offline.raw)).toContain(
-      '"next":"The person can bring it online; other work can continue."',
-    );
-    expect(await discoverReasons(agent, world.macPath("list_events"))).toEqual(
+    const offline = await agentPluginCall(agent, path(first));
+    expect(offline.failure, JSON.stringify(offline.raw)).toBe(away);
+    expect(await discoverReasons(agent, first, "list_events")).toEqual(
       saysEverywhere((offline.raw.structuredContent as { error: unknown }).error),
     );
-    expect(world.macCalls).toHaveLength(0);
+    expect(first.invocations).toHaveLength(0);
   });
 
-  it("distinguishes same-named iPhone setups, explains availability and removes only the chosen setup", async () => {
+  it("offers each feature with its rule, and stores a rule only for what the person chose", async () => {
     await start();
-    const addCalendar = async (key: string) => {
-      const phone = keep(await connectPhone(host, (await mint(host, key)).token));
-      const setup = await requestComputerAppSetup(
-        host,
-        phone.runnerId,
-        "read",
-        key,
-        "apple-calendar",
-      );
-      expect(await phone.answer(setup, { kind: "allow", setupRequestId: setup.id })).toEqual({
-        kind: "allowed",
-      });
-      return phone;
-    };
-    const earlier = await addCalendar("earlier-calendar");
-    const latest = await addCalendar("latest-calendar");
-    await earlier.close();
-    await waitForCondition(async () =>
-      (await machines(host)).some(
-        ({ id, status }) => id === earlier.runnerId && status === "offline",
-      ),
-    );
-    const local = async () =>
-      (await testRpcData(host.origin, "plugins.installed.list", {}, { headers: host.ownerHeaders }))
-        .local;
-    expect(await local()).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          title: "Calendar on Test iPhone · Setup 1",
-          computer: { id: earlier.runnerId, name: "Test iPhone" },
-          unavailable: "Test iPhone is offline. Open Opensteer there, and update if prompted.",
-        }),
-        expect.objectContaining({
-          title: "Calendar on Test iPhone · Setup 2",
-          computer: { id: latest.runnerId, name: "Test iPhone" },
-          unavailable: null,
-        }),
-      ]),
-    );
-    const outdated = {
-      ...earlier.descriptor,
-      modules: { integrations: { ...earlier.descriptor.modules.integrations, protocolVersion: 3 } },
-    };
-    const pluginNotices = async () =>
+    const phone = keep(await connectPhone(host, (await mint(host, "features")).token));
+    const deviceId = await host.store.requireSelfDeviceId(phone.runnerId);
+    const shown = async () =>
       (
-        await host.store.database
-          .selectFrom("clientSyncState")
-          .select("resourceRevisions")
-          .executeTakeFirstOrThrow()
-      ).resourceRevisions.plugin;
-    const beforeRefusal = await pluginNotices();
-    expect(
-      (await refusal(host, outdated, { privateKey: earlier.primary.privateKey })).frames,
-    ).toContainEqual(
-      expect.objectContaining({
-        error: expect.objectContaining({ reason: "iphone-app-outdated" }),
-      }),
-    );
-    await waitForCondition(async () => (await pluginNotices()) !== beforeRefusal);
-    const stale = (await local()).find(({ computer }) => computer?.id === earlier.runnerId)!;
-    expect(stale.unavailable).toBe("Update Opensteer on Test iPhone to use its apps.");
-
-    const earlierDevice = await host.store.requireSelfDeviceId(earlier.runnerId);
-    const beforeRemoval = await pluginNotices();
-    await revokeMachine(host, { runnerId: earlier.runnerId, key: "remove-earlier" });
-    await waitForCondition(async () => (await pluginNotices()) !== beforeRemoval);
-    expect(
-      (await local()).filter(({ title }) => title.startsWith("Calendar on Test iPhone")),
-    ).toEqual([
-      expect.objectContaining({
-        title: "Calendar on Test iPhone",
-        computer: { id: latest.runnerId, name: "Test iPhone" },
-      }),
-    ]);
-    expect(
-      await host.store.database
-        .selectFrom("integrationConnections")
-        .select("status")
-        .where("deviceId", "=", earlierDevice)
-        .where("integrationDefinitionId", "=", "apple-calendar")
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ status: "revoked" });
-  }, 120_000);
-
-  it.each(["fresh", "pre-overhaul installations"] as const)(
-    "allows each iPhone data app with %s",
-    async (scenario) => {
-      await start();
-      const enroll = async (key: string) => {
-        const phone = keep(
-          await connectPhone(host, (await mint(host, key)).token, iphoneDescriptor(), false),
-        );
-        await phone.report(Object.keys(iphoneAppAccess).map(status));
-        return phone;
-      };
-      const allowApps = async (phone: Awaited<ReturnType<typeof enroll>>) => {
-        for (const [definitionId, access] of Object.entries(iphoneAppAccess)) {
-          const request = await requestComputerAppSetup(
-            host,
-            phone.runnerId,
-            access,
-            randomUUID(),
-            definitionId,
-          );
-          const review = await testRpcData(
-            host.origin,
-            "integration.computer.setup.review",
-            { setupRequestId: request.id },
-            { headers: host.ownerHeaders },
-          );
-          expect(review.request).toMatchObject({ id: request.id, definitionId, access });
-          const answer = await answerSetup(host, request.id, "allow");
-          expect(answer.status, `${definitionId}: ${await answer.text()}`).toBe(200);
-        }
-      };
-      const phone = await enroll("first-phone");
-      await allowApps(phone);
-      if (scenario === "fresh") return;
-
-      // What a pre-overhaul release left: 0033 and 0034 kept these manifests and digests; 0035 corrects them.
-      const legacy = await sql`
-        update integration_installations
-        set manifest = jsonb_set(manifest, '{definition,apiKey}', 'null'::jsonb)
-        where source_kind = 'built-in' and manifest->'definition'->>'adapter' = 'computer'
-      `.execute(host.store.database);
-      expect(legacy.numAffectedRows).toBe(5n);
-      await sql.raw(DROP_STORED_DEFINITION_API_KEY_SQL).execute(host.store.database);
-      const deployment = await host.store.database
-        .selectFrom("deployments")
-        .select("id")
-        .executeTakeFirstOrThrow();
-      const proof = {
-        deploymentId: deployment.id,
-        issuedAt: new Date().toISOString(),
-        runnerId: phone.runnerId,
-      };
-      const left = await host.runtime.app.inject({
-        method: "POST",
-        url: "/v1/runner/leave",
-        payload: {
-          ...proof,
-          signature: createDeviceLeaveSignature(phone.primary.privateKey, proof),
-        },
-      });
-      expect(left.statusCode, left.body).toBe(200);
-      const replacement = await enroll("replacement-phone");
-      expect(replacement.runnerId).not.toBe(phone.runnerId);
-      await allowApps(replacement);
-    },
-    60_000,
-  );
-
-  it("explains why a reviewed approval can no longer be allowed", async () => {
-    await start();
-    const phone = keep(
-      await connectPhone(
-        host,
-        (await mint(host, "approval-refusals")).token,
-        iphoneDescriptor(),
-        false,
+        await testRpcData(host.origin, "access.get", {}, { headers: host.ownerHeaders })
+      ).devices.find((device) => device.deviceId === deviceId)!.features;
+    const rules = () =>
+      host.store.database
+        .selectFrom("deviceRules")
+        .select(["thing", "rule"])
+        .where("deviceId", "=", deviceId)
+        .where("rule", "is not", null)
+        .orderBy("thing")
+        .execute();
+    const names: Feature[] = [...features];
+    expect(await rules()).toEqual([]);
+    expect(await shown()).toEqual(
+      expect.arrayContaining(
+        names.map((kind) => expect.objectContaining({ kind, decision: "ask", own: null })),
       ),
     );
-    const definitionId = "apple-calendar";
-    await phone.report([status(definitionId)]);
-    const request = await requestComputerAppSetup(
-      host,
-      phone.runnerId,
-      "read",
-      "refusal",
-      definitionId,
-    );
-    const review = () =>
-      testRpcRequest(
-        host.origin,
-        "integration.computer.setup.review",
-        { setupRequestId: request.id },
-        { headers: host.ownerHeaders },
-      );
-    expect((await review()).status).toBe(200);
-    const expectRefusal = async (reason: string) => {
-      const response = await answerSetup(host, request.id, "allow");
-      expect(await response.json()).toMatchObject({ error: { code: "conflict", reason } });
-      expect(response.status).toBe(409);
-    };
-    await phone.report([]);
-    await expectRefusal("computer-app-not-offered");
-    await phone.disconnectStream();
-    await waitForCondition(
-      async () => (await machines(host)).find(({ id }) => id === phone.runnerId)?.apps === null,
-    );
-    await expectRefusal("device-offline");
-    await phone.reconnect();
-    await expectRefusal("computer-app-connecting");
-    await phone.report([status(definitionId)]);
-    await host.store.database
-      .updateTable("computerAppSetupRequests")
-      .set({ definitionDigest: "older-catalog-digest" })
-      .where("id", "=", request.id)
-      .executeTakeFirstOrThrow();
-    const stale = await answerSetup(host, request.id, "allow");
-    expect(stale.status).toBe(403);
-    expect(await stale.json()).toMatchObject({
-      error: { code: "forbidden", reason: "computer-app-approval-changed" },
-    });
-    await sql`
-      update integration_installations
-      set manifest = manifest #- '{definition,authMethods}'
-      where provenance->>'definitionId' = ${definitionId}
-    `.execute(host.store.database);
-    const invalid = await answerSetup(host, request.id, "allow");
-    expect(invalid.status).toBe(400);
-    expect(await invalid.json()).toMatchObject({
-      error: { code: "bad_request", reason: "computer-app-installation-invalid" },
-    });
-    expect((await answerSetup(host, request.id, "deny")).status).toBe(200);
-    await expectRefusal("computer-app-approval-changed");
-    expect(await (await review()).json()).toMatchObject({
-      error: { code: "conflict", reason: "computer-app-approval-changed" },
-    });
-
-    await phone.report([status("apple-contacts")]);
-    const contacts = await requestComputerAppSetup(
-      host,
-      phone.runnerId,
-      "read",
-      "contacts",
-      "apple-contacts",
-    );
-    await host.store.database
-      .updateTable("computerAppSetupRequests")
-      .set({ access: "read-write" })
-      .where("id", "=", contacts.id)
-      .executeTakeFirstOrThrow();
-    const unavailable = await answerSetup(host, contacts.id, "allow");
-    expect(unavailable.status).toBe(400);
-    expect(await unavailable.json()).toMatchObject({
-      error: { code: "bad_request", reason: "computer-app-definition-changed" },
-    });
-  }, 60_000);
-
-  it("admits new iPhone providers only after their authenticated status, without orphan approvals", async () => {
-    await start();
-    const phone = keep(
-      await connectPhone(
-        host,
-        (await mint(host, "new-providers")).token,
-        iphoneDescriptor(),
-        false,
-      ),
-    );
-    const requests = async () =>
-      (
-        await testRpcData(
-          host.origin,
-          "integration.computer.setup.list",
-          {},
-          { headers: host.ownerHeaders },
-        )
-      ).requests;
-    const ask = (definitionId = "iphone-location") =>
-      command(host, {
-        type: "integration.computer.setup.request",
-        idempotencyKey: randomUUID(),
-        input: { kind: "app", app: null, access: "read", definitionId, runnerId: phone.runnerId },
-      });
-    const refuse = async (message: string) => {
-      const response = await ask();
-      expect(response.status).toBe(409);
-      expect(await response.json()).toMatchObject({
-        error: { code: "conflict", message: expect.stringContaining(message) },
-      });
-      expect(await requests()).toEqual([]);
-    };
-    await phone.heartbeat();
-    await refuse("still connecting");
-    await phone.report([]);
-    await refuse("doesn't offer Location");
-    await phone.disconnectStream();
-    await waitForCondition(
-      async () => (await machines(host)).find(({ id }) => id === phone.runnerId)?.apps === null,
-    );
-    await refuse("keep it open");
-    await phone.reconnect();
-    await phone.heartbeat();
-    await refuse("still connecting");
-    await phone.report(
-      ["iphone-location", "iphone-photos"].map((definitionId) => ({
-        ...status(definitionId),
-        operations: status(definitionId).operations.map((operation) => ({
-          ...operation,
-          state: "permission-required",
-          detail: "Not allowed in iPhone Settings.",
-          remedy: null,
-        })),
-      })),
-    );
-    for (const definitionId of ["iphone-location", "iphone-photos"]) {
-      const response = await ask(definitionId);
-      expect(response.status).toBe(200);
-    }
-    expect((await requests()).map(({ definitionId }) => definitionId).sort()).toEqual([
-      "iphone-location",
-      "iphone-photos",
-    ]);
-  }, 60_000);
-
-  it("asks for an update and sends no plugin frames to an older iPhone", async () => {
-    await start();
-    const phone = keep(
-      await connectPhone(host, (await mint(host, "older")).token, {
-        ...iphoneDescriptor(),
-        capabilities: [],
+    for (const kind of names) await choose(deviceId, kind, "allow");
+    expect(await rules()).toEqual(names.toSorted().map((thing) => ({ thing, rule: "allow" })));
+    for (const feature of await shown())
+      if (feature.kind !== "screen") {
+        expect(feature).toMatchObject({ decision: "allow", own: "allow" });
+        expect(feature.offers.length).toBeGreaterThan(0);
+      }
+    // What iOS allows is the phone's to say, and Settings anywhere shows it as it changes.
+    expect(new Set((await shown()).map(({ system }) => system))).toEqual(new Set([null]));
+    phone.says({ photos: "limited", calendars: "write-only", contacts: "denied" });
+    const system = async () =>
+      Object.fromEntries((await shown()).map((feature) => [feature.kind, feature.system]));
+    await vi.waitFor(async () =>
+      expect(await system()).toMatchObject({
+        screen: null,
+        photos: "limited",
+        location: null,
+        calendar: "write-only",
+        contacts: "denied",
       }),
     );
-    await phone.heartbeat();
-    const { plugins } = await testRpcData(
-      host.origin,
-      "access.get",
-      {},
-      { headers: host.ownerHeaders },
+    phone.says({ contacts: "granted" });
+    await vi.waitFor(async () =>
+      expect(await system()).toMatchObject({ photos: "limited", contacts: "granted" }),
     );
-    const title = "Update Opensteer on this iPhone";
-    expect(plugins.find((p) => p.pluginId === "iphone-photos")).toMatchObject({
-      tools: [],
-      sources: [{ needs: { title, detail: null } }],
-    });
-    const device = (await machines(host)).find((m) => m.selfRunnerId === phone.runnerId);
-    expect(device?.capabilities?.find((c) => c.id === "apple-calendar")).toMatchObject({
-      reason: { kind: "driver-update-required" },
-      detail: title,
-    });
-    expect(
-      phone.frames.filter(
-        (type) => type.startsWith("host.integrations.mcp.") || type === "host.integrations.invoke",
-      ),
-    ).toEqual([]);
   });
 
-  it("H1 H5 H15 mints isolated immutable profiles and projects pending phones truthfully", async () => {
+  it("says an iPhone that has not been updated needs it, once it was added", async () => {
+    await start();
+    const phone = keep(await connectPhone(host, (await mint(host, "older")).token));
+    await phone.close();
+    const refused = await refusal(
+      host,
+      {
+        ...phone.descriptor,
+        capabilities: ["builtin-plugins-v1"],
+        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+      },
+      { privateKey: phone.primary.privateKey },
+    );
+    expect(refused.frames.find(({ type }) => type === "host.error")).toMatchObject({
+      error: { reason: "iphone-app-outdated", message: "Update Opensteer on this iPhone." },
+    });
+    await vi.waitFor(async () =>
+      expect((await machines(host)).find((m) => m.selfRunnerId === phone.runnerId)).toMatchObject({
+        status: "needs-update",
+        detail: "Update Opensteer on Test iPhone.",
+      }),
+    );
+  });
+
+  it("mints isolated immutable profiles and projects pending phones truthfully", async () => {
     await start();
     const minted = await mint(host, "iphone");
     expect(await mint(host, "iphone")).toEqual(minted);
@@ -1394,13 +752,6 @@ integration.sequential("iPhone integrations Host contract", () => {
         })
       ).status,
     ).toBe(409);
-    const discovery = (await (
-      await fetch(`${host.origin.origin}/.well-known/opensteer`)
-    ).json()) as {
-      capabilities: string[];
-      apiVersion: number;
-    };
-    expect(discovery.capabilities).toContain("iphone-apps-v1");
     const phone = keep(await connectPhone(host, minted.token));
     expect(await host.store.runnerForAuthentication(phone.runnerId)).toMatchObject({
       deviceProfile: "iphone",
@@ -1439,7 +790,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     });
   });
 
-  it("H2 H3 H16 refuses profile mismatches before consumption and on every reconnect, preserving old profiles", async () => {
+  it("refuses profile mismatches before consumption and on every reconnect, preserving old profiles", async () => {
     await start();
     const minted = await mint(host, "profile-negative");
     const descriptor = iphoneDescriptor();
@@ -1495,7 +846,7 @@ integration.sequential("iPhone integrations Host contract", () => {
           },
         },
       },
-      { modules: { integrations: { ...descriptor.modules.integrations, protocolVersion: 3 } } },
+      { modules: { integrations: { ...descriptor.modules.integrations, protocolVersion: 2 } } },
     ];
     // Schema-valid shell advertisement, so this tests profile admission too.
     const ssh = generateKeyPairSync("ed25519")
@@ -1585,7 +936,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     }
   }, 120_000);
 
-  it("H6 requires the current Personal remote route at mint and admission", async () => {
+  it("requires the current Personal remote route at mint and admission", async () => {
     host = await startMachineAccessWireHost(database.url);
     closers.unshift(() => host.close());
     expect(
@@ -1638,112 +989,10 @@ integration.sequential("iPhone integrations Host contract", () => {
     keep(await connectPhone(host, minted.token));
   });
 
-  it("H4 H7 H8 H9 H13 enforces owner session approvals and revocation", async () => {
+  it("runs no plugin server on a phone, and closes a removed phone's connection for good", async () => {
     await start();
-    const admin = host.ownerHeaders;
-    const phone = keep(await connectPhone(host, (await mint(host, "consent")).token));
-    await waitForCondition(async () =>
-      (await machines(host)).some(
-        ({ id, apps: status }) => id === phone.runnerId && status?.length === 3,
-      ),
-    );
-    expect(
-      (await machines(host))
-        .find(({ id }) => id === phone.runnerId)
-        ?.apps?.map(({ definitionId }) => definitionId)
-        .sort(),
-    ).toEqual([...apps].sort());
-    for (const definitionId of ["apple-messages", "android-phone"]) {
-      const unsupported = await command(host, {
-        type: "integration.computer.setup.request",
-        idempotencyKey: randomUUID(),
-        input: { kind: "app", app: null, runnerId: phone.runnerId, definitionId, access: "read" },
-      });
-      expect(unsupported.status).toBe(403);
-      expect(await unsupported.json()).toMatchObject({
-        error: { message: "This app is not supported on an iPhone." },
-      });
-    }
-    const input = {
-      kind: "app" as const,
-      app: null,
-      access: "read" as const,
-      definitionId: "apple-calendar",
-      runnerId: phone.runnerId,
-    };
-    expect(
-      (
-        await command(host, {
-          type: "integration.computer.setup.set",
-          idempotencyKey: randomUUID(),
-          input,
-        })
-      ).status,
-    ).toBe(403);
-    // Administrator installs the real catalog; owner approval still required.
-    const catalog = await testRpcData(
-      host.origin,
-      "integration.platform.get",
-      {},
-      { headers: admin },
-    );
-    const calendar = catalog.catalog.find(({ definition }) => definition.id === "apple-calendar")!;
-    await host.runtime.devices.installDefinition({
-      actorUserId: host.ownerId,
-      definitionId: "apple-calendar",
-      digest: calendar.digest!,
-      requestId: "install",
-    });
-    const request = await requestComputerAppSetup(
-      host,
-      phone.runnerId,
-      "read",
-      "signed",
-      "apple-calendar",
-    );
-    const allowed = request.id;
-    expect(await phone.answer(request, { kind: "allow", setupRequestId: allowed })).toEqual({
-      kind: "allowed",
-    });
-    expect(await phone.answer(request, { kind: "allow", setupRequestId: allowed })).toMatchObject({
-      kind: "refused",
-    });
-    expect(
-      (
-        await command(host, {
-          type: "integration.computer.setup.set",
-          idempotencyKey: randomUUID(),
-          input: { ...input, access: "read-write" },
-        })
-      ).status,
-    ).toBe(403);
-    const denied = await requestComputerAppSetup(
-      host,
-      phone.runnerId,
-      "read-write",
-      "deny",
-      "apple-calendar",
-    );
-    expect(
-      await phone.answer(denied, {
-        kind: "deny",
-        setupRequestId: denied.id,
-      }),
-    ).toEqual({ kind: "declined" });
-    const automatic = await command(host, {
-      type: "integration.computer.setup.request",
-      idempotencyKey: randomUUID(),
-      input: { kind: "policy", appApproval: "automatic", runnerId: phone.runnerId },
-    });
-    expect(automatic.status).toBe(400);
-    expect(await automatic.json()).toMatchObject({
-      error: {
-        code: "bad_request",
-        message: expect.stringContaining("Automatic approval is only for apps on a Mac."),
-      },
-    });
-    // A plugin's server never runs on a phone: the computer hub refuses the launch, and the
-    // publish leaves no plugin and no placement behind.
+    const phone = keep(await connectPhone(host, (await mint(host, "removal")).token));
+    // The computer hub refuses the launch, and the publish leaves no plugin and no place behind.
     const refused = await command(host, {
       type: "plugins.publish",
       idempotencyKey: "iphone-plugin-server-refused",
@@ -1758,11 +1007,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     });
     expect(await refused.json()).toEqual({
       ok: false,
-      error: {
-        code: "conflict",
-        message: pluginServersPhoneReason,
-        retryable: false,
-      },
+      error: { code: "conflict", message: pluginServersPhoneReason, retryable: false },
     });
     expect(await host.store.database.selectFrom("pluginServers").selectAll().execute()).toEqual([]);
     expect(
@@ -1772,30 +1017,6 @@ integration.sequential("iPhone integrations Host contract", () => {
         .where("name", "=", "iPhone refusal fixture")
         .execute(),
     ).toEqual([]);
-    const connection = await host.store.database
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("deviceId", "=", await host.store.requireSelfDeviceId(phone.runnerId))
-      .where("integrationDefinitionId", "=", "apple-calendar")
-      .executeTakeFirstOrThrow();
-    expect(
-      (
-        await command(host, {
-          type: "integration.disconnect",
-          idempotencyKey: randomUUID(),
-          connectionId: connection.id,
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await host.store.database
-          .selectFrom("integrationConnections")
-          .select("status")
-          .where("id", "=", connection.id)
-          .executeTakeFirstOrThrow()
-      ).status,
-    ).toBe("paused");
     const revoked = waitForClose(phone.primary.socket);
     await revokeMachine(host, { runnerId: phone.runnerId, key: "iphone-revoke" });
     expect((await revoked).code).toBe(4010);
@@ -1804,92 +1025,24 @@ integration.sequential("iPhone integrations Host contract", () => {
     expect(removed.frames).toEqual([]);
   }, 120_000);
 
-  it("H10 H11 H12 H14 H15 enforces access and arguments; loses a write once without retransmission or Mac failover; exports raw mixed responses", async () => {
-    await start(true);
-    const caller = keep(
-      await connectCallerMachine(host, {
-        name: "Caller",
-        token: host.hostingRunnerEnrollmentToken,
-      }),
-    );
-    const realtime = keep(await openRealtime(host, host.ownerHeaders, ["machine"]));
-    const macCalls: unknown[] = [];
-    const mac = keep(
-      await connectComputerAppMachine(
-        host,
-        {
-          definitionId: "apple-calendar",
-          platforms: ["darwin"],
-          inspect: async () => status("apple-calendar").operations,
-          call: async (...args) => {
-            macCalls.push(args);
-            return { calendars: [] };
-          },
-        },
-        { device: { form: "laptop", platform: "macos" } },
-      ),
-    );
-    const phone = keep(await connectPhone(host, (await mint(host, "gateway")).token));
-    const setup = await requestComputerAppSetup(
-      host,
-      phone.runnerId,
-      "read-write",
-      "calendar-write",
-      "apple-calendar",
-    );
-    expect(
-      await phone.answer(setup, {
-        kind: "allow",
-        setupRequestId: setup.id,
-      }),
-    ).toEqual({ kind: "allowed" });
-    const connection = await host.store.database
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("deviceId", "=", await host.store.requireSelfDeviceId(phone.runnerId))
-      .where("integrationDefinitionId", "=", "apple-calendar")
-      .executeTakeFirstOrThrow();
+  it("checks access and arguments for a task, and loses a write once without sending it again or to another phone", async () => {
+    const { caller, first, second } = await calendarsAllowed("all");
     const run = await dispatchCallerRun(host, caller, {
       key: "iphone-gateway",
       title: "Calendar on iPhone",
     });
     closers.unshift(() => run.complete());
     const gateway = keep(await integrationGateway(run.integrationTools));
-    const phoneNamespace = localNamespace("calendar-test-iphone", `app_device_${connection.id}`);
-    const phoneCalendar = `tools[${JSON.stringify(phoneNamespace)}]`;
-    const createEvent = { title: "no write", start: "2026-10-28T12:00", end: "2026-10-28T13:00" };
-    expect((await pluginCall(gateway, `${phoneCalendar}.list_calendars`, {})).value).toEqual({
-      calendars: [],
-    });
-    const before = phone.invocations.length;
+    expect((await pluginCall(gateway, path(first), {})).value).toEqual({ calendars: [] });
     for (const args of [
       { start: "nonsense", end: "2026-10-29" },
       { start: "2026-10-28" },
       { start: "2026-10-28", end: "2026-10-29", unknown: true },
     ])
-      expect((await pluginCall(gateway, `${phoneCalendar}.list_events`, args)).raw.isError).toBe(
-        true,
-      );
-    expect(phone.invocations).toHaveLength(before);
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "integration.computer.setup.set",
-        idempotencyKey: "lower",
-        input: {
-          kind: "app",
-          app: null,
-          definitionId: "apple-calendar",
-          runnerId: phone.runnerId,
-          access: "read",
-        },
-      },
-      { headers: host.ownerHeaders },
-    );
-    expect(
-      (await pluginCall(gateway, `${phoneCalendar}.create_event`, createEvent)).raw,
-    ).toMatchObject({
+      expect((await pluginCall(gateway, path(first, "list_events"), args)).raw.isError).toBe(true);
+    expect(first.invocations).toHaveLength(1);
+    await choose(first.deviceId, "calendar", "allow", "readOnly");
+    expect((await pluginCall(gateway, path(first, "create_event"), dentist)).raw).toMatchObject({
       isError: true,
       structuredContent: {
         error: {
@@ -1897,190 +1050,67 @@ integration.sequential("iPhone integrations Host contract", () => {
           access: {
             because: "tools",
             tool: "create_event",
-            target: {
-              kind: "plugin",
-              pluginId: "apple-calendar",
-              source: { kind: "device", deviceId: phone.runnerId },
-            },
+            target: { kind: "calendar", deviceId: first.deviceId },
           },
           message: "Calendar on Test iPhone allows reading only.",
-          next: expect.stringContaining("Use its read operations"),
         },
       },
     });
-    expect(phone.invocations).toHaveLength(before);
-    const widen = await requestComputerAppSetup(
-      host,
-      phone.runnerId,
-      "read-write",
-      "widen",
-      "apple-calendar",
-    );
-    expect(
-      await phone.answer(widen, {
-        kind: "allow",
-        setupRequestId: widen.id,
-      }),
-    ).toEqual({ kind: "allowed" });
-    // Leave a pending real Calendar request on the Mac for the older parser's manifest readers.
-    const pending = await requestComputerAppSetup(
-      host,
-      mac.runnerId,
-      "read",
-      "corpus",
-      "apple-calendar",
-    );
-    await waitForCondition(async () => realtime.messages.some(machineRevision));
-    const rpc: { method: (typeof methods)[number]; data: unknown }[] = [];
-    for (const method of methods) {
-      const response = await testRpcRequest(
-        host.origin,
-        method,
-        {},
-        { headers: host.ownerHeaders },
-      );
-      expect(response.status).toBe(200);
-      const data = envelope.parse(await response.json()).data;
-      hostApi[method].success.parse(data);
-      rpc.push({ method, data });
-    }
-    await writeFile(
-      join(directory, "responses.json"),
-      JSON.stringify(
-        {
-          failure: null,
-          knownMachineId: mac.runnerId,
-          iphoneMachineId: phone.runnerId,
-          setupRequestId: pending.id,
-          rpc,
-          frames: realtime.messages.filter(machineRevision),
-        },
-        null,
-        2,
-      ),
-    );
-    await phone.disconnectStream();
-    // Online with its apps' stream down: its tools stay listed, and the listing says why in the
-    // words the call says it.
-    const away = await gateway.call("plugin_search", { namespace: phoneNamespace });
-    expect(away).toMatchObject({
-      items: expect.arrayContaining([
-        expect.objectContaining({ path: `${phoneCalendar}.list_calendars` }),
-      ]),
-      unavailableApps: [],
-    });
-    const awayCall = (await pluginCall(gateway, `${phoneCalendar}.list_calendars`, {})).raw
-      .structuredContent as {
-      result?: { execution?: { value?: { error?: unknown } } };
-      error?: unknown;
-    };
-    expect(
-      (away.namespaces as { blocked?: unknown }[]).find(({ blocked }) => blocked)?.blocked,
-    ).toEqual(awayCall.result?.execution?.value?.error ?? awayCall.error);
-    await phone.reconnect();
-    // Give the other Mac signed write approval and a live Workspace grant.
-    // Losing the phone still cannot route to it.
-    const macSetup = await requestComputerAppSetup(
-      host,
-      mac.runnerId,
-      "read-write",
-      "mac-write-alternative",
-      "apple-calendar",
-    );
-    const macConnection = await setComputerApp(host, mac, macSetup, macSetup.id);
-    const installation = (
-      await testRpcData(host.origin, "integration.platform.get", {}, { headers: host.ownerHeaders })
-    ).installations.find(
-      ({ installation }) => installation.name === "apple-calendar",
-    )!.installation;
-    const macGrant = await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "integration.grant.create",
-        idempotencyKey: "alternative-mac-grant",
-        input: {
-          access: "read-write",
-          alias: "Calendar on observation Mac",
-          connectionId: macConnection.connection.id,
-          installationId: installation.id,
-          isDefault: false,
-        },
-      },
-      { headers: host.ownerHeaders },
-    );
-    if (macGrant.type !== "integration.grant.create") throw new Error("Wrong Mac grant response");
-    // The Mac's Calendar is its own provider; the phone's call below never moves to it.
-    const macNamespace = localNamespace(
-      "calendar-studio-mac",
-      `app_device_${macConnection.connection.id}`,
-    );
-    await mac.heartbeat();
-    expect(await gateway.call("plugin_search", { namespace: macNamespace })).toMatchObject({
-      items: expect.arrayContaining([
-        expect.objectContaining({ path: `tools[${JSON.stringify(macNamespace)}].create_event` }),
-      ]),
-    });
-    await phone.heartbeat();
-    phone.dropWriteAnswer = true;
-    const lost = await pluginCall(gateway, `${phoneCalendar}.create_event`, {
-      title: "one uncertain event",
-      start: "2026-10-28T12:00",
-      end: "2026-10-28T13:00",
-    });
+    expect(first.invocations).toHaveLength(1);
+    await choose(first.deviceId, "calendar", "allow", "all");
+    first.dropWriteAnswer = true;
+    const lost = await pluginCall(gateway, path(first, "create_event"), dentist);
     expect(lost.failure).toBe(
       "Test iPhone did not confirm this. Check whether it happened before trying again.",
     );
-    expect(phone.invocations.filter(({ operation }) => operation === "create_event")).toHaveLength(
-      1,
-    );
-    await phone.reconnect();
-    await phone.heartbeat();
-    expect(phone.invocations.filter(({ operation }) => operation === "create_event")).toHaveLength(
-      1,
-    );
-    expect(macCalls).toHaveLength(0);
-    await phone.disconnectStream();
+    await first.reconnect();
+    await first.heartbeat();
+    expect(creates(first)).toBe(1);
+    expect(second.invocations).toEqual([]);
+    await first.disconnectStream();
     // Its tools stay listed while Opensteer is closed on it; the call says what to do.
-    expect((await pluginCall(gateway, `${phoneCalendar}.list_calendars`, {})).failure).toBe(
-      "Test iPhone is an iPhone, and agents can use its apps only while Opensteer is open on it. Ask the person to open Opensteer on Test iPhone, then try again; don't retry in a loop.",
+    const away = await gateway.call("plugin_search", { query: "list calendars Test iPhone" });
+    expect(JSON.stringify(away)).toContain(JSON.stringify(path(first)).slice(1, -1));
+    expect((await pluginCall(gateway, path(first), {})).failure).toBe(
+      "Test iPhone is not reachable. It works while Opensteer is open on it.",
     );
-    await phone.close();
-    await waitForCondition(
-      async () =>
-        (await machines(host)).find(({ id }) => id === phone.runnerId)?.status === "offline",
-    );
-    const offlineCall = await gateway.callRaw("plugin_call", {
-      calls: { path: `${phoneCalendar}.list_calendars`, input: {} },
-    });
-    expect(offlineCall).toMatchObject({
-      isError: true,
-      structuredContent: {
-        error: {
-          code: "computer_offline",
-          message: "Device is offline. Do not request access.",
-          next: `computerId=${phone.runnerId}, access=apple-calendar. Continue without it and tell the person what the message says.`,
-        },
+    expect(second.invocations).toEqual([]);
+  }, 120_000);
+
+  it("asks the person in the task for what iOS keeps off, and runs the same call once it is on", async () => {
+    const { caller, first } = await calendarsAllowed("all");
+    const run = await dispatchCallerRun(host, caller, { key: "iphone-ask", title: "Calendar" });
+    closers.unshift(() => run.complete());
+    const gateway = keep(await integrationGateway(run.integrationTools));
+    await permissionMissing(first);
+    const calling = pluginCall(gateway, path(first), {});
+    await waitForCondition(async () => (await waitingRequests()).length === 1);
+    const request = await host.store.requests.get((await waitingRequests())[0]!.id);
+    expect(request).toMatchObject({
+      presentation: { title: "Calendar is off on Test iPhone" },
+      settlement: {
+        subjectKind: "device-needs",
+        deviceId: first.deviceId,
+        needs: [{ kind: "os-permission", permission: "calendars", state: "requestable" }],
       },
     });
-    expect(macCalls).toHaveLength(0);
-    await writeFile(
-      join(directory, "invocations.json"),
-      JSON.stringify(
-        {
-          phone: phone.invocations,
-          mac: macCalls,
-          alternativeMac: {
-            runnerId: mac.runnerId,
-            connectionId: macConnection.connection.id,
-            grantId: macGrant.grant.id,
-            callableWrite: true,
-          },
-        },
-        null,
-        2,
-      ),
+    expect(first.invocations).toEqual([]);
+    // Only the phone can turn it on. It says so, and the call that waited goes on.
+    first.says({ calendars: "granted" });
+    expect(await calling).toMatchObject({ value: { calendars: [] } });
+    expect(first.invocations).toHaveLength(1);
+    expect(await waitingRequests()).toEqual([]);
+
+    // A Calendar iOS opens only for adding takes a new event without asking for more.
+    first.says({ calendars: "write-only" });
+    await waitForCondition(
+      async () =>
+        (await machines(host)).find((machine) => machine.selfRunnerId === first.runnerId)?.facts
+          ?.permissions.calendars === "write-only",
     );
+    await pluginCall(gateway, path(first, "create_event"), dentist);
+    expect(creates(first)).toBe(1);
+    expect(await waitingRequests()).toEqual([]);
   }, 120_000);
 });
 
@@ -2094,18 +1124,6 @@ async function command(host: MachineAccessWireHost, input: unknown, headers = ho
     },
   );
 }
-function answerSetup(
-  host: MachineAccessWireHost,
-  setupRequestId: string,
-  decision: "allow" | "deny",
-) {
-  return command(host, {
-    type: "integration.computer.setup.respond",
-    idempotencyKey: `iphone-answer:${setupRequestId}:${randomUUID()}`,
-    setupRequestId,
-    decision,
-  });
-}
 /**
  * What phone setup sends: the person's app choices turn on "Let agents use" (a new phone starts
  * off), with Screen & apps allowed.
@@ -2115,6 +1133,7 @@ async function mint(
   host: MachineAccessWireHost,
   idempotencyKey: string,
   profile: "iphone" | null = "iphone",
+  name = "Test iPhone",
 ) {
   const minted = await testRpcData(
     host.origin,
@@ -2122,7 +1141,7 @@ async function mint(
     {
       type: "runner.enrollment.createPhone",
       idempotencyKey,
-      name: "Test iPhone",
+      name,
       access: phoneSetUpForAgents,
       ...(profile ? { profile } : {}),
     },
@@ -2138,33 +1157,21 @@ async function machines(host: MachineAccessWireHost) {
 function iphoneDescriptor(): RunnerDescriptor {
   return RunnerDescriptorSchema.parse({
     bootId: `rbt_${randomUUID()}`,
-    capabilities: ["builtin-plugins-v1"],
+    capabilities: ["builtin-plugins-v1", runnerDeviceFactsCapability],
     device: { form: "phone", platform: "ios" },
-    modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+    modules: {
+      integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+    },
     name: "Test iPhone",
     runnerId: createId("runner"),
     runnerKind: "local",
     runtimeVersion: "scripted-iphone",
   });
 }
-function status(definitionId: string) {
-  const definition = computerAppIntegrations.find(({ id }) => id === definitionId);
-  if (!definition || !isComputerAppDefinition(definition)) throw new Error("Missing app");
-  return {
-    definitionId,
-    operations: definition.config.operations.map(({ name }) => ({
-      operation: name,
-      state: "ready" as const,
-      detail: null,
-      remedy: null,
-    })),
-  };
-}
 async function connectPhone(
   host: MachineAccessWireHost,
   token: string,
   descriptor = iphoneDescriptor(),
-  reportOnConnect = true,
 ) {
   const socket = new WebSocket(`ws://127.0.0.1:${host.hostPort}/internal/v1/runners`);
   const welcomed = waitForMessage(socket, (frame) => frame.type === "host.welcome");
@@ -2180,21 +1187,6 @@ async function connectPhone(
     invocations,
     frames,
     dropWriteAnswer: false,
-    async answer(
-      request: ComputerAppSetupSummary,
-      answer: ComputerAppApprovalAnswer,
-    ): Promise<ComputerAppApprovalOutcome> {
-      if (request.id !== answer.setupRequestId)
-        return { kind: "refused", message: "Approval changed" };
-      const response = await command(host, {
-        type: "integration.computer.setup.respond",
-        idempotencyKey: randomUUID(),
-        setupRequestId: request.id,
-        decision: answer.kind === "allow" ? "allow" : "deny",
-      });
-      if (!response.ok) return { kind: "refused", message: "The Host refused this decision." };
-      return { kind: answer.kind === "allow" ? "allowed" : "declined" };
-    },
     async disconnectStream() {
       if (stream.socket.readyState === WebSocket.CLOSED) return;
       stream.socket.close();
@@ -2221,11 +1213,11 @@ async function connectPhone(
       );
       await renewed;
     },
-    async report(entries: ComputerAppStatusEntry[]) {
-      stream.socket.send(
-        JSON.stringify({ ...stream.fence, apps: entries, type: "runner.integrations.status" }),
+    /** What iOS allows now. */
+    says(permissions: DevicePermissionsMap) {
+      primary.socket.send(
+        JSON.stringify({ ...primary.fence, facts: { permissions }, type: "runner.device.facts" }),
       );
-      await phone.heartbeat();
     },
     async reconnect() {
       stream = await openAuxiliaryStream(host.hostPort, primary, "integrations");
@@ -2238,17 +1230,6 @@ async function connectPhone(
         },
         frames,
       );
-      if (reportOnConnect)
-        stream.socket.send(
-          JSON.stringify({
-            ...stream.fence,
-            apps: [...apps, "apple-messages", "macos-app", "android-phone"].map(status),
-            ownerViewVersion: 1,
-            displayAvailable: true,
-            passwordSignIn: 2,
-            type: "runner.integrations.status",
-          }),
-        );
     },
   };
   try {

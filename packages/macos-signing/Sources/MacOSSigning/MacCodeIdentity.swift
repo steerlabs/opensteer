@@ -22,15 +22,35 @@ public enum MacCodeIdentity {
   }
 
   /// Public for fixture identities in host-safe tests; production passes ownTeamId().
-  public static func requirement(teamId: String?, identifiers: [String]) -> String? {
-    guard let teamId, validTeam(teamId), !identifiers.isEmpty,
-      identifiers.allSatisfy({ $0.range(of: "^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$", options: .regularExpression) != nil })
+  /// `minimumVersion` is the oldest `CFBundleShortVersionString` that satisfies it, compared as
+  /// numbers; `build` is the one `CFBundleVersion` that does.
+  public static func requirement(
+    teamId: String?, identifiers: [String], minimumVersion: String? = nil, build: String? = nil
+  ) -> String? {
+    guard let teamId, validTeam(teamId),
+      let code = named(identifiers, minimumVersion: minimumVersion, build: build)
     else { return nil }
-    let peers = identifiers.map { "identifier \"\($0)\"" }.joined(separator: " or ")
     return "anchor apple generic "
       + "and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ "
       + "and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ "
-      + "and certificate leaf[subject.OU] = \"\(teamId)\" and (\(peers))"
+      + "and certificate leaf[subject.OU] = \"\(teamId)\" and \(code)"
+  }
+
+  /// The same of code whoever signed it, which is all a development build can ask.
+  public static func named(
+    _ identifiers: [String], minimumVersion: String? = nil, build: String? = nil
+  ) -> String? {
+    guard !identifiers.isEmpty,
+      identifiers.allSatisfy({ $0.range(of: "^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$", options: .regularExpression) != nil })
+    else { return nil }
+    if let minimumVersion,
+      minimumVersion.range(of: "^[0-9]+(?:\\.[0-9]+)*$", options: .regularExpression) == nil
+    { return nil }
+    if let build, build.range(of: "^[0-9]+$", options: .regularExpression) == nil { return nil }
+    let version = (minimumVersion.map { " and info [CFBundleShortVersionString] >= \"\($0)\"" } ?? "")
+      + (build.map { " and info [CFBundleVersion] = \"\($0)\"" } ?? "")
+    let peers = identifiers.map { "identifier \"\($0)\"" }.joined(separator: " or ")
+    return "(\(peers))\(version)"
   }
 
   private static func validTeam(_ team: String) -> Bool {

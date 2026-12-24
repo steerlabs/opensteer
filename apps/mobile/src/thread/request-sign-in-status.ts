@@ -102,7 +102,6 @@ export function signInStatus(input: {
   readonly availability: ChromeSignInAvailability | null;
   readonly error: string | null;
   readonly site: string;
-  readonly supportsSkip?: boolean;
 }): {
   /** What happens next; one that names the site comes as parts too. */
   readonly detail: readonly SentencePart[] | null;
@@ -111,17 +110,13 @@ export function signInStatus(input: {
   readonly title: string | readonly SentencePart[];
   readonly tone: DotTone;
 } {
-  const { availability, site, supportsSkip = false } = input;
+  const { availability, site } = input;
   const domain = browserSiteLabel(site);
   if (input.allowed !== null) {
     if (availability?.kind === "problem" && availability.problem !== "chrome-offline") {
       const copy = signInCopy(availability.problem, site, availability.sourceName);
       return {
-        detail: supportsSkip
-          ? fixThen(copy, "Or sign in another way.")
-          : copy.fixParts === null
-            ? null
-            : sentenceOf(copy.fixParts),
+        detail: fixThen(copy, "Or sign in another way."),
         live: false,
         title: copyTitle(copy),
         tone: "red",
@@ -136,7 +131,7 @@ export function signInStatus(input: {
     if (allowedChoice && !allowedChoice.online && allowedChoice.reconnectReason) {
       return {
         detail: [
-          `${browserSourceReconnectReasonText(allowedChoice.reconnectReason)}. Reconnect it on your computer${supportsSkip ? ", or sign in another way." : "."}`,
+          `${browserSourceReconnectReasonText(allowedChoice.reconnectReason)}. Reconnect it on your computer, or sign in another way.`,
         ],
         live: false,
         title: `${allowedChoice.name} needs to reconnect`,
@@ -144,11 +139,7 @@ export function signInStatus(input: {
       };
     }
     return {
-      detail: supportsSkip
-        ? fixThen(offline, "Or sign in another way.")
-        : offline.fixParts === null
-          ? null
-          : sentenceOf(offline.fixParts),
+      detail: fixThen(offline, "Or sign in another way."),
       live: false,
       title: `Allowed · ${name ?? "Browser"} isn’t connected`,
       tone: "amber",
@@ -181,7 +172,7 @@ export function signInStatus(input: {
         if (single?.reconnectReason) {
           return {
             detail: [
-              `${browserSourceReconnectReasonText(single.reconnectReason)}. Reconnect it on your computer${supportsSkip ? ", or sign in another way." : "."}`,
+              `${browserSourceReconnectReasonText(single.reconnectReason)}. Reconnect it on your computer, or sign in another way.`,
             ],
             live: false,
             title: `${single.name} needs to reconnect`,
@@ -191,11 +182,7 @@ export function signInStatus(input: {
         const copy = signInCopy("chrome-offline", site, single?.name ?? null);
         const seen = browserSourceLastSeenText(single?.lastSeenAt);
         return {
-          detail: supportsSkip
-            ? fixThen(copy, "Or sign in another way.")
-            : copy.fixParts === null
-              ? null
-              : sentenceOf(copy.fixParts),
+          detail: fixThen(copy, "Or sign in another way."),
           live: false,
           title: seen ? [...copyTitle(copy), ` · ${seen}`] : copyTitle(copy),
           tone: "amber",

@@ -1,42 +1,19 @@
-import { setPhoneDisplayAccess, setPhoneUseAccess } from "../integrations/computer-use.js";
-import {
-  answerDeviceAccessRequest,
-  applyDeviceAccess,
-} from "../computers/device-access-request.js";
-import { devicesView } from "../computers/devices.js";
+import { setKeepAwake } from "../computers/device-setup.js";
+import { deviceChoice, devicesView } from "../computers/devices.js";
+import { mockRuleRequest } from "./mock-access.js";
+import { mockMacBookDeviceId, mockMainDeviceId } from "./mock-device-ids.js";
 import { expect, it } from "vitest";
-import { computerTargetId } from "../host/device-projection.js";
 import { DeviceIdSchema, RunnerIdSchema, createId } from "@opensteer/core";
 import { mockAgentPhoneAccessRequest, MockHostClient } from "./mock-host-client.js";
-import { deviceAccess, type DevicePolicyCapability } from "@opensteer/protocol";
 
-it("preserves disabled switches when a legacy editor saves folders", async () => {
-  const client = new MockHostClient({ latencyMs: 0 });
-  try {
-    const machine = client
-      .getSnapshot()
-      .machines.find((entry) => entry.access && entry.ownership === "mine")!;
-    const access = machine.access!;
-    await client.updateMachineAccess({
-      runnerId: machine.id,
-      expectedRevision: access.revision,
-      policy: { ...access.policy, browser: false, apps: false },
-    });
-    const { browser: _browser, apps: _apps, ...legacy } = access.policy;
-    await client.updateMachineAccess({
-      runnerId: machine.id,
-      expectedRevision: access.revision + 1,
-      policy: legacy,
-    });
-    expect(
-      client.getSnapshot().machines.find((entry) => entry.id === machine.id)?.access?.policy,
-    ).toMatchObject({ browser: false, apps: false });
-  } finally {
-    client.dispose();
-  }
-});
+const machine = (client: MockHostClient, id: string) =>
+  client.getSnapshot().machines.find((entry) => entry.id === id)!;
+const screenRule = async (client: MockHostClient, id: string) =>
+  (await client.getAccess()).devices
+    .find(({ deviceId }) => deviceId === id)
+    ?.features.find(({ kind }) => kind === "screen")?.decision;
 it("lists each seeded device once, and an older phone app's session under Also signed in", async () => {
-  const client = new MockHostClient({ latencyMs: 0, devices: "seeded" });
+  const client = new MockHostClient({ latencyMs: 0 });
   try {
     const sessions = await client.rpc["sessions.list"]({});
     if (!sessions.ok) throw new Error(sessions.error.message);
@@ -90,112 +67,6 @@ it("binds a session idempotently and refuses a different device", async () => {
   }
 });
 
-it.each(["fulfilled", "declined"] as const)(
-  "answers device access with %s through the shared client",
-  async (decision) => {
-    const client = new MockHostClient({ latencyMs: 0, devices: "seeded" });
-    try {
-      const request = client
-        .getSnapshot()
-        .waitingRequests.map((entry) => entry.request)
-        .find((entry) => entry.payload.kind === "device.access")!;
-      if (request.payload.kind !== "device.access")
-        throw new Error("Expected device access fixture");
-      const { machineId, access } = request.payload;
-      const machine = client.getSnapshot().machines.find((entry) => entry.id === machineId)!;
-      const before = machine.access!;
-      const result = await answerDeviceAccessRequest(client, request, decision);
-      expect(
-        Object.values(client.getSnapshot().requests)
-          .flat()
-          .find((entry) => entry.id === request.id),
-      ).toBeUndefined();
-      const after = client.getSnapshot().machines.find((entry) => entry.id === machineId)!.access!;
-      if (decision === "fulfilled") {
-        expect(result).toMatchObject({ outcome: "updated" });
-        expect(after.revision).toBe(before.revision + 1);
-        expect(deviceAccess(after.policy)[access as DevicePolicyCapability]).toBe(true);
-      } else expect(after).toEqual(before);
-    } finally {
-      client.dispose();
-    }
-  },
-);
-
-it("turns Files on while preserving saved folders, commands and forwarding", async () => {
-  const seed = new MockHostClient({ latencyMs: 0, devices: "seeded" });
-  const original = Object.values(seed.getSnapshot().requests)
-    .flat()
-    .find((entry) => entry.payload.kind === "device.access")!;
-  seed.dispose();
-  if (original.payload.kind !== "device.access") throw new Error("Expected device access fixture");
-  const request = { ...original, payload: { ...original.payload, access: "files" as const } };
-  const client = new MockHostClient({ latencyMs: 0, pendingRequests: [request] });
-  try {
-    const machine = client
-      .getSnapshot()
-      .machines.find((entry) => entry.id === request.payload.machineId)!;
-    await client.updateMachineAccess({
-      runnerId: machine.id,
-      expectedRevision: machine.access!.revision,
-      policy: {
-        ...machine.access!.policy,
-        reach: "nobody",
-        commands: false,
-        forwarding: false,
-        shares: [{ path: "/tmp/project", mode: "read" }],
-      },
-    });
-    const before = client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!
-      .policy;
-    const reviewed = client
-      .getSnapshot()
-      .waitingRequests.find(({ request: entry }) => entry.id === request.id);
-    await answerDeviceAccessRequest(client, reviewed!.request, "fulfilled");
-    expect(
-      client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!.policy,
-    ).toEqual({ ...before, reach: "owner" });
-    expect(
-      Object.values(client.getSnapshot().requests)
-        .flat()
-        .find((entry) => entry.id === request.id),
-    ).toBeUndefined();
-  } finally {
-    client.dispose();
-  }
-});
-
-it("retains new shell defaults underneath an initially off Files switch", async () => {
-  const client = new MockHostClient({ latencyMs: 0 });
-  try {
-    const enrollment = await client.dispatch({
-      type: "runner.enrollment.createLocal",
-      name: "Laptop",
-      allowedModules: ["browser", "integrations", "messaging", "shell"],
-      access: { browser: true, apps: true, files: false },
-      idempotencyKey: crypto.randomUUID(),
-    });
-    if (enrollment.type !== "runner.enrollment.createLocal") throw new Error("Expected enrollment");
-    const runnerId = client.connectLocalRunner(enrollment.token);
-    const machine = client.getSnapshot().machines.find(({ id }) => id === runnerId)!;
-    expect(machine.access!.policy).toMatchObject({
-      reach: "nobody",
-      commands: true,
-      forwarding: true,
-    });
-    await client.updateMachineAccess({
-      runnerId: machine.id,
-      expectedRevision: 1,
-      policy: { ...machine.access!.policy, reach: "owner" },
-    });
-    expect(
-      client.getSnapshot().machines.find(({ id }) => id === machine.id)!.access!.policy,
-    ).toMatchObject({ reach: "owner", commands: true, forwarding: true });
-  } finally {
-    client.dispose();
-  }
-});
-
 it("projects lifecycle: temporary on ephemeral local enrollments before and after connect", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
   try {
@@ -233,135 +104,6 @@ it("projects lifecycle: temporary on ephemeral local enrollments before and afte
     expect(
       client.getSnapshot().machines.find(({ id }) => id === permRunnerId)?.lifecycle,
     ).toBeUndefined();
-  } finally {
-    client.dispose();
-  }
-});
-
-it("cancels pending device Requests atomically with removal as resource-deleted", async () => {
-  const client = new MockHostClient({ latencyMs: 0, devices: "seeded" });
-  try {
-    const request = Object.values(client.getSnapshot().requests)
-      .flat()
-      .find(({ kind }) => kind === "device.access")!;
-    if (request.payload.kind !== "device.access") throw new Error("Expected device Request");
-    const machineId = request.payload.machineId;
-    const beforeCount = client
-      .getSnapshot()
-      .threads.find(({ id }) => id === request.originatingThreadId)!.pendingRequests;
-    const observed: boolean[] = [];
-    const stop = client.subscribe(() => {
-      const snapshot = client.getSnapshot();
-      observed.push(
-        snapshot.machines.some(({ id }) => id === machineId) ||
-          !Object.values(snapshot.requests)
-            .flat()
-            .some(({ id }) => id === request.id),
-      );
-    });
-    await client.dispatch({
-      type: "machine.revoke",
-      machineId,
-      idempotencyKey: crypto.randomUUID(),
-    });
-    stop();
-    const snapshot = client.getSnapshot();
-    expect(snapshot.machines.some(({ id }) => id === machineId)).toBe(false);
-    expect(
-      Object.values(snapshot.requests)
-        .flat()
-        .some(({ id }) => id === request.id),
-    ).toBe(false);
-    expect(snapshot.transcripts[request.originatingThreadId!]).toContainEqual(
-      expect.objectContaining({
-        kind: "request",
-        requestId: request.id,
-        outcome: "Cancelled · resource-deleted",
-      }),
-    );
-    expect(observed.every(Boolean)).toBe(true);
-    expect(
-      snapshot.threads.find(({ id }) => id === request.originatingThreadId)?.pendingRequests,
-    ).toBe(beforeCount - 1);
-  } finally {
-    client.dispose();
-  }
-});
-
-it("applies a retried setup's choices to a device an earlier enrollment already joined", async () => {
-  const client = new MockHostClient({ latencyMs: 0 });
-  try {
-    const machine = client
-      .getSnapshot()
-      .machines.find((entry) => entry.access && entry.ownership === "mine")!;
-    await client.updateMachineAccess({
-      runnerId: machine.id,
-      expectedRevision: machine.access!.revision,
-      policy: {
-        ...machine.access!.policy,
-        browser: true,
-        apps: true,
-        reach: "owner",
-        commands: false,
-        forwarding: false,
-        shares: [{ path: "/tmp/project", mode: "read" }],
-      },
-    });
-    const joined = client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!;
-    const chosen = { browser: false, apps: true, files: false };
-    await expect(applyDeviceAccess(client, machine.id, chosen)).resolves.toEqual({
-      use: true,
-      ...chosen,
-      commands: false,
-      agents: true,
-    });
-    const applied = client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!;
-    expect(applied.policy).toEqual({
-      ...joined.policy,
-      use: true,
-      browser: false,
-      reach: "nobody",
-    });
-    await applyDeviceAccess(client, machine.id, chosen);
-    expect(
-      client.getSnapshot().machines.find((entry) => entry.id === machine.id)!.access!.revision,
-    ).toBe(applied.revision);
-  } finally {
-    client.dispose();
-  }
-});
-
-it("only narrows a device a retried setup finds already on, and opens one that is off whole", async () => {
-  const client = new MockHostClient({ latencyMs: 0 });
-  try {
-    const id = client
-      .getSnapshot()
-      .machines.find((entry) => entry.access && entry.ownership === "mine")!.id;
-    const access = () => client.getSnapshot().machines.find((entry) => entry.id === id)!.access!;
-    const set = (policy: object) =>
-      client.updateMachineAccess({
-        runnerId: id,
-        expectedRevision: access().revision,
-        policy: { ...access().policy, ...policy },
-      });
-    const all = { browser: true, apps: true, files: true };
-    // Files were turned off in Devices, and the device left on.
-    await set({ use: true, browser: true, apps: true, reach: "nobody", commands: false });
-    const { revision } = access();
-    await expect(applyDeviceAccess(client, id, all)).resolves.toMatchObject({
-      use: true,
-      apps: true,
-      files: false,
-    });
-    expect(access().revision).toBe(revision);
-    await expect(applyDeviceAccess(client, id, { ...all, apps: false })).resolves.toMatchObject({
-      use: true,
-      browser: true,
-      apps: false,
-      files: false,
-    });
-    await set({ use: false });
-    await expect(applyDeviceAccess(client, id, all)).resolves.toMatchObject({ use: true, ...all });
   } finally {
     client.dispose();
   }
@@ -444,16 +186,7 @@ it("attaches without granting access and detaches the phone when its Mac is remo
         idempotencyKey: "new-phone",
       }),
     ).toEqual(added);
-    expect(
-      client.getSnapshot().machines.find(({ id }) => id === added.deviceId)?.access?.policy.apps,
-    ).toBe(false);
-    const dashboard = await client.rpc["integrations.get"]({});
-    expect(
-      dashboard.ok &&
-        dashboard.data.connections.some(
-          ({ computer }) => computerTargetId(computer) === added.deviceId,
-        ),
-    ).toBe(false);
+    expect(await screenRule(client, added.deviceId)).toBe("ask");
     await client.dispatch({
       type: "machine.revoke",
       machineId: driver.runnerId,
@@ -550,64 +283,6 @@ it("pairs a second Mac onto an existing iPhone, enforces identityHash, and detac
   }
 });
 
-it("approves the phone Device without granting anything on its driver Mac", async () => {
-  const client = new MockHostClient({ latencyMs: 0 });
-  try {
-    const phone = client
-      .getSnapshot()
-      .machines.find((machine) => machine.phoneDisplay?.definitionId === "iphone-screen")!;
-    const mac = client
-      .getSnapshot()
-      .machines.find(({ id }) => id === phone.phoneDisplay!.driver!.runnerId)!;
-    await setPhoneUseAccess(client, phone, "read");
-    const dashboard = await client.rpc["integrations.get"]({});
-    if (!dashboard.ok) throw new Error(dashboard.error.message);
-    expect(
-      dashboard.data.connections.find(({ computer }) => computerTargetId(computer) === phone.id)
-        ?.computer?.access,
-    ).toBe("read");
-    expect(client.getSnapshot().machines.find(({ id }) => id === mac.id)).toEqual(mac);
-    expect(
-      client.getSnapshot().machines.find(({ id }) => id === phone.id)?.phoneDisplay?.input.state,
-    ).toBe("disabled");
-    const current = client.getSnapshot().machines.find(({ id }) => id === phone.id)!;
-    await client.updateMachineAccess({
-      deviceId: phone.id,
-      expectedRevision: current.access!.revision,
-      policy: { ...current.access!.policy, apps: false },
-    });
-    expect(
-      client.getSnapshot().machines.find(({ id }) => id === phone.id)?.phoneDisplay?.control,
-    ).toEqual({ state: "disabled", reason: { kind: "access-off" } });
-    // Allowing the screen turns the phone's apps switch back on with it, as the Home does.
-    await setPhoneUseAccess(client, current, "read-write");
-    const allowed = client.getSnapshot().machines.find(({ id }) => id === phone.id)!;
-    expect(allowed.access?.policy.apps).toBe(true);
-    expect(allowed.phoneDisplay).toMatchObject({
-      control: { state: "ready" },
-      view: { state: "ready" },
-      input: { state: "ready" },
-    });
-  } finally {
-    client.dispose();
-  }
-});
-
-it("keeps canonical phone approvals working for the Android self Device", async () => {
-  const client = new MockHostClient({ latencyMs: 0 });
-  try {
-    const phone = client.getSnapshot().machines.find((machine) => machine.kind === "agent-phone")!;
-    await setPhoneUseAccess(client, phone, "read");
-    const dashboard = await client.rpc["integrations.get"]({});
-    if (!dashboard.ok) throw new Error(dashboard.error.message);
-    expect(
-      dashboard.data.connections.find(({ computer }) => computerTargetId(computer) === phone.id),
-    ).toMatchObject({ definitionId: "android-phone", computer: { access: "read" } });
-  } finally {
-    client.dispose();
-  }
-});
-
 it("opens a screen-only iPhone as its own tab, while refusing it as a browser location", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
   try {
@@ -638,77 +313,125 @@ it("opens a screen-only iPhone as its own tab, while refusing it as a browser lo
   }
 });
 
-it("settles an iPhone screen Request against that Device without changing its Mac", async () => {
-  const deviceId = DeviceIdSchema.parse("dev_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
-  if (mockAgentPhoneAccessRequest.payload.kind !== "computer.app.access")
-    throw new Error("Expected phone Request");
-  const request = {
-    ...mockAgentPhoneAccessRequest,
-    payload: {
-      ...mockAgentPhoneAccessRequest.payload,
-      definitionId: "iphone-screen" as const,
-      deviceId,
-    },
-  };
-  const client = new MockHostClient({ latencyMs: 0, pendingRequests: [request] });
+it("starts a new computer off, and carries what the person then chooses onto its row", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
   try {
-    const phone = client.getSnapshot().machines.find(({ id }) => id === deviceId)!;
-    const mac = client
-      .getSnapshot()
-      .machines.find(({ id }) => id === phone.phoneDisplay?.driver?.runnerId)!;
-    await setPhoneDisplayAccess(client, {
-      access: "read-write",
-      definitionId: "iphone-screen",
-      deviceId,
+    const enrollment = await client.dispatch({
+      type: "runner.enrollment.createLocal",
+      name: "Laptop",
+      allowedModules: ["browser", "integrations", "messaging", "shell"],
+      access: { browser: true, apps: true, files: false },
+      idempotencyKey: crypto.randomUUID(),
     });
-    expect(client.getSnapshot().requests[request.originatingThreadId!]).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: request.id })]),
-    );
-    expect(client.getSnapshot().transcripts[request.originatingThreadId!]).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ requestId: request.id, outcome: "Allowed" }),
-      ]),
-    );
-    expect(client.getSnapshot().machines.find(({ id }) => id === mac.id)).toEqual(mac);
+    if (enrollment.type !== "runner.enrollment.createLocal") throw new Error("Expected enrollment");
+    const deviceId = DeviceIdSchema.parse(client.connectLocalRunner(enrollment.token));
+    expect(deviceChoice(machine(client, deviceId))).toBe("none");
+    await client.setAccess({ kind: "device", deviceId, access: "ask" });
+    await client.setAccess({
+      kind: "files",
+      deviceId,
+      rule: "selected",
+      folders: [{ path: "/Users/alex/Projects", mode: "read" }],
+    });
+    expect(deviceChoice(machine(client, deviceId))).toBe("ask");
+    expect(machine(client, deviceId).access!.policy).toMatchObject({
+      reach: "owner",
+      commands: false,
+      shares: [{ path: "/Users/alex/Projects", mode: "read" }],
+    });
+    const { revision } = machine(client, deviceId).access!;
+    await setKeepAwake(client, deviceId, true);
+    expect(machine(client, deviceId).access).toMatchObject({
+      revision,
+      policy: { keepAwakeWhilePluggedIn: true },
+    });
   } finally {
     client.dispose();
   }
 });
 
-it("updates can.executeTasks when Run tasks is toggled on a connected computer and keeps Home fixed", async () => {
-  const client = new MockHostClient({ latencyMs: 0 });
+it("answers a phone's screen for the phone alone, and settles the task that asked", async () => {
+  const deviceId = DeviceIdSchema.parse("dev_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+  const request = mockRuleRequest({
+    id: "req_00000000-0000-4000-8000-0000000000f1",
+    at: "2026-10-11T09:30:00.000Z",
+    target: { kind: "screen", deviceId },
+    what: "Screen on Work iPhone",
+    why: "Check the order status in the delivery app.",
+    alsoCovers: [],
+    requestedBy: mockAgentPhoneAccessRequest.requestedBy,
+    from: {
+      threadId: mockAgentPhoneAccessRequest.originatingThreadId!,
+      runId: mockAgentPhoneAccessRequest.originatingRunId!,
+      title: "Build the new architecture",
+    },
+  });
+  const client = new MockHostClient({ latencyMs: 0, pendingRequests: [request] });
   try {
-    const macBook = client
-      .getSnapshot()
-      .machines.find((entry) => entry.name === "Alex's MacBook Pro")!;
-    const macBookEnv = () =>
-      client.getSnapshot().environments.find((env) => env.runnerId === macBook.id)!;
-    const tasks = (machine: typeof macBook | undefined) =>
-      machine?.capabilities?.find(({ id }) => id === "agents");
-    expect(tasks(macBook)).toMatchObject({ allowed: true, revocable: true });
-    expect(macBookEnv().can.executeTasks).toBe(true);
-
-    await client.updateMachineAccess({
-      deviceId: macBook.id,
-      expectedRevision: macBook.access!.revision,
-      policy: { ...macBook.access!.policy, agents: false },
+    const mac = machine(client, machine(client, deviceId).phoneDisplay!.driver!.runnerId);
+    await client.setAccess({ kind: "screen", deviceId, rule: "refuse" });
+    expect(machine(client, deviceId).phoneDisplay).toMatchObject({
+      control: { state: "disabled", reason: { kind: "access-off" } },
+      view: { state: "ready" },
     });
-    expect(macBookEnv().can.executeTasks).toBe(false);
-    expect(tasks(client.getSnapshot().machines.find(({ id }) => id === macBook.id))).toMatchObject({
-      allowed: false,
-      state: "disabled",
-    });
-
-    const home = client.getSnapshot().machines.find((entry) => entry.kind === "home")!;
-    expect(tasks(home)).toMatchObject({ allowed: true, revocable: false });
-    await expect(
-      client.updateMachineAccess({
-        deviceId: home.id,
-        expectedRevision: home.access!.revision,
-        policy: { ...home.access!.policy, agents: false },
-      }),
-    ).rejects.toThrow("Tasks always run on the computer your agents run on.");
+    await client.setAccess({ kind: "screen", deviceId, rule: "allow" });
+    expect(machine(client, deviceId).phoneDisplay?.control.state).toBe("ready");
+    expect(machine(client, mac.id)).toEqual(mac);
+    expect(client.getSnapshot().requests[request.originatingThreadId!]).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: request.id })]),
+    );
   } finally {
     client.dispose();
+  }
+});
+
+it("runs tasks on a connected computer only while the person lets it", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const deviceId = mockMacBookDeviceId;
+    const runs = () =>
+      client.getSnapshot().environments.find(({ runnerId }) => runnerId === deviceId)!.can
+        .executeTasks;
+    expect(runs()).toBe(true);
+    await client.setAccess({ kind: "files", deviceId, rule: "allow", runTasks: false });
+    expect(runs()).toBe(false);
+    await expect(
+      client.setAccess({ kind: "device", deviceId: mockMainDeviceId, access: "none" }),
+    ).rejects.toThrow("You can’t choose that on this device.");
+  } finally {
+    client.dispose();
+  }
+});
+
+it("withdraws what a task asked for on a device that is removed", async () => {
+  const request = mockRuleRequest({
+    id: "req_00000000-0000-4000-8000-0000000000f2",
+    at: "2026-10-11T09:30:00.000Z",
+    target: { kind: "files", deviceId: mockMacBookDeviceId },
+    what: "files and commands on Alex's MacBook Pro",
+    why: "Check the new build.",
+    alsoCovers: [],
+    requestedBy: mockAgentPhoneAccessRequest.requestedBy,
+    from: {
+      threadId: mockAgentPhoneAccessRequest.originatingThreadId!,
+      runId: mockAgentPhoneAccessRequest.originatingRunId!,
+      title: "Build the new architecture",
+    },
+  });
+  const asked = new MockHostClient({ latencyMs: 0, pendingRequests: [request] });
+  try {
+    await asked.dispatch({
+      type: "machine.revoke",
+      machineId: mockMacBookDeviceId,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const { machines, transcripts, waitingRequests } = asked.getSnapshot();
+    expect(machines.some(({ id }) => id === mockMacBookDeviceId)).toBe(false);
+    expect(waitingRequests.some((entry) => entry.request.id === request.id)).toBe(false);
+    expect(transcripts[request.originatingThreadId!]).toContainEqual(
+      expect.objectContaining({ requestId: request.id, outcome: "Cancelled · resource-deleted" }),
+    );
+  } finally {
+    asked.dispose();
   }
 });

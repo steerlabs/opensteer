@@ -35,7 +35,6 @@ import {
 import { ChannelConnectionInspectionViewSchema } from "@opensteer/channel-core";
 import {
   AgentGrantSchema,
-  ResetPluginAccountsSchema,
   AgentCommandActivitySchema,
   AgentConnectionIdSchema,
   AgentOperationViewSchema,
@@ -81,15 +80,13 @@ import {
   AgentConnectionSignInCodeSchema,
 } from "./agent-connections.js";
 import {
-  PluginsOverviewViewSchema,
-  DevicesOverviewViewSchema,
-  SettingsPluginEnableCommandSchema,
-  SettingsPluginEnableResultSchema,
+  SkillEnabledSetCommandSchema,
+  SkillEnabledSetResultSchema,
+  SkillsViewSchema,
 } from "./settings.js";
 import { PluginCommandResultSchema, PluginCommandSchema, pluginReads } from "./plugins.js";
 import { CardApprovalSchema } from "./card-use.js";
 import { PasswordSignInCardViewSchema, PasswordSignInApprovalSchema } from "./password-sign-in.js";
-import { ComputerUseResolvedAppSchema } from "./computer-use.js";
 import {
   ChannelAccountIdSchema,
   ChannelAccountViewSchema,
@@ -187,27 +184,9 @@ import {
   type AuthenticatedSession,
 } from "@opensteer/core";
 import {
-  ComputerAppSetupRequestViewSchema,
-  ComputerAppSetupReviewRequestViewSchema,
-  ComputerUseAppApprovalSchema,
-  CreateIntegrationGrantSchema,
-  IntegrationAuthorizationAttemptIdSchema,
   IntegrationConnectionIdSchema,
-  IntegrationConnectionSummaryViewSchema,
-  IntegrationDashboardViewSchema,
-  IntegrationGrantIdSchema,
-  IntegrationGrantViewSchema,
-  IntegrationPlatformDashboardViewSchema,
-  LocalMcpSecretNameSchema,
-  LocalMcpSecretValuesSchema,
-  localMcpMaxSecrets,
-  RequestComputerAppSetupSchema,
-  SetComputerAppConnectionSchema,
-  DeviceSetComputerAppConnectionSchema,
-  DeviceRequestComputerAppSetupSchema,
-  DeviceComputerAppSetupRequestViewSchema,
-  DeviceIntegrationConnectionSummaryViewSchema,
-} from "@opensteer/integration-core";
+  IntegrationOAuthAttemptIdSchema,
+} from "@opensteer/integration-core/ids";
 import { MAX_AUTOMATION_SECRETS } from "@opensteer/triggers/bounds";
 import {
   CreateTriggerHttpBodySchema,
@@ -304,7 +283,6 @@ import {
   maxModelServers,
 } from "./runner.js";
 import {
-  MachineAccessPolicySchema,
   ShellHistoryCursorSchema,
   ShellSessionHistoryEntrySchema,
   ShellSessionIdSchema,
@@ -334,7 +312,7 @@ const ComputerUseInstalledAppViewSchema = z.object({
   ...ComputerUseInstalledAppSchema.shape,
   identity: ComputerAppIdentityViewSchema,
 });
-/** A Windows or Linux computer's app, listed beside the Mac-shaped `apps` older clients read. */
+/** A Windows or Linux computer's app, listed beside the Mac-shaped `apps`. */
 const DesktopInstalledAppViewSchema = z.object({
   ...ComputerUseInstalledAppSchema.shape,
   identity: PortableDesktopAppIdentityViewSchema,
@@ -406,13 +384,6 @@ const durablePageInputSchema = z.strictObject({
   limit: z.number().int().positive().max(100).optional(),
 });
 
-/**
- * Hosts list every Request kind and ignore this. Retained as an optional field for callers that
- * still include it on Request reads.
- */
-export const includeDeviceAccessRequests = { deviceAccessRequests: "include" } as const;
-const deviceAccessRequestsInput = { deviceAccessRequests: z.literal("include").optional() };
-
 const AuthSessionSummaryViewSchema = z.object(AuthSessionSummarySchema.shape);
 
 const harnessRecordSchema = z.object({
@@ -434,30 +405,6 @@ const harnessRecordSchema = z.object({
 const harnessAuthenticationEnvelopeSchema = z.object({
   authentication: HarnessAuthenticationStateViewSchema,
   environmentStatus: z.enum(["connected", "disconnected"]),
-});
-
-const deviceConnectionViewSchema = DeviceIntegrationConnectionSummaryViewSchema.extend({
-  computer: DeviceIntegrationConnectionSummaryViewSchema.shape.computer
-    .unwrap()
-    .unwrap()
-    .extend({ runnerId: RunnerIdSchema.optional() })
-    .nullable()
-    .default(null),
-});
-
-const deviceSetupRequestViewSchema = DeviceComputerAppSetupRequestViewSchema.extend({
-  runnerId: RunnerIdSchema.optional(),
-});
-
-export const IntegrationDashboardResponseSchema = IntegrationDashboardViewSchema.extend({
-  connections: z
-    .array(z.union([IntegrationConnectionSummaryViewSchema, deviceConnectionViewSchema]))
-    .max(500),
-});
-export const ComputerAppSetupListResponseSchema = z.object({
-  requests: z
-    .array(z.union([ComputerAppSetupRequestViewSchema, deviceSetupRequestViewSchema]))
-    .max(1_000),
 });
 
 const ThreadStartSchema = z.strictObject({
@@ -692,19 +639,14 @@ export const DeviceMachineRenameCommandSchema = z.strictObject({
   type: z.literal("machine.rename"),
 });
 export type DeviceMachineRenameCommand = z.infer<typeof DeviceMachineRenameCommandSchema>;
-export const DeviceMachineAccessUpdateCommandSchema = z.strictObject({
-  type: z.literal("machine.access.update"),
+/** Whether a Mac stays awake while plugged in, so its agents can go on. It gives agents nothing. */
+export const DeviceKeepAwakeSetCommandSchema = z.strictObject({
+  type: z.literal("machine.keepAwake.set"),
   idempotencyKey: idempotencyKeySchema,
   deviceId: DeviceIdSchema,
-  expectedRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  policy: MachineAccessPolicySchema,
-  requestReview: z
-    .strictObject({ requestId: RequestIdSchema, revision: PersonalRevisionSchema })
-    .optional(),
+  on: z.boolean(),
 });
-export type DeviceMachineAccessUpdateCommand = z.infer<
-  typeof DeviceMachineAccessUpdateCommandSchema
->;
+export type DeviceKeepAwakeSetCommand = z.infer<typeof DeviceKeepAwakeSetCommandSchema>;
 export const DeviceMachineSessionBindCommandSchema = z.strictObject({
   type: z.literal("machine.session.bind"),
   idempotencyKey: idempotencyKeySchema,
@@ -1294,15 +1236,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     proof: DeviceSessionBindingProofSchema,
     type: z.literal("machine.session.bind"),
   }),
-  z.strictObject({
-    /** The revision the editor last read; a stale one conflicts and ends nothing. */
-    expectedRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    idempotencyKey: idempotencyKeySchema,
-    // Omitted fields keep the stored values.
-    policy: MachineAccessPolicySchema,
-    runnerId: RunnerIdSchema,
-    type: z.literal("machine.access.update"),
-  }),
+  DeviceKeepAwakeSetCommandSchema,
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     sessionId: ShellSessionIdSchema,
@@ -1390,8 +1324,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
           .string()
           .regex(/^[a-f0-9]{64}$/u)
           .optional(),
-        /** Sent by a client with the grant screen; without it the connection may do everything. */
-        grant: AgentGrantSchema.optional(),
+        /** What the person chose. An approval without it is refused: nothing is given by default. */
+        grant: AgentGrantSchema,
         /**
          * The code shown where the sign-in started. Required to approve: the page that started it
          * reads it itself; on any other device the person types it.
@@ -1428,10 +1362,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     expectedRevision: z.number().int().min(1),
     label: z.string().trim().min(1).max(120).optional(),
     accessMode: ThreadAccessModeSchema.optional(),
+    /** Replaces the whole grant, as it is sent: one that leaves a list out gives what that means. */
     grant: AgentGrantSchema.optional(),
-    // Older clients drop unknown per-account selections when editing another grant.
-    // Only an explicit reset for a retained plugin restores all current and future accounts.
-    resetPluginAccounts: ResetPluginAccountsSchema.optional(),
     type: z.literal("connection.update"),
   }),
   /** The person checked what the agent's last uncertain action did. */
@@ -1507,59 +1439,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   // Plugin account sign-in.
   ...pluginOAuthCommands(idempotencyKeySchema),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    input: z.union([SetComputerAppConnectionSchema, DeviceSetComputerAppConnectionSchema]),
-    type: z.literal("integration.computer.setup.set"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    input: z.union([RequestComputerAppSetupSchema, DeviceRequestComputerAppSetupSchema]),
-    type: z.literal("integration.computer.setup.request"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    input: z.strictObject({ runnerId: RunnerIdSchema, appApproval: z.literal("ask") }),
-    type: z.literal("integration.computer.policy.set"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    connectionId: IntegrationConnectionIdSchema,
-    type: z.literal("integration.computer.app.block"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    requestId: z.uuid(),
-    type: z.literal("integration.computer.setup.cancel"),
-  }),
   /** The person ends one computer-use session from its live view: it narrows, and runs now. */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     sessionId: ComputerUseSessionIdSchema,
-    type: z.literal("integration.computer.session.stop"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    setupRequestId: z.uuid(),
-    decision: z.enum(["allow", "deny"]),
-    /** Allowing a server: what its owner entered for the secrets its launch declares. */
-    secrets: LocalMcpSecretValuesSchema.optional(),
-    type: z.literal("integration.computer.setup.respond"),
-  }),
-  z.strictObject({
-    grantId: IntegrationGrantIdSchema,
-    idempotencyKey: idempotencyKeySchema,
-    type: z.literal("integration.grant.revoke"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    input: CreateIntegrationGrantSchema,
-    type: z.literal("integration.grant.create"),
-  }),
-  z.strictObject({
-    connectionId: IntegrationConnectionIdSchema,
-    idempotencyKey: idempotencyKeySchema,
-    type: z.literal("integration.disconnect"),
+    type: z.literal("computer.session.stop"),
   }),
   z.strictObject({
     credentials: z.record(z.string(), z.string()),
@@ -1576,7 +1460,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   /**
    * A channel whose transport runs on one of the owner's computers — iMessage
-   * through that Mac — pinned there, using its app connection. "Me" on it is
+   * through the Messages plugin on that Mac — and ends with it. "Me" on it is
    * linked as on any account: by sending, from the owner's phone, a code
    * Opensteer shows.
    */
@@ -1813,9 +1697,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
 ]);
 
 const commandInputSchema = z.union([
-  DeviceMachineAccessUpdateCommandSchema,
   ...TabCommandSchema.options,
-  SettingsPluginEnableCommandSchema,
+  SkillEnabledSetCommandSchema,
   ...PluginCommandSchema.options,
   ...otherCommandInputSchema.options,
 ]);
@@ -1829,7 +1712,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   PhoneScreenAttachResultSchema,
   PhoneScreenDetachResultSchema,
   ...TabCommandResultSchema.options,
-  SettingsPluginEnableResultSchema,
+  SkillEnabledSetResultSchema,
   ...PluginCommandResultSchema.options,
   ComputerViewCloseResultSchema,
   ComputerViewRenewResultSchema,
@@ -2018,14 +1901,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("machine.rename") }),
   z.object({ type: z.literal("machine.notice.dismiss") }),
   z.object({ type: z.literal("machine.session.bind") }),
-  z.discriminatedUnion("outcome", [
-    z.object({
-      outcome: z.literal("updated"),
-      revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-      type: z.literal("machine.access.update"),
-    }),
-    z.object({ outcome: z.literal("conflict"), type: z.literal("machine.access.update") }),
-  ]),
+  z.object({ type: z.literal("machine.keepAwake.set") }),
   z.object({ ended: z.boolean(), type: z.literal("machine.access.session.stop") }),
   z.object({
     type: z.literal("personal.remoteAccess.request"),
@@ -2103,36 +1979,9 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     state: z.enum(["consumed", "expired", "retired"]),
     type: z.literal("runner.enrollment.retire"),
   }),
-  z.object({
-    connection: z
-      .union([IntegrationConnectionSummaryViewSchema, deviceConnectionViewSchema])
-      .nullable(),
-    type: z.literal("integration.computer.setup.set"),
-  }),
-  z.object({
-    request: ComputerAppSetupRequestViewSchema,
-    type: z.literal("integration.computer.setup.request"),
-  }),
-  z.object({ type: z.literal("integration.computer.setup.cancel") }),
-  z.object({ type: z.literal("integration.computer.session.stop") }),
-  z.object({
-    type: z.literal("integration.computer.setup.respond"),
-  }),
-  z.object({ type: z.literal("integration.computer.policy.set"), appApproval: z.literal("ask") }),
-  z.object({ type: z.literal("integration.computer.app.block") }),
+  z.object({ type: z.literal("computer.session.stop") }),
   // Plugin account sign-in.
   ...pluginOAuthOutputs,
-  z.object({ type: z.literal("integration.grant.revoke") }),
-  z.object({ grant: IntegrationGrantViewSchema, type: z.literal("integration.grant.create") }),
-  /**
-   * Revocation is best effort: the credential is always destroyed locally, and
-   * `notice` says so honestly when the provider's copy outlived the disconnect.
-   */
-  z.object({
-    notice: z.string().min(1).max(500).nullable(),
-    revokedUpstream: z.boolean(),
-    type: z.literal("integration.disconnect"),
-  }),
   z.object({
     account: ChannelAccountViewSchema,
     connection: IntegrationConnectionViewSchema,
@@ -2231,7 +2080,7 @@ const hostApiGroup1 = defineRpc({
   /** What a Home says of itself to an app that shows another one: its name, and what waits there. */
   "attention.get": declaration(
     "POST",
-    z.strictObject(deviceAccessRequestsInput),
+    emptyInputSchema,
     z.object({
       /** The Mac a personal Opensteer lives on, for a chooser naming it; older Hosts omit it. */
       homeName: z.string().trim().min(1).max(120).nullable().optional(),
@@ -2242,7 +2091,6 @@ const hostApiGroup1 = defineRpc({
   "needsYou.get": declaration(
     "POST",
     z.strictObject({
-      ...deviceAccessRequestsInput,
       before: z.string().min(1).max(4096).optional(),
       limit: z.number().int().min(1).max(50).optional(),
     }),
@@ -2382,8 +2230,8 @@ const hostApiGroup3 = defineRpc({
     z.strictObject({ includeRevoked: z.boolean().optional() }),
     z.object({
       connections: z.array(AgentConnectionListingSchema),
-      /** Present on Homes with grants. Legacy readers still see only active connections. */
-      endedConnections: z.array(AgentConnectionListingSchema).optional(),
+      /** Those that ended, which the person may still look at or remove. */
+      endedConnections: z.array(AgentConnectionListingSchema),
     }),
   ),
   /** A connected agent's direct operations, newest first, paged: its whole history. */
@@ -2418,9 +2266,8 @@ const hostApiGroup3 = defineRpc({
     PersonalRemoteAdministrationStatusSchema,
   ),
   "personal.accountLink.get": declaration("GET", emptyInputSchema, PersonalAccountLinkStatusSchema),
-  "plugins.overview.get": declaration("GET", z.strictObject({}), PluginsOverviewViewSchema),
+  "skills.list": declaration("GET", emptyInputSchema, SkillsViewSchema),
   "access.get": declaration("GET", z.strictObject({}), AccessViewSchema),
-  "devices.overview.get": declaration("GET", z.strictObject({}), DevicesOverviewViewSchema),
   "plugins.installed.list": declaration(
     "GET",
     pluginReads["plugins.installed.list"].input,
@@ -2446,11 +2293,6 @@ const hostApiGroup3 = defineRpc({
     pluginReads["plugins.get"].input,
     pluginReads["plugins.get"].output,
   ),
-  "devices.data-tools.get": declaration(
-    "GET",
-    pluginReads["devices.data-tools.get"].input,
-    pluginReads["devices.data-tools.get"].output,
-  ),
   "plugins.hosted.logs": declaration(
     "GET",
     pluginReads["plugins.hosted.logs"].input,
@@ -2460,11 +2302,6 @@ const hostApiGroup3 = defineRpc({
     "GET",
     pluginReads["plugins.server.secrets.list"].input,
     pluginReads["plugins.server.secrets.list"].output,
-  ),
-  "plugins.tools.list": declaration(
-    "GET",
-    pluginReads["plugins.tools.list"].input,
-    pluginReads["plugins.tools.list"].output,
   ),
   "plugins.skills.list": declaration(
     "GET",
@@ -2575,7 +2412,7 @@ const hostApiGroup3 = defineRpc({
   // Plugin account sign-in.
   "plugin.authorization.get": declaration(
     "GET",
-    z.strictObject({ attemptId: IntegrationAuthorizationAttemptIdSchema }),
+    z.strictObject({ attemptId: IntegrationOAuthAttemptIdSchema }),
     PluginOAuthStatusSchema,
   ),
   "plugin.authorization.methods": declaration(
@@ -2583,83 +2420,32 @@ const hostApiGroup3 = defineRpc({
     z.strictObject({ connection: z.string().min(1) }),
     PluginOAuthMethodsSchema,
   ),
-  "integration.grants.list": declaration(
-    "GET",
-    z.strictObject({}),
-    z.object({ grants: z.array(IntegrationGrantViewSchema).max(1_000) }),
-  ),
-  "integration.computer.policy.get": declaration(
-    "GET",
-    z.strictObject({ runnerId: RunnerIdSchema }),
-    z.object({ appApproval: ComputerUseAppApprovalSchema }),
-  ),
-  "integration.computer.setup.review": declaration(
-    "POST",
-    z.strictObject({ setupRequestId: z.uuid() }),
-    z.object({
-      request: ComputerAppSetupReviewRequestViewSchema,
-      app: z
-        .object({ ...ComputerUseResolvedAppSchema.shape, identity: ComputerAppIdentityViewSchema })
-        .nullable(),
-      /** A Windows or Linux app under review, beside `app: null`; an older Host sends none. */
-      desktopApp: z
-        .object({
-          ...ComputerUseResolvedAppSchema.shape,
-          identity: PortableDesktopAppIdentityViewSchema,
-        })
-        .optional()
-        .catch(undefined),
-      /** What is being approved, as a person knows it; an older Host sends none. */
-      name: z.string().min(1).max(255).optional(),
-      /** Which of a server's secrets already have a value, which allowing can keep. */
-      savedSecrets: z.array(LocalMcpSecretNameSchema).max(localMcpMaxSecrets).optional(),
-    }),
-  ),
-  "integration.computer.setup.list": declaration(
-    "GET",
-    emptyInputSchema,
-    ComputerAppSetupListResponseSchema,
-  ),
-  /**
-   * The picker's list, asked of the Mac itself.
-   *
-   * It is a read of a live computer rather than of this Host's tables: only
-   * that Mac knows what is installed on it, and only its owner may ask. A Mac
-   * that is asleep answers the standard offline sentence as an rpc error.
-   */
-  /**
-   * Stop a live session from any client, which is the person saying so from
-   * somewhere other than the Mac's own pill. Only that Mac's owner may.
-   */
 } as const);
 
 const hostApiGroup4 = defineRpc({
-  "integration.computer.apps.approved": declaration(
+  "computer.apps.approved": declaration(
     "GET",
     emptyInputSchema,
     z.object({ apps: z.array(ApprovedComputerAppSchema).max(500) }),
   ),
-  "integration.computer.apps.installed": declaration(
+  /**
+   * The picker's list, asked of the computer itself: only it knows what is installed on it, and
+   * only its owner may ask. `unavailableReason` says it can't answer now.
+   */
+  "computer.apps.installed": declaration(
     "POST",
     ComputerUseInstalledAppsParamsSchema.extend({ runnerId: RunnerIdSchema }),
     z.object({
       apps: z.array(ComputerUseInstalledAppViewSchema).max(computerUseMaxInstalledApps),
-      /** A Windows or Linux computer's apps; `apps` then lists none. An older Host sends none. */
+      /** A Windows or Linux computer's apps; `apps` then lists none. */
       desktopApps: z
         .array(DesktopInstalledAppViewSchema)
         .max(computerUseMaxInstalledApps)
-        .optional()
-        .catch(undefined),
+        .optional(),
       total: z.number().int().nonnegative(),
       unavailableReason: z.enum(["offline", "not-ready"]).optional(),
     }),
   ),
-  "integration.platform.get": declaration(
-    "GET",
-    emptyInputSchema,
-    IntegrationPlatformDashboardViewSchema,
-  ),
-  "integrations.get": declaration("GET", emptyInputSchema, IntegrationDashboardResponseSchema),
   "machine.access.history": declaration(
     "GET",
     z.strictObject({
@@ -2674,7 +2460,7 @@ const hostApiGroup4 = defineRpc({
   ),
   "requests.list": declaration(
     "GET",
-    durablePageInputSchema.extend(deviceAccessRequestsInput),
+    durablePageInputSchema,
     z.object({
       requests: readableRequestList(WaitingRequestViewSchema, 100),
       window: DurableWindowSchema,
@@ -2702,7 +2488,6 @@ const hostApiGroup4 = defineRpc({
       .strictObject({
         active: z.boolean().optional(),
         done: z.boolean().optional(),
-        ...deviceAccessRequestsInput,
       })
       .extend(durablePageInputSchema.shape)
       .refine((input) => !(input.active && input.done), "Active work is never Done"),
@@ -2771,7 +2556,6 @@ const hostApiGroup4 = defineRpc({
       .strictObject({
         /** Only work still under way, however far back it was handed out. Needs `task-family-v1`. */
         open: z.boolean().optional(),
-        ...deviceAccessRequestsInput,
         threadId: ThreadIdSchema,
       })
       .extend(durablePageInputSchema.shape),
@@ -2856,7 +2640,6 @@ const hostApiGroup4 = defineRpc({
           .max(20)
           .refine((requests) => new Set(requests.map(({ id }) => id)).size === requests.length)
           .optional(),
-        ...deviceAccessRequestsInput,
       })
       .extend(durablePageInputSchema.shape)
       .refine(
@@ -3078,9 +2861,6 @@ export const hostFeatureCapabilities: Readonly<
   >
 > = {
   "rpc automaticModels.get": "automatic-models-v1",
-  // A device operation offered only by an environment with can.wakeWorkspace. Homes
-  // without this method never set that flag, including those already serving devices-v1.
-  "rpc machines.wakeWorkspace": "devices-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",
@@ -3096,26 +2876,13 @@ export const hostFeatureCapabilities: Readonly<
   "command thread.rename": "thread-titles-v1",
   "command thread.icon.set": "task-marks-v1",
   "command tab.reopen": "tab-reopen-v1",
-  // These shipped together. Every Home advertising plugin-account-access-v1
-  // (0.1.913 and later) serves all of them.
-  "command tab.registerLocal": "plugin-account-access-v1",
-  "command tab.syncLocal": "plugin-account-access-v1",
-  "command plugins.hosted.exec": "plugin-account-access-v1",
-  "command plugins.hosted.inspect": "plugin-account-access-v1",
-  "command plugins.account.update": "plugin-account-access-v1",
   "command thread.place": "task-arrangement-v1",
   "command thread.group.set": "task-groups-v1",
   "command task.group.create": "task-groups-v1",
   "command task.group.rename": "task-groups-v1",
   "command task.group.move": "task-groups-v1",
   "command task.group.delete": "task-groups-v1",
-  "command plugins.server.install": "plugin-installations-v1",
-  "command plugins.server.uninstall": "plugin-installations-v1",
-  "rpc access.get": "access-rules-v1",
-  "command access.set": "access-rules-v1",
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",
-  "command phone.screen.attach": "unified-phones-v1",
-  "command phone.screen.detach": "unified-phones-v1",
   "command mainComputer.restore.resume": "restore-resume-v1",
   "rpc mainComputer.change.preview": "work-follows-main-computer-v1",
   "command mainComputer.change.notNow": "work-follows-main-computer-v1",

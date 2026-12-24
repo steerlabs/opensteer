@@ -1,6 +1,7 @@
 import type { MockHostClient } from "@opensteer/client/mock";
 import {
   DeviceIdSchema,
+  deviceThingKey,
   TabIdSchema,
   ThreadIdSchema,
   sameOwner,
@@ -44,10 +45,9 @@ export function computerPlace(
     target: {
       grant: app
         ? {
-            kind: "computer-app",
-            approvalId: `approval-${app.bundleId}`,
+            kind: "device-thing",
             deviceId: id,
-            app: { kind: "mac-app", bundleId: app.bundleId, teamId: null },
+            thing: deviceThingKey({ ...app, teamId: null }),
           }
         : { kind: "device" },
       name: app?.displayName ?? name,

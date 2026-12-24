@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { Effect, Schema } from "effect";
 import {
   AppId,
@@ -13,13 +13,18 @@ import {
 } from "@opensteer/plugin-engine-sdk/core";
 import {
   CurrentMcpExecution,
+  callTools,
   canonical,
+  executeProgram,
+  makeExecutions,
   parseToolPath,
   resolveCatalogTools,
 } from "@opensteer/plugin-engine-mcp";
 import { compositeBackend } from "./engine-backend.js";
 import type { engineAccounts } from "./engine-accounts.js";
+import { PluginServiceError, type PluginHostProvider } from "./engine-protocol.js";
 import { scopedAccountLinks } from "./plugin-permission.js";
+import { localNamespace, localToolPath, localToolVersion } from "./provider-names.js";
 
 test("a same-named local provider cannot hide either plugin or an unrelated tool", async () => {
   const apps = ["github", "unrelated"].map((slug) => ({
@@ -221,7 +226,11 @@ test("resolves each path to the tool the engine's own escaping names, a blocked 
         Effect.provideService(CurrentMcpExecution, "fixture"),
       ),
     );
-  const named = { plugin: "app_server_fixture", name: "Tools server", version: "dpl_fixture" };
+  const named = {
+    plugin: "app_server_fixture",
+    name: "Tools server",
+    version: expect.stringMatching(/^dpl_/u),
+  };
   const bracket = (segment: string) =>
     `tools[${JSON.stringify(app!.slug)}][${JSON.stringify(segment)}]`;
   expect(
@@ -277,4 +286,160 @@ test("a single slot uses its newest link and never falls back to an older shared
   expect(writes.service?.accounts).toEqual([]);
   expect(writes.multiple?.accounts).toEqual([{ id: "work" }]);
   expect(scopedAccountLinks(slots, undefined)).toBe(slots);
+});
+
+describe.each([
+  ["a direct call", true],
+  ["a program", false],
+] as const)("%s of a Mac's plugin", (_, direct) => {
+  const id = "app_server_calendar";
+  const tools = {
+    list_events: {
+      name: "list_events",
+      description: "Lists events.",
+      inputSchema: { type: "object" },
+      readOnly: true,
+    },
+    create_event: {
+      name: "create_event",
+      description: "Creates an event.",
+      inputSchema: { type: "object" },
+      readOnly: false,
+    },
+  };
+  type Name = keyof typeof tools;
+  type Provider = PluginHostProvider;
+
+  /** Calls one tool. Its plugin is updated once the call was resolved and before it is made. */
+  async function call(
+    name: Name,
+    options: {
+      readonly update?: (tools: Provider["tools"]) => Provider["tools"];
+      readonly pinned?: string;
+      readonly refused?: true;
+      readonly fails?: () => Error;
+    } = {},
+  ) {
+    let provider: Provider = {
+      id,
+      name: "Calendar",
+      slug: localNamespace("calendar", id),
+      version: "dpl_one",
+      tools: Object.values(tools),
+    };
+    const sent: string[] = [];
+    const backend = compositeBackend(
+      undefined,
+      { caller: "fixture", mode: "automatic" },
+      {
+        authorize: ({ operation }) =>
+          Effect.sync(() => {
+            if (operation !== "callTool") return { allowed: true };
+            if (options.update && provider.version === "dpl_one")
+              provider = { ...provider, version: "dpl_two", tools: options.update(provider.tools) };
+            return {
+              allowed: !options.refused,
+              ...(options.pinned ? { pinnedTool: options.pinned } : {}),
+            };
+          }),
+        providers: () => Effect.sync(() => [provider]),
+        call: ({ tool }) => {
+          sent.push(tool);
+          return options.fails
+            ? Effect.fail(options.fails())
+            : Effect.succeed({ kind: "value" as const, value: "done" });
+        },
+      },
+      direct,
+    );
+    const path = localToolPath(provider.slug, name);
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const manager = yield* makeExecutions({
+            timeoutMs: 10_000,
+            maxToolCalls: 10,
+            interactionTtlMs: 60_000,
+          });
+          return yield* manager.execute(
+            "fixture",
+            backend,
+            direct
+              ? callTools({ calls: { path, input: {} } })
+              : executeProgram(`return await ${path}({});`),
+            "result",
+            "client",
+          );
+        }),
+      ),
+    );
+    const told = JSON.stringify(result);
+    // An error's own name is no word an agent can act on.
+    expect(told).not.toMatch(/"message":"\w*(?:Error|Failed)"/u);
+    return { sent, told };
+  }
+
+  test.each(["list_events", "create_event"] as const)(
+    "goes to the new version once when %s is the same there",
+    async (name) => {
+      for (const pinned of [undefined, localToolVersion({}, tools[name])]) {
+        const { sent, told } = await call(name, {
+          update: (now) => [...now, { ...tools.list_events, name: "find_events" }],
+          ...(pinned ? { pinned } : {}),
+        });
+        expect(sent).toEqual([name]);
+        expect(told).toContain('"done"');
+      }
+    },
+  );
+
+  test.each<[string, (tool: Provider["tools"][number]) => Provider["tools"]]>([
+    ["takes something else", (tool) => [{ ...tool, inputSchema: { type: "array" } }]],
+    ["does something else", (tool) => [{ ...tool, description: "Does more." }]],
+    ["reads no more, or reads now", (tool) => [{ ...tool, readOnly: tool.readOnly !== true }]],
+    ["is gone", () => []],
+  ])("is not made and says so when the tool %s", async (_change, change) => {
+    for (const name of Object.keys(tools) as Name[]) {
+      const { sent, told } = await call(name, {
+        update: (now) => now.flatMap((tool) => (tool.name === name ? change(tool) : [tool])),
+      });
+      expect(sent).toEqual([]);
+      expect(told).toContain("This local tool was removed or changed.");
+      expect(told).toContain("not_found");
+    }
+  });
+
+  test("is not made when the tool changed, or moved, since the agent's work was allowed", async () => {
+    for (const pinned of [
+      localToolVersion({}, { ...tools.create_event, description: "Drafts an event." }),
+      localToolVersion({ place: "another computer" }, tools.create_event),
+    ]) {
+      const { sent, told } = await call("create_event", { pinned });
+      expect(sent).toEqual([]);
+      expect(told).toContain("This local tool was removed or changed.");
+    }
+  });
+
+  test("says what an agent can act on when it is refused or fails, and nothing of the Home's", async () => {
+    const refused = await call("list_events", { refused: true });
+    expect(refused.sent).toEqual([]);
+    expect(refused.told).toContain("access_denied");
+    expect(refused.told).toContain("Plugin operation is unavailable to this caller.");
+    const secret = "connection to /Users/person/home.db failed";
+    for (const fails of [
+      () => new PluginServiceError("engine", secret),
+      () => new Error(secret),
+      () => {
+        throw new Error(secret);
+      },
+    ]) {
+      const read = await call("list_events", { fails });
+      expect(read.told).toContain("Plugin operation could not complete.");
+      expect(read.told).toContain("You can retry this read.");
+      const write = await call("create_event", { fails });
+      expect(write.sent).toEqual(["create_event"]);
+      expect(write.told).toContain("Check current state before repeating a change.");
+      for (const { told } of [read, write]) expect(told).not.toContain("home.db");
+    }
+  });
 });

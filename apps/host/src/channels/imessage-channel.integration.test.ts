@@ -3,17 +3,19 @@ import { clearPersonalMachineFixture } from "../runtime/private-machine-host.tes
 /**
  * iMessage through a Mac, end to end on real parts: one real Host over its
  * real sockets, a Mac Runner's real `integrations` and `messaging` modules as
- * the Runner prepares them — the helper-app providers, the iMessage adapter,
- * the file cursor store and the `ComputerUseHandler` under both — and a Run
- * played by an agents Runner. Only the desktop's end of the bridge is a fake,
- * answering as the signed helper would over a Messages history kept in memory;
- * the desktop and Swift suites prove the hops from the bridge inward.
+ * the Runner prepares them — the iMessage adapter, the file cursor store and
+ * the session with the Messages plugin's app — and a Run played by an agents
+ * Runner. Only the desktop's end of the bridge is a fake, answering as that app
+ * would over a Messages history kept in memory; the desktop and Swift suites
+ * prove the hops from the bridge inward.
  *
  * Ways this can fail, each asserted below:
- *  1. The Host refuses a Mac advertising `messaging`, or `machines.list` does
- *     not show the Mac with messaging and Messages, so setup cannot offer it.
- *  2. A channel is created while Messages is refused or read-only, or by a non-owner.
- *  3. The channel is not pinned to the Mac, holds a credential, has no source,
+ *  1. The Host refuses a Mac advertising `messaging`, or `channels.get` does not
+ *     name it once it has the Messages plugin, so setup cannot offer it, or
+ *     offers one that is then refused.
+ *  2. A channel is created with no Messages plugin on the Mac, while it is refused or read-only,
+ *     or by a non-owner.
+ *  3. The channel is not pinned to the Mac, holds a credential, names no installation,
  *     or forgets where setup said to start before it first connects.
  *  4. Texts already in Messages before setup are answered.
  *  5. The owner, texting from a handle written differently from how they typed
@@ -27,7 +29,7 @@ import { clearPersonalMachineFixture } from "../runtime/private-machine-host.tes
  *     again once it is back, or loses the texts that came meanwhile.
  * 10. Narrowing Messages to reading only still sends a reply that was on its
  *     way, or still runs texts; widening it again does not restore it.
- * 11. Clearing the plugin rule under Ask breaks the separately configured channel.
+ * 11. Ask first stops the chat, or removing the plugin from the Mac leaves it running.
  *
  * Writes `result.json` to `OPENSTEER_IMESSAGE_E2E_ARTIFACT_DIR`, or a
  * temporary directory, whether it passes or not.
@@ -39,18 +41,18 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createId, type MessageId } from "@opensteer/core";
 import { AgentConnectionStore, ChannelStore, startBridgeOwnerLink } from "@opensteer/database";
-import type { ComputerUseBridgeRequest, IMessagePosition, IMessageRow } from "@opensteer/protocol";
+import { imessageParams, type IMessagePosition, type IMessageRow } from "@opensteer/protocol";
 
 import { prepareIntegrationsModule, prepareMessagingModule } from "@opensteer/runner";
+import { installMacPlugin } from "../plugins/parts/mac-app.test-support.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 import {
   attachMessaging,
   connectComputerAppMachine,
-  requestComputerAppSetup,
-  setComputerApp,
   startFakeDesktop,
   type FakeDesktopAnswer,
-} from "../computer-apps/computer-apps.test-support.js";
+  type FakePluginAppRequest,
+} from "../runtime/computer-apps.test-support.js";
 import {
   connectCallerMachine,
   createMachineAccessDatabase,
@@ -101,8 +103,8 @@ integration("iMessage channel", () => {
       // What the Host held for the channel, written beside a failure.
       channelState = async () => ({
         connections: await host.store.database
-          .selectFrom("integrationConnections")
-          .select(["connectionKind", "id", "status", "statusDetail", "transportKind"])
+          .selectFrom("channelConnections")
+          .select(["id", "status", "statusDetail", "transportKind"])
           .execute(),
         deliveries: await host.store.database
           .selectFrom("bridgeDeliveries")
@@ -124,7 +126,7 @@ integration("iMessage channel", () => {
         token: await host.hostingRunnerEnrollmentToken,
       });
       closers.unshift(() => caller.close());
-      const desktop = await startFakeDesktop((request) => messages.answer(request));
+      const desktop = await startFakeDesktop(undefined, {}, (request) => messages.answer(request));
       closers.unshift(() => desktop.close());
       const dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-imessage-runner-"));
       const integrations = await prepareIntegrationsModule({
@@ -137,7 +139,7 @@ integration("iMessage channel", () => {
       closers.push(async () => computerUse.close());
       const prepare = () => {
         const prepared = prepareMessagingModule({
-          computerUse,
+          bridge: { token: desktop.token, url: desktop.url },
           dataDirectory,
           platform: "darwin",
         });
@@ -166,14 +168,9 @@ integration("iMessage channel", () => {
           { headers: host.ownerHeaders },
         );
         const mac = machines.find(({ id }) => id === computer.runnerId);
-        if (
-          !mac?.modules.messaging ||
-          !(mac.apps ?? []).some(({ definitionId }) => definitionId === "apple-messages")
-        )
-          throw new Error("Messaging computer never reported Messages: " + JSON.stringify(mac));
-        return true;
+        return !!mac?.modules.messaging;
       });
-      record("machine offers messaging and Messages", { runnerId: computer.runnerId });
+      record("machine offers messaging", { runnerId: computer.runnerId });
 
       const create = (headers: Record<string, string>, key: string) =>
         testRpcData(
@@ -188,72 +185,71 @@ integration("iMessage channel", () => {
           { headers },
         );
 
-      // Explicit refusal blocks a channel even though its source row already exists.
-      await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "access.set",
-          idempotencyKey: "refuse-messages",
-          change: {
-            kind: "plugin",
-            pluginId: "apple-messages",
-            source: {
-              kind: "device",
-              deviceId: await host.store.requireSelfDeviceId(computer.runnerId),
+      // What the setup page offers, beside what the Host then answers.
+      const offered = async () =>
+        (await testRpcData(host.origin, "channels.get", {}, { headers: host.ownerHeaders }))
+          .computers;
+      expect(await offered()).toEqual([]);
+
+      // It needs the Messages plugin on that Mac, not refused there, to read and to send.
+      const refused =
+        /HTTP 403.*needs its app on that computer turned on, allowed to read and send/u;
+      await expect(create(host.ownerHeaders, "imessage-no-plugin")).rejects.toThrow(refused);
+      const deviceId = await host.store.requireSelfDeviceId(computer.runnerId);
+      const { pluginId, installationId } = await installMacPlugin(host.store.database, {
+        owner: host.ownerId,
+        deviceId,
+        name: "Messages",
+        bundleId: "com.opensteer.plugin.apple-messages",
+        catalogId: "apple-messages",
+      });
+      const setMessages = (rule: "allow" | "ask" | "refuse", tools: "all" | "readOnly" = "all") =>
+        testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "access.set",
+            idempotencyKey: randomUUID(),
+            change: {
+              kind: "plugin",
+              pluginId,
+              source: { kind: "device", deviceId },
+              rule,
+              tools: { kind: tools },
             },
-            rule: "refuse",
           },
-        },
-        { headers: host.ownerHeaders },
-      );
-      await expect(create(host.ownerHeaders, "imessage-no-app")).rejects.toThrow(
-        /HTTP 403.*needs its app on that computer turned on, allowed to read and send/u,
-      );
-      const readSetup = await requestComputerAppSetup(
-        host,
-        computer.runnerId,
-        "read",
-        "imessage-read",
-      );
-      await setComputerApp(host, computer, readSetup, readSetup.id);
-      await expect(create(host.ownerHeaders, "imessage-read-only")).rejects.toThrow(/HTTP 403/u);
-      const writeSetup = await requestComputerAppSetup(
-        host,
-        computer.runnerId,
-        "read-write",
-        "imessage-write",
-      );
-      const source = await setComputerApp(host, computer, writeSetup, writeSetup.id);
+          { headers: host.ownerHeaders },
+        );
+      await setMessages("refuse");
+      const there = { provider: "imessage", runnerId: computer.runnerId, pluginId };
+      expect(await offered()).toMatchObject([{ ...there, missing: "off" }]);
+      await expect(create(host.ownerHeaders, "imessage-refused")).rejects.toThrow(refused);
+      await setMessages("allow", "readOnly");
+      expect(await offered()).toMatchObject([{ ...there, missing: "read-only" }]);
+      await expect(create(host.ownerHeaders, "imessage-read-only")).rejects.toThrow(refused);
+      // Ask first is about each use by an agent. The chat has its own consent.
+      await setMessages("ask");
+      expect(await offered()).toMatchObject([{ ...there, missing: null }]);
       await expect(create({ origin: host.origin.origin }, "imessage-non-owner")).rejects.toThrow(
         /HTTP 401/u,
       );
-      record("refused without read-write and for another person", { source: source.connection });
+      record("refused without read-write and for another person", { installationId });
 
       // 3. Created pinned to the Mac, with no secret, from where Messages is now.
       const created = await create(host.ownerHeaders, "imessage-create");
       if (created.type !== "channel.connection.computer.create") throw new Error("Mismatch");
       const connectionId = created.connection.id;
       const accountId = created.account.id;
-      const row = await host.store.database
-        .selectFrom("integrationConnections")
-        .select(["credentialId", "runnerId", "sourceConnectionId", "transportKind"])
-        .where("id", "=", connectionId)
-        .executeTakeFirstOrThrow();
-
-      const sourceTarget = await host.store.database
-        .selectFrom("integrationConnections")
-        .select(["deviceId", "runnerId"])
-        .where("id", "=", source.connection.id)
-        .executeTakeFirstOrThrow();
-      expect(sourceTarget).toEqual({
-        deviceId: await host.store.requireSelfDeviceId(computer.runnerId),
-        runnerId: computer.runnerId,
-      });
-      expect(row).toEqual({
+      expect(
+        await host.store.database
+          .selectFrom("channelConnections")
+          .select(["credentialId", "runnerId", "pluginInstallationId", "transportKind"])
+          .where("id", "=", connectionId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({
         credentialId: null,
         runnerId: computer.runnerId,
-        sourceConnectionId: source.connection.id,
+        pluginInstallationId: installationId,
         transportKind: "computer",
       });
       expect(created.account).toMatchObject({
@@ -261,6 +257,11 @@ integration("iMessage channel", () => {
         handle: messages.account.handle,
       });
       expect(created.account.metadata).toEqual({ initialCursor: "40:G40" });
+      // The Mac is told which app to have, whether it ever ran one of its tools or not.
+      expect(desktop.opened[0]).toMatchObject({
+        channel: "imessage",
+        launch: { bundleId: "com.opensteer.plugin.apple-messages" },
+      });
       await waitForCondition(async () => (await channelStatus()) === "connected");
       // The next poll starts only after the Mac's connected report is acknowledged.
       await messages.secondPoll;
@@ -270,7 +271,7 @@ integration("iMessage channel", () => {
         .where("id", "=", accountId)
         .executeTakeFirstOrThrow();
       expect(connectedAccount.metadata).toEqual({});
-      record("created", { account: created.account, connection: row });
+      record("created", { account: created.account, installationId });
 
       // 4. The text already there when setup looked is never read.
       expect(messages.polls[0]?.after).toEqual({ guid: "G40", rowId: 40 });
@@ -480,7 +481,7 @@ integration("iMessage channel", () => {
       messages.withhold("Sending in Messages needs macOS Automation permission.");
       await waitForCondition(async () => (await channelStatus()) === "needs-attention");
       const attention = await host.store.database
-        .selectFrom("integrationConnections")
+        .selectFrom("channelConnections")
         .select(["statusDetail", "statusReason"])
         .where("id", "=", connectionId)
         .executeTakeFirstOrThrow();
@@ -530,47 +531,57 @@ integration("iMessage channel", () => {
       );
       record("paused, then resumed with what was sent meanwhile", { guid: sentWhilePaused.guid });
 
-      // A read-only source pauses the bridge until sending is allowed again.
+      // Refused, or allowed only to read, it pauses until agents may use all of it again; nothing
+      // is lost, and nothing is sent meanwhile.
       const executed = waitForExecute(caller.primary.socket);
       messages.receive(ownerPhone, "Draft a note to Sam");
       const run = await startRun(caller, await executed);
-      await setMessagesAccess("read", "imessage-narrow");
+      await setMessages("allow", "readOnly");
       const withheld = await run.reply("Here is the draft.");
       await waitForCondition(async () => (await bridgeState()) === "paused", 45_000);
       expect(await deliveryStatus(withheld)).not.toBe("sent");
       expect(messages.sends.map(({ text }) => text)).not.toContain("Here is the draft.");
       const held = messages.receive(ownerPhone, "Anything else?");
       expect(await ingressStatus(held.guid)).toBeUndefined();
-      const widen = await requestComputerAppSetup(
-        host,
-        computer.runnerId,
-        "read-write",
-        "imessage-widen",
-      );
-      await setComputerApp(host, computer, widen, widen.id);
+      await setMessages("refuse");
+      expect(await bridgeState()).toBe("paused");
+      await setMessages("allow");
       await waitForCondition(async () => (await bridgeState()) === "active");
       await waitForCondition(async () => (await ingressStatus(held.guid)) === "adopted");
       record("the bridge resumed", { held: held.guid, withheld });
 
-      // Clear Messages under Ask. The channel has its own explicit setup.
+      // Ask first keeps the chat: it has its own consent.
+      await setMessages("ask");
+      expect(await bridgeState()).toBe("active");
+      expect(await channelStatus()).toBe("connected");
+      const underAsk = messages.receive(ownerPhone, "Hello?");
+      await waitForCondition(async () => (await ingressStatus(underAsk.guid)) === "adopted");
+
+      // Removing the plugin from the Mac ends the channel and its chat for good.
       await testRpcData(
         host.origin,
         "commands.dispatch",
         {
-          connectionId: source.connection.id,
-          idempotencyKey: "imessage-remove-messages",
-          type: "integration.disconnect",
+          type: "plugins.server.uninstall",
+          idempotencyKey: "imessage-uninstall",
+          pluginId,
+          deviceId,
         },
         { headers: host.ownerHeaders },
       );
-      expect(await bridgeState()).toBe("active");
-      expect(await channelStatus()).toBe("connected");
-      const afterRemoval = messages.receive(ownerPhone, "Hello?");
-      await waitForCondition(async () => (await ingressStatus(afterRemoval.guid)) === "adopted");
+      expect(await channelStatus()).toBe("revoked");
+      // Ended, whether or not a task of it is still finishing.
+      expect(["stopping", "stopped"]).toContain(await bridgeState());
+      const afterRemoval = messages.receive(ownerPhone, "Still there?");
+      // Closing the Mac's side finishes whatever it was still reading.
+      await stream.close();
+      await messaging.module.close();
+      expect(await ingressStatus(afterRemoval.guid)).toBeUndefined();
+      record("the plugin's removal ended the channel", { installationId });
 
       async function channelStatus() {
         const connection = await host.store.database
-          .selectFrom("integrationConnections")
+          .selectFrom("channelConnections")
           .select("status")
           .where("id", "=", connectionId)
           .executeTakeFirstOrThrow();
@@ -645,25 +656,6 @@ integration("iMessage channel", () => {
           .where("id", "=", key as never)
           .executeTakeFirstOrThrow();
         expect(delivery).toEqual({ accountId, status: "sent" });
-      }
-
-      async function setMessagesAccess(access: "read", key: string) {
-        await testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            idempotencyKey: key,
-            input: {
-              access,
-              app: null,
-              definitionId: "apple-messages",
-              kind: "app",
-              runnerId: computer.runnerId,
-            },
-            type: "integration.computer.setup.set",
-          },
-          { headers: host.ownerHeaders },
-        );
       }
     } catch (error) {
       failure = error;
@@ -773,8 +765,12 @@ function sessionReference(providerSessionId: string): string {
 
 type FakeMessages = ReturnType<typeof fakeMessages>;
 
+/** The reply a send names, without what the Runner adds for the app. */
+const replyIn = (request: FakePluginAppRequest) =>
+  imessageParams["imessage/send"].strip().parse(request.params);
+
 /**
- * This Mac's Messages as the helper reports it: an account signed in for the
+ * This Mac's Messages as its plugin's app reports it: an account signed in for the
  * bot, a history that already holds one text from before setup, one claim on
  * the account, and sends made once per key.
  */
@@ -808,12 +804,12 @@ function fakeMessages() {
     allow() {
       withheld = null;
     },
-    answer(request: ComputerUseBridgeRequest): FakeDesktopAnswer | undefined {
-      if (withheld !== null && request.method.startsWith("imessage.")) {
+    answer(request: FakePluginAppRequest): FakeDesktopAnswer | undefined {
+      if (withheld !== null && request.method.startsWith("imessage/")) {
         return { error: { code: "permission-required", message: withheld } };
       }
-      if (request.method === "imessage.send") {
-        const params = request.params as (typeof sends)[number];
+      if (request.method === "imessage/send") {
+        const params = replyIn(request);
         if (loseBridgeAnswer) {
           loseBridgeAnswer = false;
           messages.result(request);
@@ -839,19 +835,14 @@ function fakeMessages() {
       const result = messages.result(request);
       return result === undefined ? undefined : { result };
     },
-    result(request: ComputerUseBridgeRequest): unknown {
+    result(request: FakePluginAppRequest): unknown {
       switch (request.method) {
-        case "imessage.account": {
+        case "imessage/account": {
           const last = rows.at(-1);
           return { account, end: last ? { guid: last.guid, rowId: last.rowId } : null };
         }
-        case "imessage.poll": {
-          const params = request.params as {
-            readonly accountId: string;
-            readonly after: IMessagePosition;
-            readonly limit: number;
-            readonly owner: string;
-          };
+        case "imessage/poll": {
+          const params = imessageParams["imessage/poll"].strip().parse(request.params);
           polls.push({ after: params.after, owner: params.owner });
           if (polls.length === 2) secondPoll.resolve();
           if (claim !== null && claim !== params.owner) {
@@ -865,8 +856,8 @@ function fakeMessages() {
             rows: rows.filter(({ rowId }) => rowId > params.after.rowId).slice(0, params.limit),
           };
         }
-        case "imessage.send": {
-          const params = request.params as (typeof sends)[number];
+        case "imessage/send": {
+          const params = replyIn(request);
           const kept = receipts.get(params.key);
           if (kept) return kept;
           sends.push(params);
@@ -892,7 +883,7 @@ function fakeMessages() {
     },
     rows,
     sends,
-    /** Every iMessage call refused as the helper refuses one it has no grant for. */
+    /** Every iMessage call refused as the app refuses one it has no permission for. */
     withhold(sentence: string) {
       withheld = sentence;
     },

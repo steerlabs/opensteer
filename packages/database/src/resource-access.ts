@@ -1,10 +1,12 @@
-import { reachesAccessTarget } from "./access-target.js";
+import { accessSubject, reachesAccessTarget } from "./access-target.js";
 import { accessChangeTarget } from "@opensteer/protocol";
-import type {
-  IntegrationConnectionId,
-  IntegrationInstallationId,
-} from "@opensteer/integration-core/ids";
-import { assertPersonalOwner } from "./private-resource-owner.js";
+import {
+  deviceDefinition,
+  hasFeature,
+  thingDecision,
+  ruledDevice,
+} from "./device-access-compiler.js";
+import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import type { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 import { z } from "zod";
 import {
@@ -19,17 +21,25 @@ import {
   agentEndedForPersonMessage,
   agentGrantAccess,
   agentGrantAllowsTasks,
+  deviceFeatures,
+  allTools,
+  toolScopeOf,
+  type RuledTool,
+  type ToolScope,
   AgentConnectionIdSchema,
+  DeviceIdSchema,
   agentGrantHolds,
+  grantedResource,
+  givenResources,
+  givesNothing,
   agentGrantNarrowed,
   agentGrantResourceKey,
   chatEndedMessage,
   connectionModeRefusal,
   isAgentGrantCoveringResource,
-  phoneDisplayDefinitionIds,
+  sameGrantedApp,
   requestOptionDeclines,
   intersectResourceAccess,
-  pluginGrantResource,
   intersectAccountAccess,
   intersectToolNames,
   scopedPluginGrant,
@@ -69,8 +79,7 @@ import {
 import { deviceAccess, isDevicePolicyCapability } from "@opensteer/protocol";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
-import { connectionState, liveMcpParent } from "./connection-liveness.js";
-import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
+import { activePluginBinding, connectionState, liveMcpParent } from "./connection-liveness.js";
 import { executePrepared, withDatabaseTransaction } from "./connection.js";
 import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
@@ -126,12 +135,16 @@ export function effectiveConnectionGrant(
   grant: AgentGrant,
   bridgeSenders: BridgeSenders | null | undefined,
 ): AgentGrant {
+  if (bridgeSenders !== "anyone") return grant;
   // Such a chat is made holding only tasks and the plugins the person chose; an `everything`
-  // grant on one (it cannot be made so now) holds its tasks and nothing of the person's.
-  return bridgeSenders === "anyone" && grant.scope === "everything"
-    ? { scope: "selected", tasks: true, resources: [] }
-    : grant;
+  // grant or files on one (it cannot be made so now) lend nothing of the person's.
+  if (grant.scope === "everything") return { scope: "selected", tasks: true, resources: [] };
+  const { files: _files, ...held } = grant;
+  return held;
 }
+
+const iosFeatures = deviceFeatures.filter((thing) => hasFeature("ios", thing));
+const androidFeatures = deviceFeatures.filter((thing) => hasFeature("android", thing));
 
 /**
  * What a grant's covering resources (`agentGrantCoveringKinds`) cover now, as one SQL value over
@@ -141,11 +154,10 @@ export function effectiveConnectionGrant(
  * knows, named as a selected grant would name it. On a computer: its `device-apps` and
  * `guest-browser`; every active browser profile whose home is that computer (the Runner that
  * holds it is that device's own, never where a session of it runs; never the AI engine sign-in
- * profile); every local server it runs; on any device, each standing data account and phone
- * screen approval there. An app approved on it later, a profile made there later, is covered from
- * the next read on; a removed device covers nothing, and a device id is never reused. And
- * `approvals`, the apps, phone screens and device accounts it names one by one that still are what
- * it named: the same app by the same signer on the same device of the person's, set to anything.
+ * profile); every local server it runs. On a phone, its screen and the features of its platform.
+ * `homes` are those of `devices` that are the Home's own computer; `serverParts` the plugin servers
+ * it reaches: every one on a computer it covers, and each plugin it names, where it names it.
+ * Device rules still decide what can be used. A removed device covers nothing.
  *
  * The only definition of coverage the Home reads: a connection's standing
  * (`readConnectionStanding`), a change's narrowing (`connectionGrantsAsHeld`) and the Disconnect
@@ -155,7 +167,6 @@ export function grantCoverage(
   grant: RawBuilder<unknown>,
   ownerUserId: RawBuilder<unknown>,
 ): RawBuilder<unknown> {
-  const phoneScreens = sql`${[...phoneDisplayDefinitionIds]}::text[]`;
   return sql`(with named as (
       select entry from jsonb_array_elements(case when ${grant}->>'scope' = 'selected'
         then ${grant}->'resources' else '[]'::jsonb end) resource(entry)
@@ -167,23 +178,26 @@ export function grantCoverage(
         case when ${grant}->>'scope' = 'selected' then coalesce(${grant}->'files', '[]'::jsonb)
         else '[]'::jsonb end) files(device_id)
     ), live as (
-      select covering.kind, devices.id, devices.kind as device_kind
+      select covering.kind, devices.id, devices.kind as device_kind, devices.platform
       from covering join devices on devices.id = covering.device_id
       where devices.removed_at is null
         and (devices.owner_user_id = ${ownerUserId} or devices.owner_kind = 'deployment')
     ), whole as (
-      select id, device_kind from live where kind = 'device'
+      select id, device_kind, platform from live where kind = 'device'
     ), held as (
       -- Its own Runner, as getSelfDeviceId reads it.
       select whole.id, drivers.runner_id from whole join device_drivers drivers
         on drivers.device_id = whole.id and drivers.role = 'self' and drivers.detached_at is null
       join runners on runners.id = drivers.runner_id and runners.revoked_at is null
     ), reached_servers as (
-      select placement.installation_id, true as writes, null::jsonb as tools
+      select placement.installation_id, held.id as device_id
       from held join plugin_servers placement on placement.computer_id = held.runner_id
-      union all
-      select installed.installation_id, entry->>'access' = 'read-write', entry->'tools'
-      from named join plugin_servers installed on installed.plugin_id = entry->'target'->>'pluginId' where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
+      union
+      select installed.installation_id, d.device_id
+      from named join plugin_servers installed on installed.plugin_id = entry->'target'->>'pluginId'
+      left join device_drivers d on d.runner_id=installed.computer_id and d.role='self' and d.detached_at is null
+        and exists(select from devices where id=d.device_id and removed_at is null)
+      where entry->>'kind' = 'plugin' and (not (entry->'target' ? 'deviceId') or d.device_id=entry->'target'->>'deviceId')
     ), server_parts as (
       select placement.plugin_id as id, nullif(placement.installation_id, placement.plugin_id) as installation_id,
         case when placement.installation_id = plugin.id or not exists (
@@ -191,32 +205,18 @@ export function grantCoverage(
             and not sibling.retired and sibling.installation_id <> placement.installation_id
         ) then coalesce(version.server->>'transportId', plugin.id)
           else placement.installation_id end as transport_id,
-        case when bool_or(reached.writes) then 'read-write' else 'read' end as access,
-        case when bool_and(reached.tools is not null) then (jsonb_agg(reached.tools)->0) end as tools
+        reached.device_id
       from reached_servers reached join plugin_servers placement on placement.installation_id = reached.installation_id
-      join plugins plugin on plugin.id = placement.plugin_id and placement.version = plugin.active_version and not placement.retired
+      join plugins plugin on plugin.id = placement.plugin_id and not placement.retired
       join plugin_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
       where plugin.owner_id = ${ownerUserId} and not plugin.deleting
-        and (version.server->>'kind' in ('launch', 'attach') or version.server->'spec'->>'mcpPath' is not null)
-      group by placement.installation_id, transport_id
+        -- A Mac's app answers at the version that Mac has.
+        and (placement.version = plugin.active_version or version.server->>'kind' = 'app')
+        and (version.server->>'kind' in ('app','launch', 'attach') or version.server->'spec'->>'mcpPath' is not null)
     )
     select jsonb_build_object(
-      'approvals', coalesce((select jsonb_agg(lower(approvals.id))
-        from named join integration_connections approvals
-          on lower(approvals.id) = coalesce(entry->>'approvalId', entry->'target'->>'integrationConnectionId')
-        join devices on devices.id = coalesce(approvals.device_id, approvals.runner_id)
-        where approvals.owner_user_id = ${ownerUserId}
-          and approvals.connection_kind = 'computer' and approvals.status <> 'revoked'
-          and devices.removed_at is null
-          and (devices.owner_user_id = ${ownerUserId} or devices.owner_kind = 'deployment')
-          and case when entry->>'kind' = 'computer-app'
-            then devices.id = entry->>'deviceId' and case entry->'app'->>'kind'
-              when 'phone-screen' then approvals.integration_definition_id = entry->'app'->>'definitionId'
-              else lower(approvals.computer_app->>'bundleId') = entry->'app'->>'bundleId'
-                and approvals.computer_app->>'teamId' is not distinct from entry->'app'->>'teamId' end
-            else approvals.computer_app is null end), '[]'::jsonb),
       'serverParts', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-        'pluginId', id, 'installationId', installation_id, 'transportId', transport_id, 'access', access, 'tools', tools))) from server_parts), '[]'::jsonb),
+        'pluginId', id, 'installationId', installation_id, 'transportId', transport_id, 'deviceId', device_id))) from server_parts), '[]'::jsonb),
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
       'homes', coalesce((select jsonb_agg(distinct id) from live where device_kind = 'home'), '[]'::jsonb),
       'resources', coalesce((select jsonb_agg(resource) from (
@@ -224,31 +224,21 @@ export function grantCoverage(
         from whole cross join (values ('device-apps'), ('guest-browser')) part(kind)
         where whole.device_kind not in ('phone', 'agent-phone')
         union all
+        select jsonb_build_object('kind', 'device-thing', 'deviceId', whole.id,
+          'thing', feature.thing, 'access', 'read-write')
+        from whole cross join lateral unnest(case whole.platform
+          when 'ios' then ${iosFeatures}::text[]
+          when 'android' then ${androidFeatures}::text[] end) feature(thing)
+        where whole.device_kind in ('phone', 'agent-phone')
+        union all
         select jsonb_build_object('kind', 'browser-profile', 'profileId', profiles.id)
         from held join browser_profiles profiles on profiles.home_runner_id = held.runner_id
         where profiles.owner_id = ${ownerUserId} and profiles.archived_at is null
           and profiles.purpose = 'person'
-        union all
-        select case when approvals.integration_definition_id = any(${phoneScreens})
-          then jsonb_build_object('kind', 'computer-app', 'approvalId', lower(approvals.id),
-            'deviceId', approvals.device_id, 'app', jsonb_build_object('kind', 'phone-screen',
-              'definitionId', approvals.integration_definition_id))
-          else jsonb_build_object('kind', 'plugin', 'access', 'read-write', 'target',
-            jsonb_build_object('kind', 'device-account', 'integrationConnectionId',
-              lower(approvals.id)))
-          end
-        from whole join integration_connections approvals on approvals.device_id = whole.id
-        where approvals.owner_user_id = ${ownerUserId}
-          and approvals.connection_kind = 'computer'
-          and approvals.status = 'connected'
-          and approvals.computer_access is not null
-          and (approvals.integration_definition_id = any(${phoneScreens})
-            or approvals.computer_app is null)
       ) covered), '[]'::jsonb)))`;
 }
 
 const GrantCoverageSchema = z.object({
-  approvals: z.array(z.string()).default([]),
   devices: z.array(z.string()),
   homes: z.array(z.string()),
   resources: z.array(z.unknown()),
@@ -258,35 +248,34 @@ const GrantCoverageSchema = z.object({
         pluginId: z.string(),
         installationId: z.string().optional(),
         transportId: z.string(),
-        tools: z.array(z.string()).optional(),
-        access: z.enum(["read", "read-write"]),
+        deviceId: DeviceIdSchema.optional(),
       }),
     )
     .default([]),
 });
 const serverParts = Symbol("serverParts");
-const standingApprovals = Symbol("standingApprovals");
-type ServerPart = z.infer<typeof GrantCoverageSchema>["serverParts"][number];
+
+type ServerPart = z.infer<typeof GrantCoverageSchema>["serverParts"][number] & {
+  access: ResourceAccessLevel;
+  tools?: string[];
+};
 type HeldGrant = AgentGrant & {
   readonly [serverParts]?: readonly ServerPart[];
-  readonly [standingApprovals]?: readonly string[];
 };
 
 /**
- * Whether a selected grant holds anything whose access can be read or asked about. An app or a
- * device account it names that is gone counts for nothing, so no listing hints at it.
+ * Whether a selected grant holds anything whose access can be read or asked about. What it names
+ * that is gone counts for nothing, so no listing hints at it.
  */
 function holdsAccessTargets(grant: Extract<HeldGrant, { scope: "selected" }>): boolean {
-  const standing = new Set(grant[standingApprovals]);
   return (
     Boolean(grant.files?.length) ||
-    grant.resources.some((entry) =>
-      entry.kind === "computer-app"
-        ? standing.has(entry.approvalId)
-        : entry.kind === "plugin"
-          ? entry.target.kind !== "device-account" ||
-            standing.has(entry.target.integrationConnectionId)
-          : entry.kind === "device" || entry.kind === "device-apps",
+    givenResources(grant).some(
+      (entry) =>
+        entry.kind === "device-thing" ||
+        entry.kind === "plugin" ||
+        entry.kind === "device" ||
+        entry.kind === "device-apps",
     )
   );
 }
@@ -301,6 +290,20 @@ export function pluginServerAccess(grant: HeldGrant, id: string): ResourceAccess
     coveredPluginServers(grant).find((server) => (server.installationId ?? server.pluginId) === id)
       ?.access ?? null
   );
+}
+
+/** What a grant gives of a plugin where it is installed, or of one tool of it there. */
+export function grantedInstallation(
+  grant: HeldGrant | null | undefined,
+  installationId: string,
+  tool?: RuledTool,
+): ToolScope | null {
+  if (!grant || grant.scope === "everything") return allTools;
+  const part = coveredPluginServers(grant).find(
+    (entry) => (entry.installationId ?? entry.pluginId) === installationId,
+  );
+  if (!part || (tool && part.tools && !part.tools.includes(tool.name))) return null;
+  return toolScopeOf(part.access);
 }
 
 export type ExecutionGrantTarget =
@@ -324,7 +327,7 @@ export function agentOperationGrantTarget(
 /**
  * A stored grant as the Home holds it, with its coverage (`grantCoverage`) read in the same
  * statement: a covering resource whose device is no longer the person's grants nothing and is
- * left out, and what a `device` covers is added by name (the widest access kept). Every rule past
+ * left out, and what a `device` covers is added by name (explicit limits kept). Every rule past
  * the standing read (`agentGrantAccess`, the listings, the tools) reads this.
  *
  * A `device` on the computer that hosts the Home (`devices.kind = 'home'`) is held as what it
@@ -347,19 +350,22 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
     const resource = AgentGrantResourceSchema.safeParse(value);
     if (!resource.success) continue;
     const key = agentGrantResourceKey(resource.data);
-    const named = byKey.get(key);
-    if (!named || (named.kind === "plugin" && named.access === "read"))
-      byKey.set(key, resource.data);
+    if (!byKey.has(key)) byKey.set(key, resource.data);
+  }
+  // Resolve before dropping the Home's shell grant. An installation on it is still covered.
+  const installed = covered.success ? covered.data.serverParts : [];
+  const servers = grantedServers(grant, installed);
+  for (const { pluginId, deviceId } of installed) {
+    if (!deviceId || !homes.has(deviceId)) continue;
+    const target = { kind: "installed" as const, pluginId, deviceId };
+    if (grantedResource(grant, { kind: "plugin", target })?.kind !== "device") continue;
+    const named = scopedPluginGrant(target, "read-write");
+    byKey.set(agentGrantResourceKey(named), named);
   }
   return {
     scope: "selected",
     tasks: grant.tasks,
-    ...(covered.success && covered.data.serverParts.length
-      ? { [serverParts]: covered.data.serverParts }
-      : {}),
-    ...(covered.success && covered.data.approvals.length
-      ? { [standingApprovals]: covered.data.approvals }
-      : {}),
+    ...(servers.length ? { [serverParts]: servers } : {}),
     resources: [...byKey.entries()]
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
@@ -370,56 +376,101 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
   };
 }
 
+/** What a grant gives of each installation. One it gives no tool of is not given. */
+function grantedServers(
+  grant: AgentGrant,
+  installed: readonly z.infer<typeof GrantCoverageSchema>["serverParts"][number][],
+): ServerPart[] {
+  return installed.flatMap(({ pluginId, installationId, transportId, deviceId }) => {
+    const target = { kind: "installed" as const, pluginId, deviceId };
+    const row = grantedResource(grant, { kind: "plugin", target });
+    const tools = row?.kind === "plugin" ? row.tools : undefined;
+    if (!row || givesNothing(row)) return [];
+    return [
+      {
+        pluginId,
+        transportId,
+        ...(installationId ? { installationId } : {}),
+        ...(deviceId ? { deviceId } : {}),
+        access: row.kind === "plugin" ? row.access : ("read-write" as const),
+        ...(tools ? { tools } : {}),
+      },
+    ];
+  });
+}
+
+type LimitedResource = Extract<AgentGrantResource, { kind: "plugin" | "device-thing" }>;
+/** What two entries that each cover `resource` both give of it; null when they share no account. */
+export function intersectGranted(
+  resource: LimitedResource,
+  left: AgentGrantResource,
+  right: AgentGrantResource,
+): LimitedResource | null {
+  const access = intersectResourceAccess(
+    "access" in left ? left.access : "read-write",
+    "access" in right ? right.access : "read-write",
+  )!;
+  const tools = intersectToolNames(
+    "tools" in left ? left.tools : undefined,
+    "tools" in right ? right.tools : undefined,
+  );
+  if (resource.kind === "device-thing") {
+    const { tools: _tools, ...thing } = resource;
+    return { ...thing, access, ...(tools ? { tools } : {}) };
+  }
+  const accounts = intersectAccountAccess(
+    left.kind === "plugin" ? left.accounts : undefined,
+    right.kind === "plugin" ? right.accounts : undefined,
+  );
+  return accounts && !accounts.length
+    ? null
+    : scopedPluginGrant(resource.target, access, accounts, tools);
+}
+
 export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): HeldGrant {
   if (parent.scope === "everything") return ceiling;
   if (ceiling.scope === "everything") return parent;
   const resources = new Map<string, AgentGrantResource>();
-  for (const resource of [...ceiling.resources, ...parent.resources]) {
-    if (resource.kind === "plugin") {
-      const target = { kind: "plugin", target: resource.target } as const;
-      const access = intersectResourceAccess(
-        agentGrantAccess(ceiling, target),
-        agentGrantAccess(parent, target),
-      );
-      const accounts = intersectAccountAccess(
-        pluginGrantResource(ceiling, resource.target)?.accounts,
-        pluginGrantResource(parent, resource.target)?.accounts,
-      );
-      if (access && (!accounts || accounts.length)) {
+  const candidates = [...ceiling.resources, ...parent.resources];
+  // A global plugin on one side and a device on the other meet on that device.
+  for (const [left, right] of [
+    [ceiling, parent],
+    [parent, ceiling],
+  ] as const)
+    for (const row of left.resources)
+      if (row.kind === "plugin" && !row.target.deviceId)
+        for (const device of right.resources)
+          if (device.kind === "device")
+            candidates.push({ ...row, target: { ...row.target, deviceId: device.deviceId } });
+  for (const resource of candidates) {
+    if (resource.kind === "plugin" || resource.kind === "device-thing") {
+      const left = grantedResource(ceiling, resource),
+        right = grantedResource(parent, resource);
+      if (!left || !right) continue;
+      const both = intersectGranted(resource, left, right);
+      if (both) resources.set(agentGrantResourceKey(resource), both);
+      // Keep an empty exception if dropping it would expose a wider default.
+      else if (resource.kind === "plugin" && resource.target.deviceId)
         resources.set(
           agentGrantResourceKey(resource),
-          scopedPluginGrant(
-            resource.target,
-            access,
-            accounts,
-            intersectToolNames(
-              pluginGrantResource(ceiling, resource.target)?.tools,
-              pluginGrantResource(parent, resource.target)?.tools,
-            ),
-          ),
+          scopedPluginGrant(resource.target, "read", undefined, []),
         );
-      }
     } else if (agentGrantHolds(ceiling, resource) && agentGrantHolds(parent, resource)) {
       resources.set(agentGrantResourceKey(resource), resource);
     }
   }
-  const heldServers = coveredPluginServers(ceiling).flatMap((server) => {
-    const access = intersectResourceAccess(
-      server.access,
-      pluginServerAccess(parent, server.installationId ?? server.pluginId),
-    );
-    const parentServer = coveredPluginServers(parent).find(
-      (part) => part.pluginId === server.pluginId && part.installationId === server.installationId,
-    );
-    const tools = intersectToolNames(server.tools, parentServer?.tools);
-    return access ? [{ ...server, access, ...(tools ? { tools } : {}) }] : [];
-  });
-  const approvals = [...(ceiling[standingApprovals] ?? []), ...(parent[standingApprovals] ?? [])];
+  // Read from the resources that are left, so a server part never outlives its plugin.
+  const heldServers = grantedServers(
+    { scope: "selected", tasks: false, resources: [...resources.values()] },
+    coveredPluginServers(ceiling).filter(
+      (server) => pluginServerAccess(parent, server.installationId ?? server.pluginId) !== null,
+    ),
+  );
   return {
     scope: "selected",
     tasks: ceiling.tasks && parent.tasks,
     ...(heldServers.length ? { [serverParts]: heldServers } : {}),
-    ...(approvals.length ? { [standingApprovals]: approvals } : {}),
+
     resources: [...resources.values()],
     ...grantedFilesOf(
       [...(ceiling.files ?? []), ...(parent.files ?? [])].filter(
@@ -1481,7 +1532,7 @@ async function admitExecutionWith(
   known: BindingFacts | null | undefined,
   allowNarrowing = false,
 ): Promise<ExecutionAuthority> {
-  await assertPersonalOwner(database, input.ownerUserId);
+  await assertHomeOwner(database, input.ownerUserId);
   const { subject, ownerUserId } = input;
   const base = { ownerUserId, subject, runId: null, runMode: null } as const;
   if (subject.kind === "person") {
@@ -1656,7 +1707,7 @@ export function authorizeTarget(
  * The device's term of an admission: "Let agents use this device" is on and the person allowed
  * this capability there (`deviceAccess`). Off reads as off for every capability, the ones the
  * person allowed included; a capability the policy does not back (an app, allowed by its own
- * approval) is the master switch alone. Its SQL twin for where tasks run is `environmentAgentsOff`.
+ * choice) is the master switch alone. Its SQL twin for where tasks run is `environmentAgentsOff`.
  */
 export function deviceSwitchAdmits(accessPolicy: unknown, capability: string): boolean {
   if (typeof accessPolicy !== "object" || accessPolicy === null) return false;
@@ -1730,7 +1781,8 @@ export async function executionEnvironmentIsAvailableToUser(
  * the Home's own computer needs only what a task needs (Tasks, read by the caller's standing);
  * any other computer needs what a shell there needs (`authorizeTarget` over `grantAsHeld` with
  * `{ kind: "shell", deviceId }`): `everything` (never a chat anyone may speak in,
- * `effectiveConnectionGrant`), or a selected grant naming that computer's live device or its files. A
+ * `effectiveConnectionGrant`), or a selected grant naming that computer's live device or its files
+ * (those never for such a chat either). A
  * task there runs commands there. The only definition: the connection's standing reads it for a
  * target (`readConnectionStanding`), the door asks it (`admitExecutionComputer`), and the
  * Disconnect set reads it over its own row (`connectionAttempts`).
@@ -1755,7 +1807,8 @@ export function lineageHoldsComputer(
           and held_device.kind <> 'home'
           and (${grant}->'resources' @> jsonb_build_array(
             jsonb_build_object('kind', 'device', 'deviceId', held_device.id))
-            or ${grant}->'files' ? held_device.id))))))`;
+            or (${grant}->'files' ? held_device.id
+              and ${bridgeSenders} is distinct from 'anyone')))))))`;
 }
 
 /** A standing read's computer: the environment named, the one a task runs on, or an automation's. */
@@ -1936,136 +1989,6 @@ export async function admittedExecutionComputers(
   return new Set(rows.map(({ id }) => id));
 }
 
-/** One approval on the person's devices (an app, a phone screen, a data app), as a grant covers it. */
-export interface GrantedDeviceApproval {
-  readonly id: IntegrationConnectionId;
-  /** The device it is on. */
-  readonly deviceId: string;
-  readonly displayName: string;
-  readonly installationId: IntegrationInstallationId;
-  /** The device app it approved (a data app's, `macos-app` for a Mac app, a phone screen's). */
-  readonly definitionId: string | null;
-  readonly createdAt: Date;
-  /** What the grant names it as: a `computer-app`, or a data app's `device-account` plugin. */
-  readonly target: AgentGrantTarget;
-  /** The access the connection has to it: the approval's own, within what the grant allows. */
-  readonly access: ResourceAccessLevel;
-}
-
-/**
- * What a connected agent's grant covers of what the person approved on their devices: a Mac app,
- * a phone screen, or a data app (Calendar on a Mac, Photos on an iPhone). A grant of `everything`
- * covers every such approval; a selected grant covers those it names (an app or a phone screen by
- * its approval row, device and app; a data app as its device account, at the access the grant
- * gives it) and those on a device it covers (`device`: every approval there; `device-apps`: every
- * Mac app there), including ones approved after it was given. Either covers an approval only while
- * it stands (connected, not blocked, its device not removed) and only at the approval's own
- * access: a covering resource never approves an app the person has not approved on that device.
- *
- * This is the connection's whole answer for these approvals, at listing, admission and execution
- * alike: the grants the person's own tasks hold on the same rows are not a term of it, neither to
- * widen nor to narrow it, and a connected agent cannot ask for them. Ownership, the mode and the
- * device's switch are still the admission's (`admitExecution`) and the device's to decide.
- */
-export async function grantedDeviceApprovals(
-  database: Kysely<DatabaseSchema>,
-  ownerUserId: UserId,
-  grant: AgentGrant,
-): Promise<readonly GrantedDeviceApproval[]> {
-  const named =
-    grant.scope === "selected"
-      ? [
-          ...new Set(
-            grant.resources.flatMap((resource) =>
-              resource.kind === "computer-app"
-                ? [resource.approvalId]
-                : resource.kind === "plugin" && resource.target.kind === "device-account"
-                  ? [resource.target.integrationConnectionId.toLowerCase()]
-                  : [],
-            ),
-          ),
-        ]
-      : null;
-  // Devices a `device` or `device-apps` resource covers: their approvals now, those made later too.
-  const covering =
-    grant.scope === "selected"
-      ? [
-          ...new Set(
-            grant.resources.flatMap((resource) =>
-              resource.kind === "device" || resource.kind === "device-apps"
-                ? [resource.deviceId]
-                : [],
-            ),
-          ),
-        ]
-      : [];
-  if (named?.length === 0 && covering.length === 0) return [];
-  let query = database
-    .selectFrom("integrationConnections")
-    .innerJoin(
-      "integrationServers",
-      "integrationServers.id",
-      "integrationConnections.integrationServerId",
-    )
-    .innerJoin("devices", "devices.id", "integrationConnections.deviceId")
-    .select([
-      "integrationConnections.id",
-      "integrationConnections.displayName",
-      "integrationConnections.createdAt",
-      "integrationConnections.deviceId",
-      "integrationConnections.computerApp",
-      "integrationConnections.computerAccess",
-      "integrationConnections.integrationDefinitionId",
-      "integrationServers.installationId",
-    ])
-    .where("integrationConnections.ownerUserId", "=", ownerUserId)
-    .where("integrationConnections.connectionKind", "=", "computer")
-    .where("integrationConnections.status", "=", "connected")
-    .where("integrationConnections.computerAccess", "is not", null)
-    .where("devices.removedAt", "is", null)
-    // The device is the person's, as their device list reads it: their own, or the Home's.
-    .where((eb) =>
-      eb.or([
-        eb("devices.ownerUserId", "=", ownerUserId),
-        eb("devices.ownerKind", "=", "deployment"),
-      ]),
-    );
-  if (named)
-    query = query.where((eb) =>
-      eb.or([
-        ...(named.length ? [eb(sql<string>`lower(integration_connections.id)`, "in", named)] : []),
-        ...(covering.length
-          ? [eb("integrationConnections.deviceId", "in", covering as DeviceId[])]
-          : []),
-      ]),
-    );
-  return (await query.execute()).flatMap((row) => {
-    const target = integrationConnectionGrantTarget(row);
-    const access = intersectResourceAccess(agentGrantAccess(grant, target), row.computerAccess);
-    return access
-      ? [
-          {
-            id: row.id,
-            deviceId: row.deviceId!,
-            displayName: row.displayName,
-            installationId: row.installationId,
-            definitionId: row.integrationDefinitionId,
-            createdAt: row.createdAt,
-            target,
-            access,
-          },
-        ]
-      : [];
-  });
-}
-
-/**
- * Whether an admitted execution reaches a stored target now, as a call to it would: its grant's
- * ceiling (`authorizeTarget`) and, for what the person approved on a device (an app, a phone
- * screen, a data app), that approval still standing and covered by the grant
- * (`grantedDeviceApprovals`). An approval removed and made again is a new row: the old one is
- * not reached, whatever the grant still names.
- */
 export async function reachesTarget(
   database: Kysely<DatabaseSchema>,
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection" | "ownerUserId">,
@@ -2074,19 +1997,36 @@ export async function reachesTarget(
   if (authorizeTarget(execution, target) === null) return false;
   if (target.kind === "browser-profile")
     return activeOwnedBrowserProfile(database, execution.ownerUserId, target.profileId);
-  const approvalId =
-    target.kind === "computer-app"
-      ? target.approvalId
-      : target.kind === "plugin" && target.target.kind === "device-account"
-        ? target.target.integrationConnectionId
-        : null;
-  if (approvalId === null || !execution.agentConnection) return true;
-  const covered = await grantedDeviceApprovals(
-    database,
-    execution.ownerUserId,
-    execution.agentConnection.grant,
+  if (target.kind !== "device-thing" || !execution.agentConnection) return true;
+  const device = await database
+    .selectFrom("devices")
+    .leftJoin("deviceRules", (j) =>
+      j.onRef("deviceRules.deviceId", "=", "devices.id").on("deviceRules.thing", "=", target.thing),
+    )
+    .select(["devices.accessPolicy", "devices.platform", "deviceRules.app", "deviceRules.rule"])
+    .where("devices.id", "=", target.deviceId as DeviceId)
+    .where("devices.removedAt", "is", null)
+    .where((eb) =>
+      eb.or([
+        eb("devices.ownerUserId", "=", execution.ownerUserId),
+        eb("devices.ownerKind", "=", "deployment"),
+      ]),
+    )
+    .executeTakeFirst();
+  if (!device || (device.app && !sameGrantedApp(device.app, target.app ?? null))) return false;
+  if (target.thing === "screen") {
+    if (device.platform !== "ios" && device.platform !== "android") return false;
+  } else if (target.thing.startsWith("app:")) {
+    if (device.platform === "ios" || device.platform === "android") return false;
+  } else if (device.platform !== "ios") return false;
+  return (
+    thingDecision(
+      ruledDevice(device.accessPolicy),
+      device.platform,
+      deviceDefinition(target.thing, device.platform),
+      device.rule,
+    ) === "allow"
   );
-  return covered.some(({ id }) => id.toLowerCase() === approvalId.toLowerCase());
 }
 
 /**
@@ -2539,6 +2479,67 @@ function isNarrowFace(row: CommandRow, index: number | undefined): boolean {
   return shape?.class === "narrow" && shape.also === undefined;
 }
 
+/** Re-read at commit under the personal mutation fence. Forgetting a limit can
+ * widen a later install for a different connection, including a parent or child. */
+async function forgetsPluginLimits(
+  db: Kysely<DatabaseSchema>,
+  owner: UserId,
+  id: string,
+  command: Command,
+) {
+  const remove = command.type === "plugins.remove";
+  let affected;
+  switch (command.type) {
+    case "plugins.remove":
+    case "plugins.update": // The catalog can replace or drop the local part.
+      affected = sql`true`;
+      break;
+    case "plugins.server.uninstall":
+      affected = command.deviceId ? sql`d.device_id = ${command.deviceId}` : sql`true`;
+      break;
+    case "plugins.server.install":
+      // Multi-install servers add a copy. A single-placement server moves it.
+      affected = sql`d.device_id is distinct from ${command.deviceId}
+        and (v.server->>'kind' = 'start' or (v.sandbox is not null and v.server->>'kind' <> 'app'))`;
+      break;
+    case "plugins.publish":
+      affected = command.parts.server
+        ? sql`d.device_id is distinct from ${command.parts.server.targetDeviceId}`
+        : sql`true`;
+      break;
+    case "plugins.version.activate":
+      // Activation keeps installations in place unless the version retires them.
+      affected = sql`exists (select from plugin_versions where plugin_id = ${id}
+        and version = ${command.version} and server is null)`;
+      break;
+    default:
+      return false;
+  }
+  const { rows } = await sql<{ ask: boolean }>`
+    with affected as (
+      select d.device_id, s.access_rule, s.access_level, s.access_tools
+      from plugin_servers s
+      left join device_drivers d on d.runner_id = s.computer_id and d.role = 'self' and d.detached_at is null
+      left join plugin_versions v on v.plugin_id = s.plugin_id and v.version = s.version
+      where s.plugin_id = ${id} and (${affected})
+    )
+    select (${remove} and exists (
+      select from plugin_agent_settings where owner_user_id = ${owner} and plugin_id = ${id}
+        and (decision <> 'allow' or tools->>'kind' <> 'all' or ask_unlisted or exists (
+          select from jsonb_array_elements(account_rules) r
+          where r->>'decision' in ('ask','refuse') or r->'tools'->>'kind' <> 'all'))
+    )) or exists (
+      select from affected where access_rule in ('ask','refuse') or access_level = 'read' or access_tools is not null
+    ) or exists (
+      select from agent_connections c, jsonb_array_elements(c."grant"->'resources') r
+      where c.user_id = ${owner} and c.revoked_at is null and r->>'kind' = 'plugin'
+        and r->'target'->>'pluginId' = ${id}
+        and (${remove} or r->'target'->>'deviceId' in (select device_id from affected))
+        and (r->>'access' = 'read' or r ? 'tools' or r ? 'accounts')
+    ) as ask`.execute(db);
+  return rows[0]!.ask;
+}
+
 export async function admitCommand(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -2580,6 +2581,8 @@ export async function admitCommand(
         .selectFrom("agentConnections")
         .select("id")
         .where("id", "=", connectionId)
+        // One that ended stays ended, which admission reads below: there is nothing to hold.
+        .where("revokedAt", "is", null)
         .forShare()
         .executeTakeFirst();
     if (input.subject.kind === "connection" && input.subject.chat)
@@ -2626,14 +2629,32 @@ export async function admitCommand(
       if (!reach.reach) return { execution, reach: outOfReach, unavailable: true };
       throw delegation;
     }
-    // A plugin the person turned Off refuses agent commands about it, except deciding the switch
-    // itself or stopping the caller's own work.
+    // Said here, so the person is never asked for a yes that the store then refuses.
+    if (
+      input.command.type === "plugins.publish" &&
+      input.command.connection !== undefined &&
+      reach.reach &&
+      reach.ownLineage === false
+    )
+      throw new OpensteerError({
+        code: "forbidden",
+        reason: "caller-kind",
+        message: "This plugin's connection is not yours to change.",
+        next: "Publish it without `connection`: the plugin keeps the one it has.",
+      });
+    const forgets =
+      reach.reach &&
+      governed.kind === "plugin" &&
+      governed.id !== null &&
+      (await forgetsPluginLimits(transaction, input.ownerUserId, governed.id, input.command));
+    // Off blocks use. Stopping one's own work and asking the person before a
+    // destructive change to saved limits are still possible.
     if (
       reach.reach &&
       reach.ownStopId === undefined &&
+      !forgets &&
       governed.kind === "plugin" &&
       governed.id !== null &&
-      input.command.type !== "plugins.access.set" &&
       !(await pluginOn(transaction, input.ownerUserId, governed.id))
     )
       return { execution, reach: outOfReach, pluginOff: true };
@@ -2652,9 +2673,9 @@ export async function admitCommand(
             : undefined;
     if (computer !== undefined && !(await admitExecutionComputer(transaction, execution, computer)))
       return { execution, reach: outOfReach };
-    return { execution, reach };
+    return { execution, reach, forgets };
   };
-  const { execution, reach, unavailable, pluginOff } =
+  const { execution, reach, unavailable, pluginOff, forgets } =
     database.isTransaction || !connectionId
       ? await admit(database)
       : await withDatabaseTransaction(database, admit);
@@ -2722,7 +2743,7 @@ export async function admitCommand(
     ...(reach.ownStopId === undefined ? {} : { ownStop: true as const }),
   };
   const decide = (at: number | undefined): CommandAdmission => ({
-    ...commandRule(row, at, caller),
+    ...commandRule(forgets ? { ...row, requiresHumanApproval: true } : row, at, caller),
     face: at,
     execution,
     ...(reach.ownStopId === undefined ? {} : { ownStopId: reach.ownStopId }),
@@ -2879,7 +2900,7 @@ function selectedHoldsKind(
   grant: Extract<AgentGrant, { scope: "selected" }>,
 ): boolean {
   const named = grantNamed[(reachedThrough[kind] ?? kind) as keyof typeof grantNamed];
-  if (named) return grant.resources.some((entry) => named.holds(entry));
+  if (named) return givenResources(grant).some((entry) => named.holds(entry));
   switch (kind) {
     case "task":
     case "assignment":
@@ -3130,26 +3151,16 @@ async function commandReach(
     return outOfReach;
   const owner = execution.ownerUserId;
   if (resource.kind === "access" && command.type === "access.set") {
-    if (!selected) return inReach;
-    if (connection?.grant.scope !== "selected") return outOfReach;
     const target = accessChangeTarget(command.change);
-    const deviceId =
-      target.kind === "plugin"
-        ? target.source.kind === "device"
-          ? target.source.deviceId
-          : null
-        : target.deviceId;
-    const rows = deviceId
-      ? await database
-          .selectFrom("integrationConnections")
-          .selectAll()
-          .where("connectionKind", "=", "computer")
-          .where("ownerUserId", "=", owner)
-          .where("deviceId", "=", deviceId)
-          .where("status", "!=", "revoked")
-          .execute()
-      : [];
-    return reachesAccessTarget(connection.grant, target, rows) ? inReach : outOfReach;
+    if (
+      selected &&
+      (connection?.grant.scope !== "selected" || !reachesAccessTarget(connection.grant, target, []))
+    )
+      return outOfReach;
+    // The person is never asked about a plugin that is not there.
+    if (target.kind === "plugin" && !(await accessSubject(database, owner, target)))
+      return outOfReach;
+    return inReach;
   }
   /**
    * Who this caller works for: the task it works in, or the agent working directly in its open
@@ -3169,18 +3180,19 @@ async function commandReach(
   const plugin =
     resource.kind === "plugin" && resource.id !== null
       ? await commandPlugin(database, owner, resource.id, {
-          providers: command.type === "plugins.access.set",
           placement: command.type === "plugins.publish" || hosted,
         })
       : undefined;
   if (resource.kind === "plugin" && resource.id !== null && !plugin) return outOfReach;
   const pluginReach = {
     ...inReach,
-    // The person's agents act in the Home's lineage. A connection owns what it publishes.
+    // The person's agents act in the Home's lineage. A connection owns what it publishes, but not
+    // while that acts with access which is not the connection's to give or to end.
     ownLineage:
       !connection ||
       resource.id === null ||
-      plugin?.originConnectionId === connection.agentConnectionId,
+      (plugin?.originConnectionId === connection.agentConnectionId &&
+        !(await actsByAnothersGrant(database, owner, resource.id, connection))),
   };
   const target = grantTargetOf(resource);
   const namedAccess = target && authorizeTarget(execution, target);
@@ -3675,16 +3687,6 @@ async function commandReach(
         ownWork: command.type === "tab.open" && (ownTask !== null || ownAgent !== null),
       };
     }
-    case "device-setup": {
-      if (selected) return outOfReach;
-      const setup = await database
-        .selectFrom("computerAppSetupRequests")
-        .select(["ownerUserId", "threadId"])
-        .where("id", "=", resource.id as never)
-        .executeTakeFirst();
-      if (!setup || setup.ownerUserId !== owner) return outOfReach;
-      return { reach: true, ownWork: setup.threadId !== null && setup.threadId === ownTask };
-    }
     default: {
       // A new thing (no id yet) has nothing to be outside of; an existing one is named or not.
       const reach = !selected || (row.scope === "new" && resource.id === null) || !!namedAccess;
@@ -3717,30 +3719,36 @@ async function commandReach(
 }
 
 /**
- * The plugin an ID names: one the owner has with an active version. The access switch
- * also takes the two names agents see tools listed under (`providers`): a plugin's server, by
- * its transport or the plugin's own ID, and a device's data app, by its connection.
+ * The plugin an ID names: one the owner has with an active version.
  */
+/**
+ * Whether a plugin acts now with a connection someone else than this one gave it: the person, or
+ * another agent. Whatever runs its code anew runs it with that.
+ */
+async function actsByAnothersGrant(
+  database: Kysely<DatabaseSchema>,
+  owner: UserId,
+  pluginId: string,
+  { agentConnectionId }: { readonly agentConnectionId: string },
+): Promise<boolean> {
+  const connection = await database
+    .selectFrom("agentConnections")
+    .select("agentConnections.id")
+    .where("agentConnections.userId", "=", owner)
+    .where("agentConnections.pluginId", "=", pluginId)
+    .where("agentConnections.revokedAt", "is", null)
+    .where("agentConnections.parentConnectionId", "is distinct from", agentConnectionId)
+    .where(activePluginBinding())
+    .executeTakeFirst();
+  return connection !== undefined;
+}
+
 async function commandPlugin(
   database: Kysely<DatabaseSchema>,
   owner: UserId,
   id: string,
-  { providers, placement }: { readonly providers: boolean; readonly placement: boolean },
+  { placement }: { readonly placement: boolean },
 ) {
-  const server = providers && id.startsWith("app_server_") ? id.slice("app_server_".length) : null;
-  if (providers && id.startsWith("app_device_")) {
-    const device = await database
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("id", "=", id.slice("app_device_".length) as never)
-      .where("ownerUserId", "=", owner)
-      .where("connectionKind", "=", "computer")
-      .where("status", "<>", "revoked")
-      .executeTakeFirst();
-    return device
-      ? { id, originConnectionId: null, activeVersion: null, computerId: null }
-      : undefined;
-  }
   return database
     .selectFrom("plugins as plugin")
     .innerJoin("pluginVersions as version", (join) =>
@@ -3762,18 +3770,7 @@ async function commandPlugin(
     )
     .where("plugin.ownerId", "=", owner)
     .where("plugin.deleting", "=", false)
-    .where((eb) =>
-      server === null
-        ? eb("plugin.id", "=", id)
-        : eb.and([
-            eb("version.server", "is not", null),
-            eb.or([
-              eb("plugin.id", "=", server),
-              eb(sql<string | null>`version.server->>'transportId'`, "=", server),
-              sql<boolean>`exists(select 1 from plugin_servers i where i.plugin_id=plugin.id and i.installation_id=${server} and not i.retired)`,
-            ]),
-          ]),
-    )
+    .where("plugin.id", "=", id)
     .executeTakeFirst();
 }
 

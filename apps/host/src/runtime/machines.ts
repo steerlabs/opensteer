@@ -30,7 +30,7 @@ import {
   type RunnerModuleReadiness,
   type RunnerModules,
 } from "@opensteer/protocol";
-import { deviceCapabilities, type DeviceAppApproval } from "../devices/device-capabilities.js";
+import { deviceCapabilities } from "../devices/device-capabilities.js";
 import { deviceDriverRouting } from "../computer-use/device-drivers.js";
 import { browserRuntimeCompatibilityReason } from "../browser/browser-runtime-compatibility.js";
 
@@ -682,8 +682,6 @@ export interface MachineDeviceInput {
    * by the phone's id. `screenConnected` says whether that helper's stream is attached.
    */
   readonly screenApps?: readonly MachineAppStatus[] | null;
-  /** The device's app approvals (Calendar, Photos, …), each allowing its app. */
-  readonly approvals?: readonly DeviceAppApproval[];
 }
 
 function projectDeviceMachines(input: MachineProjectionInput): readonly MachineListSummary[] {
@@ -703,7 +701,6 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     screenStopped,
     phoneAccess,
     screenApps,
-    approvals,
   } of input.devices ?? []) {
     if (device.removedAt) continue;
     const self = legacy.find((machine) => machine.id === selfRunnerId);
@@ -885,12 +882,6 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
       drivers: [...drivers],
       phoneDisplay,
       capabilities: deviceCapabilities({
-        builtinUpdate:
-          selfRunnerId &&
-          !runners.get(selfRunnerId)?.capabilities?.includes("builtin-plugins-v1") &&
-          (device.platform === "macos" || device.platform === "ios")
-            ? device.platform
-            : null,
         main: device.kind === "home",
         phoneDisplay: phoneDisplay ? { control: phoneDisplay.control, access: phoneAccess } : null,
         policy: device.accessPolicy,
@@ -907,8 +898,6 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
             : self.status !== "online"
               ? offlineReason
               : null,
-        apps: self?.apps ?? [],
-        approvals: approvals ?? [],
         iphoneScreen:
           device.kind !== "phone" || device.platform !== "ios"
             ? null
@@ -945,16 +934,18 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
         : {}),
     });
   }
-  // An Android screen enrollment becomes the screen of a phone, never a device of its own.
-  const screenEnrollments = new Set(
-    input.pendingRunners.flatMap(({ id, deviceProfile }) =>
-      deviceProfile === "android-screen" ? [id] : [],
+  // An Android screen enrollment becomes the screen of a phone, and one of the Home's own services
+  // (messaging) stays one: neither becomes a device (`upsertSelfDeviceInTransaction`).
+  const noDevice = new Set(
+    input.pendingRunners.flatMap(({ allowedModules, deviceProfile, id, ownerKind }) =>
+      deviceProfile === "android-screen" ||
+      (ownerKind === "deployment" && !allowedModules.includes("agents"))
+        ? [id]
+        : [],
     ),
   );
   return [
     ...result,
-    ...legacy.filter(
-      (machine) => machine.status === "pending" && !screenEnrollments.has(machine.id),
-    ),
+    ...legacy.filter((machine) => machine.status === "pending" && !noDevice.has(machine.id)),
   ];
 }

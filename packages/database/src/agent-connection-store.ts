@@ -2,7 +2,7 @@ import {
   closeLostConnectionProposals,
   pendingConnectionProposals,
 } from "./command-proposal-reach.js";
-import { requirePersonalOwner } from "./personal-settings-store.js";
+import { personalOwner, requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
 import {
@@ -15,13 +15,12 @@ import {
   connectionModeRefusal,
   chatGrantShape,
   OpensteerError,
+  raisedBeforeEffect,
   agentConnectionWidened,
+  everythingAgentGrant,
   agentGrantNarrowed,
   agentGrantResourceKey,
-  pluginGrantResource,
-  scopedPluginGrant,
   DeviceIdSchema,
-  everythingAgentGrant,
   isAgentGrantCoveringResource,
   minThreadAccessMode,
   threadAccessModeAtMost,
@@ -69,7 +68,7 @@ import {
   publishEndedConnections,
   revokePluginChildren,
 } from "./connection-disconnect.js";
-import { jsonValue } from "./store-primitives.js";
+import { assertCompared, comparedDigest, jsonValue } from "./store-primitives.js";
 import { administrationCommand, type CommandIdentity } from "./administration-command.js";
 import {
   admitExecution,
@@ -112,8 +111,15 @@ interface AgentConnectionEdit {
   readonly label?: string;
   readonly accessMode?: AgentConnection["accessMode"];
   readonly grant?: AgentGrant;
-  readonly resetPluginAccounts?: readonly string[];
+  /** What the person read and said yes to (`connectionCompared`). */
+  readonly compared?: string | undefined;
 }
+/** A connected agent as a change of it is compared with it: its grants as the Home holds them. */
+export const connectionCompared = (
+  { accessMode, label }: Pick<AgentConnection, "accessMode" | "label">,
+  held: AgentGrant,
+  next: AgentGrant,
+) => [label, accessMode, held, next];
 
 /** What a new messaging bridge covers and who may speak to it, chosen on its consent. */
 export interface BridgeConsent {
@@ -146,68 +152,9 @@ export type AgentConnectionRefresh =
  */
 export type PluginBindingWidening = "person" | "parent-delegation" | "none";
 
-/**
- * Old editors echo a retained plugin without its accounts. Only an explicit list or
- * reset replaces that selection. A read-only downgrade still clamps every account.
- * Repeat this against the locked row at commit, including after a plugin build.
- */
-function editedConnectionGrant(
-  previous: AgentGrant | undefined,
-  next: AgentGrant,
-  reset?: readonly string[],
-): AgentGrant {
-  const grant = AgentGrantSchema.parse(next);
-  if (previous?.scope !== "selected" || grant.scope !== "selected") return grant;
-  const updateRequired = () =>
-    new OpensteerError({
-      code: "bad_request",
-      message: "Update Opensteer to review the current limits before increasing access.",
-    });
-  return {
-    ...grant,
-    ...(grant.files === undefined && previous.files ? { files: previous.files } : {}),
-    resources: grant.resources.map((row) => {
-      if (
-        row.kind === "device" &&
-        grant.files === undefined &&
-        previous.files?.includes(row.deviceId) &&
-        !previous.resources.some(
-          (resource) => resource.kind === "device" && resource.deviceId === row.deviceId,
-        )
-      )
-        throw updateRequired();
-      if (row.kind !== "plugin") return row;
-      const prior = pluginGrantResource(previous, row.target);
-      if (!prior) return row;
-      const clear = row.target.kind === "installed" && reset?.includes(row.target.pluginId);
-      const hiddenAccounts = prior.accounts?.some(
-        (item) =>
-          item.tools &&
-          !row.accounts?.some((next) => next.accountId === item.accountId && next.tools),
-      );
-      if (
-        (((prior.tools && !row.tools) || hiddenAccounts) &&
-          prior.access === "read" &&
-          row.access !== "read") ||
-        (clear && hiddenAccounts)
-      )
-        throw updateRequired();
-      const accounts =
-        row.accounts?.map((item) => {
-          const held = prior.accounts?.find((account) => account.accountId === item.accountId);
-          if (!held || item.tools || (!held.tools && !(prior.tools && !row.tools))) return item;
-          if (held.access === "read" && item.access !== "read") throw updateRequired();
-          return held.tools ? { ...item, tools: held.tools } : item;
-        }) ?? (clear ? undefined : prior.accounts);
-      return scopedPluginGrant(row.target, row.access, accounts, row.tools ?? prior.tools);
-    }),
-  };
-}
-
 interface PluginConnectionEdit {
   readonly grant: AgentGrant;
   readonly accessMode: AgentConnection["accessMode"];
-  readonly resetPluginAccounts?: readonly string[] | undefined;
 }
 
 export interface PluginBindingRequest {
@@ -216,60 +163,71 @@ export interface PluginBindingRequest {
   readonly originConnectionId: string | null;
   readonly subject: AuthoritySubject;
   readonly connection?: PluginConnectionEdit | null | undefined;
+  /** What the person read and said yes to (`PluginConnectionChange`). */
+  readonly compared?: string | undefined;
   /** Rechecked against the locked binding. Omission grants no widening authority. */
   readonly widening?: PluginBindingWidening | undefined;
 }
 
-interface PluginBindingParentSnapshot {
+interface ConnectionTerms {
   readonly grant: AgentGrant;
   readonly accessMode: AgentConnection["accessMode"];
 }
 
-interface PluginBindingSnapshot {
-  readonly grant: AgentGrant;
-  readonly accessMode: AgentConnection["accessMode"];
+interface PluginBindingSnapshot extends ConnectionTerms {
   readonly parentConnectionId: string | null;
-  readonly parent?: PluginBindingParentSnapshot | undefined;
+  readonly parent?: ConnectionTerms | undefined;
 }
 
-async function pluginBindingWidened(
+/**
+ * What setting a plugin's connection changes, by what it really holds: as the Home holds it, cut to
+ * its agent's grant and at the lower of both modes.
+ */
+interface PluginConnectionChange {
+  /** Undefined while it has none that acts. */
+  readonly before: ConnectionTerms | undefined;
+  /** The grant it was saved with, of which it may hold less now. */
+  readonly stored: AgentGrant | undefined;
+  readonly after: ConnectionTerms;
+  /** The agent whose Disconnect ends it now, and would not any more; null where none is lost. */
+  readonly freedFrom: string | null;
+}
+/** The same with what it was compared with, the plugin's version included (`comparedDigest`). */
+export interface ComparedPluginConnection extends PluginConnectionChange {
+  readonly compared: string;
+}
+
+/** The one comparison: the store decides by it, and an ask says it to the person. */
+async function pluginConnectionChange(
   db: Kysely<DatabaseSchema>,
   userId: UserId,
   previous: PluginBindingSnapshot | undefined,
   next: PluginBindingSnapshot,
-): Promise<boolean> {
-  if (!previous) return true;
-  // Losing a parent means the parent's Disconnect no longer ends this binding, even if the
-  // effective grant and mode do not grow.
-  if (previous.parentConnectionId !== null && next.parentConnectionId === null) return true;
-  const [heldPrevious, heldNext, firstParent, secondParent] = await connectionGrantsAsHeld(
+): Promise<PluginConnectionChange> {
+  const sides = previous ? [next, previous] : [next];
+  const grants = await connectionGrantsAsHeld(
     db,
     userId,
-    [
-      previous.grant,
-      next.grant,
-      ...(previous.parent ? [previous.parent.grant] : []),
-      ...(next.parent ? [next.parent.grant] : []),
-    ],
+    sides.flatMap(({ grant, parent }) => [grant, parent?.grant ?? everythingAgentGrant]),
   );
-  const heldPreviousParent = previous.parent ? firstParent : undefined;
-  const heldNextParent = previous.parent ? secondParent : firstParent;
-  return agentConnectionWidened(
-    {
-      grant: heldPreviousParent
-        ? intersectHeldGrants(heldPrevious!, heldPreviousParent)
-        : heldPrevious!,
-      accessMode: previous.parent
-        ? minThreadAccessMode(previous.accessMode, previous.parent.accessMode)
-        : previous.accessMode,
-    },
-    {
-      grant: heldNextParent ? intersectHeldGrants(heldNext!, heldNextParent) : heldNext!,
-      accessMode: next.parent
-        ? minThreadAccessMode(next.accessMode, next.parent.accessMode)
-        : next.accessMode,
-    },
-  );
+  const [after, before] = sides.map(({ accessMode, parent }, index) => ({
+    grant: intersectHeldGrants(grants[index * 2]!, grants[index * 2 + 1]!),
+    accessMode: minThreadAccessMode(accessMode, parent?.accessMode),
+  }));
+  return {
+    before,
+    stored: previous?.grant,
+    after: after!,
+    freedFrom: next.parentConnectionId === null ? (previous?.parentConnectionId ?? null) : null,
+  };
+}
+
+/**
+ * Whether the person has to say yes to it. Losing its agent widens it even if it holds no more, as
+ * that agent's Disconnect no longer ends it.
+ */
+function widensPluginConnection({ before, after, freedFrom }: PluginConnectionChange): boolean {
+  return !before || freedFrom !== null || agentConnectionWidened(before, after);
 }
 
 function pluginBindingRecord(database: Kysely<DatabaseSchema>, owner: UserId, pluginId: string) {
@@ -355,6 +313,41 @@ export class AgentConnectionStore {
   }
 
   /**
+   * Advisory read of what setting `connection` on `pluginId` would change, for the words of an ask.
+   * `agentId` is the connected agent it would work under: the one that asked, or none.
+   */
+  async pluginConnectionChange(input: {
+    readonly userId: UserId;
+    readonly pluginId?: string | undefined;
+    readonly connection: PluginConnectionEdit;
+    readonly agentId?: string | undefined;
+  }): Promise<ComparedPluginConnection> {
+    const { userId, pluginId, agentId } = input;
+    const plugin = pluginId
+      ? await pluginBindingRecord(this.database, userId, pluginId)
+      : undefined;
+    const parent = agentId
+      ? await this.database
+          .selectFrom("agentConnections as parent")
+          .select(["parent.grant", "parent.accessMode"])
+          .where("parent.id", "=", agentId)
+          .where("parent.userId", "=", userId)
+          .where(liveMcpParent(this.now()))
+          .executeTakeFirst()
+      : undefined;
+    const previous = await this.#readActiveBinding(userId, plugin);
+    const change = await pluginConnectionChange(this.database, userId, previous, {
+      grant: AgentGrantSchema.parse(input.connection.grant),
+      accessMode: input.connection.accessMode,
+      parentConnectionId: agentId ?? null,
+      parent,
+    });
+    // One that has no version yet, or no row at all, is the same: new.
+    const active = plugin?.activeVersion == null ? null : [plugin.id, plugin.activationGeneration];
+    return { ...change, compared: comparedDigest([active, previous ?? null, change]) };
+  }
+
+  /**
    * Advisory read for the door: whether setting `connection` on `pluginId` without a parent
    * connection would create or widen the active binding. `preparePluginBindingCommit` still
    * decides authoritatively under the binding's row lock.
@@ -364,19 +357,7 @@ export class AgentConnectionStore {
     readonly pluginId?: string | undefined;
     readonly connection: PluginConnectionEdit;
   }): Promise<boolean> {
-    const plugin = input.pluginId
-      ? await pluginBindingRecord(this.database, input.userId, input.pluginId)
-      : undefined;
-    const current = await this.#readActiveBinding(input.userId, plugin);
-    return pluginBindingWidened(this.database, input.userId, current, {
-      grant: editedConnectionGrant(
-        current?.grant,
-        input.connection.grant,
-        input.connection.resetPluginAccounts,
-      ),
-      accessMode: input.connection.accessMode,
-      parentConnectionId: null,
-    });
+    return widensPluginConnection(await this.pluginConnectionChange(input));
   }
 
   async preparePluginBinding(input: {
@@ -396,25 +377,16 @@ export class AgentConnectionStore {
     if (
       input.connection &&
       plugin &&
-      execution.actor !== "person" &&
+      execution.agentConnection &&
       plugin.originConnectionId !== originConnectionId
     )
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     if (!input.connection) return { originConnectionId, connection: input.connection };
-    const current = await this.#readActiveBinding(input.userId, plugin);
-    const grant = editedConnectionGrant(
-      current?.grant,
-      input.connection.grant,
-      input.connection.resetPluginAccounts,
-    );
+    const grant = AgentGrantSchema.parse(input.connection.grant);
     assertConnectionMode("agent", input.connection.accessMode);
     assertPluginDelegation(execution, grant, input.connection.accessMode);
     await assertGrantable(this.database, input.userId, grant);
-    return {
-      originConnectionId,
-      // Keep the original omissions so a concurrent change during a build is respected.
-      connection: input.connection,
-    };
+    return { originConnectionId, connection: input.connection };
   }
 
   async bindPlugin(input: {
@@ -424,6 +396,7 @@ export class AgentConnectionStore {
     readonly subject: AuthoritySubject;
     readonly connection: Exclude<PluginBindingRequest["connection"], undefined>;
     readonly identity?: CommandIdentity;
+    readonly compared?: string | undefined;
     readonly widening?: PluginBindingRequest["widening"];
   }): Promise<void> {
     await commitPersonalMutation(this.database, (tx) =>
@@ -457,6 +430,7 @@ export class AgentConnectionStore {
       .selectFrom("agentConnections")
       .selectAll()
       .where("pluginId", "is", null)
+      .where("revokedAt", "is", null)
       .where((eb) =>
         eb.or([
           ...(input.pluginId ? [eb("id", "in", bindings.select("parentConnectionId"))] : []),
@@ -485,6 +459,22 @@ export class AgentConnectionStore {
         row.pluginActivationGeneration === before?.activationGeneration,
     );
     if (input.connection === undefined && !previous) return;
+    if (input.compared !== undefined && input.connection) {
+      const { compared } = await new AgentConnectionStore(tx, this.now).pluginConnectionChange({
+        userId: input.userId,
+        pluginId: input.pluginId,
+        connection: input.connection,
+        agentId: input.originConnectionId ?? undefined,
+      });
+      if (compared !== input.compared)
+        throw raisedBeforeEffect(
+          new OpensteerError({
+            code: "forbidden",
+            reason: "authority-changed",
+            message: "What this plugin may use changed since it was read. Look at it again.",
+          }),
+        );
+    }
     return async (pluginId: string, version: number) => {
       const plugin = await pluginBindingRecord(tx, input.userId, pluginId);
       if (!plugin || plugin.activeVersion !== version)
@@ -503,7 +493,9 @@ export class AgentConnectionStore {
       if (
         publisher &&
         ((publisher.agentConnection?.agentConnectionId ?? null) !== parentConnectionId ||
-          (publisher.actor !== "person" && parentConnectionId !== plugin.originConnectionId))
+          // A connected agent sets it only for what it made. The person's own agents may for any
+          // plugin of theirs, and the person says yes to what that widens.
+          (publisher.agentConnection && parentConnectionId !== plugin.originConnectionId))
       )
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
       if (
@@ -515,11 +507,8 @@ export class AgentConnectionStore {
         return;
       }
       let accessMode = chosen.accessMode;
-      let grant = editedConnectionGrant(
-        previous?.grant,
-        chosen.grant,
-        input.connection?.resetPluginAccounts,
-      );
+      // As it was sent, or for one that is inherited exactly as it is stored.
+      let grant = AgentGrantSchema.parse(chosen.grant);
       const execution =
         publisher ??
         (parentConnectionId
@@ -565,12 +554,14 @@ export class AgentConnectionStore {
         if (
           input.widening !== "person" &&
           !(input.widening === "parent-delegation" && nextParent) &&
-          (await pluginBindingWidened(tx, input.userId, livePrevious, {
-            grant,
-            accessMode,
-            parentConnectionId,
-            parent: nextParent,
-          }))
+          widensPluginConnection(
+            await pluginConnectionChange(tx, input.userId, livePrevious, {
+              grant,
+              accessMode,
+              parentConnectionId,
+              parent: nextParent,
+            }),
+          )
         ) {
           throw new OpensteerError({
             code: "forbidden",
@@ -624,7 +615,7 @@ export class AgentConnectionStore {
     };
   }
 
-  /** A client that sent a grant made its consent on the grant screen (`consentVersion` 2). */
+  /** `consentVersion` 2: the person chose what it gets on the grant screen. */
   async create(input: {
     userId: UserId;
     label: string;
@@ -633,14 +624,15 @@ export class AgentConnectionStore {
     resource: string;
     /** Until when it may finish signing in; `agentConnectionSignInWindowMilliseconds` by default. */
     expiresAt?: Date;
-    grant?: AgentGrant;
+    grant: AgentGrant;
     clientFingerprint?: string;
     redirectUri?: string;
     /** Who the person was shown at consent. */
     identityAtConsent?: AgentConnectionIdentityAtConsent;
     directoryIssuer?: string;
   }): Promise<AgentConnection> {
-    return withPersonalTransaction(this.database, async (tx) => {
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      mutation.react({ type: "agentGrantChanged" });
       await requirePersonalOwner(tx, input.userId);
       const evidence = input.identityAtConsent;
       if (input.directoryIssuer && evidence && evidence.kind !== "unverified") {
@@ -655,10 +647,10 @@ export class AgentConnectionStore {
           });
         }
       }
-      const grant = input.grant ? AgentGrantSchema.parse(input.grant) : everythingAgentGrant;
+      const grant = AgentGrantSchema.parse(input.grant);
       const { accessMode } = input;
       assertConnectionMode("agent", accessMode);
-      if (input.grant) await assertGrantable(tx, input.userId, grant);
+      await assertGrantable(tx, input.userId, grant);
       const row = await tx
         .insertInto("agentConnections")
         .values({
@@ -677,7 +669,7 @@ export class AgentConnectionStore {
           lastUsedAt: null,
           revokedAt: null,
           grant: jsonValue(grant),
-          consentVersion: input.grant ? 2 : 1,
+          consentVersion: 2,
           clientFingerprint: input.clientFingerprint ?? null,
           redirectUri: input.redirectUri ?? null,
           identityAtConsent: input.identityAtConsent
@@ -706,7 +698,8 @@ export class AgentConnectionStore {
     readonly grant: AgentGrant;
     readonly tokenHash: string;
   }): Promise<{ readonly connection: AgentConnection; readonly created: boolean }> {
-    return commitPersonalMutation(this.database, async (tx) => {
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      mutation.react({ type: "agentGrantChanged" });
       await requirePersonalOwner(tx, input.userId);
       assertConnectionMode("agent", input.accessMode);
       const grant = AgentGrantSchema.parse(input.grant);
@@ -779,21 +772,18 @@ export class AgentConnectionStore {
    * credential and no expiry, and holds `tasks` always.
    */
   async createBridge(input: BridgeConsent): Promise<AgentConnection> {
-    return commitPersonalMutation(this.database, async (tx) => {
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      mutation.react({ type: "agentGrantChanged" });
       await requirePersonalOwner(tx, input.userId);
       const grant = AgentGrantSchema.parse(input.grant);
       assertBridgeGrant(input.senders, input.conversation !== undefined, grant);
       const account = await tx
         .selectFrom("channelAccounts")
-        .innerJoin(
-          "integrationConnections",
-          "integrationConnections.id",
-          "channelAccounts.connectionId",
-        )
+        .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
         .select(["channelAccounts.provider", "channelAccounts.status"])
         .where("channelAccounts.id", "=", input.accountId)
-        .where("integrationConnections.ownerUserId", "=", input.userId)
-        .where("integrationConnections.status", "!=", "revoked")
+        .where("channelConnections.ownerUserId", "=", input.userId)
+        .where("channelConnections.status", "!=", "revoked")
         .executeTakeFirst();
       if (!account || account.status === "revoked")
         throw new OpensteerError({
@@ -1244,10 +1234,11 @@ export class AgentConnectionStore {
     userId: UserId,
     input: AgentConnectionEdit,
   ): Promise<{ readonly connection: AgentConnection; readonly narrowed: boolean }> {
-    return commitPersonalMutation(this.database, async (tx) => {
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
       const family = await lockConnectionFamily(tx, input.connectionId);
       const { changed, ...result } = await this.#writeUpdate(tx, userId, input);
       if (changed) {
+        mutation.react({ type: "agentGrantChanged" });
         const children = family.filter(
           (row) => row.id !== input.connectionId && row.revokedAt === null,
         );
@@ -1316,9 +1307,7 @@ export class AgentConnectionStore {
         reason: "revision-changed",
         message: "This connected agent changed since you opened it. Review it and try again.",
       });
-    const grant = input.grant
-      ? editedConnectionGrant(current.grant, input.grant, input.resetPluginAccounts)
-      : current.grant;
+    const grant = input.grant ? AgentGrantSchema.parse(input.grant) : current.grant;
     if (input.grant) await assertGrantable(tx, userId, grant, current.grant);
     // The person chooses only what a bridge may hold.
     if (current.bridgeAccountId !== null && current.bridgeSenders !== null)
@@ -1328,6 +1317,7 @@ export class AgentConnectionStore {
     // What each grant covers now, read together: removing or replacing a covering resource
     // withdraws what it covered, and replacing named things with one that covers them does not.
     const [held, next] = await connectionGrantsAsHeld(tx, userId, [current.grant, grant]);
+    assertCompared(input.compared, connectionCompared(current, held!, next!));
     const narrowed =
       agentGrantNarrowed(held!, next!) || !threadAccessModeAtMost(current.accessMode, accessMode);
     if (
@@ -1491,11 +1481,7 @@ async function chatFacts(
   const rows = await database
     .selectFrom("agentConnections")
     .innerJoin("channelAccounts", "channelAccounts.id", "agentConnections.bridgeAccountId")
-    .innerJoin(
-      "integrationConnections",
-      "integrationConnections.id",
-      "channelAccounts.connectionId",
-    )
+    .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
     .select([
       "agentConnections.id",
       "agentConnections.revokedAt",
@@ -1505,7 +1491,7 @@ async function chatFacts(
       "channelAccounts.provider",
       "channelAccounts.status as accountStatus",
       "channelAccounts.connectionId",
-      "integrationConnections.statusDetail",
+      "channelConnections.statusDetail",
       chatEndReason().as("endReason"),
       sql<string | null>`(select me.display_name from channel_identities me
         where me.account_id = channel_accounts.id and me.status = 'linked'
@@ -1578,12 +1564,7 @@ function ownerCanAct(eb: ExpressionBuilder<DatabaseSchema, "agentConnections">) 
         .whereRef("users.id", "=", "agentConnections.userId")
         .where("users.disabledAt", "is", null),
     ),
-    eb.exists(
-      eb
-        .selectFrom("personalSettings")
-        .select("personalSettings.singletonKey")
-        .whereRef("personalSettings.ownerId", "=", "agentConnections.userId"),
-    ),
+    eb("agentConnections.userId", "=", personalOwner),
   ]);
 }
 

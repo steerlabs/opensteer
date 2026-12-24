@@ -1,21 +1,11 @@
-import {
-  accessCopy as words,
-  devicePluginsView,
-  pluginAccessRows,
-  pluginAccessView,
-  type AccessDeviceView,
-  type AccessPluginView,
-  type AccessView,
-  type PluginSource,
-} from "@opensteer/client/access";
-import { accessTargetKey, type AgentConnection } from "@opensteer/protocol";
+import { pluginRulesView, type AccessPluginView } from "@opensteer/client/access";
 import {
   accessLink,
+  aside,
   choices,
-  detail,
-  note,
-  toolSections,
+  toolRows,
   type AccessEditor,
+  type ClearedTools,
   type OpenAccess,
 } from "./access-settings.js";
 import type {
@@ -23,169 +13,107 @@ import type {
   NativeSettingsSection as Section,
 } from "./native-settings-page.types.js";
 
-/** Every plugin, wherever it is used. */
-export function pluginListSection(view: AccessView, open: OpenAccess): Section {
-  const plugins = pluginAccessRows(view);
-  return {
-    key: "plugins-access",
-    title: "",
-    rows: plugins.length
-      ? plugins.map((item) => ({
-          key: item.plugin.pluginId,
-          kind: "button",
-          label: item.title,
-          mark: { definitionId: item.plugin.pluginId, name: item.title },
-          detail: detail(item.summary, item.detail),
-          opens: true,
-          onPress: () => open(item.destination),
-        }))
-      : [{ key: "empty", kind: "text", label: words.noPlugins }],
-  };
-}
-
-/** The plugins on one device, each with its choice beside it. */
-export function devicePluginSections(
-  { view, disabled, save }: AccessEditor,
-  device: AccessDeviceView,
-  open: OpenAccess,
-  query = "",
-  options: Parameters<typeof devicePluginsView>[3] = {},
-): Section[] {
-  const page = devicePluginsView(view, device, query, options);
-  return [
-    note("about", page.note ?? page.lead),
-    ...page.groups.map((group): Section => ({
-      key: group.key,
-      title: group.title,
-      rows: group.rows.map((row): Row => {
-        const { pluginId } = row.plugin;
-        const mark = { definitionId: pluginId, name: row.title };
-        const onOpen = () => open(row.destination);
-        return row.choices.length
-          ? {
-              key: pluginId,
-              kind: "chips",
-              label: row.title,
-              value: row.decision,
-              choices: row.choices,
-              disabled,
-              onChange: (value) => {
-                const choice = row.choices.find((c) => c.value === value);
-                if (choice && value !== row.decision) save(choice.change);
-              },
-              thing: { mark, detail: row.detail, quiet: row.decision === "allow", onOpen },
-            }
-          : {
-              key: pluginId,
-              kind: "button",
-              label: row.title,
-              detail: row.summary,
-              mark,
-              opens: true,
-              onPress: onOpen,
-            };
-      }),
-    })),
-    ...((page.empty
-      ? [{ key: "empty", title: "", rows: [{ key: "empty", kind: "text", label: page.empty }] }]
-      : []) satisfies Section[]),
-  ];
-}
-
-export function pluginSections(
-  editor: AccessEditor,
+/**
+ * What agents can do with a plugin, on its own page and nowhere else. One it works through in a
+ * single way is chosen at once; on several computers or accounts each opens in place.
+ */
+export function pluginRuleSections(
+  { disabled, save }: AccessEditor,
   plugin: AccessPluginView,
   open: OpenAccess,
   options: {
-    expanded: string | null | undefined;
-    expand: (key: string | null) => void;
-    source?: PluginSource | undefined;
-    connections?: readonly AgentConnection[] | undefined;
-    setupDeviceId?: string;
-    localRows?: (deviceId: string) => Row[];
-    here?: string | null;
-    permissionsOf?: NonNullable<Parameters<typeof pluginAccessView>[2]>["permissionsOf"];
+    readonly expanded: string | null;
+    readonly expand: (key: string | null) => void;
+    readonly cleared: ClearedTools;
   },
 ): Section[] {
-  const { view, disabled, save } = editor;
-  const page = pluginAccessView(view, plugin, {
-    ...(options.connections ? { connections: options.connections } : {}),
-    ...(options.setupDeviceId ? { setupDeviceId: options.setupDeviceId } : {}),
-    ...(options.permissionsOf ? { permissionsOf: options.permissionsOf } : {}),
-    here: options.here ?? null,
-  });
-  const initial = options.source
-    ? accessTargetKey({ kind: "plugin", pluginId: plugin.pluginId, source: options.source })
-    : null;
-  const expanded =
-    options.expanded === undefined
-      ? (page.sources.find((s) => s.key === initial) ?? page.sources[0])?.key
-      : options.expanded;
-  const sections: Section[] = [];
-  for (const [index, source] of page.sources.entries()) {
-    const shown = expanded === source.key;
-    const rows: Row[] = [
-      {
-        key: "source",
-        kind: "button",
-        label: source.title,
-        detail: detail(source.summary, source.detail),
-        onPress: () => options.expand(shown ? null : source.key),
-        expanded: shown,
-      },
-    ];
-    if (shown) {
-      if (source.link) rows.push(accessLink(source.link, open));
-      rows.push(
-        ...choices(source.choices, source.decision, disabled, (choice) => save(choice.change)),
-      );
-      const needs = source.needs;
-      if (needs)
-        rows.push({
-          key: "needs",
-          kind: "status",
-          tone: "attention",
-          label: needs.title,
-          ...(needs.detail ? { detail: needs.detail } : {}),
-        });
-      if (source.target.source.kind === "device" && source.decision === "allow" && !source.needs)
-        rows.push(...(options.localRows?.(source.target.source.deviceId) ?? []));
-    }
-    sections.push({
-      key: source.key,
-      title: index === 0 ? (page.heading ?? words.deviceHeading) : "",
-      rows,
-      ...(shown && source.note ? { footer: { text: source.note } } : {}),
-    });
-    if (shown && source.picker)
-      sections.push(
-        ...toolSections(source.key, source.picker, disabled, (scope) =>
-          save(source.changeTools(scope)),
-        ),
-      );
-  }
-  if (!page.sources.length)
-    sections.push({
-      key: "empty",
-      title: "",
-      rows: [{ key: "empty", kind: "text", label: "No sources available" }],
-    });
-  if (page.who.length)
-    sections.push({
-      key: "who",
-      title: words.who,
-      rows: page.who.map(({ title, summary, destination }): Row =>
-        destination
-          ? {
-              key: destination.connectionId,
-              kind: "button",
-              label: title,
-              detail: summary,
-              opens: true,
-              onPress: () => open(destination),
-            }
-          : { key: "tasks", kind: "text", label: title, detail: summary },
-      ),
-    });
-  return sections;
+  const rules = pluginRulesView(plugin);
+  const { everyComputer, sources, who } = rules;
+  if (!sources.length) return [];
+  type Item = (typeof sources)[number] | NonNullable<typeof everyComputer>;
+  /** What a choice is about, read aloud: the plugin, and where, when it has several places. */
+  const about = (item: Item) =>
+    sources.length > 1 ? `${plugin.name}, ${item.title}` : plugin.name;
+  const source = (item: Item): Row[] => [
+    ...choices(item.choices, item.decision, disabled, (choice) =>
+      save(item.change(choice.value)),
+    ).map((row) => ({
+      ...row,
+      key: `${item.key}:${row.key}`,
+      spoken: `${row.label}, ${about(item)}`,
+    })),
+    ...(item.note ? [aside(`${item.key}:note`, item.note)] : []),
+    ...(item.link ? [{ ...accessLink(item.link, open), key: `${item.key}:open` }] : []),
+    ...(item.picker
+      ? [
+          {
+            key: `${item.key}:tools`,
+            kind: "text" as const,
+            role: "heading" as const,
+            label: item.picker.title,
+            detail: item.picker.note,
+          },
+          ...toolRows(
+            { key: item.key, name: about(item) },
+            item.picker,
+            disabled,
+            (tools) => save(item.changeTools(tools)),
+            options.cleared,
+          ),
+        ]
+      : []),
+    ...(item.limited && everyComputer
+      ? [
+          aside(`${item.key}:limited`, item.limited.note),
+          {
+            key: `${item.key}:every`,
+            kind: "button" as const,
+            label: item.limited.label,
+            onPress: () => options.expand(everyComputer.key),
+          },
+        ]
+      : []),
+  ];
+  return [
+    {
+      key: "rules",
+      title: rules.title,
+      rows:
+        sources.length === 1 && !everyComputer
+          ? source(sources[0]!)
+          : [...(everyComputer ? [everyComputer] : []), ...sources].flatMap((item): Row[] => {
+              const shown = options.expanded === item.key;
+              return [
+                {
+                  key: item.key,
+                  kind: "button",
+                  label: item.title,
+                  detail: item.summary,
+                  expanded: shown,
+                  onPress: () => options.expand(shown ? null : item.key),
+                },
+                ...(shown ? source(item) : []),
+              ];
+            }),
+    },
+    ...(who
+      ? [
+          {
+            key: "who",
+            title: "",
+            rows: [
+              {
+                key: "who",
+                kind: "button" as const,
+                label: who.label,
+                detail: who.note,
+                opens: true,
+                symbol: "agents" as const,
+                onPress: () => open(who.destination),
+              },
+            ],
+          },
+        ]
+      : []),
+  ];
 }

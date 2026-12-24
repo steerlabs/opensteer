@@ -1,3 +1,4 @@
+import { storeDevicePolicy } from "./device-policy.test-support.js";
 import { MachineAccessPolicyViewSchema } from "@opensteer/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -86,18 +87,12 @@ describeStore("a task runs on its own environment's computer", (it) => {
       .select(["accessPolicy", "accessPolicyRevision"])
       .where("id", "=", deviceId)
       .executeTakeFirstOrThrow();
-    await store.updateDeviceAccessPolicy({
-      allowDeployment: true,
-      deviceId,
-      expectedRevision: added.accessPolicyRevision,
-      ownerId: home.userId,
-      policy: {
-        ...MachineAccessPolicyViewSchema.parse(added.accessPolicy),
-        use: true,
-        reach: "owner",
-        commands: true,
-        agents: true,
-      },
+    await storeDevicePolicy(store, deviceId, {
+      ...MachineAccessPolicyViewSchema.parse(added.accessPolicy),
+      use: true,
+      reach: "owner",
+      commands: true,
+      agents: true,
     });
     const createTask = (key: string, createdBy: UserId = home.userId) =>
       store.createThread({
@@ -399,18 +394,12 @@ describeStore("a task runs on its own environment's computer", (it) => {
         .executeTakeFirstOrThrow();
     const set = async (agents: boolean) => {
       const current = await policy();
-      return store.updateDeviceAccessPolicy({
-        allowDeployment: true,
-        deviceId: computer.deviceId,
-        expectedRevision: current.accessPolicyRevision,
-        ownerId: computer.home.userId,
-        policy: { ...MachineAccessPolicyViewSchema.parse(current.accessPolicy), agents },
+      return storeDevicePolicy(store, computer.deviceId, {
+        ...MachineAccessPolicyViewSchema.parse(current.accessPolicy),
+        agents,
       });
     };
-    await expect(set(false)).resolves.toMatchObject({
-      outcome: "updated",
-      changed: { agents: true },
-    });
+    await set(false);
     expect(deviceAccess((await policy()).accessPolicy).agents).toBe(false);
     // Not offered, and a new task there is refused.
     expect(
@@ -1201,12 +1190,9 @@ describeStore("a task runs on its own environment's computer", (it) => {
       .select(["accessPolicy", "accessPolicyRevision"])
       .where("id", "=", computer.deviceId)
       .executeTakeFirstOrThrow();
-    await store.updateDeviceAccessPolicy({
-      allowDeployment: true,
-      deviceId: computer.deviceId,
-      expectedRevision: current.accessPolicyRevision,
-      ownerId: computer.home.userId,
-      policy: { ...MachineAccessPolicyViewSchema.parse(current.accessPolicy), agents: false },
+    await storeDevicePolicy(store, computer.deviceId, {
+      ...MachineAccessPolicyViewSchema.parse(current.accessPolicy),
+      agents: false,
     });
     expect(await store.claimCommand(command.id, "switched-off-claim")).toBeNull();
     expect(await store.claimNextCommand(computer.environmentId, "switched-off-next")).toBeNull();
@@ -1232,12 +1218,9 @@ describeStore("a task runs on its own environment's computer", (it) => {
         .select(["accessPolicy", "accessPolicyRevision"])
         .where("id", "=", computer.deviceId)
         .executeTakeFirstOrThrow();
-      await store.updateDeviceAccessPolicy({
-        allowDeployment: true,
-        deviceId: computer.deviceId,
-        expectedRevision: current.accessPolicyRevision,
-        ownerId: computer.home.userId,
-        policy: { ...MachineAccessPolicyViewSchema.parse(current.accessPolicy), agents },
+      await storeDevicePolicy(store, computer.deviceId, {
+        ...MachineAccessPolicyViewSchema.parse(current.accessPolicy),
+        agents,
       });
     };
     await triggers.create({

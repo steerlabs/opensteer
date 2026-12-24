@@ -6,7 +6,7 @@ import {
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
-import { acpAgents, type HarnessId } from "@opensteer/core";
+import { acpAgents, DeviceIdSchema, type HarnessId } from "@opensteer/core";
 import type { HarnessSourceDescriptor } from "@opensteer/protocol";
 import * as Clipboard from "expo-clipboard";
 import { act, type ReactNode } from "react";
@@ -999,10 +999,11 @@ describe("an engine's version and updates on a phone", () => {
     const [firstLocal, secondLocal] = locals;
     const hiddenMachine = initial.machines.find((machine) => machine.id === secondLocal!.runnerId)!;
     await act(async () =>
-      client.updateMachineAccess({
-        deviceId: hiddenMachine.id,
-        expectedRevision: hiddenMachine.access!.revision,
-        policy: { ...hiddenMachine.access!.policy, agents: false },
+      client.setAccess({
+        kind: "files",
+        deviceId: DeviceIdSchema.parse(hiddenMachine.id),
+        rule: "allow",
+        runTasks: false,
       }),
     );
     const { environments } = client.getSnapshot();

@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { sql, type KyselyPlugin } from "kysely";
+import type { KyselyPlugin } from "kysely";
 import { expect } from "vitest";
-import { PluginStore } from "./plugin-store.js";
-import { PluginSettingsStore } from "./plugin-settings-store.js";
+import { PluginStore, type PluginUpstream } from "./plugin-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { publishTestPlugin, seedRetainedPackage } from "./plugin-publication.test-support.js";
 import { describeStore } from "./store.integration.test-support.js";
@@ -167,49 +166,6 @@ describeStore("personal plugin packages", (test) => {
     expect(JSON.stringify(await f.store.requests.get(waiting))).not.toContain(canary);
   });
 
-  test("keeps the owner's skill package switch across active version changes", async ({
-    storeFixture: f,
-  }) => {
-    const owner = await f.createRunFixture("plugin-update");
-    const plugins = new PluginStore(f.database);
-    const settings = new PluginSettingsStore(f.database);
-    const pluginId = randomUUID();
-    await seedRetainedPackage(f.database, {
-      id: pluginId,
-      ownerId: owner.userId,
-      name: "mine",
-      digest: "old",
-    });
-    await settings.setEnabled(owner.userId, {
-      type: "settings.plugin.enabled.set",
-      target: { kind: "plugin", pluginId },
-      enabled: false,
-      expectedRevision: 0,
-      idempotencyKey: "off",
-    });
-    await publishTestPlugin(f.database, {
-      ownerId: owner.userId,
-      pluginId,
-      name: "mine",
-      publishKey: "add-page",
-      pageSource: "pages",
-      pages: { sha256: "a".repeat(64), sizeBytes: 5 },
-    });
-    expect(await plugins.versions(owner.userId, pluginId)).toHaveLength(2);
-    await commitPersonalMutation(f.database, (tx) =>
-      plugins.activateVersion(tx, {
-        ownerId: owner.userId,
-        pluginId,
-        version: 1,
-        expectedVersion: 2,
-      }),
-    );
-    expect(await plugins.packages(owner.userId)).toEqual([]);
-    expect(await settings.row(owner.userId, { kind: "plugin", pluginId })).toMatchObject({
-      placement: { enabled: false, revision: 1 },
-    });
-  });
-
   test("reserves only one plugin for concurrent first publications using the same key", async ({
     storeFixture: f,
   }) => {
@@ -277,107 +233,208 @@ describeStore("personal plugin packages", (test) => {
       });
     await expect(publish(outsider)).rejects.toMatchObject({ code: "forbidden" });
     await publish();
-    expect(await f.database.selectFrom("integrationGrants").selectAll().execute()).toEqual([]);
+    expect(await f.database.selectFrom("deviceRules").selectAll().execute()).toEqual([]);
     expect(
       (await new PluginStore(f.database).inventoryPage(outsider, { limit: 500 })).items,
     ).toEqual([]);
   });
 
-  test("returns only active, non-deleting catalog IDs installed by the owner", async ({
+  test("records what the Home installed from the catalog, and leaves a version somebody made alone", async ({
     storeFixture: f,
   }) => {
-    const owner = await f.createRunFixture("plugin-catalog-ids");
-    const outsider = await f.store.createUser("Other person");
+    const owner = await f.createRunFixture("plugin-upstream");
     const plugins = new PluginStore(f.database);
-    const installCatalog = async (catalogId: string, name: string, commit = true) => {
-      const reserved = await plugins.reserve({
+    let key = 0;
+    const publish = async (input: {
+      pluginId?: string;
+      name?: string;
+      upstream?: PluginUpstream;
+      moved?: true;
+      commit?: false;
+    }) => {
+      const { upstream, commit } = input;
+      const selection = {
         ownerId: owner.userId,
-        name,
+        name: input.name ?? "Mail",
         callerKey: "person",
-        publishKey: `install-${catalogId}`,
-        command: "plugins.install",
-        source: { origin: "catalog", catalogId },
+        publishKey: `publish-${(key += 1)}`,
+      };
+      const reserved = await plugins.reserve({
+        ...selection,
+        ...(input.pluginId ? { pluginId: input.pluginId } : {}),
+        ...(upstream
+          ? {
+              source: {
+                origin: "catalog" as const,
+                id: upstream.id,
+                installed: { version: 1, digest: upstream.digest },
+              },
+            }
+          : {}),
       });
-      if (reserved.kind === "replay") return reserved.receipt.pluginId;
-      if (commit) {
-        await commitPersonalMutation(f.database, (tx) =>
-          plugins.commitVersion(tx, {
-            ownerId: owner.userId,
-            pluginId: reserved.pluginId,
-            nextVersion: reserved.nextVersion,
-            callerKey: "person",
-            publishKey: `install-${catalogId}`,
-            command: "plugins.install",
-            name,
-            pageSource: "pages",
-            pages: { sha256: "b".repeat(64), sizeBytes: 4 },
-          }),
-        );
-      }
+      if (reserved.kind === "replay" || commit === false) return "";
+      await commitPersonalMutation(f.database, (tx) =>
+        plugins.commitVersion(tx, {
+          ...selection,
+          ...(upstream ? { upstream } : {}),
+          ...(input.moved ? { moved: true } : {}),
+          pluginId: reserved.pluginId,
+          nextVersion: reserved.nextVersion,
+          pageSource: "pages",
+          pages: { sha256: "b".repeat(64), sizeBytes: 4 },
+        }),
+      );
       return reserved.pluginId;
     };
+    const installed = async () =>
+      (await plugins.fromCatalog(owner.userId)).map(({ activeVersion, source }) => ({
+        id: source.id,
+        activeVersion,
+        ...source.installed,
+      }));
+    const defaults = async () => (await plugins.defaultPluginSettings())?.defaultPlugins;
+    const mail = (digest: string) => ({ id: "mail", digest, default: true }) as const;
 
-    const legacyId = await installCatalog("google-calendar", "Google Calendar", true);
-    const deletingId = await installCatalog("linear", "Linear", true);
-    await installCatalog("draft-only", "Draft Only", false);
+    const pluginId = await publish({ upstream: mail("one") });
+    // Neither a plugin of the person's own nor an install that never finished is the catalog's.
+    await publish({ name: "Notes" });
+    await publish({ upstream: { id: "draft", digest: "one" }, commit: false });
+    expect(await installed()).toEqual([
+      { id: "mail", activeVersion: 1, version: 1, digest: "one" },
+    ]);
+    expect(await defaults()).toEqual({ mail: pluginId });
+    // It is installed once, whoever asks twice.
+    await expect(publish({ upstream: mail("one") })).rejects.toThrow("Mail is already installed");
+
+    // An update keeps the name the person gave it.
+    await plugins.rename(owner.userId, pluginId, "Work mail");
+    await publish({ pluginId, upstream: mail("two") });
+    expect(await installed()).toEqual([
+      { id: "mail", activeVersion: 2, version: 2, digest: "two" },
+    ]);
+    expect((await plugins.get(owner.userId, pluginId))?.name).toBe("Work mail");
+
+    // The same content on another computer is still what the Home installed.
+    await publish({ pluginId, moved: true });
+    expect(await installed()).toEqual([
+      { id: "mail", activeVersion: 3, version: 3, digest: "two" },
+    ]);
+
+    // A version somebody made, and one they went back to, wait for the person.
+    await publish({ pluginId, name: "Mine" });
+    const edited = { id: "mail", activeVersion: 4, version: 3, digest: "two" };
+    expect(await installed()).toEqual([edited]);
+    await expect(publish({ pluginId, upstream: mail("three") })).rejects.toThrow("version changed");
+    await publish({ pluginId, moved: true });
+    expect(await installed()).toEqual([{ ...edited, activeVersion: 5 }]);
+    await publish({ pluginId, upstream: { ...mail("three"), asked: true } });
+    expect(await installed()).toEqual([
+      { id: "mail", activeVersion: 6, version: 6, digest: "three" },
+    ]);
+    // Never another catalog plugin's document.
+    await expect(
+      publish({ pluginId, upstream: { id: "chat", digest: "one", asked: true } }),
+    ).rejects.toThrow("version changed");
+
+    // Removing a default is remembered; installing it again by hand is too.
+    await plugins.markDeleting(owner.userId, pluginId);
+    expect(await installed()).toEqual([]);
+    expect(await defaults()).toEqual({ mail: null });
+    const again = await publish({ upstream: mail("three") });
+    expect(await defaults()).toEqual({ mail: again });
+  });
+
+  test("puts one copy of a catalog plugin in a Home, and goes on with two from before", async ({
+    storeFixture: f,
+  }) => {
+    const { userId: ownerId } = await f.createRunFixture("plugin-copies");
+    const plugins = new PluginStore(f.database);
+    const reserve = (key: string, id: string | null, pluginId?: string) =>
+      plugins.reserve({
+        ownerId,
+        name: key,
+        callerKey: "person",
+        publishKey: key,
+        ...(pluginId ? { pluginId } : {}),
+        ...(id
+          ? {
+              source: {
+                origin: "catalog" as const,
+                id,
+                installed: { version: 1, digest: "one" },
+              },
+            }
+          : {}),
+      });
+    const commit = async (
+      key: string,
+      reserved: Awaited<ReturnType<typeof reserve>>,
+      upstream?: PluginUpstream,
+    ) => {
+      if (reserved.kind !== "reserved") throw new Error("Expected a new version");
+      await commitPersonalMutation(f.database, (tx) =>
+        plugins.commitVersion(tx, {
+          ownerId,
+          name: key,
+          callerKey: "person",
+          publishKey: key,
+          ...(upstream ? { upstream } : {}),
+          pluginId: reserved.pluginId,
+          nextVersion: reserved.nextVersion,
+          pageSource: "pages",
+          pages: { sha256: "b".repeat(64), sizeBytes: 4 },
+        }),
+      );
+      return reserved.pluginId;
+    };
+    const one = { id: "mail", digest: "one" };
+
+    // Two installs that were both being built: the second to finish is refused, and writes nothing.
+    const first = await reserve("first", "mail");
+    const second = await reserve("second", "mail");
+    const mail = await commit("first", first, one);
+    await expect(commit("second", second, one)).rejects.toMatchObject({
+      code: "conflict",
+      message: "second is already installed.",
+    });
+    // A later one is refused before anything is built. Another plugin is not.
+    await expect(reserve("third", "mail")).rejects.toThrow("already installed");
+    await commit("chat", await reserve("chat", "chat"), { id: "chat", digest: "one" });
+    // The first one's own key still answers with what it made.
+    expect(await reserve("first", "mail")).toMatchObject({ kind: "replay" });
+
+    // A Home that has two from before keeps both, and each goes on by itself.
+    const twin = await commit("twin", await reserve("twin", null));
     await f.database
       .updateTable("plugins")
-      .set({ deleting: true })
-      .where("id", "=", deletingId)
+      .set({
+        source: jsonValue({
+          origin: "catalog",
+          id: "mail",
+          installed: { version: 1, digest: "one" },
+        }),
+      })
+      .where("id", "=", twin)
       .execute();
-
-    expect([...(await plugins.installedCatalogIds(owner.userId, []))]).toEqual([]);
-    // Same display name ("Google Calendar") does not match a different catalog ID.
-    expect([
-      ...(await plugins.installedCatalogIds(owner.userId, [
-        "google-calendar",
-        "google-calendar-mcp",
-        "linear",
-        "draft-only",
-      ])),
-    ]).toEqual(["google-calendar"]);
-    expect([...(await plugins.installedCatalogIds(outsider, ["google-calendar"]))]).toEqual([]);
-    expect(legacyId).toBeTruthy();
-
-    // Migrated catalog plugins without `source.catalogId` recover exact ID from `copied_from.reference`.
-    const migratedLinear = await installCatalog("linear-temp", "Linear", true);
-    const migratedCal = await installCatalog("cal-temp", "Google Calendar", true);
-    await f.database
-      .updateTable("plugins")
-      .set({ source: { origin: "catalog" } })
-      .where("id", "in", [migratedLinear, migratedCal])
-      .execute();
-    await sql`create schema if not exists plugin_engine`.execute(f.database);
-    await sql`
-      create table if not exists plugin_engine.plugin_engine_apps (
-        id varchar(255) primary key,
-        copied_from jsonb
-      )
-    `.execute(f.database);
-    await sql`
-      insert into plugin_engine.plugin_engine_apps (id, copied_from)
-      values
-        (${migratedLinear}, ${jsonValue({
-          reference: `https://catalog.opensteer.com/apps/slack/${"a".repeat(64)}.json`,
-          name: "@opensteer-plugins/slack",
-          commit: null,
-        })}),
-        (${migratedCal}, ${jsonValue({
-          reference: "https://catalog.opensteer.com/apps/google-calendar.json",
-          name: "@opensteer-plugins/google-calendar",
-          commit: null,
-        })})
-      on conflict (id) do update set copied_from = excluded.copied_from
-    `.execute(f.database);
-
-    expect(
-      [
-        ...(await plugins.installedCatalogIds(owner.userId, [
-          "slack",
-          "google-calendar-mcp",
-          "google-calendar",
-        ])),
-      ].sort(),
-    ).toEqual(["google-calendar", "slack"]);
+    for (const pluginId of [mail, twin])
+      await commit(`update ${pluginId}`, await reserve(`update ${pluginId}`, "mail", pluginId), {
+        id: "mail",
+        digest: "two",
+      });
+    const copies = async () =>
+      (await plugins.fromCatalog(ownerId))
+        .filter(({ source }) => source.id === "mail")
+        .map(({ id, activeVersion }) => [id, activeVersion]);
+    expect(await copies()).toEqual(
+      expect.arrayContaining([
+        [mail, 2],
+        [twin, 2],
+      ]),
+    );
+    // There is room for a new one only once both are gone.
+    await plugins.markDeleting(ownerId, mail);
+    await expect(reserve("fourth", "mail")).rejects.toThrow("already installed");
+    await plugins.markDeleting(ownerId, twin);
+    expect(await reserve("fifth", "mail")).toMatchObject({ kind: "reserved" });
   });
 });

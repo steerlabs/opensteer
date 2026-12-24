@@ -1,16 +1,15 @@
 import type { MockHostClient } from "@opensteer/client/mock";
+import { deviceFeaturePermission, type DevicePermissionState } from "@opensteer/core";
 import type {
-  IphoneAppId,
   IphoneAppsBridge,
   IphoneAppsConnection,
   IphoneAppsEnrollment,
   IphoneAppsErrorCode,
   IphoneAppsIssue,
   IphoneAppsSnapshot,
+  IphoneFeature,
   IphonePairingTarget,
-  IphonePermission,
 } from "../platform/iphone-apps-types.js";
-import { iphonePermissionOf } from "./controller.js";
 
 export interface FakeIphoneApps {
   readonly bridge: IphoneAppsBridge;
@@ -22,8 +21,8 @@ export interface FakeIphoneDevice {
   /** Every bridge call that acts, in order; snapshot reads are not acts. */
   readonly calls: readonly string[];
   answerPermissionWith(
-    app: IphoneAppId,
-    answer: IphonePermission | Promise<IphonePermission>,
+    feature: IphoneFeature,
+    answer: DevicePermissionState | Promise<DevicePermissionState>,
   ): void;
   connect(): void;
   enrolledTo(input: {
@@ -42,31 +41,26 @@ export interface FakeIphoneDevice {
 
   removedByHost(): void;
   runnerId(): string;
-  setLocationAccuracy(accuracy: "approximate" | "precise" | null): void;
-  setPermission(app: IphoneAppId, permission: IphonePermission): void;
-  /** Mock mode: re-reads the requests the Host would push to this iPhone. */
+  /** What iPhone Settings says now, as the app hears when it comes back. */
+  setPermission(feature: IphoneFeature, state: DevicePermissionState): void;
 }
 
-const iphoneAppIds: readonly IphoneAppId[] = [
-  "apple-calendar",
-  "apple-contacts",
-  "apple-reminders",
-  "iphone-location",
-  "iphone-photos",
+const iphoneFeatures: readonly IphoneFeature[] = [
+  "photos",
+  "location",
+  "calendar",
+  "contacts",
+  "reminders",
 ];
 export function createFakeIphoneApps(
   options: {
     /** Connects as soon as an enrollment is stored, as a reachable Host would let it. */
-    readonly devicesV1?: boolean;
     readonly autoConnect?: boolean;
     readonly deviceName?: string;
     /** Mock mode: the in-memory Host for a Deployment, which this phone joins and answers. */
     readonly host?: (deploymentId: string) => MockHostClient | null;
-    /**
-     * The apps this build offers; an older build omits later ones from its
-     * permissions, has no method for them and lists no request for them.
-     */
-    readonly offers?: readonly IphoneAppId[];
+    /** What the phone has of its own to share; an Android phone has nothing. */
+    readonly offers?: readonly IphoneFeature[];
     /** False for a phone whose browser did not qualify, which then advertises none. */
     readonly browser?: boolean;
     /** Removal leaves its browser profiles to erase at the next launch, as Android's WebView must. */
@@ -82,10 +76,12 @@ export function createFakeIphoneApps(
   const calls: string[] = [];
   const listeners = new Set<(snapshot: IphoneAppsSnapshot) => void>();
   const enrollListeners: (() => void)[] = [];
-  const permissionAnswers = new Map<IphoneAppId, IphonePermission | Promise<IphonePermission>>();
+  const permissionAnswers = new Map<
+    IphoneFeature,
+    DevicePermissionState | Promise<DevicePermissionState>
+  >();
   const retargets: IphonePairingTarget[] = [];
-  const offers = options.offers ?? iphoneAppIds;
-  const offered = (app: string): app is IphoneAppId => offers.some((id) => id === app);
+  const offers = options.offers ?? iphoneFeatures;
   let runnerId = options.runnerId ?? fakeRunnerId();
   let prepared: { readonly deploymentId: string; mintKey: string } | null = null;
   let hostInstanceId: string | null = null;
@@ -96,8 +92,9 @@ export function createFakeIphoneApps(
     enrollment: null,
     issue: null,
     issueMessage: null,
-    ...(offered("iphone-location") ? { locationAccuracy: null } : {}),
-    permissions: Object.fromEntries(offers.map((app) => [app, "not-determined"])),
+    permissions: Object.fromEntries(
+      offers.map((feature) => [deviceFeaturePermission[feature], "requestable" as const]),
+    ),
     retryAt: null,
     revision: 0,
     supported: options.supported ?? true,
@@ -105,8 +102,14 @@ export function createFakeIphoneApps(
     working: 0,
   };
 
-  const permissionOf = (app: IphoneAppId): IphonePermission | null =>
-    offered(app) ? iphonePermissionOf(snapshot, app) : null;
+  const permissionOf = (feature: IphoneFeature): DevicePermissionState => {
+    const state = snapshot.permissions[deviceFeaturePermission[feature]];
+    if (state === undefined) throw bridgeError("unsupported");
+    return state;
+  };
+  const allow = (feature: IphoneFeature, state: DevicePermissionState): void => {
+    set({ permissions: { ...snapshot.permissions, [deviceFeaturePermission[feature]]: state } });
+  };
 
   const set = (patch: Partial<IphoneAppsSnapshot>): void => {
     snapshot = { ...snapshot, ...patch, revision: snapshot.revision + 1 };
@@ -182,8 +185,7 @@ export function createFakeIphoneApps(
     }, 3_000);
   };
 
-  let issuance:
-    (IphonePairingTarget & { readonly devicesV1: boolean; readonly name: string }) | null = null;
+  let issuance: (IphonePairingTarget & { readonly name: string }) | null = null;
   const bridge: IphoneAppsBridge = {
     getSnapshot: () => snapshot,
 
@@ -237,8 +239,8 @@ export function createFakeIphoneApps(
       }
     },
 
-    async beginIssuance({ pairing, devicesV1, name }) {
-      issuance = { ...pairing, devicesV1, name };
+    async beginIssuance({ pairing, name }) {
+      issuance = { ...pairing, name };
     },
     async clearRemoved() {
       set({ removedFrom: null });
@@ -267,18 +269,6 @@ export function createFakeIphoneApps(
       });
     },
 
-    disconnect() {
-      calls.push("disconnect");
-      const stopped = {
-        deploymentId: snapshot.enrollment?.deploymentId ?? prepared?.deploymentId ?? null,
-        runnerId: snapshot.enrollment !== null || prepared !== null ? runnerId : null,
-      };
-      wipe(null);
-      if (options.erasesOnRestart === true && stopped.runnerId !== null)
-        set({ pendingErasure: true });
-      return stopped;
-    },
-
     leave() {
       calls.push("leave");
       const held = snapshot.enrollment;
@@ -291,21 +281,21 @@ export function createFakeIphoneApps(
               issuedAt: new Date().toISOString(),
               runnerId: held?.runnerId ?? runnerId,
               hostInstanceId: issuance?.hostInstanceId ?? hostInstanceId,
-              devicesV1: issuance?.devicesV1 ?? options.devicesV1 ?? true,
-              enrolled: held?.state === "enrolled",
-              mintKey: prepared?.mintKey ?? null,
-              ...(options.platform !== "android" ? { profile: "iphone" as const } : {}),
-              name: held?.name ?? issuance?.name ?? null,
-              ...(issuance?.devicesV1 && held?.state !== "enrolled"
+              ...(issuance !== null && held?.state !== "enrolled"
                 ? { preparedIdentity: { runnerId, publicKeyPem: "fake-public-key" } }
                 : {}),
-              enrollmentId: held?.enrollmentId ?? null,
               signature: "L".repeat(86),
             };
-      const stopped = bridge.disconnect();
+      const stopped = {
+        deploymentId: held?.deploymentId ?? prepared?.deploymentId ?? null,
+        runnerId: held !== null || prepared !== null ? runnerId : null,
+      };
+      wipe(null);
+      if (options.erasesOnRestart === true && stopped.runnerId !== null)
+        set({ pendingErasure: true });
       if (pendingLeave === null) return stopped;
       const pendingLeaves = [...(snapshot.pendingLeaves ?? []), pendingLeave];
-      set({ pendingLeave: pendingLeaves[0] ?? null, pendingLeaves });
+      set({ pendingLeaves });
       issuance = null;
       return { ...stopped, leave: "persisted" as const };
     },
@@ -315,7 +305,7 @@ export function createFakeIphoneApps(
       const pendingLeaves = (snapshot.pendingLeaves ?? []).filter(
         ({ runnerId }) => runnerId !== left,
       );
-      set({ pendingLeaves, pendingLeave: pendingLeaves[0] ?? null });
+      set({ pendingLeaves });
     },
 
     async signSessionBinding({ deploymentId, sessionId }) {
@@ -330,45 +320,27 @@ export function createFakeIphoneApps(
       };
     },
 
-    async requestPermission(app) {
-      calls.push(`requestPermission:${app}`);
-      const current = permissionOf(app);
-      if (current === null) throw bridgeError("unsupported");
-      const answered = await (permissionAnswers.get(app) ??
-        (current === "not-determined" ? "granted" : current));
-      permissionAnswers.delete(app);
-      set({
-        permissions: { ...snapshot.permissions, [app]: answered },
-        ...(app === "iphone-location"
-          ? {
-              locationAccuracy:
-                answered === "granted" ? (snapshot.locationAccuracy ?? "precise") : null,
-            }
-          : {}),
-      });
-      return answered;
+    async requestPermission(feature) {
+      calls.push(`requestPermission:${feature}`);
+      const current = permissionOf(feature);
+      const answer = permissionAnswers.get(feature);
+      permissionAnswers.delete(feature);
+      allow(feature, (await answer) ?? (current === "requestable" ? "granted" : current));
     },
 
+    // The fake pickers choose nothing, and closing one changes nothing.
     async chooseContacts() {
       calls.push("chooseContacts");
-      const current = permissionOf("apple-contacts");
-      if (current === null) throw bridgeError("unsupported");
-      return current;
     },
-
     async choosePhotos() {
       calls.push("choosePhotos");
-      const current = permissionOf("iphone-photos");
-      if (current === null) throw bridgeError("unsupported");
-      // The fake picker chooses nothing; closing it changes nothing.
-      return current;
     },
   };
 
   const device: FakeIphoneDevice = {
     calls,
-    answerPermissionWith(app, answer) {
-      permissionAnswers.set(app, answer);
+    answerPermissionWith(feature, answer) {
+      permissionAnswers.set(feature, answer);
     },
     connect,
     enrolledTo(input) {
@@ -426,18 +398,7 @@ export function createFakeIphoneApps(
       set({ removedFrom });
     },
     runnerId: () => runnerId,
-    setLocationAccuracy(accuracy) {
-      set({ locationAccuracy: accuracy });
-    },
-    setPermission(app, permission) {
-      if (!offered(app)) throw new Error(`This fake build doesn't offer ${app}.`);
-      set({
-        permissions: { ...snapshot.permissions, [app]: permission },
-        ...(app === "iphone-location" && permission !== "granted"
-          ? { locationAccuracy: null }
-          : {}),
-      });
-    },
+    setPermission: allow,
   };
 
   return { bridge, device };

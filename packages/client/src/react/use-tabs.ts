@@ -114,7 +114,7 @@ export function useTabsSyncing(hostClient: HostClient): boolean {
 const pluginsLists = new WeakMap<HostClient, Map<string, PluginsList>>();
 
 function pluginsListKey(filter: PluginsInstalledFilter): string {
-  return JSON.stringify([filter.hasPage ?? null, filter.query ?? null]);
+  return JSON.stringify([filter.hasPage ?? null, filter.deviceId ?? null, filter.query ?? null]);
 }
 
 /**
@@ -134,16 +134,23 @@ export function pluginsList(hostClient: HostClient, filter?: PluginsInstalledFil
   if (!list) {
     const store = hostSnapshotStore(hostClient);
     const evictOnEmpty = normalized.query !== undefined;
+    let unanswered = 0;
     list = new PluginsList({
       client: hostClient,
       filter: normalized,
-      revision: () => hostClient.getSnapshot().pluginsRevision,
+      revision: () => hostClient.getSnapshot().pluginsRevision + unanswered,
       subscribe: (listener) => {
         const stopSnapshot = store.subscribe(listener);
         const stopPlugins = hostClient.subscribePluginsChanged?.(() => undefined);
+        const stopReached = onReached(hostClient, () => {
+          if (list?.state.plugins && !list.state.error) return;
+          unanswered += 1;
+          listener();
+        });
         return () => {
           stopSnapshot();
           stopPlugins?.();
+          stopReached();
           if (evictOnEmpty && byFilter?.get(key) === list) byFilter.delete(key);
         };
       },
@@ -153,14 +160,30 @@ export function pluginsList(hostClient: HostClient, filter?: PluginsInstalledFil
   return list;
 }
 
+/**
+ * Calls `listener` each time the Home is reached, the first time too. The plugin reads here are
+ * sent whether it is or not, and only a later reconnect moves their revisions, so one asked of a
+ * Home that was off, which failed or still hangs, is asked again then.
+ */
+function onReached(hostClient: HostClient, listener: () => void): () => void {
+  const { connection } = hostClient;
+  let reached = connection.getSnapshot().readyRevision;
+  return connection.subscribe(() => {
+    const now = connection.getSnapshot().readyRevision;
+    if (now === reached) return;
+    reached = now;
+    listener();
+  });
+}
+
 export interface UsePluginsListOptions extends PluginsInstalledFilter {
   /** `false` keeps what was read without reading again, as for a screen out of view. */
   readonly enabled?: boolean;
 }
 
 /**
- * Installed plugins from the unified catalogue (`plugins.installed.list`), filtered by
- * `{ hasPage?, query? }`. Rereads on `host.plugins-changed` and reconnect.
+ * Installed plugins (`plugins.installed.list`): all of them, or those with a page, on one computer
+ * or by name. Rereads on `host.plugins-changed` and reconnect.
  */
 export function usePluginsList(
   hostClient: HostClient,
@@ -170,15 +193,17 @@ export function usePluginsList(
   readonly state: PluginsListState;
 } {
   const hasPage = options?.hasPage;
+  const deviceId = options?.deviceId;
   const query = options?.query?.trim() || undefined;
   const enabled = options?.enabled ?? true;
   const list = useMemo(
     () =>
       pluginsList(hostClient, {
         ...(hasPage !== undefined ? { hasPage } : {}),
+        ...(deviceId !== undefined ? { deviceId } : {}),
         ...(query !== undefined ? { query } : {}),
       }),
-    [hostClient, hasPage, query],
+    [hostClient, hasPage, deviceId, query],
   );
   const subscribe = useCallback(
     (listener: () => void) => (enabled ? list.subscribe(listener) : () => {}),
@@ -268,15 +293,16 @@ export function usePlugin(
       byPlugin = new Map();
       inFlightPluginReads.set(hostClient, byPlugin);
     }
+    const asked = `${revision}#${attempt}`;
     const existing = byPlugin.get(pluginId);
     let entry: InFlightPluginRead;
-    if (existing && existing.revision === revision) {
+    if (existing && existing.revision === asked) {
       entry = existing;
     } else {
       const promise = Promise.resolve()
         .then(() => hostClient.rpc["plugins.get"]({ pluginId }))
         .then(unwrapRpcResult);
-      entry = { revision, promise };
+      entry = { revision: asked, promise };
       byPlugin.set(pluginId, entry);
       const cleanup = () => {
         if (byPlugin?.get(pluginId) === entry) byPlugin.delete(pluginId);
@@ -308,6 +334,11 @@ export function usePlugin(
     };
   }, [hostClient, pluginId, revision, attempt]);
   const result = read?.client === hostClient && read?.pluginId === pluginId ? read : null;
+  const unanswered = pluginId !== null && (!result || !!result.error);
+  useEffect(
+    () => (hostClient && unanswered ? onReached(hostClient, retry) : undefined),
+    [hostClient, retry, unanswered],
+  );
   return { plugin: result?.plugin ?? null, error: result?.error ?? null, retry };
 }
 

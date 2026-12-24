@@ -1,4 +1,3 @@
-import { builtinPluginUpdate, isPhoneDisplayDefinitionId } from "@opensteer/core";
 import {
   deviceAccess,
   deviceAllowed,
@@ -7,52 +6,24 @@ import {
   type DeviceCapabilityReason,
   type DevicePolicyCapability,
   type MachineAccessPolicy,
-  type MachineAppStatus,
 } from "@opensteer/protocol";
 
-/**
- * Display names by capability id. A device can report a capability this catalog has never heard
- * of: it still shows, by the name it reported or its id.
- */
+/** Display names by capability id; an id without one shows as it is. */
 const capabilityNames: Readonly<Record<string, string>> = {
   browser: "Browser",
   apps: "Screen & apps",
   files: "Files",
   commands: "Run commands",
   agents: "Run tasks",
-  "apple-calendar": "Calendar",
-  "apple-contacts": "Contacts",
-  "apple-reminders": "Reminders",
-  "apple-messages": "Messages",
-  "iphone-photos": "Photos",
-  "iphone-location": "Location",
 };
 
-export function deviceCapabilityName(id: string, reported?: string | null): string {
-  return capabilityNames[id] ?? reported ?? id;
-}
-
-/** The way iOS shares an app when it shares less than all of it. */
-const partialAccessWords: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  limited: {
-    "iphone-photos": "Limited: only selected photos",
-    "apple-contacts": "Limited: only selected contacts",
-  },
-  "write-only": { "apple-calendar": "Write-only" },
-};
-
-/** One app approval on the device: the row that allows that app, at its level. */
-export interface DeviceAppApproval {
-  readonly approvalId: string;
-  readonly definitionId: string;
-  readonly displayName: string;
-  readonly access: "read" | "read-write";
+export function deviceCapabilityName(id: string): string {
+  return capabilityNames[id] ?? id;
 }
 
 export interface DeviceCapabilitiesInput {
   /** The main computer: always in use; Files and Run commands held only with full access. */
   readonly main: boolean;
-  readonly builtinUpdate?: "ios" | "macos" | null;
   /** A phone whose screen agents may control; its Screen entry is the phone display's. */
   readonly phoneDisplay: {
     readonly control: DeviceAvailability;
@@ -65,9 +36,6 @@ export interface DeviceCapabilitiesInput {
   >;
   /** What the device is now: offline, asleep or stopped stands for every capability. */
   readonly unavailable: DeviceCapabilityReason["kind"] | null;
-  /** The apps the device reported, in its order. */
-  readonly apps: readonly MachineAppStatus[];
-  readonly approvals: readonly DeviceAppApproval[];
   /**
    * An iPhone's screen, which a Mac drives over a cable: the Mac it goes through now, or, when
    * none does, the Mac to plug it into (null when the main computer is not a Mac).
@@ -87,8 +55,7 @@ export function iphoneScreenDetail(route: NonNullable<DeviceCapabilitiesInput["i
 
 /**
  * What a device reports, as a list: one entry per capability, in a stable order, and nothing for
- * what it does not report. `allowed` is what the person allowed (the stored policy or an app's
- * approval); the availability says whether an agent can use it now, the master switch included.
+ * what it does not report. `allowed` is what the person allowed; the availability says whether an agent can use it now, the master switch included.
  */
 export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapability[] {
   const allowed = deviceAllowed(input.policy);
@@ -136,14 +103,7 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
       ...(useOn ? input.phoneDisplay.control : off),
     });
   } else if (integrations) {
-    // A phone's own integrations are its apps' gate, not screen control.
-    entries.push(
-      policyEntry(
-        "apps",
-        integrations.ready,
-        input.apps.length > 0 && !input.main && isDataAppsOnly(input) ? { name: "Apps" } : {},
-      ),
-    );
+    entries.push(policyEntry("apps", integrations.ready));
   }
   // An iPhone no Mac drives yet still has a Screen: where to plug it in.
   if (!input.phoneDisplay && input.iphoneScreen)
@@ -162,49 +122,5 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
     entries.push(policyEntry("commands", shell.ready, { fixed, protected: fixed }));
   }
   if (agents) entries.push(policyEntry("agents", agents.ready, { fixed: input.main }));
-  // Built-in plugins follow the device and their own approval, independently of screen control.
-  for (const app of input.apps) {
-    if (app.definitionId === "macos-app" || isPhoneDisplayDefinitionId(app.definitionId)) continue;
-    if (entries.some(({ id }) => id === app.definitionId)) continue;
-    const approval = input.approvals.find(({ definitionId }) => definitionId === app.definitionId);
-    const ready = app.operations.some(({ state }) => state === "ready");
-    const permission = app.operations.some(({ state }) => state === "permission-required");
-    const partial = app.operations.find(({ access }) => access !== undefined)?.access;
-    const detail = partial ? partialAccessWords[partial]?.[app.definitionId] : undefined;
-    entries.push({
-      id: app.definitionId,
-      name: deviceCapabilityName(app.definitionId, approval?.displayName),
-      allowed: approval !== undefined,
-      revocable: approval !== undefined,
-      ...(approval ? { level: approval.access, approvalId: approval.approvalId } : {}),
-      ...(detail ? { detail } : partial === "write-only" ? { detail: "Write-only" } : {}),
-      ...(input.builtinUpdate && Object.hasOwn(capabilityNames, app.definitionId)
-        ? {
-            state: "unavailable" as const,
-            reason: { kind: "driver-update-required" as const },
-            detail: builtinPluginUpdate(input.builtinUpdate),
-          }
-        : !useOn
-          ? off
-          : input.unavailable
-            ? availability(false)
-            : ready
-              ? availability(true)
-              : {
-                  state: "unavailable" as const,
-                  reason: { kind: permission ? "permission-required" : "unreported" } as const,
-                }),
-    });
-  }
   return entries;
-}
-
-/** A device whose integrations offer only its own data apps (an iPhone without screen control). */
-function isDataAppsOnly(input: DeviceCapabilitiesInput): boolean {
-  return (
-    input.apps.every(
-      ({ definitionId }) =>
-        definitionId !== "macos-app" && !isPhoneDisplayDefinitionId(definitionId),
-    ) && !input.modules.shell
-  );
 }

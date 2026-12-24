@@ -78,9 +78,6 @@ export const connectedAgentsCopy = {
   "agents.connect.unreachable": "Opensteer can’t be reached from outside right now.",
   "agents.token.name": "Name",
   "agents.token.namePlaceholder": "Which agent will use it",
-  "agents.token.canUse": "Can use",
-  "agents.token.change": "Change",
-  "agents.token.hide": "Hide",
   "agents.token.safety": "Safety",
   "agents.token.create": "Create token",
   "agents.token.creating": "Creating…",
@@ -123,12 +120,8 @@ export const connectedAgentsCopy = {
   "consent.scope.nothingChosen":
     "{agent} can connect, but can’t use anything until you choose something.",
   "consent.browser.title": "Browser",
-  "consent.browser.none": "None",
   "consent.browser.newProfile": "New dedicated profile",
-  "consent.browser.newProfile.badge": "Recommended",
   "consent.browser.newProfile.detail": "Starts signed out. Sign in only to what it needs.",
-  "consent.browser.newProfile.summary": "On {device} · starts signed out",
-  "consent.browser.newProfile.summaryAnywhere": "Starts signed out",
   "consent.browser.existing.summary": "Signed in to the sites you use there",
   "consent.browser.keepOn": "Keep it on",
   "consent.browser.shareWarning":
@@ -139,17 +132,12 @@ export const connectedAgentsCopy = {
   "consent.browser.device.offline": "{device} · Offline",
   "consent.browser.device.unknown": "Not opened on a device yet",
   "consent.apps.title": "Apps and phone screens",
-  "consent.apps.none": "None",
-  "consent.apps.phoneThrough": "through {device}",
   "consent.apps.footer":
     "Only apps you’ve already approved on a device are listed. {agent} sees and controls each one you turn on as you would, so it can paste what’s on that device’s clipboard.",
   "consent.plugins.title": "Plugins and data",
-  "consent.plugins.none": "None",
   "consent.plugins.off": "Off",
   "consent.plugins.read": "Read",
   "consent.plugins.readWrite": "Read and write",
-  "consent.plugins.summaryRead": "{plugin} (read)",
-  "consent.plugins.summaryReadWrite": "{plugin} (read and write)",
   "consent.plugins.footer":
     "Read lets it look things up. Read and write can allow an agent to run commands on a hosted app and change live data. Supervised still asks first.",
   "consent.plugins.more": "Only your first plugins are listed here.",
@@ -167,8 +155,6 @@ export const connectedAgentsCopy = {
     "{agent} can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
   "consent.finePrint.everythingFull":
     "{agent} can’t approve its own requests or open your saved passwords or cards. With everything at Full access, it and the tasks it starts can change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
-  "consent.legacyFinePrint":
-    "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",
   "consent.allow": "Allow",
   "consent.allowing": "Allowing…",
   "consent.deny": "Deny",
@@ -217,12 +203,10 @@ export const connectedAgentsCopy = {
   "consent.edge.failed.detail": "Check your connection and try again.",
   "consent.edge.noDeviceOnline":
     "None of your devices are online. {agent} can use its profile once {device} is back.",
-  "consent.edge.noBrowser.title": "Turn on Browser on a device first",
   "consent.edge.noApps.title": "No apps approved yet",
   "consent.edge.noApps.detail": "Approve an app on a device, then add it here.",
   "consent.edge.noPlugins": "No plugins installed.",
   "consent.edge.openDevices": "Open Devices",
-  "consent.edge.listFailed": "Couldn’t load this list.",
   "consent.launch.title": "Review the agent in Opensteer",
   "consent.launch.lead":
     "Open the Opensteer app on this {device} to choose what the agent can do. This link carries no sign-in and approves nothing.",
@@ -237,8 +221,6 @@ export const connectedAgentsCopy = {
   "messaging.chats.loading": "Reading this account’s chats…",
   "messaging.chats.readFailed": "Couldn’t read this account’s chats.",
   "common.cancel": "Cancel",
-  "common.save": "Save",
-  "common.saving": "Saving…",
 
   "agent.status.working": "Working now",
   "agent.status.stopped": "Stopped",
@@ -328,7 +310,15 @@ export const connectedAgentsCopy = {
     "Send {code} to {account} in a direct message from your own {provider} account. It works once, until {time}. Nothing is said in the chat; this page shows your account once it’s confirmed.",
   "messaging.me.replaces": "Using another account replaces {identity} as you.",
   "messaging.computer.none":
-    "No online Mac of yours has Messages turned on yet. Turn it on from that Mac’s Devices page first.",
+    "Messages isn’t on any of your Macs yet. Install it from the catalog first.",
+  "messaging.computer.off": "Messages is off on {mac}. Allow it there first.",
+  "messaging.computer.read-only":
+    "Messages has read-only tools on {mac}, so it can’t send. Choose all tools there first.",
+  "messaging.computer.permissions": "Messages is off in macOS on {mac}. Turn it on there first.",
+  "messaging.computer.offline": "{mac} is offline. Open Opensteer on it first.",
+  "messaging.computer.starting": "{mac} is still starting. This page goes on when it’s ready.",
+  "messaging.computer.catalog": "Browse the catalog",
+  "messaging.computer.plugin": "Open Messages",
   "messaging.me.whenFixed":
     "Until this account is fixed, the code can’t confirm your account: fix its setup first, then send it.",
   "messaging.me.whenResumed":
@@ -358,14 +348,15 @@ export const connectedAgentsCopy = {
   "messaging.phone":
     "Add a chat from Opensteer on your computer: there you choose where it listens and who can give it work. Here you can see each chat, pause or resume its account, stop its work and disconnect it.",
   "agent.watch": "Watch",
-  "agent.canUse.title": "Can use",
   "agent.canUse.selected": "Chosen by you",
   "agent.canUse.everything": "Everything Opensteer can do",
   "agent.narrow.title": "Limit {agent} to what you choose?",
   "agent.narrow.body": "It stops being able to use anything you don’t pick.",
   "agent.narrow.confirm": "Limit",
   "agent.conflict": "This changed on another device. Showing what’s set now.",
-  "agent.saved": "Saved. {agent} uses this from its next action.",
+  "agent.tooLarge": "This selection is too large. Choose fewer items.",
+  "agent.profileKept":
+    "The browser profile was made, but this agent didn’t get it. Turn it on below to try again.",
   "agent.activity.title": "Recent activity",
   "agent.activity.unavailable":
     "This Opensteer doesn’t keep a list of what connected agents did yet.",
@@ -376,12 +367,8 @@ export const connectedAgentsCopy = {
   "agent.about.origin": "Address it uses",
   "agent.about.originUnknown": "Not proven",
   "agent.about.signsIn": "Signs in with",
-  "agent.access.edit": "Edit",
-  "agent.access.safety": "Safety",
   "agent.about.connected": "Added",
   "agent.about.expires": "Ends if unused",
-  "agent.legacy":
-    "Update Opensteer on the computer your agents run on to choose what this agent can use. Until then it can do everything Opensteer can.",
   "agent.notFound": "This agent isn’t connected anymore.",
   "agent.back": "Connected agents",
   "agent.disconnect": "Disconnect {agent}",
@@ -427,40 +414,16 @@ export const connectedAgentsCopy = {
   "grant.guestBrowser": "Guest browser on {device}",
   "grant.removedDevice": "a removed device",
   "grant.someDevice": "a device",
-  "grant.coveredBy": "Included in {covering}",
-  "grant.device.computer":
-    "Its browser profiles, its Guest browser, every app approved there now or later, its plugins and local servers. At Full access, the tasks it starts can also run commands and read and change files there.",
-  "grant.device.home":
-    "Its browser profiles, its Guest browser, every app approved there now or later, its plugins and local servers. Opensteer runs on this computer: the tasks it starts work here, in your Agent home, as Tasks allows; this adds no other way to run commands here.",
-  "grant.device.phone": "Its screen and its plugins.",
-  "grant.deviceApps.detail": "Every app approved there, including apps approved later.",
-  "grant.deviceApps.automatic":
-    "{device} approves apps without asking you, so an app approved there later is included at once.",
-  "grant.device.removed": "This device was removed. It no longer gives anything.",
   "grant.device.stillNeeds": "The device’s switches and the apps approved there still apply.",
-  "grant.device.oneThing": "1 thing chosen",
-  "grant.device.things": "{count} things chosen",
-  "grant.device.thisComputer": "this computer",
-  "grant.device.thisPhone": "this phone",
-  "grant.coveredBy.turnOff": "Turn it off to choose things one by one.",
   "grant.refused.deviceUnavailable": "A device in this choice is no longer one of your devices.",
-  "grant.refused.deviceKind":
-    "All apps and the Guest browser are given on a computer, not a phone.",
   "grant.removed.action": "Take off",
-  "grant.summary": "Shared: {summary}",
-  "grant.summary.nothing": "Nothing is shared yet.",
   "grant.devices.title": "Devices",
   "grant.devices.caption": "Choose what it can use on each one. Open a device to see what’s on it.",
-  "grant.devices.open": "Show what’s on {device}",
   "grant.unplaced.title": "Not on a device yet",
   "grant.unplaced.caption": "Profiles and plugins that aren’t on one of your devices now.",
   "grant.profiles.title": "Browser profiles",
-  "grant.profiles.caption": "Sites you’re signed in to in each profile kept on this device.",
-  "grant.guestBrowser.label": "Guest browser",
-  "grant.guestBrowser.detail": "A fresh browser with no sign-ins, for the tasks it starts.",
   "grant.apps.title": "Apps",
   "grant.apps.caption": "It clicks and types in the app’s window, the way you would.",
-  "grant.apps.all": "All apps",
   "grant.apps.none": "No apps are approved for agents on this computer yet.",
   "grant.apps.search": "Search {count} apps",
   "grant.apps.showAll": "Show all {count} apps",
@@ -475,7 +438,6 @@ export const connectedAgentsCopy = {
     "Services you’ve connected. It works with them directly, without opening an app or a browser.",
   "grant.accounts.none": "No plugins installed.",
   "grant.level.label": "Access for {thing}",
-  "grant.level.readOnly": "Read only",
   "grant.tasks.title": "Tasks",
 } as const;
 

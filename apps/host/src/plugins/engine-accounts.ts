@@ -1,4 +1,5 @@
 import type { ResolvedAccounts } from "apps/contracts";
+import { canonical, consentDigest, consentTerms } from "./account-consent.js";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
 import { pluginAskMessage } from "./plugin-decision.js";
@@ -20,6 +21,7 @@ import {
   AccountConnectionTargetChanged,
   OAuthBrokerFailed,
   AppId,
+  AppRequirements,
   BlobKey,
   OwnerId,
   StorageError,
@@ -38,6 +40,7 @@ import {
 import { appProtocol } from "@opensteer/plugin-engine-sdk/node";
 import {
   ConsentSchema,
+  pluginAccountsChanged,
   PluginServiceError,
   operations,
   type PluginConsent,
@@ -66,11 +69,15 @@ export const PublishSandbox = Context.Reference<SandboxPublication | undefined>(
   "opensteer/SandboxPublication",
   { defaultValue: () => undefined },
 );
-/** An activation the Host asked for, with the version it expects to replace. */
-export const ActivateSandbox = Context.Reference<{ readonly expectedVersion: number } | undefined>(
-  "opensteer/SandboxActivation",
-  { defaultValue: () => undefined },
-);
+/** An activation the Host asked for, with the version it expects to replace and who asked. */
+export const ActivateSandbox = Context.Reference<
+  | { readonly expectedVersion: number; readonly publisher: SandboxPublication["publisher"] }
+  | undefined
+>("opensteer/SandboxActivation", { defaultValue: () => undefined });
+/** Refuse a version an account linked now would not fit, before its data migrates. */
+export const KeepsAccounts = Context.Reference<boolean>("opensteer/KeepsAccounts", {
+  defaultValue: () => false,
+});
 /** Whether the source being deployed has its own page (`ui/index.html`). */
 export const SandboxPage = Context.Reference<boolean>("opensteer/SandboxPage", {
   defaultValue: () => false,
@@ -89,12 +96,37 @@ const rows = Schema.Array(
 );
 const storage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.mapError(() => new StorageError()));
-const canonical = (value: unknown): string =>
-  JSON.stringify(value, (_key, field: unknown) =>
-    field !== null && typeof field === "object" && !Array.isArray(field)
-      ? Object.fromEntries(Object.entries(field).sort(([a], [b]) => a.localeCompare(b)))
-      : field,
-  );
+/**
+ * Links reviewed before a plugin's words stopped counting carry a digest that includes them. Each
+ * one that still covers the version its plugin runs takes the digest of its terms alone, so an
+ * update that only rewords the help keeps the account.
+ */
+export const renewConsents = (sql: SqlClient.SqlClient) =>
+  Effect.gen(function* () {
+    const links = yield* sql<{
+      app: string;
+      requirement: string;
+      consent: string;
+      requirements: unknown;
+    }>`
+      select distinct link.app, link.requirement, link.consent, deployment.requirements::jsonb as requirements
+      from opensteer_account_links link
+      join plugin_engine_apps app on app.id = link.app
+      join plugin_engine_deployments deployment on deployment.id = app.active_deployment`;
+    for (const { app, requirement, consent, requirements } of links) {
+      const required = (yield* decodeRequirements(requirements)).accounts[requirement];
+      const reviewed = ConsentSchema.safeParse(JSON.parse(consent)).data;
+      if (!required || reviewed?.digest !== consentDigest(required, reviewed!.credential)) continue;
+      const renewed = {
+        ...reviewed,
+        digest: consentDigest(consentTerms(required), reviewed.credential),
+      };
+      if (renewed.digest !== reviewed.digest)
+        yield* sql`update opensteer_account_links set consent = ${canonical(renewed)}
+          where app = ${app} and requirement = ${requirement} and consent = ${consent}`;
+    }
+  });
+const decodeRequirements = Schema.decodeUnknownEffect(Schema.toCodecJson(AppRequirements));
 
 /** The registry's namespace for an engine app's slug. */
 const engineNamespace = (slug: string) =>
@@ -273,7 +305,11 @@ export function engineAccounts(options: {
         return yield* Effect.fail(new PluginServiceError("invalid", "Plugin is not deployed"));
       const sdk = yield* engine;
       const version = yield* sdk.apps.version({ app: app.id, owner, version: app.activeVersion });
-      const stored = yield* blobs.get(BlobKey.make(`${version.build}/worker.json`));
+      return yield* sealsCredentials(version.build);
+    });
+  const sealsCredentials = (build: string) =>
+    Effect.gen(function* () {
+      const stored = yield* blobs.get(BlobKey.make(`${build}/worker.json`));
       if (Option.isNone(stored))
         return yield* Effect.fail(
           new PluginServiceError("engine", "Plugin build metadata is unavailable"),
@@ -312,11 +348,46 @@ export function engineAccounts(options: {
     return {
       sites,
       credential,
-      digest: createHash("sha256").update(canonical({ required, credential })).digest("hex"),
+      digest: consentDigest(consentTerms(required), credential),
     } satisfies PluginConsent;
   };
   const snapshot = (app: App, required: AccountRequirement) =>
     disclosure(app).pipe(Effect.map((sealed) => consentFor(required, sealed)));
+  /**
+   * Whether a build keeps every account the plugin works with now: each link the person's review
+   * still covers stays covered, and no account it did without becomes required.
+   */
+  const keepsAccounts = (build: {
+    readonly app: AppId;
+    readonly id: string;
+    readonly requirements: App["requirements"];
+  }) =>
+    Effect.gen(function* () {
+      const app = yield* get(build.app);
+      const links = yield* read(yield* engine, build.app);
+      const covered = (requirements: App["requirements"], sealed: boolean) => {
+        const fits = links.filter((link) => {
+          const required = requirements.accounts[link.requirement];
+          return (
+            required?.scope === link.scope &&
+            canonical(consentFor(required, sealed)) === link.consent
+          );
+        });
+        const ready = Object.entries(requirements.accounts).every(
+          ([name, required]) =>
+            required.cardinality === "many" || fits.some((link) => link.requirement === name),
+        );
+        return { fits, ready };
+      };
+      const now = covered(app.requirements, yield* disclosure(app));
+      const next = covered(build.requirements, yield* sealsCredentials(build.id));
+      return (
+        (next.ready || !now.ready) &&
+        now.fits.every(
+          (link) => !build.requirements.accounts[link.requirement] || next.fits.includes(link),
+        )
+      );
+    });
   const metadata = (app: App) =>
     Effect.gen(function* () {
       const required = Object.entries(app.requirements.accounts);
@@ -828,8 +899,16 @@ export function engineAccounts(options: {
           ? writeIdentity(app)
           : Effect.void,
     appRenamed: writeIdentity,
-    validateDeployment: (tools, owner, name) =>
+    validateDeployment: (tools, owner, name, build) =>
       Effect.gen(function* () {
+        if ((yield* KeepsAccounts) && !(yield* keepsAccounts(build).pipe(Effect.orDie)))
+          return yield* Effect.die(
+            new PluginServiceError(
+              "consent-changed",
+              "This version needs an account linked again.",
+              pluginAccountsChanged,
+            ),
+          );
         const publication = yield* PublishSandbox;
         if (!publication?.serverTools?.length) return;
         const names = new Set(publication.serverTools);
@@ -875,6 +954,9 @@ export function engineAccounts(options: {
                   pluginId: app.id,
                   version: recorded,
                   expectedVersion: activation.expectedVersion,
+                  // As for a publish: what they held may have changed since they were asked for.
+                  admit: async (inner) =>
+                    void (await stores.admitPluginPublisher(inner, userId, activation.publisher)),
                   binding: {
                     originConnectionId: null,
                     subject: { kind: "person" },

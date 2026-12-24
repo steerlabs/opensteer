@@ -6,7 +6,7 @@ import {
 import { parseHostConfig } from "@opensteer/config";
 import { hostStopper } from "./runtime/host-stop.js";
 import { createHostRuntime } from "./runtime/runtime.js";
-import { suggestionsDefaultPlugin } from "./plugins/default-plugins/suggestions.js";
+import { defaultPlugins } from "@opensteer/plugin-engine-catalog/defaults";
 import { shutdownSignals, startedDirectly } from "@opensteer/shared/processControl";
 
 export async function main(environment: NodeJS.ProcessEnv = process.env): Promise<void> {
@@ -33,7 +33,10 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
   let lastStage: string | undefined;
   const runtime = await createHostRuntime(config, {
     defaultBrowserProfileName: "Personal",
-    defaultPlugins: [suggestionsDefaultPlugin],
+    pluginCatalog: {
+      defaults: defaultPlugins,
+      ...(config.pluginCatalogUrl ? { url: config.pluginCatalogUrl } : {}),
+    },
     onPersonalUpgradeHeartbeat: () => {
       process.stdout.write(`${personalUpgradeHeartbeatLine}\n`);
     },

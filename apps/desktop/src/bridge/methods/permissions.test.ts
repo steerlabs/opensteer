@@ -71,7 +71,7 @@ describe("permissions on the desktop bridge", () => {
     const input = { permissions: ["screen-recording", "accessibility"] };
     const { event } = page("app://opensteer/get-started");
     await handleTurnOnPermissions(context)(event, { ...envelope, input });
-    expect(turnOn).toHaveBeenCalledExactlyOnceWith(input.permissions);
+    expect(turnOn).toHaveBeenCalledExactlyOnceWith(input.permissions, undefined);
 
     const embedded = { ...event, senderFrame: { url: "app://opensteer/" } } as IpcMainInvokeEvent;
     for (const [from, token] of [

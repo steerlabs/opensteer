@@ -128,11 +128,10 @@ const drivers = async (deviceId: DeviceId) =>
   }));
 const screenApproval = (deviceId: DeviceId) =>
   host.store.database
-    .selectFrom("integrationConnections")
-    .select(["computerAccess", "status", "runnerId"])
-    .where("integrationDefinitionId", "=", "android-phone")
+    .selectFrom("deviceRules")
+    .select(["access", "rule"])
     .where("deviceId", "=", deviceId)
-    .where("status", "!=", "revoked")
+    .where("thing", "=", "screen")
     .executeTakeFirst();
 const revoked = async (runnerId: RunnerId) =>
   (
@@ -195,11 +194,7 @@ it("sets up the screen of the phone its app proves it is, and never of another",
     { role: "screen", runnerId: helper.runnerId },
     { role: "self", runnerId: pixel.runnerId },
   ]);
-  expect(await screenApproval(pixel.deviceId)).toEqual({
-    computerAccess: "read-write",
-    status: "connected",
-    runnerId: null,
-  });
+  expect(await screenApproval(pixel.deviceId)).toEqual({ access: "read-write", rule: "allow" });
   expect(await host.store.getDevice(pixel.deviceId)).toMatchObject({
     screenIdentityHash: identity(1),
     accessPolicy: { use: true, apps: true },
@@ -367,7 +362,7 @@ it("joins an older helper's own phone into the phone its app is, then turns scre
     { role: "screen", runnerId: helper.runnerId },
     { role: "self", runnerId: pixel.runnerId },
   ]);
-  expect(await screenApproval(pixel.deviceId)).toMatchObject({ computerAccess: "read" });
+  expect(await screenApproval(pixel.deviceId)).toMatchObject({ access: "read" });
 
   // "Turn off screen control": the helper goes, the app and the phone stay.
   expect(
@@ -390,7 +385,7 @@ it("joins an older helper's own phone into the phone its app is, then turns scre
     identityHash: identity(2),
   });
   expect(await host.store.getRunnerHomeDeviceId(again.runnerId)).toBe(pixel.deviceId);
-  expect(await screenApproval(pixel.deviceId)).toMatchObject({ computerAccess: "read-write" });
+  expect(await screenApproval(pixel.deviceId)).toMatchObject({ access: "read-write" });
 
   // A phone that is only its screen is removed, not turned off.
   const alone = await screenHelper({
@@ -417,7 +412,7 @@ it("removes a phone with its app and its screen helper, and keeps it when only t
   const signedOut = await host.store.revokeRunner(pixel.runnerId, host.ownerId);
   expect(signedOut).toMatchObject({ removedDeviceIds: [], keptDeviceIds: [pixel.deviceId] });
   expect(await androidPhones()).toEqual([pixel.deviceId]);
-  expect(await screenApproval(pixel.deviceId)).toMatchObject({ status: "connected" });
+  expect(await screenApproval(pixel.deviceId)).toMatchObject({ rule: "allow" });
 
   const galaxy = await androidApp("Galaxy");
   const galaxyHelper = await screenHelper({

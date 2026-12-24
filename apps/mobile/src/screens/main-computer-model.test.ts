@@ -20,6 +20,10 @@ describe("the phone's main computer rows", () => {
   it("shows the computer with Change…, which only an account-managed main computer has", () => {
     expect(words(rows("ok"))).toEqual(["Studio Mac", "Change…"]);
     expect(words(rows())).toEqual(["Studio Mac"]);
+    // The Home would have to answer it, so it waits until it can be reached.
+    expect(
+      words(mainComputerRows({ status: status("ok"), computer, onChange: null, onStop: vi.fn() })),
+    ).toEqual(["Studio Mac"]);
   });
 
   it("says what a Cloud Computer that is ready waits for, put off or not, above Change…", () => {

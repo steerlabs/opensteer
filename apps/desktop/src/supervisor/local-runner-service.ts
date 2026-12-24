@@ -634,7 +634,6 @@ export class LocalRunnerService {
             prepared: true,
             provenance: current?.provenance ?? target.source,
             hostAuthority: target.authority,
-            devicesAvailable: target.devicesAvailable === true,
             lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
           },
         },
@@ -712,7 +711,6 @@ export class LocalRunnerService {
               provenance: target.source,
               deploymentName: target.name ?? stored.deploymentName,
               hostAuthority: target.authority,
-              devicesAvailable: target.devicesAvailable === true,
               lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
             },
           },
@@ -795,7 +793,6 @@ export class LocalRunnerService {
               deploymentName: target.name ?? current?.deploymentName ?? null,
               provenance: current?.provenance ?? target.source,
               hostAuthority: target.authority,
-              devicesAvailable: target.devicesAvailable === true,
               lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
             },
           },
@@ -1029,11 +1026,6 @@ export class LocalRunnerService {
       return;
     const enrolled = await this.#isEnrolled(deploymentId);
     if (!enrolled) {
-      if (this.#clearBindState(deploymentId)) this.#emit();
-      return;
-    }
-    const target = await this.#targets.resolve(deploymentId).catch(() => null);
-    if (target?.devicesAvailable === false) {
       if (this.#clearBindState(deploymentId)) this.#emit();
       return;
     }
@@ -1444,7 +1436,6 @@ export class LocalRunnerService {
         ? {
             ...(stored ?? membershipIntent(await this.#computerName())),
             hostAuthority: target.authority,
-            devicesAvailable: target.devicesAvailable === true,
             lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
             provenance: stored?.provenance ?? target.source,
           }
@@ -1456,8 +1447,7 @@ export class LocalRunnerService {
         !descriptor?.enrolled &&
         !current?.pendingEnrollment &&
         (current?.prepared ? !current.issuanceStarted : !stored);
-      const modern = current?.devicesAvailable === true;
-      if (runnerId && !localOnly && modern) {
+      if (runnerId && !localOnly) {
         const identity = await this.#signingIdentity(deploymentId, runnerId);
         const context = { deploymentId, runnerId, issuedAt: new Date().toISOString() };
         leaveProof = {
@@ -1475,29 +1465,6 @@ export class LocalRunnerService {
             : {}),
         };
       }
-      if (
-        !modern &&
-        !localOnly &&
-        (descriptor?.enrolled || current?.pendingEnrollment) &&
-        (!current?.hostAuthority || !current.lastVerifiedRoute)
-      )
-        throw new Error(
-          "Reconnect this Opensteer to pin its Host before leaving this older membership.",
-        );
-      const legacyLeaves = [...(current?.legacyLeaves ?? [])];
-      if (
-        !modern &&
-        !localOnly &&
-        current?.lastVerifiedRoute &&
-        current.hostAuthority &&
-        (descriptor?.enrolled || current.pendingEnrollment)
-      ) {
-        legacyLeaves.push({
-          runnerId,
-          enrollmentId: current.pendingEnrollment?.id ?? null,
-          authority: current.hostAuthority,
-        });
-      }
       return {
         ...preference,
         runners: {
@@ -1508,7 +1475,6 @@ export class LocalRunnerService {
             generation: (current?.generation ?? 0) + 1,
             runnerId,
             leaveProof,
-            legacyLeaves,
             erasePending: true,
           },
         },
@@ -1709,22 +1675,19 @@ export class LocalRunnerService {
       !this.#fenced.has(id) &&
       (this.#bindFailures.has(id) || !row.boundSession) &&
       (await this.#isEnrolled(id));
-    if (shouldRebind) {
-      const target = await this.#targets.resolve(id).catch(() => null);
-      if (!this.#shuttingDown && !this.#fenced.has(id) && target?.devicesAvailable !== false) {
-        this.#lastAutoBindAt.delete(id);
-        const attemptEpoch = this.#nextBindAttempt(id);
-        try {
-          await this.bindDeviceSession(id);
-        } catch (error: unknown) {
-          if (
-            !this.#shuttingDown &&
-            !this.#fenced.has(id) &&
-            this.#bindAttempts.get(id) === attemptEpoch
-          ) {
-            this.#bindFailures.set(id, safeDetail(error));
-            this.#emit();
-          }
+    if (shouldRebind && !this.#shuttingDown && !this.#fenced.has(id)) {
+      this.#lastAutoBindAt.delete(id);
+      const attemptEpoch = this.#nextBindAttempt(id);
+      try {
+        await this.bindDeviceSession(id);
+      } catch (error: unknown) {
+        if (
+          !this.#shuttingDown &&
+          !this.#fenced.has(id) &&
+          this.#bindAttempts.get(id) === attemptEpoch
+        ) {
+          this.#bindFailures.set(id, safeDetail(error));
+          this.#emit();
         }
       }
     }
@@ -2039,7 +2002,6 @@ export class LocalRunnerService {
                 provenance: row.provenance ?? target.source,
                 deploymentName: target.name ?? row.deploymentName,
                 hostAuthority: target.authority,
-                devicesAvailable: target.devicesAvailable === true,
                 lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
               },
             },
@@ -3109,7 +3071,6 @@ export class LocalRunnerService {
               provenance: stored?.provenance ?? target?.source ?? null,
               deploymentName: stored?.deploymentName ?? target?.name ?? null,
               hostAuthority: stored?.hostAuthority ?? target?.authority ?? null,
-              devicesAvailable: stored?.devicesAvailable ?? target?.devicesAvailable ?? null,
               lastVerifiedRoute:
                 stored?.lastVerifiedRoute ??
                 (target ? { origin: target.hostUrl, accessRoute: target.accessRoute } : null),
@@ -3165,7 +3126,6 @@ export class LocalRunnerService {
           [deploymentId]: {
             ...current,
             hostAuthority: target.authority,
-            devicesAvailable: target.devicesAvailable === true,
             provenance: current.provenance ?? target.source,
             lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
           },
@@ -3176,7 +3136,7 @@ export class LocalRunnerService {
 
   async #retirePendingEnrollment(deploymentId: DeploymentId): Promise<void> {
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
-    if (!row?.pendingEnrollment || row.prepared || row.devicesAvailable !== true) return;
+    if (!row?.pendingEnrollment || row.prepared) return;
     let retired = Date.parse(row.pendingEnrollment.expiresAt) <= Date.now();
     if (!retired && row.lastVerifiedRoute) {
       try {
@@ -3201,6 +3161,7 @@ export class LocalRunnerService {
     });
   }
 
+  /** The removals an earlier version left waiting for the person's session (`legacyLeaves`). */
   async #finishLegacyLeaves(deploymentId: DeploymentId): Promise<void> {
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     for (const leave of row?.legacyLeaves ?? []) {
@@ -3493,7 +3454,7 @@ function runnerEnvironment(input: {
  * helper computer use already runs; a Host this desktop reaches speaks its
  * protocol epoch exactly, so it accepts the module.
  */
-function runnerModules(hasBrowser: boolean, hasComputerUse: boolean): string {
+export function runnerModules(hasBrowser: boolean, hasComputerUse: boolean): string {
   const modules = [
     "agents",
     ...(hasBrowser ? ["browser"] : []),

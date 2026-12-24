@@ -1,181 +1,216 @@
-import { DeviceIdSchema } from "@opensteer/core";
-import type { PluginServerView } from "@opensteer/protocol";
+import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import type { MachineSummary, PluginInstallationView, PluginServerView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { HostClientRequestError, unwrapRpcResult } from "../host/index.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { MockPlugins } from "../mock/mock-plugins.js";
 import {
-  pluginServerComputersLabel,
-  pluginServerCountLabel,
+  pluginComputersLabel,
   pluginServerRefusalText,
-  pluginServerView,
-  type PluginServerMachine,
-  type PluginServerViewInput,
+  pluginServerView as view,
 } from "./server.js";
 
 const studioId = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
 const laptopId = DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333");
 const linuxId = DeviceIdSchema.parse("rnr_44444444-4444-4444-8444-444444444444");
-const offlineId = DeviceIdSchema.parse("rnr_55555555-5555-4555-8555-555555555555");
+const asleepId = DeviceIdSchema.parse("rnr_55555555-5555-4555-8555-555555555555");
 const phoneId = DeviceIdSchema.parse("rnr_66666666-6666-4666-8666-666666666666");
 
-const machines: readonly PluginServerMachine[] = [
-  { id: studioId, name: "Studio Mac", status: "online", allowedModules: ["shell", "browser"] },
-  { id: laptopId, name: "MacBook Pro", status: "online", allowedModules: ["shell"] },
-  { id: linuxId, name: "Linux Box", status: "online", allowedModules: ["shell"] },
-  { id: offlineId, name: "Asleep Mac", status: "offline", allowedModules: ["shell"] },
-  { id: phoneId, name: "Alex's iPhone", status: "online", allowedModules: ["integrations"] },
+const mac = { form: "laptop", platform: "macos" } as const;
+const machines: Parameters<typeof view>[1] = [
+  {
+    id: linuxId,
+    name: "Linux Box",
+    kind: "computer",
+    status: "online",
+    device: { form: "server", platform: "linux" },
+    allowedModules: ["shell"],
+    access: null,
+  },
+  {
+    id: laptopId,
+    name: "MacBook Pro",
+    kind: "computer",
+    status: "online",
+    device: mac,
+    allowedModules: ["shell"],
+    access: null,
+  },
+  {
+    id: asleepId,
+    name: "Asleep Mac",
+    kind: "computer",
+    status: "offline",
+    device: mac,
+    allowedModules: ["shell"],
+    access: null,
+  },
+  {
+    id: studioId,
+    name: "Studio Mac",
+    kind: "home",
+    status: "online",
+    device: mac,
+    allowedModules: ["shell", "browser"],
+    access: null,
+  },
+  {
+    id: phoneId,
+    name: "Alex's iPhone",
+    kind: "phone",
+    status: "online",
+    device: { form: "phone", platform: "ios" },
+    allowedModules: ["integrations"],
+    access: null,
+  },
 ];
-
-type ServerInput = PluginServerViewInput["server"];
-
-function serverView(
-  installations: NonNullable<PluginServerView["installations"]>,
-  overrides: Partial<ServerInput> = {},
-): ServerInput {
-  return {
-    multiple: true,
-    secretCount: 2,
-    installations,
-    ...overrides,
-  };
-}
+const place = (
+  deviceId: DeviceId,
+  name: string,
+  overrides: Partial<PluginInstallationView> = {},
+): PluginInstallationView => ({
+  deviceId,
+  name,
+  version: 1,
+  state: "running",
+  desiredState: "running",
+  lastError: null,
+  permissions: [],
+  channel: null,
+  refusal: null,
+  ...overrides,
+});
+const server = (
+  installations: PluginInstallationView[],
+  overrides: Partial<PluginServerView> = {},
+): PluginServerView => ({
+  kind: "launch",
+  app: null,
+  platforms: null,
+  multiple: true,
+  secretCount: 2,
+  installations,
+  ...overrides,
+});
+const pluginServerView = (value: PluginServerView, hereId: string | null = null, chosen = 1) =>
+  view(value, machines, hereId, chosen);
 
 describe("pluginServerView", () => {
-  it("models a single launch installation with add, remove, and one secrets row", () => {
-    const view = pluginServerView({
-      server: serverView([
-        {
-          deviceId: studioId,
-          state: "running",
-          desiredState: "running",
-          lastError: null,
-          version: 1,
-        },
+  it("shows each computer with its state, its own reason and its controls", () => {
+    const screen = pluginServerView(
+      server([
+        place(studioId, "Studio Mac"),
+        place(laptopId, "MacBook Pro", { state: "failed", lastError: "Missing API key" }),
       ]),
-      machines,
-      version: 1,
-    });
-    expect(view.allowsMultiple).toBe(true);
-    expect(view.rows).toHaveLength(1);
-    expect(view.rows[0]).toMatchObject({
-      deviceId: studioId,
-      computer: { id: studioId, name: "Studio Mac" },
-      status: { label: "Running", tone: "ok" },
-      controls: { start: false, stop: true },
-      canRemove: true,
-    });
-    expect(view.secretsMode).toBe("single");
-    expect(view.singleSecretsDeviceId).toBe(studioId);
-    expect(view.placement).toEqual({
+    );
+    expect(screen.rows).toMatchObject([
+      {
+        deviceId: studioId,
+        name: "Studio Mac",
+        listed: true,
+        status: { label: "Running", tone: "ok" },
+        controls: { start: false, stop: true },
+        canRemove: true,
+      },
+      {
+        deviceId: laptopId,
+        name: "MacBook Pro",
+        status: { label: "Failed", tone: "bad" },
+        lastError: "Missing API key",
+        controls: { start: true, stop: true },
+        canRemove: true,
+      },
+    ]);
+    expect(screen.secrets).toBe(true);
+    // Only a computer that is there now can start it, and never a phone.
+    expect(screen.placement).toMatchObject({
       mode: "add",
       label: "Add to another computer",
       buttonLabel: "Add",
-      targets: [
-        { id: laptopId, name: "MacBook Pro" },
-        { id: linuxId, name: "Linux Box" },
-      ],
+      targets: [{ deviceId: linuxId, name: "Linux Box" }],
     });
   });
 
-  it("models two launch installations with per-row state, errors, controls, and secrets", () => {
-    const view = pluginServerView({
-      server: serverView([
-        {
-          deviceId: studioId,
-          state: "running",
-          desiredState: "running",
-          lastError: null,
-          version: 2,
-        },
-        {
-          deviceId: laptopId,
-          state: "failed",
-          desiredState: "running",
-          lastError: "Missing API key",
-          version: 2,
-        },
-      ]),
-      machines,
-      version: 2,
+  it("puts a Mac app on any Mac, there or not, the one the person is at first", () => {
+    const app = {
+      kind: "app",
+      app: { bundleId: "com.opensteer.plugin.apple-messages", name: "Opensteer Messages" },
+      platforms: ["macos"],
+      secretCount: 0,
+    } satisfies Partial<PluginServerView>;
+    const none = pluginServerView(server([], app), laptopId);
+    expect(none.placement?.targets.map(({ name }) => name)).toEqual([
+      "MacBook Pro",
+      "Studio Mac",
+      "Asleep Mac",
+    ]);
+    // The Mac opens it when it is used, so there is nothing for the person to run.
+    const one = pluginServerView(server([place(studioId, "Studio Mac")], app));
+    expect(one.rows[0]).toMatchObject({
+      status: { label: "Ready", tone: "ok" },
+      controls: { start: false, stop: false },
+      canRemove: false,
     });
-    expect(view.rows).toHaveLength(2);
-    expect(view.rows[0]).toMatchObject({
-      deviceId: studioId,
-      computerName: "Studio Mac",
-      status: { label: "Running", tone: "ok" },
-      controls: { start: false, stop: true },
-      canRemove: true,
-    });
-    expect(view.rows[1]).toMatchObject({
-      deviceId: laptopId,
-      computerName: "MacBook Pro",
-      status: { label: "Failed", tone: "bad" },
-      lastError: "Missing API key",
-      controls: { start: true, stop: true },
-      canRemove: true,
-    });
-    expect(view.secretsMode).toBe("per-row");
-    expect(view.singleSecretsDeviceId).toBeNull();
-    expect(view.singleError).toBeNull();
-    expect(view.hasFailure).toBe(true);
-    expect(view.placement?.targets).toEqual([{ id: linuxId, name: "Linux Box" }]);
+    expect(one.secrets).toBe(false);
   });
 
-  it("keeps Move without Remove when multiple is false", () => {
-    const view = pluginServerView({
-      server: serverView(
-        [
-          {
-            deviceId: studioId,
-            state: "running",
-            desiredState: "running",
-            lastError: null,
-            version: 1,
-          },
-        ],
-        { multiple: false, secretCount: 0 },
-      ),
-      machines,
-      version: 1,
+  it("says No access of a computer set to it, whatever the plugin is doing there", () => {
+    const off = machines.map((machine) =>
+      machine.id === studioId
+        ? { ...machine, access: { policy: { use: false } } as MachineSummary["access"] }
+        : machine,
+    );
+    const both = server([place(studioId, "Studio Mac"), place(laptopId, "MacBook Pro")], {
+      kind: "app",
     });
-    expect(view.allowsMultiple).toBe(false);
-    expect(view.rows[0]?.canRemove).toBe(false);
-    expect(view.placement).toEqual({
+    expect(view(both, off, null, 1).rows.map(({ status }) => status)).toEqual([
+      { label: "No access", tone: "muted" },
+      { label: "Ready", tone: "ok" },
+    ]);
+  });
+
+  it("says which computer is still on another version than the chosen one, newer or older", () => {
+    const both = server([
+      place(studioId, "Studio Mac", { version: 3 }),
+      place(laptopId, "MacBook Pro", { version: 2 }),
+    ]);
+    const behind = (chosen: number) =>
+      pluginServerView(both, null, chosen).rows.map((row) => row.behind);
+    expect(behind(3)).toEqual([null, "Still on version 2"]);
+    expect(behind(2)).toEqual(["Still on version 3", null]);
+    const refused = server([
+      place(studioId, "Studio Mac", {
+        version: 2,
+        refusal: { version: 3, reason: "Messages did not open on this Mac." },
+      }),
+    ]);
+    expect(pluginServerView(refused, null, 3).rows[0]?.behind).toBe(
+      "Still on version 2: Messages did not open on this Mac.",
+    );
+  });
+
+  it("moves a server that runs in one place, and starts it where there is none yet", () => {
+    const one = pluginServerView(server([place(studioId, "Studio Mac")], { multiple: false }));
+    expect(one.rows[0]?.canRemove).toBe(false);
+    expect(one.placement).toMatchObject({
       mode: "move",
       label: "Run on another computer",
       buttonLabel: "Move",
-      targets: [
-        { id: laptopId, name: "MacBook Pro" },
-        { id: linuxId, name: "Linux Box" },
-      ],
+      targets: [{ name: "Linux Box" }, { name: "MacBook Pro" }],
     });
-
-    const empty = pluginServerView({
-      server: serverView([], { multiple: false }),
-      machines,
-      version: 1,
-    });
-    expect(empty.allowsMultiple).toBe(false);
-    expect(empty.placement).toMatchObject({
-      mode: "move",
-      label: "Run on a computer",
-      buttonLabel: "Add",
+    const none = pluginServerView(server([], { multiple: false }));
+    expect(none).toMatchObject({
+      rows: [],
+      secrets: false,
+      placement: { mode: "add", label: "Run on a computer", buttonLabel: "Add" },
     });
   });
 
-  it("handles zero installations cleanly", () => {
-    const view = pluginServerView({
-      server: serverView([]),
-      machines,
-      version: 1,
-    });
-    expect(view.rows).toEqual([]);
-    expect(view.secretsMode).toBe("none");
-    expect(view.placement).toMatchObject({
-      mode: "add",
-      label: "Run on a computer",
-      buttonLabel: "Add",
+  it("keeps a computer that was removed in the list, without a page to open", () => {
+    const gone = DeviceIdSchema.parse("rnr_77777777-7777-4777-8777-777777777777");
+    expect(pluginServerView(server([place(gone, "Old Mac")])).rows[0]).toMatchObject({
+      name: "Old Mac",
+      listed: false,
     });
   });
 });
@@ -218,37 +253,14 @@ describe("pluginServerRefusalText and summary labels", () => {
     expect(pluginServerRefusalText(new Error("boom"))).toBeNull();
   });
 
-  it("summarizes single vs multiple computers for plugin lists and tiles", () => {
-    const one = serverView([
-      {
-        deviceId: studioId,
-        state: "running",
-        desiredState: "running",
-        lastError: null,
-        version: 1,
-      },
-    ]);
-    const two = serverView([
-      {
-        deviceId: studioId,
-        state: "running",
-        desiredState: "running",
-        lastError: null,
-        version: 1,
-      },
-      {
-        deviceId: laptopId,
-        state: "stopped",
-        desiredState: "stopped",
-        lastError: null,
-        version: 1,
-      },
-    ]);
-    expect(pluginServerComputersLabel(one, [machines[0]!])).toBeNull();
-    expect(pluginServerComputersLabel(one, machines)).toBe("Studio Mac");
-    expect(pluginServerComputersLabel(two, machines)).toBe("2 computers");
-    expect(pluginServerCountLabel(one)).toBeNull();
-    expect(pluginServerCountLabel(two)).toBe("2 computers");
+  it("says which computer a plugin is on, or how many", () => {
+    const studio = place(studioId, "Studio Mac");
+    expect(pluginComputersLabel(null)).toBeNull();
+    expect(pluginComputersLabel(server([]))).toBeNull();
+    expect(pluginComputersLabel(server([studio]))).toBe("Studio Mac");
+    expect(pluginComputersLabel(server([studio, place(laptopId, "MacBook Pro")]))).toBe(
+      "2 computers",
+    );
   });
 });
 
@@ -266,8 +278,8 @@ describe("MockHostClient multi-installation plugin commands", () => {
       const detail = unwrapRpcResult(
         await client.rpc["plugins.get"]({ pluginId: "plg_notes_search" }),
       );
-      expect(detail.server?.multiple).toBe(true);
-      expect(detail.server?.installations?.map((row) => row.deviceId)).toEqual([
+      expect(detail.plugin.server?.multiple).toBe(true);
+      expect(detail.plugin.server?.installations.map((row) => row.deviceId)).toEqual([
         studioId,
         laptopId,
       ]);
@@ -281,7 +293,9 @@ describe("MockHostClient multi-installation plugin commands", () => {
       const afterStop = unwrapRpcResult(
         await client.rpc["plugins.get"]({ pluginId: "plg_notes_search" }),
       );
-      expect(afterStop.server?.installations?.map((row) => [row.deviceId, row.state])).toEqual([
+      expect(
+        afterStop.plugin.server?.installations.map((row) => [row.deviceId, row.state]),
+      ).toEqual([
         [studioId, "running"],
         [laptopId, "stopped"],
       ]);
@@ -327,14 +341,16 @@ describe("MockHostClient multi-installation plugin commands", () => {
       const afterUninstall = unwrapRpcResult(
         await client.rpc["plugins.get"]({ pluginId: "plg_notes_search" }),
       );
-      expect(afterUninstall.server?.installations?.map((row) => row.deviceId)).toEqual([studioId]);
+      expect(afterUninstall.plugin.server?.installations.map((row) => row.deviceId)).toEqual([
+        studioId,
+      ]);
       // Ferry tracker is a start server and therefore reports multiple: false.
       const startDetail = unwrapRpcResult(
         await client.rpc["plugins.get"]({
           pluginId: "app_10000000-0000-4000-8000-000000000002",
         }),
       );
-      expect(startDetail.server?.multiple).toBe(false);
+      expect(startDetail.plugin.server?.multiple).toBe(false);
     } finally {
       client.dispose();
     }
@@ -351,7 +367,7 @@ describe("MockHostClient multi-installation plugin commands", () => {
       server: { ...base.server! },
     });
     const detail = mock.detail(mock.find("plg_sandbox_server")!);
-    expect(detail.server?.multiple).toBe(false);
+    expect(detail.plugin.server?.multiple).toBe(false);
     await mock.command({
       type: "plugins.server.install",
       pluginId: "plg_sandbox_server",
@@ -359,7 +375,9 @@ describe("MockHostClient multi-installation plugin commands", () => {
       idempotencyKey: "sandbox-move",
     });
     expect(
-      mock.detail(mock.find("plg_sandbox_server")!).server?.installations?.map((r) => r.deviceId),
+      mock
+        .detail(mock.find("plg_sandbox_server")!)
+        .plugin.server?.installations.map((r) => r.deviceId),
     ).toEqual([laptopId]);
   });
 });

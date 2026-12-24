@@ -29,6 +29,7 @@ import {
   defaultMinSize,
   fillMaxSize,
   fillMaxWidth,
+  height,
   imePadding,
   padding,
   selectable,
@@ -47,6 +48,7 @@ import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { color } from "../theme.js";
 import { addressWords, isAddress } from "../ui/address-words.js";
 import { opensteerMaterialColors } from "../ui/material-colors.js";
+import { pillHeight, usePillFloats } from "../ui/pill-room.js";
 import { plainSentence, type SentencePart } from "../ui/sentence-parts.js";
 import type { NativeSettingsStep, NativeSettingsTone } from "./native-settings-page.types.js";
 import type { SettingsActionModel } from "./settings-model.js";
@@ -102,6 +104,11 @@ export function SettingsHost(props: { readonly children: ReactNode }): ReactNode
 }
 
 /** The scrolling page every Settings screen is: lazy, so long lists stay smooth. */
+/** First in a page's list: a row of its own for the connection pill, while it floats there. */
+export function PillRoom(): ReactNode {
+  return usePillFloats() ? <Box modifiers={[fillMaxWidth(), height(pillHeight)]} /> : null;
+}
+
 export function SettingsList(props: {
   readonly children: ReactNode;
   readonly footer?: ReactNode;
@@ -274,6 +281,8 @@ export function LinkRow(props: {
   /** The title as a sentence holding addresses among its words: each drawn as one. */
   readonly titleParts?: readonly SentencePart[] | undefined;
   readonly detail?: string | null | undefined;
+  /** The detail is an ID: one line, its end cut off where it is too long. */
+  readonly oneLine?: boolean | undefined;
   /** Amber for a thing that needs the person. */
   readonly detailTone?: "attention" | undefined;
   readonly destructive?: boolean | undefined;
@@ -285,6 +294,8 @@ export function LinkRow(props: {
   readonly title: string;
   /** A short word on the right, such as the current choice or an action. */
   readonly trailing?: ReactNode;
+  /** Read aloud in place of the title, where it alone doesn't say what the row does. */
+  readonly spoken?: string | undefined;
 }): ReactNode {
   const enabled = props.onPress && props.disabled !== true;
   // A ListItem is one node to TalkBack, pressable or not: Compose merges its lines, and a merged
@@ -292,7 +303,10 @@ export function LinkRow(props: {
   // written, and its lines have none of their own (the address line's would be all that is heard).
   // A button of its own in `trailing` (MenuRow's "…") is a node apart, with its own name.
   const merged =
-    props.expanded !== undefined || props.addressIn !== undefined || props.titleParts !== undefined;
+    props.spoken !== undefined ||
+    props.expanded !== undefined ||
+    props.addressIn !== undefined ||
+    props.titleParts !== undefined;
   const title = props.titleParts
     ? props.titleParts
         .map((part) =>
@@ -306,7 +320,7 @@ export function LinkRow(props: {
     : drawnLine(props.title, props.addressIn === "title");
   const detail = props.detail ? drawnLine(props.detail, props.addressIn === "detail") : null;
   const spoken = [
-    props.titleParts ? plainSentence(props.titleParts) : props.title,
+    props.spoken ?? (props.titleParts ? plainSentence(props.titleParts) : props.title),
     props.detail,
     typeof props.trailing === "string" ? props.trailing : null,
     props.expanded === undefined ? null : props.expanded ? "expanded" : "collapsed",
@@ -350,7 +364,12 @@ export function LinkRow(props: {
       </ListItem.HeadlineContent>
       {detail ? (
         <ListItem.SupportingContent>
-          <Text color={props.detailTone === "attention" ? color.amber : color.muted}>{detail}</Text>
+          <Text
+            color={props.detailTone === "attention" ? color.amber : color.muted}
+            {...(props.oneLine ? { maxLines: 1, overflow: "ellipsis" as const } : {})}
+          >
+            {detail}
+          </Text>
         </ListItem.SupportingContent>
       ) : null}
       {props.lead && props.leadAbove !== true ? (
@@ -358,11 +377,18 @@ export function LinkRow(props: {
       ) : null}
       {props.expanded !== undefined ? (
         <ListItem.TrailingContent>
-          <Glyph
-            name={props.expanded ? "expand_less" : "expand_more"}
-            size={20}
-            tint={color.muted}
-          />
+          <Row horizontalArrangement={{ spacedBy: 8 }} verticalAlignment="center">
+            {typeof props.trailing === "string" ? (
+              <Text color={color.muted} style={{ typography: "bodyMedium" }}>
+                {props.trailing}
+              </Text>
+            ) : null}
+            <Glyph
+              name={props.expanded ? "expand_less" : "expand_more"}
+              size={20}
+              tint={color.muted}
+            />
+          </Row>
         </ListItem.TrailingContent>
       ) : props.trailing === undefined || props.trailing === null ? null : (
         <ListItem.TrailingContent>
@@ -401,8 +427,11 @@ export function NoteRow(props: { readonly text: string }): ReactNode {
 export function ToggleRow(props: {
   readonly detail?: string | null | undefined;
   readonly disabled?: boolean | undefined;
+  readonly lead?: ReactNode;
   readonly onChange: (value: boolean) => void;
   readonly title: string;
+  /** Read aloud in place of the title, where it alone doesn't say what it switches. */
+  readonly spoken?: string | undefined;
   readonly value: boolean;
 }): ReactNode {
   const enabled = props.disabled !== true;
@@ -411,8 +440,16 @@ export function ToggleRow(props: {
       colors={rowColors}
       modifiers={[
         toggleable(props.value, () => props.onChange(!props.value), { role: "switch", enabled }),
+        ...(props.spoken === undefined
+          ? []
+          : [
+              semantics({
+                contentDescription: [props.spoken, props.detail].filter(Boolean).join(", "),
+              }),
+            ]),
       ]}
     >
+      {props.lead ? <ListItem.LeadingContent>{props.lead}</ListItem.LeadingContent> : null}
       <ListItem.HeadlineContent>
         <Text color={enabled ? color.text : color.mutedDim}>{props.title}</Text>
       </ListItem.HeadlineContent>
@@ -433,6 +470,44 @@ export function ToggleRow(props: {
   );
 }
 
+/** A thing with its switch: the row opens its other choices in place, the switch only switches. */
+export function ThingToggleRow(props: {
+  readonly detail?: string | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly expanded: boolean;
+  readonly lead?: ReactNode;
+  readonly onChange: (value: boolean) => void;
+  readonly onOpen: () => void;
+  readonly title: string;
+  readonly value: boolean;
+}): ReactNode {
+  return (
+    <LinkRow
+      detail={props.detail}
+      lead={props.lead}
+      onPress={props.onOpen}
+      spoken={`${props.title}, ${props.expanded ? "expanded" : "collapsed"}`}
+      title={props.title}
+      trailing={
+        <Row horizontalArrangement={{ spacedBy: 12 }} verticalAlignment="center">
+          <Glyph
+            name={props.expanded ? "expand_less" : "expand_more"}
+            size={20}
+            tint={color.muted}
+          />
+          <Switch
+            colors={{ checkedTrackColor: color.ember, checkedThumbColor: color.inkOnEmber }}
+            enabled={props.disabled !== true}
+            modifiers={[semantics({ contentDescription: props.title })]}
+            onCheckedChange={props.onChange}
+            value={props.value}
+          />
+        </Row>
+      }
+    />
+  );
+}
+
 /**
  * One of a few choices. Up to three fit to their labels and flow onto another
  * line if needed. More open as a menu from the row naming the current choice.
@@ -443,13 +518,13 @@ export function ChoiceRow(props: {
   /** Always a menu from the row naming the choice. */
   readonly menu?: boolean | undefined;
   readonly onChange: (value: string) => void;
-  /** The row opens a page about this thing, with the choice a menu of its own beside its name. */
+  /** The row is about this thing, which it may open, with the choice a menu beside its name. */
   readonly thing?:
     | {
         readonly detail: string | null;
         readonly lead: ReactNode;
         readonly leadAbove: boolean;
-        readonly onPress: () => void;
+        readonly onPress?: (() => void) | undefined;
         /** The choice is the usual answer, drawn quieter so the others stand out. */
         readonly quiet: boolean;
       }
@@ -556,14 +631,16 @@ export function SelectRow(props: {
   readonly multiple?: boolean | undefined;
   readonly onPress: () => void;
   readonly selected: boolean;
+  /** Read aloud in place of the title, where it alone doesn't say what it is a choice of. */
+  readonly spoken?: string | undefined;
   readonly title: string;
 }): ReactNode {
   const enabled = props.disabled !== true;
   return (
     <ListItem
       colors={rowColors}
-      modifiers={
-        enabled
+      modifiers={[
+        ...(enabled
           ? [
               selectable(
                 props.selected,
@@ -571,8 +648,15 @@ export function SelectRow(props: {
                 props.multiple === true ? "checkbox" : "radioButton",
               ),
             ]
-          : []
-      }
+          : []),
+        ...(props.spoken === undefined
+          ? []
+          : [
+              semantics({
+                contentDescription: [props.spoken, props.detail].filter(Boolean).join(", "),
+              }),
+            ]),
+      ]}
     >
       <ListItem.LeadingContent>
         {props.multiple === true ? (
@@ -794,7 +878,13 @@ export function StatusRow(props: {
               : (() => {
                   const detail = drawnLine(props.detail, props.addressIn === "detail");
                   return (
-                    <Text color={color.textSoft} style={{ fontFamily: "monospace", fontSize: 13 }}>
+                    <Text
+                      color={color.textSoft}
+                      style={{
+                        fontSize: 13,
+                        ...(props.addressIn === "detail" ? { fontFamily: "monospace" } : {}),
+                      }}
+                    >
                       {detail}
                     </Text>
                   );

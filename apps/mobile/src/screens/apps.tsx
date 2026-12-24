@@ -14,7 +14,7 @@ import {
   useMinuteClock,
   usePluginsList,
 } from "@opensteer/client/react";
-import { pluginServerComputersLabel } from "@opensteer/client/plugins";
+import { pluginComputersLabel } from "@opensteer/client/plugins";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import {
   StackActions,
@@ -32,6 +32,7 @@ import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, SecondaryButton, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { HostPage } from "./host-page.js";
 import { AppCoverMark, openFailedLine, openOwnApp, ownAppsFilter } from "./own-apps.js";
 
 export type AppsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -52,16 +53,23 @@ export function AppsScreen(props: AppsScreenProps): ReactNode {
 const selectReader = (snapshot: HostSnapshot) =>
   snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
 
+const loading = (
+  <Screen>
+    <PlaceholderRows />
+  </Screen>
+);
+
 function AttachedApps(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
 }): ReactNode {
-  const reader = useHostSelector(props.hostClient, selectReader);
+  const { deploymentId, hostClient } = props;
+  const reader = useHostSelector(hostClient, selectReader);
   if (reader === null)
     return (
-      <Screen>
-        <PlaceholderRows />
-      </Screen>
+      <HostPage deploymentId={deploymentId} host={hostClient} loading={loading} read={false}>
+        {loading}
+      </HostPage>
     );
   // Nothing one person was shown is ever shown to another.
   return <AppsForReader key={reader} {...props} />;
@@ -98,88 +106,90 @@ function AppsForReader(props: {
   );
   const apps = state.plugins;
   return (
-    <Screen edgeToEdge>
-      <FlatList
-        contentContainerStyle={[styles.content, insets]}
-        contentInsetAdjustmentBehavior="automatic"
-        data={apps ?? []}
-        keyExtractor={(app) => app.id}
-        ListEmptyComponent={
-          apps === null ? (
-            state.error === null ? (
-              <PlaceholderRows />
+    <HostPage deploymentId={deploymentId} host={hostClient} loading={loading} read={apps !== null}>
+      <Screen edgeToEdge>
+        <FlatList
+          contentContainerStyle={[styles.content, insets]}
+          contentInsetAdjustmentBehavior="automatic"
+          data={apps ?? []}
+          keyExtractor={(app) => app.id}
+          ListEmptyComponent={
+            apps === null ? (
+              state.error === null ? (
+                <PlaceholderRows />
+              ) : (
+                <ActionLine
+                  line={{
+                    key: "apps-failed",
+                    text: presentClientIssue({ code: "read-failed", resource: "apps" }).title,
+                    tone: "muted",
+                    link: { label: "Try again", onPress: () => void list.reload() },
+                  }}
+                />
+              )
             ) : (
-              <ActionLine
-                line={{
-                  key: "apps-failed",
-                  text: presentClientIssue({ code: "read-failed", resource: "apps" }).title,
-                  tone: "muted",
-                  link: { label: "Try again", onPress: () => void list.reload() },
-                }}
-              />
-            )
-          ) : (
-            <View style={styles.empty}>
-              <AppText role="bodyMedium">No apps yet</AppText>
-              <AppText role="secondary" style={styles.centred} tone="muted">
-                Plugins with a page appear here.
-              </AppText>
-            </View>
-          )
-        }
-        ListHeaderComponent={
-          state.notices.length === 0 ? undefined : (
-            <View style={styles.notices}>
-              {/* A plugin the Host stopped listing still says how its last action went. */}
-              {state.notices.map((notice) =>
-                notice.message === null ? (
-                  <AppText key={notice.pluginId} role="caption" tone="muted">
-                    {appNoticeTitle(notice)}
-                  </AppText>
-                ) : (
-                  <ActionLine
-                    key={notice.pluginId}
-                    line={openFailedLine(notice.name, () => {
-                      void list.reload();
-                      list.dismissFailure(notice.pluginId);
-                    })}
-                  />
-                ),
-              )}
-            </View>
-          )
-        }
-        ListFooterComponent={
-          state.cursor ? (
-            <View style={styles.more}>
-              <SecondaryButton
-                disabled={state.loadingMore}
-                label={state.loadingMore ? "Loading…" : "Show more apps"}
-                onPress={() => void list.more()}
-              />
-              {state.moreError ? (
-                <AppText role="caption" tone="danger">
-                  {presentClientIssue(state.moreError).title}
+              <View style={styles.empty}>
+                <AppText role="bodyMedium">No apps yet</AppText>
+                <AppText role="secondary" style={styles.centred} tone="muted">
+                  Plugins with a page appear here.
                 </AppText>
-              ) : null}
-            </View>
-          ) : undefined
-        }
-        renderItem={({ item }) => (
-          <AppCard
-            app={item}
-            failed={state.failures.has(item.id)}
-            hostClient={hostClient}
-            list={list}
-            now={now}
-            onOpenSettings={openSettings}
-            onOpenTab={openTab}
-            onOpenThread={openThread}
-            opening={state.pending.has(item.id)}
-          />
-        )}
-      />
-    </Screen>
+              </View>
+            )
+          }
+          ListHeaderComponent={
+            state.notices.length === 0 ? undefined : (
+              <View style={styles.notices}>
+                {/* A plugin the Host stopped listing still says how its last action went. */}
+                {state.notices.map((notice) =>
+                  notice.message === null ? (
+                    <AppText key={notice.pluginId} role="caption" tone="muted">
+                      {appNoticeTitle(notice)}
+                    </AppText>
+                  ) : (
+                    <ActionLine
+                      key={notice.pluginId}
+                      line={openFailedLine(notice.name, () => {
+                        void list.reload();
+                        list.dismissFailure(notice.pluginId);
+                      })}
+                    />
+                  ),
+                )}
+              </View>
+            )
+          }
+          ListFooterComponent={
+            state.cursor ? (
+              <View style={styles.more}>
+                <SecondaryButton
+                  disabled={state.loadingMore}
+                  label={state.loadingMore ? "Loading…" : "Show more apps"}
+                  onPress={() => void list.more()}
+                />
+                {state.moreError ? (
+                  <AppText role="caption" tone="danger">
+                    {presentClientIssue(state.moreError).title}
+                  </AppText>
+                ) : null}
+              </View>
+            ) : undefined
+          }
+          renderItem={({ item }) => (
+            <AppCard
+              app={item}
+              failed={state.failures.has(item.id)}
+              hostClient={hostClient}
+              list={list}
+              now={now}
+              onOpenSettings={openSettings}
+              onOpenTab={openTab}
+              onOpenThread={openThread}
+              opening={state.pending.has(item.id)}
+            />
+          )}
+        />
+      </Screen>
+    </HostPage>
   );
 }
 
@@ -211,19 +221,7 @@ const AppCard = memo(function AppCard(props: {
   readonly opening: boolean;
 }): ReactNode {
   const { app, hostClient, list, opening } = props;
-  const server = app.server;
-  // Which computer runs it is worth saying only once there is more than one, or if removed.
-  const selectComputer = useCallback(
-    (snapshot: HostSnapshot) => {
-      const label = pluginServerComputersLabel(server, snapshot.machines, snapshot.removedDevices);
-      if (label !== null) return label;
-      const installations = server?.installations;
-      const single = installations?.length === 1 ? installations[0]!.deviceId : null;
-      return single !== null && snapshot.machines.length > 1 ? "Removed computer" : null;
-    },
-    [server],
-  );
-  const computer = useHostSelector(hostClient, selectComputer);
+  const computer = pluginComputersLabel(app.server);
   const taskId = app.taskId;
   // The chat that published it, by its title; it lends the app its mark.
   const cover = useAppCover(hostClient, app);

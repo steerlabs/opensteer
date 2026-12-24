@@ -283,7 +283,7 @@
   color: var(--muted);
 }
 
-:is(.notice, .inline-failure) > :not(svg, .btn) {
+:is(.notice, .inline-failure) > :not(svg, .btn, .status-dot) {
   flex: 1;
   min-width: 0;
   margin: 0;
@@ -293,6 +293,15 @@
   flex: none;
   align-self: center;
   margin-left: auto;
+}
+
+/* Where it stands, said by its dot: one mark, not the dot beside the notice's own. */
+.notice > svg:has(+ .status-dot) {
+  display: none;
+}
+
+.notice > .status-dot {
+  margin-top: calc((1lh - 7px) / 2);
 }
 
 .notice--caution > svg {

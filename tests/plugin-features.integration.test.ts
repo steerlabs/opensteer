@@ -36,7 +36,10 @@ import {
   ownTestDatabaseProducer,
 } from "../packages/database/src/test-database.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
-import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
+import {
+  recordPluginAuthor,
+  savePluginRule,
+} from "../packages/database/src/plugin-agent-store.test-support.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import {
   PluginOwnerApi,
@@ -51,7 +54,11 @@ import {
   type PluginPagesOptions,
 } from "../apps/host/src/plugins/plugin-page-gateway.js";
 import { ServerSources } from "../apps/host/src/plugins/parts/server-source.js";
-import { EngineHome, sandboxHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import {
+  choosePlugin,
+  EngineHome,
+  sandboxHome,
+} from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
 import { resolveCachedRunPlugins } from "../apps/runner/src/skills/plugin-cache.js";
 import { PluginSyncManager } from "../apps/runner/src/skills/plugin-sync.js";
@@ -322,7 +329,6 @@ beforeEach(async (testContext) => {
     origin: "https://fixture.invalid",
     webhookOrigin: async () => publicOrigin,
     npmRegistry: registry.origin,
-    catalogUrl: registry.origin + "/catalog",
     selfOrigin: { origin: registry.origin, address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
     bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
@@ -350,6 +356,7 @@ beforeEach(async (testContext) => {
       database,
       service,
       agentHome: async () => personal.agentHome,
+      catalogUrl: `${registry.origin}/catalog`,
       revoked: (pluginId) => pages.forget(pluginId),
       changed: announce,
     });
@@ -594,18 +601,15 @@ test.each(["catalog", "url", "files"] as const)(
     expect(await invoke()).toEqual(first);
     expect(await service.list({}, owner)).toHaveLength(1);
     if (kind === "catalog") {
-      // The installed plugin keeps where it came from: the document's address and SHA-256.
-      const reference = `${registry.origin}/apps/fixture.json`;
-      const bytes = Buffer.from(await (await fetch(reference)).arrayBuffer());
-      const { rows } = await sql<{
-        origin: unknown;
-      }>`select copied_from as origin from plugin_engine.plugin_engine_apps`.execute(database);
-      expect(rows.map((row) => row.origin)).toEqual([
+      // The installed plugin keeps where it came from: its catalog ID and the document's SHA-256.
+      const document = await (await fetch(`${registry.origin}/apps/fixture.json`)).text();
+      expect(await database.selectFrom("plugins").select("source").execute()).toEqual([
         {
-          reference,
-          name: "fixture-plugin",
-          commit: null,
-          sha256: createHash("sha256").update(bytes).digest("hex"),
+          source: {
+            origin: "catalog",
+            id: "fixture",
+            installed: { version: 1, digest: createHash("sha256").update(document).digest("hex") },
+          },
         },
       ]);
     }
@@ -914,9 +918,7 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     owner,
   );
   expect(invalidSkills).toMatchObject({ status: "build-error", error: { code: "invalid-skills" } });
-  expect((await api.detail(personal.userId, fixture.plugin)).plugin.activeVersion).toBe(
-    fixture.version,
-  );
+  expect((await api.detail(personal.userId, fixture.plugin)).plugin.version).toBe(1);
   const second = await service.install(
     { kind: "files", files: files(2), publication: await nextVersion(fixture.plugin) },
     owner,
@@ -945,24 +947,16 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
   const recordAccess = (change: unknown) => turned.push(change);
   states.on("ownerChanged", recordAccess);
   try {
-    for (const access of ["off", "all"] as const) {
-      await api.command(
-        {
-          type: "plugins.access.set",
-          pluginId: fixture.plugin,
-          access,
-          idempotencyKey: randomUUID(),
-        },
-        context,
-      );
+    for (const rule of ["refuse", "allow"] as const) {
+      await choosePlugin(database, api, personal.userId, fixture.plugin, rule);
       // An Off plugin is not served as a live page and reports state "off";
       // back on, its page is open again.
       expect(await catalogue.page(personal.userId, fixture.plugin)).toEqual(
-        access === "off" ? null : expect.objectContaining({ name: "Owner fixture" }),
+        rule === "refuse" ? null : expect.objectContaining({ name: "Owner fixture" }),
       );
       expect(await catalogue.pageState(personal.userId, fixture.plugin)).toEqual({
         name: "Owner fixture",
-        state: access === "off" ? "off" : "open",
+        state: rule === "refuse" ? "off" : "open",
       });
     }
   } finally {
@@ -972,9 +966,7 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
     { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
   ]);
-  expect((await api.detail(personal.userId, fixture.plugin)).plugin.activeVersion).toBe(
-    fixture.version,
-  );
+  expect((await api.detail(personal.userId, fixture.plugin)).plugin.version).toBe(1);
   await api.command(
     {
       type: "plugins.account.unlink",
@@ -984,7 +976,9 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     },
     context,
   );
-  expect((await api.detail(personal.userId, fixture.plugin)).plugin.status).toBe("needs-account");
+  expect((await api.detail(personal.userId, fixture.plugin)).requirements).toMatchObject([
+    { readiness: "required-but-missing" },
+  ]);
   const review = await api.review(fixture.target, personal.userId);
   await api.command(
     {
@@ -1127,14 +1121,14 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
   });
   expect(result.json()).toEqual([{ account: fixture.account, source: "page" }]);
   // Off closes the page by the same check that issues it: no new view, and the open one ends.
-  await records.setAccess(personal.userId, fixture.plugin, "off");
+  await savePluginRule(database, personal.userId, fixture.plugin, "refuse");
   await expect(
     api.reads()["plugins.page.view"]({ pluginId: fixture.plugin, theme: "light" }, context),
   ).rejects.toMatchObject({ code: "not_found" });
   expect(
     (await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode,
   ).not.toBe(200);
-  await records.setAccess(personal.userId, fixture.plugin, "all");
+  await savePluginRule(database, personal.userId, fixture.plugin, "allow");
   for (const path of [subscribePath, versionPath]) {
     const streamed = await service.page(
       {
@@ -1194,15 +1188,7 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
     payload: {},
   });
   expect(foreign.statusCode).toBe(403);
-  await api.command(
-    {
-      type: "plugins.access.set",
-      pluginId: fixture.plugin,
-      access: "off",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
+  await choosePlugin(database, api, personal.userId, fixture.plugin, "refuse");
   expect((await app.inject({ url: "/", headers: { host: entry.host, cookie } })).statusCode).toBe(
     403,
   );
@@ -1337,15 +1323,7 @@ test("webhook setup preserves signatures and bytes, hides unknown targets, and w
       })
     ).statusCode,
   ).toBe(413);
-  await api.command(
-    {
-      type: "plugins.access.set",
-      pluginId: fixture.plugin,
-      access: "off",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
+  await choosePlugin(database, api, personal.userId, fixture.plugin, "refuse");
   expect(
     (
       await app.inject({
@@ -1362,21 +1340,13 @@ test("webhook setup preserves signatures and bytes, hides unknown targets, and w
     database,
   );
   expect(Number(afterOff.rows[0]?.total)).toBe(1);
-  await api.command(
-    {
-      type: "plugins.access.set",
-      pluginId: fixture.plugin,
-      access: "all",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
+  await choosePlugin(database, api, personal.userId, fixture.plugin, "allow");
   await service.install(
     { kind: "files", files: files(2, true), publication: await nextVersion(fixture.plugin) },
     owner,
   );
   expect((await api.detail(personal.userId, fixture.plugin)).backgroundUnavailable).toContain(
-    "Review",
+    "allow its account again",
   );
   expect(
     (
@@ -1506,15 +1476,7 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   expect(await service.skills({ app: "skills-fixture", name: "demo" }, owner)).toMatchObject({
     content: expect.stringContaining("New instructions."),
   });
-  await api.command(
-    {
-      type: "plugins.access.set",
-      pluginId: fixture.plugin,
-      access: "off",
-      idempotencyKey: randomUUID(),
-    },
-    context,
-  );
+  await choosePlugin(database, api, personal.userId, fixture.plugin, "refuse");
   expect(
     (await service.skillCache.versions(await records.settings(personal.userId))).some(
       (entry) => entry.pluginId === fixture.plugin,
@@ -1522,137 +1484,116 @@ test("active plugin skills are pinned by digest without waking the engine and fe
   ).toBe(false);
 });
 
-test.each(["off"] as const)(
-  "a saved schedule wakes a stopped engine and %s plugins cannot do background work",
-  async (access) => {
-    const fixture = await install("Wake fixture", 1, false);
-    await api.command(
-      {
-        type: "plugins.schedule.configure",
-        pluginId: fixture.plugin,
-        schedule: "tick",
-        enabled: true,
-        idempotencyKey: randomUUID(),
-      },
-      context,
-    );
-    await sql`UPDATE plugin_engine.plugin_engine_schedules SET next_at = (now() AT TIME ZONE 'UTC') + interval '3 minutes' WHERE app = ${fixture.plugin} AND name = 'tick'`.execute(
-      database,
-    );
-    await vi.waitFor(
-      async () => {
-        const demand = await engineDemand(url);
-        expect(demand.busy, "Schedule still has a claimed run").toBe(false);
-        expect(demand.dueInMs, "Unrelated webhook-source work has not settled").toBeGreaterThan(
-          120_000,
-        );
-      },
-      { timeout: 10_000 },
-    );
-    // Only the supervisor clock advances; the child and database still use real time.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      expect(await service.stopIfIdle()).toBe(true);
-      expect(service.state().status).toBe("idle");
-      await due(fixture.plugin, "tick");
-      const started = once(states, "starting");
-      await vi.advanceTimersByTimeAsync(180_000);
-      vi.useRealTimers();
-      await deadline(started, "Saved schedule never woke the supervisor");
-    } finally {
-      vi.useRealTimers();
-    }
-    await runs(fixture.plugin, "succeeded");
-    await api.command(
-      {
-        type: "plugins.access.set",
-        pluginId: fixture.plugin,
-        access,
-        idempotencyKey: randomUUID(),
-      },
-      context,
-    );
-    const schedules = await service.manage(
-      { operation: "schedules.list", input: { app: fixture.plugin } },
-      owner,
-    );
-    expect(schedules).toContainEqual(expect.objectContaining({ name: "tick", enabled: true }));
-    expect(schedules).not.toContainEqual(
-      expect.objectContaining({ accountRequired: expect.any(String) }),
-    );
+test("a saved schedule wakes a stopped engine and an Off plugin cannot do background work", async () => {
+  const fixture = await install("Wake fixture", 1, false);
+  await api.command(
+    {
+      type: "plugins.schedule.configure",
+      pluginId: fixture.plugin,
+      schedule: "tick",
+      enabled: true,
+      idempotencyKey: randomUUID(),
+    },
+    context,
+  );
+  await sql`UPDATE plugin_engine.plugin_engine_schedules SET next_at = (now() AT TIME ZONE 'UTC') + interval '3 minutes' WHERE app = ${fixture.plugin} AND name = 'tick'`.execute(
+    database,
+  );
+  await vi.waitFor(
+    async () => {
+      const demand = await engineDemand(url);
+      expect(demand.busy, "Schedule still has a claimed run").toBe(false);
+      expect(demand.dueInMs, "Unrelated webhook-source work has not settled").toBeGreaterThan(
+        120_000,
+      );
+    },
+    { timeout: 10_000 },
+  );
+  // Only the supervisor clock advances; the child and database still use real time.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    expect(await service.stopIfIdle()).toBe(true);
+    expect(service.state().status).toBe("idle");
     await due(fixture.plugin, "tick");
-    await vi.waitFor(
-      async () => {
-        const result = await sql<{
-          advanced: boolean;
-        }>`SELECT next_at > (now() AT TIME ZONE 'UTC') AS advanced
+    const started = once(states, "starting");
+    await vi.advanceTimersByTimeAsync(180_000);
+    vi.useRealTimers();
+    await deadline(started, "Saved schedule never woke the supervisor");
+  } finally {
+    vi.useRealTimers();
+  }
+  await runs(fixture.plugin, "succeeded");
+  await choosePlugin(database, api, personal.userId, fixture.plugin, "refuse");
+  const schedules = await service.manage(
+    { operation: "schedules.list", input: { app: fixture.plugin } },
+    owner,
+  );
+  expect(schedules).toContainEqual(expect.objectContaining({ name: "tick", enabled: true }));
+  expect(schedules).not.toContainEqual(
+    expect.objectContaining({ accountRequired: expect.any(String) }),
+  );
+  await due(fixture.plugin, "tick");
+  await vi.waitFor(
+    async () => {
+      const result = await sql<{
+        advanced: boolean;
+      }>`SELECT next_at > (now() AT TIME ZONE 'UTC') AS advanced
         FROM plugin_engine.plugin_engine_schedules WHERE app = ${fixture.plugin} AND name = 'tick'`.execute(
-          database,
-        );
-        expect(result.rows[0]?.advanced, "Scheduler did not skip the due occurrence").toBe(true);
-      },
-      { timeout: 10_000 },
-    );
-    const history = await api
-      .reads()
-      ["plugins.schedule.runs"]({ pluginId: fixture.plugin }, context);
-    expect(history.ok && history.data.runs.map(({ status }) => status)).toEqual(["succeeded"]);
-    expect((await api.detail(personal.userId, fixture.plugin)).backgroundUnavailable).toContain(
-      access,
-    );
-    await expect(
-      api.command(
-        {
-          type: "plugins.workflow.start",
-          pluginId: fixture.plugin,
-          workflow: "quick",
-          input: {},
-          idempotencyKey: randomUUID(),
-        },
-        context,
-      ),
-    ).rejects.toThrow();
-    await api.command(
+        database,
+      );
+      expect(result.rows[0]?.advanced, "Scheduler did not skip the due occurrence").toBe(true);
+    },
+    { timeout: 10_000 },
+  );
+  const history = await api.reads()["plugins.schedule.runs"]({ pluginId: fixture.plugin }, context);
+  expect(history.ok && history.data.runs.map(({ status }) => status)).toEqual(["succeeded"]);
+  expect((await api.detail(personal.userId, fixture.plugin)).backgroundUnavailable).toContain(
+    "off",
+  );
+  await expect(
+    api.command(
       {
-        type: "plugins.access.set",
+        type: "plugins.workflow.start",
         pluginId: fixture.plugin,
-        access: "all",
+        workflow: "quick",
+        input: {},
         idempotencyKey: randomUUID(),
       },
       context,
-    );
-    const ticks = await service.page(
-      {
-        plugin: fixture.plugin,
-        request: {
-          url: "http://page.invalid" + queryPath,
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: Buffer.from(
-            JSON.stringify({ version: fixture.version, name: "ticks", input: {} }),
-          ).toString("base64"),
-        },
+    ),
+  ).rejects.toThrow();
+  await choosePlugin(database, api, personal.userId, fixture.plugin, "allow");
+  const ticks = await service.page(
+    {
+      plugin: fixture.plugin,
+      request: {
+        url: "http://page.invalid" + queryPath,
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: Buffer.from(
+          JSON.stringify({ version: fixture.version, name: "ticks", input: {} }),
+        ).toString("base64"),
       },
-      owner,
-    );
-    const chunks = [];
-    if (ticks.stream)
-      for await (const chunk of service.readStream(ticks.stream)) chunks.push(Buffer.from(chunk));
-    expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual([
-      { account: fixture.account, source: "schedule" },
-    ]);
-    await api.command(
-      {
-        type: "plugins.schedule.configure",
-        pluginId: fixture.plugin,
-        schedule: "tick",
-        enabled: false,
-        idempotencyKey: randomUUID(),
-      },
-      context,
-    );
-  },
-);
+    },
+    owner,
+  );
+  const chunks = [];
+  if (ticks.stream)
+    for await (const chunk of service.readStream(ticks.stream)) chunks.push(Buffer.from(chunk));
+  expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual([
+    { account: fixture.account, source: "schedule" },
+  ]);
+  await api.command(
+    {
+      type: "plugins.schedule.configure",
+      pluginId: fixture.plugin,
+      schedule: "tick",
+      enabled: false,
+      idempotencyKey: randomUUID(),
+    },
+    context,
+  );
+});
 
 test("workflow history pages once on creation order, shows long-lived runs first, and needs no current declarations", async () => {
   const fixture = await install("Workflow history", 1, false);

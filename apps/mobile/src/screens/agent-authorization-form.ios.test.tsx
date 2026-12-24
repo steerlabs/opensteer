@@ -22,6 +22,7 @@ vi.mock("@expo/ui/swift-ui", () => {
     }) => (
       <div
         data-disabled={modifiers?.some(({ name, args }) => name === "disabled" && args[0] === true)}
+        data-modifiers={JSON.stringify(modifiers)}
         data-native={name}
         data-title={title}
       >
@@ -65,7 +66,6 @@ vi.mock("@expo/ui/swift-ui", () => {
   };
 });
 const modifiers = vi.hoisted(() => [
-  "accessibilityAddTraits",
   "accessibilityLabel",
   "autocorrectionDisabled",
   "contentShape",
@@ -73,11 +73,11 @@ const modifiers = vi.hoisted(() => [
   "dynamicTypeSize",
   "font",
   "foregroundStyle",
-  "frame",
   "keyboardType",
   "lineLimit",
   "monospacedDigit",
   "textContentType",
+  "tint",
 ]);
 vi.mock("@expo/ui/swift-ui/modifiers", () => ({
   ...Object.fromEntries(modifiers.map((name) => [name, (...args: unknown[]) => ({ name, args })])),
@@ -87,6 +87,8 @@ vi.mock("../theme.js", () => ({
   color: new Proxy({}, { get: () => "#000000" }),
   displayDynamicTypeLimit: "xxLarge",
 }));
+const text = vi.hoisted(() => ({ stacked: false }));
+vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => text.stacked }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("./native-settings-page.ios.js", () => ({ NativeSettingsSections: () => null }));
 vi.mock("./settings-page-layout.js", () => ({
@@ -124,10 +126,7 @@ function ready(
       error,
       onChange: vi.fn(),
     },
-    sections: null,
-    modes: [],
-    mode: "approval-required",
-    onMode: vi.fn(),
+    sections: [],
     label: "Claude",
     onLabel: vi.fn(),
     finePrint: "Fine print.",
@@ -194,6 +193,32 @@ it("says plainly where the sign-in finishes once answered", async () => {
     );
     expect(element.textContent).toBe("Done. Claude finishes connecting where it started.");
   } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("shows who asks whole, and Allow as large as Deny, at a large text size", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const applied = (words: string) => {
+    const found = [...element.querySelectorAll<HTMLElement>('[data-native="Text"]')].find(
+      ({ textContent }) => textContent === words,
+    )!;
+    return JSON.parse(found.dataset.modifiers!) as { name: string; args: unknown[] }[];
+  };
+  try {
+    await act(async () => root.render(<AgentAuthorizationForm {...ready("482913")} />));
+    expect(applied("Verified")).toContainEqual({ name: "lineLimit", args: [1] });
+    text.stacked = true;
+    await act(async () => root.render(<AgentAuthorizationForm {...ready("482913")} />));
+    expect(applied("Verified")).toContainEqual({ name: "lineLimit", args: [4] });
+    // Without a text style a font keeps one size, whatever the reader chose.
+    expect(applied("Allow")).toContainEqual({
+      name: "font",
+      args: [{ textStyle: "body", weight: "semibold" }],
+    });
+  } finally {
+    text.stacked = false;
     act(() => root.unmount());
   }
 });

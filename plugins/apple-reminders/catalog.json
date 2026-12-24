@@ -1,0 +1,7 @@
+{
+  "name": "Reminders",
+  "description": "Read, add and change reminders on a Mac.",
+  "minimumOS": "14.0",
+  "permissions": ["reminders"],
+  "app": "Opensteer Reminders"
+}

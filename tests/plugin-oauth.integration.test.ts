@@ -46,6 +46,7 @@ import { PluginOAuthService } from "../apps/host/src/plugins/plugin-oauth-servic
 import { PluginOAuthStore } from "../apps/host/src/plugins/plugin-oauth-store.js";
 import { registerPluginOAuthRoutes } from "../apps/host/src/plugins/plugin-oauth-routes.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import { installedPluginSources } from "../apps/host/src/plugins/engine-storage.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
@@ -668,6 +669,11 @@ beforeAll(async () => {
     exportFiles: async () => {
       throw new Error("unused");
     },
+    catalog: {
+      list: async () => {
+        throw new Error("unused");
+      },
+    },
   });
   oauth = new PluginOAuthService({
     plugins: service,
@@ -955,7 +961,6 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
   const continued = Promise.withResolvers<unknown>();
   const continuations = new ContinuationService({
     requests: store.requests,
-    integrations: {} as never,
     commands: {
       enqueueThreadInput: async (input) => {
         const result = await store.enqueueThreadInput(input);
@@ -1355,12 +1360,18 @@ test("a rejected app and a refused consent end as what the person can do about e
 });
 
 test("an account nobody named goes by its service, never the engine's placeholder", async () => {
-  const started = await start(await install("custom"), "app", { clientId: "named-client" });
+  const target = await install("custom");
+  const started = await start(target, "app", { clientId: "named-client" });
   await oauth.returned(started.attemptId, (await consent(await launch(started)))!, personal.userId);
   const accounts = await service.accounts({}, ownerContext);
   expect(accounts.length).toBeGreaterThan(0);
   expect(accounts.filter(({ label }) => label.startsWith("Default"))).toEqual([]);
   expect(accounts.some(({ label }) => /^OAuth fixture(?: \d+)?$/u.test(label))).toBe(true);
+  // The person's rules and an agent's request read it without the engine, by the same name.
+  const [source] = await installedPluginSources(database, [target.plugin]);
+  expect(source?.accounts).toEqual([
+    expect.objectContaining({ label: expect.stringMatching(/^OAuth fixture(?: \d+)?$/u) }),
+  ]);
 });
 
 const keySource = `
@@ -1422,6 +1433,9 @@ test("a key the service refuses is told before it is saved, and an account goes 
       }),
     { timeout: 10_000, interval: 100 },
   );
+  expect((await installedPluginSources(database, [target.plugin]))[0]?.accounts).toEqual([
+    { accountId: account.id, label: "me@example.test" },
+  ]);
 });
 
 test("client metadata uses Account's exact document and callback, and an unavailable relay never falls back to the Host", async () => {
@@ -1673,7 +1687,7 @@ test("Drive Picker keeps the account's projected selection after acknowledgement
 });
 
 test("the official Drive connector reads its Picker selections after hosted OAuth completion", async () => {
-  const source = new URL("../experiments/google-connectors/google-drive-mcp/", import.meta.url);
+  const source = new URL("../plugins/google-drive-mcp/", import.meta.url);
   const sources = await Promise.all(
     ["index.ts", "package.json"].map(async (path) => ({
       path,

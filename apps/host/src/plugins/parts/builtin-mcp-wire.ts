@@ -2,11 +2,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { ComputerAppOperationSchema, type ComputerAppOperation } from "@opensteer/integration-core";
-import {
-  ComputerAppErrorCodeSchema,
-  type ComputerAppFiles,
-  type ComputerAppErrorCode,
-} from "@opensteer/protocol";
+import { ComputerAppErrorCodeSchema, type ComputerAppErrorCode } from "@opensteer/protocol";
 import { z } from "zod";
 
 /**
@@ -54,7 +50,6 @@ export async function callDeviceTool(
   call: {
     readonly name: string;
     readonly arguments: Readonly<Record<string, unknown>>;
-    readonly files?: ComputerAppFiles | undefined;
   },
   options: RequestOptions,
 ): Promise<BuiltinToolOutcome> {
@@ -63,11 +58,7 @@ export async function callDeviceTool(
   const answer = await client.request(
     {
       method: "tools/call",
-      params: {
-        name: call.name,
-        arguments: { ...call.arguments },
-        ...(call.files ? { _meta: { "opensteer/files": call.files } } : {}),
-      },
+      params: { name: call.name, arguments: { ...call.arguments } },
     },
     CallToolResultSchema,
     options,

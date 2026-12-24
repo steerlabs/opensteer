@@ -1,5 +1,6 @@
 import {
   DeviceIdSchema,
+  givenResources,
   ThreadIdSchema,
   requestOperationCallsMaxLength,
   type AgentGrant,
@@ -48,12 +49,15 @@ export function connectionComputerKinds(grant: AgentGrant) {
   return {
     apps:
       grant.scope === "everything" ||
-      grant.resources.some(
-        (r) => (r.kind === "computer-app" && r.app.kind === "mac-app") || r.kind === "device-apps",
+      givenResources(grant).some(
+        (r) => (r.kind === "device-thing" && r.app !== undefined) || r.kind === "device-apps",
       ),
     phones:
       grant.scope === "everything" ||
-      grant.resources.some((r) => r.kind === "computer-app" && r.app.kind === "phone-screen"),
+      // A whole device may be a phone.
+      givenResources(grant).some(
+        (r) => (r.kind === "device-thing" && r.thing === "screen") || r.kind === "device",
+      ),
   };
 }
 
@@ -90,8 +94,10 @@ export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): s
   if (
     tool.name === "plugin_call" &&
     grant.scope === "selected" &&
-    !grant.resources.some(
-      (resource) => resource.kind === "plugin" && resource.access === "read-write",
+    !givenResources(grant).some(
+      (resource) =>
+        (resource.kind === "plugin" || resource.kind === "device-thing") &&
+        resource.access === "read-write",
     )
   )
     return descriptions.plugin_call + " Only read tools run.";

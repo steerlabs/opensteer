@@ -173,3 +173,26 @@ export function accessRuleWidens(stored: AccessRule, next: AccessRule): boolean 
     !toolScopeWithin(next.tools, stored.tools)
   );
 }
+
+/** A local installation can override Ask, but never an off device or a refused plugin.
+ * Check both scopes separately: named tools can become writes in a later version. */
+export function decidePluginAccess(input: {
+  readonly device: RuledDevice;
+  readonly plugin: AccessRule;
+  readonly own: { readonly decision: AccessDecision | null; readonly tools: ToolScope };
+  readonly given: ToolScope | null;
+  readonly tool?: RuledTool;
+  readonly unattended?: boolean;
+}): ReturnType<typeof decideAccess> {
+  const { device, plugin, own, tool } = input;
+  const decision =
+    device.off || plugin.decision === "refuse"
+      ? "refuse"
+      : (own.decision ?? (device.rules.preset === "ask" ? "ask" : plugin.decision));
+  const result = decideAccess({ ...input, rule: { decision, tools: plugin.tools } });
+  if (result.answer === "refuse") return result;
+  if (tool && !coversTool(own.tools, tool)) return { answer: "refuse", because: "tools" };
+  return input.unattended && result.answer === "ask"
+    ? { answer: "refuse", because: "rule" }
+    : result;
+}

@@ -418,8 +418,7 @@ integration("a second agent on the person's computer", () => {
         { headers: { cookie: browser } },
       );
       const { code: confirmationCode } = (await status.json()) as { code: string };
-      const consent = ok(await home.api["connections.authorization.get"]({ requestId }));
-      expect(consent.grantsAvailable).toBe(true);
+      ok(await home.api["connections.authorization.get"]({ requestId }));
       const approval = ok(
         await home.api["commands.dispatch"]({
           type: "connection.authorize",

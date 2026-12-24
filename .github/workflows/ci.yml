@@ -415,7 +415,12 @@ jobs:
             apps/desktop/native/computer-use/.build
             apps/desktop/native/passwords/.build
             apps/desktop/native/dictation/.build
-            apps/desktop/native/apple-data-helper/.build
+            apps/desktop/native/plugin-app-guard/.build
+            packages/mac-plugin-kit/.build
+            plugins/apple-calendar/.build
+            plugins/apple-contacts/.build
+            plugins/apple-messages/.build
+            plugins/apple-reminders/.build
           key: swift-${{ runner.os }}-${{ runner.arch }}-${{ matrix.task }}-${{ steps.swift.outputs.toolchain }}-${{ steps.swift.outputs.inputs }}
       - run: mkdir -p "$RUNNER_TEMP/evidence"
       - name: Prove universal release native builds without signing inputs
@@ -433,12 +438,14 @@ jobs:
         run: |
           pnpm --filter @opensteer/desktop build:dictation-helper
           swift test --package-path apps/desktop/native/dictation
-      # AppleDataHelperLiveTests runs the real osascript, which a hosted Mac never allows.
-      - name: Build and test Apple data helper
-        if: matrix.task == 'apple-data-helper'
+      # AppleMessagesLiveTests runs the real osascript, which a hosted Mac never allows.
+      - name: Build and test Mac plugins
+        if: matrix.task == 'mac-plugins'
         run: |
-          pnpm --filter @opensteer/desktop build:apple-data-helper
-          swift test --package-path apps/desktop/native/apple-data-helper --filter AppleDataHelperTests
+          pnpm --filter @opensteer/desktop build:plugin-app-guard
+          pnpm build:mac-plugins --out "$RUNNER_TEMP/mac-plugins"
+          swift test --package-path packages/mac-plugin-kit
+          swift test --package-path plugins/apple-messages --filter AppleMessagesTests
       - name: Build passwords broker
         if: matrix.task == 'passwords-helper'
         run: pnpm --filter @opensteer/desktop build:passwords-broker
@@ -486,7 +493,7 @@ jobs:
           # The iPhone bridge tests under computer-use/ drive the native-fs test helper.
           pnpm --filter @opensteer/runner build:native-fs:test
           export NODE_OPTIONS="--import $GITHUB_WORKSPACE/.github/scripts/ci-access-trace.mjs"
-          pnpm exec vitest run tests/apple-data-plugin-tools.test.ts packages/protocol/src/computer-use-helper-wire.test.ts packages/protocol/src/apple-data-helper-wire.test.ts packages/protocol/src/passwords-broker-wire.test.ts apps/desktop/src/apple-data/ apps/desktop/src/computer-use/ apps/desktop/src/passwords/
+          pnpm exec vitest run tests/apple-data-plugin-tools.test.ts packages/protocol/src/computer-use-helper-wire.test.ts packages/protocol/src/plugin-apps.test.ts packages/protocol/src/passwords-broker-wire.test.ts apps/desktop/src/computer-use/ apps/desktop/src/passwords/ apps/desktop/src/plugin-apps/
           darwin_only=$(node .github/scripts/ci-test-files.mjs darwin-only)
           # shellcheck disable=SC2086 # darwin_only is a space-separated file list.
           pnpm exec vitest list --filesOnly --json "$CI_DISCOVERY_PATH" $darwin_only

@@ -51,6 +51,7 @@ function machine(computer: Computer): MachineSummary {
   const parsed = MachineSummarySchema.parse({
     access: {
       activeSessions: [],
+      preset: "allow",
       ownerReachAvailable: true,
       policy: { ...machineAccessPolicyDefault, use: true, agents: computer.tasks !== false },
       revision: 1,

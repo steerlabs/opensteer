@@ -1,3 +1,4 @@
+import { macAppTarget } from "./device-things.test-support.js";
 import {
   createId,
   AppIdSchema,
@@ -917,11 +918,8 @@ describeStore("computerId placement and live facts", (it) => {
         resources: [
           { kind: "device", deviceId: laptop.deviceId },
           {
-            // A grant names an app by its bundle id in lower case, as a stored grant does.
-            app: { bundleId: "com.apple.notes", kind: "mac-app", teamId: null },
-            approvalId,
-            deviceId: appOnlyMac.deviceId,
-            kind: "computer-app",
+            ...macAppTarget(appOnlyMac.deviceId, "com.apple.notes"),
+            access: "read-write",
           },
         ],
       }),
@@ -1263,7 +1261,6 @@ describeStore("computerId placement and live facts", (it) => {
       assertAccessMode: () => {},
       commands: {} as never,
       deploymentId: createId("deployment"),
-      deviceAccess: {} as never,
       execution: { homeEnvironmentFor: async () => f.environmentId } as never,
       isEnvironmentConnected: () => true,
       takesWork: () => true,

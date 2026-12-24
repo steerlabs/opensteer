@@ -43,7 +43,7 @@ import {
 import {
   wakeTaskReminders,
   createRunFinishDrain,
-  grantedDeviceApprovals,
+  shownDeviceThings,
   parseAgentWorkBinding,
   recoverCommandAttempts,
   republishThreads,
@@ -55,6 +55,7 @@ import {
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
+import { homeMigrations } from "./home-migrations.js";
 import { keepBackgroundReport, sendBackgroundWorkStops } from "../agents/background-work.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
@@ -65,11 +66,13 @@ import { PluginPages } from "../plugins/plugin-page-gateway.js";
 import { PluginCatalogue } from "../plugins/plugin-catalogue.js";
 import { PluginHosting } from "../plugins/plugin-hosting.js";
 import { PluginPublisher } from "../plugins/plugin-publisher.js";
-import {
-  defaultCatalog,
-  DefaultPluginSeeder,
-  type DefaultPlugin,
-} from "../plugins/default-plugins.js";
+import type { DefaultPlugin } from "@opensteer/plugin-engine-catalog/defaults";
+import { CatalogFeed, officialCatalogUrl } from "@opensteer/plugin-engine-catalog/feed";
+import { PluginCatalog } from "../plugins/plugin-catalog.js";
+import { pluginComputers } from "../plugins/plugin-computers.js";
+import { PluginListings, wantedListings } from "../plugins/plugin-listings.js";
+import { PluginUpdater } from "../plugins/plugin-updater.js";
+import { defaultPluginsEpoch } from "@opensteer/plugin-engine-catalog/defaults";
 import { PagesPart } from "../plugins/parts/pages-part.js";
 import { SandboxPart } from "../plugins/parts/sandbox-part.js";
 import { BuiltinMcp } from "../plugins/parts/builtin-mcp.js";
@@ -90,10 +93,13 @@ import {
 } from "@opensteer/database";
 import { PluginToolHandlers } from "../mcp/handlers/plugins.js";
 import { HostProviders } from "../plugins/host-providers.js";
+import { deviceFeatureProviderId } from "../plugins/provider-names.js";
+import { pluginAccessView } from "../access/plugin-access-view.js";
 import { pluginSourceFiles, exportPluginSource } from "../plugins/plugin-source.js";
 import { PluginService, PluginServiceError } from "../plugins/plugin-service.js";
 import {
   hasUnfinishedPluginWorkflows,
+  pluginAccountRecords,
   skipRestoredPluginSchedules,
 } from "../plugins/engine-storage.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
@@ -152,7 +158,6 @@ import {
   backfillUsageLimitResetAt,
   listLimitRecoveryCandidates,
 } from "@opensteer/database/usage-limit-recovery";
-import { DeviceAccessService } from "../administration/device-access-service.js";
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
 import { classifyHomeAuthFailure, DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
@@ -172,6 +177,7 @@ import {
   scheduleRequestsDecided,
   settlePluginSchedule,
   personalDeploymentOwner,
+  personalOwnerId,
   personalSettings,
   reportAgentHomeSettings,
   reportAgentHomeInstructions,
@@ -240,8 +246,8 @@ import {
   createDatabase,
   databaseShutdownDetails,
   IntegrationAuthAttemptStore,
-  IntegrationPlatformStore,
-  listIntegrationConnections,
+  ComputerOperationStore,
+  readDeviceRulebook,
   PluginSettingsStore,
   isTransactionConflict,
   migrateToLatest,
@@ -260,7 +266,10 @@ import { IdentityService } from "@opensteer/identity";
 import { hostedOAuthDeploymentAuthorityDigest } from "@opensteer/control-plane-protocol/broker-sealing";
 import { officialOpensteerAccountProviderId } from "@opensteer/control-plane-protocol";
 import { computerAppIntegrations, deviceDefinitions } from "@opensteer/integration-catalog/devices";
-import { type ComputerAppPlatform } from "@opensteer/integration-core/computer-app";
+import {
+  macAppIdentityOf,
+  type ComputerAppPlatform,
+} from "@opensteer/integration-core/computer-app";
 import {
   CommandService,
   ExecutionCoordinator,
@@ -278,9 +287,10 @@ import {
   type RunnerAuxiliaryModule,
   type ShellSessionId,
 } from "@opensteer/protocol";
+import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import type { FastifyInstance } from "fastify";
 import { sign, verify } from "node:crypto";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import { HostAuthorityPublisher } from "../access/host-authority-publisher.js";
 import { HostedOAuthBrokerClient } from "../access/hosted-oauth-broker-client.js";
@@ -355,7 +365,6 @@ import {
 } from "../identity/host-keys.js";
 import { DefaultIntegrationAuthAttemptLifecycle } from "../access/integration-auth-attempt-service.js";
 import { PersonalTelemetryRelay, emitRunFinishedTelemetry } from "../access/personal-telemetry.js";
-import { AccessRequests } from "../devices/access-requests.js";
 import { DeviceService, endAgentWorkComputers } from "../devices/device-service.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { NotificationDispatcher } from "../notifications/notification-dispatcher.js";
@@ -587,13 +596,20 @@ export interface HostRuntimeOptions {
   readonly onPersonalUpgradeBatch?: NonNullable<
     Parameters<typeof migrateToLatest>[2]
   >["afterBatch"];
-  /** Where the plugin engine fetches packages and its catalog; tests point it at a fixture. */
+  /** Where the plugin engine fetches packages; tests point it at a fixture. */
   readonly pluginEngine?: Pick<
     import("../plugins/plugin-service.js").PluginServiceOptions,
-    "npmRegistry" | "catalogUrl" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
+    "npmRegistry" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
   >;
   readonly defaultBrowserProfileName?: string;
-  readonly defaultPlugins?: readonly DefaultPlugin[];
+  /**
+   * The plugins this Host installs in every Home, and the catalog to read instead of the official
+   * one. Without `defaults`, as in most tests, the Home updates and installs nothing by itself.
+   */
+  readonly pluginCatalog?: {
+    readonly url?: string;
+    readonly defaults?: readonly DefaultPlugin[];
+  };
   /** Override the REPL worker entry; test Hosts run the built JS worker instead of source under tsx. */
   readonly replWorkerEntry?: URL;
   readonly onPersonalScopeCut?: (
@@ -725,9 +741,11 @@ export async function createHostRuntime(
   let taskQuestions: TaskQuestionNotices | undefined;
   let pluginService: PluginService | undefined;
   let browserProfileSeeder: BrowserProfileSeeder | undefined;
-  let defaultPluginsSeeder: DefaultPluginSeeder | undefined;
+  /** Set once this Host may start work, in a Home that updates its plugins. */
+  let pluginUpdates: PluginUpdater | undefined;
+  let pluginListings: PluginListings | undefined;
   const wakeDefaults = () => {
-    defaultPluginsSeeder?.wake();
+    pluginUpdates?.wake();
     browserProfileSeeder?.wake();
   };
   let pluginOAuth: PluginOAuthService | undefined;
@@ -752,7 +770,7 @@ export async function createHostRuntime(
     // Conversion must finish before startup reads or creates a Deployment.
     await withUpgradeHeartbeat(
       () =>
-        migrateToLatest(database, undefined, {
+        migrateToLatest(database, homeMigrations, {
           afterBatch: options.onPersonalUpgradeBatch,
           beforeMigration: options.onDatabaseMigration,
         }),
@@ -942,6 +960,7 @@ export async function createHostRuntime(
         resourceRevisions.committed(notice.resourceKinds, notice.head);
         // Settings and other store writes can change the inventory without a named plugin notice.
         if (notice.resourceKinds.has("plugin")) {
+          pluginListings?.wake();
           queuePluginSync();
           followSharedApps();
         }
@@ -1391,12 +1410,12 @@ export async function createHostRuntime(
         tabs?.changed();
         announceResources("tab");
       },
-      requireAgentAccess: async (runnerId, db = database, server = false, definitionId) =>
+      requireAgentAccess: async (runnerId, program = false) =>
         requireRunnerDeviceAccess(
-          db,
+          database,
           runnerId,
           // A plugin's server is a program agents run there, as a task is.
-          server ? "agents" : (definitionId ?? "apps"),
+          program ? "agents" : "plugins",
           runners.isRunnerConnected(runnerId),
           {
             asleep: runners.isRunnerAsleep(runnerId),
@@ -1415,15 +1434,7 @@ export async function createHostRuntime(
       },
       onComputerUseEvent: (deviceId, event, route) =>
         computerUse?.handleHelperEvent(deviceId, event, route),
-      onBuiltinPluginsChanged: (runnerId) => {
-        void builtins
-          .refresh(runnerId)
-          .catch((error: unknown) => app.log.warn({ err: error }, "Device plugin discovery failed"))
-          // One plugin's failure says nothing of the others, whose tools were listed.
-          .then(() => builtinPluginsListed(runnerId));
-      },
       onRunnerDetached: (runnerId, reason, fence) => {
-        builtins.detach(runnerId);
         void serverPart
           ?.onRunnerDisconnected(runnerId, fence.auxiliaryStreamId)
           .catch((error: unknown) => app.log.warn({ err: error }, "Plugin server detach failed"));
@@ -1469,11 +1480,7 @@ export async function createHostRuntime(
           );
       },
     });
-    const builtinPluginsListed = (runnerId: RunnerId) => {
-      announceResources("machine");
-      notices.notify({ runnerId });
-    };
-    const builtins = new BuiltinMcp(database, computerApps, builtinPluginsListed);
+    const builtins = new BuiltinMcp(computerApps);
     computerUse = new ComputerUseService({
       deploymentId: deployment.id,
       agentWorkDatabase: store.database,
@@ -1696,7 +1703,10 @@ export async function createHostRuntime(
       threadTitle: async (threadId, ownerUserId) =>
         (await store.getThreadForOwner(threadId, ownerUserId))?.title ?? null,
     });
-    const messagingRelay = new MessagingRelayHub();
+    const messagingRelay = new MessagingRelayHub({
+      // Whether a Mac can carry a chat now: who chooses one reads the plugins again.
+      onChanged: (runnerId) => notices.notify({ runnerId }),
+    });
     const localProfiles = new BrowserLocalProfiles({
       deploymentId: deployment.id,
       repository: store,
@@ -2096,9 +2106,10 @@ export async function createHostRuntime(
     };
     const pluginAuthority = new PluginAuthority({
       access: () => accessAsk,
+      named: async (caller, path) => localProviders?.named(caller, path),
       store,
       settings: pluginAgentStore,
-      owner: async () => (await personalSettings(database)).ownerId,
+      owner: () => personalOwnerId(database),
       beforeAuthorize: () => pluginExecutions?.settled() ?? Promise.resolve(),
       computerStopped: hostingComputerStopped,
     });
@@ -2144,11 +2155,13 @@ export async function createHostRuntime(
       homeCall: async (input, signal) => {
         if (!pluginHomeCalls)
           return { ok: false, code: "unavailable", message: "The Home is starting." };
-        return pluginHomeCalls.call((await personalSettings(database)).ownerId, input, signal);
+        return pluginHomeCalls.call(await personalOwnerId(database), input, signal);
       },
       dataChanged: async (plugin) => {
-        notices.dataChanged((await personalSettings(database)).ownerId, plugin);
+        notices.dataChanged(await personalOwnerId(database), plugin);
       },
+      toolsChanged: () => pluginListings?.wake(),
+      toolsDropped: async (plugin, at) => pluginListings?.dropped(plugin, at),
       providerCall: async (input, signal, elicit) => {
         if (!localProviders)
           throw new PluginServiceError("unavailable", "Local tools are starting");
@@ -2159,8 +2172,7 @@ export async function createHostRuntime(
       onHomeCommitted: (commits) => deliverPersonalCommits(database, commits),
       onExecution: (execution) => pluginExecutions?.report(execution),
       purgeAccountData: async (plugins) => {
-        const { ownerId } = await personalSettings(database);
-        await pluginExecutions?.purgeAccountData(ownerId, plugins);
+        await pluginExecutions?.purgeAccountData(await personalOwnerId(database), plugins);
       },
       scrubRemovedWorkspacePlugin: async (plugin) => {
         await pluginExecutions?.scrubRemovedWorkspacePlugin(plugin);
@@ -2225,16 +2237,15 @@ export async function createHostRuntime(
           }),
         }
       : undefined;
-    const integrationPlatformStore = new IntegrationPlatformStore(database);
-    const listConnections = (ownerUserId: UserId, db = database) =>
-      listIntegrationConnections(db, ownerUserId);
+    const computerOperations = new ComputerOperationStore(database);
     let logComputerLifecycle = (event: string, details: Readonly<Record<string, unknown>>) =>
       console.info(event, details);
     computerViews = new ComputerViewService({
       selfDeviceId: (runnerId) => store.requireSelfDeviceId(runnerId),
       onPhoneView: (status) => app.log.info(status, "Phone owner view command"),
       hub: computerApps,
-      connections: listConnections,
+      rules: (ownerId) => readDeviceRulebook(database, ownerId),
+      namedApps: (deviceId) => devices.appResolver.namedApps(deviceId),
       owners: (ids) => store.effectiveDeviceOwners(ids.map((id) => DeviceIdSchema.parse(id))),
       changed: (ownerId, notice) => {
         if (notice.type === "host.computer-view.changed") {
@@ -2261,7 +2272,14 @@ export async function createHostRuntime(
     });
     nativeTabs = new NativeTabTargets({
       views: computerViews,
-      connections: listConnections,
+      rules: (ownerId, db = database) => readDeviceRulebook(db, ownerId),
+      resolveApp: async (computer, bundleId) =>
+        macAppIdentityOf(
+          await devices.appResolver.resolveComputerApp({
+            app: bundleId,
+            deviceId: DeviceIdSchema.parse(computer),
+          }),
+        ),
       owns: async (owner, computer, db) =>
         (await store.effectiveDeviceOwners([DeviceIdSchema.parse(computer)], db)).get(
           DeviceIdSchema.parse(computer),
@@ -2680,6 +2698,9 @@ export async function createHostRuntime(
           realtime.publishConnectionsChanged(reaction.ownerUserId);
           connectionMaintenance?.wake();
           break;
+        case "agentGrantChanged":
+          pluginListings?.wake();
+          break;
         case "pluginPageChanged":
           pluginsChanged(reaction.ownerUserId, {
             pluginIds: [reaction.pluginId],
@@ -2831,16 +2852,6 @@ export async function createHostRuntime(
       // A bridge whose source is gone ends. A temporary loss of access pauses it.
       connectionMaintenance?.wake();
     };
-    const onSettingsChanged = async ({
-      installationId,
-      ownerUserId,
-    }: {
-      installationId?: string;
-      ownerUserId?: UserId;
-    }) => {
-      if (ownerUserId) pluginsChanged(ownerUserId);
-      else notices.notify(installationId ? { installationId } : {});
-    };
     const runCapabilityTokens = options.runCapabilityNow
       ? new SignedTokenService(
           keys,
@@ -2902,17 +2913,23 @@ export async function createHostRuntime(
       notices,
       agentHome: agentHomeFolder,
       files: async () => files,
-      runnerForDevice: (deviceId) => integrationPlatformStore.requireDeviceSelfRunnerId(deviceId),
+      runnerForDevice: (deviceId) => store.requireDeviceSelfRunnerId(deviceId),
       deviceId: (runnerId) => store.requireSelfDeviceId(runnerId),
       runnerActivity,
+      look: (runnerId) => runnerRegistry?.lookAtDevices(runnerId, { force: true }),
+      // The iMessage channel goes to the version its Mac is on.
+      tookOver: () => void channelService?.syncRuntimes(),
+      outdated: () => pluginUpdates?.check(),
+      restorePending,
     });
     serverPart = servers;
     const devices = new DeviceService({
+      database,
+      operations: computerOperations,
       builtins,
       ...(options.replWorkerEntry
         ? { computerReplTime: { workerEntry: options.replWorkerEntry } }
         : {}),
-      listConnections,
       deviceLink: (id) => `${linkOrigin()}/settings/devices/${id}`,
       computerDriver: (id, definitionId) => deviceDrivers.resolve(id, definitionId),
       runnerSleeping: (id) => runnerRegistry?.isRunnerSleeping(id) ?? false,
@@ -2973,23 +2990,6 @@ export async function createHostRuntime(
           agents.computerTool === 1
         );
       },
-      runFiles: {
-        appFiles: (runnerId) => {
-          const integrations = runnerRegistry?.identityForRunner(runnerId)?.modules.integrations;
-          return !!integrations && "appFiles" in integrations && integrations.appFiles === 1;
-        },
-        relay: runFileRelay,
-        request: (runnerId, request, signal) =>
-          requiredService(runnerRegistry, "Runner registry").requestRunFile(
-            runnerId,
-            request,
-            signal,
-          ),
-        runFiles: (runnerId) => {
-          const agents = runnerRegistry?.identityForRunner(runnerId)?.modules.agents;
-          return !!agents && "runFiles" in agents && agents.runFiles === 1;
-        },
-      },
       computerUseVersion: (runnerId) => {
         const integrations = runnerRegistry?.identityForRunner(runnerId)?.modules.integrations;
         return integrations &&
@@ -3020,15 +3020,8 @@ export async function createHostRuntime(
       onInputAccessWithdrawn: (runnerId) => displayStreams?.withdrawOwnerInput(runnerId),
       onConnectionsChanged,
       onPluginNarrowed: async (owner, id) => {
-        await pluginExecutions?.cancelPlugin(owner, `app_device_${id}`, "off");
+        await pluginExecutions?.cancelPlugin(owner, deviceFeatureProviderId(id), "off");
       },
-      onSettingsChanged,
-      store: integrationPlatformStore,
-    });
-    const accessRequests = new AccessRequests({
-      definitions: deviceDefinitions,
-      devices,
-      store: integrationPlatformStore,
     });
     await browser.initialize(!!initialPlacement);
     let runnersRegistry: RunnerRegistry | undefined;
@@ -3214,12 +3207,25 @@ export async function createHostRuntime(
     // A stage a dead Host left behind is cleared before anything publishes or starts.
     await servers.recover();
     localProviders = new HostProviders({
-      store: integrationPlatformStore,
+      runFiles: {
+        relay: runFileRelay,
+        request: (runnerId, request, signal) =>
+          requiredService(runnerRegistry, "Runner registry").requestRunFile(
+            runnerId,
+            request,
+            signal,
+          ),
+        runFiles: (runnerId) => {
+          const agents = runnerRegistry?.identityForRunner(runnerId)?.modules.agents;
+          return !!agents && "runFiles" in agents && agents.runFiles === 1;
+        },
+      },
       devices,
       servers,
       serverStore: pluginServerStore,
       plugins: pluginStore,
       authority: pluginAuthority,
+      needAsk: () => deviceNeedAsk,
       wakes: computerWakes,
     });
     const providerNames = localProviders;
@@ -3233,11 +3239,7 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Plugin execution failed"),
     });
     await pluginExecutions.recover();
-    await integrationPlatformStore.computerOperations.finalize();
-    await devices.ensureBuiltIns({
-      actorUserId: null,
-      requestId: "startup:ensure-built-in-integrations",
-    });
+    await computerOperations.finalize();
     await sources.upgradePackages();
     await store.recoverThreadWorkQueues();
     await store.restartExecutionLeases(new Date(executionNow() + config.executionLeaseMs));
@@ -3452,7 +3454,12 @@ export async function createHostRuntime(
             identity.connectionGeneration,
           );
           await deviceAskReconciler?.reconcileRunner(identity.runnerId);
-          if (result.changed) void runnerChanged(true);
+          if (!result.changed) return;
+          void runnerChanged(true);
+          if (facts.plugins)
+            void servers
+              .permissionsChanged(identity.runnerId)
+              .catch((error) => app.log.warn({ err: error }, "Plugin follow-up failed"));
         },
         ...(hostedAccount
           ? {
@@ -4769,15 +4776,6 @@ export async function createHostRuntime(
     const continuations = new ContinuationService({
       passwordSignIn: (operationId) => passwordSignIns.continuationState(operationId),
       commands,
-      integrations: {
-        computerAccess: (input, run) => devices.computerAccess(input, run),
-        computerUseMachines: (ownerUserId) =>
-          devices.computerAppApprovals.computerUseMachines(ownerUserId),
-        computerUsePhones: (ownerUserId) =>
-          devices.computerAppApprovals.computerUsePhones(ownerUserId),
-        listCallableTools: (input) => devices.listCallableTools(input),
-        listDiscoveryInventory: (input) => devices.listDiscoveryInventory(input),
-      },
       onError: (error) => reportContinuationError(error),
       requests: store.requests,
     });
@@ -4832,6 +4830,8 @@ export async function createHostRuntime(
         return bridgeToolService;
       },
       onAccountEnded: () => void driveConnectionCleanups(),
+      online: isRunnerConnected,
+      restorePending,
       ...(messagingDemand
         ? {
             ensureRuntime: async () => {
@@ -4856,26 +4856,6 @@ export async function createHostRuntime(
       store,
     });
     channelService = channels;
-    const deviceAccessService = new DeviceAccessService({
-      store,
-      runners,
-
-      // Beside a device's own app, only a phone's screen serves anything: agents' use of its apps.
-      deviceOnline: (id, capability) => {
-        if (capability !== "apps") return false;
-        if (computerApps.attached(id, iphoneScreenDefinitionId)) return true;
-        const definitionId = deviceDrivers.defaultDefinitionId(id);
-        if (definitionId === undefined) return false;
-        try {
-          const screen = deviceDrivers.binding(id, definitionId);
-          return deviceDrivers.relayed(screen)
-            ? computerApps.attached(id)
-            : runners.isRunnerConnected(screen.runnerId);
-        } catch {
-          return false;
-        }
-      },
-    });
     const requestHold = new RequestHold({
       store,
       continuations,
@@ -4897,8 +4877,7 @@ export async function createHostRuntime(
     const placeContext = new PlaceContextService({
       browser,
       computerUse,
-      connections: { listConnections },
-      integrations: devices,
+      devices,
       store,
     });
 
@@ -4970,7 +4949,6 @@ export async function createHostRuntime(
       onBrowserUsage: (credits) => browser.announceUsage(credits),
       browserSources,
       savedLogins,
-      deviceAccess: deviceAccessService,
       needAsk: deviceNeedAsk,
       browser,
       canRunHarness: (environmentId, driverKind) =>
@@ -5132,7 +5110,22 @@ export async function createHostRuntime(
         (await personalSettings(database)).ownerId,
         { temporaryExpiry: { connectionGeneration } },
       );
-    const catalogue = new PluginCatalogue({ plugins: pluginStore, server: servers, hosting });
+    const pluginCatalog = new PluginCatalog(
+      new CatalogFeed({
+        url: options.pluginCatalog?.url ?? officialCatalogUrl,
+        directory: join(dataDirectory, "plugin-catalog"),
+        minimumEpoch: defaultPluginsEpoch,
+      }),
+      options.pluginCatalog?.defaults ?? [],
+    );
+    const catalogue = new PluginCatalogue({
+      plugins: pluginStore,
+      server: servers,
+      hosting,
+      catalog: { standing: () => pluginUpdater.standing() },
+      settings: pluginAgentStore,
+      accounts: (ids) => pluginAccountRecords(database, ids),
+    });
     pluginTabPages = catalogue;
     const pluginPages = new PluginPages({
       catalogue,
@@ -5168,10 +5161,11 @@ export async function createHostRuntime(
       server: servers,
       hosting,
       connections: connectionStore,
-      defaultPlugins: options.defaultPlugins ?? [],
+      catalog: pluginCatalog,
+      computers: (owner, platforms) => pluginComputers(database, owner, platforms),
       agentHome: agentHomeFolder,
-      deviceRunner: async (deviceId) =>
-        (await integrationPlatformStore.getDeviceSelfRunnerId(deviceId)) ?? undefined,
+      deviceRunner: async (deviceId) => (await store.getDeviceSelfRunnerId(deviceId)) ?? undefined,
+      restorePending,
       runnerActivity,
       revoked: pluginRevoked,
       cancelPlugin: (owner, plugin) =>
@@ -5179,14 +5173,24 @@ export async function createHostRuntime(
       changed: pluginsChanged,
       onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),
     });
-    const listDefaults = (owner: UserId, search?: string) =>
-      defaultCatalog(options.defaultPlugins ?? [], pluginStore, owner, search);
+    const pluginChanges = new KeyedMutationQueue();
+    const pluginUpdater = new PluginUpdater({
+      catalog: pluginCatalog,
+      plugins: pluginStore,
+      publisher,
+      server: servers,
+      computers: (owner, platforms) => pluginComputers(database, owner, platforms),
+      working: (pluginId) => pluginExecutions?.working(pluginId) ?? Promise.resolve(false),
+      serialize: (pluginId, work) => pluginChanges.run(pluginId, work),
+      changed: (owner, pluginId) => pluginsChanged(owner, { pluginIds: [pluginId] }),
+      directory: join(dataDirectory, "plugin-catalog"),
+      releaseVersion: config.webDistribution?.expectedHostVersion ?? "development",
+      onError: (error) => app.log.error({ err: error }, "Plugin update failed"),
+    });
     const pluginTools = new PluginToolHandlers({
       access: () => accessAsk,
       service: pluginService,
       localProviders: providerNames,
-      needAsk: deviceNeedAsk,
-      devices,
       authority: pluginAuthority,
       executions: pluginExecutions,
       agentWork: () => agentWork,
@@ -5196,7 +5200,7 @@ export async function createHostRuntime(
       removed: pluginRevoked,
       changed: pluginsChanged,
       owner: () => pluginOwnerApi,
-      defaultCatalog: listDefaults,
+      catalog: pluginCatalog,
       exportFiles: async (caller, directory, source, authorize, signal) => {
         requirePluginRun(caller);
         await exportPluginSource(files, directory, source.files, authorize, signal);
@@ -5207,7 +5211,9 @@ export async function createHostRuntime(
       publisher,
       catalogue,
       plugins: pluginStore,
-      defaultCatalog: listDefaults,
+      catalog: pluginCatalog,
+      updater: pluginUpdater,
+      changes: pluginChanges,
       hosting,
       server: servers,
       connections: connectionStore,
@@ -5218,7 +5224,8 @@ export async function createHostRuntime(
       settings: pluginAgentStore,
       accountLinked: (input) => pluginTools.accountLinked(input),
       assertOwner: (userId) => requirePersonalOwner(database, userId),
-      localTools: (owner, id) => providerNames.owned(owner, id),
+      access: async (owner, pluginId) =>
+        (await pluginAccessView(database, owner, null, pluginUpdater, pluginId))[0],
       cancelPlugin: (owner, plugin, reason) =>
         pluginExecutions?.cancelPlugin(owner, plugin, reason) ?? Promise.resolve(),
       changed: pluginsChanged,
@@ -5232,7 +5239,7 @@ export async function createHostRuntime(
       store: new PluginOAuthStore(database, integrationVault),
       attempts: integrationAuthAttempts,
       origin: config.canonicalOrigin.origin,
-      owner: async () => (await personalSettings(database)).ownerId,
+      owner: () => personalOwnerId(database),
       ...(hostedOAuthBroker
         ? {
             broker: {
@@ -5293,7 +5300,7 @@ export async function createHostRuntime(
       counted: countedForSeal,
     });
     const tabTools = new TabToolHandlers(tabs, agentWork, (owner, grant) =>
-      grantedDeviceApprovals(store.database, owner, grant),
+      shownDeviceThings(store.database, owner, grant),
     );
     const accessAsk = new AccessAsk(
       database,
@@ -5552,6 +5559,8 @@ export async function createHostRuntime(
     });
     const driveConnectionCleanups = () =>
       connectionEffects.driveCleanups().finally(() => connectionMaintenance?.wake());
+    const stopLineage: typeof connectionEffects.stopLineage = (...connection) =>
+      connectionEffects.stopLineage(...connection).finally(() => connectionMaintenance?.wake());
     const commandRequestStore = new CommandRequestStore(store.database, store.requests);
     const commandRequests = (commandRequestsForTools = new CommandRequestService({
       offersBrowserExits: () => offersBrowserExits(browser.hosted),
@@ -5645,7 +5654,7 @@ export async function createHostRuntime(
           accessCommand = run;
         },
         deviceRulesChanged: async (owner, narrowed, ended) => {
-          await devices.computerAppApprovals.accessChanged(owner, narrowed, ended);
+          await devices.appResolver.accessChanged(owner, narrowed, ended);
           pluginsChanged(owner);
         },
         personReads: (handlers) => {
@@ -5655,7 +5664,7 @@ export async function createHostRuntime(
           ownerCommandRun = run;
         },
         connections,
-        connectionEffects: { stopLineage: driveConnectionCleanups },
+        connectionEffects: { stopLineage },
         agentOperations: agentWork,
         stopTaskPluginServers: (taskId, mode) => servers.stopTaskServers(taskId, mode),
         placePresence,
@@ -5687,7 +5696,6 @@ export async function createHostRuntime(
         liveText,
         resourceRevisions,
         ...(options.onPersonalScopeCut ? { onPersonalScopeCut: options.onPersonalScopeCut } : {}),
-        deviceAccess: deviceAccessService,
         requestResponseVault: integrationVault,
         runToolTokens,
         agentTools,
@@ -5734,14 +5742,13 @@ export async function createHostRuntime(
         pluginAgentWorkStoppedSince: (runnerId) =>
           pluginStopCoordinator.proofFor(runnerId, hostingComputerStopped()),
         plugins: pluginOwnerApi,
+        pluginStanding: pluginUpdater,
         pluginOAuth,
         integrations: {
-          access: accessRequests,
           authAttempts: integrationAuthAttempts,
           continuations,
-          definitions: deviceDefinitions,
           devices,
-          listConnections,
+          settings: pluginSettings,
           skills: sources,
         },
         ...(localBootstrap ? { localBootstrap: { service: localBootstrap } } : {}),
@@ -5809,7 +5816,28 @@ export async function createHostRuntime(
     await personalDeploymentOwner(database)
       .then((owner) => publisher.collectGarbage(owner))
       .catch((error: unknown) => app.log.warn({ err: error }, "Plugin cleanup failed"));
-    void afterRestore(() => pluginService!.start().catch(() => undefined));
+    pluginListings = new PluginListings({
+      service: pluginService,
+      wanted: async () => {
+        const owner = await personalDeploymentOwner(database);
+        const release = config.webDistribution?.expectedHostVersion ?? "development";
+        return owner ? wantedListings(database, owner, release) : [];
+      },
+      file: join(dataDirectory, "plugins", "listings.json"),
+      onError: (error) => app.log.warn({ err: error }, "Preparing plugin tools failed"),
+    });
+    app.addHook("onClose", async () => pluginListings?.close());
+    void afterRestore(async () => {
+      await pluginService!.start().catch(() => undefined);
+      pluginListings!.start();
+    });
+    if (restorePending())
+      void afterRestore(async () => {
+        await channels.syncRuntimes();
+        const owner = await personalDeploymentOwner(database);
+        if (owner) await publisher.finishRemovals(owner);
+        await servers.resume();
+      });
     const attachmentGcTimer = setInterval(
       () => {
         void browser.pruneHistory();
@@ -5969,7 +5997,8 @@ export async function createHostRuntime(
     const wakeMainComputerWork = () => {
       coordinator.wake();
       followSharedApps();
-      wakeDefaults();
+      pluginUpdates?.check();
+      browserProfileSeeder?.wake();
       wakeTriggerSchedules?.();
       channels.wake();
       void watchService?.deploymentChanged().catch((error: unknown) => {
@@ -6014,6 +6043,7 @@ export async function createHostRuntime(
           liveOperationIds: agentWork.runningOperationIds(),
         });
       },
+      endAppSessions: () => servers.mcp.restApps(),
       wakeWork: wakeMainComputerWork,
     });
     // Moving Opensteer to another computer.
@@ -6112,14 +6142,12 @@ export async function createHostRuntime(
     // restored from disk before letting the Host follow active versions.
     followSharedApps = () => hosting.followShared();
     await afterRestore(() => hosting.resume().catch(() => undefined));
-    // Publishing a shipped plugin starts work. A restored Home must first
-    // end the old lease and ask Account for its own. A later lease grant
-    // or a new hosting Runner wakes a deferred publish.
-    defaultPluginsSeeder = new DefaultPluginSeeder({
-      defaultPlugins: options.defaultPlugins ?? [],
-      plugins: pluginStore,
-      publisher,
-      onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
+    // Installing or updating a plugin starts work. A restored Home waits for its owner, and one on
+    // another computer must first end the old lease and ask Account for its own. A later lease grant
+    // or a new hosting Runner wakes what waited.
+    await afterRestore(async () => {
+      if (options.pluginCatalog?.defaults) pluginUpdates = pluginUpdater;
+      if (!leaseKeeper?.superseded) pluginUpdates?.check();
     });
     browserProfileSeeder = BrowserProfileSeeder.forHome(
       options.defaultBrowserProfileName,
@@ -6130,7 +6158,7 @@ export async function createHostRuntime(
           app.log.error({ err: error }, "Default browser profile provisioning failed"),
       },
     );
-    if (!leaseKeeper?.superseded) wakeDefaults();
+    if (!leaseKeeper?.superseded) browserProfileSeeder?.wake();
     // A Cloud Computer is reached at its Opensteer's stable address the way a Mac is: through
     // the Connect route, whose connector runs here beside the Host instead of in the Mac app.
     managedConnector =
@@ -6292,7 +6320,6 @@ export async function createHostRuntime(
           () => passwordSignIns.settleDeadlines(),
           () => store.requests.expirePasswordSignIns(now),
           async () => (await store.expireThreadInputLeases()).settled,
-          () => devices.computerAppApprovals.expireComputerAppSetupRequests(),
         ]),
       onError: reportMutationFailure,
     });
@@ -6408,7 +6435,7 @@ export async function createHostRuntime(
         await step("interface updates", () => ui.close());
         await step("memory passes", () => memoryPasses.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
-        await step("default plugins", () => defaultPluginsSeeder?.close());
+        await step("plugin updates", () => pluginUpdates?.close());
         await step("Request deadlines", () => deadlines?.close());
         removeMutationHooks?.();
         await step("plugin change notices", () => notices.close());
@@ -6446,7 +6473,7 @@ export async function createHostRuntime(
     await closeTemporaryComputers?.();
     hostedHome?.close();
     await browserProfileSeeder?.close();
-    await defaultPluginsSeeder?.close();
+    await pluginUpdates?.close();
     await pluginService?.close();
     await pluginExecutions?.close();
     await taskQuestions?.close();

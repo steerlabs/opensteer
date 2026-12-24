@@ -1,6 +1,6 @@
 import { discoverHandler } from "./handlers/discover.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
-import { createId, DeviceIdSchema } from "@opensteer/core";
+import { everythingAgentGrant, createId, DeviceIdSchema } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { machineAccessPolicyDefault, type RunnerModuleName } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
@@ -169,6 +169,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("computer_list paginat
         clientName: "Pagination test",
         resource: "https://host.test/mcp",
         accessMode: "full-access",
+        grant: everythingAgentGrant,
         expiresAt: new Date(Date.now() + 60_000),
       });
       expect(await connections.connect(record.id, { accessHash: "5".repeat(64) })).toBe(true);

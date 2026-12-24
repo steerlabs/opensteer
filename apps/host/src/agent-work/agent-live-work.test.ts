@@ -1,3 +1,4 @@
+import { macAppTarget } from "../mcp/device-things.test-support.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   agentActingWindowMs,
@@ -5,7 +6,6 @@ import {
   type AgentLive,
   type AgentOperationId,
   type AgentOperationTarget,
-  type DeviceId,
   type TabId,
   type UserId,
 } from "@opensteer/core";
@@ -213,16 +213,11 @@ describe("what a connected agent is doing now", () => {
 
   it("follows the agent to a device, telling each different app on it once", () => {
     const { live, told } = registry();
-    const computerId = "dev_test" as DeviceId;
+    const computerId = createId("device");
     const target = (name: string): AgentOperationTarget => ({
       name,
       device: { id: computerId, name: "Mac" },
-      grant: {
-        kind: "computer-app",
-        deviceId: computerId,
-        approvalId: name,
-        app: { kind: "mac-app", bundleId: `com.apple.${name}`, teamId: null },
-      },
+      grant: macAppTarget(computerId, `com.apple.${name}`),
     });
     live.operationStarted(work, owner, run(1, "computer_use"));
     live.noteComputer(work, computerId, target("Safari"));

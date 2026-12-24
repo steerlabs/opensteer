@@ -1,4 +1,3 @@
-import { DeviceIdSchema } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { expect, vi } from "vitest";
 import { AttachmentIdSchema, createId, type ReferenceId, type UserId } from "@opensteer/core";
@@ -392,13 +391,7 @@ describeStore("personal reference handlers", (it) => {
         callId: randomUUID(),
         kind: "device.access",
         mode: "durable",
-        payload: {
-          kind: "device.access",
-          reason: "Read files",
-          machineId: DeviceIdSchema.parse(run.runnerId),
-          machineName: "Mac",
-          access: "files",
-        },
+        payload: { kind: "device.access" },
       })
       .execute();
     expect(

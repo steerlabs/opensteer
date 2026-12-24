@@ -87,16 +87,6 @@ describe("minting a phone enrollment", () => {
     });
   });
 
-  it("sends no screen for an older Home's request", async () => {
-    const { dispatch, host } = port({ dispatch: minted });
-    await host.mintEnrollment({ idempotencyKey: "k:0", name: "Pixel 7" });
-    expect(dispatch).toHaveBeenCalledWith({
-      idempotencyKey: "k:0",
-      name: "Pixel 7",
-      type: "runner.enrollment.createPhone",
-    });
-  });
-
   it("answers the Host's different-phone refusal with its words", async () => {
     const { host } = port({
       dispatch: refusal({ code: "conflict", reason: "different-phone", status: 409 }),
@@ -124,7 +114,7 @@ describe("minting a phone enrollment", () => {
         status: 409,
       }),
     });
-    expect(await host.mintEnrollment({ idempotencyKey: "k:0", name: "Pixel 7" })).toEqual({
+    expect(await host.mintEnrollment({ idempotencyKey: "k:0", name: "Pixel 7", screen })).toEqual({
       kind: "remote-access-off",
     });
   });

@@ -1,88 +1,61 @@
-import { seedRetainedPackage } from "./plugin-publication.test-support.js";
-import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
-import {
-  PluginSettingsStore,
-  projectLooseSkillRows,
-  type AgentHomeSkillInventory,
-} from "./plugin-settings-store.js";
-import { PluginStore } from "./plugin-store.js";
+import { PluginSettingsStore, type AgentHomeSkillInventory } from "./plugin-settings-store.js";
 import { describeStore } from "./store.integration.test-support.js";
 
-describeStore("personal plugin settings", (test) => {
+const inventory: AgentHomeSkillInventory = {
+  observedAt: new Date().toISOString(),
+  scanStatus: "complete",
+  stale: false,
+  skills: [{ fullName: "notes", description: "Local notes", digest: "a".repeat(64) }],
+};
+const off = {
+  type: "skill.enabled.set",
+  name: "notes",
+  enabled: false,
+  expectedRevision: 0,
+  idempotencyKey: "off",
+} as const;
+
+describeStore("skills in Agent home", (test) => {
   test("keeps Off durable, replays its receipt and rejects stale or changed retries", async ({
     storeFixture: f,
   }) => {
-    const owner = await f.createRunFixture("settings-revision");
-    const pluginId = randomUUID();
-    const plugins = new PluginStore(f.database),
-      settings = new PluginSettingsStore(f.database);
-    await seedRetainedPackage(f.database, {
-      id: pluginId,
-      name: "private",
-      ownerId: owner.userId,
-      digest: "first",
-      manifest: { name: "private" },
-    });
-    const command = {
-      type: "settings.plugin.enabled.set",
-      target: { kind: "plugin", pluginId },
-      enabled: false,
-      expectedRevision: 0,
-      idempotencyKey: "disable",
-    } as const;
-    const disabled = await settings.setEnabled(owner.userId, command);
-    expect(await settings.setEnabled(owner.userId, command)).toEqual(disabled);
-    await expect(
-      settings.setEnabled(owner.userId, { ...command, enabled: true }),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await expect(
-      settings.setEnabled(owner.userId, { ...command, enabled: true, idempotencyKey: "stale" }),
-    ).rejects.toMatchObject({ code: "conflict" });
-    expect(await plugins.packages(owner.userId)).toEqual([]);
-    await settings.setEnabled(owner.userId, {
-      ...command,
-      enabled: true,
-      expectedRevision: 1,
-      idempotencyKey: "enable",
-    });
-    expect(await plugins.packages(owner.userId)).toMatchObject([{ id: pluginId }]);
-    const outsider = await f.store.createUser("Other person");
-    await expect(settings.overview(outsider)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(settings.row(outsider, command.target)).rejects.toMatchObject({
-      code: "forbidden",
-    });
-    await expect(
-      settings.setEnabled(outsider, { ...command, idempotencyKey: "other" }),
-    ).rejects.toMatchObject({ code: "forbidden" });
-  });
-
-  test("lists Agent home skills and applies one personal skill switch", async ({
-    storeFixture: f,
-  }) => {
-    const owner = await f.createRunFixture("settings-skills");
-    const skill = { fullName: "notes", description: "Local notes", digest: "a".repeat(64) };
-    const inventory: AgentHomeSkillInventory = {
-      observedAt: new Date().toISOString(),
-      scanStatus: "complete",
-      stale: false,
-      skills: [skill],
-    };
+    const { userId: owner } = await f.createRunFixture("settings-revision");
     const settings = new PluginSettingsStore(f.database, async () => inventory);
-    expect(projectLooseSkillRows(inventory, [])).toMatchObject([
-      { target: { kind: "skill", fullName: "notes" }, issues: [] },
+    const saved = await settings.setEnabled(owner, off);
+    expect(saved).toEqual({ type: "skill.enabled.set", enabled: false, revision: 1 });
+    expect(await settings.setEnabled(owner, off)).toEqual(saved);
+    expect(await settings.skills(owner)).toEqual([
+      { name: "notes", description: "Local notes", enabled: false, revision: 1 },
     ]);
-    expect((await settings.overview(owner.userId)).rows).toHaveLength(1);
-    await settings.setEnabled(owner.userId, {
-      type: "settings.plugin.enabled.set",
-      target: { kind: "skill", fullName: "notes" },
-      enabled: false,
-      expectedRevision: 0,
-      idempotencyKey: "skill-off",
-    });
-    expect(await settings.skillPolicy(owner.userId)).toEqual({
+    expect(await settings.skillPolicy(owner)).toEqual({
       revision: 1,
       disabledFullNames: ["notes"],
     });
+    for (const changed of [
+      { ...off, enabled: true },
+      { ...off, enabled: true, idempotencyKey: "stale" },
+    ])
+      await expect(settings.setEnabled(owner, changed)).rejects.toMatchObject({ code: "conflict" });
+    await settings.setEnabled(owner, {
+      ...off,
+      enabled: true,
+      expectedRevision: 1,
+      idempotencyKey: "on",
+    });
+    expect(await settings.skillPolicy(owner)).toEqual({ revision: 2, disabledFullNames: [] });
+  });
+
+  test("answers only for a skill that is there, and only to the Home's owner", async ({
+    storeFixture: f,
+  }) => {
+    const { userId: owner } = await f.createRunFixture("settings-skills");
+    const settings = new PluginSettingsStore(f.database, async () => inventory);
+    await expect(settings.setEnabled(owner, { ...off, name: "gone" })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    const outsider = await f.store.createUser("Other person");
+    await expect(settings.skills(outsider)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(settings.setEnabled(outsider, off)).rejects.toMatchObject({ code: "forbidden" });
   });
 });

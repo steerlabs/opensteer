@@ -29,7 +29,7 @@ final class IphonePhotosProviderTests: XCTestCase {
     guard case .array(let assets) = object(second)["assets"] else { return XCTFail("assets") }
     XCTAssertEqual(assets.map { object($0)["id"] }, [.string("b"), .string("c")])
     XCTAssertLessThan(try JSONEncoder().encode(second).count, 65536)
-    do { _ = try await provider.invoke(operation: "list_assets", arguments: ["cursor": cursor, "favoritesOnly": .bool(true)], budget: .unlimited); XCTFail("query binding") } catch is IphoneArgumentsError {}
+    do { _ = try await provider.invoke(operation: "list_assets", arguments: ["cursor": cursor, "favoritesOnly": .bool(true)], budget: .unlimited); XCTFail("query binding") } catch is PluginArgumentsError {}
   }
   func testCursorBindsSubmillisecondDateFilters() async throws {
     let store = FakePhotos(rows: [photo("a", 1_800_000_000), photo("b", 1_800_000_000)])
@@ -41,13 +41,13 @@ final class IphonePhotosProviderTests: XCTestCase {
       _ = try await provider.invoke(operation: "list_assets", arguments: ["cursor": cursor,
         "createdAfter": .string("2026-01-01T00:00:00.0002Z")], budget: .unlimited)
       XCTFail("A different date filter must not accept the cursor")
-    } catch is IphoneArgumentsError {}
+    } catch is PluginArgumentsError {}
   }
   func testStrictArgumentsAndMalformedCursor() async throws {
     let provider = IphonePhotosProvider(store: FakePhotos())
     let cases: [[String: JSONValue]] = [["limit": .number(0)], ["limit": .number(1.5)], ["cursor": .string("bad")], ["extra": .bool(true)], ["mediaKinds": .array([])], ["createdAfter": .string("2026-02-30T00:00:00Z")], ["createdAfter": .string("2026-01-02T00:00:00Z"), "createdBefore": .string("2026-01-01T00:00:00Z")]]
     for args in cases {
-      do { _ = try await provider.invoke(operation: "list_assets", arguments: args, budget: .unlimited); XCTFail("invalid args") } catch is IphoneArgumentsError {}
+      do { _ = try await provider.invoke(operation: "list_assets", arguments: args, budget: .unlimited); XCTFail("invalid args") } catch is PluginArgumentsError {}
     }
   }
   func testOversizedTieAndExpiredBudgetFail() async throws {
@@ -59,7 +59,7 @@ final class IphonePhotosProviderTests: XCTestCase {
     let provider = IphonePhotosProvider(store: FakePhotos())
     let value = try await provider.invoke(operation: "list_albums", arguments: [:], budget: .unlimited)
     XCTAssertEqual(object(value)["albums"], .array([]))
-    do { _ = try await provider.invoke(operation: "list_albums", arguments: ["albumId": .string("x")], budget: .unlimited); XCTFail("filter") } catch is IphoneArgumentsError {}
+    do { _ = try await provider.invoke(operation: "list_albums", arguments: ["albumId": .string("x")], budget: .unlimited); XCTFail("filter") } catch is PluginArgumentsError {}
   }
   func testLongUnicodeAlbumTitlesRespectSchemaAndStillPage() async throws {
     let emoji = IphonePhotoAlbum(id: "emoji", title: String(repeating: "👩🏽‍💻", count: 256), assetCount: 1)

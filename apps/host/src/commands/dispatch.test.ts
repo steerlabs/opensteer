@@ -164,28 +164,23 @@ const admitNothing = async (): Promise<never> => {
 };
 
 describe("dispatchCommand", () => {
-  it("keeps every eligible face of the 20 human approvals out of agent execution", () => {
+  it("keeps every eligible face of the 15 human approvals out of agent execution", () => {
     const approvals = types.filter(
       (type) => (commandTable[type] as CommandRow).requiresHumanApproval,
     );
     expect(approvals.sort()).toEqual(
       [
         "access.set",
-        "machine.access.update",
         "machine.revoke",
         "iphone.screen.attach",
         "phone.screen.attach",
         "runner.enrollment.createLocal",
         "runner.enrollment.createPhone",
-        "integration.computer.setup.respond",
-        "integration.computer.setup.set",
-        "integration.grant.create",
         "mainComputer.change.start",
         "session.revoke",
         "connection.authorize",
         "connection.token.create",
         "connection.update",
-        "plugins.access.set",
         "channel.chat.create",
         "device.exit.enable",
         "device.exit.disable",
@@ -299,7 +294,7 @@ describe("dispatchCommand", () => {
     const scope = vi.fn(async () => null);
     const propose = vi.fn();
     const command = {
-      type: "integration.computer.session.stop",
+      type: "computer.session.stop",
       idempotencyKey: "k",
       sessionId: "cus_00000000-0000-4000-8000-000000000001",
     } as unknown as HostApiCommand;
@@ -309,8 +304,8 @@ describe("dispatchCommand", () => {
       { registry, admit, scope, propose } as never,
       context,
     );
-    expect(output).toEqual({ type: "integration.computer.session.stop" });
-    expect(calls).toEqual(["integration.computer.session.stop"]);
+    expect(output).toEqual({ type: "computer.session.stop" });
+    expect(calls).toEqual(["computer.session.stop"]);
     expect(admit).not.toHaveBeenCalled();
     expect(scope).not.toHaveBeenCalled();
     expect(propose).not.toHaveBeenCalled();
@@ -347,46 +342,6 @@ describe("dispatchCommand", () => {
       await expect(dispatch({ ...command, ...change })).rejects.toMatchObject({
         code: "bad_request",
       });
-    expect(calls).toEqual([]);
-  });
-
-  it("does not replace a plugin's account selection through a selected grant", async () => {
-    const pluginId = "mail";
-    const grant: AgentGrant = {
-      scope: "selected",
-      tasks: false,
-      resources: [
-        { kind: "plugin", target: { kind: "installed", pluginId }, access: "read-write" },
-      ],
-    };
-    const { registry, calls } = spyRegistry();
-    await expect(
-      dispatchCommand(
-        connection("full-access", grant),
-        {
-          type: "plugins.access.set",
-          idempotencyKey: "account-selection",
-          expectedAccountAccess: null,
-          pluginId,
-          access: "all",
-          accountAccess: [],
-        },
-        {
-          registry,
-          scope: signedIn,
-          secretDigestKey,
-          admit: async () => ({
-            answer: "ask",
-            face: 1,
-            reason: "approval",
-            execution: standInExecution,
-          }),
-        },
-      ),
-    ).rejects.toMatchObject({
-      code: "bad_request",
-      message: expect.stringContaining("accountAccess"),
-    });
     expect(calls).toEqual([]);
   });
 

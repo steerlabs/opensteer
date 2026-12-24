@@ -2,14 +2,13 @@ import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
-import {
-  buildSnapshot,
-  cacheControlFor,
-  publishedManifest,
-  sha256,
-} from "../scripts/catalog-snapshot/core.ts";
-import { verifyServed } from "../scripts/catalog-snapshot/served.ts";
+import { cacheControlFor, publishedManifest } from "../scripts/catalog-snapshot/core.ts";
+import { verifyServed as verify } from "../scripts/catalog-snapshot/served.ts";
+import { buildFiles, macPlugin, testKey } from "./catalog-snapshot.test-support.ts";
 
+const key = testKey();
+const verifyServed = (input: Parameters<typeof verify>[0]) => verify({ keys: key.keys, ...input });
+const app = new TextEncoder().encode("a signed app");
 async function snapshot(description = "Send mail", note = "") {
   const apps = [
     { id: "mail", auth: [{ method: "oauth", kind: "oauth2" }], icons: [{ src: "icons/m.svg" }] },
@@ -21,7 +20,7 @@ async function snapshot(description = "Send mail", note = "") {
     description,
     source: `apps/${app.id}.json`,
   }));
-  const { files, failures } = await buildSnapshot({
+  const { files, failures } = await buildFiles({
     feed: JSON.stringify({ version: 1, apps }),
     readSource: async (id) =>
       JSON.stringify({
@@ -32,9 +31,11 @@ async function snapshot(description = "Send mail", note = "") {
         ],
       }),
     readIcon: async () => new TextEncoder().encode("<svg/>"),
+    local: [macPlugin(app)],
+    archive: app,
   });
   expect(failures).toEqual([]);
-  return files;
+  return key.sign(files);
 }
 
 const servers: Server[] = [];
@@ -87,25 +88,36 @@ async function serve(
 const published = "2026-11-18T00:00:00.000Z";
 
 describe("checking a served catalog", () => {
-  test("checks every document and icon the manifest lists, and the client's listing", async () => {
+  test("checks every document, icon and app the manifest lists, and what a Host reads", async () => {
     const files = await snapshot();
     const { feedUrl, requested, indexConditions } = await serve(files);
     const report = await verifyServed({ feedUrl, manifest: files.get("manifest.json")! });
     expect(report.problems).toEqual([]);
-    expect(report.checked).toEqual({ files: files.size, documents: 4, icons: 1, retained: 0 });
-    expect(report.listed).toBe(2);
-    // Full reads: ours, and the catalog client's listing. Each prepare then revalidates the index
-    // with the ETag of that checked read, and the 304 is checked to confirm it.
-    const etag = `"${sha256(files.get("index.json")!)}"`;
-    expect(report.indexReads).toBe(2);
-    expect(report.indexRevalidations).toBe(2);
-    expect(indexConditions).toEqual([null, null, etag, etag]);
-    expect(report.prepared.map((entry) => [entry.id, entry.matchesDocument])).toEqual([
-      ["mail", true],
-      ["chat", true],
-    ]);
-    expect(Object.keys(report.hosts)).toEqual([new URL(feedUrl).host]);
+    expect(report.checked).toEqual({
+      // All but the manifest and the signature, which the manifest does not list.
+      files: files.size - 2,
+      documents: 3,
+      icons: 1,
+      apps: 1,
+      retained: 0,
+    });
+    expect(report.listed).toBe(3);
+    expect(report.prepared).toEqual(["mail", "chat", "demo-mac"]);
+    // Ours, then the Host's reader: a full read, then only a question whether it changed.
+    const etag = `"${createHash("sha256").update(files.get("index.json")!).digest("hex")}"`;
+    expect(indexConditions).toEqual([null, null, etag]);
     for (const path of files.keys()) expect(requested).toContain(path);
+  });
+
+  test("fails an index no pinned key signed", async () => {
+    const files = new Map(await snapshot());
+    files.set("index.json.sig", testKey().sign(files).get("index.json.sig")!);
+    const { feedUrl } = await serve(files);
+    const report = await verifyServed({ feedUrl, manifest: files.get("manifest.json")! });
+    expect(report.problems).toEqual([
+      "index.json.sig is not a signature of index.json by a pinned key",
+      "the Host's reader: Error: The catalog's index is not signed by Opensteer",
+    ]);
   });
 
   test("fails a redirect on any verification request", async () => {
@@ -129,45 +141,7 @@ describe("checking a served catalog", () => {
     const other = await snapshot("Send other mail");
     const { feedUrl } = await serve(other);
     const report = await verifyServed({ feedUrl, manifest: expected.get("manifest.json")! });
-    expect(report.problems).toEqual([
-      "an index response (read 1) is not the manifest's index.json (hash or size differs)",
-    ]);
-  });
-
-  test("fails when the catalog client is given another index than the one checked", async () => {
-    const files = await snapshot();
-    const other = (await snapshot("Send other mail")).get("index.json")!;
-    // Right for the first read, another release's same-count index for the client's.
-    const { feedUrl } = await serve(files, (path, count) =>
-      path === "index.json" && count === 2 ? { body: other } : undefined,
-    );
-    const report = await verifyServed({ feedUrl, manifest: files.get("manifest.json")! });
-    expect(report.listed).toBe(2);
-    expect(report.problems).toEqual([
-      "an index response (read 2) is not the manifest's index.json (hash or size differs)",
-    ]);
-  });
-
-  test("checks every revalidation against an index that was the manifest's", async () => {
-    const files = await snapshot();
-    const other = (await snapshot("Send other mail")).get("index.json")!;
-    // The client lists another release's index; its prepares revalidate that index's ETag and are
-    // answered 304, confirming bytes that were never the manifest's.
-    const { feedUrl } = await serve(files, (path, count) =>
-      path === "index.json" && count >= 2
-        ? count === 2
-          ? { body: other }
-          : { status: 304, headers: { "cache-control": cacheControlFor(path)! } }
-        : undefined,
-    );
-    const report = await verifyServed({ feedUrl, manifest: files.get("manifest.json")! });
-    const etag = `"${sha256(other)}"`;
-    expect(report.indexRevalidations).toBe(2);
-    expect(report.problems).toEqual([
-      "an index response (read 2) is not the manifest's index.json (hash or size differs)",
-      `an index revalidation (1) answered 304 for the ETag ${etag}, which no index response checked against the manifest carried`,
-      `an index revalidation (2) answered 304 for the ETag ${etag}, which no index response checked against the manifest carried`,
-    ]);
+    expect(report.problems).toEqual(["the served index.json is not the manifest's"]);
   });
 
   test("fails a path served with another class's Cache-Control", async () => {

@@ -482,14 +482,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     const inputContent = [...context.inputs, ...context.reports.messages].flatMap(
       (message) => message.content,
     );
-    const placeFailure = placeInputFailure(
-      [
-        ...inputContent,
-        ...context.history.flatMap((message) => message.content),
-        ...(initialContext?.messages ?? []).flatMap((message) => message.content),
-      ],
-      identity.capabilities,
-    );
+    const parts = [
+      ...inputContent,
+      ...context.history.flatMap((message) => message.content),
+      ...(initialContext?.messages ?? []).flatMap((message) => message.content),
+    ];
+    const placeFailure = placeInputFailure(parts, identity.capabilities);
     if (placeFailure) throw new CommandDispatchError(placeFailure, "failed");
     if (inputContent.some((part) => part.type === "artifact")) {
       const failure = this.#runners.attachmentInputFailure({
@@ -548,28 +546,22 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     const selectedGrant = lineageGrant?.scope === "selected" ? lineageGrant : undefined;
     const runAccessMode = authority.agentConnection ? authority.mode : context.run.accessMode;
     // A selected lineage reads only the places its grant reaches, in every message it is sent.
-    const scrub = async <Message extends { readonly content: readonly ContentPart[] }>(
+    const filterPart = selectedGrant
+      ? await grantedContent(this.#store.database, command.requestedBy, selectedGrant, parts)
+      : undefined;
+    const scrub = <Message extends { readonly content: readonly ContentPart[] }>(
       messages: readonly Message[],
-    ): Promise<Message[]> =>
-      selectedGrant
-        ? Promise.all(
-            messages.map(async (message) => ({
-              ...message,
-              content: (await grantedContent(
-                this.#store.database,
-                selectedGrant,
-                message.content,
-              )) as ContentPart[],
-            })),
-          )
+    ): Message[] =>
+      filterPart
+        ? messages.map((message) => ({ ...message, content: message.content.map(filterPart) }))
         : [...messages];
-    const sentHistory = await scrub(context.history);
-    const sentInputs = await scrub(context.inputs);
-    const sentReports = await scrub(context.reports.messages);
+    const sentHistory = scrub(context.history);
+    const sentInputs = scrub(context.inputs);
+    const sentReports = scrub(context.reports.messages);
     const attachmentPlan = supportsAttachments
       ? await this.#attachmentPlan(context.run.id, context.thread.id, sentInputs, sentReports)
       : undefined;
-    const sentInitial = initialContext ? await scrub(initialContext.messages) : [];
+    const sentInitial = initialContext ? scrub(initialContext.messages) : [];
     const workspace = await this.#runWorkspace(
       context.agentHome,
       identity.runnerId,

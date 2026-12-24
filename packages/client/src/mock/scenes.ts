@@ -49,7 +49,19 @@ export const mockSubagentScenes = [
 export type MockSubagentScene = (typeof mockSubagentScenes)[number];
 
 export type MockPluginScenario =
-  "default" | "empty" | "unavailable" | "unsupported" | "error" | "local-only" | "many" | "connect";
+  | "default"
+  | "empty"
+  | "unavailable"
+  | "unsupported"
+  | "error"
+  | "local-only"
+  | "many"
+  /** The Mac plugins moved from the older system: macOS has not been asked for any yet. */
+  | "upgraded"
+  /** An update that could not be installed: in the Home, and on one Mac of two. */
+  | "update-failed"
+  /** A plugin for each way connecting an account can go. */
+  | "connect";
 export const mockPluginScenarios = [
   "empty",
   "unavailable",
@@ -57,5 +69,7 @@ export const mockPluginScenarios = [
   "error",
   "local-only",
   "many",
+  "upgraded",
+  "update-failed",
   "connect",
 ] as const satisfies readonly MockPluginScenario[];

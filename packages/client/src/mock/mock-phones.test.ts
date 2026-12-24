@@ -5,14 +5,12 @@ import { mockDeviceMachine } from "./mock-device-machine.js";
 import {
   hasAndroidScreen,
   phoneHasApp,
-  phoneScreenAccess,
-  phoneScreenKeeps,
   phoneScreenStatus,
   screenControlAttached,
 } from "../integrations/phone-screen.js";
 import { MockHostClient } from "./mock-host-client.js";
 import { mockGalaxyRunnerId, mockLabPixelDeviceId, mockPixelAppRunnerId } from "./mock-phones.js";
-import { mockAgentPhoneRunnerId } from "./mock-integration-fixtures.js";
+import { mockAgentPhoneRunnerId } from "./mock-device-ids.js";
 import { mockIphoneRunnerId } from "./mock-places.js";
 
 const unified = () => {
@@ -23,29 +21,37 @@ const unified = () => {
 const row = (client: MockHostClient, id: string) =>
   client.getSnapshot().machines.find((machine) => machine.id === id);
 
+/** What agents may do with a phone's screen; undefined for a phone without screen control. */
+const screenRule = async (client: MockHostClient, id: string) =>
+  (await client.getAccess()).devices
+    .find(({ deviceId }) => deviceId === id)
+    ?.features.find(({ kind }) => kind === "screen")?.decision;
+
 describe("unified phones in the preview", () => {
-  it("lists one row per phone, with its app, its screen, or both", () => {
+  it("lists one row per phone, with its app, its screen, or both", async () => {
     const client = unified();
     try {
       const phones = client
         .getSnapshot()
         .machines.filter((machine) => isPhoneMachine(mockDeviceMachine(machine)));
       expect(
-        phones.map((machine) => {
-          const phone = mockDeviceMachine(machine);
-          return [
-            phone.name,
-            phoneHasApp(phone),
-            phone.phoneDisplay?.setup.location ?? null,
-            phone.capabilities?.find(({ id }) => id === "apps")?.level ?? null,
-          ];
-        }),
+        await Promise.all(
+          phones.map(async (machine) => {
+            const phone = mockDeviceMachine(machine);
+            return [
+              phone.name,
+              phoneHasApp(phone),
+              phone.phoneDisplay?.setup.location ?? null,
+              await screenRule(client, phone.id),
+            ];
+          }),
+        ),
       ).toEqual(
         expect.arrayContaining([
-          ["Pixel 7", true, "android-usb", "read-write"],
-          ["Sam’s Galaxy", true, null, null],
-          ["Lab Pixel", false, "android-usb", "read"],
-          ["Alex's iPhone", true, "driver-mac", "read-write"],
+          ["Pixel 7", true, "android-usb", "allow"],
+          ["Sam’s Galaxy", true, null, undefined],
+          ["Lab Pixel", false, "android-usb", "allow"],
+          ["Alex's iPhone", true, "driver-mac", "allow"],
         ]),
       );
       expect(phones.filter(({ name }) => name === "Pixel 7")).toHaveLength(1);
@@ -134,9 +140,8 @@ describe("unified phones in the preview", () => {
       expect(phoneHasApp(after)).toBe(true);
       expect(after.status).toBe(iphone.status);
       // As on the Home: setting it up again asks what agents may do.
-      expect(phoneScreenAccess(after)).toBeNull();
-      expect(phoneScreenStatus(after)).toMatchObject({ label: "Off", needsSetup: true });
-      expect(phoneScreenKeeps(after)).toBe("It keeps its name and tab.");
+      expect(await screenRule(client, mockIphoneRunnerId)).toBe("ask");
+      expect(phoneScreenStatus(after)).toMatchObject({ label: "Not connected", needsSetup: true });
     } finally {
       client.dispose();
     }
@@ -175,7 +180,7 @@ describe("unified phones in the preview", () => {
         type: "runner.enrollment.createPhone",
         name: "Pixel 8",
         idempotencyKey: crypto.randomUUID(),
-        screen: { target: { kind: "new" }, access: "read" },
+        screen: { target: { kind: "new" }, access: "read-write" },
       });
       if (minted.type !== "runner.enrollment.createPhone") throw new Error("Expected enrollment");
       const attached = await client.dispatch({
@@ -183,13 +188,12 @@ describe("unified phones in the preview", () => {
         idempotencyKey: crypto.randomUUID(),
         runnerId: RunnerIdSchema.parse(`rnr_${crypto.randomUUID()}`),
         target: { kind: "new" },
-        access: "read",
+        access: "read-write",
       });
       if (attached.type !== "phone.screen.attach") throw new Error("Expected attach");
       const phone = mockDeviceMachine(row(client, attached.deviceId)!);
       expect(phoneHasApp(phone)).toBe(false);
-      expect(phone.capabilities?.find(({ id }) => id === "apps")?.level).toBe("read");
-      expect(phone.phoneDisplay?.input.state).toBe("disabled");
+      expect(await screenRule(client, attached.deviceId)).toBe("allow");
     } finally {
       client.dispose();
     }
@@ -209,10 +213,7 @@ describe("unified phones in the preview", () => {
       });
       const phone = mockDeviceMachine(row(client, added.deviceId)!);
       expect(phone.access?.policy).toMatchObject({ use: true, apps: true });
-      expect(phone.capabilities?.find(({ id }) => id === "apps")).toMatchObject({
-        allowed: true,
-        level: "read-write",
-      });
+      expect(await screenRule(client, added.deviceId)).toBe("allow");
     } finally {
       client.dispose();
     }
@@ -240,7 +241,7 @@ describe("unified phones in the preview", () => {
       const pixel = mockDeviceMachine(row(client, mockAgentPhoneRunnerId)!);
       expect(phoneHasApp(pixel)).toBe(false);
       expect(pixel.phoneDisplay?.setup.location).toBe("android-usb");
-      expect(pixel.capabilities?.find(({ id }) => id === "apps")?.level).toBe("read-write");
+      expect(await screenRule(client, mockAgentPhoneRunnerId)).toBe("allow");
 
       await client.mockPhoneLeave(mockGalaxyRunnerId);
       expect(row(client, mockGalaxyRunnerId)).toBeUndefined();

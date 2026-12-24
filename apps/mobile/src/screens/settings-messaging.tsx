@@ -22,6 +22,7 @@ import { Alert } from "react-native";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { Sheet } from "../ui/sheet.js";
 import { readGateSections } from "./read-gate-sections.js";
+import { HostSettingsPage } from "./host-settings-page.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { useClientRead, useConnectedAgents } from "@opensteer/client/react";
@@ -205,7 +206,7 @@ function Messaging({
     value: string,
     onChange: (value: string) => void,
     secure = false,
-  ): NativeSettingsRow => ({ key, kind: "input", label, value, onChange, secure });
+  ): NativeSettingsRow => ({ key, kind: "input", label, value, onChange, secure, verbatim: true });
   const sections: NativeSettingsSection[] = [];
   sections.push({
     key: "refresh",
@@ -511,7 +512,12 @@ function Messaging({
   const setup = drawn.filter((section) => section.key.startsWith("setup:"));
   return (
     <>
-      <NativeSettingsPage sections={drawn.filter((section) => !section.key.startsWith("setup:"))} />
+      <HostSettingsPage
+        deploymentId={deploymentId}
+        host={host}
+        read={dashboard.data !== null}
+        sections={drawn.filter((section) => !section.key.startsWith("setup:"))}
+      />
       <Sheet
         open={providerId !== null && !readFailed}
         title={

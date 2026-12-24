@@ -1,0 +1,7 @@
+{
+  "name": "Calendar",
+  "description": "Read, add and change events in the calendars on a Mac.",
+  "minimumOS": "14.0",
+  "permissions": ["calendars"],
+  "app": "Opensteer Calendar"
+}

@@ -11,16 +11,11 @@ import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createId, DeviceIdSchema, type DeviceId } from "@opensteer/core";
-import { IntegrationPlatformStore } from "@opensteer/database";
-import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
-import { createIntegrationId, integrationDefinitionSummary } from "@opensteer/integration-core";
-import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import {
-  MachineAccessPolicyViewSchema,
   RunnerDescriptorSchema,
   RunnerBootIdSchema,
   runnerIntegrationsProtocolVersion,
-  machineAccessPolicyDefault,
+  type AccessChange,
   type IphoneScreenObservation,
   type IphoneScreenStatus,
   type DeviceScreenDriverAssignment,
@@ -50,6 +45,18 @@ import {
 } from "./machine-access-protocol.test-support.js";
 
 const baseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
+// Needs the PostgreSQL that `pnpm test:integration` provides.
+/** What the person chooses on a device's page. */
+const set = (
+  host: { readonly origin: URL; readonly ownerHeaders: Readonly<Record<string, string>> },
+  change: AccessChange,
+) =>
+  testRpcData(
+    host.origin,
+    "commands.dispatch",
+    { type: "access.set", idempotencyKey: randomUUID(), change },
+    { headers: host.ownerHeaders },
+  );
 // Needs the PostgreSQL that `pnpm test:integration` provides.
 const integration = baseUrl ? describe : describe.skip;
 
@@ -360,85 +367,16 @@ integration("iPhone screen routing on an authenticated Mac", () => {
         },
         randomUUID(),
       ),
-    ).rejects.toThrow(/approval/);
-    const platform = new IntegrationPlatformStore(host.store.database);
-    const definition = getDeviceDefinition("iphone-screen")!;
-    const installationId = createIntegrationId("installation");
-    await platform.install({
-      actorUserId: host.ownerId,
-      requestId: randomUUID(),
-      installation: {
-        id: installationId,
-        name: definition.id,
-        title: definition.name,
-        description: definition.description,
-        manifest: { definition: integrationDefinitionSummary(definition) },
-        provenance: {
-          definitionId: definition.id,
-          definitionDigest: integrationDefinitionDigest(definition),
-          maintainedBy: "opensteer",
-        },
-        sourceKind: "built-in",
-        trust: "built-in",
-        status: "active",
-        version: "integration",
-      },
-      servers: [
-        {
-          id: createIntegrationId("server"),
-          name: "default",
-          status: "active",
-          statusDetail: null,
-          connectionRequirement: { kind: "computer", definitionId: definition.id },
-          transport: { type: "computer", definitionId: definition.id },
-          catalog: { definitions: {}, tools: [] },
-        },
-      ],
-    });
-    for (const phone of [first, second]) {
-      await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "machine.access.update",
-          deviceId: phone.deviceId,
-          expectedRevision: 1,
-          policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: true },
-          idempotencyKey: randomUUID(),
-        },
-        { headers: host.ownerHeaders },
-      );
-      await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "integration.computer.setup.set",
-          idempotencyKey: randomUUID(),
-          input: {
-            kind: "app",
-            deviceId: phone.deviceId,
-            definitionId: "iphone-screen",
-            access: "read-write",
-            app: null,
-          },
-        },
-        { headers: host.ownerHeaders },
-      );
+    ).rejects.toThrow(/not set to Allow/);
+    for (const { deviceId } of [first, second]) {
+      await set(host, { kind: "device", deviceId, access: "ask" });
+      await set(host, { kind: "screen", deviceId, rule: "allow" });
     }
-    const macDevice = await host.store.getDevice(await host.store.requireSelfDeviceId(macId));
-    if (!macDevice) throw new Error("The authenticated Mac has no self Device");
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "machine.access.update",
-        deviceId: macDevice.id,
-        expectedRevision: macDevice.accessPolicyRevision,
-        policy: { ...MachineAccessPolicyViewSchema.parse(macDevice.accessPolicy), apps: false },
-        idempotencyKey: randomUUID(),
-      },
-      { headers: host.ownerHeaders },
-    );
+    await set(host, {
+      kind: "apps",
+      deviceId: await host.store.requireSelfDeviceId(macId),
+      rule: "refuse",
+    });
     const projected = await testRpcData(
       host.origin,
       "machines.list",
@@ -456,31 +394,6 @@ integration("iPhone screen routing on an authenticated Mac", () => {
         driver: { runnerId: macId },
         control: { state: "ready" },
       },
-    });
-    const approved = await testRpcData(
-      host.origin,
-      "integrations.get",
-      {},
-      { headers: host.ownerHeaders },
-    );
-    expect(
-      approved.connections.some(
-        ({ computer }) =>
-          computer && "deviceId" in computer && computer.deviceId === first.deviceId,
-      ),
-    ).toBe(true);
-    const connection = approved.connections.find(
-      ({ computer }) => computer && "deviceId" in computer && computer.deviceId === first.deviceId,
-    );
-    if (!connection) throw new Error("The first iPhone has no approved connection");
-    await platform.createGrant({
-      access: "read-write",
-      alias: "First iPhone",
-      connectionId: connection.id,
-      createdBy: host.ownerId,
-      installationId,
-      isDefault: true,
-      ownerUserId: host.ownerId,
     });
     const run = await dispatchCallerRun(host, caller, {
       key: "iphone-screen-run",
@@ -935,87 +848,9 @@ integration("iPhone screen routing on an authenticated Mac", () => {
       { timeout: 5_000 },
     );
 
-    // Approve screen access and grant to the agent run.
-    const platform = new IntegrationPlatformStore(host.store.database);
-    const definition = getDeviceDefinition("iphone-screen")!;
-    const installationId = createIntegrationId("installation");
-    await platform.install({
-      actorUserId: host.ownerId,
-      requestId: randomUUID(),
-      installation: {
-        id: installationId,
-        name: definition.id,
-        title: definition.name,
-        description: definition.description,
-        manifest: { definition: integrationDefinitionSummary(definition) },
-        provenance: {
-          definitionId: definition.id,
-          definitionDigest: integrationDefinitionDigest(definition),
-          maintainedBy: "opensteer",
-        },
-        sourceKind: "built-in",
-        trust: "built-in",
-        status: "active",
-        version: "integration",
-      },
-      servers: [
-        {
-          id: createIntegrationId("server"),
-          name: "default",
-          status: "active",
-          statusDetail: null,
-          connectionRequirement: { kind: "computer", definitionId: definition.id },
-          transport: { type: "computer", definitionId: definition.id },
-          catalog: { definitions: {}, tools: [] },
-        },
-      ],
-    });
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "machine.access.update",
-        deviceId: first.deviceId,
-        expectedRevision: 1,
-        policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: true },
-        idempotencyKey: randomUUID(),
-      },
-      { headers: host.ownerHeaders },
-    );
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "integration.computer.setup.set",
-        idempotencyKey: randomUUID(),
-        input: {
-          kind: "app",
-          deviceId: first.deviceId,
-          definitionId: "iphone-screen",
-          access: "read-write",
-          app: null,
-        },
-      },
-      { headers: host.ownerHeaders },
-    );
-    const approved = await testRpcData(
-      host.origin,
-      "integrations.get",
-      {},
-      { headers: host.ownerHeaders },
-    );
-    const connection = approved.connections.find(
-      ({ computer }) => computer && "deviceId" in computer && computer.deviceId === first.deviceId,
-    )!;
-    await platform.createGrant({
-      access: "read-write",
-      alias: "Roaming iPhone",
-      connectionId: connection.id,
-      createdBy: host.ownerId,
-      installationId,
-      isDefault: true,
-      ownerUserId: host.ownerId,
-    });
+    // Let agents use its screen.
+    await set(host, { kind: "device", deviceId: first.deviceId, access: "ask" });
+    await set(host, { kind: "screen", deviceId: first.deviceId, rule: "allow" });
 
     // Verify machines.list projects both Macs in phoneDisplay.drivers while keeping drivers[] at length 1.
     const listed = await testRpcData(

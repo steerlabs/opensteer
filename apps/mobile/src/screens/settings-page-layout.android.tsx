@@ -1,9 +1,16 @@
 import type { ReactNode } from "react";
-import { SettingsHost, SettingsList } from "./settings-form-primitives.android.js";
-export function SettingsPageLayout({ children }: { readonly children: ReactNode }) {
+import { PillRoom, SettingsHost, SettingsList } from "./settings-form-primitives.android.js";
+export function SettingsPageLayout(props: {
+  readonly children: ReactNode;
+  /** Presented over the pages, and over the pill with them. */
+  readonly modal?: boolean;
+}) {
   return (
     <SettingsHost>
-      <SettingsList>{children}</SettingsList>
+      <SettingsList>
+        {props.modal ? null : <PillRoom />}
+        {props.children}
+      </SettingsList>
     </SettingsHost>
   );
 }

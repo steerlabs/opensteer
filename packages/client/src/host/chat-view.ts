@@ -1,5 +1,5 @@
-import type { ChannelProviderManifest } from "@opensteer/channel-core";
-import type { AgentConnection, MachineSummary } from "@opensteer/protocol";
+import type { ChannelComputer } from "@opensteer/channel-core";
+import type { AgentConnection } from "@opensteer/protocol";
 import { RunIdSchema, ThreadIdSchema } from "@opensteer/core";
 import type { ChatScreenCommand } from "./chat-screen-host.js";
 import { HostClientRequestError, type HostSnapshot } from "./client.js";
@@ -255,20 +255,43 @@ export function pausedNote(pausedMessages: string | undefined): string {
       : agentWords("messaging.pausedNoteUnknown");
 }
 
+/** What is missing on a computer, the nearest to working first. */
+const setupOrder = ["starting", "permissions", "read-only", "off", "offline"] as const;
+
 /**
- * The Macs a computer provider (iMessage) can be set up on, the same on the web and the phone:
- * online, with Messages turned on for it, and with the provider's app.
+ * Where a provider that runs through a computer (iMessage) can be set up, as the Home says it: the
+ * computers to choose from, or, where there is none, what the nearest one is missing and where that
+ * is put right: on its plugin's page, in the catalog where none has it, or on no page at all.
  */
-export function messagingComputers<M extends MachineSummary>(
-  machines: readonly M[],
-  provider: Pick<ChannelProviderManifest, "computerApp">,
-): readonly M[] {
-  return machines.filter(
-    (machine) =>
-      machine.status === "online" &&
-      machine.modules.messaging !== undefined &&
-      (machine.apps ?? []).some(({ definitionId }) => definitionId === provider.computerApp),
-  );
+export function computerChannelSetup(
+  computers: readonly ChannelComputer[],
+  provider: string,
+): {
+  readonly ready: readonly ChannelComputer[];
+  readonly missing: {
+    readonly text: string;
+    readonly link: { readonly pluginId: string | null } | null;
+  } | null;
+} {
+  const own = computers.filter((computer) => computer.provider === provider);
+  const ready = own.filter(({ missing }) => missing === null);
+  if (ready.length) return { ready, missing: null };
+  for (const reason of setupOrder) {
+    const nearest = own.find(({ missing }) => missing === reason);
+    if (nearest)
+      return {
+        ready,
+        missing: {
+          text: agentWords(`messaging.computer.${reason}`, { mac: nearest.name }),
+          link:
+            reason === "offline" || reason === "starting" ? null : { pluginId: nearest.pluginId },
+        },
+      };
+  }
+  return {
+    ready,
+    missing: { text: agentWords("messaging.computer.none"), link: { pluginId: null } },
+  };
 }
 
 /** A chat's account as a part, by what its field is: its handle an address, its name a name. */

@@ -11,6 +11,7 @@ import {
 } from "./test-database.test-support.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  everythingAgentGrant,
   HarnessIdSchema,
   ModelSelectionSchema,
   PendingRequestSchema,
@@ -616,6 +617,7 @@ integration.sequential("thread input queue promotion", () => {
           label: "Agent",
           clientName: "Agent",
           accessMode,
+          grant: everythingAgentGrant,
           resource: "https://test-host.invalid/internal/v1/mcp",
           expiresAt: new Date(Date.now() + 60_000),
         });
@@ -1788,6 +1790,7 @@ integration.sequential("thread input queue promotion", () => {
       label: "Agent",
       clientName: "Agent",
       accessMode: "full-access",
+      grant: everythingAgentGrant,
       resource: "https://test-host.invalid",
       expiresAt: new Date(Date.now() + 60_000),
     });
@@ -3185,6 +3188,7 @@ integration.sequential("thread input queue promotion", () => {
           label: "Agent",
           clientName: "Agent",
           accessMode: "full-access",
+          grant: everythingAgentGrant,
 
           resource: "https://test-host.invalid/internal/v1/mcp",
           expiresAt: new Date(Date.now() + 60_000),
@@ -4804,6 +4808,7 @@ integration.sequential("thread input queue promotion", () => {
     const connections = new AgentConnectionStore(database);
     const created = await connections.create({
       accessMode: "full-access",
+      grant: everythingAgentGrant,
       clientName: "Batched steer disconnect check",
       expiresAt: new Date(Date.now() + 60_000),
       label: "Batched steer disconnect check",
@@ -5443,6 +5448,7 @@ integration.sequential("thread input queue promotion", () => {
     const connections = new AgentConnectionStore(database);
     const created = await connections.create({
       accessMode: "full-access",
+      grant: everythingAgentGrant,
       clientName: "Pre-handoff disconnect check",
       expiresAt: new Date(Date.now() + 60_000),
       label: "Pre-handoff disconnect check",
@@ -5772,6 +5778,7 @@ integration.sequential("thread input queue promotion", () => {
     const connections = new AgentConnectionStore(database);
     const created = await connections.create({
       accessMode: "full-access",
+      grant: everythingAgentGrant,
       clientName: "Replacement pre-handoff check",
       expiresAt: new Date(Date.now() + 60_000),
       label: "Replacement pre-handoff check",

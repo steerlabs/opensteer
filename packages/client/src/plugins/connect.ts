@@ -74,8 +74,7 @@ export interface PluginConnectField {
  */
 export function pluginConnectAccounts(review: PluginAccountReviewView) {
   const linked = new Set(review.linked);
-  // An older Host doesn't say which links are out of date, so any of them may be.
-  const stale = new Set(review.stale ?? review.linked);
+  const stale = new Set(review.stale);
   const offered = review.accounts
     .filter(({ id }) => !linked.has(id) || stale.has(id))
     .sort((a, b) => a.label.localeCompare(b.label));

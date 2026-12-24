@@ -99,7 +99,6 @@ const owners: readonly [string, () => { owner: Owner; read: ReturnType<typeof vi
       const read = failingOnce<[]>([]);
       const owner = new ContinuationService({
         commands: {} as never,
-        integrations: {} as never,
         onError: () => undefined,
         requests: {
           listPendingContinuations: read,

@@ -7,6 +7,7 @@ import {
   ModelSelectionSchema,
   type HarnessInstanceId,
   createId,
+  DeviceIdSchema,
   PendingRequestSchema,
   type DeviceFacts,
   type EnvironmentId,
@@ -14,6 +15,7 @@ import {
   type RunId,
   type RunnerId,
   type ThreadId,
+  macPluginAppsCapability,
 } from "@opensteer/core";
 import { createDatabase, migrateToLatest } from "@opensteer/database";
 import { ownTestDatabaseProducer } from "@opensteer/database/test-support/database";
@@ -28,6 +30,7 @@ import {
   RunnerBootIdSchema,
   RunnerChallengeSchema,
   RunnerDescriptorSchema,
+  pluginServersCapability,
   runnerDeviceFactsCapability,
   RunnerEnrollmentCredentialSchema,
   runnerProofFormatVersion,
@@ -144,6 +147,7 @@ export async function startMachineAccessWireHost(
     readonly runCapabilityLifetimeSeconds?: number;
     readonly executionClock?: import("./runtime.js").HostRuntimeOptions["executionClock"];
     readonly pluginEngine?: import("./runtime.js").HostRuntimeOptions["pluginEngine"];
+    readonly pluginCatalog?: import("./runtime.js").HostRuntimeOptions["pluginCatalog"];
   } = {},
 ): Promise<MachineAccessWireHost> {
   return ownTestDatabaseProducer(databaseUrl, async () => {
@@ -209,6 +213,7 @@ export async function startMachineAccessWireHost(
         ...(options.executionClock ? { executionClock: options.executionClock } : {}),
         ...(replWorkerEntry ? { replWorkerEntry } : {}),
         pluginEngine: { ...builtPluginEngine, ...options.pluginEngine },
+        ...(options.pluginCatalog ? { pluginCatalog: options.pluginCatalog } : {}),
       });
       if (created.kind !== "personal")
         throw new Error("Personal wire fixture constructed another kind of Host");
@@ -508,7 +513,8 @@ export interface RunnerRefusal {
 export async function connectTargetMachine(
   host: MachineAccessOwner,
   input: {
-    readonly builtinPlugins?: boolean;
+    /** A Mac beside its Opensteer app, which runs plugins' own apps. */
+    readonly pluginApps?: boolean;
     readonly environmentId?: EnvironmentId;
     readonly fullDiskAccess?: boolean;
     readonly idleTimeoutMs?: number;
@@ -541,7 +547,7 @@ export async function connectTargetMachine(
       bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
       capabilities: [
         ...(input.integrations ? [agentSessionGuardsCapability] : []),
-        ...(input.integrations && input.builtinPlugins ? ["builtin-plugins-v1"] : []),
+        ...(input.pluginApps ? [pluginServersCapability, macPluginAppsCapability] : []),
         ...(isMac ? [runnerDeviceFactsCapability] : []),
       ],
       ...(isMac
@@ -829,7 +835,8 @@ export interface CallerMachine {
 export async function connectCallerMachine(
   host: MachineAccessHost,
   input: {
-    readonly builtinPlugins?: boolean;
+    /** A Mac beside its Opensteer app, which runs plugins' own apps. */
+    readonly pluginApps?: boolean;
     readonly environmentId?: EnvironmentId;
     /** Synthetic Personal desktop authority shares its real primary identity. */
     readonly integrations?: RunnerDescriptor["modules"]["integrations"];
@@ -882,7 +889,7 @@ export async function connectCallerMachine(
       "browser-page-input-v1",
       "run-events-v2",
       ...(input.voice ? ["voice-run-v1"] : []),
-      ...(input.builtinPlugins ? ["builtin-plugins-v1"] : []),
+      ...(input.pluginApps ? [pluginServersCapability, macPluginAppsCapability] : []),
       ...(input.restartsRuns ? ["attempts-v1"] : []),
       ...(input.runFileProof || input.holdAgentHomeReport ? [agentHomeFilesCapability] : []),
       ...(input.triggerPrograms ? ["automation-script-v1"] : []),
@@ -1789,29 +1796,48 @@ export async function shellSessionRows(host: MachineAccessHost): Promise<ShellSe
     .execute();
 }
 
-/** Writes one access policy as the machine's owner, the way the Computers page does. */
+/**
+ * Settles a computer's files as its page does. Whether local services are reachable is kept from
+ * the computer's setup and has no setting, so a test that needs it writes it as setup would.
+ */
 export async function updateAccessPolicy(
-  host: MachineAccessOwner,
+  host: MachineAccessOwner & Partial<Pick<MachineAccessHost, "store">>,
   input: {
-    readonly expectedRevision: number;
+    readonly expectedRevision?: number;
     readonly key: string;
     readonly policy: MachineAccessPolicy;
     readonly runnerId: RunnerId;
   },
 ) {
+  const { policy } = input;
+  if (policy.commands && host.store)
+    await host.store.database
+      .updateTable("devices")
+      .set({
+        accessPolicy: sql`jsonb_set(access_policy, '{rules,kept,forwarding}', ${JSON.stringify(policy.forwarding)}::jsonb)`,
+      })
+      .where("id", "=", DeviceIdSchema.parse(input.runnerId))
+      .execute();
   const result = await testRpcData(
     host.origin,
     "commands.dispatch",
     {
-      expectedRevision: input.expectedRevision,
+      type: "access.set",
       idempotencyKey: input.key,
-      policy: input.policy,
-      runnerId: input.runnerId,
-      type: "machine.access.update",
+      change: {
+        kind: "files",
+        deviceId: DeviceIdSchema.parse(input.runnerId),
+        rule: policy.reach === "nobody" ? "ask" : policy.commands ? "allow" : "selected",
+        folders: [...policy.shares],
+        runTasks: policy.agents ?? false,
+      },
+      ...(input.expectedRevision === undefined
+        ? {}
+        : { expectedRevision: String(input.expectedRevision) }),
     },
     { headers: host.ownerHeaders },
   );
-  if (result.type !== "machine.access.update") throw new Error("Access command mismatch.");
+  if (result.type !== "access.set") throw new Error("Access command mismatch.");
   return result;
 }
 

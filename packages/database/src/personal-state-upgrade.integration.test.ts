@@ -1,4 +1,4 @@
-import { applyDeviceConnectedNotices } from "./device-connected-notices-migration.js";
+import { onePluginMigrationName } from "./one-plugin-migration.js";
 import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
@@ -74,13 +74,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { completePersonalToolCall } from "./personal-tool-calls.js";
 import { resolvePersonalToolImages } from "./personal-tool-images.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
-import { enrollTestRunner } from "./store.integration.test-support.js";
-import { personalComputerGrant } from "./runner-store.js";
-import { TEMPORARY_COMPUTERS_SQL } from "./temporary-computers-migration.js";
-import { OpensteerStore } from "./store.js";
 import { TabStore } from "./tab-store.js";
-import { bindBrowserProfile } from "./browser-profile-storage-store.js";
-import { LocalProfileBindingSchema } from "@opensteer/protocol";
 import { jsonValue } from "./store-primitives.js";
 import { liveRequest } from "./store.integration.test-support.js";
 import { requestInsert } from "./request-persistence.js";
@@ -282,6 +276,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0259_ai_setup",
         "0260_causal_chains_without_budgets_contract",
         "0261_hosted_browser_name",
+        onePluginMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -1215,56 +1210,29 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
       },
     });
     const owner = await seedPersonalFixture(database, "/fixture/retire-archived-tabs");
-    const store = new OpensteerStore(database);
     const principal = await database
       .selectFrom("principals")
       .select("id")
       .where("userId", "=", owner.userId)
       .executeTakeFirstOrThrow();
 
-    // Enable remote access so a second computer can enroll and then be removed via real revokeRunner.
-    const enabled = {
-      generation: 1,
-      mode: "private" as const,
-      routeOrigin: "https://personal.test.invalid",
-      updatedAt: new Date(),
-    };
-    await database
-      .insertInto("personalRemoteAccess")
-      .values({ singletonKey: "personal", ...enabled })
-      .onConflict((c) => c.column("singletonKey").doUpdateSet(enabled))
-      .execute();
-
-    // A second computer that will be removed via real revokeRunner (device removal). The current
-    // store enrolls it, and it names whether a computer is temporary: that one later column is
-    // added here as 0140 adds it (idempotent, so 0140 still runs below); 0125 does not read it.
-    await sql.raw(TEMPORARY_COMPUTERS_SQL).execute(database);
-    await applyDeviceConnectedNotices(database);
-    // So does whether it has to be signed in again after a restore, as 0165 adds it.
-    await sql`alter table runners add column if not exists sign_in_required_at timestamptz`.execute(
-      database,
-    );
-    // And whether Opensteer is moving, which an enrollment asks of 0159's table: it stands in
-    // for this enrollment alone and goes again, so 0159 still creates it below.
-    await sql`create table main_computer (singleton_key text primary key, sealed_at timestamptz, superseded_epoch integer)`.execute(
-      database,
-    );
-    // And the screen setup an enrollment may carry, as 0217 adds it: it stands in for this
-    // enrollment alone and goes again, so 0217 still adds it below.
-    await sql`alter table runner_enrollments add column screen_setup jsonb`.execute(database);
+    // A second computer the person removed, as the release before 0125 left it: its runner
+    // revoked, its device removed.
     const removedRunnerId = createId("runner");
-    await enrollTestRunner(store, {
-      createdBy: owner.userId,
-      environmentId: createId("environment"),
-      runnerId: removedRunnerId,
-      runnerKind: "local",
-      name: "Old Laptop",
-      tokenSuffix: removedRunnerId,
-      allowedModules: personalComputerGrant,
-      modules: { browser: { runtimeId: removedRunnerId, wireVersion: 2 } },
-    });
-    await sql`drop table main_computer`.execute(database);
-    await sql`alter table runner_enrollments drop column screen_setup`.execute(database);
+    const removedAt = new Date("2026-02-03T00:00:00Z");
+    await sql`insert into runners(id,owner_kind,owner_user_id,name,kind,public_key_pem,public_key_fingerprint,
+        enrollment_token_hash,capabilities,allowed_modules,module_descriptors,connection_generation,revoked_at)
+      values(${removedRunnerId},'user',${owner.userId},'Old Laptop','local','removed-key','removed-fingerprint',
+        'removed-enrollment','[]','["browser"]',
+        ${JSON.stringify({ browser: { runtimeId: removedRunnerId, wireVersion: 2 } })}::jsonb,1,${removedAt})`.execute(
+      database,
+    );
+    await sql`insert into devices(id,deployment_id,owner_kind,owner_user_id,name,kind,platform,access_policy,
+        access_policy_revision,removed_at)
+      values(${removedRunnerId},${owner.deploymentId},'user',${owner.userId},'Old Laptop','computer','macos',
+        '{"reach":"nobody","commands":false,"forwarding":false,"shares":[]}'::jsonb,1,${removedAt})`.execute(
+      database,
+    );
 
     const deletedLocalProfile = createId("browserProfile");
     const deletedCommandProfile = createId("browserProfile");
@@ -1293,7 +1261,7 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
           ownerId: owner.userId,
           homeRunnerId: removedRunnerId,
           name: "Removed Device Profile",
-          archivedAt: null,
+          archivedAt: removedAt,
         },
         {
           id: ambiguousArchivedProfile,
@@ -1356,19 +1324,22 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
       })
       .execute();
 
-    // Bind removedDeviceProfile to removedRunnerId and run the real device removal sequence.
-    await bindBrowserProfile(
-      database,
-      LocalProfileBindingSchema.parse({
-        version: 1,
+    // Removing a device archives its profiles without knowing whether their data is gone.
+    await database
+      .insertInto("browserProfileDeletions")
+      .values({
+        deletionId: crypto.randomUUID(),
         profileId: removedDeviceProfile,
+        bindingVersion: 1,
         deploymentId: owner.deploymentId,
         runnerId: removedRunnerId,
         storageInstanceId: crypto.randomUUID(),
         bindingId: crypto.randomUUID(),
         engine: "chromium",
-      }),
-    );
+        state: "unconfirmed",
+        deletedAt: null,
+      })
+      .execute();
 
     const archivedOpenTab = TabIdSchema.parse(`tab_${crypto.randomUUID()}`);
     const deletedCommandTab = TabIdSchema.parse(`tab_${crypto.randomUUID()}`);
@@ -1400,21 +1371,6 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
         (${ambiguousArchivedTab}, ${owner.userId}, 'page', ${owner.runnerId}, 'Ambiguous Saved', 'https://ambiguous.test/', ${ambiguousArchivedProfile}, 'Ambiguous Archived', '"person"'::jsonb, null),
         (${guestTab}, ${owner.userId}, 'page', ${owner.runnerId}, 'Guest', 'https://guest.test/', null, null, '"person"'::jsonb, null)
     `.execute(database);
-
-    // Run real device removal (`revokeRunner`): archives removedDeviceProfile with state='unconfirmed' and keeps its open saved tab.
-    // It ends what is asked of the device by the settlement 0134 adds: the column stands in for this
-    // removal alone and goes again, so 0134 still adds it below.
-    await sql`alter table requests add column settlement jsonb`.execute(database);
-    await store.revokeRunner(removedRunnerId, owner.userId, {
-      administration: {
-        requestedBy: owner.userId,
-        idempotencyKey: `revoke-${removedRunnerId}`,
-        type: "machine.revoke",
-        request: { runnerId: removedRunnerId },
-        authoritySource: { kind: "user-session", userId: owner.userId },
-      },
-    });
-    await sql`alter table requests drop column settlement`.execute(database);
 
     const beforeItems = [
       { kind: "tab", tabId: archivedOpenTab },

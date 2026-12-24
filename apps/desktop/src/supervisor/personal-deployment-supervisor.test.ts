@@ -1004,6 +1004,10 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(runner.environment.OPENSTEER_COMPUTER_USE_BRIDGE_URL).toBe(
       "ws://127.0.0.1:7788/v1/computer-use",
     );
+    // So it carries this Mac's iMessage chat as well, as a second Mac's Runner does.
+    expect(runner.environment.OPENSTEER_RUNNER_MODULES).toBe(
+      "agents,browser,integrations,messaging,shell",
+    );
     expect(runner.secretInput?.OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN).toBe("c".repeat(43));
     expect(runner.environment).not.toHaveProperty("OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN");
     expect(runner.secretEnvironment).toBeUndefined();
@@ -2921,6 +2925,12 @@ describe("PersonalDeploymentSupervisor", () => {
       },
     });
     await fixture.supervisor.start();
+    // The bridge lets each worker in by a token of its own.
+    for (const token of ["d", "e"])
+      fixture.computerUse.startForSlot.mockResolvedValueOnce({
+        token: token.repeat(43),
+        url: new URL("ws://127.0.0.1:7788/v1/computer-use"),
+      });
 
     const restarting = fixture.supervisor.restartForAgentMode();
     await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
@@ -2931,6 +2941,12 @@ describe("PersonalDeploymentSupervisor", () => {
     await expect(restarting).resolves.toBeUndefined();
     expect(specsOf(fixture, "runner")).toHaveLength(2);
     expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+    await fixture.supervisor.restartForAgentMode();
+    expect(
+      specsOf(fixture, "runner").map((spec) =>
+        spec.secretInput?.OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN?.slice(0, 1),
+      ),
+    ).toEqual(["c", "d", "e"]);
     await fixture.supervisor.stop();
   });
 

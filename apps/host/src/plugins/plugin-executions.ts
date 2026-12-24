@@ -9,6 +9,7 @@ import {
   requestTextMaxLength,
   threadAccessModeAtMost,
   type AgentOperationId,
+  type DeviceId,
   type RequestId,
   type RequestPresentation,
   type RequestResponse,
@@ -45,6 +46,7 @@ import {
 } from "../mcp/agent-caller.js";
 import {
   pluginCaller,
+  type OwnCall,
   type PluginAuthority,
   type PluginInvocationAuthority,
 } from "./plugin-authority.js";
@@ -62,12 +64,14 @@ import {
 } from "./engine-protocol.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { EngineProcess } from "./engine-process.js";
+import { pluginRunsOpen } from "./engine-storage.js";
 import type { PluginService } from "./plugin-service.js";
 import { isLocalProviderId, localToolPath, pluginNamespace } from "./provider-names.js";
 import { workspaceMcpServers } from "apps/contracts";
 import { sql, type Transaction } from "kysely";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { answeredMcpError } from "./parts/server-mcp.js";
+import { serverInstallation } from "./server-provider.js";
 import { pluginCallAnswer, pluginCallReceipt } from "./plugin-call-result.js";
 import type { PluginCallResult } from "@opensteer/protocol";
 
@@ -176,10 +180,15 @@ export class PluginExecutions {
     input: {
       readonly pluginId: string;
       readonly version?: number | undefined;
+      /** The computer whose installation answers; needed where the plugin is on several. */
+      readonly deviceId?: DeviceId | undefined;
       readonly tool: string;
       readonly input: Record<string, PluginJson>;
       readonly idempotencyKey: string;
-      /** Refuse it unless the tool is a read of a plugin that is on: nothing else runs. */
+      /**
+       * A surface reads by itself, such as a phone layout's sidebar: nobody acts, so the plugin's
+       * limits hold as they do for a schedule, and nothing it runs, at any depth, may write.
+       */
       readonly readOnly?: true | undefined;
     },
     signal?: AbortSignal,
@@ -190,10 +199,23 @@ export class PluginExecutions {
     const missing = () => hiddenTarget("That item is unavailable.", "not_found");
     const digest = (version: number) =>
       createHash("sha256")
-        .update(canonicalJson([input.pluginId, version, input.tool, input.input]))
+        .update(
+          canonicalJson([
+            input.pluginId,
+            version,
+            input.tool,
+            input.input,
+            ...(input.deviceId ? [input.deviceId] : []),
+          ]),
+        )
         .digest("hex");
     const principal =
       invocation && (await this.options.authority.invocation(userId, input.pluginId, invocation));
+    const own: OwnCall = principal
+      ? { unattended: false, readOnly: false }
+      : invocation
+        ? this.options.authority.ownCall(invocation)
+        : { unattended: input.readOnly === true, readOnly: input.readOnly === true };
     const context = principal?.context ?? { caller: pluginOwnerId, mode: "automatic" as const };
     const principalKey = principal
       ? [principal.connectionId, principal.grantRevision, principal.threadId, principal.accessMode]
@@ -223,60 +245,94 @@ export class PluginExecutions {
       if (replay) return receipt(replay);
     }
     const target = active ?? (await activeVersion());
-    const version = target?.activeVersion;
-    if (!target || !version || (input.version !== undefined && input.version !== version))
-      throw missing();
-    // A phone surface reads only a plugin that is on: an Off one says so, and nothing runs.
-    if (input.readOnly && target.access === "off")
-      return {
-        version,
-        result: {
-          status: "refused",
-          code: "plugin_off",
-          reason:
-            "This plugin isn’t set to Allow, so its tool was not called. Change it in Plugins.",
-        },
-      };
+    if (!target?.activeVersion) throw missing();
+    // A sandbox runs in the Home. Otherwise an installation answers, at the version it is on.
+    const placed =
+      target.version?.server && !target.version.sandbox && target.installations.length
+        ? serverInstallation(target.installations, input.deviceId)
+        : undefined;
+    const version = placed?.version ?? target.activeVersion;
+    if (input.version !== undefined && input.version !== version) throw missing();
+    const refused = (code: string, reason: string) => ({
+      version,
+      result: { status: "refused" as const, code, reason },
+    });
+    const pluginOff = () =>
+      refused(
+        "plugin_off",
+        "This plugin isn’t set to Allow, so its tool was not called. Change it in Plugins.",
+      );
+    // A surface reads only a plugin that is on: an Off one says so, and nothing runs.
+    if (input.readOnly && target.access === "off") return pluginOff();
     const readmit = async (tx: typeof database): Promise<void> => {
+      const readOnly = tool?.readOnly === true;
+      const current = await new PluginStore(tx).get(userId, input.pluginId);
+      const at = tool?.installationId;
+      const installation = at
+        ? current?.installations.find(({ installationId }) => installationId === at)
+        : undefined;
+      if (at && !installation) throw missing();
       if (principal)
         await this.options.authority.admitOwnTool(
           userId,
           input.pluginId,
           principal,
-          tool?.readOnly !== true,
+          !readOnly,
           tx,
           signal,
           input.tool,
+          installation,
         );
-      const current = await new PluginStore(tx).get(userId, input.pluginId);
-      if (
-        !current ||
-        (invocation && current.access === "off") ||
-        current.activeVersion !== version ||
-        current.activationGeneration !== target.activationGeneration
-      )
-        throw missing();
+      else if (own.unattended || (invocation && installation)) {
+        const { answer } = await this.options.authority.unattendedTool(
+          userId,
+          input.pluginId,
+          { name: input.tool, readOnly },
+          installation,
+          undefined,
+          tx,
+        );
+        if (answer !== "allow") throw missing();
+      } else if (invocation && current?.access === "off") throw missing();
+      const stands = placed
+        ? installation?.version === version
+        : current?.activeVersion === version &&
+          current.activationGeneration === target.activationGeneration;
+      if (!stands) throw missing();
       signal?.throwIfAborted();
     };
     const tool = await this.#resolveOwnerTool(
       userId,
       input,
-      { ...target, activeVersion: version },
+      target,
       context,
       readmit,
       principal,
+      own,
       signal,
     );
     if (!tool) throw missing();
-    if (input.readOnly && !tool.readOnly)
-      return {
-        version,
-        result: {
-          status: "refused",
-          code: "not_read_only",
-          reason: `${input.tool} is not a read tool, so it was not called. Mark it read-only (readOnly, or readOnlyHint for an MCP tool) if it only reads.`,
-        },
-      };
+    if (own.readOnly && !tool.readOnly)
+      return refused(
+        "not_read_only",
+        `${input.tool} is not a read tool, so it was not called. Mark it read-only (readOnly, or readOnlyHint for an MCP tool) if it only reads.`,
+      );
+    // The person sees this surface, so it says which of their limits kept its tool.
+    if (input.readOnly) {
+      const { answer, because } = await this.options.authority.unattendedTool(
+        userId,
+        input.pluginId,
+        { name: input.tool, readOnly: true },
+        target.installations.find(({ installationId }) => installationId === tool.installationId),
+      );
+      if (answer !== "allow")
+        return because === "tools"
+          ? refused(
+              "tool_off",
+              "This tool isn’t one of the tools allowed for this plugin, so it was not called. Change it in Plugins.",
+            )
+          : pluginOff();
+    }
     if (tool.readOnly) {
       const transientId = `owner:${randomUUID()}`;
       try {
@@ -401,11 +457,15 @@ export class PluginExecutions {
   }
   async #resolveOwnerTool(
     owner: UserId,
-    input: { pluginId: string; tool: string; input: Record<string, PluginJson> },
-    target: PluginRecord & { readonly activeVersion: number },
+    input: Pick<
+      Parameters<PluginExecutions["callOwner"]>[1],
+      "deviceId" | "input" | "pluginId" | "tool"
+    >,
+    target: PluginRecord,
     context: PluginCaller,
     authorize: (database: OpensteerStore["database"]) => Promise<void>,
     principal: PluginInvocationAuthority | undefined,
+    own: OwnCall,
     signal?: AbortSignal,
   ) {
     type BeforeSend = (
@@ -423,6 +483,7 @@ export class PluginExecutions {
       );
       if (tool?.plugin === input.pluginId && tool.version === sandbox.deploymentId) {
         return {
+          installationId: undefined,
           readOnly: tool.readOnly === true,
           call: async (id: string, beforeSend: BeforeSend | undefined, signal: AbortSignal) => {
             this.options.authority.pinOwnerCall(
@@ -431,6 +492,7 @@ export class PluginExecutions {
               input.pluginId,
               tool.version,
               principal && { ...principal, write: !tool.readOnly },
+              own,
             );
             const execution = await this.options.service.call(
               { calls: { path, input: input.input }, executionId: id },
@@ -446,17 +508,19 @@ export class PluginExecutions {
         };
       }
     }
-    // A server part answers only where its active version is placed.
-    if (!target.placement || !target.version?.server) return undefined;
+    if (!target.version?.server || !target.installations.length) return undefined;
+    const { installationId, version } = serverInstallation(target.installations, input.deviceId);
+    if (version === null) return undefined;
     const tool = await this.options.localServerTool?.(
       owner,
-      input.pluginId,
-      target.activeVersion,
+      installationId,
+      version,
       input.tool,
       principal?.subject,
     );
     if (!tool) return undefined;
     return {
+      installationId,
       readOnly: tool.readOnly,
       call: async (_id: string, beforeSend: BeforeSend | undefined, signal: AbortSignal) => ({
         kind: "mcp" as const,
@@ -1621,6 +1685,14 @@ export class PluginExecutions {
             `Plugin authority changed. ${pluginInterruptedReason}`,
           );
     await this.#reports;
+  }
+  /** Whether a call, question, approval, workflow or scheduled run of this plugin is open. */
+  async working(plugin: string): Promise<boolean> {
+    await this.#reports;
+    const ids = new Set(this.options.authority.executionsFor(plugin));
+    if (ids.size && (await this.options.records.unfinished()).some(({ id }) => ids.has(id)))
+      return true;
+    return pluginRunsOpen(this.options.store.database, plugin);
   }
   async stopAgentWork(): Promise<boolean> {
     // A submission still in its database handoff must not send to the engine.

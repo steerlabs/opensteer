@@ -513,14 +513,17 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
     const off = await installPagePlugin(host, home, "Off");
     unwrapRpcResult(
       await host.api["commands.dispatch"]({
-        type: "plugins.access.set",
-        pluginId: off,
-        access: "off",
+        type: "access.set",
+        change: { kind: "plugin", pluginId: off, source: { kind: "plugin" }, rule: "refuse" },
         idempotencyKey: randomUUID(),
       }),
     );
     expect(await refused(sampleLayout(off, "listThreads"), guide)).toBe(
       `${off} isn’t set to Allow, so its sidebar tool was not called. Change it in Plugins, then publish again.${guide}`,
+    );
+    answer = () => ({ status: "refused", code: "tool_off", reason: "Not allowed." });
+    expect(await refused(sampleLayout(plugin), guide)).toBe(
+      `${tool} isn’t one of the tools the person allows for that plugin, so it was not called. They can change it in Plugins, or you can name a tool they allow.${guide}`,
     );
     answer = () => ({ status: "refused", code: "not_read_only", reason: "Not a read." });
     expect(await refused(sampleLayout(plugin), guide)).toBe(
@@ -551,7 +554,7 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
     expect(long.length).toBeLessThan(2_000);
     expect(long).toContain(`- ${readPhoneTree(many)!.dropped[0]!}`);
     // Each publication read the tool once, as the owner, as a read, with nothing asked of it.
-    expect(sidebarCalls()).toHaveLength(5);
+    expect(sidebarCalls()).toHaveLength(6);
     for (const [owner, input] of sidebarCalls()) {
       expect(owner).toBe(ownerId);
       expect(input).toEqual({
@@ -674,9 +677,8 @@ it("serves the active interface's screens at their own origin, and ends them wit
     // The Home's own answer to the person, with its result: an Off plugin's read refused.
     unwrapRpcResult(
       await host.api["commands.dispatch"]({
-        type: "plugins.access.set",
-        pluginId: plugin,
-        access: "off",
+        type: "access.set",
+        change: { kind: "plugin", pluginId: plugin, source: { kind: "plugin" }, rule: "refuse" },
         idempotencyKey: randomUUID(),
       }),
     );

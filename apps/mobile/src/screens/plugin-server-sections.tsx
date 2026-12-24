@@ -1,24 +1,23 @@
 import {
   mutationIdempotencyKey,
   unwrapRpcResult,
+  type AppStatusTone,
   type HostClient,
   type HostSnapshot,
-  type PluginServerInstallationState,
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
-import { fixDeviceDraftText } from "@opensteer/client/settings";
 import {
+  pluginComputerRemoval,
   pluginServerRefusalText,
   pluginServerSecretsToSend,
   pluginServerView,
   type PluginServerRow,
-  type PluginServerTarget,
 } from "@opensteer/client/plugins";
 import type { DeviceId } from "@opensteer/core";
-import type { PluginServerView } from "@opensteer/protocol";
+import type { InstalledPluginView } from "@opensteer/protocol";
 import { useState, type ReactNode } from "react";
+import { useHereDeviceId } from "../computers/here-device.js";
 import { confirmDestructive } from "./confirm.js";
-import { useOpenTask } from "./open-task.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type {
   NativeSettingsRow,
@@ -28,18 +27,15 @@ import type {
 import { usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 
-const stateWords: Record<
-  PluginServerInstallationState,
-  { readonly label: string; readonly tone: NativeSettingsTone }
-> = {
-  running: { label: "Running", tone: "good" },
-  stopped: { label: "Stopped", tone: "neutral" },
-  failed: { label: "Stopped after an error", tone: "bad" },
-  offline: { label: "Its computer is offline", tone: "attention" },
+const tones: Readonly<Record<AppStatusTone, NativeSettingsTone>> = {
+  ok: "good",
+  muted: "neutral",
+  bad: "bad",
+  warn: "attention",
+  busy: "attention",
 };
 
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
-const selectRemovedDevices = (snapshot: HostSnapshot) => snapshot.removedDevices;
 
 function runWithHomeRefusal(
   action: ReturnType<typeof usePluginAction>,
@@ -57,318 +53,172 @@ function runWithHomeRefusal(
   });
 }
 
-function rowDetail(row: PluginServerRow) {
-  return row.computerName ? `On ${row.computerName}` : "On a removed computer";
-}
-
 /**
- * A plugin's server part on a phone: one row group per computer with its state, Start and Stop,
- * secrets per computer, adding/removing computers where allowed, and a task to fix it. The plugin
- * page and the other-device page both show it.
+ * The computers a plugin runs on: how it is on each, with what can be done there, and where else
+ * it can go. `choose` opens that choice, which a plugin with no computer yet needs.
  */
 export function usePluginServerSections(input: {
   readonly host: HostClient;
   readonly deploymentId: string;
-  readonly pluginId: string;
-  readonly name: string;
-  /** Null shows nothing: the plugin has no server part. */
-  readonly server: PluginServerView | null;
-  readonly version?: number | null;
-}): { readonly sections: NativeSettingsSection[]; readonly sheet: ReactNode } {
-  const { host, pluginId, name, server } = input;
-  const tasks = useOpenTask(input.deploymentId, host);
-  const run = usePluginAction(host, `server:${pluginId}`, "change its server", "changed");
-  const [editingSecrets, setEditingSecrets] = useState<{
-    readonly deviceId: DeviceId;
-    readonly computerName: string | null;
-  } | null>(null);
-  const [addingComputer, setAddingComputer] = useState(false);
-  const [saved, setSaved] = useState(false);
+  readonly plugin: InstalledPluginView["plugin"] | null;
+}): {
+  readonly sections: NativeSettingsSection[];
+  readonly sheet: ReactNode;
+  readonly choose: () => void;
+} {
+  const { host, plugin } = input;
+  const pluginId = plugin?.id ?? "";
+  const name = plugin?.name ?? "";
+  const action = usePluginAction(host, `server:${pluginId}`, "change where it runs", "changed");
+  const [secretsOn, setSecretsOn] = useState<PluginServerRow | null>(null);
+  const [placing, setPlacing] = useState(false);
   const machines = useHostSelector(host, selectMachines);
-  const removedDevices = useHostSelector(host, selectRemovedDevices);
-  if (!server) return { sections: [], sheet: null };
-
-  const view = pluginServerView({
-    server,
+  const here = useHereDeviceId(input.deploymentId);
+  const choose = () => setPlacing(true);
+  if (!plugin?.server) return { sections: [], sheet: null, choose };
+  const { placement, rows, secrets } = pluginServerView(
+    plugin.server,
     machines,
-    removedDevices,
-    version: input.version === undefined ? 1 : input.version,
-  });
-
-  const dispatchState = (
-    type: "plugins.server.start" | "plugins.server.stop",
+    here,
+    plugin.chosenVersion,
+  );
+  const busy = action.pending !== null;
+  const send = (
+    type:
+      | "plugins.server.install"
+      | "plugins.server.start"
+      | "plugins.server.stop"
+      | "plugins.server.uninstall",
     deviceId: DeviceId,
-  ) => {
-    setSaved(false);
-    runWithHomeRefusal(run, `${type}:${deviceId}`, () =>
-      host.dispatch({
+    done?: () => void,
+  ) =>
+    runWithHomeRefusal(action, `${type}:${deviceId}`, async () => {
+      await host.dispatch({
         type,
         pluginId,
         deviceId,
         idempotencyKey: mutationIdempotencyKey(`${type}:${pluginId}:${deviceId}`),
-      }),
-    );
-  };
-
-  const confirmRemove = (row: PluginServerRow) => {
-    const deviceId = row.deviceId;
-    const targetName = row.computerName ?? "this computer";
-    confirmDestructive({
-      title: `Remove from ${targetName}?`,
-      message: "Its stored data on that computer goes with it.",
-      confirm: "Remove",
-      onConfirm: () => {
-        setSaved(false);
-        runWithHomeRefusal(run, `remove:${deviceId}`, () =>
-          host.dispatch({
-            type: "plugins.server.uninstall",
-            pluginId,
-            deviceId,
-            idempotencyKey: mutationIdempotencyKey(
-              `plugins.server.uninstall:${pluginId}:${deviceId}`,
-            ),
-          }),
-        );
-      },
+      });
+      done?.();
     });
-  };
-
-  const installationRows = (row: PluginServerRow, multiple: boolean): NativeSettingsRow[] => {
-    const state = stateWords[row.state];
-    const startKey = `plugins.server.start:${row.deviceId}`;
-    const stopKey = `plugins.server.stop:${row.deviceId}`;
-    const removeKey = `remove:${row.deviceId}`;
-    return [
-      {
-        key: `state:${row.key}`,
-        kind: "status",
-        tone: state.tone,
-        label: state.label,
-        detail: rowDetail(row),
-      },
-      ...(row.lastError && row.state === "failed"
-        ? [{ key: `error:${row.key}`, kind: "text" as const, label: row.lastError }]
-        : []),
-      ...(row.controls.start
-        ? [
-            {
-              key: `start:${row.key}`,
-              kind: "button" as const,
-              label: run.pending === startKey ? "Starting…" : "Start",
-              disabled: run.pending !== null,
-              onPress: () => dispatchState("plugins.server.start", row.deviceId),
-            },
-          ]
-        : []),
-      ...(row.controls.stop
-        ? [
-            {
-              key: `stop:${row.key}`,
-              kind: "button" as const,
-              label: run.pending === stopKey ? "Stopping…" : "Stop",
-              disabled: run.pending !== null,
-              onPress: () => dispatchState("plugins.server.stop", row.deviceId),
-            },
-          ]
-        : []),
-      ...(view.secretsMode === "per-row"
-        ? [
-            {
-              key: `secrets:${row.key}`,
-              kind: "button" as const,
-              label: "Change secrets",
-              detail: `${server.secretCount} ${server.secretCount === 1 ? "secret" : "secrets"}`,
-              opens: true,
-              disabled: run.pending !== null,
-              onPress: () => {
-                setSaved(false);
-                setEditingSecrets({ deviceId: row.deviceId, computerName: row.computerName });
-              },
-            },
-          ]
-        : []),
-      ...(row.canRemove
-        ? [
-            {
-              key: `remove:${row.key}`,
-              kind: "button" as const,
-              label:
-                run.pending === removeKey
-                  ? "Removing…"
-                  : multiple
-                    ? "Remove"
-                    : row.computerName
-                      ? `Remove from ${row.computerName}`
-                      : "Remove",
-              destructive: true,
-              disabled: run.pending !== null,
-              onPress: () => confirmRemove(row),
-            },
-          ]
-        : []),
-    ];
-  };
-
-  // Mobile only offers adding for multi-installation servers; moving single-computer servers stays out of scope.
-  const canAdd = view.placement?.mode === "add" ? view.placement : null;
-  const trailingRows: NativeSettingsRow[] = [
-    ...(view.secretsMode === "single" && view.singleSecretsDeviceId
-      ? [
-          {
-            key: "secrets",
-            kind: "button" as const,
-            label: "Change secrets",
-            detail: `${server.secretCount} ${server.secretCount === 1 ? "secret" : "secrets"}`,
-            opens: true,
-            disabled: run.pending !== null,
-            onPress: () => {
-              setSaved(false);
-              setEditingSecrets({ deviceId: view.singleSecretsDeviceId!, computerName: null });
-            },
-          },
-        ]
-      : []),
-    ...(canAdd
-      ? [
-          {
-            key: "add-computer",
-            kind: "button" as const,
-            label: view.rows.length === 0 ? "Add to a computer" : "Add to another computer",
-            opens: true,
-            disabled: run.pending !== null,
-            onPress: () => {
-              setSaved(false);
-              setAddingComputer(true);
-            },
-          },
-        ]
-      : []),
+  const button = (
+    row: PluginServerRow,
+    label: string,
+    onPress: () => void,
+    destructive = false,
+  ): NativeSettingsRow => ({
+    key: `${row.key}:${label}`,
+    kind: "button",
+    // Several computers each have their own, so the button names its computer.
+    label: rows.length > 1 ? `${label} on ${row.name}` : label,
+    disabled: busy,
+    ...(destructive ? { destructive } : {}),
+    onPress,
+  });
+  const sections: NativeSettingsSection[] = [
     {
-      key: "fix",
-      kind: "button",
-      label: "Not working? Ask an agent to fix it",
-      onPress: () => void tasks.openNewTask(fixDeviceDraftText({ name, pluginId })),
+      key: "computers",
+      title: "Computers",
+      rows: [
+        ...rows.flatMap((row): NativeSettingsRow[] => [
+          {
+            key: row.key,
+            kind: "status",
+            tone: tones[row.status.tone],
+            label: row.name,
+            detail: [row.status.label, row.behind, row.lastError].filter(Boolean).join(" · "),
+          },
+          ...(row.controls.start
+            ? [button(row, "Start", () => send("plugins.server.start", row.deviceId))]
+            : []),
+          ...(row.controls.stop
+            ? [button(row, "Stop", () => send("plugins.server.stop", row.deviceId))]
+            : []),
+          ...(secrets ? [button(row, "Edit secrets", () => setSecretsOn(row))] : []),
+          ...(row.canRemove
+            ? [
+                {
+                  key: `${row.key}:remove`,
+                  kind: "button" as const,
+                  label: `Remove from ${row.name}`,
+                  destructive: true,
+                  disabled: busy,
+                  onPress: () => {
+                    const removal = pluginComputerRemoval(name, row.place);
+                    confirmDestructive({
+                      title: removal.title,
+                      message: removal.lines.join(" "),
+                      confirm: removal.confirm,
+                      onConfirm: () => send("plugins.server.uninstall", row.deviceId),
+                    });
+                  },
+                },
+              ]
+            : []),
+        ]),
+        ...(placement
+          ? [
+              {
+                key: "place",
+                kind: "button" as const,
+                label: placement.label,
+                opens: true,
+                disabled: busy,
+                onPress: choose,
+              },
+            ]
+          : []),
+      ],
+      ...(action.footer ? { footer: action.footer } : {}),
     },
   ];
-
-  const footer = run.footer ? run.footer : saved ? { text: "Secrets changed" } : undefined;
-  const sections: NativeSettingsSection[] =
-    view.rows.length <= 1
-      ? [
-          {
-            key: "server",
-            title: "Server",
-            rows: [
-              ...(view.rows.length === 1
-                ? installationRows(view.rows[0]!, false)
-                : [
-                    {
-                      key: "state",
-                      kind: "status" as const,
-                      tone: "neutral" as const,
-                      label: "Stopped",
-                      detail: "No computer chosen",
-                    },
-                  ]),
-              ...trailingRows,
-            ],
-            ...(footer ? { footer } : {}),
-          },
-        ]
-      : [
-          ...view.rows.map((row, index) => ({
-            key: `server:${row.key}`,
-            title: index === 0 ? "Server" : "",
-            rows: installationRows(row, true),
-          })),
-          {
-            key: "server-actions",
-            title: "",
-            rows: trailingRows,
-            ...(footer ? { footer } : {}),
-          },
-        ];
-
   return {
+    choose,
     sections,
-    sheet: editingSecrets ? (
+    sheet: secretsOn ? (
       <ServerSecrets
-        computerName={editingSecrets.computerName}
-        deviceId={editingSecrets.deviceId}
+        computerName={secretsOn.name}
+        deviceId={secretsOn.deviceId}
         host={host}
         name={name}
-        onClose={() => setEditingSecrets(null)}
-        onSaved={() => {
-          setEditingSecrets(null);
-          setSaved(true);
-        }}
+        onClose={() => setSecretsOn(null)}
         pluginId={pluginId}
       />
-    ) : addingComputer && canAdd ? (
-      <AddComputerSheet
-        host={host}
-        onAdded={() => setAddingComputer(false)}
-        onClose={() => setAddingComputer(false)}
-        pluginId={pluginId}
-        targets={canAdd.targets}
+    ) : placing && placement ? (
+      <NativeSettingsPage
+        sheet={{
+          title: placement.label,
+          onClose: () => {
+            if (!busy) setPlacing(false);
+          },
+        }}
+        sections={[
+          {
+            key: "computers",
+            title: "Choose a computer",
+            rows: placement.targets.map((target) => ({
+              key: target.deviceId,
+              kind: "button" as const,
+              label: target.name,
+              ...(target.away ? { detail: target.away } : {}),
+              disabled: busy,
+              onPress: () =>
+                send("plugins.server.install", target.deviceId, () => setPlacing(false)),
+            })),
+            ...(action.footer ? { footer: action.footer } : {}),
+          },
+        ]}
       />
     ) : null,
   };
 }
 
-function AddComputerSheet(props: {
-  host: HostClient;
-  onAdded: () => void;
-  onClose: () => void;
-  pluginId: string;
-  targets: readonly PluginServerTarget[];
-}) {
-  const { host, pluginId, targets } = props;
-  const add = usePluginAction(host, `server-install:${pluginId}`, "add to this computer", "added");
-  return (
-    <NativeSettingsPage
-      sheet={{
-        title: "Add to a computer",
-        onClose: () => {
-          if (add.pending === null) props.onClose();
-        },
-      }}
-      sections={[
-        {
-          key: "computers",
-          title: "Choose a computer",
-          rows: targets.map((target) => ({
-            key: target.id,
-            kind: "button" as const,
-            label: add.pending === target.id ? `Adding to ${target.name}…` : target.name,
-            disabled: add.pending !== null,
-            onPress: () =>
-              runWithHomeRefusal(add, target.id, async () => {
-                await host.dispatch({
-                  type: "plugins.server.install",
-                  pluginId,
-                  deviceId: target.id,
-                  idempotencyKey: mutationIdempotencyKey(
-                    `plugins.server.install:${pluginId}:${target.id}`,
-                  ),
-                });
-                props.onAdded();
-              }),
-          })),
-          ...(add.footer ? { footer: add.footer } : {}),
-        },
-      ]}
-    />
-  );
-}
-
 function ServerSecrets(props: {
-  computerName: string | null;
+  computerName: string;
   deviceId: DeviceId;
   host: HostClient;
   name: string;
   onClose: () => void;
-  onSaved: () => void;
   pluginId: string;
 }) {
   const { host, pluginId, deviceId } = props;
@@ -394,9 +244,7 @@ function ServerSecrets(props: {
   return (
     <NativeSettingsPage
       sheet={{
-        title: props.computerName
-          ? `${props.name}’s secrets · ${props.computerName}`
-          : `${props.name}’s secrets`,
+        title: `Secrets on ${props.computerName}`,
         onClose: () => {
           if (save.pending === null) props.onClose();
         },
@@ -437,8 +285,7 @@ function ServerSecrets(props: {
                           `plugins.server.secrets.set:${pluginId}:${deviceId}`,
                         ),
                       });
-                      setValues({});
-                      props.onSaved();
+                      props.onClose();
                     });
                   },
                 },

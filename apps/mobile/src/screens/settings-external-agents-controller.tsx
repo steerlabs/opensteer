@@ -1,7 +1,7 @@
 import {
   accessCopy as words,
+  agentAccessOptions,
   agentAccessView,
-  connectionGrant,
   draftFromGrant,
 } from "@opensteer/client/access";
 import { detail, useAccessRead } from "./access-settings.js";
@@ -27,7 +27,7 @@ import { useMobileState } from "../ui/mobile-client-context.js";
 import { rosterAgentRow } from "./agent-row-model.js";
 import { useConnectAgentFlow } from "./connect-agent-flow.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
-import { NativeSettingsPage } from "./native-settings-page.js";
+import { HostSettingsPage } from "./host-settings-page.js";
 import { readGateSections } from "./read-gate-sections.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
@@ -44,14 +44,14 @@ export type { ConnectPicked, ConnectTokenForm } from "./connect-agent-flow.js";
 export function ExternalAgentsSettingsController(): ReactNode {
   const { selection } = useMobileState();
   // The page is drawn only for an attached Home (`settings-home.tsx`).
-  if (selection.hostClient === null) return null;
+  if (selection.hostClient === null || selection.deploymentId === null) return null;
   return (
     <ExternalAgentsSettings deploymentId={selection.deploymentId} host={selection.hostClient} />
   );
 }
 
 function ExternalAgentsSettings(props: {
-  readonly deploymentId: string | null;
+  readonly deploymentId: string;
   readonly host: HostClient;
 }): ReactNode {
   const navigation = useNavigation();
@@ -59,10 +59,10 @@ function ExternalAgentsSettings(props: {
   const flow = useConnectAgentFlow({
     host,
     onReview: (requestId) => {
-      if (deploymentId) navigation.navigate("AgentAuthorization", { deploymentId, requestId });
+      navigation.navigate("AgentAuthorization", { deploymentId, requestId });
     },
     onAccount: () => {
-      if (deploymentId) navigation.navigate("SettingsAccount", { deploymentId });
+      navigation.navigate("SettingsAccount", { deploymentId });
     },
   });
   const { agents, connections, connectDisabled, openAccount, readFailed, reach, remote, signIns } =
@@ -82,7 +82,12 @@ function ExternalAgentsSettings(props: {
   };
   const view = connectedAgentsView(connections ?? [], names, agents.revoked);
   const open = (row: ConnectedAgentRow) => {
-    if (deploymentId) navigation.navigate("ConnectedAgent", { deploymentId, connectionId: row.id });
+    // What it asks is answered in its view.
+    const asks = lines.get(row.id)?.state === "asking";
+    navigation.navigate(asks ? "AgentView" : "ConnectedAgent", {
+      deploymentId,
+      connectionId: row.id,
+    });
   };
   const now = new Date();
   const agentRows = (rows: readonly ConnectedAgentRow[]) =>
@@ -97,9 +102,9 @@ function ExternalAgentsSettings(props: {
         !row.connection.bridge && access.view && row.phase === "active"
           ? agentAccessView(
               access.view,
-              draftFromGrant(connectionGrant(row.connection)),
+              draftFromGrant(row.connection.grant),
               row.connection.accessMode,
-              { apps: [], profiles: [] },
+              agentAccessOptions(host.getSnapshot()),
             )
           : null;
       return {
@@ -147,11 +152,7 @@ function ExternalAgentsSettings(props: {
           onPress: flow.openConnect,
         },
       ],
-      ...(access.available
-        ? { footer: { text: empty ? words.noAgents : words.agentsNote } }
-        : empty
-          ? { footer: { text: agentWords("agents.connect.hero") } }
-          : {}),
+      footer: { text: empty ? words.noAgents : words.agentsNote },
     },
   ];
   if (access.failed) sections.push(...access.status);
@@ -233,7 +234,10 @@ function ExternalAgentsSettings(props: {
     });
   return (
     <>
-      <NativeSettingsPage
+      <HostSettingsPage
+        deploymentId={deploymentId}
+        host={host}
+        read={connections !== null}
         sections={readGateSections(sections, {
           failed: readFailed,
           retry: {

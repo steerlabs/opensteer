@@ -81,7 +81,7 @@ vi.mock("./deployment-gate.js", () => ({
 }));
 vi.mock("./use-plugin-read.js", () => ({ usePluginRead: () => ({}) }));
 
-const { ConnectWindow } = await import("./plugin-connect.js");
+const { ConnectWindow, typingOffset } = await import("./plugin-connect.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -193,7 +193,7 @@ const screens: Readonly<Record<string, PluginConnectView>> = {
     screen: "app-codes",
     title: "Paste two codes from Spotify",
     step: 2,
-    text: "They're on your new app's page.",
+    text: "They're on your app's page.",
     fields: [
       { ...field, key: "id", label: "Client ID" },
       { ...field, key: "secret", label: "Client secret", secret: true },
@@ -217,11 +217,20 @@ const screens: Readonly<Record<string, PluginConnectView>> = {
   },
 };
 
-async function draw(phone: LayoutPhone, fontScale: number, view: PluginConnectView) {
+async function draw(
+  phone: LayoutPhone,
+  fontScale: number,
+  view: PluginConnectView,
+  /** How much of the screen the keyboard stands over, less the rest the foot leaves under it. */
+  covered = 0,
+) {
   // The bar stands over the screen, so its safe area starts below it.
   geometry.insets = { ...phone.insets, top: 0 };
   geometry.header = phone.header;
-  const window = { height: phone.window.height - phone.header, width: phone.window.width };
+  const window = {
+    height: phone.window.height - phone.header - covered,
+    width: phone.window.width,
+  };
   geometry.frame = window;
   Object.assign(layoutWindow, phone.window, { fontScale });
   const container = document.createElement("div");
@@ -300,6 +309,37 @@ for (const phone of phones)
           links: [{ label: "A", press }],
         });
         expect(oneWay.button).toEqual(places[2]);
+      });
+
+    if (upright)
+      it("keeps the field typed in, and the next, over the button while the keyboard is up", async () => {
+        const keyboard = phone.window.height < 700 ? 260 : 336;
+        const { container, frames } = await draw(
+          phone,
+          1,
+          screens["codes"]!,
+          keyboard - phone.insets.bottom,
+        );
+        const [id, secret] = [...container.querySelectorAll('[data-rn="TextInput"]')].map((input) =>
+          frames.frame(input),
+        );
+        const content = container.querySelector('[data-rn="ScrollContent"]')!;
+        const [box, room] = [frames.frame(content), frames.frame(content.parentElement!)];
+        const label = frames.frame(textElement(container, "Client ID"));
+        const seen = (top: number, end: number) => {
+          const y = typingOffset(top - box.y, end - box.y, room.height);
+          return { above: box.y + y, below: box.y + y + room.height };
+        };
+        const [first, last] = [
+          seen(label.y, secret!.y + secret!.height),
+          seen(frames.frame(textElement(container, "Client secret")).y, secret!.y + secret!.height),
+        ];
+        // Typing the ID: all of it, and the secret under it where the phone has room for both.
+        expect(label.y).toBeGreaterThanOrEqual(first.above);
+        expect(id!.y + id!.height).toBeLessThanOrEqual(first.below);
+        if (secret!.y + secret!.height - label.y <= room.height)
+          expect(secret!.y + secret!.height).toBeLessThanOrEqual(first.below);
+        expect(secret!.y + secret!.height).toBeLessThanOrEqual(last.below);
       });
 
     it("draws a site on one line where it fits", async () => {

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RunnerIdSchema } from "@opensteer/core";
-import { agentPhoneAccessibilityService, androidPhoneDefinitionId } from "@opensteer/protocol";
+import { agentPhoneAccessibilityService } from "@opensteer/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { z } from "zod";
@@ -29,6 +29,7 @@ import {
   type AgentPhoneOwner,
   type AndroidDevice,
   type TlsFrontDoor,
+  phoneScreen,
 } from "./agent-phone-device.test-support.js";
 import { startPhoneBaseline } from "./agent-phone-baseline.test-support.js";
 import { buildPhoneUpdateFixtures, tapSystemUpdate } from "./agent-phone-update.test-support.js";
@@ -299,27 +300,16 @@ describe.skipIf(!enabled)(`Agent Phone actual baseline cutover on API ${api}`, (
           cleanup.push({ name: "current-host", close: () => current.close() });
           await current.listen();
         });
-        const integrations = async () =>
-          (
-            await testRpcData(owner.origin, "integrations.get", {}, { headers: owner.ownerHeaders })
-          ).connections.filter(
-            (row) =>
-              row.definitionId === androidPhoneDefinitionId &&
-              row.computer?.runnerId === runnerId &&
-              row.status !== "revoked",
-          );
         const accessPreserved = async () => {
-          const connections = await integrations();
+          const screen = await phoneScreen(owner, runnerId);
           if (decision === "deny")
-            expect(connections, "declined baseline never gains a connection").toEqual([]);
-          else {
-            expect(connections).toHaveLength(1);
-            expect(connections[0]).toMatchObject({
-              id: before.connection!.id,
-              computer: { access: before.connection!.computer.access },
+            expect(screen.own, "declined baseline never gains the screen").not.toBe("allow");
+          else
+            expect(screen).toMatchObject({
+              own: "allow",
+              access: before.connection!.computer.access,
             });
-          }
-          return connections;
+          return screen;
         };
         await phase("migration-preserves-the-owner-access-decision", accessPreserved);
         // Android never rebinds an accessibility service whose process it saw

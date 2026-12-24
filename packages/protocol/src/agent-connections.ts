@@ -146,8 +146,8 @@ export const AgentConnectionSchema = z.object({
   /** Self-asserted by the client; shown as what it says it is. */
   clientName: z.string().min(1).max(100),
   accessMode: ThreadAccessModeSchema,
-  grant: AgentGrantViewSchema.optional(),
-  grantRevision: z.number().int().min(1).optional(),
+  grant: AgentGrantViewSchema,
+  grantRevision: z.number().int().min(1),
   consentVersion: z.number().int().min(1).optional(),
   /** What the Home can prove about the client: its registration and the consented redirect. */
   client: z
@@ -159,9 +159,9 @@ export const AgentConnectionSchema = z.object({
   /**
    * Where it stands. A state from a newer Home is kept as it was said, so the row reads as
    * unknown (`connectedAgentPhase`), never as active or ended, and the rest of the list still
-   * reads; nothing here may turn it into undefined, which means active.
+   * reads.
    */
-  state: z.union([AgentConnectionStateSchema, z.string().min(1).max(64)]).optional(),
+  state: z.union([AgentConnectionStateSchema, z.string().min(1).max(64)]),
   /** Contact was lost with work in its lineage mid-effect while it was being stopped. */
   lastActionUncertain: z.boolean().optional(),
   /** What to check: the Device, the task or tool, and when contact was lost. */
@@ -234,7 +234,6 @@ export const AgentConnectionListingSchema = AgentConnectionSchema.extend({
 });
 export type AgentConnectionListing = z.infer<typeof AgentConnectionListingSchema>;
 export const AgentConnectionConsentSchema = z.object({
-  grantsAvailable: z.literal(true).optional(),
   requestId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   clientName: z.string().min(1).max(100),
   redirectUri: z.url(),

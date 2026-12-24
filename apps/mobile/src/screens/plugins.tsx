@@ -1,22 +1,23 @@
-import { accessCopy as words } from "@opensteer/client/access";
-import { note, useAccessRead, useOpenAccess } from "./access-settings.js";
-import { pluginListSection } from "./plugin-access-sections.js";
+import { accessCopy, openDevice } from "@opensteer/client/access";
 import {
+  computersOff,
+  macAppsNote,
+  macAppsNoteKey,
   installPlugin,
-  pluginCatalogInstalled,
   pluginCatalogListView,
   pluginCatalogReader,
   subscribePluginCatalogInvalidation,
   pluginEngineNotice,
-  pluginInstalledGroups,
-  pluginServerCountLabel,
-  agentHomeSkills,
-  pluginStatusView,
+  pluginInstallView,
+  pluginView,
+  readSkills,
+  setSkillEnabled,
   type PluginCatalogEntryView,
   type PluginTone,
 } from "@opensteer/client/plugins";
 import {
   useDebouncedValue,
+  useHostSelector,
   usePagedList,
   usePluginEngine,
   usePluginsList,
@@ -24,22 +25,28 @@ import {
 import {
   isHostRefusal,
   mutationIdempotencyKey,
-  unwrapRpcResult,
   type HostClient,
+  type HostSnapshot,
 } from "@opensteer/client/host";
+import { DeviceIdSchema } from "@opensteer/core";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { feedbackActions, presentClientIssue } from "@opensteer/client/feedback";
+import { headerActions } from "../navigation-header.js";
 import { settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { ActionLineValue } from "../ui/action-line.js";
-import { confirm } from "./confirm.js";
+import { useHereDeviceId } from "../computers/here-device.js";
+import { accessLink, detail, note, useOpenAccess } from "./access-settings.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { HostSettingsPage } from "./host-settings-page.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type {
   NativeSettingsRow,
   NativeSettingsSection,
   NativeSettingsTone,
 } from "./native-settings-page.types.js";
+import { useNoteRead } from "../ui/use-note-read.js";
+import { SearchPageGate } from "./search-page-gate.js";
 import { usePluginRead } from "./use-plugin-read.js";
 
 type Params = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -112,212 +119,185 @@ export function engineSection(
     : null;
 }
 
-/**
- * Settings → Plugins on a phone: every plugin, whether it has a page, a server or neither. Opening
- * it is one read of the installed list's first page; the catalog loads only when opened.
- */
-export function PluginsScreen({ route }: Params): ReactNode {
-  const host = useAttachedHost(route.params.deploymentId);
+/** Settings → Plugins: every installed plugin, or those on one computer, as its page links to them. */
+export function PluginsScreen({
+  route,
+}: StaticScreenProps<{ readonly deploymentId: string; readonly deviceId?: string }>): ReactNode {
+  const { deploymentId, deviceId } = route.params;
+  const host = useAttachedHost(deploymentId);
   return host ? (
-    <Plugins deploymentId={route.params.deploymentId} host={host} key={route.params.deploymentId} />
+    <Plugins
+      deploymentId={deploymentId}
+      deviceId={deviceId}
+      host={host}
+      key={`${deploymentId}:${deviceId ?? ""}`}
+    />
   ) : (
-    <DeploymentGate deploymentId={route.params.deploymentId} />
+    <DeploymentGate deploymentId={deploymentId} />
   );
 }
 
-function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
+const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+
+function Plugins(props: {
+  readonly deploymentId: string;
+  readonly deviceId: string | undefined;
+  readonly host: HostClient;
+}) {
+  const { deploymentId, host } = props;
   const navigation = useNavigation();
-  const openInstalled = useOpenInstalled(deploymentId);
-  // Every plugin, whether it has a page, a server or neither.
-  const { list, state: read } = usePluginsList(host);
-  const access = useAccessRead(host);
-  const openAccess = useOpenAccess(deploymentId);
-  const loaded = read.engine !== null;
+  const deviceId = DeviceIdSchema.safeParse(props.deviceId).data;
+  const machines = useHostSelector(host, selectMachines);
+  const device = machines.find(({ id }) => id === deviceId);
+  const off = computersOff(machines);
+  const open = useOpenAccess(deploymentId);
+  const here = useHereDeviceId(deploymentId);
+  const { list, state: read } = usePluginsList(host, deviceId ? { deviceId } : {});
   const engine = usePluginEngine(host, read.engine);
-  const [adding, setAdding] = useState(false);
-  const sections: NativeSettingsSection[] = [];
+  const said = useNoteRead(macAppsNoteKey(deploymentId));
+  const title = device ? `Plugins on ${device.name}` : "Plugins";
+  const add = useCallback(
+    () => navigation.navigate("PluginCatalog", { deploymentId }),
+    [deploymentId, navigation],
+  );
+  useLayoutEffect(
+    () =>
+      navigation.setOptions({
+        title,
+        ...headerActions({ right: { icon: "plus", label: "Add a plugin", onPress: add } }),
+      }),
+    [add, navigation, title],
+  );
   const notice = engineSection(engine);
-  if (notice) sections.push(notice);
-  if (read.error && !loaded)
+  const { plugins } = read;
+  const sections: NativeSettingsSection[] = notice ? [notice] : [];
+  if (device && deviceId && off.has(device.id))
     sections.push({
-      key: "error",
-      title: "Plugins",
+      key: "off",
+      title: "",
+      rows: [accessLink(openDevice({ deviceId, name: device.name }), open)],
+      footer: { text: accessCopy.sourceOff(device.name) },
+    });
+  const macApps =
+    plugins && said.read === false ? macAppsNote(plugins, { hereId: here, off, deviceId }) : null;
+  if (macApps)
+    sections.push({
+      key: "mac-apps",
+      title: "",
       rows: [
-        { key: "error", kind: "status", tone: "bad", label: read.error },
-        {
-          key: "retry",
-          kind: "button",
-          label: "Try again",
-          onPress: () => void list.reload(),
-        },
+        { key: "mac-apps", kind: "text", label: macApps.text },
+        { key: "dismiss", kind: "button", label: "Dismiss", onPress: said.mark },
       ],
     });
-  const listed = new Set(access.view?.plugins.map((p) => p.pluginId));
-  const plugins = read.plugins?.filter((p) => !listed.has(p.id)) ?? null;
-  if (access.available) {
-    sections.push(note("intro", words.pluginsNote), ...access.status);
-    if (access.view?.plugins.length) {
-      const group = pluginListSection(access.view, openAccess);
-      const byId = new Map(read.plugins?.map((p) => [p.id, p]));
-      sections.push({
-        ...group,
-        rows: group.rows.map((row) => {
-          const installed = byId.get(row.key);
-          if (!installed || row.kind !== "button") return row;
-          return {
-            ...row,
-            mark: {
-              definitionId: installed.slug,
-              name: installed.name,
-              plugin: { hostClient: host, iconRef: installed.iconRef },
-            },
-            detail: [
-              row.detail,
-              installed.status === "ready" ? null : pluginStatusView(installed).label,
-              installed.hasPage ? "Page" : null,
-              installed.server ? "Server" : null,
-              installed.author === "agent" ? "Written by an agent" : null,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          };
-        }),
-      });
-    }
-  }
-  if ((!loaded && !read.error) || (loaded && plugins === null && engine?.status !== "unavailable"))
+  if (read.error)
     sections.push({
-      key: "loading",
-      title: "Plugins",
-      rows: [{ key: "loading", kind: "text", label: "Loading plugins…" }],
+      key: "error",
+      title: "",
+      rows: [],
+      footer: {
+        text: read.error,
+        tone: "danger",
+        link: { label: feedbackActions.tryAgain, onPress: () => void list.reload() },
+      },
     });
-  else if (plugins?.length === 0 && (!access.available || access.view?.plugins.length === 0))
+  if (plugins === null) {
+    if (!read.error && engine?.status !== "unavailable")
+      sections.push({
+        key: "loading",
+        title: "",
+        rows: [0, 1, 2].map((index) => ({
+          key: String(index),
+          kind: "placeholder",
+          label: "Loading plugins",
+        })),
+      });
+  } else if (plugins.length === 0)
     sections.push({
       key: "empty",
-      title: "Plugins",
+      title: "",
       rows: [
         {
           key: "empty",
           kind: "text",
-          label: "No plugins yet",
+          label: device ? `No plugins on ${device.name}` : "No plugins yet",
           detail: "Add one from the catalog, or ask your agent to build one for you.",
         },
+        { key: "catalog", kind: "button", label: "Add a plugin", symbol: "plus", onPress: add },
       ],
     });
-  for (const group of pluginInstalledGroups(
-    access.available && !access.view && !access.failed ? [] : (plugins ?? []),
-  ))
+  else
     sections.push({
-      key: group.id,
-      title: group.title,
-      rows: group.plugins.map((plugin) => {
-        const status = pluginStatusView(plugin);
-        return {
-          key: plugin.id,
-          kind: "button",
-          label: plugin.name,
-          detail: [
-            access.available && plugin.status === "ready" ? words.missing : status.label,
-            plugin.hasPage ? "Page" : null,
-            plugin.server ? (pluginServerCountLabel(plugin.server) ?? "Server") : null,
-            plugin.author === "agent" ? "Written by an agent" : null,
-          ]
-            .filter(Boolean)
-            .join(" · "),
-          opens: true,
-          mark: {
-            definitionId: plugin.slug,
-            name: plugin.name,
-            plugin: { hostClient: host, iconRef: plugin.iconRef },
-          },
-          onPress: () => navigation.navigate("PluginDetail", { deploymentId, pluginId: plugin.id }),
-        } satisfies NativeSettingsRow;
-      }),
+      key: "installed",
+      title: "",
+      rows: [
+        ...plugins.map((plugin): NativeSettingsRow => {
+          const view = pluginView(plugin, { hereId: here, off, deviceId });
+          return {
+            key: plugin.id,
+            kind: "button",
+            label: view.title,
+            detail: detail(view.summary.label, view.description ?? view.facts[0]),
+            ...(view.summary.tone === "attention" || view.summary.tone === "error"
+              ? { tone: "attention" }
+              : {}),
+            opens: true,
+            mark: {
+              definitionId: view.icon,
+              name: view.title,
+              plugin: { hostClient: host, iconRef: plugin.iconRef },
+            },
+            onPress: () =>
+              navigation.navigate("PluginDetail", { deploymentId, pluginId: plugin.id }),
+          };
+        }),
+        ...(read.cursor
+          ? [
+              {
+                key: "more",
+                kind: "button" as const,
+                label: read.loadingMore ? "Loading…" : "Show more plugins",
+                disabled: read.loadingMore,
+                onPress: () => void list.more(),
+              },
+            ]
+          : []),
+      ],
+      ...(read.moreError
+        ? { footer: { text: presentClientIssue(read.moreError).title, tone: "danger" as const } }
+        : {}),
     });
-  if (read.cursor)
+  if (!deviceId)
     sections.push({
-      key: "more",
+      key: "agent",
       title: "",
       rows: [
         {
-          key: "more",
+          key: "accounts",
           kind: "button",
-          label: read.loadingMore ? "Loading…" : "Show more plugins",
-          disabled: read.loadingMore,
-          onPress: () => void list.more(),
+          label: "Connected accounts",
+          detail: "The sign-ins and keys your plugins use",
+          opens: true,
+          symbol: "key",
+          onPress: () => navigation.navigate("PluginAccounts", { deploymentId }),
+        },
+        {
+          key: "skills",
+          kind: "button",
+          label: "Skills",
+          detail: "Instructions your agent keeps in its folder",
+          opens: true,
+          symbol: "doc.text",
+          onPress: () => navigation.navigate("PluginSkills", { deploymentId }),
         },
       ],
-      ...(read.moreError
-        ? {
-            footer: {
-              text: presentClientIssue(read.moreError).title,
-              tone: "danger" as const,
-            },
-          }
-        : {}),
     });
-  sections.push({
-    key: "add",
-    title: "Add more",
-    rows: [
-      {
-        key: "catalog",
-        kind: "button",
-        label: "Browse the catalog",
-        detail: "Hundreds of services, ready to connect",
-        opens: true,
-        symbol: "magnifyingglass",
-        onPress: () => navigation.navigate("PluginCatalog", { deploymentId }),
-      },
-      {
-        key: "address",
-        kind: "button",
-        label: "Install from an address",
-        detail: "An MCP server, OpenAPI document or GraphQL API",
-        opens: true,
-        symbol: "link",
-        onPress: () => setAdding(true),
-      },
-    ],
-  });
-  sections.push({
-    key: "agent",
-    title: "Accounts and skills",
-    rows: [
-      {
-        key: "accounts",
-        kind: "button",
-        label: "Connected accounts",
-        detail: "The sign-ins and keys your plugins use, and removing them",
-        opens: true,
-        symbol: "key",
-        onPress: () => navigation.navigate("PluginAccounts", { deploymentId }),
-      },
-      {
-        key: "skills",
-        kind: "button",
-        label: "Skills in Agent home",
-        detail: "Turn the skills in your agent's folder on or off",
-        opens: true,
-        symbol: "doc.text",
-        onPress: () => navigation.navigate("PluginSkills", { deploymentId }),
-      },
-    ],
-  });
   return (
-    <>
-      <NativeSettingsPage sections={sections} />
-      {adding ? (
-        <InstallFromAddress
-          host={host}
-          onClose={() => setAdding(false)}
-          onInstalled={(installed) => {
-            setAdding(false);
-            openInstalled(installed);
-          }}
-        />
-      ) : null}
-    </>
+    <HostSettingsPage
+      deploymentId={deploymentId}
+      host={host}
+      read={plugins !== null}
+      sections={sections}
+    />
   );
 }
 
@@ -330,6 +310,7 @@ const addressKinds = [
 function InstallFromAddress(props: {
   host: HostClient;
   onClose: () => void;
+  onGone: (() => void) | undefined;
   onInstalled: (installed: Installed) => void;
 }) {
   const [kind, setKind] = useState<(typeof addressKinds)[number]["value"]>("mcp");
@@ -337,9 +318,10 @@ function InstallFromAddress(props: {
   const [name, setName] = useState("");
   const action = usePluginAction(props.host, "install-folder", "install this plugin", "installed");
   const valid = /^https?:\/\/\S+$/u.test(url.trim()) && name.trim().length > 0;
+  const busy = action.pending !== null || !!props.onGone;
   return (
     <NativeSettingsPage
-      sheet={{ title: "Install from an address", onClose: props.onClose }}
+      sheet={{ title: "Add by address", onClose: props.onClose, onGone: props.onGone }}
       sections={[
         {
           key: "what",
@@ -353,7 +335,14 @@ function InstallFromAddress(props: {
               choices: addressKinds,
               onChange: (value) => setKind(value as typeof kind),
             },
-            { key: "url", kind: "input", label: "Address", value: url, onChange: setUrl },
+            {
+              key: "url",
+              kind: "input",
+              label: "Address",
+              verbatim: true,
+              value: url,
+              onChange: setUrl,
+            },
             {
               key: "name",
               kind: "input",
@@ -363,7 +352,7 @@ function InstallFromAddress(props: {
             },
           ],
           footer: action.footer ?? {
-            text: "Opensteer generates the plugin's code from the address. Nobody reviews that code, so it's listed as written by an agent.",
+            text: "Opensteer makes the plugin from the address. Nobody reviews it, so add only one you trust.",
           },
         },
         {
@@ -373,8 +362,8 @@ function InstallFromAddress(props: {
             {
               key: "install",
               kind: "primary",
-              label: action.pending ? "Installing…" : "Install",
-              disabled: !valid || action.pending !== null,
+              label: busy ? "Installing…" : "Install",
+              disabled: !valid || busy,
               onPress: () =>
                 action.run("install", async () => {
                   const result = await installPlugin(props.host, {
@@ -412,51 +401,43 @@ export function PluginCatalogScreen({ route }: Params): ReactNode {
   return host ? (
     <Catalog deploymentId={route.params.deploymentId} host={host} />
   ) : (
-    <DeploymentGate deploymentId={route.params.deploymentId} />
+    <SearchPageGate deploymentId={route.params.deploymentId} />
   );
 }
 
 function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
+  const navigation = useNavigation();
   const openInstalled = useOpenInstalled(deploymentId);
   const [query, setQuery] = useState("");
   // Each pause in typing is one read of the Host, not each keystroke.
   const search = useDebouncedValue(query.trim());
-  const installed = usePluginsList(host).state;
-  const engine = usePluginEngine(host, installed.engine);
+  const engine = usePluginEngine(host, null);
   const list = usePagedList(
     pluginCatalogReader(host, search),
     `catalog:${search}`,
     host,
     subscribePluginCatalogInvalidation(host),
   );
-  const action = usePluginAction(host, "catalog", "install this plugin", "installed");
-  const install = (entry: PluginCatalogEntryView) =>
-    confirm({
-      title: `Install ${entry.name}?`,
-      message: "It runs sandboxed with no access to your accounts until you connect one.",
-      confirm: "Install",
-      onConfirm: () =>
-        action.run(`install:${entry.id}`, async () => {
-          const result = await installPlugin(host, { kind: "catalog", catalogId: entry.id });
-          if (result.status === "installed") openInstalled(result);
-          else action.setError(result.message);
-        }),
-    });
+  const [adding, setAdding] = useState<PluginCatalogEntryView | "address" | null>(null);
+  const [installed, setInstalled] = useState<Installed | null>(null);
+  const onGone = installed ? () => setAdding(null) : undefined;
+  // Its page and the account it asks for come once no sheet is open: the one that installed it is
+  // away, or was closed meanwhile.
+  useEffect(() => {
+    if (!installed || adding !== null) return;
+    setInstalled(null);
+    openInstalled(installed);
+  }, [adding, installed, openInstalled]);
   const sections: NativeSettingsSection[] = [];
   const notice = list.loading ? engineSection(engine) : null;
   if (notice) sections.push(notice);
-  if (action.error)
-    sections.push({
-      key: "error",
-      title: "Catalog",
-      rows: [{ key: "error", kind: "status", tone: "bad", label: action.error }],
-    });
   const view = pluginCatalogListView(list, search);
   // A failed read is said under the list, with Try again; entries already shown stay.
   const issue = view.kind === "failed" ? view : view.kind === "entries" ? view.issue : null;
   sections.push({
     key: "catalog",
-    title: search ? `Matching “${search}”` : "Catalog",
+    // The bar already says Catalog.
+    title: search ? `Matching “${search}”` : "",
     rows:
       view.kind === "loading"
         ? [{ key: "loading", kind: "text", label: "Loading the catalog…" }]
@@ -466,19 +447,25 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
             ? [{ key: "empty", kind: "text", label: view.text }]
             : [
                 ...list.items.map((entry): NativeSettingsRow => {
-                  const already = pluginCatalogInstalled(entry, installed.plugins ?? []);
+                  const { pluginId } = entry;
                   return {
                     key: entry.id,
                     kind: "button",
                     label: entry.name,
-                    detail: already ? `Installed · ${entry.description}` : entry.description,
+                    detail: detail(
+                      pluginId ? "Installed" : pluginInstallView(entry, [], null).needs,
+                      entry.description,
+                    ),
                     mark: {
                       definitionId: entry.id,
                       name: entry.name,
                       plugin: { hostClient: host, iconRef: entry.iconRef },
                     },
-                    disabled: already || action.pending !== null,
-                    onPress: () => install(entry),
+                    opens: true,
+                    onPress: () =>
+                      pluginId
+                        ? navigation.navigate("PluginDetail", { deploymentId, pluginId })
+                        : setAdding(entry),
                   };
                 }),
                 ...(list.nextCursor
@@ -493,25 +480,148 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
                     ]
                   : []),
               ],
-    footer: issue
+    ...(issue
       ? {
-          text: issue.text,
-          link: issue.retry ? { label: feedbackActions.tryAgain, onPress: list.reload } : null,
+          footer: {
+            text: issue.text,
+            link: issue.retry ? { label: feedbackActions.tryAgain, onPress: list.reload } : null,
+          },
         }
-      : {
-          text: "Browse plugins reviewed for the catalog. Connect an account to give a plugin access to it.",
-        },
+      : {}),
   });
+  sections.push({
+    key: "address",
+    title: "",
+    rows: [
+      {
+        key: "address",
+        kind: "button",
+        label: "Add by address",
+        detail: "An MCP server, OpenAPI document or GraphQL API",
+        opens: true,
+        symbol: "link",
+        onPress: () => setAdding("address"),
+      },
+    ],
+  });
+  // Once it was listed, a search that can't be asked keeps the page and its field.
+  const listed = useRef(false);
+  listed.current ||= view.kind === "entries" || view.kind === "empty";
+  return (
+    <>
+      <HostSettingsPage
+        deploymentId={deploymentId}
+        host={host}
+        read={listed.current}
+        search={{
+          value: query,
+          onChange: setQuery,
+          prompt: "Search the catalog",
+          returnsTo: "Plugins",
+          title: "Catalog",
+        }}
+        sections={sections}
+      />
+      {adding === null ? null : adding === "address" ? (
+        <InstallFromAddress
+          host={host}
+          onClose={() => setAdding(null)}
+          onGone={onGone}
+          onInstalled={setInstalled}
+        />
+      ) : (
+        <InstallFromCatalog
+          deploymentId={deploymentId}
+          entry={adding}
+          host={host}
+          onClose={() => setAdding(null)}
+          onGone={onGone}
+          onInstalled={setInstalled}
+        />
+      )}
+    </>
+  );
+}
+
+/** What it is, where it goes and what it asks for, before the one press that installs it. */
+function InstallFromCatalog(props: {
+  readonly deploymentId: string;
+  readonly entry: PluginCatalogEntryView;
+  readonly host: HostClient;
+  readonly onClose: () => void;
+  readonly onGone: (() => void) | undefined;
+  readonly onInstalled: (installed: Installed) => void;
+}) {
+  const { entry, host } = props;
+  const view = pluginInstallView(
+    entry,
+    useHostSelector(host, selectMachines),
+    useHereDeviceId(props.deploymentId),
+  );
+  const [place, setPlace] = useState(view.places[0]?.deviceId);
+  const action = usePluginAction(host, "catalog", "install this plugin", "installed");
+  const busy = action.pending !== null || !!props.onGone;
   return (
     <NativeSettingsPage
-      search={{
-        value: query,
-        onChange: setQuery,
-        prompt: "Search the catalog",
-        returnsTo: "Plugins",
-        title: "Catalog",
+      sheet={{
+        title: view.title,
+        onGone: props.onGone,
+        onClose: () => {
+          if (action.pending === null) props.onClose();
+        },
       }}
-      sections={sections}
+      sections={[
+        {
+          key: "about",
+          title: "",
+          rows: [
+            { key: "what", kind: "text", label: entry.description },
+            ...view.lines.map((line) => ({ key: line, kind: "text" as const, label: line })),
+          ],
+        },
+        // One that is away is said even where there is nothing to choose.
+        ...(view.places.length > 1 || view.places[0]?.away
+          ? [
+              {
+                key: "place",
+                title: "Install it on",
+                rows: view.places.map(({ away, deviceId, name }): NativeSettingsRow => ({
+                  key: deviceId,
+                  kind: "choice",
+                  label: name,
+                  ...(away ? { detail: away } : {}),
+                  selected: deviceId === place,
+                  disabled: action.pending !== null,
+                  onPress: () => setPlace(deviceId),
+                })),
+              },
+            ]
+          : []),
+        ...(view.blocked ? [note("blocked", view.blocked)] : []),
+        {
+          key: "install",
+          title: "",
+          rows: [
+            {
+              key: "install",
+              kind: "primary",
+              label: busy ? "Installing…" : "Install",
+              disabled: busy || view.blocked !== null,
+              onPress: () =>
+                action.run("install", async () => {
+                  const result = await installPlugin(
+                    host,
+                    { kind: "catalog", catalogId: entry.id },
+                    place,
+                  );
+                  if (result.status === "installed") props.onInstalled(result);
+                  else action.setError(result.message);
+                }),
+            },
+          ],
+          ...(action.footer ? { footer: action.footer } : {}),
+        },
+      ]}
     />
   );
 }
@@ -520,37 +630,29 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
 export function PluginSkillsScreen({ route }: Params): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
   return host ? (
-    <Skills host={host} key={route.params.deploymentId} />
+    <Skills deploymentId={route.params.deploymentId} host={host} key={route.params.deploymentId} />
   ) : (
     <DeploymentGate deploymentId={route.params.deploymentId} />
   );
 }
 
-function Skills({ host }: { host: HostClient }) {
-  const overview = usePluginRead(
-    host,
-    () => host.rpc["plugins.overview.get"]({}).then(unwrapRpcResult),
-    "agent-home-skills",
-    "skills",
-  );
+function Skills({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
+  const read = usePluginRead(host, () => readSkills(host), "agent-home-skills", "skills");
   const action = usePluginAction(host, "agent-home-skills", "change this skill", "changed");
   // A lost response may have committed, so a retry repeats the same operation.
   const attempts = useRef(new Map<string, string>());
-  const skills = overview.data ? agentHomeSkills(overview.data.rows) : null;
+  const skills = read.data;
   return (
-    <NativeSettingsPage
+    <HostSettingsPage
+      deploymentId={deploymentId}
+      host={host}
+      read={skills !== null}
       sections={[
         {
           key: "skills",
-          title: "Skills in Agent home",
+          title: "",
           rows: !skills
-            ? [
-                {
-                  key: "loading",
-                  kind: "text",
-                  label: overview.error ?? "Loading skills…",
-                },
-              ]
+            ? [{ key: "loading", kind: "text", label: read.error ?? "Loading skills…" }]
             : skills.length === 0
               ? [
                   {
@@ -562,31 +664,25 @@ function Skills({ host }: { host: HostClient }) {
                   },
                 ]
               : skills.map((skill) => ({
-                  key: skill.target.fullName,
+                  key: skill.name,
                   kind: "toggle" as const,
-                  label: skill.title,
+                  label: skill.name,
                   ...(skill.description ? { detail: skill.description } : {}),
-                  value: skill.placement.enabled,
-                  disabled: action.pending !== null || !skill.permissions.canEnable,
+                  value: skill.enabled,
+                  disabled: action.pending !== null,
                   onChange: (enabled: boolean) =>
-                    action.run(skill.target.fullName, async () => {
-                      const intent = `${skill.target.fullName}:${enabled}`;
+                    action.run(skill.name, async () => {
+                      const intent = `${skill.name}:${enabled}`;
                       const key = attempts.current.get(intent) ?? mutationIdempotencyKey("skill");
                       attempts.current.set(intent, key);
                       try {
-                        await host.dispatch({
-                          type: "settings.plugin.enabled.set",
-                          idempotencyKey: key,
-                          target: skill.target,
-                          expectedRevision: skill.placement.revision,
-                          enabled,
-                        });
+                        await setSkillEnabled(host, skill, enabled, key);
                         attempts.current.delete(intent);
                       } catch (reason) {
                         if (isHostRefusal(reason)) attempts.current.delete(intent);
                         throw reason;
                       } finally {
-                        await overview.reload();
+                        await read.reload();
                       }
                     }),
                 })),

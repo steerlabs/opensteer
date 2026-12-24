@@ -203,10 +203,11 @@ test("enforces opensteer/no-raw-host-network through the shipped oxlint parser a
   }
 });
 
-test("allowlists exactly the three loopback desktop/bridge files", () => {
+test("allowlists exactly the four loopback desktop/bridge files", () => {
   assert.deepEqual([...runnerRawNetworkAllowlist].sort(), [
     "apps/runner/src/computer-apps/computer-use-bridge-client.ts",
     "apps/runner/src/computer-apps/computer-use-handler.ts",
+    "apps/runner/src/computer-apps/plugin-app-session.ts",
     "apps/runner/src/runtime/desktop-control.ts",
   ]);
   for (const allowed of runnerRawNetworkAllowlist) {

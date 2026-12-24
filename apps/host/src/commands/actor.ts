@@ -14,6 +14,11 @@ export interface CommandProposal {
   readonly revision: string;
   /** Who proposed it, as the Request recorded it; written to the command's ledger row. */
   readonly proposedBy: Readonly<Record<string, unknown>>;
+  /**
+   * What the change was compared with for the words the person said yes to: a store that saves a
+   * change of access refuses it where that is not what is there any more.
+   */
+  readonly compared?: string;
   /** Standing of the execution that proposed a delegation, also used to apply its grant. */
   readonly subject?: AuthoritySubject;
   /**

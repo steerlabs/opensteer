@@ -74,14 +74,14 @@ async function verifyPackagedDesktopContents(context) {
       isDesktopRelease(),
       { architecture: personalArchitecture },
     );
-    require("./iphone-bridge-release.cjs").verifyIphoneBridgeRelease(
-      join(resources, "iphone-bridge"),
-      {
-        architecture: personalArchitecture,
-        release: isDesktopRelease(),
-        teamId: process.env.OPENSTEER_APPLE_TEAM_ID,
-      },
-    );
+    const programs = require("./mac-program-release.cjs");
+    const program = {
+      architecture: personalArchitecture,
+      release: isDesktopRelease(),
+      teamId: process.env.OPENSTEER_APPLE_TEAM_ID,
+    };
+    programs.verifyIphoneBridgeRelease(join(resources, "iphone-bridge"), program);
+    programs.verifyPluginAppGuardRelease(join(resources, "plugin-app-guard"), program);
     const passkeys = require("./passkeys-signing.cjs");
     passkeys.verifyPasskeyAddon(
       join(resources, "../.."),
@@ -95,9 +95,6 @@ async function verifyPackagedDesktopContents(context) {
     });
     verifyHelperBundleRelease(resources, "dictation", "Opensteer Dictation.app", {
       executableSha256: join("Contents", "MacOS", "Opensteer Dictation"),
-    });
-    verifyHelperBundleRelease(resources, "apple-data", "Opensteer Apple Data.app", {
-      executableSha256: join("Contents", "MacOS", "Opensteer Apple Data"),
     });
     verifyHelperBundleRelease(resources, "passwords", "Opensteer Passwords.app", {
       executableSha256: join("Contents", "MacOS", "Opensteer Passwords"),

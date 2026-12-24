@@ -3,7 +3,7 @@ import { AlreadyOn, applySetupRules } from "../access/setup.js";
 import { computerUseNeedsMacos } from "../first-run/computer-use-step.js";
 import type { AccessView } from "@opensteer/client/access";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { deviceAccess, type DeviceInitialAccess, type MachineSummary } from "@opensteer/protocol";
+import type { DeviceInitialAccess, MachineSummary } from "@opensteer/protocol";
 import type {
   DesktopDeploymentSummary,
   DesktopDeviceMembership,
@@ -11,7 +11,6 @@ import type {
   OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
 import {
-  applyDeviceAccess,
   deviceMembership,
   hostsDeployment,
   type DeviceMembership,
@@ -42,26 +41,16 @@ export const localEnrollmentModules = [
   "shell",
 ] as const;
 
-/** What a Home without access rules allows on a computer that joins; the person changes it later. */
-export const homeDefaults: DeviceInitialAccess = { browser: true, apps: true, files: true };
-
-/** What such a Home lets agents use on a computer now; null until it lists the computer. */
-export function homeAllows(machine: MachineSummary | null | undefined): DeviceInitialAccess | null {
-  if (!machine) return null;
-  return machine.access ? deviceAccess(machine.access.policy) : homeDefaults;
-}
-
 export interface DeviceSetupChoice {
   readonly name: string;
   readonly access: DeviceInitialAccess;
-  /** What agents may use here, as chosen; absent where the Home has no rules to set yet. */
-  readonly rules?: AccessView;
+  /** What agents may use here, as chosen. */
+  readonly rules: AccessView;
 }
 
 export interface ThisDevice {
   readonly deploymentId: string;
   readonly hosting: boolean;
-  readonly rulesAvailable?: boolean;
   readonly membership: DeviceMembership;
   /** This Mac's own device row, once the Host lists it. */
   readonly machine: MachineSummary | null;
@@ -71,7 +60,6 @@ export interface ThisDevice {
   readonly platform: DesktopLocalExecutionStatus["platform"] | null;
   readonly homeName: string;
   readonly opensteerName: string;
-  readonly devicesAvailable: boolean;
   /** The full-window setup step on screen, or null while the workspace shows. */
   readonly step: DeviceSetupStep | null;
   /** Setup is saving, from the person's click until it lands on its next screen. */
@@ -124,7 +112,6 @@ export function useThisDeviceLifecycle(input: {
   const hosting = deployment?.onThisComputer === true;
   // Every desktop platform joins as a device: Windows and Linux run the same Runner and shell.
   const applicable = bridge !== null && deployment !== null && (hosting || localStatus !== null);
-  const devicesAvailable = snapshot.devicesAvailable === true || hostClient.accessRulesAvailable();
   const record = membershipRecord(localStatus);
   const enrolledRunnerId =
     !hosting && record?.state === "active" && record.enrolled === true
@@ -213,8 +200,8 @@ export function useThisDeviceLifecycle(input: {
                 allowedModules: [...localEnrollmentModules],
                 idempotencyKey: mutationIdempotencyKey("local-runner"),
                 name,
-                ...(access ? { access } : {}),
-                ...(preparedIdentity ? { preparedIdentity } : {}),
+                access,
+                preparedIdentity,
                 type: "runner.enrollment.createLocal",
               });
               if (enrollment.type !== "runner.enrollment.createLocal")
@@ -228,18 +215,13 @@ export function useThisDeviceLifecycle(input: {
                 runnerName: name,
               });
               onLocalStatus(status);
-              if (!devicesAvailable) await hostClient.refresh({ resources: ["machine"] });
               return {
                 runnerId: status.membership?.runnerId ?? status.runner.runnerId,
                 sessionState: status.membership?.sessionState,
                 sessionDetail: status.membership?.sessionDetail,
               };
             },
-            applyAccess: async (runnerId, access) => {
-              if (!next.rules) {
-                await applyDeviceAccess(hostClient, runnerId, access);
-                return;
-              }
+            applyAccess: async (runnerId) => {
               await applySetupRules(hostClient, next.rules, runnerId).catch((error: unknown) => {
                 if (!(error instanceof AlreadyOn)) throw error;
                 alreadyOn = true;
@@ -247,12 +229,12 @@ export function useThisDeviceLifecycle(input: {
               });
             },
           },
-          { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
+          { name: next.name, access: next.access, homeName, enrolledRunnerId },
         );
         if (!result.ok) {
           if (result.cause.kind !== "bind") rememberDeferredSetup(deploymentId, result.cause.kind);
           setCause(result.cause.kind === "bind" ? null : result.cause);
-          goTo(next.rules && result.cause.kind === "failed" ? "choose" : null);
+          goTo(result.cause.kind === "failed" ? "choose" : null);
           return;
         }
         rememberDeferredSetup(deploymentId, null);
@@ -265,11 +247,7 @@ export function useThisDeviceLifecycle(input: {
           return;
         }
         // macOS's own permissions follow only where they are still missing for what was allowed.
-        const target = next.rules?.devices[0];
-        const allowed = homeAllows(
-          hostClient.getSnapshot().machines.find((entry) => entry.id === result.runnerId),
-        );
-        const apps = target ? allowsApps(target) : allowed?.apps === true;
+        const apps = allowsApps(next.rules.devices[0]!);
         const asks =
           apps && localStatus?.platform === "macos" && (await computerUseNeedsMacos(bridge));
         goTo(asks ? "macos" : "ready");
@@ -280,7 +258,6 @@ export function useThisDeviceLifecycle(input: {
     [
       bridge,
       deploymentId,
-      devicesAvailable,
       enrolledRunnerId,
       goTo,
       homeName,
@@ -314,7 +291,6 @@ export function useThisDeviceLifecycle(input: {
   return {
     deploymentId,
     hosting,
-    rulesAvailable: hostClient.accessRulesAvailable(),
     membership,
     machine,
     machineId,
@@ -322,7 +298,6 @@ export function useThisDeviceLifecycle(input: {
     platform: localStatus?.platform ?? null,
     homeName,
     opensteerName,
-    devicesAvailable,
     step,
     settingUp,
     notice,

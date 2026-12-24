@@ -6,6 +6,7 @@ import {
   ComputerViewTargetSchema,
   ComputerAppIdentityViewSchema,
   DeviceIdSchema,
+  DeviceThingIdSchema,
 } from "@opensteer/core";
 export * from "./computer-view-requests.js";
 
@@ -107,9 +108,9 @@ export const ComputerViewRemovedSchema = z.object({
   reason: z.enum(["closed", "expired", "revoked", "disconnected", "host-restarted"]),
   displayReason: z.literal("device-restarting").optional(),
 });
-/** Joins existing connected, unblocked, owner-approved connections to device identities and icons. */
+/** An app or a phone's screen agents may use, which its owner can open and watch. */
 export const ApprovedComputerAppSchema = z.object({
-  connectionId: z.string().min(1).max(255),
+  thingId: DeviceThingIdSchema,
   machineId: DeviceIdSchema,
   target: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("app"), app: ComputerAppIdentityViewSchema }),

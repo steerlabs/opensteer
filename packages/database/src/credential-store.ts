@@ -85,20 +85,19 @@ export async function channelCredentialForReplacement(
   readonly transportKind: ChannelTransportKind;
 } | null> {
   const row = await database
-    .selectFrom("integrationConnections")
-    .innerJoin("credentials", "credentials.id", "integrationConnections.credentialId")
+    .selectFrom("channelConnections")
+    .innerJoin("credentials", "credentials.id", "channelConnections.credentialId")
     .select([
       "credentials.id as credentialId",
       "credentials.name",
       "credentials.provider as credentialProvider",
-      "integrationConnections.externalTenantId",
-      "integrationConnections.runnerId",
-      "integrationConnections.transportKind",
+      "channelConnections.externalTenantId",
+      "channelConnections.runnerId",
+      "channelConnections.transportKind",
     ])
-    .where("integrationConnections.id", "=", connectionId)
-    .where("integrationConnections.ownerUserId", "=", ownerId)
-    .where("integrationConnections.connectionKind", "=", "channel")
-    .where("integrationConnections.status", "!=", "revoked")
+    .where("channelConnections.id", "=", connectionId)
+    .where("channelConnections.ownerUserId", "=", ownerId)
+    .where("channelConnections.status", "!=", "revoked")
     .executeTakeFirst();
   if (!row?.runnerId || !row.transportKind) return null;
   return {
@@ -123,11 +122,10 @@ export async function replaceChannelCredential(
 ): Promise<RunnerId> {
   return withDatabaseTransaction(database, async (transaction) => {
     const connection = await transaction
-      .selectFrom("integrationConnections")
+      .selectFrom("channelConnections")
       .select(["runnerId", "credentialGeneration", "credentialId"])
       .where("id", "=", input.connectionId)
       .where("ownerUserId", "=", input.ownerId)
-      .where("connectionKind", "=", "channel")
       .where("status", "!=", "revoked")
       .forNoKeyUpdate()
       .executeTakeFirst();
@@ -148,7 +146,7 @@ export async function replaceChannelCredential(
       throw new OpensteerError({ code: "not_found", message: "Channel credential not found" });
     }
     await transaction
-      .updateTable("integrationConnections")
+      .updateTable("channelConnections")
       .set({
         credentialGeneration: connection.credentialGeneration + 1,
         status: "pending",
@@ -157,7 +155,6 @@ export async function replaceChannelCredential(
         updatedAt: new Date(),
       })
       .where("id", "=", input.connectionId)
-      .where("connectionKind", "=", "channel")
       .executeTakeFirstOrThrow();
     return connection.runnerId;
   });

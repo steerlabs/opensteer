@@ -6,7 +6,6 @@ export * from "./devices-copy.js";
 export * from "./devices-screen.js";
 export * from "./join-devices.js";
 export * from "./main-computer.js";
-export * from "./device-access-request.js";
 export * from "./device-setup.js";
 export * from "./menu-bar.js";
 export * from "./on-this-mac.js";

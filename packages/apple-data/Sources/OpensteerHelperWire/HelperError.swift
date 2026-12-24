@@ -29,10 +29,15 @@ public struct HelperError: Error, Sendable, Equatable {
   public let code: HelperErrorCode
   public let message: String
   public let remedy: String?
+  /// For `permission-required`: the macOS permission that is missing.
+  public let permission: String?
 
-  public init(_ code: HelperErrorCode, _ message: String, remedy: String? = nil) {
+  public init(
+    _ code: HelperErrorCode, _ message: String, remedy: String? = nil, permission: String? = nil
+  ) {
     self.code = code
     self.message = message
     self.remedy = remedy
+    self.permission = permission
   }
 }

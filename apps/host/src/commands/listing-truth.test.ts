@@ -347,8 +347,8 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     expect(
       commandMark("connection.update", { scope: "everything", mode: "full-access" })?.answer,
     ).toBe("ask");
-    expect(
-      commandMark("plugins.access.set", { scope: "everything", mode: "full-access" })?.answer,
-    ).toBe("ask");
+    expect(commandMark("access.set", { scope: "everything", mode: "full-access" })?.answer).toBe(
+      "ask",
+    );
   });
 });

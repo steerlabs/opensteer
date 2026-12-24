@@ -11,7 +11,7 @@ export async function publishTestPlugin(
   input: Omit<PluginReserveInput, "callerKey" | "source"> & PluginParts & { computerId?: RunnerId },
 ) {
   const store = new PluginStore(database);
-  const selection = { ...input, callerKey: input.runId ?? "person", source: { origin: "files" } };
+  const selection = { ...input, callerKey: input.runId ?? "person" };
   const reserved = await store.reserve(selection);
   if (reserved.kind === "replay") return reserved.receipt;
   const placement =

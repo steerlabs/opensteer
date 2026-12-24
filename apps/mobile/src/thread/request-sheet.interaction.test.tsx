@@ -54,13 +54,6 @@ vi.mock("expo-haptics", () => ({
   notificationAsync: vi.fn(async () => undefined),
   selectionAsync: vi.fn(async () => undefined),
 }));
-/** Android's back, as the sheet registers it: the last one added answers first. */
-const hardwareBack = vi.hoisted(() => ({
-  handlers: new Set<() => boolean>(),
-  press(): boolean {
-    return [...this.handlers].reverse().some((handler) => handler());
-  },
-}));
 vi.mock("react-native", () => ({
   Modal: ({ children, visible }: { children?: ReactNode; visible?: boolean }) =>
     visible ? <div data-modal="">{children}</div> : null,
@@ -70,12 +63,7 @@ vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
   ActivityIndicator: () => <span>Sending…</span>,
   AppState: { addEventListener: () => ({ remove: () => undefined }), currentState: "active" },
-  BackHandler: {
-    addEventListener: (_event: string, handler: () => boolean) => {
-      hardwareBack.handlers.add(handler);
-      return { remove: () => hardwareBack.handlers.delete(handler) };
-    },
-  },
+  BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
   Keyboard: { dismiss: vi.fn() },
   // An answered question's view sizes itself to the window.
   useWindowDimensions: () => ({ fontScale: 1, height: 844, scale: 3, width: 390 }),
@@ -275,9 +263,6 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
   useNavigation: vi.fn(),
 }));
-vi.mock("./integration-connect-sheet.js", () => ({
-  IntegrationConnectCard: () => <span>Inline Connect card</span>,
-}));
 vi.mock("./composer-menu.js", () => ({
   NativeMenu: (props: {
     options: readonly { id: string; label: string; onPress: () => void }[];
@@ -316,175 +301,6 @@ afterEach(() => {
  * - a retried decline mints a second idempotency key;
  * - the agent's reason is shown twice, or unlabelled as if Opensteer said it.
  */
-describe("RequestSheetContent computer owner approvals", () => {
-  it.each(["macos-app", "android-phone", "iphone-screen"] as const)(
-    "reviews %s from the phone and sends the owner command",
-    async (definitionId) => {
-      const request = computerAppRequest();
-      if (request.payload.kind !== "computer.app.access") throw new Error("Expected app request");
-      request.payload.definitionId = definitionId;
-      if (definitionId !== "macos-app") request.payload.app = null;
-      if (definitionId === "iphone-screen")
-        request.payload.deviceId = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-000000000004");
-      const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
-      const review = computerAppReview(request);
-      await render(surface(request), dispatch, {
-        review,
-        machines: [studio],
-      });
-      expect(review).not.toHaveBeenCalled();
-      await click("Always allow");
-      if (definitionId === "macos-app") {
-        expect(review).toHaveBeenCalledOnce();
-        // Nothing is presented over a sheet: the review is a step of this one, under its bar,
-        // with Back to the Request and the sheet's one Close.
-        expect(document.querySelectorAll("[data-modal]")).toHaveLength(0);
-        expect(document.querySelectorAll('[data-testid="sheet-bar"]')).toHaveLength(1);
-        expect(document.querySelector('[data-testid="sheet-bar"] [aria-label="Back"]')).not.toBe(
-          null,
-        );
-        expect(document.querySelectorAll('[aria-label="Close"]')).toHaveLength(1);
-        expect(text()).toContain("Not now");
-        await click("Always allow");
-        expect(dispatch).toHaveBeenCalledWith(
-          expect.objectContaining({
-            type: "integration.computer.setup.respond",
-            decision: "allow",
-          }),
-        );
-        expect(dispatch).not.toHaveBeenCalledWith(
-          expect.objectContaining({ type: "integration.computer.setup.set" }),
-        );
-      } else {
-        expect(review).not.toHaveBeenCalled();
-        expect(dispatch).toHaveBeenCalledWith(
-          expect.objectContaining({
-            type: "integration.computer.setup.set",
-            input: {
-              kind: "app",
-              app: null,
-              access: request.payload.access,
-              definitionId,
-              deviceId: request.payload.deviceId,
-            },
-          }),
-        );
-      }
-      expect(document.querySelector("[data-modal]")).toBeNull();
-    },
-  );
-
-  it.each(["the bar's Back", "Android's back"] as const)(
-    "returns from a Mac app review to the Request with %s, answering nothing",
-    async (way) => {
-      const request = computerAppRequest();
-      const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
-      const review = computerAppReview(request);
-      await render(surface(request), dispatch, { review });
-      await click("Always allow");
-      expect(text()).toContain("Allow macos-app?");
-      if (way === "the bar's Back") await click("Back");
-      else
-        await act(async () => {
-          expect(hardwareBack.press()).toBe(true);
-          await Promise.resolve();
-        });
-      // The Request again, under its own bar, and its Allow opens a fresh review.
-      expect(text()).not.toContain("Allow macos-app?");
-      expect(document.querySelector('[data-testid="sheet-bar"] [aria-label="Back"]')).toBeNull();
-      expect(hardwareBack.handlers.size).toBe(0);
-      expect(button("Always allow").disabled).toBe(false);
-      await click("Always allow");
-      expect(review).toHaveBeenCalledTimes(2);
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(document.querySelector("[data-modal]")).toBeNull();
-    },
-  );
-
-  it("ends a Mac app review when its sheet closes, so Allow works again", async () => {
-    const request = computerAppRequest();
-    const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
-    const review = computerAppReview(request);
-    await render(surface(request), dispatch, { review });
-    await click("Always allow");
-    await closeAndReopen();
-    expect(document.querySelector("[data-modal]")).toBeNull();
-    await click("Always allow");
-    expect(review).toHaveBeenCalledTimes(2);
-    expect(dispatch).not.toHaveBeenCalled();
-  });
-
-  it("lets a review closed mid-answer reopen without sending a second answer", async () => {
-    const request = computerAppRequest();
-    let fail: ((error: Error) => void) | undefined;
-    const dispatch = vi.fn(
-      () =>
-        new Promise((_, reject) => {
-          fail = reject;
-        }),
-    );
-    const review = computerAppReview(request);
-    await render(surface(request), dispatch, { review });
-    await click("Always allow");
-    await click("Always allow");
-    await closeAndReopen();
-    await click("Always allow");
-    expect(review).toHaveBeenCalledTimes(2);
-    expect(button("Always allow").disabled).toBe(true);
-    await act(async () => fail?.(new Error("offline")));
-    await click("Always allow");
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    // An answer on its way outlives its sheet, so this one has to finish too.
-    await act(async () => fail?.(new Error("offline")));
-  });
-
-  it("settles a reopened review when the answer sent before closing lands", async () => {
-    const request = computerAppRequest();
-    let land: ((value: { type: string }) => void) | undefined;
-    const dispatch = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          land = resolve;
-        }),
-    );
-    await render(surface(request), dispatch, { review: computerAppReview(request) });
-    await click("Always allow");
-    await click("Always allow");
-    await closeAndReopen();
-    await click("Always allow");
-    await act(async () => land?.({ type: "integration.computer.setup.respond" }));
-    expect(document.querySelector("[data-modal]")).toBeNull();
-    expect(dispatch).toHaveBeenCalledOnce();
-  });
-
-  it("closes quietly while the review is still loading", async () => {
-    const request = computerAppRequest();
-    const review = vi.fn(
-      (_input: unknown, call?: { signal?: AbortSignal }) =>
-        new Promise((_, reject) => {
-          call?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
-        }),
-    );
-    await render(surface(request), vi.fn(), { review });
-    await click("Always allow");
-    await closeAndReopen();
-    expect(text()).not.toContain("Couldn't confirm your answer was sent.");
-    expect(button("Always allow").disabled).toBe(false);
-  });
-});
-
-function computerAppReview(request: Request): ReturnType<typeof vi.fn> {
-  if (request.payload.kind !== "computer.app.access") throw new Error("Expected app request");
-  const { definitionId, setupRequestId } = request.payload;
-  return vi.fn(async () => ({
-    ok: true,
-    data: {
-      request: { id: setupRequestId, definitionId, kind: "app", access: "read-write", app: null },
-      app: null,
-    },
-  }));
-}
-
 describe("saved card consent", () => {
   it.each(["allow", "cancel", "settled"] as const)(
     "sends only a current, explicit card approval without a device prompt (%s)",
@@ -1012,128 +828,6 @@ describe("RequestSheetContent external requests", () => {
     expect(buttons()).toEqual(["Not now"]);
   });
 
-  it("turns a device's switch on in the Host change that fulfils it, or leaves it off", async () => {
-    const request = deviceAccessRequest();
-    const policy = {
-      apps: false,
-      browser: true,
-      commands: false,
-      forwarding: false,
-      reach: "owner" as const,
-      shares: [],
-    };
-    const laptop = {
-      access: { activeSessions: [], ownerReachAvailable: true, policy, revision: 7 },
-      id: "rnr_00000000-0000-4000-8000-000000000001",
-      name: "MacBook Pro (2)",
-    } as unknown as MachineSummary;
-    const dispatch = vi.fn(async (command: { type: string }) => ({
-      outcome: "updated",
-      revision: 8,
-      type: command.type,
-    }));
-    await render(surface(request), dispatch, { machines: [laptop] });
-    expect(text()).toContain("Let your agent use Apps on MacBook Pro (2)?");
-    await click("Always allow");
-    expect(dispatch).toHaveBeenCalledWith({
-      expectedRevision: 7,
-      idempotencyKey: expect.any(String),
-      policy: { reach: policy.reach, commands: false, forwarding: false, shares: [], apps: true },
-      deviceId: laptop.id,
-      requestReview: { requestId: request.id, revision: reviewedRevision },
-      type: "machine.access.update",
-    });
-    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "request.respond" }));
-
-    resetRequestSessionsForTests();
-    const declining = vi.fn(async () => ({ type: "request.respond" }));
-    await render(surface(deviceAccessRequest()), declining, { machines: [laptop] });
-    await click("Not now");
-    expect(declining).toHaveBeenCalledWith({
-      idempotencyKey: expect.any(String),
-      expectedRevision: reviewedRevision,
-      requestId: request.id,
-      response: { kind: "external", value: { decision: "declined" } },
-      type: "request.respond",
-    });
-  });
-
-  it("keeps a stale device Request answerable until a refreshed update succeeds", async () => {
-    const request = deviceAccessRequest();
-    if (request.payload.kind !== "device.access") throw new Error("Expected device Request");
-    const machine = {
-      id: request.payload.machineId,
-      access: {
-        revision: 7,
-        policy: { reach: "nobody", commands: false, forwarding: false, shares: [] },
-      },
-    } as unknown as MachineSummary;
-    let succeeds = false;
-    const dispatch = vi.fn(async () => ({
-      type: "machine.access.update",
-      outcome: succeeds ? "updated" : "conflict",
-      revision: machine.access!.revision + 1,
-    }));
-    const refresh = vi.fn(async () => {
-      machine.access!.revision += 1;
-      machine.access!.policy.shares = [{ path: "/current", mode: "read" }];
-    });
-    await render(surface(request), dispatch, { machines: [machine], refresh });
-    await click("Always allow");
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(dispatch).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        expectedRevision: 8,
-        policy: expect.objectContaining({ shares: [{ path: "/current", mode: "read" }] }),
-      }),
-    );
-    expect(refresh).toHaveBeenCalled();
-    expect(text()).toContain("Couldn't confirm your answer was sent.");
-    expect(button("Always allow").disabled).toBe(false);
-    succeeds = true;
-    await click("Always allow");
-    expect(dispatch).toHaveBeenLastCalledWith(
-      expect.objectContaining({ expectedRevision: machine.access!.revision }),
-    );
-    expect(text()).not.toContain("Not now");
-  });
-
-  it("restores Files without enabling commands or forwarding", async () => {
-    const request = deviceAccessRequest();
-    if (request.payload.kind !== "device.access") throw new Error("Expected device Request");
-    const files = { ...request, payload: { ...request.payload, access: "files" as const } };
-    const laptop = {
-      id: request.payload.machineId,
-      access: {
-        revision: 7,
-        policy: {
-          reach: "nobody",
-          commands: false,
-          forwarding: false,
-          shares: [{ path: "/read-only", mode: "read" }],
-        },
-      },
-    } as unknown as MachineSummary;
-    const dispatch = vi.fn(async () => ({
-      type: "machine.access.update",
-      outcome: "updated",
-      revision: 8,
-    }));
-    await render(surface(files), dispatch, { machines: [laptop] });
-    await click("Always allow");
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        policy: {
-          reach: "owner",
-          commands: false,
-          forwarding: false,
-          shares: [{ path: "/read-only", mode: "read" }],
-        },
-      }),
-    );
-  });
-
   it("keeps requester-only decline unavailable to another viewer", async () => {
     const dispatch = vi.fn(async () => ({ type: "request.respond" }));
     await render(surface(permissionRequest(), "requester"), dispatch);
@@ -1169,46 +863,6 @@ describe("RequestSheetContent external requests", () => {
     expect(dispatch.mock.calls[0]?.[0].idempotencyKey).toBe(
       dispatch.mock.calls[1]?.[0].idempotencyKey,
     );
-  });
-
-  it("says what allowing an app lets it do and declines it with its own control", async () => {
-    let answer: ((value: unknown) => void) | undefined;
-    const dispatch = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    );
-    await render(surface(computerAppRequest()), dispatch);
-
-    expect(text()).toContain("Wants to use Notes on Studio");
-    expect(text()).toContain("Can see and control.");
-
-    await click("Not now");
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-      idempotencyKey: expect.any(String),
-      expectedRevision: reviewedRevision,
-      requestId: computerAppRequest().id,
-      response: { kind: "external", value: { decision: "declined" } },
-      type: "request.respond",
-    });
-    // Its own busy state: the Decline control is the one that says Sending….
-    expect(button("Sending…").disabled).toBe(true);
-    await act(async () => answer?.({ type: "request.respond" }));
-  });
-
-  it("warns that an app on a Windows or Linux computer is used with the person's own mouse", async () => {
-    const desktop = {
-      act: "ready",
-      remedyCodes: [],
-      sharedDesktopInput: true,
-      view: "ready",
-    };
-    await render(surface(computerAppRequest()), vi.fn(), {
-      machines: [{ ...studio, computerUse: { desktop } } as unknown as MachineSummary],
-    });
-    expect(text()).toContain("It will use your mouse and keyboard.");
-    expect(text()).not.toContain("Can see and control");
   });
 
   it("follows Chrome live: no Chrome, then offline, where Sign in another way unblocks the agent", async () => {
@@ -1327,33 +981,6 @@ describe("RequestSheetContent external requests", () => {
       aiSharingTestPermission.allowed = true;
     }
   });
-
-  it("preserves legacy offline Allow when connected to an older Host without supportsSkip", async () => {
-    const inspect = vi.fn(async () =>
-      inspection([candidate(macChrome, "Chrome on Mac", "offline")], { supportsSkip: false }),
-    );
-    const dispatch = vi.fn(async () => ({
-      outcome: {
-        problem: "chrome-offline",
-        site: "https://github.com",
-        sourceName: "Chrome on Mac",
-        status: "problem",
-      },
-      type: "browser.sign-in.respond",
-    }));
-    await render(surface(signInRequest()), dispatch, { inspect });
-    await settle();
-
-    expect(text()).not.toContain("Sign in another way");
-    await click("Allow");
-    await settle();
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        decision: { decision: "allow", sourceId: macChrome },
-        type: "browser.sign-in.respond",
-      }),
-    );
-  });
 });
 
 async function settle(): Promise<void> {
@@ -1372,7 +999,6 @@ async function render(
     readonly onOpenPage?: (tabId: string) => void;
     readonly passwordRead?: ReturnType<typeof vi.fn>;
     readonly reason?: boolean;
-    readonly review?: ReturnType<typeof vi.fn>;
     readonly refresh?: () => Promise<void>;
     readonly snapshot?: object;
   } = {},
@@ -1408,17 +1034,10 @@ async function render(
             subscribe: () => () => undefined,
             getThreadTranscript: () => undefined,
             getSnapshot: () => snapshot,
-            updateMachineAccess: async (input: {
-              deviceId: string;
-              expectedRevision: number;
-              policy: object;
-            }) =>
-              dispatch({ ...input, type: "machine.access.update", idempotencyKey: "test-access" }),
             rpc: {
               "browser.sources.inspect": options.inspect ?? vi.fn(),
               "browser.password-sign-in.get":
                 options.passwordRead ?? vi.fn(async () => ({ ok: true, data: { stage: "gone" } })),
-              "integration.computer.setup.review": options.review ?? vi.fn(),
             },
           } as never
         }
@@ -1437,7 +1056,6 @@ async function render(
 let latest: () => Promise<void> = async () => undefined;
 
 async function closeAndReopen(): Promise<void> {
-  // The request sheet's own bar, never the review sheet's.
   await act(async () => {
     document.querySelector<HTMLElement>('[data-testid="sheet-bar"] [aria-label="Close"]')!.click();
     await Promise.resolve();
@@ -1628,51 +1246,10 @@ function permissionRequest(): Request {
   );
 }
 
-function deviceAccessRequest(): Request {
-  return {
-    ...requestBase(),
-    kind: "device.access",
-    payload: {
-      access: "apps",
-      kind: "device.access",
-      machineId: "rnr_00000000-0000-4000-8000-000000000001",
-      machineName: "MacBook Pro (2)",
-      reason: "Open Numbers to update the budget",
-    },
-    presentation: {
-      detail: "Open Numbers to update the budget",
-      kind: "external",
-      subject: { id: "rnr_00000000-0000-4000-8000-000000000001", kind: "device.access" },
-      title: "Let your agent use Apps on MacBook Pro (2)?",
-    },
-  } as Request;
-}
-
-const studioId = "rnr_00000000-0000-4000-8000-000000000002";
-const studio = { id: studioId, name: "Studio" } as MachineSummary;
-
-function computerAppRequest(): Request {
-  return {
-    ...requestBase(),
-    id: "req_00000000-0000-4000-8000-000000000002",
-    kind: "computer.app.access",
-    payload: {
-      access: "read-write",
-      app: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
-      definitionId: "macos-app",
-      kind: "computer.app.access",
-      reason: "Move the plan into Notes",
-      deviceId: studioId,
-      setupRequestId: "00000000-0000-4000-8000-000000000003",
-    },
-    presentation: {
-      detail: "Move the plan into Notes",
-      kind: "external",
-      subject: { id: studioId, kind: "machine" },
-      title: "Wants to use Notes on Studio",
-    },
-  } as unknown as Request;
-}
+const studio = {
+  id: "rnr_00000000-0000-4000-8000-000000000002",
+  name: "Studio",
+} as MachineSummary;
 
 const workChromeId = "bsr_00000000-0000-4000-8000-000000000001";
 
@@ -1710,7 +1287,7 @@ function passwordSignInRequest(): Request {
       kind: "browser.password-sign-in",
       operationId: "00000000-0000-4000-8000-000000000006",
       reason: "Open the pull request",
-      runnerId: studioId,
+      runnerId: studio.id,
       sessionId: "bss_1",
       site: "https://github.com",
     },
@@ -1727,12 +1304,11 @@ function candidate(sourceId: string, name: string, status: string) {
   return { name, sourceId, status };
 }
 
-function inspection(candidates: readonly object[], options?: { readonly supportsSkip?: boolean }) {
+function inspection(candidates: readonly object[]) {
   return {
     data: {
       candidates,
       site: "https://github.com",
-      ...(options?.supportsSkip !== false ? { supportsSkip: true } : {}),
     },
     ok: true,
   };

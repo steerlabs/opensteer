@@ -1,3 +1,4 @@
+import { beforePluginCutover } from "./migration-replay.test-support.js";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -100,6 +101,7 @@ const slots = async (id: string) =>
     .execute();
 const approval = async (id: string) =>
   await db
+    .withTables<import("./schema.js").PrePluginTables>()
     .selectFrom("integrationConnections")
     .select(["runnerId", "deviceId", "status"])
     .where("id", "=", id as never)
@@ -128,7 +130,7 @@ it("makes the Android screen helper's own row a phone it drives as its screen", 
     values(${agent},${owner},'Agent','agent','approval-required','oauth','https://example.test/mcp',now(),
       now() + interval '1 day',${JSON.stringify(grant)}::jsonb,2)`.execute(db);
 
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
 
   const migrated = await row("rnr_helper");
   expect(migrated).toMatchObject({ kind: "phone", platform: "android", form: "phone" });
@@ -179,7 +181,7 @@ it("gives an iPhone's screen approval to the phone and leaves a phone with its a
   // A computer app of the app's own stays the runner's.
   const calendar = await screenApproval("apple-calendar", "rnr_iphone", "rnr_iphone");
 
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
 
   const iphone = await row("rnr_iphone");
   expect(iphone).toMatchObject({ kind: "phone", platform: "ios", accessPolicy: on });
@@ -196,7 +198,7 @@ it("gives an iPhone's screen approval to the phone and leaves a phone with its a
 });
 
 it("lets an enrollment set up a phone's screen", async () => {
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
   await sql`insert into runner_enrollments(id,token_hash,idempotency_key,request_fingerprint,name,runner_kind,
       allowed_modules,created_by,owner_kind,owner_user_id,expires_at,device_profile,screen_setup)
     values('ren_screen','screen-token','screen-key','screen-fingerprint','Pixel screen','local',

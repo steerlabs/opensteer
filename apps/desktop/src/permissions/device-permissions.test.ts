@@ -1,19 +1,16 @@
-import type { ComputerUseDataGrants, ComputerUsePermissions } from "@opensteer/protocol";
+import type { MacPluginPermissions } from "@opensteer/core";
+import type { ComputerUsePermissions, PluginAppsState } from "@opensteer/protocol";
 import type { DesktopDevicePermissions } from "@opensteer/protocol/desktop";
 import { describe, expect, it, vi } from "vitest";
 import { DevicePermissions, type DevicePermissionsOptions } from "./device-permissions.js";
 
-/** A Mac whose three apps answer with what this holds, or not at all. */
+const messages = "com.opensteer.plugin.apple-messages";
+
+/** A Mac whose apps answer with what this holds, or not at all. */
 function mac(options: Partial<Pick<DevicePermissionsOptions, "asksHowMuch" | "platform">> = {}) {
   const held = {
     computerUse: { accessibility: "denied", screenRecording: "denied" } as ComputerUsePermissions,
-    data: {
-      automation: "unknown",
-      calendars: "requestable",
-      contacts: "requestable",
-      "full-disk-access": "denied",
-      reminders: "denied",
-    } as ComputerUseDataGrants,
+    plugin: { contacts: "requestable", "full-disk-access": "denied" } as MacPluginPermissions,
     fullDiskAccess: false,
     off: null as string | null,
   };
@@ -23,51 +20,51 @@ function mac(options: Partial<Pick<DevicePermissionsOptions, "asksHowMuch" | "pl
     read: vi.fn(async () => held.computerUse),
     request: vi.fn(async (_pane: string) => held.computerUse),
   };
-  const appleData = {
-    ask: vi.fn(async () => held.data),
-    read: vi.fn(async () => held.data),
-    request: vi.fn(async (_grant: string) => held.data),
+  const plugins = (): PluginAppsState => ({
+    [messages]: { name: "Opensteer Messages", permissions: held.plugin },
+  });
+  const pluginApps = {
+    permissions: vi.fn(async (_plugin: string) => held.plugin),
+    recheck: vi.fn(),
+    request: vi.fn(async (_plugin: string, _permission: string) => held.plugin),
+    state: vi.fn(async (_options?: { readonly fresh?: boolean }) => plugins()),
   };
   const fullDiskAccess = vi.fn(async () => held.fullDiskAccess);
   const announce = vi.fn();
   const permissions = new DevicePermissions({
     announce,
-    appleData,
     asksHowMuch: false,
     computerUse,
     fullDiskAccess,
     platform: "darwin",
+    pluginApps,
     ...options,
   });
   const told: DesktopDevicePermissions[] = [];
   const stop = permissions.subscribe((state) => told.push(state));
-  return { announce, appleData, computerUse, fullDiskAccess, held, permissions, stop, told };
+  return { announce, computerUse, fullDiskAccess, held, permissions, pluginApps, stop, told };
 }
 
 const helperDidNotAnswer = () => Promise.reject(new Error("The helper did not answer."));
 
 describe("DevicePermissions", () => {
-  it("merges what each of Opensteer's apps says, without asking macOS for anything", async () => {
-    const { appleData, computerUse, held, permissions } = mac();
+  it("merges what each app says, without asking macOS for anything", async () => {
+    const { computerUse, held, permissions, pluginApps } = mac();
     held.computerUse = { accessibility: "denied", screenRecording: "granted" };
     await expect(permissions.read()).resolves.toEqual({
       permissions: {
         accessibility: "denied",
-        automation: "unknown",
-        calendars: "requestable",
-        contacts: "requestable",
         "full-disk-access": "denied",
-        // Reading Messages takes Opensteer Apple Data's own Full Disk Access, not Opensteer's.
-        messages: "denied",
-        reminders: "denied",
         "screen-recording": "granted",
       },
+      // Reading Messages takes its own plugin's Full Disk Access, not Opensteer's.
+      plugins: { [messages]: held.plugin },
     });
     for (const never of [
       computerUse.ask,
       computerUse.request,
-      appleData.ask,
-      appleData.request,
+      pluginApps.permissions,
+      pluginApps.request,
     ] as const)
       expect(never).not.toHaveBeenCalled();
   });
@@ -82,11 +79,11 @@ describe("DevicePermissions", () => {
   });
 
   it("reads only the desktop's own permissions off a Mac", async () => {
-    const { appleData, fullDiskAccess, permissions } = mac({ platform: "linux" });
+    const { fullDiskAccess, permissions, pluginApps } = mac({ platform: "linux" });
     await expect(permissions.read()).resolves.toEqual({
       permissions: { accessibility: "denied", "screen-recording": "denied" },
     });
-    expect(appleData.read).not.toHaveBeenCalled();
+    expect(pluginApps.state).not.toHaveBeenCalled();
     expect(fullDiskAccess).not.toHaveBeenCalled();
   });
 
@@ -105,7 +102,7 @@ describe("DevicePermissions", () => {
     // The first answer is news to the pages; the Runners read for themselves.
     expect(told.at(-1)?.permissions).toMatchObject({
       accessibility: "denied",
-      contacts: "requestable",
+      "full-disk-access": "denied",
     });
     expect(announce).not.toHaveBeenCalled();
 
@@ -120,7 +117,7 @@ describe("DevicePermissions", () => {
     // The whole picture, not only what changed.
     expect(told[0]?.permissions).toMatchObject({
       accessibility: "granted",
-      contacts: "requestable",
+      "full-disk-access": "denied",
     });
     expect(announce).toHaveBeenCalledOnce();
 
@@ -131,7 +128,7 @@ describe("DevicePermissions", () => {
   });
 
   it("keeps what an app last said when it fails to answer", async () => {
-    const { appleData, computerUse, fullDiskAccess, held, permissions, told } = mac();
+    const { computerUse, fullDiskAccess, held, permissions, pluginApps, told } = mac();
     held.off = "This build isn’t signed.";
     const known = await permissions.read();
     told.length = 0;
@@ -139,7 +136,7 @@ describe("DevicePermissions", () => {
     held.fullDiskAccess = true;
     computerUse.off.mockImplementation(helperDidNotAnswer);
     computerUse.read.mockImplementation(helperDidNotAnswer);
-    appleData.read.mockImplementation(helperDidNotAnswer);
+    pluginApps.state.mockImplementation(helperDidNotAnswer);
     await expect(permissions.read()).resolves.toEqual({
       ...known,
       permissions: { ...known.permissions, "full-disk-access": "granted" },
@@ -152,40 +149,67 @@ describe("DevicePermissions", () => {
   });
 
   it("does not undo a permission turned on while a slower app was still being read", async () => {
-    const { appleData, held, permissions, told } = mac();
-    let answer = (_grants: ComputerUseDataGrants): void => undefined;
-    appleData.read.mockImplementationOnce(
-      () => new Promise<ComputerUseDataGrants>((resolve) => (answer = resolve)),
+    const { fullDiskAccess, held, permissions, told } = mac();
+    let answer = (_granted: boolean): void => undefined;
+    fullDiskAccess.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (answer = resolve)),
     );
     const reading = permissions.read();
     await vi.waitFor(() => expect(told).not.toEqual([]));
     held.computerUse = { accessibility: "granted", screenRecording: "denied" };
     await permissions.state("accessibility");
 
-    answer(held.data);
+    answer(true);
     await expect(reading).resolves.toMatchObject({
-      permissions: { accessibility: "granted", contacts: "requestable" },
+      permissions: { accessibility: "granted", "full-disk-access": "granted" },
     });
     expect(told.at(-1)?.permissions.accessibility).toBe("granted");
   });
 
   it("asks the app each permission belongs to", async () => {
-    const { appleData, computerUse, fullDiskAccess, held, permissions } = mac();
+    const { computerUse, fullDiskAccess, held, permissions, pluginApps } = mac();
     held.computerUse = { accessibility: "denied", screenRecording: "granted" };
     await expect(permissions.request("screen-recording")).resolves.toBe("granted");
     await expect(permissions.request("accessibility")).resolves.toBe("denied");
     expect(computerUse.request.mock.calls).toEqual([["screen-recording"], ["accessibility"]]);
 
-    held.data = { ...held.data, contacts: "granted" };
-    await expect(permissions.request("contacts")).resolves.toBe("granted");
-    await expect(permissions.request("messages")).resolves.toBe("denied");
-    expect(appleData.request.mock.calls).toEqual([["contacts"], ["full-disk-access"]]);
+    held.plugin = { contacts: "granted", "full-disk-access": "granted" };
+    await expect(permissions.request("contacts", messages)).resolves.toBe("granted");
+    await expect(permissions.state("full-disk-access", messages)).resolves.toBe("granted");
+    await expect(permissions.state("calendars", messages)).resolves.toBe("unknown");
+    expect(pluginApps.request.mock.calls).toEqual([[messages, "contacts"]]);
 
     // macOS has no question for Opensteer's own; looking is what lists it.
     expect(fullDiskAccess).not.toHaveBeenCalled();
     held.fullDiskAccess = true;
     await expect(permissions.request("full-disk-access")).resolves.toBe("granted");
     expect(fullDiskAccess).toHaveBeenCalledOnce();
+  });
+
+  it("tells the Runners and the pages when a plugin's app says something new", async () => {
+    const { announce, held, permissions, pluginApps, told } = mac();
+    await permissions.read();
+    held.plugin = { ...held.plugin, contacts: "granted" };
+    await permissions.pluginsChanged();
+    expect(announce).toHaveBeenCalledOnce();
+    expect(told.at(-1)?.plugins?.[messages]?.contacts).toBe("granted");
+    // Only a page asks the apps themselves again.
+    expect(pluginApps.state.mock.calls).toEqual([[{ fresh: true }], []]);
+  });
+
+  it("has the plugins' apps asked again only once the person was in System Settings", () => {
+    const { announce, permissions, pluginApps, stop } = mac();
+    stop();
+    permissions.refresh();
+    permissions.inSystemSettings();
+    expect(pluginApps.recheck).not.toHaveBeenCalled();
+    permissions.refresh();
+    permissions.refresh();
+    expect(pluginApps.recheck).toHaveBeenCalledOnce();
+    // Before the Runners read what the apps say.
+    expect(pluginApps.recheck.mock.invocationCallOrder[0]).toBeLessThan(
+      announce.mock.invocationCallOrder[1]!,
+    );
   });
 
   it("has the Runners read again when the person comes back, and reads only for a page", async () => {

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { deviceThingId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import {
@@ -63,7 +64,7 @@ describe("New tab's library", () => {
     await openStartPage();
     await until("New tab never listed its places", () =>
       expect(startPlaces()).toEqual([
-        "Your apps, 5 apps",
+        "Your apps, 6 apps",
         "Mac mini, 2 apps",
         "Studio Mac, 1 app",
         "Phones, 2 phones",
@@ -376,7 +377,7 @@ describe("New tab's library", () => {
     )!;
     addedApp = {
       ...notes,
-      connectionId: "conn_added_mail",
+      thingId: deviceThingId(notes.machineId, "app:macos:com.apple.mail"),
       name: "Mail",
       target: {
         kind: "app",

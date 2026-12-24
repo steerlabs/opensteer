@@ -1,5 +1,5 @@
 import type { PluginSignInService } from "@opensteer/protocol";
-import type { MockPlugin, MockRequirement } from "./mock-plugins.js";
+import { mockPlugin, type MockPlugin, type MockRequirement } from "./mock-plugins.js";
 
 /** How a mock service signs in through the browser, as the Host prepares it. */
 export interface MockSignIn {
@@ -74,20 +74,24 @@ export function mockConnectPlugins(): MockPlugin[] {
     provider: string,
     site: string,
     rest: {
-      readonly author?: MockPlugin["author"];
+      readonly author?: "agent";
       readonly credential?: MockRequirement["credential"];
       readonly cardinality?: MockRequirement["cardinality"];
       readonly links?: readonly string[];
     } = {},
   ): MockPlugin => {
-    const author = rest.author ?? "catalog";
-    return {
-      id: `plg_${provider.replace(/-/gu, "_")}`,
+    const id = `plg_${provider.replace(/-/gu, "_")}`;
+    const version = `ver_${provider}_1`;
+    return mockPlugin({
+      id,
       name,
-      author,
-      access: "all",
-      activeVersion: `ver_${provider}_1`,
-      versions: [{ id: `ver_${provider}_1`, createdAt: "2026-11-14T08:00:00.000Z", author }],
+      ...(rest.author
+        ? {}
+        : { origin: { kind: "catalog", catalogId: provider }, update: "current" as const }),
+      activeVersion: version,
+      versions: [
+        { id: version, createdAt: "2026-11-14T08:00:00.000Z", author: rest.author ?? "catalog" },
+      ],
       requirements: [
         {
           name: provider,
@@ -101,12 +105,7 @@ export function mockConnectPlugins(): MockPlugin[] {
       ],
       links: (rest.links ?? []).map((account) => ({ requirement: provider, account })),
       tools: [{ name: "search", description: `Search ${name}.`, readOnly: true }],
-      skills: [],
-      schedules: [],
-      workflows: [],
-      webhooks: [],
-      hasPage: false,
-    };
+    });
   };
   return [
     plugin("Google BigQuery", "google-bigquery", "https://bigquery.googleapis.com", {

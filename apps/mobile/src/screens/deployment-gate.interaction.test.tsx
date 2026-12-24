@@ -2,12 +2,14 @@
 import type { DeploymentId } from "@opensteer/core";
 import type { ClientIssue } from "@opensteer/client/feedback";
 import { presentConnectionGate } from "@opensteer/client/feedback";
+import { desktopUpdateView } from "@opensteer/client/settings";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentRow } from "../client/deployment-rows.js";
 
 const navigation = vi.hoisted(() => ({ reset: vi.fn() }));
+const updates = vi.hoisted(() => ({ onAction: vi.fn() }));
 const mobile = vi.hoisted(() => ({
   rows: [] as DeploymentRow[],
   selection: { deploymentId: null as string | null, hostClient: null, session: null },
@@ -82,10 +84,35 @@ vi.mock("../ui/route-gate.js", () => ({
   },
 }));
 vi.mock("./gate-asleep-line.js", () => ({ GateAsleepLine: () => null }));
-vi.mock("../iphone-apps/context.js", () => ({ useOptionalIphoneApps: () => null }));
+const phone = vi.hoisted(() => ({ controller: null as object | null }));
+vi.mock("../iphone-apps/context.js", () => ({ useOptionalIphoneApps: () => phone.controller }));
 vi.mock("../phone-setup/removed-view.js", () => ({ RemovedView: () => null }));
-vi.mock("./use-deployment-update.js", () => ({ useDeploymentUpdate: () => null }));
-vi.mock("./deployment-update.js", () => ({ deploymentUpdateRows: () => [] }));
+vi.mock("./use-deployment-update.js", () => ({
+  useDeploymentUpdate: (_deploymentId: string, name: string) => ({
+    view: desktopUpdateView({
+      computerName: name,
+      failure: null,
+      now: 0,
+      requesting: false,
+      stalled: false,
+      status: {
+        operation: null,
+        revision: "host:1",
+        state: {
+          status: "available",
+          channel: "stable",
+          currentVersion: "0.1.300",
+          latestVersion: "0.2.0",
+          availableVersion: "0.2.0",
+          downloadPercent: null,
+          failed: null,
+        },
+        supported: true,
+      },
+    }),
+    onAction: updates.onAction,
+  }),
+}));
 
 const { DeploymentGate } = await import("./deployment-gate.js");
 
@@ -96,6 +123,7 @@ afterEach(() => {
   document.body.replaceChildren();
   mobile.rows = [];
   mobile.selection = { deploymentId: null, hostClient: null, session: null };
+  phone.controller = null;
 });
 
 /*
@@ -150,6 +178,20 @@ describe("first Home sign-in vs real sign-out", () => {
     expect(container.textContent).not.toContain("You were signed out.");
   });
 
+  it("doesn't say why while this phone is still a device there: it may have been removed", async () => {
+    const state = { removedFrom: null, snapshot: { enrollment: { deploymentId } } };
+    phone.controller = { getState: () => state, subscribe: () => () => undefined };
+    mobile.rows = [{ ...baseRow, signedOut: true, sessionFailure: "blocked" }];
+    mobile.selection = { deploymentId, hostClient: null, session: null };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<DeploymentGate deploymentId={deploymentId} />));
+    expect(container.textContent).toContain("Sign in to see your work.");
+    expect(container.textContent).not.toContain("You were signed out.");
+  });
+
   it("still says 'You were signed out.' after a real sign-out", async () => {
     mobile.rows = [{ ...baseRow, signedOut: true }];
     mobile.selection = { deploymentId, hostClient: null, session: null };
@@ -160,5 +202,48 @@ describe("first Home sign-in vs real sign-out", () => {
     await act(async () => root.render(<DeploymentGate deploymentId={deploymentId} />));
     expect(container.textContent).toContain("Sign in to Office");
     expect(container.textContent).toContain("You were signed out.");
+  });
+});
+
+describe("a phone and its computer on versions that don't work together", () => {
+  const deploymentId = "dep_00000000-0000-4000-8000-000000000001" as DeploymentId;
+  const show = async (verification: "host-too-old" | "client-too-old") => {
+    mobile.rows = [
+      {
+        accountManaged: true,
+        deploymentId,
+        kindLabel: "Computer",
+        name: "Studio Mac",
+        origin: "https://studio.example",
+        signIn: null,
+        status: "update-required",
+        verification,
+      },
+    ];
+    mobile.selection = { deploymentId, hostClient: null, session: null };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<DeploymentGate deploymentId={deploymentId} />));
+    return container;
+  };
+
+  it("updates the computer from here when it is the older one", async () => {
+    const container = await show("host-too-old");
+    expect(container.textContent).toContain("Update Opensteer on Studio Mac.");
+    const update = [...container.querySelectorAll("button")].find(
+      ({ textContent }) => textContent === "Update to 0.2.0",
+    );
+    await act(async () => update!.click());
+    expect(updates.onAction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "request", intent: { action: "update" } }),
+    );
+  });
+
+  // Its Update button is the route gate's own, pressed in updates/use-app-updates.test.tsx.
+  it("asks for this app's update when the phone is the older one", async () => {
+    const container = await show("client-too-old");
+    expect(container.querySelector("h1")?.textContent).toBe("Update Opensteer");
   });
 });

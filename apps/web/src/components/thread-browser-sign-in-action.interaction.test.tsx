@@ -49,9 +49,6 @@ let dispatch: ReturnType<typeof vi.fn>;
 /** When set, the Chromes inspection lists instead of Chrome on Mac and Work Chrome. */
 let candidates: Candidate[] | null;
 let connectedSources: object[];
-/** What the Host supports: both are unset on Hosts that predate them. */
-let supportsSkip: boolean | undefined;
-let supportsReplaceSource: boolean | undefined;
 let bundledExtensionVersion: string | null;
 let pairingId: string | undefined;
 /** The site is removed between the card's grant read and its retry reaching the Host. */
@@ -66,8 +63,6 @@ beforeEach(() => {
   outcomes = [];
   candidates = null;
   connectedSources = [];
-  supportsSkip = true;
-  supportsReplaceSource = true;
   bundledExtensionVersion = null;
   pairingId = undefined;
   removedBeforeRetry = false;
@@ -192,22 +187,6 @@ describe("BrowserSignInRequestBody after Allow", () => {
     expect(allowedSources()).toEqual([macId, macId]);
   });
 
-  it("sends an older Host a plain Allow, never a retry it would reject", async () => {
-    supportsSkip = undefined;
-    statuses = { [macId]: "available", [workId]: "offline" };
-    outcomes = [problem("stopped")];
-    await render();
-    await click("Allow");
-    statuses = { ...statuses, [macId]: "stopped" };
-    await tick(1);
-    statuses = { ...statuses, [macId]: "available" };
-    await tick(1);
-    expect(decisions()).toEqual([
-      { decision: "allow", sourceId: macId },
-      { decision: "allow", sourceId: macId },
-    ]);
-  });
-
   it("offers Reconnect when the allowed Chrome went offline", async () => {
     candidates = [{ name: "Chrome on Mac", sourceId: macId, status: "available" }];
     outcomes = [problem("chrome-offline")];
@@ -285,17 +264,6 @@ describe("BrowserSignInRequestBody, one line per Chrome", () => {
 
     await click("Sign in another way");
     expect(decisions()).toEqual([{ decision: "skip" }]);
-  });
-
-  it("keeps an older Host’s offline Allow and never offers it Sign in another way", async () => {
-    supportsSkip = undefined;
-    candidates = [{ name: "Helium on Mac", sourceId: macId, status: "offline" }];
-    await render();
-    expect(primaryButton()).toBe("Allow");
-    expect(buttonLabels()).toContain("Reconnect");
-    expect(buttonLabels()).not.toContain("Sign in another way");
-    await click("Allow");
-    expect(decisions()).toEqual([{ decision: "allow", sourceId: macId }]);
   });
 
   it("shows the agent’s reason when it says more than the site", async () => {
@@ -555,7 +523,6 @@ async function render(
           data: {
             bundledExtensionVersion,
             extensionDirectory: null,
-            ...(supportsReplaceSource === undefined ? {} : { supportsReplaceSource }),
             sites: grantSource
               ? [
                   {
@@ -581,7 +548,6 @@ async function render(
                   { name: "Work Chrome", sourceId: workId, status: statuses[workId] },
                 ],
                 site,
-                ...(supportsSkip === undefined ? {} : { supportsSkip }),
               },
               ok: true,
             },

@@ -55,6 +55,12 @@ it("type-checks the tests from a checkout reached through a symlink", () => {
       include: ["tests/**/*.ts"],
     }),
   );
+  // `typecheck:tests` checks the plugins' own project after the tests'.
+  write(
+    "plugins/tsconfig.json",
+    JSON.stringify({ files: ["plugin.ts"], compilerOptions: { types: [] } }),
+  );
+  write("plugins/plugin.ts", "export const plugin = true;\n");
   write("scripts/typecheck-tests.mjs", readFileSync("scripts/typecheck-tests.mjs", "utf8"));
   mkdirSync(path.join(real, "node_modules"));
   symlinkSync("../pkg", path.join(real, "node_modules", "dep"));

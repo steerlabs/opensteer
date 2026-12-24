@@ -2,7 +2,7 @@
  * The disk side of the catalog tools: where they may write, reading a directory as plain files
  * only, replacing a snapshot only once its replacement is complete, and assembling a release.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   link,
   lstat,
@@ -16,16 +16,27 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { cacheHeaders, publishedManifest, snapshotPathKind, snapshotProblems } from "./core.ts";
+import { Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import {
-  firstPartyDocument,
-  firstPartyOptionalFiles,
-  firstPartyPackageFiles,
-  parseFirstParty,
-  type FirstPartyOverlay,
-  type FirstPartyPreparedApp,
-} from "./first-party.ts";
+  catalogSignaturePath,
+  type CatalogAppDocument,
+} from "@opensteer/plugin-engine-catalog/feed";
+import {
+  cacheHeaders,
+  checkContent,
+  publishedManifest,
+  retained,
+  setProblems,
+  signatureProblem,
+  SnapshotIndexSchema,
+  snapshotPathKind,
+  type FileRecord,
+  type Manifest,
+} from "./core.ts";
+import { firstPartyDocument, parseFirstParty, type FirstPartyOverlay } from "./first-party.ts";
 
 /** A path with every existing part resolved through symlinks, as a write to it would land. */
 export async function realTarget(path: string): Promise<string> {
@@ -168,41 +179,48 @@ export async function refuseLinks(directory: string) {
     );
 }
 
-/** Every file under a directory, by relative path. A symlink or any non-regular entry is refused. */
-export async function readTree(directory: string): Promise<Map<string, Uint8Array>> {
-  const files = new Map<string, Uint8Array>();
-  const refused: string[] = [];
-  const walk = async (folder: string) => {
-    for (const entry of await readdir(folder, { withFileTypes: true })) {
-      const path = join(folder, entry.name);
-      const name = relative(directory, path).split(sep).join("/");
-      if (entry.isDirectory()) await walk(path);
-      else if (entry.isFile()) {
-        // The entry was a regular file when listed; read it only if it still is.
-        const before = await lstat(path);
-        const bytes = await readFile(path);
-        if (!before.isFile() || before.size !== bytes.byteLength) refused.push(name);
-        else files.set(name, new Uint8Array(bytes));
-      } else refused.push(name);
-    }
-  };
-  if (!(await lstat(directory)).isDirectory()) throw new Error(`${directory} is not a directory`);
-  await walk(directory);
-  if (refused.length > 0)
-    throw new Error(
-      `${directory} holds entries that are not regular files (symlinks are refused): ${refused.sort().join(", ")}`,
-    );
-  return files;
+/** Every regular file under a directory, by relative path. A symlink or any other entry is refused. */
+export async function listTree(directory: string): Promise<string[]> {
+  await refuseLinks(directory);
+  return (await readdir(directory, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(directory, join(entry.parentPath, entry.name)).split(sep).join("/"))
+    .sort();
 }
 
-/** Write files into a directory that must not hold any of them yet. */
-export async function writeTree(directory: string, files: ReadonlyMap<string, Uint8Array>) {
-  for (const [path, bytes] of files) {
-    const target = join(directory, ...path.split("/"));
-    if (!inside(target, directory)) throw new Error(`${path} would leave ${directory}`);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, bytes, { flag: "wx" });
-  }
+/** The path of a snapshot's file on disk, which must stay below the snapshot. */
+function fileIn(directory: string, path: string) {
+  const target = join(directory, ...path.split("/"));
+  if (!inside(target, directory)) throw new Error(`${path} would leave ${directory}`);
+  return target;
+}
+
+/** Writes files into a directory that must not hold any of them yet. */
+export const treeWriter = (directory: string) => async (path: string, bytes: Uint8Array) => {
+  const target = fileIn(directory, path);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, bytes, { flag: "wx" });
+};
+
+/** Hash and size of a regular file, read as a stream; with `to`, of the new file copied there. */
+export async function fileRecord(from: string, to?: string): Promise<FileRecord> {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  if (!(await lstat(from)).isFile()) throw new Error(`${from} is not a regular file`);
+  const count = async function* (chunks: AsyncIterable<Uint8Array>) {
+    for await (const chunk of chunks) {
+      hash.update(chunk);
+      bytes += chunk.byteLength;
+      if (to !== undefined) yield chunk;
+    }
+  };
+  if (to !== undefined) await mkdir(dirname(to), { recursive: true });
+  await pipeline(
+    createReadStream(from),
+    count,
+    to === undefined ? new Writable() : createWriteStream(to, { flags: "wx" }),
+  );
+  return { sha256: hash.digest("hex"), bytes };
 }
 
 const stagingPrefix = (target: string) => `.${basename(target)}.staging-`;
@@ -297,90 +315,106 @@ export async function replaceDirectory(target: string, staged: string) {
   if (moved) await rm(aside, { recursive: true, force: true });
 }
 
-/** Read and validate a first-party catalog overlay file and its repository package directories. */
-export async function readFirstParty(file: string, repository: string): Promise<FirstPartyOverlay> {
-  const fileStat = await lstat(file);
-  if (!fileStat.isFile())
-    throw new Error(`--first-party ${file} must be a regular file (symlinks are refused)`);
-  const config = parseFirstParty(await readFile(file, "utf8"));
-  const root = await realpath(repository);
-  const allowedFiles = new Set<string>([...firstPartyPackageFiles, ...firstPartyOptionalFiles]);
-  const apps: FirstPartyPreparedApp[] = [];
-  for (const app of config.apps) {
-    const lexical = resolve(root, ...app.directory.split("/"));
-    if (!inside(lexical, root) || lexical === root)
-      throw new Error(
-        `First-party app ${app.id}: directory ${app.directory} must stay inside the repository`,
-      );
-    // Refuse symlinks on the directory itself or any segment beneath the repository root.
-    let walk = root;
-    for (const part of app.directory.split("/")) {
-      walk = join(walk, part);
-      const entry = await lstat(walk);
-      if (!entry.isDirectory())
-        throw new Error(
-          `First-party app ${app.id}: ${walk} must be a regular directory (symlinks are refused)`,
-        );
-    }
-    const realDirectory = await realpath(lexical);
-    if (realDirectory !== lexical || !inside(realDirectory, root))
-      throw new Error(
-        `First-party app ${app.id}: directory ${app.directory} leaves the repository through a symlink`,
-      );
-    const entries = await readdir(realDirectory, { withFileTypes: true });
-    const present = new Set<string>();
-    for (const entry of entries) {
-      if (!entry.isFile())
-        throw new Error(
-          `First-party app ${app.id}: ${entry.name} in ${app.directory} is not a regular file (symlinks and subdirectories are refused)`,
-        );
-      if (!allowedFiles.has(entry.name))
-        throw new Error(
-          `First-party app ${app.id}: unexpected file ${entry.name} in ${app.directory} (only index.ts, package.json and optional README.md are allowed)`,
-        );
-      present.add(entry.name);
-    }
-    const files = await Promise.all(
-      firstPartyPackageFiles.map(async (name) => {
-        if (!present.has(name))
-          throw new Error(`First-party app ${app.id}: ${app.directory} is missing ${name}`);
-        const path = join(realDirectory, name);
-        const before = await lstat(path);
-        const bytes = await readFile(path);
-        if (!before.isFile() || before.size !== bytes.byteLength)
-          throw new Error(`First-party app ${app.id}: ${path} is not a regular file`);
-        return { path: name, content: bytes.toString("utf8") };
-      }),
-    );
-    const prepared = firstPartyDocument(app.id, files);
-    apps.push({
-      ...app,
-      package: prepared.package,
-      name: prepared.name,
-      description: prepared.description,
-      document: prepared.document,
-    });
+/**
+ * A plugin's folder, `plugins/<id>/`, as the package the engine builds: every file in it but its
+ * `README.md`, its catalog icon (`icon.svg` or `icon.png`) and dotfiles, whatever the engine
+ * accepts. Text stays text; a file under `ui/public/` that is not UTF-8 travels as base64.
+ */
+export async function readPluginFolder(
+  repository: string,
+  id: string,
+): Promise<CatalogAppDocument["files"]> {
+  const root = await pluginFolder(repository, id);
+  const files: CatalogAppDocument["files"] = [];
+  for (const path of await listTree(root)) {
+    if (/^(?:README\.md|icon\.(?:svg|png))$|(?:^|\/)\./u.test(path)) continue;
+    const bytes = await readFile(join(root, path));
+    const text = utf8(bytes);
+    if (text !== undefined) files.push({ path, content: text });
+    else if (path.startsWith("ui/public/"))
+      files.push({ path, content: bytes.toString("base64"), encoding: "base64" });
+    else throw new Error(`Plugin ${id}: ${path} is not UTF-8 text`);
   }
-  return { apps, remove: config.remove };
+  return files;
+}
+async function pluginFolder(repository: string, id: string) {
+  const root = join(await realpath(repository), "plugins", id);
+  if ((await realTarget(root)) !== root)
+    throw new Error(`Plugin ${id}: ${root} is reached through a symlink`);
+  return root;
+}
+/** A plugin's catalog icon, `icon.svg` or `icon.png` in its folder. */
+export async function readPluginIcon(repository: string, id: string) {
+  const root = await pluginFolder(repository, id);
+  for (const extension of ["svg", "png"]) {
+    const bytes = await readFile(join(root, `icon.${extension}`)).catch(() => undefined);
+    if (bytes) return { extension, bytes: new Uint8Array(bytes) };
+  }
+  return undefined;
+}
+const utf8 = (bytes: Uint8Array) => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+};
+
+/** Read and validate a first-party catalog overlay file and the plugins it names. */
+export async function readFirstParty(file: string, repository: string): Promise<FirstPartyOverlay> {
+  if (!(await lstat(file)).isFile())
+    throw new Error(`--first-party ${file} must be a regular file (symlinks are refused)`);
+  const { apps, rename, remove } = parseFirstParty(await readFile(file, "utf8"));
+  return {
+    apps: await Promise.all(
+      apps.map(async (app) => ({
+        ...app,
+        ...firstPartyDocument(app.id, await readPluginFolder(repository, app.id)),
+      })),
+    ),
+    rename,
+    remove,
+  };
 }
 
-/** Read and check one snapshot directory, or throw with every problem. */
+/** One snapshot directory, checked: its manifest, its index and every file's hash and size. */
 export async function readSnapshot(directory: string) {
-  const files = await readTree(directory);
-  const problems = snapshotProblems(files);
-  if (problems.length > 0)
+  const read = (path: string) => readFile(fileIn(directory, path));
+  const records = new Map<string, FileRecord>();
+  let signature: Uint8Array | undefined;
+  for (const path of await listTree(directory))
+    if (path === catalogSignaturePath) signature = await read(path);
+    else if (path !== "manifest.json") records.set(path, await fileRecord(fileIn(directory, path)));
+  const manifest = await read("manifest.json").catch(() => new Uint8Array());
+  const index = records.has("index.json") ? await read("index.json") : undefined;
+  const problems = await setProblems({
+    manifest,
+    index,
+    records,
+    content: async (path, entry) => checkContent(path, await read(path), entry),
+  });
+  if (problems.length > 0 || index === undefined)
     throw new Error(
       `${directory} is not the snapshot its manifest describes:\n${problems.join("\n")}`,
     );
-  return files;
+  return {
+    records,
+    signature,
+    manifestBytes: manifest,
+    indexBytes: index,
+    manifest: JSON.parse(manifest.toString()) as Manifest,
+    index: SnapshotIndexSchema.parse(JSON.parse(index.toString())),
+  };
 }
 
 /**
- * Assemble a release in `staging`: the snapshot's files under `public/`, its manifest recording
- * the publish time, plus the content-addressed documents and icons of the live release's
- * snapshot, so an index cached from it still resolves; then the Hosting configuration beside
- * `public/`, never in a snapshot. Every source is read as regular files only and checked against
- * its own manifest.
+ * Assemble a release in `staging`: the signed snapshot's files under `public/`, its manifest
+ * recording the publish time, plus the content-addressed documents and icons of the live
+ * release's snapshot, so an index cached from it still resolves; then the Hosting configuration
+ * beside `public/`, never in a snapshot. Every source is checked against its own manifest, and
+ * every copy against what was checked. An index no newer than the live one is refused: no Host
+ * that read that one would take it. So is a snapshot without one of the live one's apps, which
+ * somebody may go back to.
  */
 export async function stageRelease(input: {
   readonly snapshot: string;
@@ -389,21 +423,36 @@ export async function stageRelease(input: {
   readonly site: string;
   /** When this release is published, as an ISO time. */
   readonly published: string;
+  /** Who may sign the index; the pinned keys unless a test names its own. */
+  readonly keys?: readonly string[] | undefined;
 }) {
-  const release = new Map(await readSnapshot(input.snapshot));
-  release.set("manifest.json", publishedManifest(release.get("manifest.json")!, input.published));
-  let retained = 0;
-  for (const earlier of input.previous)
-    for (const [path, bytes] of await readSnapshot(earlier)) {
-      const kind = snapshotPathKind(path);
-      if (kind !== "document" && kind !== "icon") continue;
-      const present = release.get(path);
-      if (present !== undefined && !Buffer.from(present).equals(bytes))
-        throw new Error(`${path} differs between ${earlier} and the release`);
-      if (present === undefined) retained++;
-      release.set(path, bytes);
+  const snapshot = await readSnapshot(input.snapshot);
+  const unsigned = signatureProblem(snapshot.indexBytes, snapshot.signature, input.keys);
+  if (unsigned !== undefined) throw new Error(`${input.snapshot}: ${unsigned}`);
+  const target = join(input.staging, "public");
+  const copy = async (from: string, path: string, expected: FileRecord) => {
+    const copied = await fileRecord(fileIn(from, path), fileIn(target, path));
+    if (copied.sha256 !== expected.sha256) throw new Error(`${path} changed while it was copied`);
+  };
+  const write = treeWriter(target);
+  await write("manifest.json", publishedManifest(snapshot.manifestBytes, input.published));
+  await write(catalogSignaturePath, snapshot.signature!);
+  for (const [path, record] of snapshot.records) await copy(input.snapshot, path, record);
+  const released = new Map(snapshot.records);
+  for (const directory of input.previous) {
+    const earlier = await readSnapshot(directory);
+    if (earlier.index.epoch >= snapshot.index.epoch)
+      throw new Error(`${input.snapshot} is not newer than ${directory}: take the snapshot again`);
+    for (const [path, record] of earlier.records) {
+      if (!retained(path) || released.has(path)) continue;
+      if (snapshotPathKind(path) === "blob")
+        throw new Error(
+          `${input.snapshot} has no ${path}, an app the catalog served: take it again with --previous ${directory}`,
+        );
+      released.set(path, record);
+      await copy(directory, path, record);
     }
-  await writeTree(join(input.staging, "public"), release);
+  }
   const configuration = {
     hosting: {
       site: input.site,
@@ -421,5 +470,10 @@ export async function stageRelease(input: {
     JSON.stringify(configuration, null, 2) + "\n",
     { flag: "wx" },
   );
-  return { files: release.size, retained, configuration };
+  return {
+    files: released.size + 2,
+    retained: released.size - snapshot.records.size,
+    manifest: snapshot.manifest,
+    configuration,
+  };
 }

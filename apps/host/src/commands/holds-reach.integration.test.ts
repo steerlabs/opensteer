@@ -149,30 +149,6 @@ describeStore("command reach (G2)", (test) => {
         ]) as never,
       })
       .execute();
-    const deployment = await database
-      .selectFrom("deployments")
-      .select("id")
-      .executeTakeFirstOrThrow();
-    const deviceSetup = randomUUID();
-    await database
-      .insertInto("computerAppSetupRequests")
-      .values({
-        id: deviceSetup,
-        kind: "app",
-        policyAppApproval: null,
-        threadId: null,
-        reason: null,
-        threadTitle: null,
-        deploymentId: deployment.id,
-        ownerUserId: owner,
-        runnerId: deviceId,
-        definitionId: "holds-reach",
-        definitionDigest: "holds-reach",
-        access: "read",
-        createdAt: now,
-        expiresAt: new Date(Date.now() + 60 * 60_000),
-      })
-      .execute();
     const eachFamily: AgentGrant = {
       scope: "selected",
       tasks: true,
@@ -424,7 +400,6 @@ describeStore("command reach (G2)", (test) => {
         tabs: tab,
         "browser-session": browserSession,
         "tab-group": tabGroup,
-        "device-setup": deviceSetup,
         app: reservation.appId,
         // A plugin that is there: one that is not reads not found to every caller.
         plugin: reservation.appId,

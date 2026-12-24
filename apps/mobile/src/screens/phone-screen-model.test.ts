@@ -7,7 +7,7 @@ import { isThisPhone, screenControlView } from "./phone-screen-model.js";
 /*
  * Every phone's Screen control, from the Home's projection. What can go wrong:
  * - a phone without screen control shows nothing, or an Android phone is sent to a Mac;
- * - an approval that is off reads as ready;
+ * - a phone agents may not use reads as ready;
  * - the page takes another phone for this one.
  */
 
@@ -50,7 +50,7 @@ function pixel(
 
 describe("a phone's screen control", () => {
   it("tells each platform where screen control is set up", () => {
-    expect(screenControlView(pixel({ app: true, screen: false }), undefined)).toEqual({
+    expect(screenControlView(pixel({ app: true, screen: false }))).toEqual({
       on: false,
       status: {
         label: "Not set up",
@@ -64,42 +64,31 @@ describe("a phone's screen control", () => {
       ...pixel({ app: true, screen: false }),
       device: { form: "phone", platform: "ios" },
     } as MachineSummary;
-    expect(screenControlView(iphone, undefined)?.status.detail).toBe(
+    expect(screenControlView(iphone)?.status.detail).toBe(
       "Let agents see and tap this iPhone’s screen. Set it up in Opensteer on a Mac with this iPhone plugged in.",
     );
-    expect(screenControlView(iphone, undefined)?.footer).toBeNull();
+    expect(screenControlView(iphone)?.footer).toBeNull();
   });
 
-  it("says what agents may do on a screen that is on, and Off when its approval is", () => {
+  it("says whether a screen that is set up can be used now", () => {
     const both = pixel({ app: true, screen: true });
-    expect(screenControlView(both, "read-write")?.status).toEqual({
-      label: "Agents can see and control this screen",
-      detail: null,
-      tone: "good",
+    expect(screenControlView(both)?.status).toEqual({ label: "Awake", detail: null, tone: "good" });
+    const off = { state: "disabled", reason: { kind: "access-off" } };
+    expect(screenControlView(pixel({ app: true, screen: true }, off))?.status).toMatchObject({
+      label: "Agents can’t use it",
+      tone: "attention",
     });
-    expect(screenControlView(both, "read")?.status.label).toBe("Agents can see this screen");
-    expect(screenControlView(both, undefined)?.status.label).toBe("Awake");
-    expect(screenControlView(both, null)?.status).toMatchObject({
-      label: "Screen sharing is off",
-      tone: "neutral",
-    });
-    expect(
-      screenControlView(
-        pixel({ app: true, screen: true }, { state: "disabled", reason: { kind: "access-off" } }),
-        "read-write",
-      )?.status.detail,
-    ).toBe("Agents are turned off for this phone.");
   });
 
-  it("keeps a disconnected iPhone's approvals and says how to set it up again", () => {
-    const view = screenControlView(mockIphoneScreenDevice("detached"), null)!;
+  it("says of a disconnected iPhone how to set it up again", () => {
+    const view = screenControlView(mockIphoneScreenDevice("detached"))!;
     expect(view.on).toBe(false);
     expect(view.status.label).toBe("Not connected");
-    expect(view.status.detail).toContain("approvals are kept");
+    expect(view.status.detail).toBe("Set it up again to let agents use this screen.");
   });
 
   it("names an iPhone's Macs and keeps it awake while it is on", () => {
-    const view = screenControlView(mockIphoneScreenDevice("ready"), "read-write")!;
+    const view = screenControlView(mockIphoneScreenDevice("ready"))!;
     expect(view.status.detail).toBe("Through Alex’s MacBook Pro");
     expect(view.footer).toContain("Auto‑Lock");
   });

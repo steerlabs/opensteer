@@ -144,7 +144,6 @@ test("builds every plugin against the Host's framework and checks other packages
     credentialKey: new Uint8Array(32).fill(1),
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
-    catalogUrl: registry.origin + "/catalog",
     idleMs: 0,
   });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));

@@ -28,6 +28,20 @@ describe("MessagingRelayHub", () => {
 
     expect(hub.assignableRunnerIds()).toEqual([initial.identity.runnerId]);
   });
+
+  it("says when a computer's messaging service connected or went away, once each", () => {
+    const changed: string[] = [];
+    const hub = new MessagingRelayHub({ onChanged: (runnerId) => changed.push(runnerId) });
+    const peer = { close: () => undefined, id: "messaging-peer", send: async () => undefined };
+    const attached = stream(new Date(Date.now() + 30_000).toISOString());
+    const { runnerId } = attached.identity;
+    hub.attach(peer, attached);
+    hub.renew(peer, attached);
+    expect(changed).toEqual([runnerId]);
+    hub.detach(peer, "transport-disconnected");
+    hub.detach(peer, "transport-disconnected");
+    expect(changed).toEqual([runnerId, runnerId]);
+  });
 });
 
 function stream(streamLeaseExpiresAt: string): RunnerAuxiliaryStream {

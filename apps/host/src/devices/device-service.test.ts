@@ -1,1362 +1,83 @@
-import type { BuiltinToolOutcome } from "../plugins/parts/builtin-mcp-wire.js";
-import { DeviceIntegrationConnectionReaderSchema } from "@opensteer/integration-core";
-const deviceConnection = DeviceIntegrationConnectionReaderSchema.parse;
-import { DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
-import {
-  caller,
-  runCaller,
-  now,
-  computerDefinition,
-  computerStatus,
-  usePlatformFixtures,
-  platform,
-  computerConnectionSummary,
-  computerCallable,
-  listedTool,
-} from "./device-service.test-support.js";
-import { withTimeout } from "@opensteer/shared/withTimeout";
-import { type DeviceServicesTestHarness } from "./device-services.test-support.js";
-import { createIntegrationMcpFixture } from "../mcp/integration-fixture.test-support.js";
-import { createServer } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
-  createIntegrationId,
-  integrationDefinitionSummary,
-  isComputerAppDefinition,
-  type IntegrationGrant,
-  type IntegrationInstallation,
-  type IntegrationServer,
-} from "@opensteer/integration-core";
-import { computerAppTools } from "@opensteer/integration-core/computer-app-tools";
+  createId,
+  createToolOutput,
+  DeviceIdSchema,
+  TabIdSchema,
+  WindowIdSchema,
+  type AccessDecision,
+  type RunnerId,
+} from "@opensteer/core";
+import { readDeviceRulebook, readDeviceThing, resolveResourceAccess } from "@opensteer/database";
 import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
-import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
-import {
-  ComputerAppNotOfferedError,
-  type CallableIntegrationTool,
-  type IntegrationPlatformStore,
-} from "@opensteer/database";
-import { TabIdSchema, WindowIdSchema, createToolOutput, createId } from "@opensteer/core";
+import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import {
   computerUseUpdateSentence,
   mintComputerUseSessionId,
   type MachineAppStatus,
 } from "@opensteer/protocol";
-
-import { describe, expect, it, vi } from "vitest";
-import { IntegrationAuthorizationRequiredError } from "./integration-authorization-required.js";
-import type { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
-import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
+import { MutationQueue } from "@opensteer/shared/mutationQueue";
+import { createServer } from "node:http";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RunToolContext, ToolCaller } from "../agents/tool-caller.js";
 import {
   ComputerUseError,
   ComputerUseService,
   type ComputerUseServiceOptions,
 } from "../computer-use/computer-use-service.js";
-import type { ComputerUseGateway } from "../devices/device-service.js";
-import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
-import type { ToolCaller } from "../agents/tool-caller.js";
+import { rulebook, thingSubject } from "../mcp/device-things.test-support.js";
+import { createIntegrationMcpFixture } from "../mcp/integration-fixture.test-support.js";
+import type { ComputerUseGateway } from "./device-service.js";
+import {
+  createDeviceServices,
+  type DeviceServicesTestHarness,
+} from "./device-services.test-support.js";
 
-/** A call with no Run behind it, as a Trigger occurrence makes. */
+// The rules are what the test says they are at each read; everything else of the store is real.
+vi.mock("@opensteer/database", async (original) => ({
+  ...(await original<typeof import("@opensteer/database")>()),
+  readDeviceRulebook: vi.fn(),
+  readDeviceThing: vi.fn(),
+  resolveResourceAccess: vi.fn(),
+  // Here a device keeps the ID of the Runner on it, as one enrolled before devices does.
+  getDeviceSelfRunnerId: async (_database: unknown, id: string) => id,
+  requireDeviceSelfRunnerId: async (_database: unknown, id: string) => id,
+  requireSelfDeviceId: async (_database: unknown, id: string) => id,
+}));
 
-usePlatformFixtures();
-
-describe("DeviceService computer connections", () => {
-  it("refuses an offline create but allows an offline access change", async () => {
-    const runnerId = createId("runner");
-    const installed = {
-      ...computerCallable().installation,
-      provenance: {
-        definitionDigest: integrationDefinitionDigest(computerDefinition),
-        definitionId: computerDefinition.id,
-      },
-    };
-    const connection = {
-      ...computerConnectionSummary("read-write"),
-      computer: {
-        blockedAt: null,
-        policyRevision: null,
-        access: "read-write" as const,
-        app: null,
-        runnerId,
-      },
-    };
-    let existing = false;
-    const setComputerConnection = vi.fn(
-      async (input: Parameters<IntegrationPlatformStore["setDeviceComputerConnection"]>[0]) => {
-        if (!existing && !input.createIfMissing) {
-          throw new ComputerAppNotOfferedError("Studio Mac");
-        }
-        return {
-          connection: deviceConnection(connection),
-          created: false,
-          fulfilledRequestIds: [],
-          grants: [],
-          reissuedSetupRequestId: null,
-          sessionReset: null,
-        };
-      },
-    );
-    const service = platform({
-      computerApps: {
-        appStatus: vi.fn(() => null),
-        attached: vi.fn(() => false),
-        withRunnerAdmission: vi.fn(async (_runnerId, task) => task()),
-      },
-      definitions: [computerDefinition],
-      store: {
-        listInstallations: vi.fn(async () => [installed]),
-        setDeviceComputerConnection: setComputerConnection,
-      },
-    });
-    const input = {
-      kind: "app" as const,
-      app: null,
-      access: "read-write" as const,
-      actorUserId: createId("user"),
-      definitionId: computerDefinition.id,
-
-      requestId: "computer-change",
-      runnerId,
-    };
-
-    await expect(
-      service.devices.computerAppApprovals.setComputerConnection(input),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      reason: "device-offline",
-      message: "Open Opensteer on Studio Mac and keep it open, then try again.",
-    });
-    existing = true;
-    await expect(
-      service.devices.computerAppApprovals.setComputerConnection(input),
-    ).resolves.toEqual(deviceConnection(connection));
-    expect(setComputerConnection).toHaveBeenCalledTimes(2);
-  });
-
-  it("revokes a computer connection inside Runner admission", async () => {
-    const callable = computerCallable();
-    const runnerId = createId("runner");
-    let admitted = false;
-    const revokeComputerConnection = vi.fn(async () => {
-      expect(admitted).toBe(true);
-      return {
-        cancelledRequestIds: [createId("request")],
-        connectionIds: [callable.grant.connectionId!],
-        removedApps: [],
-      };
-    });
-    const service = platform({
-      computerApps: {
-        appStatus: vi.fn(),
-        attached: vi.fn(),
-        withRunnerAdmission: vi.fn(async (_runnerId, task) => {
-          admitted = true;
-          try {
-            return await task();
-          } finally {
-            admitted = false;
-          }
-        }),
-      },
-      store: {
-        getComputerConnectionForCall: vi.fn(async () => ({
-          access: "read" as const,
-          connection: computerConnectionSummary("read"),
-          runnerId,
-          runnerName: "Studio Mac",
-          deviceProfile: null,
-          runnerRevoked: false,
-        })),
-        revokeComputerConnection,
-      },
-    });
-    await expect(
-      service.devices.computerAppApprovals.disconnectComputerConnection({
-        connectionId: callable.grant.connectionId!,
-        ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-        requestId: "disconnect-computer",
-      }),
-    ).resolves.toEqual({ notice: null, revokedUpstream: false });
-    expect(revokeComputerConnection).toHaveBeenCalledOnce();
-  });
+const now = "2026-08-13T12:00:00.000Z";
+const notes = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null };
+const context = { runId: createId("run"), threadId: createId("thread") };
+const runCaller = (run: RunToolContext): ToolCaller => ({
+  agentBindingId: `run:${run.runId}`,
+  run: {
+    ...run,
+    aud: "opensteer-run-tools",
+    bindingGeneration: 1,
+    environmentId: createId("environment"),
+    exp: 2_000_000_000,
+    iat: 1_900_000_000,
+    iss: "opensteer-host",
+    jti: "test",
+    requestedBy: createId("user"),
+    runnerBootId: "boot",
+    runnerId: createId("runner"),
+  },
+});
+const definitionOf = (id: string) => {
+  const found = computerAppIntegrations.find((definition) => definition.id === id);
+  if (!found || !isComputerAppDefinition(found)) throw new Error(`The catalog has no ${id}`);
+  return found;
+};
+const services: DeviceServicesTestHarness[] = [];
+afterEach(async () => {
+  for (const service of services.splice(0)) await service.close();
 });
 
-describe("DeviceService computer invocation", () => {
-  function invocationFixture(input: {
-    readonly connectionAccess?: "read" | "read-write";
-    readonly grantAccess?: "read" | "read-write";
-    readonly moduleAttached?: boolean;
-    readonly outcome: BuiltinToolOutcome | Promise<BuiltinToolOutcome>;
-    readonly revoked?: boolean;
-    readonly runnerConnected?: boolean;
-  }) {
-    const baseCallable = computerCallable("write");
-    const callable: CallableIntegrationTool = {
-      ...baseCallable,
-      grant: {
-        ...baseCallable.grant,
-        access: input.grantAccess ?? "read-write",
-      } as IntegrationGrant,
-    };
-    const runnerId = createId("runner");
-    const connection = {
-      ...computerConnectionSummary(input.connectionAccess ?? "read-write"),
-      computer: {
-        blockedAt: null,
-        policyRevision: null,
-        access: input.connectionAccess ?? "read-write",
-        app: null,
-        runnerId,
-      },
-      id: callable.grant.connectionId!,
-    };
-    let admitted = false;
-    const send = vi.fn(async () => {
-      expect(admitted).toBe(true);
-    });
-    const listCallableTools = vi.fn(async () => [callable]);
-    const service = platform({
-      builtins: {
-        call: async ({ handoff }) => {
-          await handoff(send);
-          return input.outcome;
-        },
-      },
-      computerApps: {
-        appStatus: vi.fn(() => null),
-        attached: vi.fn(() => input.moduleAttached ?? false),
-        withRunnerAdmission: vi.fn(async (_runnerId, task) => {
-          admitted = true;
-          try {
-            return await task();
-          } finally {
-            admitted = false;
-          }
-        }),
-      },
-      definitions: [computerDefinition],
-      isRunnerConnected: vi.fn(() => input.runnerConnected ?? false),
-      store: {
-        getComputerConnectionForCall: vi.fn(async () => ({
-          builtinOperations: computerDefinition.config.operations,
-          access: input.connectionAccess ?? "read-write",
-          connection,
-          runnerId,
-          runnerName: "Studio Mac",
-          deviceProfile: null,
-          runnerRevoked: input.revoked ?? false,
-        })),
-        listCallableTools,
-      },
-    });
-    return { callable, listCallableTools, send, service };
-  }
-
-  it.each([
-    ["offline", "Studio Mac is offline. Apple Messages will work again when it is back."],
-    [
-      "permission-required",
-      "Allow Opensteer to control Messages in System Settings › Privacy & Security › Automation on Studio Mac.",
-    ],
-    ["unsupported", "Update Opensteer on Studio Mac to use Send message."],
-    ["lost", "Studio Mac did not answer. Try again."],
-    ["busy", "Studio Mac is busy with other requests. Try again in a moment."],
-    ["invalid-arguments", "Recipient is invalid."],
-    ["failed", "Messages failed safely."],
-  ] as const)("maps %s to its agent-facing sentence", async (code, expected) => {
-    const { callable, service } = invocationFixture({
-      outcome: {
-        code,
-        kind: "error",
-        message:
-          code === "permission-required"
-            ? "Allow Opensteer to control Messages in System Settings › Privacy & Security › Automation."
-            : code === "invalid-arguments" || code === "failed"
-              ? expected
-              : "runner detail",
-      },
-    });
-    const result = await service.callTool(
-      callable,
-      {
-        text: "hello",
-        to: { address: "a@example.test" },
-      },
-      caller,
-    );
-    expect(result).toMatchObject({ content: [{ text: expected, type: "text" }], isError: true });
-  });
-
-  it("raises an unconfirmed write as an unknown outcome, never a failure to repeat", async () => {
-    const { callable, service } = invocationFixture({
-      outcome: {
-        code: "outcome-unknown",
-        kind: "error",
-        message: "runner detail",
-      },
-    });
-    const call = service.callTool(
-      callable,
-      { text: "hello", to: { address: "a@example.test" } },
-      caller,
-    );
-    await expect(call).rejects.toBeInstanceOf(OperationOutcomeUnknown);
-    await expect(call).rejects.toThrow(
-      "Studio Mac did not confirm this. Check whether it happened before trying again.",
-    );
-  });
-
-  it("does not call an online computer offline when its integrations stream drops", async () => {
-    const { callable, service } = invocationFixture({
-      outcome: {
-        code: "offline",
-        kind: "error",
-        message: "The integrations stream is not attached.",
-      },
-      runnerConnected: true,
-    });
-
-    await expect(
-      service.callTool(callable, { text: "hello", to: { address: "a@example.test" } }, caller),
-    ).resolves.toMatchObject({
-      content: [
-        {
-          text: "Opensteer's integrations service is unavailable on Studio Mac.",
-          type: "text",
-        },
-      ],
-      isError: true,
-    });
-  });
-
-  it.each([
-    ["read" as const, "read-write" as const],
-    ["read-write" as const, "read" as const],
-  ])(
-    "requires both the connection and grant to cover writes",
-    async (connectionAccess, grantAccess) => {
-      const { callable, send, service } = invocationFixture({
-        connectionAccess,
-        grantAccess,
-        outcome: { kind: "ok", value: {} },
-      });
-      await expect(
-        service.callTool(callable, { text: "hello", to: { address: "a@example.test" } }, caller),
-      ).rejects.toBeInstanceOf(IntegrationAuthorizationRequiredError);
-      expect(send).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["revoked", "downgraded", "narrowed"] as const)(
-    "re-resolves %s authority inside admission before sending",
-    async (label) => {
-      const { callable, listCallableTools, send, service } = invocationFixture({
-        outcome: { kind: "ok", value: {} },
-      });
-      const authority: CallableIntegrationTool[] =
-        label === "revoked"
-          ? []
-          : label === "downgraded"
-            ? [
-                {
-                  ...callable,
-                  grant: { ...callable.grant, access: "read" } as IntegrationGrant,
-                },
-              ]
-            : [{ ...callable, tool: { ...callable.tool, annotations: { readOnlyHint: true } } }];
-      listCallableTools.mockResolvedValue(authority);
-
-      await expect(
-        service.callTool(callable, { text: "hello", to: { address: "a@example.test" } }, caller),
-      ).rejects.toBeInstanceOf(IntegrationAuthorizationRequiredError);
-      expect(send).not.toHaveBeenCalled();
-    },
-  );
-
-  it("refuses a revoked Runner before sending", async () => {
-    const revoked = invocationFixture({ outcome: { kind: "ok", value: {} }, revoked: true });
-    await expect(
-      revoked.service.callTool(
-        revoked.callable,
-        {
-          text: "hello",
-          to: { address: "a@example.test" },
-        },
-        caller,
-      ),
-    ).rejects.toBeInstanceOf(IntegrationAuthorizationRequiredError);
-    expect(revoked.send).not.toHaveBeenCalled();
-  });
-
-  it("releases admission before awaiting the computer's answer", async () => {
-    let resolve!: (outcome: BuiltinToolOutcome) => void;
-    const outcome = new Promise<BuiltinToolOutcome>((settle) => {
-      resolve = settle;
-    });
-    const { callable, service } = invocationFixture({ outcome });
-    const call = service.callTool(
-      callable,
-      {
-        text: "hello",
-        to: { address: "a@example.test" },
-      },
-      caller,
-    );
-    await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
-    resolve({ kind: "ok", value: { accepted: true } });
-    await expect(call).resolves.toMatchObject({ structuredContent: { accepted: true } });
-  });
-
-  it.each(["revoke", "downgrade", "narrow", "disconnect"] as const)(
-    "does not send a resolved write when %s wins before admission",
-    async (mutation) => {
-      const callable = computerCallable("write");
-      const runnerId = createId("runner");
-      const connection = {
-        ...computerConnectionSummary("read-write"),
-        computer: {
-          blockedAt: null,
-          policyRevision: null,
-          access: "read-write" as const,
-          app: null,
-          runnerId,
-        },
-        id: callable.grant.connectionId!,
-      };
-      let authority: CallableIntegrationTool[] = [callable];
-      let connectionAccess: "read" | "read-write" = "read-write";
-      let connected = true;
-      let releaseLookup!: () => void;
-      let markLookupStarted!: () => void;
-      const lookupGate = new Promise<void>((resolve) => {
-        releaseLookup = resolve;
-      });
-      const lookupStarted = new Promise<void>((resolve) => {
-        markLookupStarted = resolve;
-      });
-      let connectionReads = 0;
-      const getComputerConnectionForCall = vi.fn(async () => {
-        connectionReads += 1;
-        const result = connected
-          ? {
-              builtinOperations: computerDefinition.config.operations,
-              access: connectionAccess,
-              connection: {
-                ...connection,
-                computer: {
-                  blockedAt: null,
-                  policyRevision: null,
-                  access: connectionAccess,
-                  app: null,
-                  runnerId,
-                },
-              },
-              runnerId,
-              runnerName: "Studio Mac",
-              deviceProfile: null,
-              runnerRevoked: false,
-            }
-          : null;
-        if (connectionReads === 1) {
-          markLookupStarted();
-          await lookupGate;
-        }
-        return result;
-      });
-      let tail = Promise.resolve<unknown>(undefined);
-      const admissionCalls: ReturnType<typeof createId<"runner">>[] = [];
-      const withRunnerAdmission = <Result>(
-        admittedRunnerId: ReturnType<typeof createId<"runner">>,
-        task: () => Promise<Result> | Result,
-      ): Promise<Result> => {
-        admissionCalls.push(admittedRunnerId);
-        const turn = tail.then(task, task);
-        tail = turn.then(
-          () => undefined,
-          () => undefined,
-        );
-        return turn;
-      };
-      const send = vi.fn();
-      const store = {
-        createGrant: vi.fn(async () => {
-          authority = [
-            {
-              ...callable,
-              grant: { ...callable.grant, access: "read" } as IntegrationGrant,
-            },
-          ];
-          return authority[0]!.grant as IntegrationGrant;
-        }),
-        getComputerConnectionForCall,
-        listCallableTools: vi.fn(async () => authority),
-        getDeviceSelfRunnerId: vi.fn(async (id: import("@opensteer/core").DeviceId) =>
-          RunnerIdSchema.parse(id),
-        ),
-        listComputerDeviceIdsForInstallation: vi.fn(async () => [DeviceIdSchema.parse(runnerId)]),
-        listGrants: vi.fn(async () => [callable.grant as IntegrationGrant]),
-        listInstallations: vi.fn(async () => [callable.installation]),
-        revokeComputerConnection: vi.fn(async () => {
-          connected = false;
-          authority = [];
-          return {
-            cancelledRequestIds: [],
-            connectionIds: [connection.id],
-            removedApps: [],
-            reissuedSetupRequestId: null,
-            sessionReset: null,
-          };
-        }),
-        revokeGrant: vi.fn(async () => {
-          authority = [];
-        }),
-        setDeviceComputerConnection: vi.fn(async () => {
-          connectionAccess = "read";
-          authority = [];
-          return {
-            connection: deviceConnection(connection),
-            created: false,
-            fulfilledRequestIds: [],
-            grants: [],
-            reissuedSetupRequestId: null,
-            sessionReset: null,
-          };
-        }),
-      };
-      const service = platform({
-        builtins: {
-          call: async ({ handoff }) => {
-            await handoff(send);
-            return { kind: "ok", value: {} };
-          },
-        },
-        computerApps: {
-          appStatus: vi.fn(() => computerStatus()),
-          attached: vi.fn(() => true),
-          withRunnerAdmission,
-        },
-        definitions: [computerDefinition],
-        store,
-      });
-      const call = service.callTool(
-        callable,
-        {
-          text: "hello",
-          to: { address: "a@example.test" },
-        },
-        caller,
-      );
-      await withTimeout(lookupStarted, 5_000, {
-        timeoutError: () => new Error("The computer app call never looked up its connection"),
-      });
-      if (mutation === "revoke") {
-        await service.devices.revokeGrant({
-          grantId: callable.grant.id,
-          ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-          requestId: "revoke-race",
-        });
-      } else if (mutation === "downgrade") {
-        await service.devices.createGrant({
-          access: "read",
-          alias: callable.grant.alias,
-          connectionId: callable.grant.connectionId,
-          createdBy: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-          installationId: callable.installation.id,
-          isDefault: true,
-          ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-        });
-      } else if (mutation === "narrow") {
-        await service.devices.computerAppApprovals.setComputerConnection({
-          kind: "app",
-          app: null,
-          access: "read",
-          actorUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-          definitionId: computerDefinition.id,
-
-          requestId: "narrow-race",
-          runnerId,
-        });
-      } else {
-        await service.devices.computerAppApprovals.disconnectComputerConnection({
-          connectionId: callable.grant.connectionId!,
-          ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-          requestId: "disconnect-race",
-        });
-      }
-      releaseLookup();
-
-      await expect(call).rejects.toBeInstanceOf(IntegrationAuthorizationRequiredError);
-      expect(send).not.toHaveBeenCalled();
-      expect(admissionCalls).toContain(runnerId);
-    },
-  );
-});
-
-describe("DeviceService computer discovery", () => {
-  it.each([
-    [
-      false,
-      false,
-      null,
-      "INTEGRATION_UNAVAILABLE",
-      "Studio Mac is offline. Apple Messages will work again when it is back.",
-    ],
-    [
-      true,
-      false,
-      null,
-      "INTEGRATION_UNAVAILABLE",
-      "Opensteer's integrations service is unavailable on Studio Mac.",
-    ],
-    [
-      true,
-      true,
-      computerStatus({
-        detail: "Messages needs Full access.",
-        remedy: "full-disk-access",
-        state: "permission-required",
-      }),
-      "INTEGRATION_UNAVAILABLE",
-      "Messages needs Full access on Studio Mac.",
-    ],
-    [true, true, computerStatus(), "READY", null],
-  ] as const)(
-    "overlays connected=%s attached=%s status=%o without removing tools",
-    async (runnerConnected, attached, status, expectedCode, expectedDetail) => {
-      const callable = computerCallable("read");
-      const runnerId = createId("runner");
-      const connectionId = callable.grant.connectionId!;
-      const readiness = {
-        code: "READY" as const,
-        connectionId,
-        detail: null,
-        provider: null,
-        requiredAccess: null,
-        serverId: callable.server.id,
-      };
-      const inventory = [
-        {
-          accounts: [
-            { access: "read" as const, account: "Studio Mac", connectionId, isDefault: true },
-          ],
-          installation: callable.installation,
-          readiness: {
-            servers: [readiness],
-            tools: [{ readiness, toolId: callable.tool.id }],
-          },
-          servers: [callable.server],
-          tools: [callable.tool],
-        },
-      ];
-      const service = platform({
-        isRunnerConnected: vi.fn(() => runnerConnected),
-        computerApps: {
-          appStatus: vi.fn(() => status),
-          attached: vi.fn(() => attached),
-          withRunnerAdmission: vi.fn(),
-        },
-        store: {
-          getComputerConnectionForCall: vi.fn(async () => ({
-            access: "read" as const,
-            connection: {
-              ...computerConnectionSummary("read"),
-              computer: {
-                blockedAt: null,
-                policyRevision: null,
-                access: "read" as const,
-                app: null,
-                runnerId,
-              },
-              id: connectionId,
-            },
-            runnerId,
-            runnerName: "Studio Mac",
-            deviceProfile: null,
-            runnerRevoked: false,
-          })),
-          listDiscoveryInventory: vi.fn(async () => inventory),
-        },
-      });
-
-      const [entry] = await service.listDiscoveryInventory({
-        ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-        threadId: createId("thread"),
-      });
-      expect(entry?.readiness.servers[0]).toMatchObject({
-        code: expectedCode,
-        detail: expectedDetail,
-      });
-      expect(entry?.readiness.tools[0]?.readiness).toMatchObject({
-        code: expectedCode,
-        detail: expectedDetail,
-      });
-      expect(entry?.tools).toEqual([callable.tool]);
-      expect(entry?.accounts[0]?.account).toBe("Studio Mac");
-    },
-  );
-
-  it.each([
-    // Offline: the device's own refusal says it, in the listing and the call alike.
-    [false, false, null, "READY", null],
-    // Online, its integrations service not running: the listing says it, as the call does.
-    [
-      true,
-      false,
-      null,
-      "INTEGRATION_UNAVAILABLE",
-      "Opensteer's integrations service is unavailable on Studio Mac.",
-    ],
-    [
-      true,
-      true,
-      computerStatus({
-        detail: "Messages needs Full access.",
-        remedy: "full-disk-access",
-        state: "permission-required",
-      }),
-      "INTEGRATION_UNAVAILABLE",
-      "Messages needs Full access on Studio Mac.",
-    ],
-  ] as const)(
-    "leaves only an offline computer to the device's refusal in a Run's listing: connected=%s attached=%s",
-    async (runnerConnected, attached, status, expectedCode, expectedDetail) => {
-      const callable = computerCallable("read");
-      const runnerId = createId("runner");
-      const connectionId = callable.grant.connectionId!;
-      const readiness = {
-        code: "READY" as const,
-        connectionId,
-        detail: null,
-        provider: null,
-        requiredAccess: null,
-        serverId: callable.server.id,
-      };
-      const service = platform({
-        isRunnerConnected: vi.fn(() => runnerConnected),
-        computerApps: {
-          appStatus: vi.fn(() => status),
-          attached: vi.fn(() => attached),
-          withRunnerAdmission: vi.fn(),
-        },
-        store: {
-          getComputerConnectionForCall: vi.fn(async () => ({
-            access: "read" as const,
-            connection: {
-              ...computerConnectionSummary("read"),
-              computer: {
-                blockedAt: null,
-                policyRevision: null,
-                access: "read" as const,
-                app: null,
-                runnerId,
-              },
-              id: connectionId,
-            },
-            runnerId,
-            runnerName: "Studio Mac",
-            deviceProfile: null,
-            runnerRevoked: false,
-          })),
-        },
-      });
-      const [entry] = await service.devices.withAvailability(
-        [
-          {
-            accounts: [
-              { access: "read" as const, account: "Studio Mac", connectionId, isDefault: true },
-            ],
-            installation: callable.installation,
-            readiness: { servers: [readiness], tools: [{ readiness, toolId: callable.tool.id }] },
-            servers: [callable.server],
-            tools: [callable.tool],
-          },
-        ],
-        {
-          ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-          offlineAtCall: true,
-        },
-      );
-      expect(entry?.readiness.tools[0]?.readiness).toMatchObject({
-        code: expectedCode,
-        detail: expectedDetail,
-      });
-    },
-  );
-
-  it.each([
-    // Its own app is online, its screen helper is not: the phone's Screen is offline.
-    [false, "INTEGRATION_UNAVAILABLE", "Pixel 8 is offline. It will work again when it is back."],
-    [true, "READY", null],
-  ] as const)(
-    "reads an Android phone's Screen from its screen helper, never its own app: attached=%s",
-    async (attached, expectedCode, expectedDetail) => {
-      const phoneDefinition = computerAppIntegrations.find(({ id }) => id === "android-phone")!;
-      const callable = computerCallable("read", phoneDefinition);
-      const runnerId = createId("runner");
-      const connectionId = callable.grant.connectionId!;
-      const readiness = {
-        code: "READY" as const,
-        connectionId,
-        detail: null,
-        provider: null,
-        requiredAccess: null,
-        serverId: callable.server.id,
-      };
-      const ready = {
-        definitionId: "android-phone",
-        operations: [{ operation: "observe", state: "ready" as const, detail: null, remedy: null }],
-      };
-      const service = platform({
-        // The phone's own app, which serves no Screen.
-        isRunnerConnected: vi.fn(() => true),
-        computerApps: {
-          appStatus: vi.fn(() => (attached ? ready : null)),
-          attached: vi.fn(() => attached),
-          withRunnerAdmission: vi.fn(),
-        },
-        store: {
-          getComputerConnectionForCall: vi.fn(async () => ({
-            access: "read" as const,
-            connection: {
-              ...computerConnectionSummary("read"),
-              definitionId: "android-phone",
-              computer: {
-                blockedAt: null,
-                policyRevision: null,
-                access: "read" as const,
-                app: null,
-                runnerId,
-              },
-              id: connectionId,
-            },
-            runnerId,
-            runnerName: "Pixel 8",
-            deviceProfile: null,
-            runnerRevoked: false,
-          })),
-        },
-      });
-      const [entry] = await service.devices.withAvailability(
-        [
-          {
-            accounts: [
-              { access: "read" as const, account: "Pixel 8", connectionId, isDefault: true },
-            ],
-            installation: callable.installation,
-            readiness: { servers: [readiness], tools: [{ readiness, toolId: callable.tool.id }] },
-            servers: [callable.server],
-            tools: [callable.tool],
-          },
-        ],
-        { ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">> },
-      );
-      expect(entry?.readiness.tools[0]?.readiness).toMatchObject({
-        code: expectedCode,
-        detail: expectedDetail,
-      });
-    },
-  );
-
-  it("keeps send ready when reading needs permission and keeps the server ready", async () => {
-    const callable = computerCallable("read");
-    const connectionId = callable.grant.connectionId!;
-    const runnerId = createId("runner");
-    if (!isComputerAppDefinition(computerDefinition))
-      throw new Error("Computer definition invalid");
-    const sendTool = listedTool(
-      computerAppTools(computerDefinition, "read-write", connectionId).find(
-        ({ name }) => name === "send_message",
-      )!,
-    );
-    const readiness = {
-      code: "READY" as const,
-      connectionId,
-      detail: null,
-      provider: null,
-      requiredAccess: null,
-      serverId: callable.server.id,
-    };
-    const readBlocked = computerStatus({
-      detail: "Messages needs Full access.",
-      remedy: "full-disk-access",
-      state: "permission-required",
-    });
-    const mixedStatus: MachineAppStatus = {
-      ...readBlocked,
-      operations: readBlocked.operations.map((operation) =>
-        operation.operation === "send_message"
-          ? { detail: null, operation: operation.operation, remedy: null, state: "ready" }
-          : operation,
-      ),
-    };
-    const service = platform({
-      computerApps: {
-        appStatus: vi.fn(() => mixedStatus),
-        attached: vi.fn(() => true),
-        withRunnerAdmission: vi.fn(),
-      },
-      definitions: [computerDefinition],
-      store: {
-        getComputerConnectionForCall: vi.fn(async () => ({
-          access: "read-write" as const,
-          connection: {
-            ...computerConnectionSummary("read-write"),
-            computer: {
-              blockedAt: null,
-              policyRevision: null,
-              access: "read-write" as const,
-              app: null,
-              runnerId,
-            },
-            id: connectionId,
-          },
-          runnerId,
-          runnerName: "Studio Mac",
-          deviceProfile: null,
-          runnerRevoked: false,
-        })),
-        listDiscoveryInventory: vi.fn(async () => [
-          {
-            accounts: [
-              {
-                access: "read-write" as const,
-                account: "Studio Mac",
-                connectionId,
-                isDefault: true,
-              },
-            ],
-            installation: callable.installation,
-            readiness: {
-              servers: [readiness],
-              tools: [
-                { readiness, toolId: callable.tool.id },
-                { readiness, toolId: sendTool.id },
-              ],
-            },
-            servers: [callable.server],
-            tools: [callable.tool, { ...sendTool, serverId: callable.server.id }],
-          },
-        ]),
-      },
-    });
-
-    const [entry] = await service.listDiscoveryInventory({
-      ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-      threadId: createId("thread"),
-    });
-    expect(entry?.readiness.servers[0]?.code).toBe("READY");
-    expect(entry?.readiness.tools).toEqual([
-      {
-        readiness: expect.objectContaining({
-          code: "INTEGRATION_UNAVAILABLE",
-          detail: "Messages needs Full access on Studio Mac.",
-        }),
-        toolId: callable.tool.id,
-      },
-      { readiness, toolId: sendTool.id },
-    ]);
-  });
-
-  it("keeps send unavailable when the attached computer does not report the app", async () => {
-    const callable = computerCallable("write");
-    const connectionId = callable.grant.connectionId!;
-    const runnerId = createId("runner");
-    const readiness = {
-      code: "READY" as const,
-      connectionId,
-      detail: null,
-      provider: null,
-      requiredAccess: null,
-      serverId: callable.server.id,
-    };
-    const service = platform({
-      computerApps: {
-        appStatus: vi.fn(() => null),
-        attached: vi.fn(() => true),
-        withRunnerAdmission: vi.fn(),
-      },
-      definitions: [computerDefinition],
-      store: {
-        getComputerConnectionForCall: vi.fn(async () => ({
-          access: "read-write" as const,
-          connection: {
-            ...computerConnectionSummary("read-write"),
-            computer: {
-              blockedAt: null,
-              policyRevision: null,
-              access: "read-write" as const,
-              app: null,
-              runnerId,
-            },
-            id: connectionId,
-          },
-          runnerId,
-          runnerName: "Studio Mac",
-          deviceProfile: null,
-          runnerRevoked: false,
-        })),
-        listDiscoveryInventory: vi.fn(async () => [
-          {
-            accounts: [
-              {
-                access: "read-write" as const,
-                account: "Studio Mac",
-                connectionId,
-                isDefault: true,
-              },
-            ],
-            installation: callable.installation,
-            readiness: {
-              servers: [readiness],
-              tools: [{ readiness, toolId: callable.tool.id }],
-            },
-            servers: [callable.server],
-            tools: [callable.tool],
-          },
-        ]),
-      },
-    });
-
-    const [entry] = await service.listDiscoveryInventory({
-      ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-      threadId: createId("thread"),
-    });
-    expect(entry?.readiness.servers[0]).toMatchObject({
-      code: "INTEGRATION_UNAVAILABLE",
-      detail: "Apple Messages is unavailable on Studio Mac.",
-    });
-    expect(entry?.readiness.tools[0]?.readiness).toMatchObject({
-      code: "INTEGRATION_UNAVAILABLE",
-      detail: "Apple Messages is unavailable on Studio Mac.",
-    });
-  });
-
-  /*
-   * A phone's readiness is said from its state, in a sentence about the phone:
-   * never the phone's own "Paused on the phone" with " on Pixel 7" bolted on,
-   * and never as an app that will work again on a computer.
-   */
-
-  it("preserves an access requirement while the computer is offline", async () => {
-    const callable = computerCallable("write");
-    const connectionId = callable.grant.connectionId!;
-    const readiness = {
-      code: "ACCESS_GRANT_REQUIRED" as const,
-      connectionId,
-      detail: null,
-      provider: null,
-      requiredAccess: "read-write" as const,
-      serverId: callable.server.id,
-    };
-    const getComputerConnectionForCall = vi.fn();
-    const service = platform({
-      computerApps: {
-        appStatus: vi.fn(() => null),
-        attached: vi.fn(() => false),
-        withRunnerAdmission: vi.fn(),
-      },
-      store: {
-        getComputerConnectionForCall,
-        listDiscoveryInventory: vi.fn(async () => [
-          {
-            accounts: [
-              {
-                access: "read-write" as const,
-                account: "Studio Mac",
-                connectionId,
-                isDefault: true,
-              },
-            ],
-            installation: callable.installation,
-            readiness: {
-              servers: [readiness],
-              tools: [{ readiness, toolId: callable.tool.id }],
-            },
-            servers: [callable.server],
-            tools: [callable.tool],
-          },
-        ]),
-      },
-    });
-
-    const [entry] = await service.listDiscoveryInventory({
-      ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-      threadId: createId("thread"),
-    });
-    expect(entry?.readiness.servers).toEqual([readiness]);
-    expect(entry?.readiness.tools).toEqual([{ readiness, toolId: callable.tool.id }]);
-    expect(getComputerConnectionForCall).not.toHaveBeenCalled();
-  });
-
-  it("makes an operation unavailable when the Runner omits its readiness", async () => {
-    const callable = computerCallable("write");
-    const connectionId = callable.grant.connectionId!;
-    const runnerId = createId("runner");
-    const readiness = {
-      code: "READY" as const,
-      connectionId,
-      detail: null,
-      provider: null,
-      requiredAccess: null,
-      serverId: callable.server.id,
-    };
-    const service = platform({
-      computerApps: {
-        appStatus: vi.fn(() => computerStatus(undefined, ["query_messages", "export_attachment"])),
-        attached: vi.fn(() => true),
-        withRunnerAdmission: vi.fn(),
-      },
-      definitions: [computerDefinition],
-      store: {
-        getComputerConnectionForCall: vi.fn(async () => ({
-          access: "read-write" as const,
-          connection: {
-            ...computerConnectionSummary("read-write"),
-            computer: {
-              blockedAt: null,
-              policyRevision: null,
-              access: "read-write" as const,
-              app: null,
-              runnerId,
-            },
-            id: connectionId,
-          },
-          runnerId,
-          runnerName: "Studio Mac",
-          deviceProfile: null,
-          runnerRevoked: false,
-        })),
-        listDiscoveryInventory: vi.fn(async () => [
-          {
-            accounts: [
-              {
-                access: "read-write" as const,
-                account: "Studio Mac",
-                connectionId,
-                isDefault: true,
-              },
-            ],
-            installation: callable.installation,
-            readiness: {
-              servers: [readiness],
-              tools: [{ readiness, toolId: callable.tool.id }],
-            },
-            servers: [callable.server],
-            tools: [callable.tool],
-          },
-        ]),
-      },
-    });
-
-    const [entry] = await service.listDiscoveryInventory({
-      ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-      threadId: createId("thread"),
-    });
-    expect(entry?.readiness.servers[0]?.code).toBe("INTEGRATION_UNAVAILABLE");
-    expect(entry?.readiness.tools[0]?.readiness.code).toBe("INTEGRATION_UNAVAILABLE");
-  });
-
-  it("does not make a read-only connection ready from an unexposed send operation", async () => {
-    const callable = computerCallable("read");
-    const connectionId = callable.grant.connectionId!;
-    const runnerId = createId("runner");
-    const readiness = {
-      code: "READY" as const,
-      connectionId,
-      detail: null,
-      provider: null,
-      requiredAccess: null,
-      serverId: callable.server.id,
-    };
-    const service = platform({
-      computerApps: {
-        appStatus: vi.fn(() =>
-          computerStatus({
-            detail: "Messages needs Full access.",
-            remedy: "full-disk-access",
-            state: "permission-required",
-          }),
-        ),
-        attached: vi.fn(() => true),
-        withRunnerAdmission: vi.fn(),
-      },
-      definitions: [computerDefinition],
-      store: {
-        getComputerConnectionForCall: vi.fn(async () => ({
-          access: "read" as const,
-          connection: {
-            ...computerConnectionSummary("read"),
-            computer: {
-              blockedAt: null,
-              policyRevision: null,
-              access: "read" as const,
-              app: null,
-              runnerId,
-            },
-            id: connectionId,
-          },
-          runnerId,
-          runnerName: "Studio Mac",
-          deviceProfile: null,
-          runnerRevoked: false,
-        })),
-        listDiscoveryInventory: vi.fn(async () => [
-          {
-            accounts: [
-              { access: "read" as const, account: "Studio Mac", connectionId, isDefault: true },
-            ],
-            installation: callable.installation,
-            readiness: {
-              servers: [readiness],
-              tools: [{ readiness, toolId: callable.tool.id }],
-            },
-            servers: [callable.server],
-            tools: [callable.tool],
-          },
-        ]),
-      },
-    });
-
-    const [entry] = await service.listDiscoveryInventory({
-      ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">>,
-      threadId: createId("thread"),
-    });
-    expect(entry?.readiness.servers[0]).toMatchObject({
-      code: "INTEGRATION_UNAVAILABLE",
-      detail: "Messages needs Full access on Studio Mac.",
-    });
-    expect(entry?.readiness.tools[0]?.readiness).toMatchObject({
-      code: "INTEGRATION_UNAVAILABLE",
-      detail: "Messages needs Full access on Studio Mac.",
-    });
-  });
-});
-
-describe("DeviceService computer app setup expiry", () => {
-  it.each(["offline", "connecting", "absent", "reported"] as const)(
-    "only asks an iPhone for an app it reports: %s",
-    async (availability) => {
-      const definition = computerAppIntegrations.find(({ id }) => id === "apple-calendar")!;
-      const runnerId = createId("runner");
-      const requestComputerAppSetup = vi.fn(async () => ({
-        request: { id: "setup-request", runnerId } as never,
-        settlement: { grants: [], requestIds: [] },
-      }));
-      let insideAdmission = false;
-      const reportsApp = vi.fn(() => {
-        expect(insideAdmission).toBe(true);
-        return availability;
-      });
-      const service = platform({
-        definitions: [definition],
-        computerApps: {
-          appStatus: () => null,
-          attached: () => availability !== "offline",
-          reportsApp,
-          withRunnerAdmission: async (_runnerId, task) => {
-            insideAdmission = true;
-            try {
-              return await task();
-            } finally {
-              insideAdmission = false;
-            }
-          },
-        },
-        store: {
-          computerAppRunner: async () => ({
-            deviceProfile: "iphone",
-            publicKeyFingerprint: "phone-key",
-          }),
-          requestDeviceComputerAppSetup: requestComputerAppSetup,
-        },
-      });
-      const asking = service.devices.computerAppApprovals.requestComputerAppSetup({
-        kind: "app",
-        app: null,
-        access: "read",
-        actorUserId: createId("user"),
-        definitionId: definition.id,
-        runnerId,
-      });
-      if (availability === "reported") {
-        await expect(asking).resolves.toMatchObject({ id: "setup-request" });
-        expect(requestComputerAppSetup).toHaveBeenCalledOnce();
-      } else {
-        const messages = {
-          offline: "Open Opensteer on this iPhone and keep it open, then try again.",
-          connecting: "Opensteer on this iPhone is still connecting. Try again in a moment.",
-          absent:
-            "This version of Opensteer on this iPhone doesn't offer Calendar. Update Opensteer on this iPhone.",
-        };
-        const reasons = {
-          offline: "device-offline",
-          connecting: "computer-app-connecting",
-          absent: "computer-app-not-offered",
-        };
-        await expect(asking).rejects.toMatchObject({
-          code: "conflict",
-          message: messages[availability],
-          reason: reasons[availability],
-        });
-        expect(requestComputerAppSetup).not.toHaveBeenCalled();
-      }
-      expect(reportsApp).toHaveBeenCalledWith(runnerId, definition.id);
-    },
-  );
-
-  it("invalidates devices when an approval expires", async () => {
-    const expireComputerAppSetupRequests = vi.fn(async () => ({
-      grants: [],
-      requestIds: [createId("request")],
-      deviceIds: [],
-    }));
-    const onConnectionsChanged = vi.fn();
-    const service = platform({
-      onConnectionsChanged,
-      store: { expireDeviceComputerAppSetupRequests: expireComputerAppSetupRequests },
-    });
-
-    await service.devices.computerAppApprovals.expireComputerAppSetupRequests();
-
-    expect(expireComputerAppSetupRequests).toHaveBeenCalledOnce();
-    expect(onConnectionsChanged).toHaveBeenCalledOnce();
-  });
-
-  it("leaves the devices view current when no approval had expired", async () => {
-    const onConnectionsChanged = vi.fn();
-    const service = platform({
-      onConnectionsChanged,
-      store: {
-        expireDeviceComputerAppSetupRequests: vi.fn(async () => ({
-          grants: [],
-          requestIds: [],
-          deviceIds: [],
-        })),
-      },
-    });
-
-    await service.devices.computerAppApprovals.expireComputerAppSetupRequests();
-
-    expect(onConnectionsChanged).not.toHaveBeenCalled();
-  });
-});
-
-describe("DeviceService computer use gateway", () => {
-  const guiDefinitionCandidate = computerAppIntegrations.find(({ id }) => id === "macos-app");
-  if (!guiDefinitionCandidate || !isComputerAppDefinition(guiDefinitionCandidate)) {
-    throw new Error("The macos-app definition is missing from the catalog.");
-  }
-  const guiDefinition = guiDefinitionCandidate;
-  const phoneDefinitionCandidate = computerAppIntegrations.find(({ id }) => id === "android-phone");
-  if (!phoneDefinitionCandidate || !isComputerAppDefinition(phoneDefinitionCandidate)) {
-    throw new Error("The android-phone definition is missing from the catalog.");
-  }
-  const phoneDefinition = phoneDefinitionCandidate;
-  const notes = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null };
-  const baseCallable = computerCallable("read");
-
+describe("DeviceService computer operations", () => {
   function observation(overrides: Record<string, unknown> = {}) {
     return {
       app: notes,
@@ -1387,23 +108,20 @@ describe("DeviceService computer use gateway", () => {
     };
   }
 
+  /** Notes on "Alex's Mac", or the whole Android phone "Pixel 7", with the rule each read finds. */
   function guiFixture(
     input: {
-      readonly connectionAccess?: "read" | "read-write";
-      readonly grantAccess?: "read" | "read-write";
+      readonly rule?: () => AccessDecision;
+      readonly access?: "read" | "read-write";
       readonly beforeSend?: () => Promise<void>;
       readonly mcpImageContent?: boolean;
       readonly observation?: Record<string, unknown> | null;
       readonly operation?: "act" | "observe";
-      /** The whole Android phone "Pixel 7" rather than Notes on "Alex's Mac". */
       readonly phone?: boolean;
       readonly passwords?: ComputerUseServiceOptions["passwords"];
-      readonly revoke?: () => void;
       readonly resultError?: ComputerUseError;
       readonly performed?: readonly string[];
       readonly refusal?: ComputerUseError;
-      readonly revoked?: () => boolean;
-      readonly runnerConnected?: boolean;
       readonly attached?: boolean;
       readonly settleRefusal?: ComputerUseError;
       /** What else the inventory says of the computer, such as its state. */
@@ -1412,57 +130,28 @@ describe("DeviceService computer use gateway", () => {
     } = {},
   ) {
     const runnerId = createId("runner");
-    const definition = input.phone ? phoneDefinition : guiDefinition;
-    const installation: IntegrationInstallation = {
-      ...baseCallable.installation,
-      manifest: {
-        ...baseCallable.installation.manifest,
-        definition: integrationDefinitionSummary(definition),
-      },
-      provenance: {
-        artifactDigest: null,
-        definitionDigest: integrationDefinitionDigest(definition),
-        definitionId: definition.id,
-        kind: "catalog",
-      },
-      title: "Computer use",
-    };
+    const deviceId = DeviceIdSchema.parse(runnerId);
+    const definition = definitionOf(input.phone ? "android-phone" : "macos-app");
     const operationName = input.operation ?? "observe";
-    const readToolId = createIntegrationId("tool");
-    const tool = computerAppTools(definition, "read-write", baseCallable.grant.connectionId!).find(
-      ({ name }) => name === operationName,
-    );
-    if (!tool) throw new Error("The gui definition has no such tool.");
-    const callable: CallableIntegrationTool = {
-      ...baseCallable,
-      grant: {
-        ...baseCallable.grant,
-        access: input.grantAccess ?? "read-write",
-      } as IntegrationGrant,
-      installation,
-      server: {
-        ...baseCallable.server,
-        connectionRequirement: { definitionId: definition.id, kind: "computer" },
-        transport: { definitionId: definition.id, type: "computer" },
-      } as IntegrationServer,
-      tool: {
-        ...baseCallable.tool,
-        ...listedTool(tool),
-        id: baseCallable.tool.id,
-        serverId: baseCallable.server.id,
-      },
-    };
-    const connection = {
-      ...computerConnectionSummary(input.connectionAccess ?? "read-write"),
-      computer: {
-        blockedAt: null,
-        policyRevision: null,
-        access: input.connectionAccess ?? "read-write",
-        app: input.phone ? null : notes,
-        runnerId,
-      },
+    const subject = () =>
+      thingSubject({
+        deviceId,
+        deviceName: input.phone ? "Pixel 7" : "Alex's Mac",
+        platform: input.phone ? "android" : "macos",
+        thing: input.phone ? "screen" : notes,
+        rule: input.rule?.() ?? "allow",
+        access: input.access ?? "read-write",
+      });
+    vi.mocked(readDeviceThing).mockImplementation(async () => subject());
+    vi.mocked(readDeviceRulebook).mockImplementation(async () => rulebook([subject()]));
+    vi.mocked(resolveResourceAccess).mockResolvedValue({ execution: {} } as never);
+    const device = {
+      name: input.phone ? "Pixel 7" : "Alex's Mac",
+      deviceId,
       definitionId: definition.id,
-      id: callable.grant.connectionId!,
+      ready: true,
+      state: "ready",
+      ...input.machine,
     };
     let admitted = false;
     const prepared: boolean[] = [];
@@ -1506,7 +195,11 @@ describe("DeviceService computer use gateway", () => {
     };
     const lease = { sessionId: mintComputerUseSessionId() };
     const mockedComputerUse = {
-      eligibleInventory: async () => ({ machines: [], phones: [] }),
+      eligibleInventory: vi.fn(async () => ({
+        machines: input.phone ? [] : [device],
+        phones: input.phone ? [device] : [],
+      })),
+      holders: () => new Map(),
       closeForConnection: vi.fn(),
       eligibleMachines: vi.fn(async () => []),
       installedApps: vi.fn(async () => []),
@@ -1568,7 +261,7 @@ describe("DeviceService computer use gateway", () => {
       ),
       attached: vi.fn(() => input.attached ?? true),
       withRunnerAdmission: async <Result>(
-        _runnerId: Parameters<ComputerAppHub["withRunnerAdmission"]>[0],
+        _runnerId: RunnerId,
         task: () => Promise<Result> | Result,
       ): Promise<Result> =>
         queue.run(async () => {
@@ -1637,285 +330,154 @@ describe("DeviceService computer use gateway", () => {
         })
       : null;
     const computerUse = liveComputerUse ?? mockedComputerUse;
-    const service = platform({
+    const operations = {
+      start: vi.fn(async () => ({ toolCallId: "computer:test" })),
+      complete: vi.fn(async () => undefined),
+      finalize: vi.fn(async () => undefined),
+    };
+    const service = createDeviceServices({
+      database: {} as never,
+      operations: operations as never,
       nativeTabs: {
         acquired: vi.fn(async () => TabIdSchema.parse("native-fixture")),
         captureMembership: vi.fn(async () => 0),
       },
-      computerApps,
-      computerUse,
-      definitions: [definition],
-      isRunnerConnected: vi.fn(() => input.runnerConnected ?? true),
-      mcpImageContent: vi.fn(async () => input.mcpImageContent ?? true),
-      store: {
-        getComputerConnectionForCall: vi.fn(async () =>
-          input.revoked?.()
-            ? null
-            : {
-                builtinOperations: computerDefinition.config.operations,
-                access: input.connectionAccess ?? "read-write",
-                connection,
-                runnerId,
-                runnerName: input.phone ? "Pixel 7" : "Alex's Mac",
-                deviceProfile: null,
-                runnerRevoked: false,
-              },
-        ),
-        listCallableTools: vi.fn(async () => {
-          if (input.revoked?.()) return [];
-          if (operationName === "observe") return [callable];
-          const read = computerAppTools(
-            definition,
-            "read-write",
-            callable.grant.connectionId!,
-          ).find((tool) => tool.name === "observe")!;
-          return [
-            callable,
-            {
-              ...callable,
-              tool: { ...callable.tool, ...listedTool(read), id: readToolId },
-            },
-          ];
-        }),
-        computerOperations: {
-          start: async (
-            input: Parameters<IntegrationPlatformStore["computerOperations"]["start"]>[0],
-          ) => ({
-            ...input.context,
-            createdAt: now,
-            eventId: createId("event"),
-            sequence: "1",
-            type: "tool.started",
-            data: {
-              callId: "computer:test",
-              tool: { namespace: "opensteer.integrations", name: `computer.${input.operation}` },
-              arguments: {},
-              integration: input.subject,
-            },
-          }),
-          complete: async () => undefined,
-        } as unknown as IntegrationPlatformStore["computerOperations"],
-        listGrants: vi.fn(async () => [callable.grant as IntegrationGrant]),
-        revokeGrant: vi.fn(async () => {
-          input.revoke?.();
-        }),
+      computerApps: {
+        requireAgentAccess: async () => {},
+        requireDeviceAgentAccess: async () => {},
+        deviceStatus: () => null,
+        withDeviceAdmission: (_id, task) => computerApps.withRunnerAdmission(runnerId, task),
+        withDeviceAdmissions: (_ids, task) => computerApps.withRunnerAdmission(runnerId, task),
+        reportsApp: () => "offline",
+        compatibilityReason: () => null,
+        machinesFor: () => [],
+        agentSessionGuardsSupported: () => true,
+        refuseOutdatedForAgentSession: async () => "",
+        ...computerApps,
       },
+      computerUse,
+      computerToolEnabled: () => true,
+      computerUseVersion: () => 2,
+      definitions: [definition],
+      isRunnerConnected: () => true,
+      onConnectionsChanged: () => undefined,
+      mcpImageContent: async () => input.mcpImageContent ?? true,
     });
-    vi.spyOn(service.devices.computerAppApprovals, "computerUseInventory").mockImplementation(
-      async () => ({
-        machines:
-          input.phone || input.revoked?.()
-            ? []
-            : [
-                {
-                  name: "Alex's Mac",
-                  deviceId: DeviceIdSchema.parse(runnerId),
-                  definitionId: "macos-app",
-                  ready: true,
-                  state: "ready",
-                  appApproval: "ask",
-                  ...input.machine,
-                  apps: [
-                    {
-                      name: notes.displayName,
-                      bundleId: notes.bundleId,
-                      teamId: notes.teamId,
-                      connectionId: connection.id,
-                      builtinOperations: computerDefinition.config.operations,
-                      access: input.connectionAccess ?? "read-write",
-                      status: "approved",
-                    },
-                  ],
-                },
-              ],
-        phones:
-          !input.phone || input.revoked?.()
-            ? []
-            : [
-                {
-                  name: "Pixel 7",
-                  deviceId: DeviceIdSchema.parse(runnerId),
-                  definitionId: "android-phone",
-                  ready: true,
-                  state: "ready",
-                  blockedByOwner: false,
-                  connection: {
-                    connectionId: connection.id,
-                    builtinOperations: computerDefinition.config.operations,
-                    access: input.connectionAccess ?? "read-write",
-                  },
-                },
-              ],
-      }),
-    );
-    vi.spyOn(service.devices.computerAppApprovals, "computerAppHolders").mockResolvedValue(
-      new Map(),
-    );
+    services.push(service);
+    const inputSchema = definition.config.operations.find(
+      ({ name }) => name === operationName,
+    )!.inputSchema;
     return {
-      callable,
-      runnerId,
+      deviceId,
+      device,
+      thing: subject().id,
+      operation: operationName,
+      phone: !!input.phone,
       computerUse,
       lease,
       prepared,
       service,
       sent,
+      operations,
       liveComputerUse,
-      inputSchema: tool.inputSchema,
+      inputSchema,
     };
   }
 
   function operate(
-    service: DeviceServicesTestHarness,
-    callable: CallableIntegrationTool,
+    fixture: Pick<ReturnType<typeof guiFixture>, "operation" | "phone" | "service" | "thing">,
     args: Readonly<Record<string, unknown>>,
     who: ToolCaller,
     signal?: AbortSignal,
   ) {
-    const phone =
-      callable.server.transport.type === "computer" &&
-      callable.server.transport.definitionId === "android-phone";
     const { observationId, ...rest } = args;
     const params =
-      callable.tool.name === "act"
-        ? phone
+      fixture.operation === "act"
+        ? fixture.phone
           ? args
           : { window: "window-1", snapshot: observationId ?? "obs-1", ...rest }
-        : phone
+        : fixture.phone
           ? {}
           : { window: "window-1", includeScreenshot: true };
-    return service.devices.callComputerOperation(
+    return fixture.service.devices.callComputerOperation(
       who,
-      callable.grant.connectionId!,
-      callable.tool.name,
+      fixture.thing,
+      fixture.operation,
       params,
       signal,
     );
   }
 
-  const context = { runId: createId("run"), threadId: createId("thread") };
-
   it("preserves a stopped device refusal when its computer-use stream is unavailable", async () => {
-    const f = guiFixture({ operation: "observe", attached: false });
+    const f = guiFixture({ attached: false });
     const blocked = {
       code: "computer_stopped",
       message: "Agents are stopped on this device.",
       next: "Wait until the person resumes them there.",
     };
     vi.spyOn(f.service.devices, "localDeviceAccessBlocked").mockResolvedValue(blocked);
-    try {
-      await expect(operate(f.service, f.callable, {}, runCaller(context))).rejects.toMatchObject({
-        blocked,
-      });
-      expect(f.prepared).toEqual([]);
-    } finally {
-      await f.service.close();
-    }
+    await expect(operate(f, {}, runCaller(context))).rejects.toMatchObject({ blocked });
+    expect(f.prepared).toEqual([]);
   });
 
-  it("explains a missing callable with the listing blocker and reuses its tool lookup", async () => {
-    const f = guiFixture({ operation: "observe" });
-    const who = runCaller(context);
-    const tools = vi.spyOn(f.service.devices, "listCallableTools").mockResolvedValue([]);
-    try {
+  it.each([
+    ["an app", false, "ask"],
+    ["an app", false, "refuse"],
+    ["a phone", true, "ask"],
+    ["a phone", true, "refuse"],
+  ] as const)(
+    "says why %s (phone=%s) set to %s cannot be used, as its listing does",
+    async (_name, phone, rule) => {
+      const f = guiFixture({ phone, rule: () => rule });
+      const who = runCaller(context);
       const access = await f.service.devices.computerAccess(
         { ownerUserId: who.run!.requestedBy, threadId: who.run!.threadId },
         who.run!,
       );
-      const state = access.appEntries(access.machines[0]!)[0]!;
-      tools.mockClear();
-      await expect(operate(f.service, f.callable, {}, who)).rejects.toMatchObject({
+      const state = phone
+        ? access.phone(access.phones[0]!)
+        : access.appEntries(access.machines[0]!)[0]!;
+      await expect(operate(f, {}, who)).rejects.toMatchObject({
         code: "forbidden",
         reason: state.blocked!.code,
         message: state.blocked!.message,
         next: state.blocked!.next,
       });
-      expect(tools).toHaveBeenCalledOnce();
-    } finally {
-      await f.service.close();
-    }
-  });
-
-  it("preserves the owner blocker when a phone's bound connection becomes unusable", async () => {
-    const f = guiFixture({ phone: true, operation: "observe" });
-    const who = runCaller(context);
-    const inventory = await f.service.devices.computerAppApprovals.computerUseInventory(
-      who.run!.requestedBy,
-    );
-    vi.spyOn(f.service.devices, "listCallableTools").mockResolvedValue([]);
-    vi.spyOn(f.service.devices.computerAppApprovals, "computerUseInventory").mockResolvedValue({
-      ...inventory,
-      phones: inventory.phones.map((phone) => ({
-        ...phone,
-        connectionId: f.callable.grant.connectionId!,
-        connection: null,
-        blockedByOwner: true,
-      })),
-    });
-    try {
-      const access = await f.service.devices.computerAccess(
-        { ownerUserId: who.run!.requestedBy, threadId: who.run!.threadId },
-        who.run!,
-      );
-      const state = access.phone(access.phones[0]!);
-      await expect(operate(f.service, f.callable, {}, who)).rejects.toMatchObject({
-        reason: state.blocked!.code,
-        message: state.blocked!.message,
-        next: state.blocked!.next,
-      });
-    } finally {
-      await f.service.close();
-    }
-  });
+      expect(f.prepared).toEqual([]);
+    },
+  );
 
   it.each([false, true])(
-    "uses the listing blocker when a granted target goes offline (phone=%s)",
+    "uses the listing blocker when an allowed target goes offline (phone=%s)",
     async (phone) => {
       const f = guiFixture({
         phone,
         settleRefusal: new ComputerUseError("offline", "Disconnected"),
       });
       const who = runCaller(context);
-      const inventory = await f.service.devices.computerAppApprovals.computerUseInventory(
-        who.run!.requestedBy,
+      Object.assign(f.device, { state: "offline", ready: false });
+      const access = await f.service.devices.computerAccess(
+        { ownerUserId: who.run!.requestedBy, threadId: who.run!.threadId },
+        who.run!,
       );
-      vi.spyOn(f.service.devices.computerAppApprovals, "computerUseInventory").mockResolvedValue({
-        machines: inventory.machines.map((machine) => ({
-          ...machine,
-          state: "offline",
-          ready: false,
-        })),
-        phones: inventory.phones.map((entry) => ({ ...entry, state: "offline", ready: false })),
+      const state = phone
+        ? access.phone(access.phones[0]!)
+        : access.appEntries(access.machines[0]!)[0]!;
+      await expect(operate(f, {}, who)).rejects.toMatchObject({
+        reason: state.blocked!.code,
+        message: state.blocked!.message,
+        next: state.blocked!.next,
       });
-      try {
-        const access = await f.service.devices.computerAccess(
-          { ownerUserId: who.run!.requestedBy, threadId: who.run!.threadId },
-          who.run!,
-        );
-        const state = phone
-          ? access.phone(access.phones[0]!)
-          : access.appEntries(access.machines[0]!)[0]!;
-        await expect(operate(f.service, f.callable, {}, who)).rejects.toMatchObject({
-          reason: state.blocked!.code,
-          message: state.blocked!.message,
-          next: state.blocked!.next,
-        });
-      } finally {
-        await f.service.close();
-      }
     },
   );
 
-  it("authorizes callable operations without gathering discovery facts", async () => {
-    const f = guiFixture({ operation: "observe" });
+  it("authorizes an allowed operation without gathering discovery facts", async () => {
+    const f = guiFixture();
     const access = vi
       .spyOn(f.service.devices, "computerAccess")
       .mockRejectedValue(new Error("Unexpected discovery"));
-    try {
-      await operate(f.service, f.callable, {}, runCaller(context));
-      expect(access).not.toHaveBeenCalled();
-    } finally {
-      await f.service.close();
-    }
+    await operate(f, {}, runCaller(context));
+    expect(access).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -1936,17 +498,13 @@ describe("DeviceService computer use gateway", () => {
         operation: "act",
         phone,
         passwords,
-        revoked: () => revoked,
-        revoke: () => {
-          revoked = true;
-        },
+        rule: () => (revoked ? "refuse" : "allow"),
       });
       const who = runCaller(context);
       let call: Promise<unknown> | undefined;
       try {
         call = operate(
-          f.service,
-          f.callable,
+          f,
           {
             observationId: "obs-1",
             actions: [
@@ -1958,15 +516,22 @@ describe("DeviceService computer use gateway", () => {
         const settled = vi.fn();
         void call.then(settled, settled);
         await vi.waitFor(() => expect(passwords.seal).toHaveBeenCalledTimes(1));
-        const revoke = f.service.devices.revokeGrant({
-          grantId: f.callable.grant.id,
-          ownerUserId: who.run!.requestedBy,
-          requestId: "revoke-during-seal",
-        });
+        // As the runtime does with a saved change that narrows the thing.
+        revoked = true;
         let revokedBeforeRelease = false;
-        void revoke.then(() => {
-          revokedBeforeRelease = true;
-        });
+        const revoke = f.service.devices.appResolver
+          .accessChanged(who.run!.requestedBy, [
+            {
+              app: phone ? null : notes,
+              appKey: phone ? null : "com.apple.notes",
+              connectionId: f.thing,
+              deviceId: f.deviceId,
+              definitionId: phone ? "android-phone" : "macos-app",
+            } as never,
+          ])
+          .then(() => {
+            revokedBeforeRelease = true;
+          });
         await vi.waitFor(() => expect(revokedBeforeRelease).toBe(true), { timeout: 500 });
         // Cancellation must settle the waiting call before the vault answers.
         await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 500 });
@@ -1999,7 +564,7 @@ describe("DeviceService computer use gateway", () => {
     "admits computer saved-login arguments from the published schema (phone=%s)",
     async (phone) => {
       const f = guiFixture({ operation: "act", phone });
-      const subjects = vi.spyOn(f.service.store.computerOperations, "start");
+      const subjects = f.operations.start;
       const args = {
         ...(phone ? { observationId: "obs-1" } : { window: "window-1", snapshot: "obs-1" }),
         actions: [{ type: "type", text: { loginRef: `lgn_${"a".repeat(32)}`, field: "password" } }],
@@ -2056,14 +621,13 @@ describe("DeviceService computer use gateway", () => {
             expect.objectContaining({
               subject: expect.objectContaining({
                 computerApp: null,
-                phone: { computer: "Pixel 7", runnerId: DeviceIdSchema.parse(f.runnerId) },
+                phone: { computer: "Pixel 7", runnerId: f.deviceId },
               }),
             }),
           );
       } finally {
         await client.close();
         await mcp?.close();
-        await f.service.close();
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
@@ -2080,29 +644,10 @@ describe("DeviceService computer use gateway", () => {
     },
   );
 
-  it("says a row the catalog has moved past is being updated, before judging its arguments", async () => {
-    const { callable, computerUse, service } = guiFixture({ operation: "act" });
-    Object.assign(callable.tool, { schemaDigest: "an-older-digest" });
-    const stale = callable;
-
-    await expect(
-      operate(
-        service,
-        stale,
-        { actions: [{ target: { index: 1 }, text: "milk", type: "type" }], observationId: "obs-1" },
-        runCaller(context),
-      ),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: "Computer use is being updated; search again",
-    });
-    expect(computerUse.prepare).not.toHaveBeenCalled();
-  });
-
   it("keeps the live tree complete while the existing durable-output contract stays below 64 KiB", async () => {
     const tree = "界".repeat(50_000);
-    const { callable, service } = guiFixture({ observation: { tree }, mcpImageContent: false });
-    const result = await operate(service, callable, {}, runCaller(context));
+    const fixture = guiFixture({ observation: { tree }, mcpImageContent: false });
+    const result = await operate(fixture, {}, runCaller(context));
     const text = `Looked at Notes\nObservation obs-1 of Notes (Shopping) — 2 elements. Screenshot 800×600 px; all coordinates are screenshot pixels.\n${tree}\nScreenshot unavailable in this engine.`;
     expect(result.content).toEqual([{ type: "text", text }]);
     expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(64 * 1024);
@@ -2112,9 +657,9 @@ describe("DeviceService computer use gateway", () => {
   });
 
   it("tells a failed capture apart from an engine that shows no images", async () => {
-    const { callable, service } = guiFixture({ observation: { screenshot: null } });
+    const fixture = guiFixture({ observation: { screenshot: null } });
 
-    const result = await operate(service, callable, {}, runCaller(context));
+    const result = await operate(fixture, {}, runCaller(context));
 
     expect(result.content).toEqual([
       {
@@ -2125,9 +670,9 @@ describe("DeviceService computer use gateway", () => {
   });
 
   it("says so when the app brought itself to the front", async () => {
-    const { callable, service } = guiFixture({ observation: { focusChanged: true } });
+    const fixture = guiFixture({ observation: { focusChanged: true } });
 
-    const result = await operate(service, callable, {}, runCaller(context));
+    const result = await operate(fixture, {}, runCaller(context));
 
     expect(result.content).toEqual([
       expect.objectContaining({
@@ -2140,14 +685,14 @@ describe("DeviceService computer use gateway", () => {
   });
 
   it("turns a refusal into a tool error with the Mac's own sentence", async () => {
-    const { callable, service } = guiFixture({
+    const fixture = guiFixture({
       settleRefusal: new ComputerUseError(
         "unsupported",
         "The Mac is locked; ask the person to unlock it.",
       ),
     });
 
-    await expect(operate(service, callable, {}, runCaller(context))).rejects.toMatchObject({
+    await expect(operate(fixture, {}, runCaller(context))).rejects.toMatchObject({
       code: "unsupported",
       message: "The Mac is locked; ask the person to unlock it.",
     });
@@ -2159,16 +704,16 @@ describe("DeviceService computer use gateway", () => {
   ])(
     "says a phone's own sentence for %s, with no permission to ask for",
     async (_name, sentence) => {
-      const { callable, runnerId, service } = guiFixture({
+      const fixture = guiFixture({
         phone: true,
         settleRefusal: new ComputerUseError("permission-required", sentence),
       });
 
-      await expect(operate(service, callable, {}, runCaller(context))).rejects.toMatchObject({
+      await expect(operate(fixture, {}, runCaller(context))).rejects.toMatchObject({
         code: "forbidden",
         reason: "unavailable",
         message: sentence,
-        details: { machineId: runnerId, capability: "apps" },
+        details: { machineId: fixture.deviceId, capability: "apps" },
       });
     },
   );
@@ -2184,25 +729,25 @@ describe("DeviceService computer use gateway", () => {
       ["act", "accessibility", "permission-required"],
       ["observe", "screen-recording", "permission-required"],
     ] as const)("names what %s lacks: %s (status %s)", async (operation, permission, state) => {
-      const { callable, runnerId, service } = guiFixture({
+      const fixture = guiFixture({
         operation,
         machine: { state },
         settleRefusal: refused,
       });
 
-      const call = operate(service, callable, operation === "act" ? act : {}, runCaller(context));
+      const call = operate(fixture, operation === "act" ? act : {}, runCaller(context));
 
       await expect(call).rejects.toMatchObject({
         code: "forbidden",
         reason: "permission_required",
         message: "Computer Use is off on Alex's Mac.",
         next: "Use computer_use. Opensteer asks the person to turn it on, then the call runs.",
-        details: { machineId: runnerId, capability: "apps", permission },
+        details: { machineId: fixture.deviceId, capability: "apps", permission },
       });
     });
 
     it("names the one permission its status says is missing", async () => {
-      const { callable, service } = guiFixture({
+      const fixture = guiFixture({
         operation: "act",
         settleRefusal: refused,
         macOperations: ["act", "observe"].map((operation) => ({
@@ -2213,7 +758,7 @@ describe("DeviceService computer use gateway", () => {
         })),
       });
 
-      await expect(operate(service, callable, act, runCaller(context))).rejects.toMatchObject({
+      await expect(operate(fixture, act, runCaller(context))).rejects.toMatchObject({
         details: { permission: "screen-recording" },
       });
     });
@@ -2223,12 +768,12 @@ describe("DeviceService computer use gateway", () => {
     "says what a %s computer's driver said, with no permission to ask for",
     async (platform) => {
       const sentence = "The screen sharing portal was declined.";
-      const { callable, runnerId, service } = guiFixture({
+      const fixture = guiFixture({
         machine: { platform },
         settleRefusal: new ComputerUseError("permission-required", sentence),
       });
 
-      const call = operate(service, callable, {}, runCaller(context));
+      const call = operate(fixture, {}, runCaller(context));
 
       await expect(call).rejects.toMatchObject({
         code: "forbidden",
@@ -2236,18 +781,18 @@ describe("DeviceService computer use gateway", () => {
         message: sentence,
       });
       await expect(call).rejects.toHaveProperty("details", {
-        machineId: runnerId,
+        machineId: fixture.deviceId,
         capability: "apps",
       });
     },
   );
 
   it("names the Mac whose Opensteer is too old for window-addressed computer use", async () => {
-    const { callable, service } = guiFixture({
+    const fixture = guiFixture({
       settleRefusal: new ComputerUseError("incompatible-version", computerUseUpdateSentence),
     });
 
-    await expect(operate(service, callable, {}, runCaller(context))).rejects.toMatchObject({
+    await expect(operate(fixture, {}, runCaller(context))).rejects.toMatchObject({
       code: "forbidden",
       reason: "update_required",
       message: "Alex's Mac needs an Opensteer update.",
@@ -2256,7 +801,7 @@ describe("DeviceService computer use gateway", () => {
   });
 
   it("warns the model not to repeat an action whose answer was lost", async () => {
-    const { callable, service } = guiFixture({
+    const fixture = guiFixture({
       operation: "act",
       settleRefusal: new ComputerUseError(
         "outcome-unknown",
@@ -2266,8 +811,7 @@ describe("DeviceService computer use gateway", () => {
 
     await expect(
       operate(
-        service,
-        callable,
+        fixture,
         { actions: [{ keys: "Escape", type: "key" }], observationId: "obs-1" },
         runCaller(context),
       ),
@@ -2282,8 +826,7 @@ describe("DeviceService computer use gateway", () => {
     for (const keys of ["cmd+v", "cmd+c", "cmd+x", "cmd+shift+v", "cmd+alt+c"]) {
       const fixture = guiFixture({ operation: "act" });
       await operate(
-        fixture.service,
-        fixture.callable,
+        fixture,
         { actions: [{ keys, type: "key" }], observationId: "obs-1" },
         { ...runCaller(context), connectionWork: true },
       );
@@ -2291,56 +834,45 @@ describe("DeviceService computer use gateway", () => {
     }
   });
 
-  it("refuses act when the connection or the grant allows reading only", async () => {
-    for (const fixture of [
-      guiFixture({ connectionAccess: "read", operation: "act" }),
-      guiFixture({ grantAccess: "read", operation: "act" }),
-    ]) {
-      await expect(
-        operate(
-          fixture.service,
-          fixture.callable,
-          { actions: [{ keys: "Escape", type: "key" }], observationId: "obs-1" },
-          runCaller(context),
-        ),
-      ).rejects.toBeInstanceOf(IntegrationAuthorizationRequiredError);
-      expect(fixture.computerUse.sendAct).not.toHaveBeenCalled();
-    }
+  it("refuses act where the person allows reading only", async () => {
+    const fixture = guiFixture({ phone: true, access: "read", operation: "act" });
+    await expect(
+      operate(fixture, { actions: [{ type: "wake" }], observationId: "obs-1" }, runCaller(context)),
+    ).rejects.toThrow("Pixel 7 allows seeing only. Continue without changing it.");
+    expect(fixture.computerUse.sendAct).not.toHaveBeenCalled();
   });
 
-  it("does not send when a removal wins before the frame leaves its admission turn", async () => {
+  it("does not send when a refusal wins before the frame leaves its admission turn", async () => {
     let removed = false;
-    const { callable, computerUse, service } = guiFixture({
-      // The removal commits inside the turn, before the authority is re-read,
+    const fixture = guiFixture({
+      // The change commits inside the turn, before the authority is re-read,
       // which is the window a second turn for the send would have opened.
       beforeSend: async () => {
         removed = true;
       },
-      revoked: () => removed,
+      rule: () => (removed ? "refuse" : "allow"),
     });
-
-    await expect(operate(service, callable, {}, runCaller(context))).rejects.toBeInstanceOf(
-      IntegrationAuthorizationRequiredError,
-    );
-    expect(computerUse.sendObserve).not.toHaveBeenCalled();
+    await expect(operate(fixture, {}, runCaller(context))).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    expect(fixture.computerUse.sendWindowOperation).not.toHaveBeenCalled();
     // The lease a refused call never spent goes back, so its session does
     // not linger as if a call were still coming.
-    expect(computerUse.release).toHaveBeenCalledOnce();
+    expect(fixture.computerUse.release).toHaveBeenCalledOnce();
   });
 
   it("answers a batch the protocol schema refuses as a tool error, not a throw", async () => {
     // The published JSON schema bounds less than the protocol one does — an
     // element index past the elements one observation may name gets through it
     // — so the refusal happens inside the admission turn, with the send.
-    const { callable, service } = guiFixture({
+    const fixture = guiFixture({
       operation: "act",
       refusal: new ComputerUseError("failed", "Those actions are not usable: index too large."),
     });
 
     await expect(
       operate(
-        service,
-        callable,
+        fixture,
         { actions: [{ target: { index: 5_000 }, type: "click" }], observationId: "obs-1" },
         runCaller(context),
       ),
@@ -2351,15 +883,14 @@ describe("DeviceService computer use gateway", () => {
   });
 
   it("returns exact partial progress without observing a Mac after input stops", async () => {
-    const { callable, service } = guiFixture({
+    const fixture = guiFixture({
       performed: ["Pressed Escape"],
       operation: "act",
       resultError: new ComputerUseError("failed", "The second action could not be performed."),
     });
     await expect(
       operate(
-        service,
-        callable,
+        fixture,
         {
           actions: [
             { type: "key", keys: "Escape" },

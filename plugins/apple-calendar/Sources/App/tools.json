@@ -1,0 +1,565 @@
+[
+  {
+    "name": "list_calendars",
+    "title": "List calendars",
+    "description": "List the calendars on this device, with which of them take new events and which one is the default.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "calendars": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "account": {
+                "description": "The account holding the calendar, such as iCloud or an email address.",
+                "type": ["string", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "isDefault": {
+                "description": "Where a new item goes when no calendar is named.",
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "writable": {
+                "description": "Whether events can be created, changed and deleted in it.",
+                "type": "boolean"
+              }
+            },
+            "required": ["id", "title", "account", "writable", "isDefault"],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["calendars"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "list_events",
+    "title": "List events",
+    "description": "List the events between start and end, earliest first, one entry per occurrence of a repeating event. An end date includes that whole day; the range is at most 366 days. query matches the title, location and notes. Keep calling with the returned nextCursor until it is null; a cursor is valid only for the same operation and arguments.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "calendarIds": {
+          "description": "Only these calendars, from list_calendars.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        "cursor": {
+          "description": "Opaque cursor returned by an earlier call.",
+          "type": "string"
+        },
+        "end": {
+          "description": "The end of the range. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Maximum events to return; defaults to 50.",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Text to find in the title, location or notes.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "start": {
+          "description": "The start of the range. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+          "type": "string"
+        }
+      },
+      "required": ["start", "end"],
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "events": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "allDay": {
+                "type": "boolean"
+              },
+              "attendees": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "email": {
+                      "type": ["string", "null"]
+                    },
+                    "isMe": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": ["string", "null"]
+                    },
+                    "status": {
+                      "enum": [
+                        "accepted",
+                        "declined",
+                        "tentative",
+                        "pending",
+                        "delegated",
+                        "completed",
+                        "in-process",
+                        "unknown"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["name", "email", "status", "isMe"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "calendarId": {
+                "type": "string"
+              },
+              "end": {
+                "description": "An all-day event's last day (YYYY-MM-DD); otherwise when it ends, with this Mac's UTC offset.",
+                "type": "string"
+              },
+              "id": {
+                "description": "This occurrence on this Mac. A change can give it a new id; use the one the change returns.",
+                "type": "string"
+              },
+              "location": {
+                "type": ["string", "null"]
+              },
+              "notes": {
+                "type": ["string", "null"]
+              },
+              "notesTruncated": {
+                "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+                "type": "boolean"
+              },
+              "recurring": {
+                "description": "Part of a repeating series.",
+                "type": "boolean"
+              },
+              "start": {
+                "description": "An all-day event's first day (YYYY-MM-DD); otherwise when it starts, with this Mac's UTC offset.",
+                "type": "string"
+              },
+              "status": {
+                "enum": ["confirmed", "tentative", "canceled", "none"],
+                "type": "string"
+              },
+              "timeZone": {
+                "description": "The event's own time zone; null for an all-day or floating event.",
+                "type": ["string", "null"]
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": [
+              "id",
+              "calendarId",
+              "title",
+              "start",
+              "end",
+              "allDay",
+              "timeZone",
+              "location",
+              "notes",
+              "notesTruncated",
+              "url",
+              "recurring",
+              "status",
+              "attendees"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["events", "nextCursor"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "create_event",
+    "title": "Create event",
+    "description": "Create an event. For an all-day event set allDay and give start and end as dates, end being its last day; otherwise give times, end after start. Without calendarId it goes to the default calendar. Attendees cannot be invited here.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "allDay": {
+          "type": "boolean"
+        },
+        "calendarId": {
+          "description": "A calendar from list_calendars.",
+          "type": "string"
+        },
+        "end": {
+          "description": "When it ends. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+          "type": "string"
+        },
+        "location": {
+          "maxLength": 1000,
+          "type": ["string", "null"]
+        },
+        "notes": {
+          "maxLength": 100000,
+          "type": ["string", "null"]
+        },
+        "start": {
+          "description": "When it starts. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2000,
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["title", "start", "end"],
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "additionalProperties": false,
+          "properties": {
+            "allDay": {
+              "type": "boolean"
+            },
+            "attendees": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "type": ["string", "null"]
+                  },
+                  "isMe": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": ["string", "null"]
+                  },
+                  "status": {
+                    "enum": [
+                      "accepted",
+                      "declined",
+                      "tentative",
+                      "pending",
+                      "delegated",
+                      "completed",
+                      "in-process",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": ["name", "email", "status", "isMe"],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "calendarId": {
+              "type": "string"
+            },
+            "end": {
+              "description": "An all-day event's last day (YYYY-MM-DD); otherwise when it ends, with this Mac's UTC offset.",
+              "type": "string"
+            },
+            "id": {
+              "description": "This occurrence on this Mac. A change can give it a new id; use the one the change returns.",
+              "type": "string"
+            },
+            "location": {
+              "type": ["string", "null"]
+            },
+            "notes": {
+              "type": ["string", "null"]
+            },
+            "notesTruncated": {
+              "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+              "type": "boolean"
+            },
+            "recurring": {
+              "description": "Part of a repeating series.",
+              "type": "boolean"
+            },
+            "start": {
+              "description": "An all-day event's first day (YYYY-MM-DD); otherwise when it starts, with this Mac's UTC offset.",
+              "type": "string"
+            },
+            "status": {
+              "enum": ["confirmed", "tentative", "canceled", "none"],
+              "type": "string"
+            },
+            "timeZone": {
+              "description": "The event's own time zone; null for an all-day or floating event.",
+              "type": ["string", "null"]
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": ["string", "null"]
+            }
+          },
+          "required": [
+            "id",
+            "calendarId",
+            "title",
+            "start",
+            "end",
+            "allDay",
+            "timeZone",
+            "location",
+            "notes",
+            "notesTruncated",
+            "url",
+            "recurring",
+            "status",
+            "attendees"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["event"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "update_event",
+    "title": "Update event",
+    "description": "Change an event. Give only what changes; null clears location, notes or url. A new start alone keeps the event's length. Switching allDay needs both start and end. Returns the event, whose id may have changed.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "allDay": {
+          "type": "boolean"
+        },
+        "end": {
+          "description": "When it ends. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+          "type": "string"
+        },
+        "id": {
+          "description": "The event, from list_events.",
+          "type": "string"
+        },
+        "location": {
+          "maxLength": 1000,
+          "type": ["string", "null"]
+        },
+        "notes": {
+          "maxLength": 100000,
+          "type": ["string", "null"]
+        },
+        "span": {
+          "description": "For a repeating event: this (the default) reaches only this occurrence; future reaches it and every later one.",
+          "enum": ["this", "future"],
+          "type": "string"
+        },
+        "start": {
+          "description": "When it starts. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2000,
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["id"],
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "additionalProperties": false,
+          "properties": {
+            "allDay": {
+              "type": "boolean"
+            },
+            "attendees": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "type": ["string", "null"]
+                  },
+                  "isMe": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": ["string", "null"]
+                  },
+                  "status": {
+                    "enum": [
+                      "accepted",
+                      "declined",
+                      "tentative",
+                      "pending",
+                      "delegated",
+                      "completed",
+                      "in-process",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": ["name", "email", "status", "isMe"],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "calendarId": {
+              "type": "string"
+            },
+            "end": {
+              "description": "An all-day event's last day (YYYY-MM-DD); otherwise when it ends, with this Mac's UTC offset.",
+              "type": "string"
+            },
+            "id": {
+              "description": "This occurrence on this Mac. A change can give it a new id; use the one the change returns.",
+              "type": "string"
+            },
+            "location": {
+              "type": ["string", "null"]
+            },
+            "notes": {
+              "type": ["string", "null"]
+            },
+            "notesTruncated": {
+              "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+              "type": "boolean"
+            },
+            "recurring": {
+              "description": "Part of a repeating series.",
+              "type": "boolean"
+            },
+            "start": {
+              "description": "An all-day event's first day (YYYY-MM-DD); otherwise when it starts, with this Mac's UTC offset.",
+              "type": "string"
+            },
+            "status": {
+              "enum": ["confirmed", "tentative", "canceled", "none"],
+              "type": "string"
+            },
+            "timeZone": {
+              "description": "The event's own time zone; null for an all-day or floating event.",
+              "type": ["string", "null"]
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": ["string", "null"]
+            }
+          },
+          "required": [
+            "id",
+            "calendarId",
+            "title",
+            "start",
+            "end",
+            "allDay",
+            "timeZone",
+            "location",
+            "notes",
+            "notesTruncated",
+            "url",
+            "recurring",
+            "status",
+            "attendees"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["event"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "delete_event",
+    "title": "Delete event",
+    "description": "Delete an event.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The event, from list_events.",
+          "type": "string"
+        },
+        "span": {
+          "description": "For a repeating event: this (the default) reaches only this occurrence; future reaches it and every later one.",
+          "enum": ["this", "future"],
+          "type": "string"
+        }
+      },
+      "required": ["id"],
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "deleted": {
+          "enum": [true],
+          "type": "boolean"
+        }
+      },
+      "required": ["deleted"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false
+    }
+  }
+]

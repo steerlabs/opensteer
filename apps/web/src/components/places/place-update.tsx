@@ -8,7 +8,7 @@ import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { usePageVisible } from "../../ui-utils.js";
 
 /** The way out of "Needs update": this app can't open that computer, but can update it. */
-export function PlaceUpdate({ row }: { readonly row: PlaceRow }) {
+export function PlaceUpdate({ row }: { readonly row: Pick<PlaceRow, "id" | "name"> }) {
   const places = useDesktopPlaces();
   const bridge = places?.bridge.deploymentUpdates ?? null;
   const updates = useMemo(

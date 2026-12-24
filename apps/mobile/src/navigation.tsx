@@ -1,4 +1,3 @@
-import type { PluginSource } from "@opensteer/client/access";
 import { cloudComputerCopy } from "@opensteer/client/computers";
 import { connectedAgentsCopy, type NamedPlace } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
@@ -743,14 +742,6 @@ const RootStack = createNativeStackNavigator({
       ),
       options: { title: "" },
     },
-    SettingsDevicePlugins: {
-      screen: lazyScreen(
-        () =>
-          (require("./screens/access-page.js") as typeof import("./screens/access-page.js"))
-            .DevicePluginsScreen,
-      ),
-      options: { title: "Plugins", headerShown: Platform.OS !== "ios" },
-    },
     SettingsChooseApps: {
       screen: lazyScreen(
         () =>
@@ -871,24 +862,6 @@ const RootStack = createNativeStackNavigator({
             .DevicePageScreen,
       ),
       options: { title: "Device" },
-    },
-    // A device reached through a local server on one of the computers.
-    SettingsOtherDevice: {
-      screen: lazyScreen(
-        () =>
-          (require("./screens/other-device.js") as typeof import("./screens/other-device.js"))
-            .OtherDeviceScreen,
-      ),
-      options: { title: "Device" },
-    },
-    SettingsDeviceDataTools: {
-      screen: lazyScreen(
-        () =>
-          (
-            require("./screens/device-data-tools.js") as typeof import("./screens/device-data-tools.js")
-          ).DeviceDataToolsScreen,
-      ),
-      options: { title: "Device data" },
     },
     // A page a control of the Home's phone interface opens, under the control's own title.
     LayoutPage: {
@@ -1072,7 +1045,6 @@ type OpensteerRootParamList = {
   readonly YourName: YourNameParams;
   readonly SettingsSessionDetail: { readonly deploymentId: string; readonly sessionId: string };
   readonly SettingsAccess: AccessPageParams;
-  readonly SettingsDevicePlugins: { readonly deploymentId: string; readonly deviceId: string };
   readonly SettingsChooseApps: { readonly deploymentId: string; readonly deviceId: string };
   readonly SettingsDevices: { readonly deploymentId: string };
   readonly SettingsMessaging: { readonly deploymentId: string };
@@ -1080,7 +1052,6 @@ type OpensteerRootParamList = {
   readonly ConnectedAgent: {
     readonly deploymentId: string;
     readonly connectionId: string;
-    readonly pluginId?: string;
   };
   readonly AgentView: {
     readonly deploymentId: string;
@@ -1092,12 +1063,15 @@ type OpensteerRootParamList = {
   readonly Ask: { readonly deploymentId: string; readonly requestId: string };
   readonly CloudComputer: undefined;
   readonly SettingsAI: { readonly deploymentId: string };
-  readonly SettingsPlugins: { readonly deploymentId: string };
+  readonly SettingsPlugins: {
+    readonly deploymentId: string;
+    /** Only those on one computer, as its page links to them. */
+    readonly deviceId?: string;
+  };
   readonly PluginSkills: { readonly deploymentId: string };
   readonly PluginAccounts: { readonly deploymentId: string };
   readonly PluginCatalog: { readonly deploymentId: string };
   readonly PluginDetail: {
-    readonly source?: PluginSource;
     readonly deploymentId: string;
     readonly pluginId: string;
     readonly webhookId?: string;
@@ -1111,8 +1085,6 @@ type OpensteerRootParamList = {
     readonly installed?: boolean;
   };
   readonly SettingsDeviceDetail: { readonly deploymentId: string; readonly machineId: string };
-  readonly SettingsOtherDevice: { readonly deploymentId: string; readonly pluginId: string };
-  readonly SettingsDeviceDataTools: { readonly deploymentId: string; readonly id: string };
   readonly LayoutPage: LayoutPageParams;
   readonly SettingsSignIns: { readonly deploymentId: string };
   readonly Settings: { readonly deploymentId?: string } | undefined;

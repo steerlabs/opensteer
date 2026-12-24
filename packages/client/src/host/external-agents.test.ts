@@ -326,6 +326,7 @@ describe("answering an agent's connection request", () => {
         kind: "approve",
         label: "  My ChatGPT  ",
         accessMode: "auto",
+        grant: { scope: "everything" },
       });
       expect(completion).toBe(
         `https://mac.connect.example/oauth/mcp/complete?request=${consent.requestId}`,

@@ -17,7 +17,7 @@ import { callOwnPluginTool } from "./plugin-own-tools.js";
 export interface PluginHomeCallsOptions {
   readonly database: OpensteerStore["database"];
   readonly homeTools: Pick<PluginHomeTools, "list" | "call">;
-  readonly authority: Pick<PluginAuthority, "withToolCall">;
+  readonly authority: Pick<PluginAuthority, "withToolCall" | "ownCall" | "ownerCallLive">;
   /** The direct own-tool path, under the current invocation. */
   readonly callOwner: import("./plugin-executions.js").PluginExecutions["callOwner"];
   /** The engine process now serving the Home's plugins. */
@@ -77,7 +77,8 @@ function toolResult(result: unknown): HomeCallResult {
       code: error.code,
       message: typeof error.message === "string" ? error.message.slice(0, 4000) : "",
     };
-  return { ok: true, value: result as never };
+  // The engine takes JSON alone: a member left undefined would refuse the whole answer.
+  return { ok: true, value: JSON.parse(JSON.stringify(result)) };
 }
 
 export class PluginHomeCalls {
@@ -103,6 +104,10 @@ export class PluginHomeCalls {
     const operationKey = homeOperationKey(input);
     const identity = { operationKey, ...(signal ? { signal } : {}) };
     try {
+      // A surface that only reads keeps to it through the plugin's own connection too.
+      const reads = this.#options.authority.ownCall(
+        input.execution ? { executionId: input.execution } : {},
+      ).readOnly;
       return await this.#options.authority.withToolCall(
         input.execution,
         execution?.caller,
@@ -117,7 +122,11 @@ export class PluginHomeCalls {
                   input.name ?? "",
                   toolInput(input.input),
                   // Sandbox code never waits for the person: it reads the outcome by key later.
-                  { ...identity, hold: false },
+                  {
+                    ...identity,
+                    hold: false,
+                    ...(reads ? { readOnly: true as const } : {}),
+                  },
                 ),
               );
             case "tools.call": {
@@ -151,11 +160,12 @@ export class PluginHomeCalls {
 
   /**
    * The execution the invocation serves, while it still runs on this engine; `null` once it has
-   * ended, was stopped, or belongs to an engine that is gone. A read the owner makes keeps no row.
+   * ended, was stopped, or belongs to an engine that is gone. A read the owner makes keeps no row,
+   * and is over once the Home has answered it, whatever its code still does.
    */
   async #execution(owner: UserId, id: string) {
     const row = await new PluginAgentStore(this.#options.database).execution(id);
-    if (!row) return id.startsWith("owner:") ? undefined : null;
+    if (!row) return this.#options.authority.ownerCallLive(id) ? undefined : null;
     const engine = this.#options.engineProcess();
     if (
       row.ownerUserId !== owner ||

@@ -1,7 +1,11 @@
-import type { BuiltinToolOutcome } from "../plugins/parts/builtin-mcp-wire.js";
 import { ComputerAccessNeeded } from "../computer-use/computer-repl/computer-repl-service.js";
 import { computerMachineProblem } from "./computer-use-discovery.js";
-import { gatherComputerAccess } from "./computer-access.js";
+import {
+  actTool,
+  gatherComputerAccess,
+  observeTool,
+  type DeviceRequester,
+} from "./computer-access.js";
 import {
   deviceComputerApps,
   deviceComputerUse,
@@ -12,110 +16,92 @@ import {
   type DeviceComputerResult,
 } from "./device-computer-gateway.js";
 import {
-  DeviceIntegrationConnectionReaderSchema,
-  type IntegrationConnectionSummary as LegacyIntegrationConnectionSummary,
-} from "@opensteer/integration-core";
-import { hiddenTarget, isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
-import {
-  AndroidPhoneNavigationSchema,
-  PhoneDisplayActionTypeSchema,
-  PhoneDisplayInstalledAppsParamsSchema,
-  computerUseSessionAppKey,
-  iphoneScreenDefinitionId,
-  type PhoneDisplayDefinitionId,
-} from "@opensteer/protocol";
-import { createHash, randomUUID } from "node:crypto";
-
-import { TabIdSchema, WindowIdSchema, type TabId, type WindowId } from "@opensteer/core";
-import {
+  agentGrantToolFamilies,
   AgentOperationTargetSchema,
-  agentGrantAccess,
+  desktopAppSigner,
+  DeviceFactsSchema,
+  deviceFeaturePermission,
+  DeviceFeatureSchema,
+  DeviceIdSchema,
+  deviceThingId,
+  DeviceThingIdSchema,
+  hiddenTarget,
+  isPhoneDisplayDefinitionId,
   OpensteerError,
-  ToolBlockedError,
+  parseDeviceThingId,
+  permissionIsOff,
   refused,
-  UserIdSchema,
+  sameGrantedApp,
+  TabIdSchema,
+  ToolBlockedError,
+  WindowIdSchema,
   type AgentConnectionId,
+  type AgentGrant,
   type Blocked,
+  type DeviceDriverIdentity,
+  type DeviceId,
   type DevicePermissionKey,
-  type MacPermission,
+  type DevicePermissionsMap,
+  type DeviceThingId,
+  type RuledTool,
   type RunId,
   type RunnerId,
+  type TabId,
   type ThreadId,
   type UserId,
+  type WindowId,
 } from "@opensteer/core";
-import type {
-  AdministrationCommandIdentity,
-  CallableIntegrationTool,
-  CreateIntegrationGrantInput,
-  InstallIntegrationInput,
-  IntegrationDiscoveryRequester,
-  IntegrationPlatformStore,
-  IntegrationRequester,
-  AgentWorkBinding,
-} from "@opensteer/database";
 import {
   agentWorkBinding,
-  integrationConnectionGrantTarget,
+  ComputerOperationStore,
+  decideDeviceThing,
+  getDeviceSelfRunnerId,
+  grantedThing,
   isAgentWorkBinding,
   parseAgentWorkBinding,
+  readDeviceRulebook,
+  readDeviceThing,
+  requireDeviceSelfRunnerId,
+  requireSelfDeviceId,
+  resolveResourceAccess,
+  type AgentWorkBinding,
+  type DatabaseSchema,
+  type DeviceThingSubject,
 } from "@opensteer/database";
-import { accessCoversEffect, type IntegrationAccess } from "@opensteer/integration-core/access";
+import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { IntegrationDefinition } from "@opensteer/integration-core/adapter";
-import { prepareDeviceDefinition } from "@opensteer/database";
 import {
   computerAppIdentityKey,
   computerAppNamesApp,
-  computerConnectionApp,
   isComputerAppDefinition,
   macAppIdentityOf,
   type CanonicalDesktopAppIdentity,
   type ComputerAppDefinition,
-  type ComputerAppOperation,
 } from "@opensteer/integration-core/computer-app";
 import {
-  integrationDefinitionDigest,
-  integrationSchemaDigest,
-} from "@opensteer/integration-core/digest";
-import {
-  IntegrationConnectionIdSchema,
-  type IntegrationConnectionId,
-  type IntegrationInstallationId,
-} from "@opensteer/integration-core/ids";
-import type {
-  DeviceIntegrationConnectionSummary as IntegrationConnectionSummary,
-  IntegrationGrant,
-  IntegrationInstallation,
-  IntegrationReadiness,
-  IntegrationServer,
-} from "@opensteer/integration-core/models";
-import {
+  AndroidPhoneNavigationSchema,
   ComputerUseBindParamsSchema,
-  ComputerUseDataAppIdSchema,
-  computerUseDataApps,
-  computerUseDataGrantPermission,
-  remedyPermission,
-  type ComputerAppFiles,
   computerUseActHeadline,
   computerUseHeadline,
-  computerUseToolRequiredSentence,
+  computerUseSessionAppKey,
   computerUseUpdateMacSentence,
-  type RunnerRunFileResult,
+  iphoneScreenDefinitionId,
+  PhoneDisplayActionTypeSchema,
+  PhoneDisplayInstalledAppsParamsSchema,
+  type PhoneDisplayDefinitionId,
 } from "@opensteer/protocol";
-import type { RunnerRegistry } from "@opensteer/orchestration";
-import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import type { Kysely } from "kysely";
+import { createHash, randomUUID } from "node:crypto";
 import { delay } from "@opensteer/shared/delay";
 import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
 import { z } from "zod";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
-import type { RunFileRelay } from "../agents/run-file-relay.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
 import type { TaskScriptReview } from "../agent-work/task-script-review.js";
 import type { RunToolContext, ToolCaller } from "../agents/tool-caller.js";
 import {
-  computerAppAvailabilityDetail,
   computerAppSentence,
   computerAppTransportUnavailableDetail,
-  iphoneAppsUnavailableDetail,
   phoneAvailabilityDetail,
 } from "../computer-apps/computer-app-availability.js";
 import type { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
@@ -138,19 +124,24 @@ import {
   type ComputerUseSessionAuthority,
 } from "../computer-use/computer-use-service.js";
 import { DeviceAccessRefusal, type KnownDevice } from "../administration/device-access.js";
-import type { DeviceDriverIdentity } from "@opensteer/core";
-import { deviceAccessBlocked, permissionRequiredCode } from "./target-blocked.js";
+import {
+  deviceAccessBlocked,
+  featureOff,
+  iphoneUnreachable,
+  permissionRequiredCode,
+} from "./target-blocked.js";
+import { readTogether } from "./device-reads.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { callAsksFirst } from "../plugins/plugin-decision.js";
 import { sanitizeToolResult, type ServerToolResult } from "../plugins/parts/server-mcp.js";
 import type { BuiltinMcp } from "../plugins/parts/builtin-mcp.js";
 import type { ServerPart } from "../plugins/parts/server-part.js";
 import type { TabServicePort } from "../tabs/ports.js";
-import { ComputerAppApprovalService } from "./computer-app-approval-service.js";
+import { DeviceAppResolver } from "./device-app-resolver.js";
 import {
   computerObservationContent,
   iphoneScreenStatusContent,
 } from "./computer-use-tool-result.js";
-import { IntegrationAuthorizationRequiredError } from "./integration-authorization-required.js";
 
 /** A computer that names no platform is a Mac. */
 const isMac = ({ platform }: { readonly platform?: string | undefined }) =>
@@ -158,16 +149,6 @@ const isMac = ({ platform }: { readonly platform?: string | undefined }) =>
 
 /** How long a device's apps may lag what the device itself just said of a permission. */
 const permissionsCaughtUpMs = 5_000;
-
-/** What moving a file between a Run and a computer app needs from the Host. */
-export interface RunFilePort {
-  /** Whether this Runner's apps can move files for an operation. */
-  appFiles(runnerId: RunnerId): boolean;
-  readonly relay: RunFileRelay;
-  request: RunnerRegistry["requestRunFile"];
-  /** Whether this Runner can give a Run files and take them from it. */
-  runFiles(runnerId: RunnerId): boolean;
-}
 
 /**
  * Which engine one call's Thread runs on, asked as the person running it: the
@@ -180,41 +161,29 @@ export interface EngineCapabilityQuery extends RunToolContext {
 /** What `callTool`, the rpc surface and `access_request` need of sessions. */
 export type ComputerUseGateway = RoutedComputerUseGateway;
 
-type ComputerPlacement = NonNullable<
-  Awaited<ReturnType<IntegrationPlatformStore["getDeviceComputerConnectionForCall"]>>
->;
-type PreparedIntegrationMaterial = Omit<InstallIntegrationInput, "actorUserId" | "requestId">;
-
-/** One installation as a discovery inventory lists it, with each server's and tool's readiness. */
-interface DiscoveryInventoryEntry {
-  readonly accounts: readonly {
-    readonly account: string;
-    readonly connectionId: IntegrationConnectionId;
+/** One of an iPhone's own features for one caller, with what keeps it, or a tool of it, now. */
+export interface DeviceFeature {
+  readonly subject: DeviceThingSubject;
+  /** The feature and its device, as a person reads them. */
+  readonly name: string;
+  readonly definition: ComputerAppDefinition;
+  readonly operations: readonly {
+    readonly operation: ComputerAppDefinition["config"]["operations"][number];
+    readonly blocked?: Blocked;
+    /** iOS keeps it off. A task's call asks the person, so there it is not blocked. */
+    readonly off?: true;
   }[];
-  readonly installation: IntegrationInstallation;
-  readonly readiness: {
-    readonly servers: readonly IntegrationReadiness[];
-    readonly tools: readonly {
-      readonly readiness: IntegrationReadiness;
-      readonly toolId: string;
-    }[];
-  };
-  readonly servers: readonly Pick<IntegrationServer, "id" | "transport">[];
-  readonly tools: readonly { readonly id: string; readonly name: string }[];
+  readonly blocked?: Blocked;
 }
 
-interface RunFileRoute {
-  close(failure?: Error): void;
-  readonly files: ComputerAppFiles;
-  /** The Run's side, when it is on another Runner. */
-  readonly peer?: Promise<RunnerRunFileResult>;
-}
+/** One thing with the rule it was read under, as a call sends it. */
+type ComputerPlacement = DeviceThingSubject;
 
 /**
- * The device stack's authority: which computer apps and phones a task may
- * use, on which computer, with what access. It dispatches their data tools,
- * moves their files to and from Runs, runs `computer_use`, records each
- * operation, and keeps their approvals and built-in installations.
+ * The device stack: the apps, screens and iPhone features on the person's
+ * devices, each named by its `DeviceThingId`. It reads the rule of the thing
+ * a call names as the call is sent, runs `computer_use`, dispatches an
+ * iPhone feature's tools and records each operation.
  */
 /**
  * A connected agent's direct work driving the one app or phone screen its operation was admitted
@@ -225,8 +194,8 @@ export interface ComputerAgentCaller {
   readonly connectionId: AgentConnectionId;
   /** The open work the operation runs in: `agent:<connectionId>:<generation>`. */
   readonly bindingId: AgentWorkBinding;
-  /** The approval row (a Mac app, or a phone screen) the operation named. */
-  readonly target: IntegrationConnectionId;
+  /** The app or phone screen the operation named. */
+  readonly target: DeviceThingId;
   readonly generation: string;
   readonly deviceId: DeviceId;
   readonly driver?: DeviceDriverIdentity;
@@ -323,18 +292,16 @@ const computerObservations = new Set([
   "observe",
 ]);
 
+/** What an operation was reviewed under. A changed rule or driver is reviewed again. */
 function computerApprovalGeneration(
   driver: DeviceDriverIdentity | undefined,
-  computer:
-    | { readonly policyRevision: number | null; readonly access: IntegrationAccess }
-    | null
-    | undefined,
+  thing: Pick<DeviceThingSubject, "revision"> & { readonly app: DeviceThingSubject["app"] },
 ) {
   return (
     "approval:" +
     JSON.stringify([
-      computer?.policyRevision ?? 0,
-      computer?.access ?? null,
+      thing.revision,
+      thing.app ? desktopAppSigner(thing.app) : null,
       driver?.runnerId ?? null,
       driver?.role ?? null,
       driver?.generation ?? null,
@@ -355,9 +322,8 @@ export type DeviceTabUsed = (
 
 export class DeviceService {
   readonly #builtins: Pick<BuiltinMcp, "call"> | undefined;
-  readonly #listConnections: (
-    ownerUserId: UserId,
-  ) => Promise<readonly IntegrationConnectionSummary[]>;
+  readonly #database: Kysely<DatabaseSchema>;
+  readonly #operations: Pick<ComputerOperationStore, "start" | "complete" | "finalize">;
   readonly #computerApps: Pick<
     ComputerAppHub,
     | "appStatus"
@@ -370,12 +336,7 @@ export class DeviceService {
     | "deviceStatus"
   >;
   readonly #definitions: readonly IntegrationDefinition[];
-  readonly #store: IntegrationPlatformStore;
   readonly #servers: Pick<ServerPart, "endRun">;
-  readonly #onSettingsChanged: (input: {
-    installationId?: string;
-    ownerUserId?: UserId;
-  }) => Promise<void>;
   readonly #isRunnerConnected: (runnerId: RunnerId) => boolean;
   readonly #computerUse: DeviceComputerUseGateway | null;
   readonly #deviceApps: DeviceComputerAppsPort;
@@ -394,17 +355,15 @@ export class DeviceService {
     context: RunCapabilityClaims<string>,
   ) => boolean | Promise<boolean>;
   readonly #computerUseVersion: (runnerId: RunnerId) => number | undefined;
-  readonly #runFiles: RunFilePort | undefined;
   readonly #mcpImageContent: (context: EngineCapabilityQuery) => Promise<boolean>;
   /** Where the person finds a device, for an agent in another app to pass on. */
   readonly deviceLink: (deviceId: DeviceId) => string | undefined;
-  /** Who may use which app on which Mac; this service only dispatches the calls. */
-  readonly computerAppApprovals: ComputerAppApprovalService;
+  /** The apps and screens on each device with their rules; this service dispatches the calls. */
+  readonly appResolver: DeviceAppResolver;
 
   constructor(options: {
-    readonly listConnections: (
-      ownerUserId: UserId,
-    ) => Promise<readonly (IntegrationConnectionSummary | LegacyIntegrationConnectionSummary)[]>;
+    readonly database: Kysely<DatabaseSchema>;
+    readonly operations?: Pick<ComputerOperationStore, "start" | "complete" | "finalize">;
     readonly builtins?: Pick<BuiltinMcp, "call">;
     readonly computerApps: Pick<
       ComputerAppHub,
@@ -447,7 +406,6 @@ export class DeviceService {
     ) => Promise<DeviceDriverIdentity>;
     readonly runnerSleeping?: (runnerId: RunnerId) => boolean;
     readonly computerUseVersion?: (runnerId: RunnerId) => number | undefined;
-    readonly runFiles?: RunFilePort;
     readonly computerReplTime?: Pick<
       ConstructorParameters<typeof ComputerReplService>[0],
       "clock" | "wait" | "workerEntry"
@@ -463,25 +421,17 @@ export class DeviceService {
     /** Plugin servers on computers: a Run's sessions with them end with the Run. */
     readonly servers: Pick<ServerPart, "endRun">;
     readonly onConnectionsChanged: () => void;
-    readonly onPluginNarrowed?: (owner: UserId, id: IntegrationConnectionId) => Promise<void>;
-    readonly onSettingsChanged?: (input: {
-      installationId?: string;
-      ownerUserId?: UserId;
-    }) => Promise<void>;
+    readonly onPluginNarrowed?: (owner: UserId, id: DeviceThingId) => Promise<void>;
     readonly onInputAccessWithdrawn?: (runnerId: RunnerId) => void;
     readonly isRunnerConnected: (runnerId: RunnerId) => boolean;
-    readonly store: IntegrationPlatformStore;
   }) {
-    this.#listConnections = async (owner) =>
-      (await options.listConnections(owner)).map((row) =>
-        DeviceIntegrationConnectionReaderSchema.parse(row),
-      );
+    this.#database = options.database;
+    this.#operations = options.operations ?? new ComputerOperationStore(options.database);
     this.#deviceApps = options.deviceComputerApps ?? deviceComputerApps(options.computerApps);
     this.#computerApps = options.computerApps;
     this.#builtins = options.builtins;
     this.#definitions = options.definitions;
     this.#servers = options.servers;
-    this.#onSettingsChanged = options.onSettingsChanged ?? (async () => undefined);
     this.#isRunnerConnected = options.isRunnerConnected;
     this.#computerUse =
       options.deviceComputerUse ??
@@ -496,99 +446,58 @@ export class DeviceService {
     // Runner's unstated `steering` is treated as unsupported.
     this.#mcpImageContent = options.mcpImageContent ?? (async () => false);
     this.deviceLink = options.deviceLink ?? (() => undefined);
-    this.#store = options.store;
     this.#computerToolEnabled = options.computerToolEnabled ?? (() => false);
     this.#computerDriver = options.computerDriver;
     this.#runnerSleeping = options.runnerSleeping ?? (() => false);
     this.#computerUseVersion = options.computerUseVersion ?? (() => undefined);
-    this.#runFiles = options.runFiles;
     this.computerRepl = new ComputerReplService({
       ...options.computerReplTime,
       invoke: async () => {
         throw refused("conflict", "Computer code requires an authenticated execution.");
       },
     });
-    this.computerAppApprovals = new ComputerAppApprovalService({
+    this.appResolver = new DeviceAppResolver({
       computerApps: this.#deviceApps,
       computerUse: this.#computerUse,
+      database: this.#database,
       definitions: this.#definitions,
-      installCatalogDefinition: (input) => this.installDefinition(input),
-      listConnections: this.#listConnections,
       onConnectionsChanged: options.onConnectionsChanged,
       onPluginNarrowed: options.onPluginNarrowed,
       onInputAccessWithdrawn:
         options.onDeviceInputAccessWithdrawn ??
         (async (id) => {
-          const runner = await options.store.getDeviceSelfRunnerId(id);
+          const runner = await getDeviceSelfRunnerId(this.#database, id);
           if (runner) options.onInputAccessWithdrawn?.(runner);
         }),
-      store: this.#store,
     });
   }
 
-  deviceConnections(owner: UserId) {
-    return this.#listConnections(owner);
+  selfDeviceId(runnerId: RunnerId): Promise<DeviceId> {
+    return requireSelfDeviceId(this.#database, runnerId);
   }
 
-  /** The targets of the device-app commands, from the same owner reads as
-   * Settings. Setup launch arguments and identity data stay on the review screen. */
-  async deviceAppState(owner: UserId) {
-    const [connections, grants, requests, overview, installations] = await Promise.all([
-      this.deviceConnections(owner),
-      this.#store.listGrants({ ownerUserId: owner }),
-      this.#store.listDeviceComputerAppSetupRequests(owner),
-      this.#store.settings.overview(owner),
-      this.#store.listInstallations(),
-    ]);
-    return {
-      installations: installations.map(({ id, name, title, sourceKind, status, provenance }) => ({
-        id,
-        name,
-        title,
-        sourceKind,
-        status,
-        definitionId: typeof provenance.definitionId === "string" ? provenance.definitionId : null,
-      })),
-      placements: overview.rows.map(({ target, title, placement, permissions }) => ({
-        target,
-        title,
-        ...placement,
-        canEnable: permissions.canEnable,
-      })),
-      connections: connections.map(({ id, displayName, definitionId, status, computer }) => ({
-        id,
-        displayName,
-        definitionId,
-        status,
-        deviceId: computer?.deviceId ?? null,
-        app: computer?.app ?? null,
-        desktopApp: computer?.desktopApp ?? null,
-        access: computer?.access ?? null,
-        blocked: !!computer?.blockedAt,
-      })),
-      grants: grants
-        .filter((item) => item.status === "active")
-        .map(({ id, alias, connectionId, installationId, access, isDefault }) => ({
-          id,
-          alias,
-          connectionId,
-          installationId,
-          access,
-          isDefault,
-        })),
-      setupRequests: requests.map(({ id, definitionId, deviceId, access, kind, expiresAt }) => ({
-        id,
-        definitionId,
-        deviceId,
-        access,
-        kind,
-        expiresAt,
-      })),
-    };
+  /** The grant this requester works under now; null for the person's own work. */
+  async requesterGrant(input: DeviceRequester): Promise<AgentGrant | null> {
+    if (input.grant !== undefined) return input.grant;
+    const { ownerUserId } = input;
+    const { execution } = await resolveResourceAccess(this.#database, {
+      ownerUserId,
+      listing: true,
+      ...(input.agentBindingId !== undefined
+        ? { agentBindingId: input.agentBindingId }
+        : input.connectionId !== undefined
+          ? { agentConnectionId: input.connectionId }
+          : { threadId: input.threadId }),
+    });
+    return execution.agentConnection?.grant ?? null;
   }
 
-  get store(): IntegrationPlatformStore {
-    return this.#store;
+  /** One thing as its owner's settings leave it now, or null when nobody can name it. */
+  readThing(ownerUserId: UserId, id: DeviceThingId): Promise<DeviceThingSubject | null> {
+    const named = parseDeviceThingId(id);
+    return named
+      ? readDeviceThing(this.#database, ownerUserId, named, this.appResolver.namedApp(id))
+      : Promise.resolve(null);
   }
 
   /** Why this device refuses agents now, worded for a connected agent when `connection` is set. */
@@ -608,326 +517,22 @@ export class DeviceService {
     return undefined;
   }
 
-  async listCallableTools(input: IntegrationRequester) {
-    return this.#store.listCallableTools(input);
-  }
-
-  /**
-   * The permission that keeps one operation of a Mac's app from running, as that Mac last reported
-   * it, and the others the same work reads with. Null where no permission stands in its way.
-   */
-  async appPermissionOff(input: {
-    readonly ownerUserId: UserId;
-    readonly connectionId: IntegrationConnectionId;
-    readonly operation: string;
-    readonly effect: "read" | "write";
-  }): Promise<{
-    readonly machineId: DeviceId;
-    readonly permission: MacPermission;
-    readonly also: readonly MacPermission[];
-  } | null> {
-    const placement = await this.#store.getDeviceComputerConnectionForCall(input);
-    const definitionId = placement?.connection.definitionId;
-    if (!placement || !definitionId) return null;
-    const status = await this.#deviceApps.appStatus(placement.deviceId, definitionId);
-    const operation = status?.operations.find(({ operation }) => operation === input.operation);
-    if (operation?.state !== "permission-required" || !operation.remedy) return null;
-    const app = ComputerUseDataAppIdSchema.safeParse(definitionId);
-    return {
-      machineId: placement.deviceId,
-      permission: remedyPermission(operation.remedy),
-      also: app.success
-        ? computerUseDataApps[app.data][input.effect].map(
-            (grant) => computerUseDataGrantPermission[grant],
-          )
-        : [],
-    };
-  }
-
   /** Waits until no app on a device still reports one of these permissions as off, for a moment. */
   async permissionsCaughtUp(
     deviceId: DeviceId,
     permissions: readonly DevicePermissionKey[],
     signal?: AbortSignal,
   ): Promise<void> {
-    const apps = [computerUseDefinitionId, ...ComputerUseDataAppIdSchema.options];
     const until = Date.now() + permissionsCaughtUpMs;
     while (Date.now() < until) {
-      const statuses = await Promise.all(
-        apps.map((app) => this.#deviceApps.appStatus(deviceId, app)),
-      );
-      const behind = statuses.some((status) =>
-        status?.operations.some(
-          ({ remedy, state }) =>
-            state === "permission-required" &&
-            remedy !== null &&
-            permissions.includes(remedyPermission(remedy)),
-        ),
+      const status = await this.#deviceApps.appStatus(deviceId, computerUseDefinitionId);
+      const behind = status?.operations.some(
+        ({ remedy, state }) =>
+          state === "permission-required" && remedy !== null && permissions.includes(remedy),
       );
       if (!behind) return;
       await delay(100, signal);
     }
-  }
-
-  localDiscoveryFacts(ownerUserId: UserId) {
-    const connections = new Map<
-      IntegrationConnectionId,
-      ReturnType<IntegrationPlatformStore["getDeviceComputerConnectionForCall"]>
-    >();
-    const connectionFor = (connectionId: IntegrationConnectionId) => {
-      const pending = connections.get(connectionId);
-      if (pending) return pending;
-      const loaded = this.#store.getDeviceComputerConnectionForCall({
-        connectionId,
-        ownerUserId,
-      });
-      connections.set(connectionId, loaded);
-      return loaded;
-    };
-    return { connectionFor };
-  }
-
-  /** Every installation as this requester's agents see it, with what makes each unusable now. */
-  async listDiscoveryInventory(input: IntegrationDiscoveryRequester) {
-    return this.withAvailability(await this.#store.listDiscoveryInventory(input), input);
-  }
-
-  /**
-   * An inventory as an agent should read it: each tool of an app, a phone or
-   * a server a computer runs that is there but cannot be used now says why.
-   * With `offlineAtCall`, a device or computer that is offline is left to the
-   * device's own refusal, which the listing and the call both say; one that is
-   * online but cannot serve its apps (its helper or integrations service is not
-   * running) says so here, as its call does.
-   */
-  async withAvailability<Entry extends DiscoveryInventoryEntry>(
-    inventory: readonly Entry[],
-    input: {
-      readonly ownerUserId: UserId;
-      readonly ownerView?: boolean;
-      readonly offlineAtCall?: boolean;
-      readonly connectionId?: string | undefined;
-      readonly agentBindingId?: string | undefined;
-    },
-    facts = this.localDiscoveryFacts(input.ownerUserId),
-  ): Promise<Entry[]> {
-    const connectedAgent =
-      input.connectionId !== undefined ||
-      (input.agentBindingId !== undefined && isAgentWorkBinding(input.agentBindingId));
-    const { connectionFor } = facts;
-    const readRuntime = (deviceId: DeviceId, definitionId: string) =>
-      Promise.all([
-        this.#deviceApps.attached(deviceId, definitionId),
-        this.#targetConnected(deviceId, definitionId),
-        this.#deviceApps.appStatus(deviceId, definitionId),
-      ]).then(([attached, runnerConnected, status]) => ({ attached, runnerConnected, status }));
-    const runtime = new Map<string, ReturnType<typeof readRuntime>>();
-    const appRuntime = (deviceId: DeviceId, definitionId: string) => {
-      const key = `${deviceId}:${definitionId}`;
-      const previous = runtime.get(key);
-      if (previous) return previous;
-      const loaded = readRuntime(deviceId, definitionId);
-      runtime.set(key, loaded);
-      return loaded;
-    };
-    return Promise.all(
-      inventory.map(async (entry) => {
-        const computerServers = new Map(
-          entry.servers.flatMap((server) =>
-            server.transport.type === "computer"
-              ? [[server.id, server.transport.definitionId] as const]
-              : [],
-          ),
-        );
-        if (computerServers.size === 0) return entry;
-        const overlay = async (
-          readiness: (typeof entry.readiness.servers)[number],
-          operation?: string,
-        ) => {
-          // The owner can fix a disconnected device before agents request access.
-          // A task still sees its outstanding authorization requirement first.
-          if (
-            readiness.code !== "READY" &&
-            !(
-              input.ownerView &&
-              readiness.code === "ACCESS_GRANT_REQUIRED" &&
-              computerServers.has(readiness.serverId)
-            )
-          )
-            return readiness;
-          const definitionId = computerServers.get(readiness.serverId);
-          if (!definitionId || readiness.connectionId === null) return readiness;
-          const connection = await connectionFor(readiness.connectionId);
-          if (!connection) return readiness;
-          const { status, attached, runnerConnected } = await appRuntime(
-            connection.deviceId,
-            definitionId,
-          );
-          if (
-            input.offlineAtCall &&
-            !runnerConnected &&
-            !isPhoneDisplayDefinitionId(definitionId) &&
-            !(connection.deviceProfile === "iphone" && connection.runnerUpdateRequired)
-          )
-            return readiness;
-          const operationStatus =
-            operation === undefined
-              ? null
-              : (status?.operations.find((candidate) => candidate.operation === operation) ?? null);
-          const operationStatuses =
-            operation === undefined ? (status?.operations ?? null) : operationStatus;
-          const detail = isPhoneDisplayDefinitionId(definitionId)
-            ? phoneAvailabilityDetail({
-                attached,
-                connection: connectedAgent,
-                definitionId,
-                availability:
-                  (await this.#deviceApps.availability?.(connection.deviceId)) ?? undefined,
-                phone: connection.runnerName,
-                runnerConnected,
-                status: operationStatuses,
-              })
-            : connection.deviceProfile === "iphone" && (!runnerConnected || !attached)
-              ? connection.runnerUpdateRequired
-                ? `Update Opensteer on ${connection.runnerName} to use its apps.`
-                : runnerConnected
-                  ? input.ownerView
-                    ? `Apps aren’t connected. Reopen Opensteer on ${connection.runnerName}.`
-                    : // To an agent, in the words its call says it (`callTool`, offline).
-                      iphoneAppsUnavailableDetail(connection.runnerName)
-                  : `${connection.runnerName} is offline. Open Opensteer there, and update if prompted.`
-              : computerAppAvailabilityDetail({
-                  // A Computer use account is one app, which is what comes back.
-                  app:
-                    computerConnectionApp(connection.connection.computer)?.displayName ??
-                    entry.installation.title,
-                  attached,
-                  computer: connection.runnerName,
-                  runnerConnected,
-                  status: operationStatuses,
-                });
-          const permission =
-            runnerConnected && attached && operationStatus?.state === "permission-required"
-              ? operationStatus.remedy && remedyPermission(operationStatus.remedy)
-              : null;
-          return detail === null
-            ? readiness
-            : {
-                ...readiness,
-                code: "INTEGRATION_UNAVAILABLE" as const,
-                detail,
-                ...(permission ? { permission } : {}),
-                provider: null,
-                requiredAccess: null,
-              };
-        };
-        const tools = await Promise.all(
-          entry.readiness.tools.map(async ({ readiness, toolId }) => ({
-            readiness: await overlay(
-              readiness,
-              entry.tools.find((tool) => tool.id === toolId)?.name,
-            ),
-            toolId,
-          })),
-        );
-        return {
-          ...entry,
-          accounts: await Promise.all(
-            entry.accounts.map(async (account) => {
-              if (![...computerServers.values()].includes(computerUseDefinitionId)) return account;
-              const connection = await connectionFor(account.connectionId);
-              const app = computerConnectionApp(connection?.connection.computer);
-              return app && connection
-                ? { ...account, account: `${app.displayName} on ${connection.runnerName}` }
-                : account;
-            }),
-          ),
-          readiness: {
-            ...entry.readiness,
-            servers: await Promise.all(
-              entry.readiness.servers.map(async (readiness) => {
-                const serverTools = tools.filter(
-                  (tool) =>
-                    tool.readiness.serverId === readiness.serverId &&
-                    tool.readiness.connectionId === readiness.connectionId,
-                );
-                if (serverTools.some((tool) => tool.readiness.code === "READY")) return readiness;
-                // Every computer-app operation is reported separately. When no
-                // exposed tool is ready, carry that tool's concrete blocker to
-                // the server instead of folding in an unrelated ready operation.
-                return serverTools[0]?.readiness ?? (await overlay(readiness));
-              }),
-            ),
-            tools,
-          },
-        };
-      }),
-    );
-  }
-
-  async createGrant(input: CreateIntegrationGrantInput) {
-    const create = () => this.#store.createGrant(input);
-    if (!input.connectionId)
-      return this.withDeviceAdmissions(
-        await this.#store.listComputerDeviceIdsForInstallation(input.installationId),
-        create,
-      );
-    const computer = await this.#store.getDeviceComputerConnectionForCall({
-      connectionId: input.connectionId,
-      ownerUserId: input.ownerUserId,
-    });
-    if (!computer) return create();
-    return this.#deviceApps.withAdmission(computer.deviceId, async () => {
-      const grant = await create();
-      if (computer.access === "read-write" && grant.access === "read")
-        await this.#grantNarrowed(input.ownerUserId, computer);
-      return grant;
-    });
-  }
-
-  async revokeGrant(input: {
-    readonly administration?: AdministrationCommandIdentity | undefined;
-    readonly grantId: IntegrationGrant["id"];
-    readonly ownerUserId: UserId;
-    readonly requestId: string;
-  }): Promise<void> {
-    const grant = (await this.#store.listGrants(input)).find(({ id }) => id === input.grantId);
-    const computer = grant?.connectionId
-      ? await this.#store.getDeviceComputerConnectionForCall({
-          connectionId: grant.connectionId,
-          ownerUserId: input.ownerUserId,
-        })
-      : null;
-    const revoke = async () => {
-      await this.#store.revokeGrant(input);
-      if (computer) await this.#grantNarrowed(input.ownerUserId, computer);
-    };
-    const runners = computer
-      ? [computer.deviceId]
-      : grant
-        ? await this.#store.listComputerDeviceIdsForInstallation(grant.installationId)
-        : [];
-    await this.withDeviceAdmissions(runners, revoke);
-  }
-
-  async #grantNarrowed(owner: UserId, computer: ComputerPlacement) {
-    const { connection, deviceId } = computer;
-    for (const [key, targets] of this.#replTargets)
-      if (targets.has(connection.id)) {
-        const caller = this.#replCallers.get(key);
-        if (caller?.run)
-          this.resetComputerGeneration(caller.run.runId, caller.run.bindingGeneration);
-      }
-    const app = computerConnectionApp(connection.computer);
-    await this.computerAppApprovals.accessChanged(owner, [
-      {
-        app,
-        appKey: app ? computerAppIdentityKey(app) : null,
-        deviceId,
-        definitionId: connection.definitionId,
-        connectionId: connection.id,
-      },
-    ]);
   }
 
   computerToolEnabled(context: RunCapabilityClaims<string>): boolean | Promise<boolean> {
@@ -935,7 +540,7 @@ export class DeviceService {
   }
 
   async computerUseVersion(deviceId: DeviceId): Promise<number | undefined> {
-    const self = await this.#store.getDeviceSelfRunnerId(deviceId);
+    const self = await getDeviceSelfRunnerId(this.#database, deviceId);
     return self ? this.#computerUseVersion(self) : undefined;
   }
 
@@ -943,84 +548,39 @@ export class DeviceService {
     // A phone's screen is its screen driver's (a Mac's, or an Android phone's helper), not its app's.
     if (definitionId !== undefined && isPhoneDisplayDefinitionId(definitionId))
       return this.#deviceApps.attached(deviceId, definitionId);
-    const self = await this.#store.getDeviceSelfRunnerId(deviceId);
+    const self = await getDeviceSelfRunnerId(this.#database, deviceId);
     return self ? this.#isRunnerConnected(self) : this.#deviceApps.attached(deviceId, definitionId);
   }
 
-  /** Every device tool is checked again at handoff. */
-  async #computerAuthority(callable: CallableIntegrationTool, caller: ComputerCaller) {
-    const transport = callable.server.transport;
-    if (transport.type !== "computer")
-      throw new Error("Computer-backed integration server is invalid");
-    const connectionId = callable.grant.connectionId;
-    if (!connectionId) throw new IntegrationAuthorizationRequiredError(callable);
-    const ownerUserId = UserIdSchema.parse(callable.grant.ownerUserId);
-    const placement = await this.#store.getDeviceComputerConnectionForCall({
-      connectionId,
-      ownerUserId,
-    });
-    if (!placement) throw new IntegrationAuthorizationRequiredError(callable);
-    const found = this.#definitions.find(({ id }) => id === transport.definitionId);
+  /**
+   * The thing and tool a call names, and the admission everything it sends goes through: the rule
+   * and the caller's own standing are read again there, in the device's turn.
+   */
+  async #thingAuthority(owner: UserId, caller: ComputerCaller, id: DeviceThingId, name: string) {
+    const thing = await this.readThing(owner, id);
+    const found = thing && this.#definitions.find((entry) => entry.id === thing.definitionId);
     const definition = found && isComputerAppDefinition(found) ? found : undefined;
-    const screen = definition?.config.kind;
-    const operations = screen ? definition.config.operations : placement.builtinOperations;
-    if (!screen && placement.builtinUpdate) throw refused("conflict", placement.builtinUpdate);
-    const operation = operations?.find(({ name }) => name === callable.tool.name);
-    if (
-      !definition ||
-      !operation ||
-      (screen &&
-        (callable.installation.provenance.definitionId !== definition.id ||
-          callable.installation.provenance.definitionDigest !==
-            integrationDefinitionDigest(definition) ||
-          callable.tool.schemaDigest !==
-            integrationSchemaDigest({
-              inputSchema: operation.inputSchema,
-              outputSchema: operation.outputSchema,
-            })))
-    )
-      throw new OpensteerError({
-        code: "conflict",
-        message: `${callable.installation.title} is being updated; search again`,
-        retryable: true,
-      });
+    const operation = definition?.config.operations.find((entry) => entry.name === name);
+    if (!thing || !definition || !operation) throw thingUnavailable(null);
+    const tool: RuledTool = { name, readOnly: operation.effect === "read" };
     const admit = <Result>(
-      send: (
-        connection: NonNullable<typeof placement>,
-        access: IntegrationAccess,
-      ) => Promise<Result>,
+      send: (thing: ComputerPlacement, access: IntegrationAccess) => Promise<Result>,
     ) =>
-      this.#deviceApps.withAdmission(placement.deviceId, async () => {
-        const [connection, authority] = await Promise.all([
-          this.#store.getDeviceComputerConnectionForCall({ connectionId, ownerUserId }),
-          this.#store.listCallableTools(callerRequester(ownerUserId, caller)),
+      this.#deviceApps.withAdmission(thing.deviceId, async () => {
+        const [current, grant] = await Promise.all([
+          this.readThing(owner, id),
+          this.requesterGrant({ ownerUserId: owner, agentBindingId: caller.agentBindingId }),
         ]);
-        const current = authority.find(
-          (candidate) =>
-            candidate.grant.id === callable.grant.id &&
-            candidate.tool.id === callable.tool.id &&
-            (!screen
-              ? candidate.tool.annotations?.readOnlyHint === (operation.effect === "read")
-              : candidate.tool.schemaDigest === callable.tool.schemaDigest &&
-                candidate.installation.provenance.definitionDigest ===
-                  callable.installation.provenance.definitionDigest),
-        );
         if (
-          !connection ||
           !current ||
-          connection.connection.status !== "connected" ||
-          connection.runnerRevoked ||
-          connection.deviceId !== placement.deviceId ||
-          connection.connection.definitionId !== definition.id ||
-          connection.connection.computer?.deviceId !== connection.deviceId ||
-          !accessCoversEffect(connection.access, operation.effect) ||
-          !accessCoversEffect(current.grant.access, operation.effect)
+          !sameGrantedApp(current.app, thing.app) ||
+          decideDeviceThing(current, grant, tool).answer !== "allow"
         )
-          throw new IntegrationAuthorizationRequiredError(callable);
-        if (caller.agent) await this.#assertAgentComputer(caller.agent, connection);
+          throw thingUnavailable(thing);
+        if (caller.agent) await this.#assertAgentComputer(caller.agent, current);
         // A connected agent's own call (its script or its plugin call) reads its words.
         const blocked = await this.localDeviceAccessBlocked(
-          connection.deviceId,
+          current.deviceId,
           caller.agent !== undefined || isAgentWorkBinding(caller.agentBindingId),
           undefined,
           definition.id,
@@ -1029,44 +589,151 @@ export class DeviceService {
         if (
           definition.id === computerUseDefinitionId &&
           this.#computerUseVersion(
-            await this.#store.requireDeviceSelfRunnerId(connection.deviceId),
+            await requireDeviceSelfRunnerId(this.#database, current.deviceId),
           ) !== 2
         )
           throw new ComputerUseError(
             "incompatible-version",
-            computerUseUpdateMacSentence(connection.runnerName),
+            computerUseUpdateMacSentence(current.deviceName),
           );
         return send(
-          connection,
-          connection.access === "read" || current.grant.access === "read" ? "read" : "read-write",
+          current,
+          decideDeviceThing(current, grant, actTool).answer === "allow" ? "read-write" : "read",
         );
       });
-    return { definition, operation, ownerUserId, placement, admit };
+    return { definition, operation, placement: thing, admit };
   }
 
   /**
-   * A bounded data tool of a computer app — Messages, Contacts, Calendar,
-   * Reminders, or an iPhone's Location and Photos — called on its computer.
+   * The person's iPhones' own features, such as Photos and Location, as one caller may use them.
+   * What keeps a feature, or one of its tools, now is said on it; one the person refused, or
+   * outside the caller's grant, is not there at all. One read, however many phones and features.
    */
-  async callTool(
-    callable: CallableIntegrationTool,
+  async features(
+    ownerUserId: UserId,
+    grant: AgentGrant | null,
+    connected: boolean,
+    id?: DeviceThingId,
+    /** What the person refused too: only to say so to a call that names it. */
+    refused = false,
+  ): Promise<DeviceFeature[]> {
+    const rules = await readDeviceRulebook(this.#database, ownerUserId);
+    const named = id === undefined ? null : parseDeviceThingId(id);
+    if (id !== undefined && !named) return [];
+    // What the person refused is not there. A device that is off says so itself.
+    const on = rules.switchedOn();
+    const subjects = rules.devices
+      .filter(({ deviceId }) => !named || deviceId === named.deviceId)
+      .flatMap(({ deviceId }) => rules.features(deviceId))
+      .filter(
+        (subject) =>
+          (id === undefined || subject.id === id) &&
+          (refused || on.thing(subject.deviceId, subject.thing)?.rule.decision !== "refuse"),
+      );
+    if (!subjects.length) return [];
+    const phones = await this.#database
+      .selectFrom("devices")
+      .select(["id", "facts"])
+      .where("id", "in", [...new Set(subjects.map(({ deviceId }) => deviceId))])
+      .execute();
+    const allowed = new Map(
+      phones.map(({ id, facts }) => [id, DeviceFactsSchema.safeParse(facts).data?.permissions]),
+    );
+    const features = await readTogether(
+      subjects.map((subject) =>
+        this.#feature(subject, grant, connected, allowed.get(subject.deviceId)),
+      ),
+    );
+    return features.flatMap((feature) => feature ?? []);
+  }
+
+  async #feature(
+    subject: DeviceThingSubject,
+    grant: AgentGrant | null,
+    connected: boolean,
+    /** What iOS allows, as the phone last said. */
+    system: DevicePermissionsMap | undefined,
+  ): Promise<DeviceFeature | null> {
+    const found = this.#definitions.find(({ id }) => id === subject.definitionId);
+    if (!found || !isComputerAppDefinition(found) || grantedThing(grant, subject) === null)
+      return null;
+    const name = `${found.name} on ${subject.deviceName}`;
+    const ruled = found.config.operations.flatMap((operation) => {
+      const tool: RuledTool = { name: operation.name, readOnly: operation.effect === "read" };
+      const decision = decideDeviceThing(subject, grant, tool);
+      const outside = decision.because === "not-given" || decision.because === "agent-tools";
+      return outside ? [] : [{ operation, decision }];
+    });
+    if (!ruled.length) return null;
+    const { deviceId } = subject;
+    const permission = deviceFeaturePermission[DeviceFeatureSchema.parse(subject.thing)];
+    const allows = permission ? system?.[permission] : undefined;
+    const [device, open] = await Promise.all([
+      this.localDeviceAccessBlocked(
+        deviceId,
+        connected,
+        { accessPolicy: subject.accessPolicy, name: subject.deviceName, removed: false },
+        found.id,
+      ).catch(() => undefined),
+      this.#deviceApps.attached(deviceId, found.id),
+    ]);
+    const away = iphoneUnreachable(subject.deviceName);
+    const whole =
+      (device?.code === away.code ? away : device) ??
+      (subject.rule.decision === "ask"
+        ? {
+            code: "access_denied" as const,
+            message: `${name} asks first.`,
+            next: callAsksFirst,
+          }
+        : open
+          ? undefined
+          : away);
+    const blockedNow = ({ operation, decision }: (typeof ruled)[number]): Blocked | undefined => {
+      if (whole) return whole;
+      if (decision.answer !== "allow")
+        return {
+          code: "access_denied",
+          message:
+            subject.rule.tools.kind === "readOnly"
+              ? `${name} allows reading only.`
+              : `${operation.title} is off for agents in ${name}.`,
+          next: "Use the operations it allows. The person can change this in the device's settings in Opensteer.",
+        };
+      return connected && systemOff(operation)
+        ? featureOff({ feature: found.name, device: subject.deviceName })
+        : undefined;
+    };
+    // iOS opens a Calendar only for adding by taking new events and showing nothing.
+    const systemOff = (operation: (typeof ruled)[number]["operation"]) =>
+      permissionIsOff(allows) || (allows === "write-only" && operation.name !== "create_event");
+    const operations = ruled.map((entry): DeviceFeature["operations"][number] => {
+      const { operation } = entry;
+      const blocked = blockedNow(entry);
+      return {
+        operation,
+        ...(blocked ? { blocked } : systemOff(operation) ? { off: true as const } : {}),
+      };
+    });
+    // A feature none of whose tools can run says why once, for all of them.
+    const blocked = operations.every((entry) => entry.blocked) ? operations[0]!.blocked : undefined;
+    return { subject, name, definition: found, operations, ...(blocked ? { blocked } : {}) };
+  }
+
+  /** One tool of an iPhone's own feature, such as Photos or Location, called on that iPhone. */
+  async callFeature(
+    owner: UserId,
+    id: DeviceThingId,
+    name: string,
     args: Readonly<Record<string, unknown>>,
     caller: ToolCaller,
     signal?: AbortSignal,
   ): Promise<ServerToolResult> {
-    const transport = callable.server.transport;
-    if (
-      transport.type === "computer" &&
-      (transport.definitionId === computerUseDefinitionId ||
-        isPhoneDisplayDefinitionId(transport.definitionId))
-    )
-      return {
-        content: [{ type: "text", text: computerUseToolRequiredSentence }],
-        isError: true,
-      };
-    const { definition, operation, placement, admit } = await this.#computerAuthority(
-      callable,
+    const { definition, operation, placement, admit } = await this.#thingAuthority(
+      owner,
       caller,
+      id,
+      name,
     );
     const [issue] = validateJsonSchema(operation.inputSchema, args);
     if (issue)
@@ -1074,151 +741,24 @@ export class DeviceService {
         code: "bad_request",
         message: `Invalid ${operation.title} arguments at ${issue.path}: ${issue.message}`,
       });
-    const runnerId = await this.#store.requireDeviceSelfRunnerId(placement.deviceId);
-    // The relay carries files for these Messages tools outside the JSON-RPC payload.
-    const files =
-      definition.id === "apple-messages"
-        ? operation.name === "send_message"
-          ? ("send" as const)
-          : operation.name === "export_attachment"
-            ? ("export" as const)
-            : undefined
-        : undefined;
-    const routed = files ? { ...operation, files } : operation;
-    const route = this.#runFileRoute(
-      routed,
+    const runnerId = await requireDeviceSelfRunnerId(this.#database, placement.deviceId);
+    if (!this.#builtins) throw refused("conflict", "This iPhone's features are unavailable.");
+    const outcome = await this.#builtins.call({
+      deviceId: placement.deviceId,
+      runnerId,
+      pluginId: definition.id,
+      operation,
       args,
-      caller,
-      {
-        runnerId,
-        runnerName: placement.runnerName,
-      },
       signal,
-    );
-    if (typeof route === "string")
-      return { content: [{ type: "text", text: route }], isError: true };
-    try {
-      if (!this.#builtins) throw refused("conflict", "Device plugins are unavailable.");
-      const outcome = this.#builtins.call({
-        deviceId: placement.deviceId,
-        runnerId,
-        pluginId: definition.id,
-        operation,
-        args,
-        signal,
-        files: route?.files,
-        handoff: (send) =>
-          admit(async (connection) => {
-            if ((await this.#store.requireDeviceSelfRunnerId(connection.deviceId)) !== runnerId)
-              throw new IntegrationAuthorizationRequiredError(callable);
-            await caller.authorize?.();
-            await send();
-          }),
-      });
-      return await this.#finishComputerTool(outcome, route, callable, routed, placement);
-    } finally {
-      route?.close();
-    }
-  }
-
-  /**
-   * How this call's files reach its Run, a sentence saying why they cannot, or
-   * undefined when none move. The Run's own Runner keeps them on that computer;
-   * only a Run elsewhere sends bytes through the Host.
-   */
-  #runFileRoute(
-    operation: ComputerAppOperation,
-    args: Readonly<Record<string, unknown>>,
-    caller: ToolCaller,
-    placement: { readonly runnerId: RunnerId; readonly runnerName: string },
-    signal: AbortSignal | undefined,
-  ): RunFileRoute | string | undefined {
-    const paths =
-      operation.files === "send" && Array.isArray(args.files) ? args.files.map(String) : [];
-    if (!operation.files || (operation.files === "send" && paths.length === 0)) return undefined;
-    const run = caller.run;
-    if (!run) return "Files move only inside a task. Delegate a task to do this.";
-    const port = this.#runFiles;
-    if (!port?.appFiles(placement.runnerId))
-      return `Update Opensteer on ${placement.runnerName} to use ${operation.title}.`;
-    if (!port.runFiles(run.runnerId))
-      return "Update Opensteer on the computer running this task to move files.";
-    const execution = { bindingGeneration: run.bindingGeneration, runId: run.runId };
-    if (run.runnerId === placement.runnerId)
-      return { close: () => undefined, files: { run: execution } };
-    const relays = (operation.files === "send" ? paths : [""]).map(() => port.relay.open());
-    const close = (failure?: Error) => relays.forEach((relay) => relay.close(failure));
-    const stop = new AbortController();
-    const onAbort = () => stop.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const peer = port.request(
-      run.runnerId,
-      operation.files === "send"
-        ? {
-            execution,
-            files: paths.map((path, index) => ({ path, transfer: relays[index]!.upload })),
-            type: "host.run-file.send",
-          }
-        : {
-            execution,
-            transfers: relays.map(({ download }) => download),
-            type: "host.run-file.receive",
-          },
-      stop.signal,
-    );
-    // A refused path ends the Source Runner's wait at once, before anything is sent.
-    const settled = peer.then(
-      (result) => {
-        if (!result.ok) close(new Error(result.message));
-        return result;
-      },
-      (error: unknown) => {
-        close(error instanceof Error ? error : undefined);
-        throw error;
-      },
-    );
-    settled.catch(() => undefined);
-    return {
-      close: (failure) => {
-        close(failure);
-        signal?.removeEventListener("abort", onAbort);
-        stop.abort();
-      },
-      files: {
-        transfers: relays.map((relay) =>
-          operation.files === "send" ? relay.download : relay.upload,
-        ),
-      },
-      peer: settled,
-    };
-  }
-
-  async #finishComputerTool(
-    result: Promise<BuiltinToolOutcome>,
-    route: RunFileRoute | undefined,
-    callable: CallableIntegrationTool,
-    operation: ComputerAppOperation,
-    placement: ComputerPlacement,
-  ): Promise<ServerToolResult> {
-    const answer = await result;
-    if (answer.kind !== "ok") route?.close();
-    const peer = route?.peer ? await route.peer.catch(() => null) : undefined;
-    // A send keeps the app's answer unless the app definitely never sent: a transfer error
-    // must never hide a send that may have happened.
-    const peerDecides =
-      operation.files === "export" || (answer.kind !== "ok" && answer.code !== "outcome-unknown");
-    if (peerDecides && peer?.ok === false && peer.message)
-      return { content: [{ type: "text", text: peer.message }], isError: true };
-    const delivered = peer?.paths?.[0];
-    if (answer.kind === "ok" && operation.files === "export" && peer !== undefined && !delivered)
-      return {
-        content: [{ type: "text", text: "The file did not reach this task. Try again." }],
-        isError: true,
-      };
-    const outcome =
-      answer.kind === "ok" && delivered
-        ? { ...answer, value: { ...answer.value, path: delivered } }
-        : answer;
+      handoff: (send) =>
+        admit(async (current) => {
+          if ((await requireDeviceSelfRunnerId(this.#database, current.deviceId)) !== runnerId)
+            throw thingUnavailable(current);
+          await caller.authorize?.();
+          await send();
+        }),
+    });
+    const phone = placement.deviceName;
     if (outcome.kind === "ok")
       return sanitizeToolResult(
         {
@@ -1230,44 +770,46 @@ export class DeviceService {
     let message: string;
     switch (outcome.code) {
       case "offline":
-        message =
-          placement.deviceProfile === "iphone"
-            ? iphoneAppsUnavailableDetail(placement.runnerName)
-            : computerAppTransportUnavailableDetail(
-                callable.installation.title,
-                placement.runnerName,
-                await this.#targetConnected(placement.deviceId),
-              );
-        break;
+        throw new ToolBlockedError(iphoneUnreachable(phone));
       case "permission-required":
-        message = computerAppSentence(outcome.message, placement.runnerName);
+        message = computerAppSentence(outcome.message, phone);
         break;
       case "invalid-arguments":
       case "failed":
         message = outcome.message;
         break;
       case "unsupported":
-        message = `Update Opensteer on ${placement.runnerName} to use ${operation.title}.`;
+        message = `Update Opensteer on ${phone} to use ${operation.title}.`;
         break;
       case "outcome-unknown":
         // The app may have acted: unknown, never a failure the caller would repeat.
         throw new OperationOutcomeUnknown(
-          `${placement.runnerName} did not confirm this. Check whether it happened before trying again.`,
+          `${phone} did not confirm this. Check whether it happened before trying again.`,
         );
       case "lost":
-        message = `${placement.runnerName} did not answer. Try again.`;
+        message = `${phone} did not answer. Try again.`;
         break;
       case "busy":
-        message = `${placement.runnerName} is busy with other requests. Try again in a moment.`;
+        message = `${phone} is busy with other requests. Try again in a moment.`;
         break;
     }
-    return sanitizeToolResult({ content: [{ type: "text", text: message }], isError: true }, null);
+    return sanitizeToolResult(
+      {
+        content: [{ type: "text", text: message }],
+        isError: true,
+        // As a Mac plugin says it: the caller can correct its call.
+        ...(outcome.code === "invalid-arguments"
+          ? { structuredContent: { error: { code: outcome.code, message } } }
+          : {}),
+      },
+      null,
+    );
   }
 
   /** Internal authority path. Window discovery/observation use read; input uses write. */
   async callComputerOperation(
     caller: ComputerCaller,
-    target: IntegrationConnectionId,
+    target: DeviceThingId,
     operation: string,
     args: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
@@ -1296,20 +838,9 @@ export class DeviceService {
       )
         throw error;
       const access = await this.#computerAccessFor(caller);
-      const phone = access.phones.find(
-        (entry) => (entry.connectionId ?? entry.connection?.connectionId) === target,
-      );
+      const { phone, machine, state } = accessTo(access, target);
       // Preserve the live iPhone refusal instead of rewriting it from discovery.
       if (phone?.definitionId === iphoneScreenDefinitionId) throw error;
-      const machine = access.machines.find((entry) =>
-        entry.apps.some((app) => app.connectionId === target),
-      );
-      const app = machine?.apps.find((entry) => entry.connectionId === target);
-      const state = phone
-        ? access.phone(phone)
-        : machine && app
-          ? access.app(machine, { displayName: app.name, bundleId: app.bundleId })
-          : undefined;
       const name = phone?.name ?? machine?.name;
       const deviceId = phone?.deviceId ?? machine?.deviceId;
       const fallback =
@@ -1381,38 +912,29 @@ export class DeviceService {
     });
   }
 
+  /** What an app calls itself now, for the person's review beside the name they know it by. */
+  #untrustedTitle({ id, app }: Pick<DeviceThingSubject, "id" | "app">) {
+    const { displayName } = this.appResolver.namedApp(id) ?? app ?? {};
+    return displayName === undefined ? {} : { untrustedTitle: displayName };
+  }
+
   // Re-resolve the actual target even for handles kept from earlier scripts.
-  async #checkScriptTarget(
-    script: TaskScriptReview,
-    connection: ComputerPlacement,
-    target: IntegrationConnectionId,
-    write: boolean,
-  ) {
-    const computer = connection.connection.computer;
-    const app = computerConnectionApp(computer);
-    const grant = integrationConnectionGrantTarget({
-      id: target,
-      deviceId: connection.deviceId,
-      computerApp: app,
-      integrationDefinitionId: connection.connection.definitionId,
-    });
-    const driver = await this.#agentDeviceDriver(connection);
+  async #checkScriptTarget(script: TaskScriptReview, thing: ComputerPlacement, write: boolean) {
+    const driver = await this.#agentDeviceDriver(thing);
     await script.authorize(
       {
-        grant,
-        name: app
-          ? (macAppIdentityOf(app)?.bundleId ?? computerAppIdentityKey(app))
-          : connection.runnerName,
-        ...(app ? { untrustedTitle: app.displayName } : {}),
-        device: { id: connection.deviceId, name: connection.runnerName },
+        grant: thingTarget(thing),
+        name: thing.app ? appName(thing.app) : thing.deviceName,
+        ...this.#untrustedTitle(thing),
+        device: { id: thing.deviceId, name: thing.deviceName },
       },
-      computerApprovalGeneration(driver, computer),
+      computerApprovalGeneration(driver, thing),
       write,
     );
   }
   async #callComputerOperation(
     caller: ComputerCaller,
-    target: IntegrationConnectionId,
+    target: DeviceThingId,
     operation: string,
     args: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
@@ -1431,29 +953,15 @@ export class DeviceService {
         : ["windows", "bind", "observe"].includes(operation)
           ? "observe"
           : "act";
-    const tools = facts?.tools ?? (await this.listCallableTools(callerRequester(owner, caller)));
-    const callable = tools.find(
-      (candidate) =>
-        candidate.grant.connectionId === target &&
-        candidate.tool.name === row &&
-        candidate.server.transport.type === "computer" &&
-        (candidate.server.transport.definitionId === computerUseDefinitionId ||
-          isPhoneDisplayDefinitionId(candidate.server.transport.definitionId)),
-    );
-    if (!callable) {
-      const access = facts ?? (await this.#computerAccessFor(caller, tools));
-      const phone = access.phones.find(
-        (entry) => (entry.connectionId ?? entry.connection?.connectionId) === target,
-      );
-      const machine = access.machines.find((entry) =>
-        entry.apps.some((app) => app.connectionId === target),
-      );
-      const app = machine?.apps.find((entry) => entry.connectionId === target);
-      const state = phone
-        ? access.phone(phone)
-        : machine && app
-          ? access.app(machine, { displayName: app.name, bundleId: app.bundleId })
-          : undefined;
+    const known = await this.readThing(owner, target);
+    const grant = await this.requesterGrant({
+      ownerUserId: owner,
+      agentBindingId: caller.agentBindingId,
+    });
+    const may = (tool: RuledTool) =>
+      !!known && decideDeviceThing(known, grant, tool).answer === "allow";
+    if (!may(row === "act" ? actTool : observeTool)) {
+      const { machine, state } = accessTo(facts ?? (await this.#computerAccessFor(caller)), target);
       if (machine && state?.blocked?.code === permissionRequiredCode && operation !== "release")
         throw this.#macPermissionRefusal(machine.deviceId, state.blocked, operation);
       if (operation !== "release" && state?.blocked)
@@ -1463,23 +971,12 @@ export class DeviceService {
           message: state.blocked.message,
           next: state.blocked.next,
         });
-
-      const connection =
-        row === "act"
-          ? await this.#store.getDeviceComputerConnectionForCall({
-              connectionId: target,
-              ownerUserId: owner,
-            })
-          : null;
-      if (
-        connection?.access === "read" &&
-        isPhoneDisplayDefinitionId(connection.connection.definitionId)
-      )
+      if (row === "act" && known?.thing === "screen" && may(observeTool))
         throw new ComputerUseError(
           "failed",
           caller.agent
-            ? `${connection.runnerName} allows seeing only. The person can share it with read-write access under Connected agents; do not retry this call until they do.`
-            : `${connection.runnerName} allows seeing only. Continue without changing it.`,
+            ? `${known.deviceName} allows seeing only. The person can share it with read-write access under Connected agents; do not retry this call until they do.`
+            : `${known.deviceName} allows seeing only. Continue without changing it.`,
         );
       throw refused(
         "forbidden",
@@ -1493,10 +990,9 @@ export class DeviceService {
     const {
       definition,
       operation: catalogOperation,
-      ownerUserId,
       placement,
       admit,
-    } = await this.#computerAuthority(callable, caller);
+    } = await this.#thingAuthority(owner, caller, target, row);
     const computerUse = this.#computerUse;
     const mac = definition.id === computerUseDefinitionId;
     if (!(await this.#deviceApps.attached(placement.deviceId, definition.id))) {
@@ -1505,9 +1001,8 @@ export class DeviceService {
         "offline",
         mac
           ? computerAppTransportUnavailableDetail(
-              computerConnectionApp(placement.connection.computer)?.displayName ??
-                callable.installation.title,
-              placement.runnerName,
+              placement.app?.displayName ?? definition.name,
+              placement.deviceName,
               await this.#targetConnected(placement.deviceId, definition.id),
             )
           : phoneAvailabilityDetail({
@@ -1516,7 +1011,7 @@ export class DeviceService {
               definitionId: isPhoneDisplayDefinitionId(definition.id) ? definition.id : undefined,
               availability:
                 (await this.#deviceApps.availability?.(placement.deviceId)) ?? undefined,
-              phone: placement.runnerName,
+              phone: placement.deviceName,
               runnerConnected: await this.#targetConnected(placement.deviceId, definition.id),
               status: null,
             })!,
@@ -1555,43 +1050,42 @@ export class DeviceService {
     if (caller.script && !computerObservations.has(operation)) {
       const current = await admit(async (connection) => connection);
       // No admission lock or lease while waiting for the person.
-      await this.#checkScriptTarget(caller.script, current, target, true);
+      await this.#checkScriptTarget(caller.script, current, true);
     }
     let lease: ComputerUseLease | undefined;
-    let started:
-      Awaited<ReturnType<IntegrationPlatformStore["computerOperations"]["start"]>> | undefined;
+    let started: Awaited<ReturnType<ComputerOperationStore["start"]>> | undefined;
     let result: DeviceComputerResult | undefined;
     let released = false;
     let audit: Promise<readonly string[]> | undefined;
     let auditCompletion: Promise<void> | undefined;
     let finishOperation: ((error?: unknown) => void) | undefined;
-    const start = async (connection: NonNullable<typeof placement>, scope: DeviceComputerScope) => {
+    const start = async (thing: ComputerPlacement, scope: DeviceComputerScope) => {
       // A session's record is its own operation, which names the app and the Device.
       if (started || !run) return;
       const subject = {
-        account: callable.grant.alias,
+        account: thing.app?.displayName ?? thing.deviceName,
         computerApp:
           scope.kind === "app"
             ? {
                 app: scope.app.displayName,
                 bundleId: computerAppActivityKey(scope.app),
-                computer: connection.runnerName,
-                runnerId: connection.deviceId,
+                computer: thing.deviceName,
+                runnerId: thing.deviceId,
               }
             : null,
         ...(scope.kind === "display"
           ? {
               phone: {
-                computer: connection.runnerName,
-                runnerId: connection.deviceId,
+                computer: thing.deviceName,
+                runnerId: thing.deviceId,
               },
             }
           : {}),
         effect: catalogOperation.effect,
-        integration: callable.installation.title,
-        operation: { name: callable.tool.name, title: callable.tool.title },
+        integration: definition.name,
+        operation: { name: catalogOperation.name, title: catalogOperation.title },
       };
-      started = await this.#store.computerOperations.start({
+      started = await this.#operations.start({
         context: run,
         operation,
         subject,
@@ -1616,41 +1110,31 @@ export class DeviceService {
     };
     const membershipRevision =
       operation === "bind" && !existingTab
-        ? await this.#nativeTabs?.captureMembership(ownerUserId)
+        ? await this.#nativeTabs?.captureMembership(owner)
         : undefined;
     try {
       if (operation !== "release")
         lease = await computerUse.prepare(
-          { ownerUserId, deviceId: placement.deviceId, deviceName: placement.runnerName },
+          { ownerUserId: owner, deviceId: placement.deviceId, deviceName: placement.deviceName },
           authority,
         );
-      const initial = await admit(async (connection, access) => {
-        const scope = computerUseScope(
-          definition,
-          computerConnectionApp(connection.connection.computer),
-        );
-        if (!scope) throw new IntegrationAuthorizationRequiredError(callable);
+      const initial = await admit(async (thing, access) => {
+        const scope = computerUseScope(definition, thing.app);
+        if (!scope) throw thingUnavailable(thing);
         return { scope, access };
       });
       const scope = initial.scope;
       const authorizedTarget = { ...scope, access: initial.access };
       const guarded = <Result>(send: () => Promise<Result>) =>
-        admit(async (connection, access) => {
+        admit(async (thing, access) => {
           authorizedTarget.access = access;
-          if (
-            canonicalJson(
-              computerUseScope(definition, computerConnectionApp(connection.connection.computer)),
-            ) !== canonicalJson(scope)
-          )
-            throw new IntegrationAuthorizationRequiredError(callable);
           if (caller.script)
             await this.#checkScriptTarget(
               caller.script,
-              connection,
-              target,
+              thing,
               !computerObservations.has(operation),
             );
-          await start(connection, scope);
+          await start(thing, scope);
           return send();
         });
       const iphone = scope.kind === "display" && scope.definitionId === iphoneScreenDefinitionId;
@@ -1712,7 +1196,11 @@ export class DeviceService {
             });
             if (switched) {
               lease = await computerUse.prepare(
-                { ownerUserId, deviceId: placement.deviceId, deviceName: placement.runnerName },
+                {
+                  ownerUserId: owner,
+                  deviceId: placement.deviceId,
+                  deviceName: placement.deviceName,
+                },
                 authority,
               );
               const retryDispatch = await dispatchOnce(lease);
@@ -1727,7 +1215,7 @@ export class DeviceService {
         }
       }
       const performed = result?.performed ?? [];
-      const appName = scope.kind === "app" ? scope.app.displayName : placement.runnerName;
+      const appName = scope.kind === "app" ? scope.app.displayName : placement.deviceName;
       const stoppedBecause = result?.error?.message ?? null;
       const headline =
         row === "observe"
@@ -1737,11 +1225,11 @@ export class DeviceService {
               stoppedBecause,
             })
           : computerUseActHeadline({
-              performed: operation === "release" ? [`Released ${placement.runnerName}`] : performed,
+              performed: operation === "release" ? [`Released ${placement.deviceName}`] : performed,
               stoppedBecause,
             });
       if (started) {
-        await this.#store.computerOperations.complete(started, {
+        await this.#operations.complete(started, {
           status: signal?.aborted ? "cancelled" : result?.error ? "failed" : "succeeded",
           headline,
           performed,
@@ -1751,13 +1239,17 @@ export class DeviceService {
       if (result?.observation && operation !== "bind" && args.emit !== false) {
         // A connected agent reads results over MCP, which carries images.
         const renderImages = run
-          ? await this.#mcpImageContent({ ownerUserId, runId: run.runId, threadId: run.threadId })
+          ? await this.#mcpImageContent({
+              ownerUserId: owner,
+              runId: run.runId,
+              threadId: run.threadId,
+            })
           : true;
         content.push(
-          ...computerObservationContent(result.observation, renderImages, placement.runnerName),
+          ...computerObservationContent(result.observation, renderImages, placement.deviceName),
         );
       } else if (result?.kind === "display" && result.status && args.emit !== false) {
-        content.push(iphoneScreenStatusContent(result.status, placement.runnerName));
+        content.push(iphoneScreenStatusContent(result.status, placement.deviceName));
       }
       const toolResult =
         iphone && result?.kind === "display"
@@ -1785,7 +1277,7 @@ export class DeviceService {
       // A connected agent's handle holds its own target; it opens no tab in the person's list.
       // A Windows or Linux app's window is not a native window tab either: those tabs name a
       // Mac window and show the Mac's owner view, which these computers do not serve.
-      const boundApp = mac ? computerConnectionApp(placement.connection.computer) : null;
+      const boundApp = mac ? placement.app : null;
       const portableApp = !existingTab && boundApp !== null && macAppIdentityOf(boundApp) === null;
       // An observing script can bind a handle without changing the person's tab list.
       if (
@@ -1797,8 +1289,8 @@ export class DeviceService {
             mac
               ? { window: result?.window }
               : {
-                  connectionId: target,
-                  name: placement.runnerName,
+                  thingId: target,
+                  name: placement.deviceName,
                   computerId: placement.deviceId,
                 },
           ),
@@ -1818,7 +1310,7 @@ export class DeviceService {
           if (!this.#nativeTabs || membershipRevision === undefined)
             throw refused("conflict", "The tab service is unavailable.");
           const common = {
-            ownerId: ownerUserId,
+            ownerId: owner,
             runClaims,
             computerId: placement.deviceId,
             key: randomUUID(),
@@ -1835,7 +1327,7 @@ export class DeviceService {
             ? await this.#onDeviceTargetAcquired(targetAcquired)
             : await this.#nativeTabs.acquired({
                 ...targetAcquired,
-                computerId: await this.#store.requireDeviceSelfRunnerId(placement.deviceId),
+                computerId: await requireDeviceSelfRunnerId(this.#database, placement.deviceId),
               });
           // Acquisition answers a singleton the person closed with that closed tab: no place.
           if (this.#tabs)
@@ -1847,7 +1339,7 @@ export class DeviceService {
         // The tab row exists now: the Run's place and presence are told by it from here on.
         const boundWindow = mac ? WindowIdSchema.safeParse(result?.window?.windowId) : undefined;
         if (open)
-          this.#onTabUsed?.(runClaims, tabId, result?.window?.title ?? placement.runnerName, {
+          this.#onTabUsed?.(runClaims, tabId, result?.window?.title ?? placement.deviceName, {
             deviceId: placement.deviceId,
             ...(boundWindow?.success ? { windowId: boundWindow.data } : {}),
           });
@@ -1857,8 +1349,8 @@ export class DeviceService {
               ? { window: result?.window, tabId }
               : {
                   tabId,
-                  connectionId: target,
-                  name: placement.runnerName,
+                  thingId: target,
+                  name: placement.deviceName,
                   computerId: placement.deviceId,
                 },
           ),
@@ -1888,7 +1380,7 @@ export class DeviceService {
         // Run-end finalization waits for this bounded, fenced audit lifetime.
         auditCompletion = (async () => {
           const performed = (await audit) ?? known;
-          await this.#store.computerOperations.complete(record, {
+          await this.#operations.complete(record, {
             status: signal?.aborted ? "cancelled" : "failed",
             headline: computerUseActHeadline({
               performed,
@@ -1911,18 +1403,16 @@ export class DeviceService {
   }
 
   async computerAccess(
-    input: IntegrationRequester & { readonly runId?: RunId; readonly direct?: true },
+    input: DeviceRequester & { readonly runId?: RunId; readonly direct?: true },
     run?: RunCapabilityClaims<string>,
-    tools?: readonly CallableIntegrationTool[],
   ) {
-    return gatherComputerAccess(this, input, run, tools);
+    return gatherComputerAccess(this, input, run);
   }
 
   /**
    * The one app or phone screen a connected agent names for `computer_use`, as its grant shows
-   * it: an approval row the grant reaches, or nothing. What it cannot see reads exactly like what
-   * does not exist. The generation is the approval's revision, so a changed approval is reviewed
-   * again before the script runs.
+   * it, or nothing: what it cannot see reads exactly like what does not exist. The generation is
+   * the device's rule revision, so a changed rule is reviewed again before the script runs.
    */
   async agentComputerTarget(
     requester: { readonly ownerUserId: UserId; readonly connectionId: string },
@@ -1931,69 +1421,52 @@ export class DeviceService {
   ) {
     const access = await this.computerAccess({ ...requester, direct: true });
     const needle = app?.toLowerCase();
-    const connectionId =
+    const id =
       needle === undefined
-        ? access.phones.find((entry) => entry.deviceId === computerId)?.connection?.connectionId
+        ? access.phones.find((entry) => entry.deviceId === computerId)?.id
         : access.machines
             .find((entry) => entry.deviceId === computerId)
             ?.apps.find(
               (entry) =>
                 entry.bundleId.toLowerCase() === needle || entry.name.toLowerCase() === needle,
-            )?.connectionId;
-    if (!connectionId) notThisAgentsTarget();
-    const id = IntegrationConnectionIdSchema.parse(connectionId);
-    const placement = await this.#store.getDeviceComputerConnectionForCall({
-      connectionId: id,
-      ownerUserId: requester.ownerUserId,
-      includeRecordedAppName: app !== undefined,
-    });
-    if (!placement || placement.deviceId !== computerId) notThisAgentsTarget();
-    const computer = placement.connection.computer;
-    // The one app this approval names, on any OS: a Windows or Linux one rides in `desktopApp`.
-    const approvedApp = computerConnectionApp(computer);
-    const grant = integrationConnectionGrantTarget({
-      id,
-      deviceId: placement.deviceId,
-      computerApp: approvedApp,
-      integrationDefinitionId: placement.connection.definitionId,
-    });
-    const currentGrant = await this.#store.requesterGrant(requester);
-    if (grant.kind !== "computer-app" || !currentGrant || !agentGrantAccess(currentGrant, grant))
-      notThisAgentsTarget();
+            )?.id;
+    const [thing, grant] = await Promise.all([
+      id ? this.readThing(requester.ownerUserId, id) : null,
+      this.requesterGrant(requester),
+    ]);
+    if (!thing || !grant || !grantedThing(grant, thing)) notThisAgentsTarget();
     // The device's refusal, worded for the connected agent: read once, for the driver and the call.
     const blocked = await this.localDeviceAccessBlocked(
-      placement.deviceId,
+      thing.deviceId,
       true,
       undefined,
-      placement.connection.definitionId ?? undefined,
+      thing.definitionId,
     );
-    const driver = await this.#agentDeviceDriver(placement, true, { blocked });
-    // A Mac app is named by its bundle id; a Windows or Linux app by its stored app key.
-    const bundleId = approvedApp
-      ? (macAppIdentityOf(approvedApp)?.bundleId ?? computerAppIdentityKey(approvedApp))
-      : undefined;
-    // The name the person approved the app under: the alias a grant recorded, else the name the
-    // approval itself stored (an app added from its device page has no grant). Never what the
-    // agent sent; the identifier stays beside it.
-    const recordedName = (placement.recordedAppName ?? approvedApp?.displayName)
-      ?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
-      .trim();
-    const appName = recordedName
-      ? Array.from(recordedName).slice(0, 60).join("").trimEnd()
-      : undefined;
-    const appTarget = bundleId && appName ? `${appName} (${bundleId})` : undefined;
+    const driver = await this.#agentDeviceDriver(thing, true, { blocked });
+    // The app's name as its device gave it, never what the agent sent; its identifier beside it.
+    const identifier = thing.app ? appName(thing.app) : undefined;
+    const shown = Array.from(
+      thing.app?.displayName.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim() ?? "",
+    )
+      .slice(0, 60)
+      .join("")
+      .trimEnd();
+    const named = identifier && shown ? `${shown} (${identifier})` : undefined;
     return {
-      connectionId: id,
-      deviceId: placement.deviceId,
+      id: thing.id,
+      deviceId: thing.deviceId,
       ...(driver ? { driver } : {}),
-      access: placement.access,
+      access:
+        decideDeviceThing(thing, grant, actTool).answer === "allow"
+          ? ("read-write" as const)
+          : ("read" as const),
       target: AgentOperationTargetSchema.parse({
-        grant,
-        name: appTarget && appTarget.length <= 255 ? appTarget : (bundleId ?? placement.runnerName),
-        ...(approvedApp ? { untrustedTitle: approvedApp.displayName } : {}),
-        device: { id: placement.deviceId, name: placement.runnerName },
+        grant: thingTarget(thing),
+        name: named && named.length <= 255 ? named : (identifier ?? thing.deviceName),
+        ...this.#untrustedTitle(thing),
+        device: { id: thing.deviceId, name: thing.deviceName },
       }),
-      generation: computerApprovalGeneration(driver, computer),
+      generation: computerApprovalGeneration(driver, thing),
       /** Why the device refuses agents now; the call refuses with it before any operation. */
       ...(blocked ? { blocked } : {}),
     };
@@ -2010,7 +1483,7 @@ export class DeviceService {
           placement.deviceId,
           false,
           undefined,
-          placement.connection.definitionId ?? undefined,
+          placement.definitionId,
         );
     if (blocked?.code === "computer_stopped") {
       if (entry) throw new ToolBlockedError(blocked);
@@ -2018,72 +1491,61 @@ export class DeviceService {
         "device-stopped",
         placement.deviceId,
         "apps",
-        placement.runnerName,
+        placement.deviceName,
       );
     }
-    const definitionId = placement.connection.definitionId;
-    const driver = definitionId
-      ? await this.#computerDriver?.(placement.deviceId, definitionId)
-      : undefined;
+    const driver = await this.#computerDriver?.(placement.deviceId, placement.definitionId);
     if (driver && this.#runnerSleeping(driver.runnerId))
       throw new DeviceAccessRefusal(
         "device-asleep",
         placement.deviceId,
         "apps",
-        placement.runnerName,
+        placement.deviceName,
       );
     return driver;
   }
 
   async #assertAgentComputer(session: ComputerAgentCaller, placement?: ComputerPlacement) {
-    const current =
-      placement ??
-      (await this.#store.getDeviceComputerConnectionForCall({
-        connectionId: session.target,
-        ownerUserId: session.ownerUserId,
-      }));
-    if (!current || current.runnerRevoked || current.deviceId !== session.deviceId)
-      notThisAgentsTarget();
+    const current = placement ?? (await this.readThing(session.ownerUserId, session.target));
+    if (current?.deviceId !== session.deviceId) notThisAgentsTarget();
     const driver = await this.#agentDeviceDriver(current);
     await session.recheck();
-    if (session.generation !== computerApprovalGeneration(driver, current.connection.computer))
+    if (session.generation !== computerApprovalGeneration(driver, current))
       throw refused(
         "conflict",
         "The person's approval or the device driver changed. Start a new operation.",
       );
     if (driver && this.#runnerSleeping(driver.runnerId))
-      throw new DeviceAccessRefusal("device-asleep", current.deviceId, "apps", current.runnerName);
+      throw new DeviceAccessRefusal("device-asleep", current.deviceId, "apps", current.deviceName);
   }
 
   /** The access facts a computer call reads: the Run's, the agent work's, or the automation's. */
-  #computerAccessFor(caller: ComputerCaller, tools?: readonly CallableIntegrationTool[]) {
+  #computerAccessFor(caller: ComputerCaller) {
     if (caller.run)
       return this.computerAccess(
         { ownerUserId: caller.run.requestedBy, threadId: caller.run.threadId },
         caller.run,
-        tools,
       );
     if (caller.program)
-      return this.computerAccess(
-        {
-          ownerUserId: caller.program.ownerUserId,
-          agentBindingId: caller.program.bindingId,
-          runId: caller.program.replKey,
-        },
-        undefined,
-        tools,
-      );
+      return this.computerAccess({
+        ownerUserId: caller.program.ownerUserId,
+        agentBindingId: caller.program.bindingId,
+        runId: caller.program.replKey,
+      });
     const session = caller.agent;
     if (!session) throw refused("conflict", "This computer context has ended.");
-    return this.computerAccess(
-      {
-        ownerUserId: session.ownerUserId,
-        agentBindingId: session.bindingId,
-        runId: agentWorkComputerKey(session.bindingId),
-      },
-      undefined,
-      tools,
-    );
+    return this.computerAccess({
+      ownerUserId: session.ownerUserId,
+      agentBindingId: session.bindingId,
+      runId: agentWorkComputerKey(session.bindingId),
+    });
+  }
+
+  /** The execution still stands, and what it works under still reaches some app or phone. */
+  async #assertUsesComputers(owner: UserId, agentBindingId: string, message: string) {
+    const grant = await this.requesterGrant({ ownerUserId: owner, agentBindingId });
+    if (grant && !agentGrantToolFamilies(grant).has("computer"))
+      throw refused("forbidden", message);
   }
 
   /** What the computer-use service checks a session against: the Run, agent work, or automation binding. */
@@ -2101,12 +1563,11 @@ export class DeviceService {
         },
         assertActive: async () => {
           await program.recheck?.();
-          const tools = await this.listCallableTools({
-            ownerUserId: program.ownerUserId,
-            agentBindingId: program.bindingId,
-          });
-          if (!tools.some((tool) => tool.server.transport.type === "computer"))
-            throw refused("forbidden", "This automation no longer has an app or phone.");
+          await this.#assertUsesComputers(
+            program.ownerUserId,
+            program.bindingId,
+            "This automation no longer has an app or phone.",
+          );
         },
       };
       return authority;
@@ -2123,14 +1584,12 @@ export class DeviceService {
       assertDispatch: () => this.#assertAgentComputer(session),
       ...(session.submitted ? { submitted: session.submitted } : {}),
       // The resolver refuses closed work; each callback checks its exact target itself.
-      assertActive: async () => {
-        const tools = await this.listCallableTools({
-          ownerUserId: session.ownerUserId,
-          agentBindingId: session.bindingId,
-        });
-        if (!tools.some((tool) => tool.server.transport.type === "computer"))
-          throw refused("forbidden", "This connected agent no longer has an app or phone.");
-      },
+      assertActive: () =>
+        this.#assertUsesComputers(
+          session.ownerUserId,
+          session.bindingId,
+          "This connected agent no longer has an app or phone.",
+        ),
     };
     return authority;
   }
@@ -2188,9 +1647,15 @@ export class DeviceService {
       return bindNativeTab(
         {
           tabs: this.#tabs,
-          selfDeviceId: (runnerId) => this.#store.requireSelfDeviceId(runnerId),
           lookup: this.#nativeTabTarget,
-          connections: () => this.#listConnections(claims.requestedBy),
+          thing: (target) => {
+            const deviceId = DeviceIdSchema.parse(target.computerId);
+            const id =
+              target.kind === "window"
+                ? this.appResolver.nameApp(deviceId, target.app)
+                : deviceThingId(deviceId, "screen");
+            return this.readThing(claims.requestedBy, id);
+          },
           blocked: async (target) => {
             const access = await computerAccess();
             if (target.kind === "phone") {
@@ -2206,10 +1671,10 @@ export class DeviceService {
               throw this.#macPermissionRefusal(machine.deviceId, blocked);
             return blocked;
           },
-          bind: async (connection, target, existingTab) =>
+          bind: async (thing, target, existingTab) =>
             this.callComputerOperation(
               caller,
-              connection.id,
+              thing.id,
               "bind",
               target.kind === "window" ? { windowId: target.windowId } : {},
               request.signal,
@@ -2228,7 +1693,7 @@ export class DeviceService {
         request.operation === "phones"
           ? await Promise.all(
               access.phones.map(async (phone) => ({
-                id: phone.connection?.connectionId ?? null,
+                id: phone.id,
                 name: phone.name,
                 computer: phone.name,
                 computerId: phone.deviceId,
@@ -2278,32 +1743,20 @@ export class DeviceService {
         )
           throw this.#macPermissionRefusal(match.computerId, match.blocked);
       }
-      const key = `${request.context.runId}:${request.context.generation}`;
-      const targets = this.#replTargets.get(key) ?? new Set<string>();
-      for (const entry of usable) if (entry.id && entry.access) targets.add(entry.id);
-      this.#replTargets.set(key, targets);
       // A session sees only its own target: nothing about the rest, not even how many.
       return { value: session ? usable.filter((entry) => entry.id === session.target) : usable };
     }
     if (request.operation === "installedApps") {
       const owner = computerOwner(caller);
-      const connectionId = IntegrationConnectionIdSchema.parse(request.target);
-      const row = (await this.listCallableTools(callerRequester(owner, caller))).find(
-        (candidate) =>
-          candidate.grant.connectionId === connectionId &&
-          candidate.tool.name === "observe" &&
-          candidate.server.transport.type === "computer" &&
-          isPhoneDisplayDefinitionId(candidate.server.transport.definitionId),
-      );
-      const connection = row
-        ? await this.#store.getDeviceComputerConnectionForCall({ connectionId, ownerUserId: owner })
-        : null;
+      const [thing, grant] = await Promise.all([
+        this.readThing(owner, DeviceThingIdSchema.parse(request.target)),
+        this.requesterGrant({ ownerUserId: owner, agentBindingId: caller.agentBindingId }),
+      ]);
+      const definitionId = thing?.definitionId;
       if (
-        !row ||
-        row.server.transport.type !== "computer" ||
-        !isPhoneDisplayDefinitionId(row.server.transport.definitionId) ||
-        !connection ||
-        connection.runnerRevoked
+        !thing ||
+        !isPhoneDisplayDefinitionId(definitionId) ||
+        decideDeviceThing(thing, grant, observeTool).answer !== "allow"
       )
         throw refused(
           "forbidden",
@@ -2311,37 +1764,32 @@ export class DeviceService {
             ? "This phone is no longer approved for this task. Call discover for current access."
             : "This phone is no longer approved for this task. Call computer_apps for current access.",
         );
-      if (caller.script)
-        await this.#checkScriptTarget(caller.script, connection, connectionId, false);
-      const { phones } = await this.computerAppApprovals.computerUseInventory(owner);
-      const installed = await this.computerAppApprovals.installedComputerApps(
+      if (caller.script) await this.#checkScriptTarget(caller.script, thing, false);
+      const { phones } = await this.appResolver.computerUseInventory(owner);
+      const installed = await this.appResolver.installedComputerApps(
         {
           ...PhoneDisplayInstalledAppsParamsSchema.parse(request.args),
           actorUserId: owner,
-          deviceId: connection.deviceId,
-          definitionId: row.server.transport.definitionId,
+          deviceId: thing.deviceId,
+          definitionId: definitionId,
         },
         phones,
         session
           ? this.#agentInventoryAuthority(
-              connection.deviceId,
-              row.server.transport.definitionId,
+              thing.deviceId,
+              definitionId,
               session,
               request.signal,
               session.driver,
               session,
             )
-          : this.runInventoryAuthority(
-              connection.deviceId,
-              row.server.transport.definitionId,
-              request.signal,
-            ),
+          : this.runInventoryAuthority(thing.deviceId, definitionId, request.signal),
       );
       return { value: z.json().parse(installed) };
     }
     return this.callComputerOperation(
       caller,
-      IntegrationConnectionIdSchema.parse(request.target),
+      DeviceThingIdSchema.parse(request.target),
       request.operation,
       request.args,
       request.signal,
@@ -2398,7 +1846,7 @@ export class DeviceService {
         if (session) {
           await this.#assertAgentComputer(session);
         } else {
-          const grant = await this.#store.requesterGrant({
+          const grant = await this.requesterGrant({
             ownerUserId: caller.ownerUserId,
             agentBindingId: caller.bindingId,
           });
@@ -2470,7 +1918,6 @@ export class DeviceService {
 
   readonly #computerOperationSettlements = new Map<string, { runId: RunId; done: Promise<void> }>();
   readonly #replCallers = new Map<string, ComputerCaller>();
-  readonly #replTargets = new Map<string, Set<string>>();
   async runComputerCode(
     caller: ToolCaller & { readonly script?: TaskScriptReview | undefined },
     code: string,
@@ -2603,7 +2050,6 @@ export class DeviceService {
   async endAgentComputerWork(bindingId: AgentWorkBinding): Promise<void> {
     const key = agentWorkComputerKey(bindingId);
     this.#replCallers.delete(`${key}:0`);
-    this.#replTargets.delete(`${key}:0`);
     await this.computerRepl.endRun(key);
   }
 
@@ -2612,7 +2058,6 @@ export class DeviceService {
     for (const [key, caller] of this.#replCallers)
       if (caller.run?.runId === runId) {
         this.#replCallers.delete(key);
-        this.#replTargets.delete(key);
       }
     await this.computerRepl.endRun(runId);
     await Promise.all(
@@ -2620,19 +2065,17 @@ export class DeviceService {
         .filter((record) => record.runId === runId)
         .map((record) => record.done),
     );
-    await this.#store.computerOperations.finalize(runId);
+    await this.#operations.finalize(runId);
   }
 
   resetComputerGeneration(runId: RunId, generation: number): void {
     this.#replCallers.delete(`${runId}:${generation}`);
-    this.#replTargets.delete(`${runId}:${generation}`);
     this.computerRepl.resetGeneration(runId, generation);
   }
 
   endComputerGeneration(runId: RunId, generation: number): void {
     this.#servers.endRun(runId, generation);
     this.#replCallers.delete(`${runId}:${generation}`);
-    this.#replTargets.delete(`${runId}:${generation}`);
     this.computerRepl.endGeneration(runId, generation);
   }
 
@@ -2642,191 +2085,6 @@ export class DeviceService {
     task: () => Promise<Result>,
   ): Promise<Result> {
     return this.#deviceApps.withAdmissions(deviceIds, task);
-  }
-
-  /**
-   * Fulfilling an access Request with a computer app's connection tells the
-   * agent it may use it, so the connection has to be the app the Request
-   * names, on a computer that allows what it asks.
-   */
-  async verifyConnectionForFulfillment(
-    connectionId: IntegrationConnectionId,
-    ownerUserId: UserId,
-    request: {
-      readonly access: IntegrationAccess;
-      readonly installationId: IntegrationInstallationId;
-      readonly requestedServerId: IntegrationServer["id"] | null;
-    },
-  ): Promise<void> {
-    const connection = await this.#store.getDeviceComputerConnectionForCall({
-      connectionId,
-      ownerUserId,
-    });
-    if (!connection) {
-      throw new OpensteerError({ code: "forbidden", message: "Computer app is unavailable" });
-    }
-    const servers = await this.#store.listServers(request.installationId);
-    const matches = servers.some(
-      (server) =>
-        (request.requestedServerId === null || server.id === request.requestedServerId) &&
-        server.connectionRequirement.kind === "computer" &&
-        server.connectionRequirement.definitionId === connection.connection.definitionId,
-    );
-    if (!matches) {
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Computer app does not belong to this integration",
-      });
-    }
-    if (request.access === "read-write" && connection.access === "read") {
-      throw new OpensteerError({
-        code: "forbidden",
-        message: `${connection.runnerName} allows reading only. Allow sending there first.`,
-      });
-    }
-  }
-
-  /**
-   * Runs `task` admitted on the computer a computer app's connection is on,
-   * so it cannot cross a change to that computer's grant; a connection that
-   * is no computer's runs it as it is.
-   */
-  async withConnectionAdmission<Result>(
-    connectionId: IntegrationConnectionId,
-    ownerUserId: UserId,
-    task: () => Promise<Result>,
-  ): Promise<Result> {
-    const computer = await this.#store.getDeviceComputerConnectionForCall({
-      connectionId,
-      ownerUserId,
-    });
-    return computer ? this.#deviceApps.withAdmission(computer.deviceId, task) : task();
-  }
-
-  /**
-   * Reconciles each built-in installation of a computer app with the
-   * definition this Host ships: one whose definition changed is stored again.
-   */
-  async ensureBuiltIns(input: {
-    readonly actorUserId: UserId | null;
-    readonly requestId: string;
-  }): Promise<readonly IntegrationInstallation[]> {
-    const installations: IntegrationInstallation[] = [];
-    const definitionsById = new Map(
-      this.#definitions.flatMap((definition) =>
-        isComputerAppDefinition(definition) ? [[definition.id, definition] as const] : [],
-      ),
-    );
-    const installed = (await this.#store.listInstallations()).filter(
-      (installation) => installation.sourceKind === "built-in",
-    );
-    for (const current of installed) {
-      const definitionId =
-        typeof current.provenance.definitionId === "string"
-          ? current.provenance.definitionId
-          : current.name;
-      const definition = definitionsById.get(definitionId);
-      if (!definition) continue;
-      const digest = integrationDefinitionDigest(definition);
-      if (
-        current.status !== "needs-attention" &&
-        current.provenance.definitionDigest === digest &&
-        current.provenance.definitionId === definition.id
-      ) {
-        installations.push(current);
-        continue;
-      }
-      try {
-        installations.push(
-          await this.#materializeDefinition({
-            actorUserId: input.actorUserId,
-            current,
-            definition,
-            requestId: `${input.requestId}:${definition.id}`,
-          }),
-        );
-      } catch (error) {
-        // One preset the Host cannot store again leaves it unavailable, not the Host.
-        console.warn("A built-in integration could not be stored again", definition.id, error);
-        await this.#store.installations.markNeedsAttention(
-          current.id,
-          "Opensteer couldn’t update this integration. Reinstall it from its page.",
-        );
-        await this.#onSettingsChanged({ installationId: current.id });
-        installations.push(current);
-      }
-    }
-    return installations;
-  }
-
-  /** Installs a computer app's definition from the catalog this Host ships, once. */
-  async installDefinition(input: {
-    readonly settlementSessionId?: string | undefined;
-    readonly actorUserId: UserId;
-    readonly definitionId: string;
-    readonly digest: string;
-    readonly requestId: string;
-  }): Promise<IntegrationInstallation> {
-    const found = this.#definitions.find((candidate) => candidate.id === input.definitionId);
-    const definition = found && isComputerAppDefinition(found) ? found : undefined;
-    if (!definition) {
-      throw new OpensteerError({ code: "not_found", message: "Catalog integration was not found" });
-    }
-    const digest = integrationDefinitionDigest(definition);
-    if (digest !== input.digest) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "The catalog integration changed; review the current definition before installing",
-      });
-    }
-    const current = (await this.#store.listInstallations()).find(
-      (installation) =>
-        installation.sourceKind === "built-in" &&
-        installation.provenance.definitionId === definition.id,
-    );
-    if (
-      current &&
-      current.status !== "needs-attention" &&
-      current.provenance.definitionDigest === digest
-    ) {
-      return current;
-    }
-    return this.#materializeDefinition({
-      settlementSessionId: input.settlementSessionId,
-      actorUserId: input.actorUserId,
-      ...(current ? { current } : {}),
-      definition,
-      requestId: input.requestId,
-    });
-  }
-
-  async #materializeDefinition(input: {
-    readonly settlementSessionId?: string | undefined;
-    readonly actorUserId: UserId | null;
-    readonly current?: IntegrationInstallation;
-    readonly definition: ComputerAppDefinition;
-    readonly requestId: string;
-  }): Promise<IntegrationInstallation> {
-    const prepared = this.prepareDefinition(input);
-    const mutation = await this.#store.install({
-      ...prepared,
-      settlementSessionId: input.settlementSessionId,
-      actorUserId: input.actorUserId,
-      requestId: input.requestId,
-    });
-    await this.#onSettingsChanged({ installationId: mutation.installation.id });
-    return mutation.installation;
-  }
-
-  /**
-   * What installing a computer app's definition stores. Its tools belong to
-   * each connection. Only screen controls have a static tool list.
-   */
-  prepareDefinition(input: {
-    readonly current?: IntegrationInstallation;
-    readonly definition: ComputerAppDefinition;
-  }): PreparedIntegrationMaterial {
-    return prepareDeviceDefinition(input);
   }
 
   async close(): Promise<void> {
@@ -2863,10 +2121,37 @@ function computerAppActivityKey(app: CanonicalDesktopAppIdentity): string {
   return computerUseSessionAppKey(app);
 }
 
-/** A tool caller's exact execution, by the binding it was admitted under; never its task. */
-function callerRequester(
-  ownerUserId: UserId,
-  caller: { readonly agentBindingId: string },
-): IntegrationRequester {
-  return { ownerUserId, agentBindingId: caller.agentBindingId };
+/** What a grant and an operation call this thing. */
+function thingTarget({ deviceId, thing, app }: DeviceThingSubject) {
+  return { kind: "device-thing" as const, deviceId, thing, ...(app ? { app } : {}) };
 }
+
+/** A Mac app is named by its bundle id; a Windows or Linux app by its stored app key. */
+function appName(app: CanonicalDesktopAppIdentity): string {
+  return macAppIdentityOf(app)?.bundleId ?? computerAppIdentityKey(app);
+}
+
+/** What a listing says of the one thing a call named. */
+function accessTo(access: Awaited<ReturnType<typeof gatherComputerAccess>>, id: DeviceThingId) {
+  const phone = access.phones.find((entry) => entry.id === id);
+  const machine = access.machines.find((entry) => entry.apps.some((app) => app.id === id));
+  const app = machine?.apps.find((entry) => entry.id === id);
+  return {
+    phone,
+    machine,
+    state: phone
+      ? access.phone(phone)
+      : machine && app
+        ? access.app(machine, app.subject.app!)
+        : undefined,
+  };
+}
+
+const thingUnavailable = (thing: DeviceThingSubject | null) =>
+  refused(
+    "forbidden",
+    // An app's name is its maker's, and an agent reads this: quoted, never spliced into prose.
+    thing
+      ? `"${thing.app?.displayName ?? thing.deviceName}" is unavailable to this task.`
+      : "That app or device is unavailable to this task.",
+  );

@@ -32,6 +32,8 @@ import {
   DevicePermissionKeySchema,
   DevicePermissionsMapSchema,
   MacPermissionSchema,
+  MacPluginAppSchema,
+  MacPluginPermissionsSchema,
   devicePermissionKeys,
   macPermissionKeys,
   UserIdSchema,
@@ -343,16 +345,21 @@ export type DesktopCreatePersonalDeploymentInput = z.infer<
  */
 export const DesktopDevicePermissionsSchema = z.strictObject({
   permissions: DevicePermissionsMapSchema,
+  /** What macOS allows each plugin that is a Mac app of its own, by its bundle identifier. */
+  plugins: z.record(z.string(), MacPluginPermissionsSchema).optional(),
   asksHowMuch: z.literal(true).optional(),
   computerUseOff: z.string().min(1).max(500).optional(),
 });
 export type DesktopDevicePermissions = z.infer<typeof DesktopDevicePermissionsSchema>;
 
 /**
- * The permissions one Turn on takes the person through. Named, never as a URL or a file: which
- * settings page opens and which app is dragged into it are main's own.
+ * The permissions one Turn on takes the person through, all of Opensteer or all of one plugin.
+ * Named, never as a URL or a file: which settings page opens and which app is dragged into it are
+ * main's own.
  */
 export const DesktopTurnOnPermissionsInputSchema = z.strictObject({
+  /** The plugin's own app they are for, by its bundle identifier; absent for Opensteer's. */
+  plugin: MacPluginAppSchema.shape.bundleId.optional(),
   permissions: z.array(DevicePermissionKeySchema).min(1).max(devicePermissionKeys.length),
 });
 export type DesktopTurnOnPermissionsInput = z.infer<typeof DesktopTurnOnPermissionsInputSchema>;
@@ -393,6 +400,8 @@ export const DesktopPermissionGuideSchema = z.strictObject({
   }),
   /** macOS 27.3 and later; see `macAsksHowMuch`. */
   asksHowMuch: z.literal(true).optional(),
+  /** The app is a plugin's, and not one of Opensteer's. */
+  plugin: z.literal(true).optional(),
   permission: MacPermissionSchema,
   /** Every permission this Turn on covers, in order, and which are on. */
   permissions: z

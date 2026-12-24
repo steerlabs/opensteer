@@ -30,13 +30,14 @@ import {
   writeTransportCloseReport,
 } from "@opensteer/shared/test-support/httpServer";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
+import { PluginAppError } from "../plugin-apps/plugin-apps.js";
+import type { PluginAppsPort } from "../plugin-apps/session.js";
 import {
   ComputerUseBridgeServer,
   type ComputerUseBridgeServerOptions,
   ComputerUseSessionCleanupCoordinator,
   ComputerUseSessionOwnership,
-  type AppleDataBridgePort,
   type ComputerUseBridgeHelperPort,
   type PasswordsAuthorityPort,
 } from "./computer-use-bridge-server.js";
@@ -52,6 +53,7 @@ const notes = {
   access: "read" as const,
   identity: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
 };
+const calendar = "com.opensteer.plugin.apple-calendar";
 const lockedRunId = createId("run");
 const lockedUseConsole = { loginId: 502, userId: 501 } as const;
 const cleanups: (() => Promise<void>)[] = [];
@@ -118,8 +120,8 @@ describe("Mac session transitions", () => {
         error: { code: "unsupported", message: expect.stringContaining("locked") },
       });
       expect(h.calls).toEqual([]);
-      expect(await socket.call(3, "data.status", {})).toMatchObject({
-        result: { grants: { contacts: "granted" } },
+      expect(await socket.call(3, "plugin-apps.permissions", {})).toMatchObject({
+        result: { plugins: { [calendar]: { permissions: { calendars: "granted" } } } },
       });
       expect(await socket.call(4, "session.close", { sessionId: sessionA })).toMatchObject({
         result: {},
@@ -130,7 +132,8 @@ describe("Mac session transitions", () => {
         result: { sessionId: sessionA },
       });
       expect(socket.events).toHaveLength(reportSession ? 2 : 0);
-      expect(h.readinessProbes()).toBe(2);
+      expect(h.readinessProbes()).toBe(1);
+      expect(h.pluginApps.state).toHaveBeenCalledOnce();
       socket.close();
       await vi.waitFor(() => expect(macSession.listeners.size).toBe(0));
     },
@@ -995,86 +998,82 @@ describe("ComputerUseBridgeServer", () => {
     });
   });
 
-  it("sends the Mac's app data to Opensteer Apple Data, and nothing to computer use", async () => {
+  it("answers for the plugins' apps without the helper", async () => {
     const harness = await bridgeHarness();
     const socket = await harness.connect(harness.token);
-    const poll = {
-      accountId: "A1B2C3D4-0000-4000-8000-000000000001",
-      after: { guid: "8C5A1E2F-3B4D-4E6F-8A9B-0C1D2E3F4A5B", rowId: 4182 },
-      limit: 100,
-      owner: "cha_01J9Z6Q0Y2E8C9T8Q5V6X7W8Y9",
-    };
-    const ping = { message: { id: 7, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" };
-    const pong = { message: { id: 7, jsonrpc: "2.0", result: {} } };
-    harness.reply("imessage.poll", () => ({ messages: [] }));
-    harness.reply("plugins.mcp", () => pong);
-
-    expect(await socket.call(2, "imessage.poll", poll)).toMatchObject({
-      result: { messages: [] },
+    expect(await socket.call(2, "plugin-apps.permissions", { fresh: true })).toMatchObject({
+      result: { plugins: { [calendar]: { name: "Opensteer Calendar" } } },
     });
-    expect(await socket.call(3, "plugins.mcp", ping)).toMatchObject({ result: pong });
-    expect(harness.appleDataCalls.map(([method, params]) => [method, params])).toEqual([
-      ["imessage.poll", poll],
-      ["plugins.mcp", ping],
-    ]);
+    expect(await socket.call(3, "plugin-apps.remove", { bundleId: calendar })).toMatchObject({
+      result: {},
+    });
+    harness.pluginApps.remove.mockRejectedValueOnce(
+      new PluginAppError("Opensteer Calendar is finishing something on this Mac."),
+    );
+    expect(await socket.call(4, "plugin-apps.remove", { bundleId: calendar })).toMatchObject({
+      error: { code: "failed", message: "Opensteer Calendar is finishing something on this Mac." },
+    });
+    expect(
+      await socket.call(5, "plugin-apps.remove", { bundleId: "com.apple.Notes" }),
+    ).toHaveProperty("error");
+    expect(harness.pluginApps.state.mock.calls).toEqual([[{ fresh: true }]]);
+    expect(harness.pluginApps.remove.mock.calls).toEqual([[calendar], [calendar]]);
     expect(harness.calls).toEqual([]);
   });
 
-  it("stops a plugin call only for the connection that sent it, and while it runs", async () => {
+  it("opens a session with a plugin's app only with the token, and ends it with its worker", async () => {
     const harness = await bridgeHarness();
-    const socket = await harness.connect(harness.token);
-    const ping = { message: { id: 7, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" };
-    const release = harness.hold("plugins.mcp");
-    const running = socket.call(3, "plugins.mcp", ping);
-    await vi.waitFor(() => expect(harness.pluginCalls).toHaveLength(1));
-    // An id the connection never sent, or one that has ended, is nothing this desktop can vouch for.
-    expect(await socket.call(4, "plugins.cancel", { requestId: 99 })).toEqual({
-      id: 4,
-      kind: "response",
-      result: { stopped: false },
-    });
-    expect(await socket.call(5, "plugins.cancel", { requestId: 3 })).toMatchObject({
-      result: { stopped: true },
-    });
-    harness.pluginStopAnswer.stopped = false;
-    expect(await socket.call(6, "plugins.cancel", { requestId: 3 })).toMatchObject({
-      result: { stopped: false },
-    });
-    expect(harness.pluginCalls[0]!.stops).toBe(2);
-    release();
-    await running;
-    expect(await socket.call(7, "plugins.cancel", { requestId: 3 })).toMatchObject({
-      result: { stopped: false },
-    });
-    expect(harness.pluginCalls[0]!.stops).toBe(2);
-    // The ids are the Runner's: none reaches the helper as one of its own.
-    expect(harness.appleDataCalls.map(([method]) => method)).toEqual(["plugins.mcp"]);
+    const url = new URL(harness.server.url);
+    url.pathname += "/plugin-app";
+    const open = (token: string) => {
+      const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
+      return new Promise<WebSocket>((resolve, reject) => {
+        socket.once("open", () => resolve(socket));
+        socket.once("error", reject);
+      });
+    };
+    await expect(open("somebody")).rejects.toThrow("401");
+    const socket = await open(harness.token);
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    // It is beside the Runner's one connection, not that connection.
+    const runner = await harness.connect(harness.token);
+    harness.server.beginWorkerShutdown();
+    await closed;
+    await expect(open(harness.token)).rejects.toThrow("409");
+    // The next worker's token is its own: what the last one left behind opens nothing.
+    runner.close();
+    await harness.server.resumeWorker();
+    await expect(open(harness.token)).rejects.toThrow("401");
+    await expect(harness.connect(harness.token)).rejects.toThrow("401");
+    (await open(harness.server.token)).terminate();
+    await harness.connect(harness.server.token);
   });
 
-  it("stops a connection's plugin calls when it goes", async () => {
+  it("serves no plugin's app to a worker that stopped while it connected", async () => {
     const harness = await bridgeHarness();
-    const socket = await harness.connect(harness.token);
-    const ping = { message: { id: 7, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" };
-    harness.hold("plugins.mcp");
-    void socket.call(3, "plugins.mcp", ping);
-    await vi.waitFor(() => expect(harness.pluginCalls).toHaveLength(1));
-    expect(harness.pluginCalls[0]!.signal?.aborted).toBe(false);
-    socket.close();
-    await vi.waitFor(() => expect(harness.pluginCalls[0]!.signal?.aborted).toBe(true));
+    const url = new URL(harness.server.url);
+    url.pathname += "/plugin-app";
+    const upgrade = vi
+      .spyOn(WebSocketServer.prototype, "handleUpgrade")
+      .mockImplementationOnce(function (this: WebSocketServer, request, socket, head, accept) {
+        upgrade.mockRestore();
+        this.handleUpgrade(request, socket, head, (websocket, from) => {
+          harness.server.beginWorkerShutdown();
+          accept(websocket, from);
+        });
+      });
+    const socket = new WebSocket(url, { headers: { authorization: `Bearer ${harness.token}` } });
+    const code = await new Promise((resolve) => socket.once("close", resolve));
+    expect(code).toBe(1012);
+    expect(harness.pluginApps.open).not.toHaveBeenCalled();
   });
 
-  it("lets no Runner ask macOS for a grant, or send a malformed plugin message", async () => {
+  it("lets no Runner ask macOS for a grant", async () => {
     const harness = await bridgeHarness();
     const socket = await harness.connect(harness.token);
-    for (const [id, method, params] of [
-      [2, "permissions.request", { permission: "accessibility" }],
-      [3, "plugins.mcp", { message: "ping", pluginId: "apple-contacts" }],
-    ] as const)
-      expect(await socket.call(id, method, params)).toHaveProperty("error");
-    expect(await socket.call(4, "data.request", { grant: "full-disk-access" })).toMatchObject({
-      error: { code: "unsupported" },
-    });
-    expect(harness.appleDataCalls).toEqual([]);
+    expect(
+      await socket.call(2, "permissions.request", { permission: "accessibility" }),
+    ).toHaveProperty("error");
     expect(harness.calls).toEqual([]);
   });
 
@@ -2124,12 +2123,6 @@ async function bridgeHarness(
   } = {},
 ) {
   const calls: [string, unknown][] = [];
-  /** What went to Opensteer Apple Data instead, with the deadline it was given. */
-  const appleDataCalls: [string, unknown, number][] = [];
-  /** Each `plugins.mcp` call, and how often it was asked to stop. */
-  const pluginCalls: { params: unknown; signal: AbortSignal | undefined; stops: number }[] = [];
-  /** What the helper says when a plugin call is stopped. */
-  const pluginStopAnswer = { stopped: true };
   const requestOptions = new Map<string, ComputerUseHelperRequestOptions | undefined>();
   const handlers = new Map<string, (params: unknown) => unknown>();
   const failures = new Map<string, unknown>();
@@ -2191,36 +2184,16 @@ async function bridgeHarness(
       return (handlers.get(method)?.(params) ?? defaultResult) as never;
     },
   };
-  const appleData: AppleDataBridgePort = {
-    readinessDataGrants: async (options) => {
-      readinessProbes += 1;
-      readinessOptions.push(options);
-      return {
-        automation: "unknown",
-        calendars: "requestable",
-        contacts: "granted",
-        "full-disk-access": "denied",
-        reminders: "denied",
-      };
-    },
-    request: async (method, params, requested) => {
-      appleDataCalls.push([method, params, requested.deadline]);
-      await gates.get(method)?.waiting;
-      const failure = failures.get(method);
-      if (failure) throw failure;
-      return handlers.get(method)?.(params) ?? {};
-    },
-    pluginCall: (params, requested) => {
-      const call = { params, signal: requested.signal, stops: 0 };
-      pluginCalls.push(call);
-      return {
-        answer: appleData.request("plugins.mcp", params, requested),
-        stop: async () => {
-          call.stops += 1;
-          return pluginStopAnswer.stopped;
-        },
-      };
-    },
+  const pluginApps = {
+    open: vi.fn<PluginAppsPort["open"]>(async () => {
+      throw new PluginAppError("Nothing is installed here.");
+    }),
+    prepare: vi.fn<PluginAppsPort["prepare"]>(async () => undefined),
+    refused: vi.fn<PluginAppsPort["refused"]>(async () => undefined),
+    remove: vi.fn<PluginAppsPort["remove"]>(async () => undefined),
+    state: vi.fn<PluginAppsPort["state"]>(async () => ({
+      [calendar]: { name: "Opensteer Calendar", permissions: { calendars: "granted" } },
+    })),
   };
   const ownership = new ComputerUseSessionOwnership();
   const cleanupCoordinator = new ComputerUseSessionCleanupCoordinator({
@@ -2237,8 +2210,8 @@ async function bridgeHarness(
       ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
       ...(options.passwords ? { passwords: options.passwords } : {}),
       macSession: options.macSession,
-      appleData,
       helper,
+      pluginApps,
       ...(options.lockedUsePort
         ? { lockedUse: options.lockedUsePort }
         : options.lockedUseReady
@@ -2327,9 +2300,7 @@ async function bridgeHarness(
   };
   return {
     agentSessions: () => ownership.agentSessions(),
-    appleDataCalls,
-    pluginCalls,
-    pluginStopAnswer,
+    pluginApps,
     calls,
     closedSockets: () => closedSockets,
     connect: async (
@@ -2499,7 +2470,7 @@ it("does not resume a kept bridge until its exact worker cleanup settles", async
   await vi.waitFor(() => expect(closes()).toBe(2), { timeout: 3_000 });
   await expect(drain.settled).resolves.toBe(true);
   await resuming;
-  const replacement = await h.connect(h.token);
+  const replacement = await h.connect(h.server.token);
   await expect(
     replacement.call(2, "session.open", { sessionId: sessionA, threadTitle: null }),
   ).resolves.toMatchObject({ id: 2, result: { sessionId: sessionA } });
@@ -2835,7 +2806,7 @@ it.each([true, false])(
     closed.resolve(confirmed);
     if (confirmed) {
       await restart;
-      const next = await h.connect(h.token);
+      const next = await h.connect(h.server.token);
       expect(h.server.workerDisconnected()).not.toBe(receipt);
       next.close();
     } else {

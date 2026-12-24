@@ -2,7 +2,6 @@ import {
   BlockedSchema,
   ThreadIdSchema,
   TabGroupIdSchema,
-  PluginAccountAccessViewSchema,
   PluginAccountIdSchema,
 } from "@opensteer/core";
 import { z } from "zod";
@@ -29,6 +28,7 @@ const item = z.object({
     computerId: z.string().optional(),
   }),
   computer: z.string().optional(),
+  computerId: z.string().optional(),
   phoneSetup: z
     .object({
       location: z.string(),
@@ -41,7 +41,6 @@ const item = z.object({
   requirements: z
     .record(z.string(), z.object({ scope: z.enum(["app", "user"]), provider: z.string() }))
     .optional(),
-  accountAccess: PluginAccountAccessViewSchema.nullable().optional(),
   accounts: z
     .array(
       z.object({
@@ -49,6 +48,7 @@ const item = z.object({
         requirement: z.string().optional(),
         label: z.string().optional(),
         access: z.enum(["read", "read-write"]),
+        blocked: BlockedSchema.optional(),
       }),
     )
     .max(100)

@@ -11,12 +11,13 @@ import {
 } from "@opensteer/client/react";
 import {
   MockCloudComputerAccount,
+  MockHostClient,
   mockCloudComputerAddress,
   mockCloudComputerDeploymentId,
   mockCloudComputerId,
   type MockCloudComputerScene,
 } from "@opensteer/client/mock";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopPlacesProvider, type DesktopPlaces } from "../../../desktop/places-context.js";
 import {
   CloudHomeSelectionProvider,
@@ -32,6 +33,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let root: Root | undefined;
 let path = "";
+const host = new MockHostClient({ latencyMs: 0 });
+afterAll(() => host.dispose());
 afterEach(() => {
   act(() => root?.unmount());
   document.body.replaceChildren();
@@ -134,7 +137,7 @@ async function mount(
   root = createRoot(container);
   const context = {
     desktopBridge: bridge,
-    hostClient: {},
+    hostClient: host,
     deploymentAccess: {
       get account() {
         return { status: "signed-in", issuer: bridge?.issuer, subject: bridge?.subject };
@@ -760,7 +763,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const render = async (status: "signed-in" | "signed-out") => {
       const context = {
         desktopBridge: unopened,
-        hostClient: {},
+        hostClient: host,
         deploymentAccess: { account: { status } },
         snapshot: { machines: [] },
       } as unknown as ShellContext;
@@ -809,7 +812,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       const store = useCloudComputerSession(account, owner);
       const context = {
         desktopBridge: windowBridge,
-        hostClient: {},
+        hostClient: host,
         deploymentAccess: {
           account: owner,
           deployments: issuer === first ? [{ id: cloudDeployment }] : [],

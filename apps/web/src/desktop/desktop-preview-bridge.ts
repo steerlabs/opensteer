@@ -389,7 +389,6 @@ export function desktopPreviewBridge(
             : accountDeploymentIds.has(candidate.id)
               ? "account"
               : "manual",
-          ...(candidate.onThisComputer ? {} : { capabilities: ["devices-v1"] }),
           status,
           statusInfo:
             previewAsleep && accountDeploymentIds.has(candidate.id)

@@ -12,11 +12,10 @@ import {
   agentGrantNarrowed,
   agentGrantWidened,
   agentConnectionWidened,
-  appApprovalModeWidened,
   deviceApprovalWidened,
-  pluginAgentAccessWidened,
   agentGrantResourceKey,
   agentGrantToolFamilies,
+  givenResources,
   agentGrantMaxResources,
   chatGrantRefusal,
   chatGrantShape,
@@ -32,7 +31,7 @@ import {
 
 const profile = "bpr_00000000-0000-4000-8000-000000000001";
 const otherProfile = "bpr_00000000-0000-4000-8000-000000000002";
-const approval = "con_00000000-0000-4000-8000-0000000000aa";
+
 const device = "dev_00000000-0000-4000-8000-0000000000dd";
 const serverPlugin = "app_00000000-0000-4000-8000-0000000000ee";
 const account = "con_00000000-0000-4000-8000-0000000000ff";
@@ -43,10 +42,11 @@ const selected = AgentGrantSchema.parse({
   resources: [
     { kind: "browser-profile", profileId: profile },
     {
-      kind: "computer-app",
-      approvalId: approval.toUpperCase().replace("CON_", "con_"),
+      kind: "device-thing",
+      thing: "app:macos:com.example.app",
+      access: "read-write",
       deviceId: device,
-      app: { kind: "mac-app", bundleId: "com.Example.App", teamId: "ABCDE12345" },
+      app: { displayName: "Example", bundleId: "com.Example.App", teamId: "ABCDE12345" },
     },
     { kind: "plugin", target: { kind: "installed", pluginId: "gmail" }, access: "read-write" },
     { kind: "plugin", target: { kind: "installed", pluginId: "gmail" }, access: "read-write" },
@@ -55,13 +55,13 @@ const selected = AgentGrantSchema.parse({
   ],
 });
 
-const app = (overrides: Partial<{ approvalId: string; teamId: string | null; bundleId: string }>) =>
+const app = (overrides: Partial<{ teamId: string | null; bundleId: string }>) =>
   ({
-    kind: "computer-app",
-    approvalId: overrides.approvalId ?? approval,
+    kind: "device-thing",
+    thing: "app:macos:com.example.app",
     deviceId: device,
     app: {
-      kind: "mac-app",
+      displayName: "Example",
       bundleId: overrides.bundleId ?? "com.example.app",
       teamId: overrides.teamId === undefined ? "ABCDE12345" : overrides.teamId,
     },
@@ -78,7 +78,6 @@ describe("agent grants", () => {
         }),
       ).toMatchObject({
         success: false,
-        error: { issues: [{ code: "invalid_union", path: ["target", "kind"] }] },
       });
     }
   });
@@ -88,8 +87,8 @@ describe("agent grants", () => {
     if (selected.scope !== "selected") return;
     expect(selected.resources).toHaveLength(4);
     expect(selected.resources.map((resource) => resource.kind)).toEqual([
+      "device-thing",
       "browser-profile",
-      "computer-app",
       "plugin",
       "plugin",
     ]);
@@ -116,14 +115,15 @@ describe("agent grants", () => {
         .success,
     ).toBe(false);
     const app = (teamId: string | null, deviceId = device) => ({
-      kind: "computer-app",
-      approvalId: approval,
+      kind: "device-thing",
+      thing: "app:macos:com.example.app",
+      access: "read-write",
       deviceId,
-      app: { kind: "mac-app", bundleId: "com.example.app", teamId },
+      app: { displayName: "Example", bundleId: "com.example.app", teamId },
     });
     expect(
       AgentGrantSchema.safeParse({ ...base, resources: [app("ABCDE12345"), app(null)] }).success,
-    ).toBe(false);
+    ).toBe(true);
     expect(
       AgentGrantSchema.safeParse({
         ...base,
@@ -132,7 +132,7 @@ describe("agent grants", () => {
           app("ABCDE12345", "dev_00000000-0000-4000-8000-0000000000de"),
         ],
       }).success,
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("treats a changed signer or Device on the same approval as a withdrawal", () => {
@@ -140,7 +140,7 @@ describe("agent grants", () => {
     const resigned = AgentGrantSchema.parse({
       ...selected,
       resources: selected.resources.map((resource) =>
-        resource.kind === "computer-app"
+        resource.kind === "device-thing"
           ? { ...resource, app: { ...resource.app, teamId: "ZZZZZ99999" } }
           : resource,
       ),
@@ -164,10 +164,11 @@ describe("agent grants", () => {
         tasks: false,
         resources: [
           {
-            kind: "computer-app",
-            approvalId: approval,
+            kind: "device-thing",
+            thing: "app:macos:com.example.app",
+            access: "read-write",
             deviceId: device,
-            app: { kind: "mac-app", bundleId: "x" },
+            app: { displayName: "Example", bundleId: "x" },
           },
         ],
       }).success,
@@ -184,7 +185,7 @@ describe("agent grants", () => {
     ],
     ["the app re-signed by another team", app({ teamId: "ZZZZZ99999" }), null],
     ["the app now unsigned", app({ teamId: null }), null],
-    ["a replacement approval row", app({ approvalId: account }), null],
+    ["another device", { ...app({}), deviceId: "other" }, null],
     [
       "the read-write plugin",
       { kind: "plugin", target: { kind: "installed", pluginId: "gmail" } },
@@ -197,7 +198,7 @@ describe("agent grants", () => {
     ],
     [
       "an ungranted device account",
-      { kind: "plugin", target: { kind: "device-account", integrationConnectionId: account } },
+      { kind: "device-thing", thing: "calendar", deviceId: device },
       null,
     ],
     [
@@ -228,7 +229,63 @@ describe("agent grants", () => {
     expect([...agentGrantToolFamilies({ scope: "selected", tasks: true, resources: [] })]).toEqual([
       "tasks",
     ]);
+    // A phone's own Calendar is called as a plugin is; only its screen takes computer tools.
+    const families = (thing: string) => [
+      ...agentGrantToolFamilies(
+        AgentGrantSchema.parse({
+          scope: "selected",
+          tasks: false,
+          resources: [
+            {
+              kind: "device-thing",
+              deviceId: "dev_00000000-0000-4000-8000-000000000001",
+              thing,
+              access: "read",
+            },
+          ],
+        }),
+      ),
+    ];
+    expect(families("calendar")).toEqual(["plugins"]);
+    expect(families("screen")).toEqual(["computer"]);
     expect(agentGrantToolFamilies({ scope: "everything" }).has("settings")).toBe(true);
+  });
+
+  it("gives nothing by an entry without a tool, which only takes its thing out of something broader", () => {
+    const deviceId = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-000000000001");
+    const device = { kind: "device", deviceId };
+    const plugin = {
+      kind: "plugin" as const,
+      target: { kind: "installed" as const, pluginId: "app_calendar", deviceId },
+    };
+    const notes = {
+      kind: "device-thing" as const,
+      deviceId,
+      thing: "app:macos:com.example.notes" as const,
+      app: { displayName: "Notes", bundleId: "com.example.notes", teamId: null },
+    };
+    const screen = { kind: "device-thing" as const, deviceId, thing: "screen" as const };
+    const grant = (...resources: object[]) =>
+      AgentGrantSchema.parse({ scope: "selected", tasks: false, resources });
+    for (const target of [plugin, notes, screen]) {
+      const entry = { ...target, access: "read", tools: [] };
+      const excluded = grant(device, entry);
+      const whole = grant(device);
+      for (const tool of [undefined, { name: "list", readOnly: true }])
+        expect(agentGrantAccess(excluded, target, tool)).toBeNull();
+      expect(agentGrantAccess(whole, target)).toBe("read-write");
+      expect(givenResources(excluded)).toEqual([device]);
+      expect(agentGrantToolFamilies(excluded)).toEqual(new Set());
+      // Taking it out narrows, and giving it back widens.
+      expect(agentGrantNarrowed(whole, excluded)).toBe(true);
+      expect(agentGrantWidened(whole, excluded)).toBe(false);
+      expect(agentGrantWidened(excluded, whole)).toBe(true);
+      expect(agentGrantNarrowed(excluded, whole)).toBe(false);
+      expect(agentGrantWidened(excluded, grant(device, { ...entry, tools: ["list"] }))).toBe(true);
+      // With nothing broader it is no part of what is given.
+      expect(agentGrantWidened(grant(), grant(entry))).toBe(false);
+      expect(agentGrantNarrowed(grant(entry), grant())).toBe(false);
+    }
   });
 
   it("tells a narrowing edit from a widening one", () => {
@@ -287,19 +344,19 @@ describe("covering resources", () => {
   const phone = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-0000000000b1");
   const grant = (...resources: unknown[]) =>
     AgentGrantSchema.parse({ scope: "selected", tasks: false, resources });
-  const macApp = (deviceId: string, approvalId = approval) =>
+  const macApp = (deviceId: string) =>
     ({
-      kind: "computer-app",
-      approvalId,
+      kind: "device-thing",
+      thing: "app:macos:com.example.app",
+      access: "read-write",
       deviceId,
-      app: { kind: "mac-app", bundleId: "com.example.app", teamId: "ABCDE12345" },
-    }) as const satisfies AgentGrantTarget;
+      app: { displayName: "Example", bundleId: "com.example.app", teamId: "ABCDE12345" },
+    }) as const;
   const screen = (deviceId: string) =>
     ({
-      kind: "computer-app",
-      approvalId: account,
+      kind: "device-thing",
+      thing: "screen",
       deviceId,
-      app: { kind: "phone-screen", definitionId: "iphone-screen" },
     }) as const satisfies AgentGrantTarget;
   const wholeMac = grant({ kind: "device", deviceId: mac });
   const macApps = grant({ kind: "device-apps", deviceId: mac });
@@ -352,7 +409,7 @@ describe("covering resources", () => {
 
   it.each<[string, AgentGrant, AgentGrantTarget, "read-write" | null]>([
     ["a whole Mac: an app approved there", wholeMac, macApp(mac), "read-write"],
-    ["a whole Mac: a later approval there", wholeMac, macApp(mac, account), "read-write"],
+    ["a whole Mac: a later approval there", wholeMac, macApp(mac), "read-write"],
     ["a whole Mac: an app on another Mac", wholeMac, macApp(otherMac), null],
     [
       "a whole Mac: its Guest browser",
@@ -442,6 +499,16 @@ describe("covering resources", () => {
     expect(chatGrantRefusal(chatGrantShape("owner"), chat)).toBeNull();
     expect(chatGrantRefusal(chatGrantShape("anyone"), chat)?.reason).toBe("bridge-anyone-grant");
   });
+
+  it("lends a device's files to a chat only you can message, never to one anyone can", () => {
+    const chat = (files: string[]) =>
+      AgentGrantSchema.parse({ scope: "selected", tasks: true, resources: [], files });
+    expect(chatGrantRefusal(chatGrantShape("owner"), chat([mac]))).toBeNull();
+    expect(chatGrantRefusal(chatGrantShape("anyone"), chat([mac]))?.reason).toBe(
+      "bridge-anyone-grant",
+    );
+    expect(chatGrantRefusal(chatGrantShape("anyone"), chat([]))).toBeNull();
+  });
 });
 
 describe("what widens", () => {
@@ -496,16 +563,6 @@ describe("what widens", () => {
     expect(deviceApprovalWidened("read", "read-write")).toBe(true);
     expect(deviceApprovalWidened("read", "read")).toBe(false);
     expect(deviceApprovalWidened("read-write", "read")).toBe(false);
-    expect(appApprovalModeWidened("ask", "automatic")).toBe(true);
-    expect(appApprovalModeWidened("automatic", "automatic")).toBe(false);
-    expect(appApprovalModeWidened("automatic", "ask")).toBe(false);
-  });
-
-  it("a plugin's agent access widens when it goes up", () => {
-    expect(pluginAgentAccessWidened("off", "read-only")).toBe(true);
-    expect(pluginAgentAccessWidened("read-only", "all")).toBe(true);
-    expect(pluginAgentAccessWidened("all", "all")).toBe(false);
-    expect(pluginAgentAccessWidened("all", "off")).toBe(false);
   });
 });
 

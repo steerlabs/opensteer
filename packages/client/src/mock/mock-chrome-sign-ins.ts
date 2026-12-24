@@ -70,19 +70,7 @@ export class MockChromeSignIns {
         preferredSourceId: mac,
         site: "https://github.com",
       },
-      {
-        createdAt: at(100),
-        lastSignedInAt: at(50),
-        preferredSourceId: mac,
-        site: "https://github.com",
-      },
-      {
-        createdAt: at(30),
-        lastSignedInAt: null,
-        preferredSourceId: null,
-        site: "https://linear.app",
-      },
-      // Main last used the Work profile for linear.app, so it is offered first there.
+      // The Work profile was last used for linear.app, so it is offered first there.
       {
         createdAt: at(20),
         lastSignedInAt: at(4),
@@ -97,7 +85,6 @@ export class MockChromeSignIns {
       extensionDirectory: null,
       sites: [...this.#sites],
       sources: [...this.#sources],
-      supportsReplaceSource: true,
     };
   }
 
@@ -112,7 +99,6 @@ export class MockChromeSignIns {
         status: source.connected ? this.#status(site, source.name) : "offline",
       })),
       site,
-      supportsSkip: true,
     };
   }
 

@@ -923,7 +923,7 @@ describe("the v7 web review's findings", () => {
       await client.dispatch({
         idempotencyKey: "stop-held-session",
         sessionId: session.sessionId,
-        type: "integration.computer.session.stop",
+        type: "computer.session.stop",
       });
     });
     // The client has seen the agent's session end: that is when it could have moved the tab.
@@ -1080,7 +1080,7 @@ describe("a computer that can't show its apps, on the start page", () => {
   const at = (name: string) => startPlaces().findIndex((place) => place.startsWith(`${name}, `));
   /** What the place named `name` says on its tab: how many it holds, or why it can't show them. */
   const says = (name: string) => startPlaces()[at(name)]?.slice(name.length + 2);
-  const ready = ["Your apps, 5 apps", "Mac mini, 2 apps", "Studio Mac, 1 app", "Phones, 2 phones"];
+  const ready = ["Your apps, 6 apps", "Mac mini, 2 apps", "Studio Mac, 1 app", "Phones, 2 phones"];
   async function openStartPage() {
     await mount("/?panel=browser");
     if (!document.querySelector(".start-page"))

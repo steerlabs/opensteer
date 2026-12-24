@@ -236,7 +236,7 @@ integration("Machine access session lifecycle", () => {
     }
   }, 180_000);
 
-  it("ends sessions on shell changes, keeping them through stale and Browser/Apps-only saves", async () => {
+  it("ends sessions on shell changes, keeping them through stale and apps-only saves", async () => {
     scenario = await startShellAccessScenario(databaseUrl, {
       policy: openPolicy,
     });
@@ -252,29 +252,39 @@ integration("Machine access session lifecycle", () => {
       policy: { ...openPolicy, shares: [] },
       runnerId: target.runnerId,
     });
-    expect(conflict).toEqual({ outcome: "conflict", type: "machine.access.update" });
+    expect(conflict).toMatchObject({ outcome: "conflict", type: "access.set" });
     expect((await shellSessionRows(host)).map((row) => [row.id, row.state, row.endReason])).toEqual(
       [[sessionId, "active", null]],
     );
 
-    const switched = await updateAccessPolicy(host, {
-      expectedRevision: 2,
-      key: "browser-apps-only",
-      policy: { ...openPolicy, browser: false, apps: false },
-      runnerId: target.runnerId,
-    });
-    expect(switched).toEqual({ outcome: "updated", revision: 3, type: "machine.access.update" });
+    const switched = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "access.set",
+        idempotencyKey: "apps-only",
+        expectedRevision: "2",
+        change: {
+          kind: "apps",
+          deviceId: await host.store.requireSelfDeviceId(target.runnerId),
+          rule: "refuse",
+        },
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(switched).toMatchObject({ outcome: "saved", revision: "3" });
     expect((await shellSessionRows(host)).map((row) => [row.id, row.state, row.endReason])).toEqual(
       [[sessionId, "active", null]],
     );
 
-    const written = await updateAccessPolicy(host, {
-      expectedRevision: 3,
-      key: "policy-write",
-      policy: { ...openPolicy, forwarding: true },
-      runnerId: target.runnerId,
-    });
-    expect(written).toEqual({ outcome: "updated", revision: 4, type: "machine.access.update" });
+    const write = () =>
+      updateAccessPolicy(host, {
+        expectedRevision: 3,
+        key: "policy-write",
+        policy: { ...openPolicy, forwarding: true },
+        runnerId: target.runnerId,
+      });
+    expect(await write()).toMatchObject({ outcome: "saved", revision: "4" });
 
     const exited = await withTimeout(long.exited, 15_000, {
       timeoutError: () => new Error("The shell policy change never ended the SSH session"),
@@ -289,6 +299,20 @@ integration("Machine access session lifecycle", () => {
 
     const after = await runShim(launch, "ssh", [alias, "echo after"]);
     expect(after).toMatchObject({ code: 0, stdout: "after\n" });
+
+    // The same save sent again answers the same, and leaves a session opened since alone.
+    await waitForCondition(async () =>
+      (await shellSessionRows(host)).every((row) => row.state === "ended"),
+    );
+    const later = startShim(launch, "ssh", [alias, "sleep 60"]);
+    const laterId = await activeSessionId(host, target.runnerId);
+    expect(await write()).toMatchObject({ outcome: "saved", revision: "4" });
+    expect((await shellSessionRows(host)).find((row) => row.id === laterId)).toMatchObject({
+      state: "active",
+      endReason: null,
+    });
+    later.kill();
+    await later.exited;
   }, 180_000);
 
   it("closes an active SSH session and disables commands, forwarding and task placement on selecting folders", async () => {

@@ -300,7 +300,6 @@ export class ProductToolsTestClient {
       browser: unavailableDefaults as never,
       browserSources: unavailableDefaults as never,
       savedLogins: unavailableDefaults as never,
-      deviceAccess: unavailableDefaults as never,
       needAsk: unavailableDefaults as never,
       canRunHarness: () => true,
       assertAccessMode: () => {},
@@ -369,7 +368,7 @@ export class ProductToolsTestClient {
         },
       ) as never,
       product,
-      devices: unavailable as never,
+      devices: { asking: (_call: unknown, work: () => unknown) => work() } as never,
       triggers: new TriggerToolHandlers(
         options.triggers ?? (unavailable as AgentTriggerManager),
         options.store,

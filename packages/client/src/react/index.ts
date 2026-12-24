@@ -28,7 +28,6 @@ export * from "./use-following-work.js";
 export * from "./use-host-read.js";
 export * from "./use-remote-desktop-update.js";
 
-export * from "./use-computer-app-approval.js";
 export * from "./use-personal-remote-access.js";
 export * from "./use-remote-access.js";
 export * from "./use-app-view.js";
@@ -38,7 +37,6 @@ export * from "./use-connected-agent-roster.js";
 export * from "./use-agent-view.js";
 export * from "./use-connected-agents.js";
 export * from "./use-connection-attempts.js";
-export * from "./use-approved-app-names.js";
 export { useVoice, useVoiceOn, useVoiceValue, VoiceContext } from "./use-voice.js";
 
 export * from "./use-paged-list.js";
@@ -70,6 +68,7 @@ export * from "./use-transcript-message.js";
 export * from "./use-answered-question.js";
 export * from "./use-plugin-connect.js";
 export * from "./use-plugin-data-version.js";
+export * from "./use-plugins-revision.js";
 export * from "./use-home-suggestions.js";
 export * from "./use-plugin-engine.js";
 export * from "./use-plugin-icon.js";

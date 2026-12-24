@@ -126,10 +126,9 @@ it("attaches with no grants, replays once, and detaches without removing its pho
   });
   expect(
     await fixture.database
-      .selectFrom("integrationConnections")
-      .select("id")
+      .selectFrom("deviceRules")
+      .select("thing")
       .where("deviceId", "=", attached.deviceId)
-      .where("status", "=", "connected")
       .execute(),
   ).toEqual([]);
   const tabs = new TabStore(fixture.database),

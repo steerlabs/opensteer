@@ -6,17 +6,17 @@ import {
   type ChannelDelivery,
   type NormalizedChannelEvent,
 } from "@opensteer/channel-core";
-import type { ComputerUseIMessagePollResult, IMessageRow } from "@opensteer/protocol";
+import type { IMessageResult, IMessageRow } from "@opensteer/protocol";
 import {
-  IMessageHelperError,
+  IMessageAppError,
   createIMessageAdapter,
   type IMessageCursorStore,
-  type IMessageHelperPort,
+  type IMessageAppPort,
 } from "./adapter.js";
 
 /**
  * Every way the iMessage transport can go wrong between the Runner and the
- * Mac's helper, written before the adapter: a Mac with no desktop app, a
+ * Mac's Messages app, written before the adapter: a Mac with no desktop app, a
  * position lost after setup, a text the Host did not record, an account
  * changed or claimed elsewhere, a history rebuilt, and a reply whose answer
  * was lost.
@@ -32,14 +32,14 @@ function row(rowId: number, text: string | null, handle = "+15551230000"): IMess
   };
 }
 
-function page(rows: IMessageRow[], overrides: Partial<ComputerUseIMessagePollResult> = {}) {
+function page(rows: IMessageRow[], overrides: Partial<IMessageResult<"imessage/poll">> = {}) {
   return { account: "current", claim: "held", cursor: "valid", rows, ...overrides } as const;
 }
 
-function helper(pages: ComputerUseIMessagePollResult[] = []) {
+function app(pages: IMessageResult<"imessage/poll">[] = []) {
   const polls: { after: { guid: string | null; rowId: number }; owner: string }[] = [];
   const queue = [...pages];
-  const port: IMessageHelperPort & { polls: typeof polls } = {
+  const port: IMessageAppPort & { polls: typeof polls } = {
     account: vi.fn(async () => ({ account: bot, end: { guid: "guid-40", rowId: 40 } })),
     poll: vi.fn(async (params) => {
       polls.push({ after: params.after, owner: params.owner });
@@ -47,6 +47,7 @@ function helper(pages: ComputerUseIMessagePollResult[] = []) {
     }),
     polls,
     send: vi.fn(async (params) => ({ key: params.key, sentAt: "2026-09-22T10:00:05Z" })),
+    use: vi.fn(),
   };
   return port;
 }
@@ -65,7 +66,7 @@ function store(initial: Record<string, string> = {}) {
 
 /** Runs the transport until `until` holds, then stops it. */
 async function run(
-  port: IMessageHelperPort | null,
+  port: IMessageAppPort | null,
   cursors: IMessageCursorStore,
   options: {
     readonly initialCursor?: string | null;
@@ -73,7 +74,7 @@ async function run(
     readonly until: () => boolean;
   },
 ) {
-  const adapter = createIMessageAdapter({ cursors, helper: port, pollIntervalMs: 1 });
+  const adapter = createIMessageAdapter({ cursors, messages: port, pollIntervalMs: 1 });
   const stop = new AbortController();
   const events: NormalizedChannelEvent[] = [];
   const ready = vi.fn(async () => undefined);
@@ -97,10 +98,10 @@ async function run(
 }
 
 async function failure(
-  port: IMessageHelperPort | null,
+  port: IMessageAppPort | null,
   cursors = store({ [accountId]: "40:guid-40" }),
 ) {
-  const adapter = createIMessageAdapter({ cursors, helper: port, pollIntervalMs: 1 });
+  const adapter = createIMessageAdapter({ cursors, messages: port, pollIntervalMs: 1 });
   return await adapter.connection
     .run({
       accountId,
@@ -123,7 +124,7 @@ describe("the iMessage adapter", () => {
     it("needs the desktop app on this Mac", async () => {
       const inspection = await createIMessageAdapter({
         cursors: store(),
-        helper: null,
+        messages: null,
       }).connection.inspect({
         credentials: {},
         transportKind: "computer",
@@ -133,12 +134,12 @@ describe("the iMessage adapter", () => {
       expect(inspection.issues[0]?.message).toContain("Opensteer desktop app");
     });
 
-    it("needs Messages signed in to iMessage, and the helper's permission", async () => {
-      const signedOut = helper();
+    it("needs Messages signed in to iMessage, and the app's permission", async () => {
+      const signedOut = app();
       vi.mocked(signedOut.account).mockResolvedValue({ account: null, end: null });
       const out = await createIMessageAdapter({
         cursors: store(),
-        helper: signedOut,
+        messages: signedOut,
       }).connection.inspect({
         credentials: {},
         transportKind: "computer",
@@ -146,16 +147,16 @@ describe("the iMessage adapter", () => {
       expect(out.ready).toBe(false);
       expect(out.issues[0]?.message).toContain("not signed in to iMessage");
 
-      const withheld = helper();
+      const withheld = app();
       vi.mocked(withheld.account).mockRejectedValue(
-        new IMessageHelperError(
+        new IMessageAppError(
           "permission-required",
           "Sending in Messages needs macOS Automation permission.",
         ),
       );
       const held = await createIMessageAdapter({
         cursors: store(),
-        helper: withheld,
+        messages: withheld,
       }).connection.inspect({
         credentials: {},
         transportKind: "computer",
@@ -169,7 +170,7 @@ describe("the iMessage adapter", () => {
     it("names the Apple account and starts after the whole existing history", async () => {
       const inspection = await createIMessageAdapter({
         cursors: store(),
-        helper: helper(),
+        messages: app(),
       }).connection.inspect({
         credentials: {},
         transportKind: "computer",
@@ -181,11 +182,11 @@ describe("the iMessage adapter", () => {
         handle: bot.handle,
         metadata: { initialCursor: "40:guid-40" },
       });
-      const empty = helper();
+      const empty = app();
       vi.mocked(empty.account).mockResolvedValue({ account: bot, end: null });
       const fresh = await createIMessageAdapter({
         cursors: store(),
-        helper: empty,
+        messages: empty,
       }).connection.inspect({
         credentials: {},
         transportKind: "computer",
@@ -196,7 +197,7 @@ describe("the iMessage adapter", () => {
 
   describe("reading", () => {
     it("starts from where setup left off, and keeps its own place from then on", async () => {
-      const port = helper([page([])]);
+      const port = app([page([])]);
       const cursors = store();
       const { ready } = await run(port, cursors, { until: () => port.polls.length >= 1 });
       expect(port.polls[0]).toEqual({ after: { guid: "guid-40", rowId: 40 }, owner: accountId });
@@ -205,14 +206,14 @@ describe("the iMessage adapter", () => {
     });
 
     it("stops for a person when a Mac lost its place after the channel was connected", async () => {
-      const error = await failure(helper(), store());
+      const error = await failure(app(), store());
       expect(error).toBeInstanceOf(ChannelConnectionError);
       expect((error as ChannelConnectionError).retryable).toBe(false);
       expect((error as ChannelConnectionError).message).toContain("lost its place");
     });
 
     it("hands each text on as a direct message from its sender, in order, passing over the rest", async () => {
-      const port = helper([
+      const port = app([
         page([row(41, "What's on today?"), row(42, null), row(43, "And tomorrow?")]),
       ]);
       const cursors = store();
@@ -240,7 +241,7 @@ describe("the iMessage adapter", () => {
     });
 
     it("never moves past a text the Host did not record, and hands it on again", async () => {
-      const port = helper([page([row(41, "first"), row(42, "second")]), page([row(42, "second")])]);
+      const port = app([page([row(41, "first"), row(42, "second")]), page([row(42, "second")])]);
       const cursors = store();
       let refusals = 0;
       const { events } = await run(port, cursors, {
@@ -257,21 +258,21 @@ describe("the iMessage adapter", () => {
     });
 
     it("waits for a person to fix the Mac, and stops for good when its history was rebuilt", async () => {
-      const cases: [Partial<ComputerUseIMessagePollResult>, string, boolean][] = [
+      const cases: [Partial<IMessageResult<"imessage/poll">>, string, boolean][] = [
         [{ account: "changed" }, "different Apple account", true],
         [{ account: "signed-out" }, "not signed in to iMessage", true],
         [{ claim: "busy" }, "Another Opensteer on this Mac", true],
         [{ cursor: "rebuilt" }, "rebuilt", false],
       ];
       for (const [overrides, sentence, retryable] of cases) {
-        const error = await failure(helper([page([], overrides)]));
+        const error = await failure(app([page([], overrides)]));
         expect(error, sentence).toBeInstanceOf(ChannelConnectionError);
         expect((error as ChannelConnectionError).retryable, sentence).toBe(retryable);
         expect((error as Error).message).toContain(sentence);
       }
-      const withheld = helper();
+      const withheld = app();
       vi.mocked(withheld.poll).mockRejectedValue(
-        new IMessageHelperError(
+        new IMessageAppError(
           "permission-required",
           "Reading Messages needs macOS Full Disk Access.",
         ),
@@ -283,9 +284,9 @@ describe("the iMessage adapter", () => {
     });
 
     it("rides out a desktop app that is not answering, to be tried again", async () => {
-      const port = helper();
+      const port = app();
       vi.mocked(port.poll).mockRejectedValue(
-        new IMessageHelperError("failed", "The Opensteer desktop app is not running on this Mac."),
+        new IMessageAppError("failed", "The Opensteer desktop app is not running on this Mac."),
       );
       const error = await failure(port);
       expect(error).toBeInstanceOf(Error);
@@ -318,8 +319,8 @@ describe("the iMessage adapter", () => {
     const lease = { accountId, externalAccountId: bot.id, secrets: {} };
 
     it("replies from the bound account, keyed by the delivery so it happens once", async () => {
-      const port = helper();
-      const adapter = createIMessageAdapter({ cursors: store(), helper: port });
+      const port = app();
+      const adapter = createIMessageAdapter({ cursors: store(), messages: port });
       await expect(
         adapter.outbound.send({
           delivery,
@@ -337,7 +338,7 @@ describe("the iMessage adapter", () => {
       });
     });
 
-    it("stops a send the helper cannot confirm, but retries definite refusals", async () => {
+    it("stops a send the app cannot confirm, but retries definite refusals", async () => {
       const cases = [
         ["delivery-unconfirmed", "unknown"],
         ["outcome-unknown", "unknown"],
@@ -346,11 +347,11 @@ describe("the iMessage adapter", () => {
         ["permission-required", "retryable"],
       ] as const;
       for (const [code, kind] of cases) {
-        const port = helper();
+        const port = app();
         vi.mocked(port.send).mockRejectedValue(
-          new IMessageHelperError(code, "Messages did not confirm the send."),
+          new IMessageAppError(code, "Messages did not confirm the send."),
         );
-        const error = await createIMessageAdapter({ cursors: store(), helper: port })
+        const error = await createIMessageAdapter({ cursors: store(), messages: port })
           .outbound.send({ delivery, destination, lease, signal: new AbortController().signal })
           .catch((caught: unknown) => caught);
         expect(error, code).toBeInstanceOf(ChannelDeliveryError);
@@ -358,10 +359,10 @@ describe("the iMessage adapter", () => {
       }
     });
 
-    it("sends each delivery under its own key, which the helper never sends twice", async () => {
-      const port = helper();
+    it("sends each delivery under its own key, which the app never sends twice", async () => {
+      const port = app();
       vi.mocked(port.send).mockRejectedValueOnce(new Error("Bridge disconnected"));
-      const adapter = createIMessageAdapter({ cursors: store(), helper: port });
+      const adapter = createIMessageAdapter({ cursors: store(), messages: port });
       const input = { delivery, destination, lease, signal: new AbortController().signal };
       await expect(adapter.outbound.send(input)).rejects.toMatchObject({ kind: "unknown" });
       await expect(adapter.outbound.send(input)).resolves.toMatchObject({
@@ -374,7 +375,7 @@ describe("the iMessage adapter", () => {
     });
 
     it("cannot reply on a Mac without the desktop app", async () => {
-      const error = await createIMessageAdapter({ cursors: store(), helper: null })
+      const error = await createIMessageAdapter({ cursors: store(), messages: null })
         .outbound.send({ delivery, destination, lease, signal: new AbortController().signal })
         .catch((caught: unknown) => caught);
       expect((error as ChannelDeliveryError).kind).toBe("retryable");

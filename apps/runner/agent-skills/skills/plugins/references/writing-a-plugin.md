@@ -114,7 +114,7 @@ tool returning `{ tree }` and call `changed()` when its answer changes.
 
 ### Running on several computers
 
-Use `opensteer_command` with `{type:"plugins.server.install",pluginId,deviceId}` to install the active version on another computer. Check `server.multiple` in `opensteer_plugin_list` before adding a second copy. When `multiple` is false, installing moves the server off its current computer. This applies to `start` servers and plugins with a sandbox. Phones can run their built-in plugins only.
+Use `opensteer_command` with `{type:"plugins.server.install",pluginId,deviceId}` to install the active version on another computer. Check `server.multiple` in `opensteer_plugin_list` before adding a second copy. When `multiple` is false, installing moves the server off its current computer. This applies to `start` servers and plugins with a sandbox. Phones run none.
 
 If the program needs a particular operating system, set `platforms` in the server part, for example `["macos","linux"]`. The package registration accepts `macos`, `windows` and `linux`. Omit the field for any computer.
 

@@ -14,16 +14,32 @@ import {
   type AccessView,
 } from "@opensteer/protocol";
 import { AgentToolRelayResponseSchema } from "@opensteer/protocol/agent-tool-relay";
-import { outsideName, outsideProse } from "@opensteer/protocol/command-review";
+import {
+  commandReviewRows,
+  homeWords,
+  outsideName,
+  outsideProse,
+} from "@opensteer/protocol/command-review";
+import { commandCardLines } from "../host/command-request.js";
+import { appRow } from "./computer-use.js";
 import { accessCopy as words } from "./copy.js";
 import { accessDestination } from "./destinations.js";
 import { pluginSourceTarget } from "./plugins.js";
 
 const goal = AccessSetCommandSchema.omit({ idempotencyKey: true });
 
-/** The short card can only promise one decision. A wider edit needs full command review. */
+/**
+ * The short card can only promise one decision, in the Home's one question, with what else that
+ * changes under it. A wider edit, or one with a value left to show, needs full command review.
+ */
 export function accessProposal(part: CommandRequestPart) {
-  if (part.type !== "access.set" || part.secretPaths.length || part.governs.kind !== "access")
+  if (
+    part.type !== "access.set" ||
+    part.secretPaths.length ||
+    part.governs.kind !== "access" ||
+    !part.sentence?.startsWith("Let ") ||
+    commandReviewRows(part.command, [], part.words?.paths).length
+  )
     return null;
   const parsed = goal.safeParse(part.command);
   if (!parsed.success) return null;
@@ -44,17 +60,20 @@ export function accessProposal(part: CommandRequestPart) {
 
 function subject(view: AccessView, target: AccessTarget) {
   if (target.kind === "plugin") {
+    const { source } = target;
     const plugin = view.plugins.find((p) => p.pluginId === target.pluginId);
     const item = plugin?.sources.find(
       (s) => accessTargetKey(pluginSourceTarget(plugin, s)) === accessTargetKey(target),
     );
-    if (!plugin || !item) return null;
-    const source = target.source;
+    // One with accounts or computers has rows for these alone: it is off where all of them are.
+    if (!plugin || (!item && source.kind !== "plugin")) return null;
+    const on = plugin.sources.filter(({ device }) => device !== "none");
+    const off = on.length > 0 && on.every(({ decision }) => decision === "refuse");
     const name = outsideName(plugin.name);
     return {
-      what: source.kind === "plugin" ? name : words.at(name, outsideName(item.name)),
+      decision: item ? item.decision : off ? "refuse" : undefined,
+      what: item && source.kind !== "plugin" ? words.at(name, outsideName(item.name)) : name,
       label: name,
-      agents: item.agents,
       device:
         source.kind === "device" ? view.devices.find((d) => d.deviceId === source.deviceId) : null,
     };
@@ -62,41 +81,70 @@ function subject(view: AccessView, target: AccessTarget) {
   const device = view.devices.find((d) => d.deviceId === target.deviceId);
   if (!device) return null;
   const name = outsideName(device.name);
-  const label =
+  const [label, thing] =
     target.kind === "device"
-      ? name
+      ? [name, name]
       : target.kind === "files"
-        ? words.filesTitle
-        : words.computerUse;
-  const thing =
-    target.kind === "app"
-      ? outsideName(target.app.displayName)
-      : target.kind === "screen"
-        ? words.screenRequest
-        : target.kind === "files"
-          ? words.filesRequest
-          : label;
+        ? [words.filesTitle, words.filesRequest]
+        : target.kind === "apps"
+          ? [words.computerUse, words.computerUse]
+          : target.kind === "app"
+            ? [words.computerUse, outsideName(target.app.displayName)]
+            : [words.features[target.kind], words.features[target.kind]];
   return {
     device,
-    agents: device.agents,
+    decision: device.features.find(({ kind }) => kind === target.kind)?.decision,
     label,
     what: target.kind === "device" ? name : words.at(thing, name),
   };
 }
 
-export type AccessRequest = Pick<Request, "status" | "originatingConnectionId" | "command"> &
+export type AccessRequest = Pick<Request, "status" | "command"> &
   Partial<Pick<Request, "response" | "cancellationReason" | "agentOperation">>;
+
+/**
+ * The setting that leaves nothing to ask about here any more, as it is now: what closed a question
+ * the person answered in Settings. Null where none does.
+ */
+function refusedNow(
+  { decision, device }: NonNullable<ReturnType<typeof subject>>,
+  target: AccessTarget,
+  what: string,
+) {
+  if (device?.access === "none") return words.nowSet(outsideName(device.name), words.preset.none);
+  if (target.kind === "files") {
+    const rule = device?.files?.rule;
+    return rule === "refuse" || rule === "selected"
+      ? words.nowSet(what, words.files[rule][0], true)
+      : null;
+  }
+  if (target.kind === "app") {
+    if (!device?.apps || appRow(device, target.app).decision !== "refuse") return null;
+    const { rule } = device.apps;
+    return rule === "refuse" || rule === "selected"
+      ? words.nowSet(words.at(words.computerUse, outsideName(device.name)), words.apps[rule][0])
+      : words.nowSet(what, words.rule.refuse);
+  }
+  return decision === "refuse" ? words.nowSet(what, words.rule.refuse) : null;
+}
+
+/** What Not now means for whoever asked, as the Home holds it to it. */
+function declinedWords({ fromCall, proposer }: CommandRequestPart) {
+  if (proposer.kind === "run") return words.declined;
+  return fromCall ? words.declinedAgent : words.declinedForDay;
+}
 
 function accessResult(
   request: AccessRequest,
+  part: CommandRequestPart,
   status: ReturnType<typeof commandAgentStatus>,
-  what: string,
-  files: boolean,
+  allowed: string,
+  refused: string | null,
 ) {
   switch (status) {
     case "approved-done":
     case "done-by-person":
-      return words.saved(what, files);
+      return allowed;
     case "approved-failed":
       return words.saveFailed;
     case "approved-unknown":
@@ -105,8 +153,9 @@ function accessResult(
     case "approved-running":
       return words.saving;
     case "declined":
-      return words.declined;
+      return declinedWords(part);
     case "closed":
+      if (refused) return refused;
       return request.cancellationReason === "plugin-expired" || request.agentOperation?.expired
         ? words.expired
         : request.status === "withdrawn"
@@ -117,52 +166,53 @@ function accessResult(
   }
 }
 
-export function accessRequestView(request: AccessRequest, view: AccessView) {
+/**
+ * The short card, wherever the Home's part has one. `view` names the thing in what it came to, and
+ * may not have it: it can be gone or new since, or could not be read.
+ */
+export function accessRequestView(request: AccessRequest, view: AccessView | null) {
   const part = request.command;
   if (!part) return null;
   const proposal = accessProposal(part);
   if (!proposal) return null;
   const target = accessChangeTarget(proposal.change);
-  const info = subject(view, target);
-  if (!info) return null;
-  const { proposer } = part;
-  const connection = proposer.connectionId ?? request.originatingConnectionId;
-  const who =
-    proposer.kind === "connection"
-      ? outsideName(proposer.name)
-      : proposer.connectionName
-        ? outsideName(proposer.connectionName)
-        : words.thisTask;
-  const others = part.alsoCovers?.map((name) => outsideName(name)) ?? [
-    ...(connection || proposer.kind === "connection" ? [words.yourTasks] : []),
-    ...info.agents
-      .filter((a) => a.connectionId !== connection && (target.kind === "plugin" || a.everything))
-      .map((a) => outsideName(a.name)),
-  ];
+  const info = view && subject(view, target);
+  const others = (part.alsoCovers ?? []).map(homeWords);
   const status = commandAgentStatus(
     request.status === "pending" && part.outcome ? { ...request, status: "fulfilled" } : request,
   );
-  const what =
-    target.kind === "files" || target.kind === "screen"
+  const files = info !== null && target.kind === "files";
+  const what = !info
+    ? words.unnamed
+    : files
       ? info.what[0]!.toUpperCase() + info.what.slice(1)
       : info.what;
-  const result = accessResult(request, status, what, target.kind === "files");
+  const refused =
+    info && status === "closed" && request.cancellationReason === "authority-revoked"
+      ? refusedNow(info, target, what)
+      : null;
+  const allowed = words.nowSet(what, words.rule.allow, files);
+  const result = accessResult(request, part, status, allowed, refused);
   const pending = status === "pending";
   return {
     target,
     destination: accessDestination(target),
-    title: words.requestTitle(who, info.what),
+    title: `${homeWords(part.sentence!)}?`,
     why: part.agentReason ? outsideProse(part.agentReason) : null,
+    /** What else would change, as the Home wrote it. */
+    lines: commandCardLines({ lines: (part.words?.lines ?? []).map(homeWords) }),
     alsoCovers: others,
     note: words.requestNote(others),
     approve: pending ? words.always : null,
     decline: pending ? words.notNow : null,
     result,
     link:
-      status === "approved-done" ||
-      status === "done-by-person" ||
-      status === "approved-failed" ||
-      status === "approved-unknown"
+      info &&
+      (status === "approved-done" ||
+        status === "done-by-person" ||
+        status === "approved-failed" ||
+        status === "approved-unknown" ||
+        refused)
         ? words.seeSetting
         : null,
   };

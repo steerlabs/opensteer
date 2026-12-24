@@ -1,18 +1,26 @@
 /**
  * Pure first-party catalog overlay parsing, package validation and feed composition.
  *
- * A first-party overlay lets Opensteer ship its own reviewed connectors in the catalog snapshot
- * without ad-hoc edits to `index.json`, replace legacy upstream entries in place (inheriting their
- * position, category and icons), and remove broken or duplicate upstream entries with a reason.
- * Nothing here touches the network or the disk.
+ * A first-party overlay lets Opensteer ship its own plugins (`plugins/<id>/`) in the catalog
+ * snapshot without ad-hoc edits to `index.json`, replace legacy upstream entries in place
+ * (inheriting their position, category and icons), rename an upstream entry whose ID or name
+ * another takes, and remove broken or duplicate upstream entries with a reason. Nothing here
+ * touches the network or the disk.
  */
 import { Schema } from "effect";
-import { CatalogAuth, CatalogFeedSource } from "@opensteer/plugin-engine-catalog/contracts";
+import type { CatalogAppDocument } from "@opensteer/plugin-engine-catalog/feed";
+import { SourceFiles } from "@opensteer/plugin-engine-sdk";
 import { servableId, type Problem } from "./core.ts";
+
+const CatalogAuth = Schema.Struct({
+  method: Schema.NonEmptyString,
+  kind: Schema.Literals(["secrets", "oauth2"]),
+  label: Schema.optionalKey(Schema.String),
+});
+type CatalogAuth = typeof CatalogAuth.Type;
 
 export interface FirstPartyAppSpec {
   readonly id: string;
-  readonly directory: string;
   readonly auth: readonly CatalogAuth[];
   readonly category?: string;
   readonly replaces?: string;
@@ -25,15 +33,18 @@ export interface FirstPartyRemoval {
   readonly reason: string;
 }
 
+/** An upstream entry listed under another ID and name, its document as it was. */
+export interface FirstPartyRename {
+  readonly id: string;
+  readonly to: string;
+  readonly name: string;
+}
+
 export interface FirstPartyConfig {
   readonly version: 1;
   readonly apps: readonly FirstPartyAppSpec[];
+  readonly rename: readonly FirstPartyRename[];
   readonly remove: readonly FirstPartyRemoval[];
-}
-
-export interface FirstPartyPackageFile {
-  readonly path: string;
-  readonly content: string;
 }
 
 export interface FirstPartyDocument {
@@ -41,18 +52,16 @@ export interface FirstPartyDocument {
   readonly package: string;
   readonly name: string;
   readonly description: string;
-  readonly document: typeof CatalogFeedSource.Type;
+  readonly document: CatalogAppDocument;
 }
 
-export interface FirstPartyPreparedApp extends FirstPartyAppSpec {
-  readonly package: string;
-  readonly name: string;
-  readonly description: string;
-  readonly document: typeof CatalogFeedSource.Type;
+export interface FirstPartyPreparedApp extends FirstPartyAppSpec, FirstPartyDocument {
+  readonly id: string;
 }
 
 export interface FirstPartyOverlay {
   readonly apps: readonly FirstPartyPreparedApp[];
+  readonly rename?: readonly FirstPartyRename[];
   readonly remove: readonly FirstPartyRemoval[];
 }
 
@@ -78,17 +87,17 @@ export interface ComposedFeedEntry {
   readonly entry: RawFeedEntry;
   readonly location: string;
   readonly firstParty: FirstPartyPreparedApp | undefined;
+  /** The upstream ID its document is read by. */
+  readonly readId: string;
 }
 
 export interface FirstPartySummary {
   readonly added: readonly string[];
   readonly replaced: readonly { readonly id: string; readonly replaces: string }[];
   readonly refreshed: readonly string[];
+  readonly renamed: readonly string[];
   readonly removed: readonly string[];
 }
-
-export const firstPartyPackageFiles = ["index.ts", "package.json"] as const;
-export const firstPartyOptionalFiles = ["README.md"] as const;
 
 const NonEmpty = Schema.String.check(
   Schema.makeFilter((value) => value.trim().length > 0 || "must not be blank"),
@@ -96,20 +105,8 @@ const NonEmpty = Schema.String.check(
 const ServableIdSchema = Schema.String.check(
   Schema.makeFilter((value) => servableId(value) || "must be a plain catalog entry id"),
 );
-const RelativeDirectory = Schema.String.check(
-  Schema.makeFilter(
-    (value) =>
-      (value.trim().length > 0 &&
-        !value.startsWith("/") &&
-        !value.includes("\\") &&
-        !value.split("/").some((part) => part === "" || part === "." || part === "..")) ||
-      "must be a clean relative path inside the repository",
-  ),
-);
-
 const FirstPartyAppSchema = Schema.Struct({
   id: ServableIdSchema,
-  directory: RelativeDirectory,
   auth: Schema.Array(CatalogAuth),
   category: Schema.optionalKey(NonEmpty),
   replaces: Schema.optionalKey(ServableIdSchema),
@@ -120,9 +117,15 @@ const FirstPartyRemovalSchema = Schema.Struct({
   keep: Schema.optionalKey(ServableIdSchema),
   reason: NonEmpty,
 });
+const FirstPartyRenameSchema = Schema.Struct({
+  id: ServableIdSchema,
+  to: ServableIdSchema,
+  name: NonEmpty,
+});
 const FirstPartyConfigSchema = Schema.Struct({
   version: Schema.Literal(1),
   apps: Schema.Array(FirstPartyAppSchema),
+  rename: Schema.Array(FirstPartyRenameSchema),
   remove: Schema.Array(FirstPartyRemovalSchema),
 });
 const decodeConfig = Schema.decodeUnknownResult(Schema.fromJsonString(FirstPartyConfigSchema), {
@@ -134,7 +137,10 @@ const FirstPartyManifestSchema = Schema.fromJsonString(
     name: NonEmpty,
     private: Schema.Literal(true),
     type: Schema.Literal("module"),
-    dependencies: Schema.Struct({ apps: Schema.Literal("*") }),
+    // `apps` is whatever the Host links; any other package is a range npm resolves.
+    dependencies: Schema.StructWithRest(Schema.Struct({ apps: Schema.Literal("*") }), [
+      Schema.Record(Schema.String, Schema.String),
+    ]),
     pluginEngine: Schema.Struct({
       title: NonEmpty,
       description: NonEmpty,
@@ -144,7 +150,7 @@ const FirstPartyManifestSchema = Schema.fromJsonString(
 const decodeManifest = Schema.decodeUnknownSync(FirstPartyManifestSchema, {
   onExcessProperty: "error",
 });
-const decodeFeedSource = Schema.decodeUnknownSync(CatalogFeedSource);
+const decodeFiles = Schema.decodeUnknownSync(SourceFiles);
 
 /** Fold a display name consistently for duplicate detection across the catalog. */
 export function normalizeCatalogName(name: string): string {
@@ -197,6 +203,13 @@ export function parseFirstParty(text: string): FirstPartyConfig {
       current = appById.get(donorAppId);
     }
   }
+  for (const { id, to } of config.rename) {
+    if (id === to) throw new Error(`Renamed id ${id} cannot keep its id`);
+    if (appIds.has(id) || appIds.has(to) || claimedUpstream.has(id))
+      throw new Error(`Id ${id} cannot be both a first-party app and renamed to ${to}`);
+    if (config.remove.some((item) => item.id === id))
+      throw new Error(`Id ${id} cannot be both renamed and in remove`);
+  }
   for (const item of config.remove) {
     if (removedIds.has(item.id)) throw new Error(`Removed id ${item.id} is listed twice`);
     removedIds.add(item.id);
@@ -216,30 +229,25 @@ export function parseFirstParty(text: string): FirstPartyConfig {
   return config;
 }
 
-/** Validate a first-party connector's two files (`index.ts` and `package.json`) into a source doc. */
+/** Validate a first-party plugin's package files, any the engine accepts, into a source doc. */
 export function firstPartyDocument(
   id: string,
-  files: readonly FirstPartyPackageFile[],
+  files: CatalogAppDocument["files"],
 ): FirstPartyDocument {
   if (!servableId(id)) throw new Error(`First-party app id ${JSON.stringify(id)} is not valid.`);
   const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const paths = sorted.map(({ path }) => path);
-  if (
-    paths.length !== firstPartyPackageFiles.length ||
-    paths.some((path, index) => path !== firstPartyPackageFiles[index])
-  )
-    throw new Error(`${id} must contain only index.ts and package.json as regular files.`);
-  const manifestFile = sorted.find(({ path }) => path === "package.json")!;
+  decodeFiles(sorted);
+  const manifestFile = sorted.find(({ path }) => path === "package.json");
+  if (manifestFile === undefined) throw new Error(`${id} has no package.json.`);
   const manifest = decodeManifest(manifestFile.content);
   if (manifest.name !== `@opensteer-plugins/${id}`)
     throw new Error(`${id} has an inconsistent package name.`);
-  const document = decodeFeedSource({ package: manifest.name, files: sorted });
   return {
     id,
     package: manifest.name,
     name: manifest.pluginEngine.title,
     description: manifest.pluginEngine.description,
-    document,
+    document: { package: manifest.name, files: sorted },
   };
 }
 
@@ -269,6 +277,7 @@ export function applyFirstParty(
   const added: string[] = [];
   const replaced: { readonly id: string; readonly replaces: string }[] = [];
   const refreshed: string[] = [];
+  const renames = new Map((overlay.rename ?? []).map((rename) => [rename.id, rename]));
   const removed: string[] = [];
 
   for (const app of overlay.apps) {
@@ -317,6 +326,13 @@ export function applyFirstParty(
     }
   }
 
+  for (const { id, to } of renames.values())
+    if (byId.has(id) === byId.has(to))
+      failures.push({
+        document: `first-party.json#/rename/${id}`,
+        reason: byId.has(id) ? `${to} is already in the feed` : `${id} is not in the feed`,
+      });
+
   for (const item of overlay.remove) {
     if (byId.has(item.id)) {
       dropIds.add(item.id);
@@ -360,7 +376,12 @@ export function applyFirstParty(
       icons,
       source: `apps/${app.id}.json`,
     };
-    return { entry, location: `first-party.json#/apps/${app.id}`, firstParty: app };
+    return {
+      entry,
+      location: `first-party.json#/apps/${app.id}`,
+      firstParty: app,
+      readId: app.id,
+    };
   };
 
   const composed: ComposedFeedEntry[] = [];
@@ -372,10 +393,12 @@ export function applyFirstParty(
       continue;
     }
     if (dropIds.has(item.entry.id)) continue;
+    const rename = renames.get(item.entry.id);
     composed.push({
-      entry: item.entry,
+      entry: rename ? { ...item.entry, id: rename.to, name: rename.name } : item.entry,
       location: `index.json#/apps/${item.index}`,
       firstParty: undefined,
+      readId: item.entry.id,
     });
   }
 
@@ -392,6 +415,6 @@ export function applyFirstParty(
   return {
     entries: composed,
     failures,
-    summary: { added, replaced, refreshed, removed },
+    summary: { added, replaced, refreshed, renamed: [...renames.keys()], removed },
   };
 }

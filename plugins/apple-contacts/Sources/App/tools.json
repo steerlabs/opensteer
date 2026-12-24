@@ -1,0 +1,101 @@
+[
+  {
+    "name": "search_contacts",
+    "title": "Search contacts",
+    "description": "Find people in Contacts. query matches a name, an organization, an email address or a phone number, whose digits are compared however either side is formatted; without query, every shared contact is listed in this device's sort order. Keep calling with the returned nextCursor until it is null; a cursor is valid only for the same operation and arguments.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque cursor returned by an earlier call.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Maximum contacts to return; defaults to 25.",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "A name, organization, email address or phone number.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "contacts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "birthday": {
+                "description": "YYYY-MM-DD, or --MM-DD when the year is not recorded; null when none.",
+                "type": ["string", "null"]
+              },
+              "emails": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "label": {
+                      "description": "What the person called this entry, such as \"mobile\" or \"work\"; null when unlabeled.",
+                      "type": ["string", "null"]
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["label", "value"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "This contact on this Mac. Another Mac names the same person differently.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as Contacts displays it; null for a contact with no name.",
+                "type": ["string", "null"]
+              },
+              "organization": {
+                "type": ["string", "null"]
+              },
+              "phones": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "label": {
+                      "description": "What the person called this entry, such as \"mobile\" or \"work\"; null when unlabeled.",
+                      "type": ["string", "null"]
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["label", "value"],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["id", "name", "organization", "emails", "phones", "birthday"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["contacts", "nextCursor"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  }
+]

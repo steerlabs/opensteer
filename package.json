@@ -12,6 +12,7 @@
   "scripts": {
     "build": "pnpm -r --if-present build",
     "build:agent-phone": "tsx scripts/build-agent-phone.ts",
+    "build:mac-plugins": "tsx scripts/mac-plugins/build.ts",
     "check": "tsx scripts/check.ts",
     "clean": "pnpm -r --if-present clean",
     "desktop:public-release": "tsx scripts/desktop-public-release.ts",
@@ -40,7 +41,7 @@
     "test:watch": "vitest",
     "wire:lock": "tsx scripts/account-wire.ts --write",
     "typecheck": "pnpm -r --if-present typecheck && pnpm typecheck:tests",
-    "typecheck:tests": "node scripts/typecheck-tests.mjs",
+    "typecheck:tests": "node scripts/typecheck-tests.mjs && tsc --noEmit -p plugins",
     "integration:rerun": "tsx scripts/integration-rerun.ts",
     "test:vm": "tsx scripts/test-vm.ts",
     "test:vm:golden": "tsx scripts/test-vm.ts --golden",
@@ -58,7 +59,10 @@
     "qualify:plugin-catalog": "pnpm --filter apps build && tsx scripts/plugin-engine/qualify-catalog.ts",
     "catalog:snapshot": "tsx scripts/catalog-snapshot/snapshot.ts",
     "catalog:verify": "tsx scripts/catalog-snapshot/verify.ts",
-    "catalog:publish": "tsx scripts/catalog-snapshot/publish.ts"
+    "catalog:publish": "tsx scripts/catalog-snapshot/publish.ts",
+    "catalog:key": "tsx scripts/catalog-snapshot/key.ts",
+    "catalog:sign": "tsx scripts/catalog-snapshot/sign-snapshot.ts",
+    "plugins:lock": "tsx scripts/plugins-lock.ts"
   },
   "devDependencies": {
     "@babel/parser": "7.29.8",
@@ -68,6 +72,7 @@
     "app-builder-lib": "26.15.3",
     "esbuild": "0.28.2",
     "fastify": "catalog:",
+    "fflate": "catalog:",
     "kysely": "catalog:",
     "oxlint": "1.77.0",
     "oxlint-tsgolint": "^7.0.2001",

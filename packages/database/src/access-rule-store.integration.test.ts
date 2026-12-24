@@ -1,6 +1,8 @@
-import { jsonValue } from "./store-primitives.js";
+import { storeDevicePolicy } from "./device-policy.test-support.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
+  createId,
   DeviceIdSchema,
   type AccessDecision,
   type AgentGrant,
@@ -13,11 +15,10 @@ import { cloneTestDatabase, type TestDatabase } from "./test-database.test-suppo
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { seedDevice } from "./device-approvals.test-support.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
-import { setAccessRule } from "./access-rule-store.js";
-import { IntegrationPlatformStore } from "./integration-platform-store.js";
+import { accessRuleChange, setAccessRule } from "./access-rule-store.js";
 import { compileDeviceAccess, editedDevicePolicy } from "./device-access-compiler.js";
-import { listIntegrationConnections } from "./integration-connections.js";
-import { grantedDeviceApprovals } from "./resource-access.js";
+import { lentDeviceThings } from "./device-things.js";
+import { setDeviceKeepAwake } from "./machine-store.js";
 import { accessSubject, reachesAccessTarget } from "./access-target.js";
 import { OpensteerStore } from "./store.js";
 
@@ -28,11 +29,7 @@ let fixture: Awaited<ReturnType<typeof seedPersonalFixture>>;
 const deviceId = DeviceIdSchema.parse(`dev_${randomUUID()}`);
 const app = { bundleId: "com.example.Editor", teamId: null, displayName: "Editor" };
 const target = { kind: "app" as const, deviceId, app };
-const calendar = {
-  kind: "plugin" as const,
-  pluginId: "apple-calendar",
-  source: { kind: "device" as const, deviceId },
-};
+const calendar = { kind: "calendar" as const, deviceId };
 beforeEach(async () => {
   clone = await cloneTestDatabase("host");
   db = createDatabase({ connectionString: clone.url });
@@ -71,36 +68,15 @@ function save(change: AccessChange, options: { key?: string; expectedRevision?: 
   });
 }
 const rows = () =>
-  db.selectFrom("integrationConnections").selectAll().where("deviceId", "=", deviceId).execute();
-async function reportCalendar() {
-  await db
-    .updateTable("integrationConnections")
-    .set({
-      builtinOperations: jsonValue([
-        {
-          name: "list_events",
-          effect: "read",
-          title: "List events",
-          description: "Lists calendar events",
-          inputSchema: { type: "object" },
-          outputSchema: null,
-        },
-      ]),
-    })
-    .where("deviceId", "=", deviceId)
-    .where("integrationDefinitionId", "=", calendar.pluginId)
-    .execute();
-}
+  db.selectFrom("deviceRules").selectAll().where("deviceId", "=", deviceId).execute();
 const policy = () =>
   db
     .selectFrom("devices")
     .select(["accessPolicy", "accessPolicyRevision"])
     .where("id", "=", deviceId)
     .executeTakeFirstOrThrow();
-it("compiles every combination into the stored policy, connection, personal grant and callable tools", async () => {
-  const store = new IntegrationPlatformStore(db);
+it("computes effective app access for every policy combination without materializing inheritance", async () => {
   await save({ ...target, rule: "allow" });
-  await reportCalendar();
   const modes: (DeviceReachRule | undefined)[] = [undefined, "allow", "selected", "ask", "refuse"];
   const choices: (AccessDecision | null)[] = [null, "allow", "ask", "refuse"];
   for (const preset of ["allow", "ask"] as const)
@@ -134,96 +110,32 @@ it("compiles every combination into the stored policy, connection, personal gran
               commands: filesOn,
             });
             expect(result.policy.forwarding && !off).toBe(filesOn);
-            const connections = await rows();
-            const tools = await store.listCallableTools({
-              kind: "person",
-              ownerUserId: fixture.userId,
-            });
-            const grants = await db
-              .selectFrom("integrationGrants")
-              .selectAll()
-              .where("ownerUserId", "=", fixture.userId)
-              .execute();
-            for (const c of connections) {
-              const on = c.computerApp ? allowed : !off && preset === "allow";
-              expect(c.status).toBe(on ? "connected" : "paused");
-              expect(grants.find((g) => g.connectionId === c.id)?.status).toBe(
-                on ? "active" : "paused",
-              );
-              const reported =
-                c.computerApp !== null || c.integrationDefinitionId === calendar.pluginId;
-              expect(tools.some((t) => t.grant.connectionId === c.id)).toBe(on && reported);
-            }
-          }
-}, 120000);
-it("lets an agent be given Calendar before approval without lending it any tools", async () => {
-  const owner = fixture.userId;
-  await save({ kind: "device", deviceId, access: "ask" });
-  const sources = await rows();
-  const source = sources.find((row) => row.integrationDefinitionId === calendar.pluginId)!;
-  const grant: AgentGrant = {
-    scope: "selected",
-    tasks: false,
-    resources: [
-      {
-        kind: "plugin",
-        target: { kind: "device-account", integrationConnectionId: source.id },
-        access: "read",
-      },
-    ],
-  };
-  expect(source.status).toBe("paused");
-  expect(reachesAccessTarget(grant, calendar, sources)).toBe(true);
-  expect(reachesAccessTarget(grant, { ...calendar, pluginId: "apple-contacts" }, sources)).toBe(
-    false,
-  );
-  expect(await listIntegrationConnections(db, owner, [deviceId])).toEqual([]);
-  expect(await grantedDeviceApprovals(db, owner, grant)).toEqual([]);
-  await save({ ...calendar, rule: "allow" });
-  expect(await listIntegrationConnections(db, owner, [deviceId])).toMatchObject([
-    { id: source.id },
-  ]);
-  expect(await grantedDeviceApprovals(db, owner, grant)).toHaveLength(1);
-  await save({ ...calendar, rule: "refuse" });
-  expect(await grantedDeviceApprovals(db, owner, grant)).toEqual([]);
-  expect(reachesAccessTarget(grant, calendar, await rows())).toBe(true);
-});
 
-it("keeps a selection and alias through disconnect, re-allow, replay and stale revisions", async () => {
-  const store = new IntegrationPlatformStore(db);
+            expect(await rows()).toHaveLength(rule === null ? 0 : 1);
+            expect(
+              (await accessSubject(db, fixture.userId, target))?.rule.decision === "allow",
+            ).toBe(allowed);
+          }
+}, 480_000);
+it("keeps a named grant through refusal, replay and stale revisions", async () => {
   await save({ kind: "device", deviceId, access: "allow" });
   await save({ ...target, rule: null });
-  const c = (await rows()).find((r) => r.computerApp)!;
   const ownerUserId = fixture.userId;
   const grant: AgentGrant = {
     scope: "selected",
     tasks: false,
     resources: [
       {
-        kind: "computer-app",
+        kind: "device-thing",
         deviceId,
-        approvalId: c.id,
-        app: { kind: "mac-app", bundleId: "com.example.editor", teamId: null },
+        thing: "app:macos:com.example.editor",
+        app,
+        access: "read-write",
       },
     ],
   };
-  const personal = () =>
-    db
-      .selectFrom("integrationGrants")
-      .selectAll()
-      .where("connectionId", "=", c.id)
-      .executeTakeFirstOrThrow();
-  const held = await personal();
-  await store.revokeComputerConnection({
-    connectionId: c.id,
-    ownerUserId,
-    requestId: randomUUID(),
-  });
-  expect((await rows()).find((r) => r.id === c.id)).toMatchObject({
-    computerRule: "refuse",
-    status: "paused",
-  });
-  expect(await grantedDeviceApprovals(db, ownerUserId, grant)).toHaveLength(0);
+  await save({ ...target, rule: "refuse" });
+  expect(await lentDeviceThings(db, ownerUserId, grant)).toHaveLength(0);
   expect(reachesAccessTarget(grant, target, await rows())).toBe(true);
   expect(reachesAccessTarget(grant, calendar, await rows())).toBe(false);
   const options = { key: randomUUID() };
@@ -236,37 +148,18 @@ it("keeps a selection and alias through disconnect, re-allow, replay and stale r
   expect(
     (await save({ ...target, rule: "refuse" }, { expectedRevision: "1" })).result.outcome,
   ).toBe("conflict");
-  expect(await personal()).toMatchObject({ id: held.id, alias: held.alias, status: "active" });
-  expect(await grantedDeviceApprovals(db, ownerUserId, grant)).toHaveLength(1);
-});
-it("keeps a selected tool list with Apps off while the device is off", async () => {
-  const store = new IntegrationPlatformStore(db);
-  await save({ kind: "apps", deviceId, rule: "refuse" });
-  await save({ ...calendar, rule: "allow", tools: { kind: "selected", names: ["list_events"] } });
-  const callable = () => store.listCallableTools({ kind: "person", ownerUserId: fixture.userId });
-  expect(await callable()).toEqual([]);
-  await reportCalendar();
-  expect(await callable()).toHaveLength(1);
-  await save({ kind: "device", deviceId, access: "none" });
-  expect(await callable()).toEqual([]);
-  await save({ kind: "device", deviceId, access: "ask" });
-  expect(await callable()).toHaveLength(1);
+  expect(await rows()).toEqual([]);
+  await save({ ...target, rule: "allow" });
+  expect(await lentDeviceThings(db, ownerUserId, grant)).toHaveLength(1);
 });
 it("preserves the old form's invisible choices and never opens a main computer's closed SSH door", async () => {
   const store = new OpensteerStore(db);
   const home = DeviceIdSchema.parse(fixture.runnerId);
-  await store.updateDeviceAccessPolicy({
-    deviceId: home,
-    ownerId: fixture.userId,
-    expectedRevision: (
-      await db
-        .selectFrom("devices")
-        .select("accessPolicyRevision")
-        .where("id", "=", home)
-        .executeTakeFirstOrThrow()
-    ).accessPolicyRevision,
-    allowDeployment: true,
-    policy: { reach: "nobody", commands: false, forwarding: false, shares: [] },
+  await storeDevicePolicy(store, home, {
+    reach: "nobody",
+    commands: false,
+    forwarding: false,
+    shares: [],
   });
   await save({ kind: "device", deviceId: home, access: "allow" });
   const d = await store.getDevice(home);
@@ -286,13 +179,7 @@ it("preserves the old form's invisible choices and never opens a main computer's
   });
   await save({ kind: "apps", deviceId, rule: "selected" });
   const old = (await store.getDevice(deviceId))!.accessPolicy;
-  await store.updateDeviceAccessPolicy({
-    deviceId,
-    ownerId: fixture.userId,
-    expectedRevision: (await policy()).accessPolicyRevision,
-    allowDeployment: true,
-    policy: { ...old, browser: false },
-  });
+  await storeDevicePolicy(store, deviceId, { ...old, browser: false });
   expect((await policy()).accessPolicy.rules?.apps).toBe("selected");
 });
 
@@ -331,24 +218,19 @@ it.each([
   const target = identity
     ? { kind: "app" as const, deviceId, app: identity }
     : { kind: "screen" as const, deviceId };
-  const store = new IntegrationPlatformStore(db);
-  const connection = async () =>
-    (await rows()).find(
-      (c) =>
-        c.integrationDefinitionId ===
-        (identity ? "macos-app" : platform === "ios" ? "iphone-screen" : "android-phone"),
-    )!;
+
   await save({ ...target, rule: "allow" });
-  const { id, status } = await connection();
-  expect(status).toBe("connected");
+  // An iPhone's Photos and the rest follow the phone; what acts as the person never does.
+  const lent = async () =>
+    (await lentDeviceThings(db, fixture.userId, { scope: "everything" })).filter(
+      ({ app, thing }) => app || thing === "screen",
+    );
+  expect(await lent()).toHaveLength(1);
   for (const rule of [null, "refuse", "ask"] as const) {
     await save({ ...target, rule });
-    expect(await connection()).toMatchObject({ id, status: "paused" });
-    const tools = await store.listCallableTools({ kind: "person", ownerUserId: fixture.userId });
-    expect(tools.filter((t) => t.grant.connectionId === id)).toEqual([]);
+    expect(await lent()).toHaveLength(0);
   }
 });
-
 it.each(["android", "ios"] as const)(
   "turns a %s phone's apps on with its screen only when the screen is newly allowed",
   async (platform) => {
@@ -379,18 +261,173 @@ it.each(["android", "ios"] as const)(
   },
 );
 
-it("clears every choice Reset counts, a limit on tools included", async () => {
-  await save({ kind: "device", deviceId, access: "allow" });
-  await save({ ...calendar, tools: { kind: "readOnly" } });
-  const before = (await rows()).find((r) => r.integrationDefinitionId === "apple-calendar")!;
-  expect(before).toMatchObject({ computerAccess: "read", status: "connected" });
-  await save({ kind: "device", deviceId, access: "allow", reset: true });
-  expect((await rows()).find((r) => r.id === before.id)).toMatchObject({
-    computerAccess: "read-write",
-    computerRule: null,
-    computerTools: null,
-    status: "connected",
+it("tells what a change gives by the comparison that saves it", async () => {
+  await save({ kind: "device", deviceId, access: "ask", reset: true });
+  const documents = [{ mode: "read" as const, path: "/Users/alex/Documents" }];
+  const changes: [AccessChange, gives: boolean, differs?: false][] = [
+    [{ kind: "device", deviceId, access: "allow" }, true],
+    [{ kind: "device", deviceId, access: "allow" }, false, false],
+    [{ kind: "apps", deviceId, rule: "refuse" }, false],
+    // Only the apps picked, and none is yet.
+    [{ kind: "apps", deviceId, rule: "selected" }, true],
+    [{ ...target, rule: "allow" }, true],
+    [{ ...target, rule: "refuse" }, false],
+    [{ kind: "device", deviceId, access: "none" }, false],
+    // It counts once the device is on again.
+    [{ ...target, rule: "allow" }, true, false],
+    [{ kind: "device", deviceId, access: "ask" }, true],
+    // The app that is allowed asks again, and every other one may be asked for.
+    [{ kind: "device", deviceId, access: "ask", reset: true }, true],
+    [{ kind: "files", deviceId, rule: "selected", folders: documents }, true],
+    [{ kind: "files", deviceId, rule: "selected", folders: [] }, false],
+  ];
+  for (const [change, gives, differs = true] of changes) {
+    const said = JSON.stringify(change);
+    const compared = await accessRuleChange(db, fixture.userId, change);
+    expect(compared?.gives, said).toBe(gives);
+    expect(!isDeepStrictEqual(compared?.before, compared?.after), said).toBe(differs);
+    expect(compared?.revision, said).toBe(String((await policy()).accessPolicyRevision));
+    const faces: string[] = [];
+    const idempotencyKey = randomUUID();
+    await setAccessRule(
+      db,
+      { type: "access.set", change, idempotencyKey },
+      {
+        ownerUserId: fixture.userId,
+        identity: {
+          type: "access.set",
+          idempotencyKey,
+          requestedBy: fixture.userId,
+          authoritySource: { kind: "person" },
+          request: { change },
+          face: async (_, { face }) => void faces.push(face),
+        },
+      },
+    );
+    expect(faces, said).toEqual([gives ? "approve" : "narrow"]);
+  }
+  // What can't be saved does nothing.
+  expect(await accessRuleChange(db, fixture.userId, { ...calendar, rule: "allow" })).toBeNull();
+  // The folders that stay are said, and the tools a thing keeps with another decision.
+  await save({ kind: "files", deviceId, rule: "selected", folders: documents });
+  await save({ kind: "files", deviceId, rule: "ask" });
+  const back = { kind: "files", deviceId, rule: "selected" } as const;
+  expect((await accessRuleChange(db, fixture.userId, back))?.after).toContainEqual({
+    thing: { kind: "files", deviceId },
+    decision: "selected",
+    tools: [],
+    folders: documents,
   });
+  // All files and commands bring the tasks back that ran there before.
+  await save({ kind: "files", deviceId, rule: "allow", runTasks: true });
+  await save({ kind: "files", deviceId, rule: "ask" });
+  const files = { kind: "files", deviceId, rule: "allow" } as const;
+  const tasks = await accessRuleChange(db, fixture.userId, files);
+  const thing = { kind: "tasks", deviceId } as const;
+  expect(tasks?.before).toContainEqual({ thing, decision: "refuse", tools: [] });
+  expect(tasks?.after).toContainEqual({ thing, decision: "allow", tools: [] });
+});
+it("saves nothing over a choice made since the person said yes", async () => {
+  const reset = { kind: "device", deviceId, access: "ask", reset: true } as const;
+  const approve = async (compared: string | undefined) => {
+    const idempotencyKey = randomUUID();
+    const saved = await setAccessRule(
+      db,
+      { type: "access.set", change: reset, idempotencyKey },
+      {
+        ownerUserId: fixture.userId,
+        identity: {
+          type: "access.set",
+          idempotencyKey,
+          requestedBy: fixture.userId,
+          authoritySource: { kind: "person" },
+          request: { change: reset },
+        },
+        compared,
+      },
+    );
+    return saved.result.outcome;
+  };
+  const read = async () => (await accessRuleChange(db, fixture.userId, reset))?.compared;
+  await save({ kind: "device", deviceId, access: "ask" });
+  for (const since of [
+    { ...target, rule: "refuse" },
+    // Off, the device answers the same for all of them: what was chosen is still a choice.
+    { kind: "device", deviceId, access: "none" },
+    { ...target, rule: "ask" },
+  ] as const) {
+    const compared = await read();
+    await save(since);
+    expect(await approve(compared), JSON.stringify(since)).toBe("conflict");
+    expect(await rows()).toMatchObject([{ rule: expect.any(String) }]);
+  }
+  // What gives agents nothing is no choice about them, though it is saved in the same place.
+  const compared = await read();
+  await setDeviceKeepAwake(db, { deviceId, ownerId: fixture.userId, on: true });
+  expect(await read()).toBe(compared);
+  expect(await approve(compared)).toBe("saved");
+  expect(await rows()).toEqual([]);
+});
+it("clears a tool limit on reset and advances the revision", async () => {
+  await db
+    .updateTable("devices")
+    .set({ platform: "ios", kind: "phone" })
+    .where("id", "=", deviceId)
+    .execute();
+  await save({ kind: "device", deviceId, access: "allow" });
+  await save({ kind: "photos", deviceId, tools: { kind: "readOnly" } });
+  expect(await rows()).toMatchObject([{ thing: "photos", access: "read" }]);
+  const before = await policy();
+  await save({ kind: "device", deviceId, access: "allow", reset: true });
+  expect(await rows()).toEqual([]);
+  expect((await policy()).accessPolicyRevision).toBeGreaterThan(before.accessPolicyRevision);
+});
+it("keeps what belongs to a phone on the phone, and a plugin's rule on the plugin", async () => {
+  // A Mac's calendar is a plugin, so the Mac has none of its own.
+  await expect(save({ ...calendar, rule: "allow" })).rejects.toMatchObject({ code: "bad_request" });
+  await db
+    .updateTable("devices")
+    .set({ platform: "ios", kind: "phone" })
+    .where("id", "=", deviceId)
+    .execute();
+  await save({ kind: "device", deviceId, access: "ask" });
+  await save({ ...calendar, rule: "allow", tools: { kind: "selected", names: ["list_events"] } });
+  // The decision alone leaves the tools as they were.
+  await save({ ...calendar, rule: "refuse" });
+  expect(await accessSubject(db, fixture.userId, calendar)).toMatchObject({
+    name: "Studio",
+    rule: { decision: "refuse", tools: { kind: "selected", names: ["list_events"] } },
+  });
+  const grant: AgentGrant = {
+    scope: "selected",
+    tasks: false,
+    resources: [{ kind: "device-thing", deviceId, thing: "calendar", access: "read" }],
+  };
+  expect(reachesAccessTarget(grant, calendar, [])).toBe(true);
+  expect(reachesAccessTarget(grant, { kind: "photos", deviceId }, [])).toBe(false);
+  // A name from before is no plugin on this phone: it reads as nothing, and saves nothing.
+  const former = {
+    kind: "plugin" as const,
+    pluginId: "apple-calendar",
+    source: { kind: "device" as const, deviceId },
+  };
+  expect(await accessSubject(db, fixture.userId, former)).toBeNull();
+  await expect(save({ ...former, rule: "allow" })).rejects.toMatchObject({ code: "not_found" });
+});
+it("keeps a Mac awake without touching what agents may use", async () => {
+  await save({ kind: "device", deviceId, access: "ask" });
+  const before = await policy();
+  const set = (on: boolean) => setDeviceKeepAwake(db, { deviceId, ownerId: fixture.userId, on });
+  await set(true);
+  expect(await policy()).toEqual({
+    ...before,
+    accessPolicy: { ...before.accessPolicy, keepAwakeWhilePluggedIn: true },
+  });
+  await set(false);
+  expect((await policy()).accessPolicy.keepAwakeWhilePluggedIn).toBe(false);
+  await expect(
+    setDeviceKeepAwake(db, { deviceId, ownerId: createId("user"), on: true }),
+  ).rejects.toMatchObject({ code: "not_found" });
 });
 it("starts and stops a computer's watches as Run tasks here changes", async () => {
   // The fixture's runner, as the one that runs this device (a Linux one, which brings no plugins)

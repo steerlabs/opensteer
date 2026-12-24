@@ -1,5 +1,6 @@
 import {
   macPermissionKeys,
+  macPluginPermissionKeys,
   type DevicePermissionKey,
   type DevicePermissionState,
   type MacPermission,
@@ -8,7 +9,7 @@ import type {
   DesktopPermissionGuide,
   DesktopPermissionGuideStep,
 } from "@opensteer/protocol/desktop";
-import type { DevicePermissions } from "./device-permissions.js";
+import type { DevicePermissions, PermissionHolder } from "./device-permissions.js";
 import {
   settingsAlert,
   settingsQuestion,
@@ -30,14 +31,14 @@ const sheetGapMs = 1_000;
 /** How long macOS takes to put its own question up, or to open System Settings from it. */
 const questionMs = 2_000;
 
-/** One of Opensteer's apps, as macOS lists it: what the person turns on, and what a drag carries. */
+/** One app as macOS lists it: what the person turns on, and what a drag carries. */
 export interface PermissionApp {
   readonly name: string;
   readonly file: string;
 }
 
 export interface PermissionGuideOptions {
-  readonly app: (permission: MacPermission) => PermissionApp;
+  readonly app: (permission: MacPermission, holder: PermissionHolder) => Promise<PermissionApp>;
   /** macOS 27.3 and later; see `macAsksHowMuch`. */
   readonly asksHowMuch: boolean;
   /** The person finished with System Settings in front of them: back to Opensteer. */
@@ -59,6 +60,9 @@ export interface PermissionGuideOptions {
 }
 
 interface Flow {
+  readonly holder: PermissionHolder;
+  /** The app its step is about. */
+  app: PermissionApp | null;
   readonly permissions: readonly MacPermission[];
   readonly on: Set<MacPermission>;
   /** Ends every wait below it. */
@@ -69,8 +73,13 @@ interface Flow {
   view: SystemSettingsView | null;
   /** macOS would not say where System Settings is, so the guide stands by itself. */
   unfollowed: boolean;
-  /** System Settings has been open since this began, so its closing ends it. */
+  /** System Settings has been open since this began, so its closing is the person's doing. */
   opened: boolean;
+  /**
+   * While a switch is looked for: aborted once the person has closed System Settings. They may have
+   * switched it on first, which its app says only once it has started again.
+   */
+  looking: AbortController | null;
   viewChangedAt: number;
   viewChanged: () => void;
   backTimer: ReturnType<typeof setTimeout> | undefined;
@@ -84,8 +93,9 @@ interface Flow {
  *
  * Where macOS has a question of its own it asks that and nothing else. The rest are switches in
  * System Settings: it opens their page, shows the one thing to do beside it, watches for the
- * permission and goes on to the next. Closing the guide or System Settings is not now, and
- * nothing opens again until the person asks again.
+ * permission and goes on to the next, whether or not the one before could be asked for. Closing the
+ * guide, or System Settings before its switch is on, is not now, and nothing opens again until the
+ * person asks again.
  */
 export class PermissionGuide {
   readonly #options: PermissionGuideOptions;
@@ -112,11 +122,17 @@ export class PermissionGuide {
    * Returns once something is in front of the person. Rejects when nothing came up, so the page
    * they asked from can say so.
    */
-  async turnOn(wanted: readonly DevicePermissionKey[]): Promise<void> {
-    const permissions = macPermissionKeys.filter((key) => wanted.includes(key));
+  async turnOn(
+    wanted: readonly DevicePermissionKey[],
+    holder: PermissionHolder = null,
+  ): Promise<void> {
+    const keys: readonly MacPermission[] =
+      holder === null ? opensteerPermissions : macPluginPermissionKeys;
+    const permissions = keys.filter((key) => wanted.includes(key));
     const open = this.#flow;
     if (
       open?.shown &&
+      open.holder === holder &&
       open.shown.step !== "done" &&
       open.shown.step !== "reopen" &&
       permissions.includes(open.shown.permission) &&
@@ -128,12 +144,12 @@ export class PermissionGuide {
       return;
     }
     this.close();
-    const flow = newFlow(permissions);
+    const flow = newFlow(permissions, holder);
     this.#flow = flow;
     const states = new Map<MacPermission, DevicePermissionState>();
     try {
       for (const permission of permissions) {
-        states.set(permission, await this.#options.permissions.state(permission));
+        states.set(permission, await this.#options.permissions.state(permission, holder));
         // Closed, or asked for again, while this was read.
         if (flow.ended.signal.aborted) return;
       }
@@ -154,8 +170,7 @@ export class PermissionGuide {
 
   /** What a drag from the guide carries: the app its step is about. */
   dragItem(): PermissionApp | null {
-    const shown = this.current();
-    return shown ? this.#options.app(shown.permission) : null;
+    return this.current() && (this.#flow?.app ?? null);
   }
 
   /** Not now: the person closed the guide, or Opensteer is quitting. */
@@ -169,9 +184,14 @@ export class PermissionGuide {
       // Asked in macOS's own words, and the answer is the person's: the next one either way.
       if (hasQuestion(permission) && states.get(permission) !== "denied") {
         flow.begun.resolve();
-        if ((await this.#options.permissions.request(permission)) === "granted")
-          flow.on.add(permission);
+        const answer = await this.#options.permissions
+          .request(permission, flow.holder)
+          .catch((error: unknown) => {
+            this.#failed(permission, error);
+            return null;
+          });
         flow.ended.signal.throwIfAborted();
+        if (answer === "granted") flow.on.add(permission);
         continue;
       }
       if (!(await this.#throughSettings(flow, permission))) return;
@@ -184,13 +204,15 @@ export class PermissionGuide {
   async #throughSettings(flow: Flow, permission: MacPermission): Promise<boolean> {
     this.#watch(flow);
     flow.base = firstStep(permission, this.#options.asksHowMuch);
-    const app = this.#options.app(permission);
+    const app = await this.#options.app(permission, flow.holder);
+    flow.app = app;
     const iconPng = await this.#icon(app.file);
     flow.ended.signal.throwIfAborted();
     if (!(await this.#openPage(flow, permission))) return false;
     this.#show(flow, {
       app: { iconPng, name: app.name },
       ...(this.#options.asksHowMuch ? { asksHowMuch: true as const } : {}),
+      ...(flow.holder === null ? {} : { plugin: true as const }),
       permission,
       permissions: flow.permissions.map((key) => ({ on: flow.on.has(key), permission: key })),
       step: flow.base,
@@ -199,12 +221,10 @@ export class PermissionGuide {
     await this.#options.window.open();
     flow.ended.signal.throwIfAborted();
     this.#place(flow);
-    while (!(await this.#isOn(permission))) {
-      flow.ended.signal.throwIfAborted();
-      const paused = Date.now() - flow.viewChangedAt > pausedAfterMs || flow.view?.away === true;
-      await waitFor(paused ? slowLookMs : lookMs, flow);
+    if (!(await this.#switchedOn(flow, permission))) {
+      this.#end(flow);
+      return false;
     }
-    flow.ended.signal.throwIfAborted();
     flow.on.add(permission);
     clearTimeout(flow.backTimer);
     if (flow.shown)
@@ -216,6 +236,29 @@ export class PermissionGuide {
     await waitFor(doneMs, flow);
     await this.#answered(flow);
     return true;
+  }
+
+  /** Looks until it is on, or until System Settings was closed and its app says it is not. */
+  async #switchedOn(flow: Flow, permission: MacPermission): Promise<boolean> {
+    const looking = new AbortController();
+    flow.looking = looking;
+    try {
+      for (;;) {
+        const closed = looking.signal.aborted;
+        const on = await this.#isOn(permission, flow.holder);
+        flow.ended.signal.throwIfAborted();
+        if (on) return true;
+        const paused = Date.now() - flow.viewChangedAt > pausedAfterMs;
+        if (closed && (on === false || paused)) return false;
+        await waitFor(
+          paused || flow.view?.away === true ? slowLookMs : lookMs,
+          flow,
+          closed ? undefined : looking.signal,
+        );
+      }
+    } finally {
+      flow.looking = null;
+    }
   }
 
   /**
@@ -241,7 +284,7 @@ export class PermissionGuide {
   async #openPage(flow: Flow, permission: MacPermission): Promise<boolean> {
     if (this.#options.asksHowMuch && !hasQuestion(permission)) {
       const wasOpen = flow.view?.open === true;
-      await this.#options.permissions.request(permission);
+      await this.#options.permissions.request(permission, flow.holder);
       flow.ended.signal.throwIfAborted();
       if (permission === "screen-recording") {
         flow.begun.resolve();
@@ -272,13 +315,12 @@ export class PermissionGuide {
     await this.#options.openSettings(permission);
   }
 
-  async #isOn(permission: MacPermission): Promise<boolean> {
-    try {
-      return (await this.#options.permissions.state(permission)) === "granted";
-    } catch {
-      // A helper restarts when a permission reaches it; the next look finds it back.
-      return false;
-    }
+  /** Null while the app that holds it can't say: one restarts when a permission reaches it. */
+  async #isOn(permission: MacPermission, holder: PermissionHolder): Promise<boolean | null> {
+    return await this.#options.permissions.state(permission, holder).then(
+      (state) => state === "granted",
+      () => null,
+    );
   }
 
   #watch(flow: Flow): void {
@@ -288,8 +330,13 @@ export class PermissionGuide {
         flow.viewChangedAt = Date.now();
         flow.opened ||= view.open;
         if (flow.opened && !view.open) {
-          this.#end(flow);
-          return;
+          if (!flow.looking && !(flow.shown && flow.on.has(flow.shown.permission))) {
+            this.#end(flow);
+            return;
+          }
+          // Done with that page: a later step may open it again.
+          flow.opened = false;
+          flow.looking?.abort();
         }
         this.#followSheets(flow);
         this.#place(flow);
@@ -360,6 +407,11 @@ export class PermissionGuide {
   }
 }
 
+/** What Opensteer needs itself, in the order a person is taken through it. */
+const opensteerPermissions = macPermissionKeys.filter(
+  (key) => key === "screen-recording" || key === "accessibility" || key === "full-disk-access",
+);
+
 /** macOS asks for these in place, until the person refuses. */
 function hasQuestion(permission: MacPermission): boolean {
   return (
@@ -377,19 +429,21 @@ function firstStep(permission: MacPermission, asksHowMuch: boolean): DesktopPerm
     case "screen-recording":
       return asksHowMuch ? "switch" : "drag";
     case "full-disk-access":
-    case "messages":
       return asksHowMuch ? "open" : "switch";
     default:
       return "switch";
   }
 }
 
-function newFlow(permissions: readonly MacPermission[]): Flow {
+function newFlow(permissions: readonly MacPermission[], holder: PermissionHolder): Flow {
   return {
+    app: null,
     backTimer: undefined,
     base: "switch",
     begun: Promise.withResolvers(),
     ended: new AbortController(),
+    holder,
+    looking: null,
     on: new Set(),
     opened: false,
     permissions,
@@ -402,20 +456,30 @@ function newFlow(permissions: readonly MacPermission[]): Flow {
   };
 }
 
-/** Resolves after `ms`; rejects at once when the flow ends. */
-function waitFor(ms: number, flow: Flow): Promise<void> {
+/** Resolves after `ms`, or as `sooner` aborts; rejects at once when the flow ends. */
+function waitFor(ms: number, flow: Flow, sooner?: AbortSignal): Promise<void> {
   const { signal } = flow.ended;
   return new Promise((resolve, reject) => {
-    const stop = () => {
+    const settled = () => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      sooner?.removeEventListener("abort", done);
+    };
+    const stop = () => {
+      settled();
       reject(signal.reason as Error);
     };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", stop);
+    const done = () => {
+      settled();
       resolve();
-    }, ms);
+    };
+    const timer = setTimeout(done, ms);
     if (signal.aborted) stop();
-    else signal.addEventListener("abort", stop, { once: true });
+    else if (sooner?.aborted) done();
+    else {
+      signal.addEventListener("abort", stop, { once: true });
+      sooner?.addEventListener("abort", done, { once: true });
+    }
   });
 }
 

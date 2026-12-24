@@ -95,8 +95,7 @@ it.each(["device-asleep", "device-stopped"] as const)(
     const selected = (deviceId: string) =>
       ({
         grant: { scope: "selected", tasks: false, resources: [] },
-        approvals: [],
-        approvalIds: new Set(["app-approval"]),
+        things: [],
         deviceIds: new Set([deviceId]),
       }) as unknown as LentNow;
     const selectedRefusal = agentToolFailureResult(

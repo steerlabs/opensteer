@@ -477,8 +477,8 @@ describe("the personal stack from source", () => {
     const start = windows
       ? `set "GREETING=hello from cmd" && node server.cjs`
       : `export GREETING="hello from cmd" && node server.cjs`;
-    const { devices } = await rpc("devices.overview.get", {});
-    const targetDeviceId = devices.find(({ drivers }) =>
+    const { machines } = await rpc("machines.list", {});
+    const targetDeviceId = machines.find(({ drivers }) =>
       drivers?.some((driver) => driver.runnerId === runnerId),
     )?.id;
     if (!targetDeviceId) throw new Error(`No computer is driven by Runner ${runnerId}`);

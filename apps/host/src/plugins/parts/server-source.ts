@@ -285,8 +285,8 @@ export class ServerSources {
   }
 
   computerSource(serverId: string, runnerId: RunnerId, launch: LocalMcpLaunch) {
-    // A plugin that comes with the device has no package to fetch.
-    if (launch.type === "builtin" || !launch.packageDigest) return;
+    // Only a program or an address has a package here to fetch.
+    if (!("packageDigest" in launch) || !launch.packageDigest) return;
     return this.#signedSource({
       aud: "computer-plugin-package",
       serverId,

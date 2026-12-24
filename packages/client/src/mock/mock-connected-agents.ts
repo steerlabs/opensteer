@@ -6,17 +6,18 @@ import {
   RunIdSchema,
   UserIdSchema,
   type AgentGrant,
+  type ComputerAppIdentity,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type { AgentConnectionIdentityAtConsent } from "@opensteer/control-plane-protocol";
 import type {
-  ApprovedComputerApp,
   AgentConnection,
   AgentConnectionConsent,
   AgentConnectionSignInStatus,
   AgentConnectionIdentityPresentation,
 } from "@opensteer/protocol";
 import { channelProviderCatalog, type ChannelDashboard } from "@opensteer/channel-core";
+import { mockMacBookDeviceId, mockMainDeviceId } from "./mock-device-ids.js";
 import { mockConnectedAgentScenes, type MockConnectedAgentScene } from "./scenes.js";
 
 /**
@@ -42,8 +43,8 @@ const shoppingProfile = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-800
 
 /** The mock Home's devices a `covering` scene's grants name (`mock-host-client`'s machines). */
 export const mockCoveringDevices = {
-  macMini: DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111"),
-  macBook: DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333"),
+  macMini: mockMainDeviceId,
+  macBook: mockMacBookDeviceId,
   removed: DeviceIdSchema.parse("dev_00000000-0000-4000-8000-0000000000de"),
 } as const;
 const day = 24 * 60 * 60_000;
@@ -120,7 +121,7 @@ export function mockConnectionId(n: number) {
 
 function agent(input: {
   readonly n: number;
-  /** What the Home said about who asked; none for an older Home. */
+  /** What the Home said about who asked; none for an agent connected before it kept that. */
   readonly who?: MockIdentity;
   readonly label: string;
   readonly clientName?: string;
@@ -160,7 +161,8 @@ function agent(input: {
   };
 }
 
-export function mockAccessConnections(now: Date, calendarId: string) {
+/** Two agents: one with a few things of its own, one with everything the person allows. */
+export function mockAccessConnections(now: Date) {
   const deviceId = mockCoveringDevices.macMini;
   return [
     agent({
@@ -177,13 +179,17 @@ export function mockAccessConnections(now: Date, calendarId: string) {
           { kind: "guest-browser", deviceId },
           {
             kind: "plugin",
-            target: { kind: "device-account", integrationConnectionId: calendarId },
+            target: {
+              kind: "installed",
+              pluginId: "plg_apple_calendar",
+              deviceId: mockCoveringDevices.macBook,
+            },
             access: "read-write",
           },
           {
             kind: "plugin",
-            target: { kind: "installed", pluginId: "plg_github" },
-            accounts: [{ accountId: "acc_tim", access: "read" }],
+            target: { kind: "installed", pluginId: "plg_gmail" },
+            accounts: [{ accountId: "acc_gmail_home", access: "read" }],
             access: "read",
           },
         ],
@@ -288,6 +294,8 @@ function mockChannels(now: Date): ChannelDashboard {
       },
     ],
     providers: [...channelProviderCatalog],
+    // The preview Home says where iMessage can be set up by its own plugins.
+    computers: [],
   };
 }
 
@@ -447,7 +455,10 @@ export function mockConnectedAgents(
   readonly channelTokens?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly connectionConsent?: AgentConnectionConsent;
   /** Apps approved for agents beyond the mock computers' own. */
-  readonly approvedComputerApps?: readonly ApprovedComputerApp[];
+  readonly allowedApps?: {
+    readonly deviceId: string;
+    readonly apps: readonly ComputerAppIdentity[];
+  };
   readonly connectionConsentChange?: AgentConnectionConsent;
   /** The scene's Messaging accounts and connected agents can't be read. */
   readonly unreadable?: boolean;
@@ -670,34 +681,27 @@ export function mockConnectedAgents(
     return {
       connections: covering,
       connectionConsent: consent,
-      approvedComputerApps: mockCoveringApps,
+      allowedApps: mockCoveringApps,
     };
   return { connections, connectionConsent: consent };
 }
 
-/**
- * The apps a `covering` scene's MacBook Pro has approved for agents: more than its list shows at
- * once, so it offers a search.
- */
-const mockCoveringApps: readonly ApprovedComputerApp[] = [
-  ["Xcode", "com.apple.dt.Xcode", "59GAB85EFG"],
-  ["Notes", "com.apple.Notes", null],
-  ["Mail", "com.apple.mail", null],
-  ["Messages", "com.apple.MobileSMS", null],
-  ["Calendar", "com.apple.iCal", null],
-  ["Slack", "com.tinyspeck.slackmacgap", "BQR82RBBHL"],
-  ["Figma", "com.figma.Desktop", "T8RA8NE3B7"],
-  ["Linear", "com.linear", "7VZ7TZSY96"],
-  ["Notion", "notion.id", "LBQJ96FQ8D"],
-  ["Preview", "com.apple.Preview", null],
-  ["Finder", "com.apple.finder", null],
-].map(([name, bundleId, teamId], index): ApprovedComputerApp => ({
-  connectionId: `con_00000000-0000-4000-8000-0000000a${String(index).padStart(4, "0")}`,
-  machineId: mockCoveringDevices.macBook,
-  target: { kind: "app", app: { bundleId: bundleId!, displayName: name!, teamId: teamId ?? null } },
-  name: name!,
-  iconPng: null,
-}));
+/** The apps a `covering` scene's MacBook Pro lets agents use. */
+const mockCoveringApps = {
+  deviceId: mockCoveringDevices.macBook,
+  apps: [
+    ["Xcode", "com.apple.dt.Xcode", "59GAB85EFG"],
+    ["Notes", "com.apple.Notes", null],
+    ["Mail", "com.apple.mail", null],
+    ["Slack", "com.tinyspeck.slackmacgap", "BQR82RBBHL"],
+    ["Figma", "com.figma.Desktop", "T8RA8NE3B7"],
+    ["Linear", "com.linear", "7VZ7TZSY96"],
+  ].map(([displayName, bundleId, teamId]): ComputerAppIdentity => ({
+    displayName: displayName!,
+    bundleId: bundleId!,
+    teamId: teamId ?? null,
+  })),
+};
 
 /**
  * The page that started a sign-in, reading `/oauth/mcp/status` from the preview as from a Home:

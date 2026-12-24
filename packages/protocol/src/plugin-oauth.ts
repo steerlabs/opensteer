@@ -58,10 +58,10 @@ export const PluginOAuthMethodsSchema = z.object({
     z.object({
       method: id,
       oneClick: z.boolean(),
-      /** Absent from an older Host, as is `ownApp`. */
-      service: PluginSignInServiceSchema.optional(),
-      /** Whether an app of the person's own can sign in here; an older Host always lets it try. */
-      ownApp: z.boolean().optional(),
+      /** Null for an API key. */
+      service: PluginSignInServiceSchema.nullable(),
+      /** Whether an app of the person's own can sign in here. */
+      ownApp: z.boolean(),
       review: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
       setup: z.record(z.string(), z.json()),
     }),

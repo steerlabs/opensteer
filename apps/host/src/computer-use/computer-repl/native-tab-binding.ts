@@ -6,11 +6,8 @@ import {
   type TabId,
   type UserId,
 } from "@opensteer/core";
-import { computerConnectionDeviceId, type DeviceComputerConnection } from "../device-drivers.js";
-import type { DeviceId, RunnerId } from "@opensteer/core";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import type { DeviceThingSubject } from "@opensteer/database";
 import { ComputerUseTabBindingSchema } from "@opensteer/protocol";
-import { computerAppIdentitiesEqual, computerConnectionApp } from "@opensteer/integration-core";
 import type { TabServicePort } from "../../tabs/ports.js";
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
 import type { NativeReplTabTarget } from "../native-tab-targets.js";
@@ -23,13 +20,13 @@ export interface ExistingNativeTab {
 }
 
 export interface NativeTabBindingOptions {
-  selfDeviceId(runnerId: RunnerId): Promise<DeviceId>;
   tabs: Pick<TabServicePort, "get" | "authorizeBind">;
   lookup(ownerId: UserId, tabId: TabId): Promise<NativeReplTabTarget>;
-  connections(): Promise<readonly DeviceComputerConnection[]>;
+  /** The app or screen the tab shows, as its owner's rules leave it now. */
+  thing(target: NativeReplTabTarget): Promise<DeviceThingSubject | null>;
   blocked?(target: NativeReplTabTarget): Promise<Blocked | undefined>;
   bind(
-    connection: DeviceComputerConnection,
+    thing: DeviceThingSubject,
     target: NativeReplTabTarget,
     existingTab: ExistingNativeTab,
   ): Promise<ReplReply>;
@@ -70,14 +67,6 @@ export async function bindNativeTab(
   expected = target;
   if (target.kind !== tab.kind || target.computerId !== tab.computer.computerId)
     throw hiddenTarget("This tab is unavailable.", "not_found");
-  const connection = (await options.connections()).find(
-    (entry) =>
-      entry.computer !== null &&
-      computerConnectionDeviceId(entry) === target.computerId &&
-      (target.kind === "phone"
-        ? isPhoneDisplayDefinitionId(entry.definitionId)
-        : computerAppIdentitiesEqual(computerConnectionApp(entry.computer), target.app)),
-  );
   const blocked = await options.blocked?.(target);
   if (blocked)
     throw new OpensteerError({
@@ -86,9 +75,10 @@ export async function bindNativeTab(
       message: blocked.message,
       next: blocked.next,
     });
-  if (!connection) throw hiddenTarget("This tab is unavailable.", "not_found");
+  const thing = await options.thing(target);
+  if (!thing) throw hiddenTarget("This tab is unavailable.", "not_found");
   await authorize();
-  const reply = await options.bind(connection, target, { tabId, authorize });
+  const reply = await options.bind(thing, target, { tabId, authorize });
   await authorize();
   const value = reply.value;
   if (!value || typeof value !== "object" || Array.isArray(value) || value.tabId !== tabId)
@@ -98,13 +88,13 @@ export async function bindNativeTab(
     target.kind === "window" && window && typeof window === "object" && !Array.isArray(window)
       ? {
           kind: "window",
-          connectionId: connection.id,
+          thingId: thing.id,
           tabId,
           window: { windowId: window.windowId, title: window.title, ref: window.ref },
         }
       : {
           kind: "phone",
-          connectionId: connection.id,
+          thingId: thing.id,
           tabId,
           name: tab.title,
           computerId: target.computerId,

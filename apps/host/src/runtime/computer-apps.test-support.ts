@@ -1,5 +1,4 @@
 import { randomUUID, type KeyObject } from "node:crypto";
-import { expect } from "vitest";
 import { once } from "node:events";
 import WebSocket, { WebSocketServer } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -11,12 +10,13 @@ import {
   type RunnerCapability,
   type RunnerId,
 } from "@opensteer/core";
-import type { ComputerAppSetupSummary } from "@opensteer/integration-core/computer-app-setup";
-import type { IntegrationAccess } from "@opensteer/integration-core/access";
 import type { MessagingModule } from "@opensteer/messaging-module";
 import {
   ComputerUseBridgeRequestSchema,
+  PluginAppSessionOpenSchema,
+  pluginAppBridgePath,
   type ComputerUseBridgeRequest,
+  type PluginAppSessionOpen,
   RunnerAuxiliaryChallengeSchema,
   RunnerAuxiliaryLeaseRenewedSchema,
   RunnerAuxiliaryStreamIdSchema,
@@ -25,26 +25,19 @@ import {
   RunnerDescriptorSchema,
   pluginServersCapability,
   runnerIntegrationsProtocolVersion,
-  computerUseBridgePluginsHeader,
   type RunnerAuxiliaryModule,
   type RunnerMessagingModule,
   type RunnerIntegrationsModule,
   type RunnerModuleName,
   type RunnerDevice,
-  type ComputerUseDataGrants,
 } from "@opensteer/protocol";
 import { createRunnerAuxiliarySignature } from "@opensteer/runner-auth";
 import {
-  LocalMcpServers,
-  createHelperAppProvider,
   ComputerAppModuleHandler,
   createHostTransport,
   type ComputerAppProvider,
   type ComputerAppModuleHandlerOptions,
 } from "@opensteer/runner";
-import { macPluginTools, swiftPluginResponse } from "./swift-plugin-responder.test-support.js";
-import { z } from "zod";
-import { testRpcData } from "../server/test-host-api-request.js";
 import {
   closed,
   acknowledgeCommands,
@@ -54,24 +47,14 @@ import {
   type PrimaryConnection,
 } from "./machine-access-protocol.test-support.js";
 
+export type TestAppProvider = Pick<ComputerAppProvider, "inspect" | "definitionId" | "platforms">;
+
 /**
  * A Mac as a Host meets it: its primary connection, its `integrations`
  * stream carrying the given app providers, and — when `messaging` is given —
  * a `messaging` module it advertises, attached separately with
- * `attachMessaging`. App decisions use the owner's authenticated Host session.
+ * `attachMessaging`.
  */
-export type TestAppProvider = Pick<
-  ComputerAppProvider,
-  "inspect" | "definitionId" | "platforms"
-> & {
-  call?(
-    operation: string,
-    args: Readonly<Record<string, unknown>>,
-    signal: AbortSignal,
-    scratchDirectory: string | undefined,
-  ): Promise<unknown>;
-};
-
 export async function connectComputerAppMachine(
   host: MachineAccessHost,
   provider: TestAppProvider | readonly TestAppProvider[],
@@ -101,11 +84,7 @@ export async function connectComputerAppMachine(
   const descriptor = RunnerDescriptorSchema.parse({
     bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
     // Kept for 0.1.808: a test Runner runs plugin servers unless it stands for a 0.1.808 one.
-    capabilities:
-      options.capabilities ??
-      (providers.some((p) => p.call)
-        ? [pluginServersCapability, "builtin-plugins-v1"]
-        : [pluginServersCapability]),
+    capabilities: options.capabilities ?? [pluginServersCapability],
     ...(options.device ? { device: options.device } : {}),
     modules: {
       ...(options.personalMain
@@ -166,29 +145,6 @@ export async function connectComputerAppMachine(
     throw error;
   }
   return {
-    answer: async (
-      setupRequestId: string,
-      answer: ComputerAppApprovalAnswer,
-    ): Promise<ComputerAppApprovalOutcome> => {
-      if (answer.setupRequestId !== setupRequestId)
-        return { kind: "refused", message: "This answer names another request." };
-      try {
-        await testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            type: "integration.computer.setup.respond",
-            setupRequestId,
-            decision: answer.kind,
-            idempotencyKey: `computer-answer:${setupRequestId}:${randomUUID()}`,
-          },
-          { headers: host.ownerHeaders },
-        );
-        return { kind: answer.kind === "allow" ? "allowed" : "declined" };
-      } catch (error) {
-        return { kind: "refused", message: error instanceof Error ? error.message : "Refused" };
-      }
-    },
     primary,
     get auxiliaryStreamId() {
       return module.auxiliaryStreamId;
@@ -328,36 +284,13 @@ export async function attachIntegrations(
   primary: PrimaryConnection,
   providers: readonly TestAppProvider[],
   statusIntervalMs = 60_000,
-  desktopOptions: Pick<ComputerAppModuleHandlerOptions, "computerUse" | "localMcp"> = {},
+  desktop: Pick<ComputerAppModuleHandlerOptions, "computerUse" | "localMcp"> = {},
 ) {
   const { fence, socket, welcome } = await openAuxiliaryStream(hostPort, primary, "integrations");
   const hostTransport = createHostTransport({
     hostOrigin: new URL(`http://127.0.0.1:${hostPort}`),
     mode: "development",
   });
-  const desktop = { ...desktopOptions };
-
-  if (!desktop.localMcp && providers.some((p) => p.call))
-    desktop.localMcp = new LocalMcpServers({
-      builtin: {
-        has: (id) => providers.some((p) => p.definitionId === id && p.call),
-        async request(params, { signal }) {
-          const provider = providers.find((p) => p.definitionId === params.pluginId)!;
-          const call =
-            params.message.method === "tools/call"
-              ? z
-                  .object({ name: z.string(), arguments: z.record(z.string(), z.unknown()) })
-                  .parse(params.message.params)
-              : undefined;
-          const value =
-            call &&
-            (await provider.call!(call.name, call.arguments, signal, params.scratchDirectory));
-          const response = swiftPluginResponse(params, macPluginTools, "test", () => value);
-          return response && z.record(z.string(), z.json()).parse(response);
-        },
-      },
-    });
-
   const handler = new ComputerAppModuleHandler({
     ...desktop,
     hostTransport,
@@ -468,57 +401,6 @@ export async function attachMessaging(
   };
 }
 
-export async function requestComputerAppSetup(
-  host: MachineAccessHost,
-  runnerId: PrimaryConnection["fence"]["runnerId"],
-  access: IntegrationAccess,
-  key: string,
-  definitionId = "apple-messages",
-): Promise<ComputerAppSetupSummary> {
-  const result = await testRpcData(
-    host.origin,
-    "commands.dispatch",
-    {
-      idempotencyKey: `${key}:setup`,
-      input: { kind: "app", app: null, access, definitionId, runnerId },
-      type: "integration.computer.setup.request",
-    },
-    { headers: host.ownerHeaders },
-  );
-  if (result.type !== "integration.computer.setup.request") throw new Error("Command mismatch");
-  return result.request;
-}
-
-/**
- * The owner allows the stored request through the shared Host command.
- */
-export async function setComputerApp(
-  host: MachineAccessHost,
-  computer: {
-    readonly answer: (
-      setupRequestId: string,
-      answer: ComputerAppApprovalAnswer,
-    ) => Promise<ComputerAppApprovalOutcome>;
-  },
-  request: ComputerAppSetupSummary,
-  setupRequestId: string,
-) {
-  const outcome = await computer.answer(request.id, { setupRequestId, kind: "allow" });
-  if (outcome.kind !== "allowed") {
-    throw new Error(
-      `The Host ${outcome.kind === "refused" ? `refused: ${outcome.message}` : "declined"}`,
-    );
-  }
-  const connection = await host.store.database
-    .selectFrom("integrationConnections")
-    .select("id")
-    .where("deviceId", "=", await host.store.requireSelfDeviceId(request.runnerId))
-    .where("integrationDefinitionId", "=", request.definitionId)
-    .where("status", "!=", "revoked")
-    .executeTakeFirstOrThrow();
-  return { connection };
-}
-
 export function waitForMessage(
   socket: WebSocket,
   predicate: (message: { readonly type: string }) => boolean,
@@ -588,21 +470,56 @@ export type FakeDesktopAnswer =
   | { readonly result: unknown }
   | { readonly error: { readonly code: string; readonly message: string } };
 
+/** One JSON-RPC request a Runner sent a plugin's Mac app through the desktop. */
+export interface FakePluginAppRequest {
+  readonly bundleId: string;
+  readonly method: string;
+  readonly params: Readonly<Record<string, unknown>>;
+}
+
 /**
  * The desktop's end of a Runner's bridge, on its own loopback port: every
  * grant allowed, every approval relayed to it taken, and anything else
- * answered by `answer` — or refused as a method it does not have.
+ * answered by `answer` — or refused as a method it does not have. A session
+ * with a plugin's Mac app is answered by `pluginApp`.
  */
 export async function startFakeDesktop(
   answer: (request: ComputerUseBridgeRequest) => FakeDesktopAnswer | undefined = () => undefined,
   options: {
     readonly computerUseVersion?: 2;
     readonly ownerViewVersion?: 3;
-    /** It can serve `plugins.mcp`, and says so to a Runner that asks; an older desktop does not. */
-    readonly pluginsMcp?: true;
   } = {},
+  pluginApp?: (request: FakePluginAppRequest) => FakeDesktopAnswer | undefined,
 ) {
-  const { pluginsMcp, ...readiness } = options;
+  /** What each session with an app was opened for. */
+  const opened: PluginAppSessionOpen[] = [];
+  const serveApp = (socket: WebSocket) => {
+    socket.once("message", (first) => {
+      const session = PluginAppSessionOpenSchema.parse(JSON.parse(String(first)));
+      opened.push(session);
+      const bundleId = session.launch?.bundleId ?? "com.opensteer.plugin.apple-messages";
+      socket.on("message", (raw) => {
+        const { id, method, params } = JSON.parse(String(raw)) as FakePluginAppRequest & {
+          readonly id: number;
+        };
+        const answered = pluginApp?.({ bundleId, method, params }) ?? {
+          error: { code: "failed", message: "The fake app has no such method." },
+        };
+        const said =
+          "result" in answered
+            ? answered
+            : {
+                error: {
+                  code: -32_000,
+                  data: { code: answered.error.code },
+                  message: answered.error.message,
+                },
+              };
+        socket.send(JSON.stringify({ id, jsonrpc: "2.0", ...said }));
+      });
+      socket.send(JSON.stringify({ opened: true }));
+    });
+  };
   const token = randomUUID();
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   const requests: ComputerUseBridgeRequest[] = [];
@@ -615,6 +532,10 @@ export async function startFakeDesktop(
       socket.close(1008, "unauthorized");
       return;
     }
+    if (request.url?.endsWith(`/${pluginAppBridgePath}`)) {
+      serveApp(socket);
+      return;
+    }
     socket.on("message", (raw) => {
       const frame = ComputerUseBridgeRequestSchema.parse(JSON.parse(String(raw)));
       requests.push(frame);
@@ -622,32 +543,18 @@ export async function startFakeDesktop(
         frame.method === "permissions.get"
           ? {
               result: {
-                ...readiness,
+                ...options,
                 permissions: { accessibility: "granted", screenRecording: "granted" },
               },
             }
-          : frame.method === "data.status"
-            ? {
-                result: {
-                  grants: {
-                    automation: "granted",
-                    calendars: "granted",
-                    contacts: "granted",
-                    "full-disk-access": "granted",
-                    reminders: "granted",
-                  },
-                  ...(pluginsMcp && request.headers[computerUseBridgePluginsHeader] === "1"
-                    ? { pluginsMcp: 1 }
-                    : {}),
-                },
-              }
-            : (answer(frame) ?? {
-                error: { code: "unsupported", message: "The fake desktop has no such method." },
-              });
+          : (answer(frame) ?? {
+              error: { code: "unsupported", message: "The fake desktop has no such method." },
+            });
       socket.send(JSON.stringify({ id: frame.id, kind: "response", ...answered }));
     });
   });
   return {
+    opened,
     requests,
     close: async () => {
       for (const client of server.clients) client.terminate();
@@ -682,55 +589,6 @@ export function toolText(value: unknown): string {
   return (
     (value as { readonly content: readonly { readonly text: string }[] }).content[0]?.text ?? ""
   );
-}
-
-export type ComputerAppApprovalAnswer = {
-  readonly kind: "allow" | "deny";
-  readonly setupRequestId: string;
-};
-export type ComputerAppApprovalOutcome =
-  | { readonly kind: "allowed" | "declined" }
-  | { readonly kind: "refused"; readonly message: string };
-
-/**
- * The signed helper as the Runner reaches it: the grants its person allowed,
- * and each call it was sent, answered by the step that is running.
- */
-export function scriptedHelper() {
-  const grants: { -readonly [K in keyof ComputerUseDataGrants]: ComputerUseDataGrants[K] } = {
-    automation: "unknown",
-    calendars: "requestable",
-    contacts: "requestable",
-    "full-disk-access": "denied",
-    reminders: "requestable",
-  };
-  const invocations: unknown[] = [];
-  const script: { answer: () => unknown } = {
-    answer: () => {
-      throw new Error("No step expects a call to the helper now");
-    },
-  };
-  const port = { dataGrants: async () => ({ ...grants }) } as NonNullable<
-    Parameters<typeof createHelperAppProvider>[1]
-  >;
-  return {
-    grants,
-    invocations,
-    port,
-    provider(pluginId: Parameters<typeof createHelperAppProvider>[0]) {
-      return {
-        ...createHelperAppProvider(pluginId, port),
-        async call(tool: string, args: Readonly<Record<string, unknown>>) {
-          invocations.push({ pluginId, tool, arguments: args });
-          return script.answer();
-        },
-      };
-    },
-    /** How the helper answers the calls of the step that is running. */
-    set answer(answer: () => unknown) {
-      script.answer = answer;
-    },
-  };
 }
 
 /** A plugin tool's exact path, found by searching as an agent does. */
@@ -768,55 +626,4 @@ export async function pluginCall(
   const message =
     typeof error === "object" && error !== null && "message" in error ? error.message : error;
   return { failure: typeof message === "string" ? message : JSON.stringify(message), raw };
-}
-
-/** The explanation inside a failed call's one-line summary, as the agent reads it. */
-export function failureMessage(failure: string): string {
-  return /^\S+ \(HTTP \d+\): ([\s\S]*?) Recovery:/u.exec(failure)?.[1] ?? failure;
-}
-
-export async function expectPluginSettingRefusal(
-  gateway: Awaited<ReturnType<typeof integrationGateway>>,
-  namespace: string,
-  path: string,
-  input: Record<string, unknown>,
-  label: "Off",
-) {
-  const blocked = {
-    code: "access_denied",
-    message: expect.stringContaining(label),
-    next: expect.stringMatching(/person.*Plugins/u),
-  };
-  // Off keeps the whole app, so its namespace says so once.
-  const search = await gateway.call("plugin_search", { namespace });
-  const describe = await gateway.call("plugin_describe", { paths: [path] });
-  for (const found of [search, describe]) {
-    const items = found.items as { path: string; blocked?: unknown }[];
-    expect(items.map((item) => item.path)).toContain(path);
-    expect(found.namespaces).toEqual([expect.objectContaining({ blocked })]);
-    expect(items.filter((item) => "blocked" in item)).toEqual([]);
-  }
-  expect((await pluginCall(gateway, path, input)).raw).toMatchObject({
-    isError: true,
-    structuredContent: { error: blocked },
-  });
-  // Inside a program the refused call fails with the Host's code, as every refusal there does.
-  expect(
-    await gateway.call("plugin_execute", {
-      code: `try { return await ${path}(${JSON.stringify(input)}); } catch (error) { return { refused: JSON.parse(error.message) }; }`,
-    }),
-  ).toMatchObject({
-    result: {
-      execution: {
-        ok: true,
-        value: {
-          refused: {
-            code: blocked.code,
-            message: blocked.message,
-            recovery: { instructions: blocked.next },
-          },
-        },
-      },
-    },
-  });
 }

@@ -1,6 +1,8 @@
 import {
   AgentConnectionIdSchema,
-  builtinPluginUpdate,
+  deviceFeaturePermission,
+  deviceFeatures,
+  DeviceFactsSchema,
   toolScopeOf,
   deviceReachRule,
   type AgentGrant,
@@ -9,27 +11,26 @@ import {
 import {
   AgentConnectionStore,
   allowsAllApps,
-  devicePlugins,
+  deviceDefinition,
   deviceRules,
+  hasFeature,
   ruledDevice,
   thingDecision,
-  thingDefinitionId,
   reachesAccessTarget,
   type DatabaseSchema,
 } from "@opensteer/database";
-import {
-  AccessViewSchema,
-  type AccessView,
-  type AccessTarget,
-  type AccessPluginView,
-} from "@opensteer/protocol";
+import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
+import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
+import { AccessViewSchema, type AccessView, type AccessTarget } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
+import type { PluginUpdater } from "../plugins/plugin-updater.js";
 import { pluginAccessView } from "./plugin-access-view.js";
 
 export async function accessView(
   database: Kysely<DatabaseSchema>,
   owner: UserId,
   grant: AgentGrant | null = null,
+  catalog?: Pick<PluginUpdater, "standing">,
 ): Promise<AccessView> {
   return database
     .transaction()
@@ -44,12 +45,11 @@ export async function accessView(
         .limit(200)
         .execute();
       const rows = await tx
-        .selectFrom("integrationConnections")
+        .selectFrom("deviceRules")
         .selectAll()
-        .where("ownerUserId", "=", owner)
-        .where("connectionKind", "=", "computer")
-        .where("status", "!=", "revoked")
-        .orderBy("id")
+        // Empty until a Home has its first device: `in ()` is not SQL.
+        .where(sql<boolean>`device_id = any(${devices.map(({ id }) => id)}::text[])`)
+        .orderBy("thing")
         .execute();
       const agents =
         grant?.scope === "selected"
@@ -59,12 +59,12 @@ export async function accessView(
       const drivers = await tx
         .selectFrom("deviceDrivers")
         .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
-        .select(["deviceDrivers.deviceId", "runners.capabilities"])
+        .select("deviceDrivers.deviceId")
         .where("deviceDrivers.role", "=", "self")
         .where("deviceDrivers.detachedAt", "is", null)
         .where(sql<boolean>`runners.module_descriptors ? 'integrations'`)
         .execute();
-      const computerUse = new Map(drivers.map((row) => [row.deviceId, row.capabilities]));
+      const computerUse = new Set(drivers.map((row) => row.deviceId));
       const reaches = (target: AccessTarget) => reachesAccessTarget(grant, target, rows);
       const also = (target: AccessTarget) =>
         agents
@@ -74,7 +74,6 @@ export async function accessView(
             name: a.label,
             everything: a.grant?.scope === "everything",
           }));
-      const plugins = new Map<string, AccessPluginView>();
       const result: AccessView["devices"] = [];
       for (const d of devices) {
         const { id: deviceId, name, platform } = d;
@@ -87,62 +86,38 @@ export async function accessView(
         const revision = String(d.accessPolicyRevision);
         const local = rows.filter((r) => r.deviceId === deviceId);
         const set = local.flatMap((r) =>
-          r.computerApp && r.computerRule && reaches({ kind: "app", deviceId, app: r.computerApp })
-            ? [{ app: r.computerApp, rule: r.computerRule }]
+          r.app && r.rule && reaches({ kind: "app", deviceId, app: r.app })
+            ? [{ app: r.app, rule: r.rule }]
             : [],
         );
-        const screenId = thingDefinitionId({ kind: "screen" }, platform);
-        const screenRule =
-          local.find((r) => r.integrationDefinitionId === screenId)?.computerRule ?? null;
-        const screen =
-          phone && reaches({ kind: "screen", deviceId })
-            ? { decision: thingDecision(ruled, platform, screenId, screenRule), own: screenRule }
-            : null;
-        const ids: string[] = [];
-        for (const def of devicePlugins(platform)) {
-          const source = { kind: "device" as const, deviceId };
-          const target = { kind: "plugin" as const, pluginId: def.id, source };
-          if (!reaches(target)) continue;
-          ids.push(def.id);
-          // The connection remains this built-in's installation. Grants and the Messages
-          // channel share its identity and the access compiler owns its rule.
-          const row = local.find((r) => r.integrationDefinitionId === def.id);
-          const own = row?.computerRule ?? null;
-          const plugin: AccessPluginView = plugins.get(def.id) ?? {
-            pluginId: def.id,
-            name: def.name,
-            icon: null,
-            fromDevice: true,
-            revision,
-            sources: [],
-            tools: [],
-          };
-          plugin.tools ??= [];
-          const capable = computerUse.get(deviceId)?.includes("builtin-plugins-v1");
-          for (const op of capable ? (row?.builtinOperations ?? []) : []) {
-            const existing = plugin.tools.find((tool) => tool.name === op.name);
-            if (existing) {
-              if (op.effect === "write") existing.readOnly = false;
-              continue;
-            }
-            plugin.tools.push({
-              name: op.name,
-              title: op.title,
-              readOnly: op.effect === "read",
-            });
-          }
-          plugin.sources.push({
-            source,
-            name,
-            grantTarget: row ? { kind: "device-account", integrationConnectionId: row.id } : null,
-            own,
-            decision: thingDecision(ruled, platform, def.id, own),
-            tools: toolScopeOf(row?.computerAccess ?? "read-write", row?.computerTools),
-            needs: capable ? null : { title: builtinPluginUpdate(platform), detail: null },
-            agents: also(target),
-          });
-          plugins.set(def.id, plugin);
-        }
+        const facts = DeviceFactsSchema.safeParse(d.facts).data;
+        const features = (phone ? deviceFeatures : []).flatMap((kind) => {
+          if (!hasFeature(platform, kind) || !reaches({ kind, deviceId })) return [];
+          const row = local.find((r) => r.thing === kind);
+          const definition = getDeviceDefinition(deviceDefinition(kind, platform));
+          const operations =
+            definition && isComputerAppDefinition(definition) ? definition.config.operations : [];
+          const permission = deviceFeaturePermission[kind];
+          return [
+            {
+              kind,
+              own: row?.rule ?? null,
+              decision: thingDecision(
+                ruled,
+                platform,
+                deviceDefinition(kind, platform),
+                row?.rule ?? null,
+              ),
+              tools: toolScopeOf(row?.access ?? "read-write", row?.tools),
+              offers: operations.map(({ name, title, effect }) => ({
+                name,
+                title,
+                readOnly: effect === "read",
+              })),
+              system: (permission && facts?.permissions[permission]) ?? null,
+            },
+          ];
+        });
         const appsRule = deviceReachRule(ruled, "apps");
         const apps =
           !phone &&
@@ -166,7 +141,7 @@ export async function accessView(
                 runTasks: main || rules.kept.runTasks,
               }
             : null;
-        if (!apps && !files && !screen && !ids.length && !reaches(device)) continue;
+        if (!apps && !files && !features.length && !reaches(device)) continue;
         result.push({
           deviceId,
           name,
@@ -178,23 +153,16 @@ export async function accessView(
             Number(Boolean(apps?.own)) +
             Number(Boolean(files?.own)) +
             set.length +
-            Number(Boolean(screen?.own)) +
-            local.filter(
-              (r) =>
-                ids.includes(r.integrationDefinitionId ?? "") &&
-                (r.computerRule || r.computerTools || r.computerAccess === "read"),
-            ).length,
+            features.filter(({ own, tools }) => own || tools.kind !== "all").length,
           apps,
           files,
-          screen,
-          plugins: ids,
-          needs: null,
+          features,
           agents: also(device),
         });
       }
       return AccessViewSchema.parse({
         devices: result,
-        plugins: [...plugins.values(), ...(await pluginAccessView(tx, owner, grant))],
+        plugins: await pluginAccessView(tx, owner, grant, catalog),
       });
     });
 }

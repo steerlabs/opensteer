@@ -1,3 +1,4 @@
+import { fullDiskAccessMeans } from "@opensteer/client/host";
 import {
   devicePermissionFeature,
   devicePermissionLabel,
@@ -28,9 +29,8 @@ function stepsOf(permission: MacPermission): readonly DesktopPermissionGuideStep
     : ["add", "allow", "confirm"];
 }
 
-/** macOS keeps Messages behind Full Disk Access, which the app reading it is given by itself. */
 function isFullDiskAccess(permission: MacPermission): boolean {
-  return permission === "full-disk-access" || permission === "messages";
+  return permission === "full-disk-access";
 }
 
 interface Shown extends DesktopPermissionGuide {
@@ -164,7 +164,7 @@ export function PermissionGuidePage({ bridge }: { readonly bridge: PermissionGui
         <ul className="permission-guide__list">
           {permissions.map(({ on, permission: key }) => (
             <li className={on || key === permission ? undefined : "is-later"} key={key}>
-              {rowName(key)}
+              {guide.plugin ? devicePermissionLabel(key) : rowName(key)}
               {on ? (
                 <span className="permission-guide__on">
                   <Icon name="check" />
@@ -257,20 +257,25 @@ interface Instruction {
 
 /** The one thing to do now, and the thing to do it with. */
 function instruction(
-  { app, asksHowMuch, permission, step, stepped }: Shown,
+  { app, asksHowMuch, permission, plugin, step, stepped }: Shown,
   left: number,
 ): Instruction {
   // 27.3's two pages that ask how much to allow word their buttons apart.
   const bypass = isFullDiskAccess(permission);
   const modernReopen = asksHowMuch === true || stepped;
+  const opensteers = bypass && !plugin;
   switch (step) {
     case "drag":
       return { title: "Drag this icon into the list" };
     case "switch":
-      return { picture: pictures.switch, title: `Turn on ${app.name}` };
+      return {
+        ...(opensteers ? { detail: fullDiskAccessMeans } : {}),
+        picture: pictures.switch,
+        title: `Turn on ${app.name}`,
+      };
     case "open":
       return {
-        detail: "Then click + under the list.",
+        detail: `Then click + under the list.${opensteers ? ` ${fullDiskAccessMeans}` : ""}`,
         picture: pictures.open,
         title: `Click ${macPermissionPage(permission, true)}`,
       };
@@ -303,7 +308,7 @@ function instruction(
         ),
         title:
           left === 0
-            ? `${devicePermissionFeature(permission)} is on`
+            ? `${devicePermissionFeature(permission, plugin && app)} is on`
             : left === 1
               ? "One more to go"
               : `${left} more to go`,
@@ -311,7 +316,7 @@ function instruction(
     case "reopen":
       // Whatever macOS says, Full Disk Access reaches an app at once; quitting Opensteer would end
       // what its agents are doing.
-      return permission === "full-disk-access"
+      return opensteers
         ? {
             detail: "Opensteer can already use it.",
             picture: modernReopen ? asks.quitLater : asks.later,

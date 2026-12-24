@@ -4,8 +4,8 @@ import type { AgentPhoneEnrollment } from "./setup-agent-phone.js";
 /** What one mint asks the Host for. */
 export interface AgentPhoneEnrollmentRequest {
   readonly name: string;
-  /** The phone whose screen the helper becomes; absent for an older Home. */
-  readonly screen?: PhoneScreenEnrollment;
+  /** The phone whose screen the helper becomes. */
+  readonly screen: PhoneScreenEnrollment;
 }
 
 /** One mint request: the key it is sent under, and the only request that key ever carries. */

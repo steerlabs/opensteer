@@ -1,4 +1,17 @@
-import { MockAccess, mockAccessApps, mockAccessRequest, accessTask } from "./mock-access.js";
+import type { AccessDeviceView, ApprovedComputerApp } from "@opensteer/protocol";
+import { deviceThingId, deviceThingKey, type AccessDecision } from "@opensteer/core";
+import { mockAccessConnections } from "./mock-connected-agents.js";
+import { mockMacBookDeviceId, mockMainDeviceId } from "./mock-device-ids.js";
+import {
+  accessTask,
+  appInWords,
+  MockAccess,
+  mockAccessApps,
+  mockAccessRequests,
+  mockFilesRequest,
+  mockWholePluginRequest,
+  mockRuleRequest,
+} from "./mock-access.js";
 import { accessProposal } from "../access/requests.js";
 import { accessChangeTarget, type AccessSetCommand } from "@opensteer/protocol";
 import { commandRequestAnswers } from "@opensteer/core";
@@ -40,21 +53,9 @@ import {
 } from "../connections/connection-controller.js";
 import { classifyClientFailure } from "../connections/operation-error.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
-import {
-  DeviceComputerAppSetupRequestReaderSchema,
-  type DeviceComputerAppSetupRequest,
-} from "@opensteer/integration-core";
 import type { ClientCommandInput } from "../host/device-commands.js";
-import {
-  DeviceIntegrationConnectionSummarySchema,
-  type DeviceIntegrationConnectionSummary,
-} from "@opensteer/integration-core";
-import {
-  clientCommandSchema,
-  deviceAccessCommand,
-  type MachineAccessUpdateInput,
-} from "../host/device-commands.js";
-import { computerTargetId, deviceDriverKey } from "../host/device-projection.js";
+import { clientCommandSchema } from "../host/device-commands.js";
+import { deviceDriverKey } from "../host/device-projection.js";
 import {
   mockDeviceMachine,
   refreshMockPolicyCapabilities,
@@ -75,14 +76,12 @@ import {
   connectionModeRefusal,
   DeviceIdSchema,
   harnessRuntimeVersion,
-  isPhoneDisplayDefinitionId,
   noBrowserSessionId,
   runTerminationUnprovenCode,
   type DeviceId,
   type WorkOwner,
 } from "@opensteer/core";
 import {
-  DeviceMachineAccessUpdateCommandSchema,
   lastTabIcon,
   type IphoneScreenAttachCommand,
   type IphoneScreenDetachCommand,
@@ -105,7 +104,6 @@ import { AssetUrlStore } from "../host/asset-urls.js";
 import { ReferenceStore } from "../references/store.js";
 import { TranscriptFileController } from "../host/transcript-files.js";
 import { openWaitingMessageEditor } from "../host/waiting-message-editor.js";
-import { deviceAccess } from "@opensteer/protocol";
 import { hostsDeployment } from "../computers/computers.js";
 import { isPhoneMachine } from "../computers/devices-screen.js";
 import {
@@ -150,7 +148,7 @@ import type { WindowId } from "@opensteer/core";
 import { createTabsClient, type TabsClientPort } from "../host/tabs-client.js";
 import { TabViewers } from "../host/tab-viewers.js";
 import type { TabsClient } from "../host/tabs-contract.js";
-import { TabIdSchema, type RunnerId, type TabId, type TabTarget } from "@opensteer/core";
+import { TabIdSchema, type TabId, type TabTarget } from "@opensteer/core";
 import type {
   PluginCommand,
   PluginEngineStateView,
@@ -168,14 +166,6 @@ import {
   personalRemoteAdministrationChangedReason,
 } from "@opensteer/protocol";
 import { browserProfileHomeCommand } from "../host/browser-access.js";
-import {
-  mockDeviceAccessRequest,
-  mockDevicePlugins,
-  mockDeviceTasks,
-  mockLightsServerSetup,
-  mockTvPairingRequest,
-  type MockDevicePlugin,
-} from "./mock-devices.js";
 import {
   answeredQuestionPreviewBytes,
   answeredQuestionWithin,
@@ -228,7 +218,7 @@ import {
   type HomeSetupState,
   type HomeSuggestion,
 } from "../host/home-suggestions.js";
-import type { PersonShowMessage, PluginRow } from "@opensteer/protocol";
+import type { PersonShowMessage } from "@opensteer/protocol";
 import { RunPlaceStore } from "../host/run-place.js";
 import { compareTaskOrder } from "../host/task-entries.js";
 import { sharedDisplayStreams } from "../integrations/phone-display-stream.js";
@@ -246,7 +236,6 @@ import {
   AttachmentSchema,
   BrowserSurfaceIdSchema,
   DEFAULT_THREAD_ACCESS_MODE,
-  DeploymentIdSchema,
   MessageIdSchema,
   MessageAuthorSchema,
   MessageSchema,
@@ -318,16 +307,7 @@ import {
   type MessageRevisionView,
   threadInputEditLeaseMs,
 } from "@opensteer/core";
-import type {
-  ComputerAppIdentity,
-  ComputerAppSetupRequest,
-  IntegrationConnectionSummary,
-  IntegrationDefinitionSummary,
-  IntegrationGrant,
-} from "@opensteer/integration-core";
-import { createIntegrationId } from "@opensteer/integration-core/ids";
-import { SetComputerAppConnectionSchema } from "@opensteer/integration-core/computer-app-setup";
-import { type CreateIntegrationGrant } from "@opensteer/integration-core/models";
+import type { ComputerAppIdentity } from "@opensteer/integration-core";
 import type { PasswordSignInRequestResponse } from "@opensteer/protocol";
 import {
   AgentPhoneHostTargetSchema,
@@ -343,8 +323,6 @@ import {
   messageRevisionsPageSize,
   machineAccessPolicyDefault,
   deviceAllowed,
-  mainComputerPolicyRefusal,
-  isDevicePolicyCapability,
   previousReleaseEligibility,
   rpcSuccess,
   taskPageEntryView,
@@ -396,7 +374,6 @@ import type {
   HostClient,
   TranscriptFixtureSnapshot as PublicHostSnapshot,
   MachineAccessHistoryPage,
-  MachineAccessUpdateOutcome,
   MessageEntry,
   ReasoningEntry,
   ResolveRequestInput,
@@ -478,17 +455,10 @@ import { agentActing } from "../host/agent-live.js";
 import { mockComputerUseMessageId, mockComputerUseTurn } from "./mock-computer-use-transcript.js";
 import { MockComputerViews } from "./mock-computer-views.js";
 import {
-  createInitialIntegrationState,
   mockAgentPhoneRunnerId,
-  mockComputerAppInstallation,
-  mockComputerAppTools,
   mockComputerUseApps,
-  mockComputerUseDefinition,
-  mockIntegrationDefinitions,
-  mockIphoneAppDefinitions,
   mockMessagesRunnerId,
-  mockLocalServerInstallation,
-} from "./mock-integration-fixtures.js";
+} from "./mock-device-ids.js";
 import type { MediaSubscribeTarget } from "@opensteer/media";
 import { MockPhoneDisplaySocket } from "./mock-phone-display.js";
 import {
@@ -588,7 +558,6 @@ const mockComputerUseThreadId = "thr_00000000-0000-4000-8000-000000000001";
 export const mockReferenceFailureId = ThreadIdSchema.parse(mockComputerUseThreadId);
 const mockstorageThreadId = "thr_00000000-0000-4000-8000-000000000002";
 const mockComputerUseRequestId = RequestIdSchema.parse("req_0192f4a1-6666-4000-8000-000000000006");
-const mockComputerUseSetupRequestId = "0192f4a1-4444-4000-8000-000000000004";
 const mockComputerUseReason = "Put the architecture decisions into the Q4 planning sheet.";
 const mockComputerUseSession = ComputerUseSessionSummarySchema.parse({
   actionCount: 12,
@@ -639,39 +608,19 @@ const mockAgentPhoneSession = ComputerUseSessionSummarySchema.parse({
  * `pendingRequests`: a phone is asked for whole, so the Request names no app,
  * and its owner allows or declines it from any Opensteer app.
  */
-export const mockAgentPhoneAccessRequest = RequestSchema.parse({
-  callId: "mock-agent-phone-access",
-  cancellationReason: null,
-  createdAt: "2026-10-11T09:30:00.000Z",
+export const mockAgentPhoneAccessRequest = mockRuleRequest({
   id: "req_0192f4a1-7777-4000-8000-000000000007",
-  kind: "computer.app.access",
-  mode: "durable",
-  originatingOccurrenceId: null,
-  originatingRunId: "run_00000000-0000-4000-8000-000000000001",
-  originatingThreadId: mockComputerUseThreadId,
-
-  payload: {
-    access: "read-write",
-    app: null,
-    definitionId: "android-phone",
-    kind: "computer.app.access",
-    reason: "Check the order status in the delivery app.",
-    runnerId: mockAgentPhoneRunnerId,
-    setupRequestId: "0192f4a1-9999-4000-8000-000000000009",
-  },
-  presentation: {
-    detail:
-      "Check the order status in the delivery app. Pixel 7 — can see and control. Allow or decline from any Opensteer app.",
-    kind: "external",
-    subject: { id: "0192f4a1-9999-4000-8000-000000000009", kind: "computer-app-setup" },
-    title: "Wants to see and control Pixel 7",
-  },
+  at: "2026-10-11T09:30:00.000Z",
+  target: { kind: "screen", deviceId: DeviceIdSchema.parse(mockAgentPhoneRunnerId) },
+  what: "the screen on “Pixel 7”",
+  why: "Check the order status in the delivery app.",
+  alsoCovers: [],
   requestedBy: mockUserId,
-  requiredActor: "owner",
-  resolvedAt: null,
-  resolvedBy: null,
-  response: null,
-  status: "pending",
+  from: {
+    threadId: mockComputerUseThreadId,
+    runId: "run_00000000-0000-4000-8000-000000000001",
+    title: "Build the new architecture",
+  },
 });
 /**
  * Where the preview's Host says a phone reaches it, as the real Host builds
@@ -701,29 +650,6 @@ type ParsedCommandOf<Type extends HostApiCommand["type"]> = Extract<
   HostApiCommand,
   { readonly type: Type }
 >;
-type CommandOutputOf<Type extends HostApiCommandOutput["type"]> = Extract<
-  HostApiCommandOutput,
-  { readonly type: Type }
->;
-type RpcData<Name extends keyof HostApiClient> = Extract<
-  Awaited<ReturnType<HostApiClient[Name]>>,
-  { readonly ok: true }
->["data"];
-
-const DeclinedIntegrationAccessDecisionSchema = z.strictObject({
-  decision: z.literal("declined"),
-});
-const MainIntegrationAccessResponseSchema = z.strictObject({
-  kind: z.literal("external"),
-  value: z.discriminatedUnion("decision", [
-    DeclinedIntegrationAccessDecisionSchema,
-    z.strictObject({
-      connectionId: z.string().nullable(),
-      decision: z.literal("fulfilled"),
-    }),
-  ]),
-});
-
 function mockHumanAuthor(): MessageEntry["author"] {
   return {
     displayName: "Alex",
@@ -1777,24 +1703,10 @@ function mockEditable(item: PendingMockInput): boolean {
  */
 const mockMachines: readonly MachineSummary[] = [
   {
-    // The Mac this deployment runs on: it offers Messages and can read it.
+    // The Mac this deployment runs on.
     apps: [
       {
-        definitionId: "apple-messages",
-        operations: [
-          {
-            operation: "query_messages",
-            detail: "Ready to read",
-            remedy: null,
-            state: "ready",
-          },
-          { operation: "export_attachment", detail: "Ready to read", remedy: null, state: "ready" },
-          { operation: "send_message", detail: "Ready to read", remedy: null, state: "ready" },
-        ],
-      },
-      // Computer use reports through the same status entry, as the Runner's provider does.
-      {
-        definitionId: mockComputerUseDefinition.id,
+        definitionId: "macos-app",
         operations: [
           { operation: "observe", detail: null, remedy: null, state: "ready" },
           { operation: "act", detail: null, remedy: null, state: "ready" },
@@ -1806,6 +1718,7 @@ const mockMachines: readonly MachineSummary[] = [
       // The main computer of a Personal Deployment: the Deployment owns it and
       // it still has an owner, so "My agents" is a choice it can be set to.
       ownerReachAvailable: true,
+      preset: "allow",
       policy: machineAccessPolicyDefault,
       revision: 1,
     },
@@ -1814,7 +1727,6 @@ const mockMachines: readonly MachineSummary[] = [
     device: { form: "compact", platform: "macos" },
     enrollmentId: "ren_runner_local",
     expiresAt: null,
-    // Granted, so Messages here reads Ready; the MacBook below previews the grant still to give.
     // Computer use is set up, approves any app automatically, and is in use.
     computerUse: {
       displayStreamSupported: true,
@@ -1843,33 +1755,10 @@ const mockMachines: readonly MachineSummary[] = [
     runtimeVersion: null,
   },
   {
-    // A Mac offering Messages that macOS has not let Opensteer read yet.
+    // The person's laptop, which asks first and shares one folder.
     apps: [
       {
-        definitionId: "apple-messages",
-        operations: [
-          {
-            operation: "query_messages",
-            detail: "Messages is off on this Mac.",
-            remedy: "full-disk-access",
-            state: "permission-required",
-          },
-          {
-            operation: "export_attachment",
-            detail: "Messages is off on this Mac.",
-            remedy: "full-disk-access",
-            state: "permission-required",
-          },
-          {
-            operation: "send_message",
-            detail: "Messages is off on this Mac.",
-            remedy: "full-disk-access",
-            state: "permission-required",
-          },
-        ],
-      },
-      {
-        definitionId: mockComputerUseDefinition.id,
+        definitionId: "macos-app",
         operations: ["observe", "act"].map((operation) => ({
           operation,
           detail: "Computer Use is off on this Mac.",
@@ -1881,8 +1770,9 @@ const mockMachines: readonly MachineSummary[] = [
     access: {
       activeSessions: [],
       ownerReachAvailable: true,
+      preset: "ask",
       policy: {
-        apps: false,
+        apps: true,
         commands: false,
         forwarding: false,
         reach: "owner",
@@ -1895,7 +1785,6 @@ const mockMachines: readonly MachineSummary[] = [
     device: { form: "laptop", platform: "macos" },
     enrollmentId: "ren_runner_laptop",
     expiresAt: null,
-    // The grant macOS has not given yet, which is why Messages cannot be read.
     // Computer use is halfway set up: Screen Recording on, Accessibility not yet.
     computerUse: {
       displayStreamSupported: false,
@@ -1923,13 +1812,12 @@ const mockMachines: readonly MachineSummary[] = [
     runtimeVersion: null,
   },
   {
-    // A Mac with Messages on that is asleep. `apps` is null because a computer
-    // that is away reports nothing, so the row reads the connection alone and
-    // says the change waits rather than claiming the app is broken.
+    // A Mac that is asleep, which reports nothing until it wakes.
     apps: null,
     access: {
       activeSessions: [],
       ownerReachAvailable: true,
+      preset: "allow",
       policy: machineAccessPolicyDefault,
       revision: 2,
     },
@@ -1971,6 +1859,7 @@ const mockMachines: readonly MachineSummary[] = [
     access: {
       activeSessions: [],
       ownerReachAvailable: true,
+      preset: "allow",
       revision: 1,
       policy: {
         apps: true,
@@ -2014,6 +1903,7 @@ const mockMachines: readonly MachineSummary[] = [
     access: {
       activeSessions: [],
       ownerReachAvailable: false,
+      preset: "allow",
       policy: machineAccessPolicyDefault,
       revision: 1,
     },
@@ -2067,10 +1957,7 @@ export interface MockHostClientOptions {
    */
   readonly phoneLayout?: "elsewhere";
 
-  agentPlugins?: { id: string; name: string }[];
   memoryPasses?: "active" | "off" | "waiting-for-model";
-  /** `seeded`: devices reached through agent-made plugins, with their setup tasks. */
-  devices?: "seeded" | "absent";
   iphoneScreen?: MockIphoneScreenState | "absent";
   iphoneScreenHolding?: boolean;
   readonly browserPreferencesStorage?: BrowserPreferencesStorage;
@@ -2083,13 +1970,13 @@ export interface MockHostClientOptions {
   /** `none`: no account could run background work; `invalid`: settings.json has an error. */
   automaticModels?: "seeded" | "edited" | "excluded" | "invalid" | "none";
   automaticModelsAvailable?: boolean;
-  /** true opens the permissions scene. Other preview scenes keep their own devices and agents. */
-  accessRulesAvailable?: boolean;
-  /** With access rules, 21 more plugins on the MacBook. */
-  manyPlugins?: boolean;
-  /** false: a Home from before one phone was one device. */
-  unifiedPhonesAvailable?: boolean;
-  pluginAccountAccessAvailable?: boolean;
+  /**
+   * `seeded`: two connected agents, and what each asks to use. `files`: the task asks for a
+   * computer's files instead, which changes something else too; `plugin`, for a whole plugin.
+   */
+  accessAsks?: "seeded" | "files" | "plugin";
+  /** Apps a computer's agents may use without asking, beside the ones the preview starts with. */
+  allowedApps?: { readonly deviceId: string; readonly apps: readonly ComputerAppIdentity[] };
   modelAccessAvailable?: boolean;
   places?: "seeded" | "absent";
 
@@ -2129,10 +2016,6 @@ export interface MockHostClientOptions {
    * its starting page shows and when it arrived; `arriveSignIn` adds one later.
    */
   pendingSignIns?: readonly MockPendingSignIn[];
-  /** More apps approved for agents, listed after the computers' own (`integration.computer.apps.approved`). */
-  approvedComputerApps?: readonly import("@opensteer/protocol").ApprovedComputerApp[];
-  /** Whether the connection reads report grants support. Defaults to true. */
-  grantsAvailable?: boolean;
   /** Messaging accounts and connected agents can't be read, as on an unreachable Home. */
   unreadable?: boolean;
   /** The Opensteer website this Home names, where Account billing happens; none by default. */
@@ -2404,7 +2287,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
             client.agentActivity({ connectionId: connection.id }).operations[0] ?? null,
         }));
       const connections = listed(input.includeRevoked === true);
-      if (!client.grantsAvailable) return rpcSuccess({ connections });
       const activeIds = new Set(connections.map((connection) => connection.id));
       return rpcSuccess({
         connections,
@@ -2415,10 +2297,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       rpcSuccess({ authorizations: client.pendingSignIns() }),
     "connections.authorization.get": async ({ requestId }) => {
       try {
-        return rpcSuccess({
-          ...client.connectionConsent(requestId),
-          ...(client.grantsAvailable ? { grantsAvailable: true as const } : {}),
-        });
+        return rpcSuccess(client.connectionConsent(requestId));
       } catch (error) {
         return mockRefusal(error);
       }
@@ -2833,20 +2712,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       if (client.unreadable) throw new Error("The preview Home can't be reached.");
       return rpcSuccess(hostApi["channels.get"].success.parse(await client.loadChannels()));
     },
-    "plugins.overview.get": async () => {
-      const deploymentId = DeploymentIdSchema.parse(client.getSnapshot().deploymentId!);
-      const overview = client.settings.overview(deploymentId);
-      return rpcSuccess({ ...overview, rows: overview.rows.map(listedMockRow) });
-    },
-    "devices.overview.get": async () => {
-      const otherDevices = client.otherDevices();
-      return rpcSuccess(
-        hostApi["devices.overview.get"].success.parse({
-          ...client.settings.devices,
-          ...(otherDevices.length ? { otherDevices } : {}),
-        }),
-      );
-    },
+    "skills.list": async () => rpcSuccess({ skills: client.settings.skills() }),
     "commands.dispatch": (command) =>
       client
         .executeCommandOnce(command)
@@ -2879,10 +2745,6 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "voice.say": async () => mockVoiceEnded("This voice call is over.", "voice-ended"),
     "voice.stop": async () => rpcSuccess({}),
     ...client.enginePlugins.signInReads(),
-    "integration.grants.list": async () =>
-      rpcSuccess({
-        grants: await client.loadIntegrationGrants(client.getSnapshot().deploymentId!),
-      }),
     "computer.app.windows": async (input) => {
       try {
         return rpcSuccess({
@@ -2892,42 +2754,14 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         return mockRefusal(error);
       }
     },
-    "integration.computer.apps.approved": async () => {
-      try {
-        return rpcSuccess({
-          apps: [...(client.computerViews?.approved() ?? []), ...client.approvedComputerApps],
-        });
-      } catch (error) {
-        return mockRefusal(error);
-      }
-    },
-    "integration.computer.apps.installed": async (input) => {
+    "computer.apps.approved": async () => rpcSuccess({ apps: client.allowedApps() }),
+    "computer.apps.installed": async (input) => {
       try {
         return rpcSuccess(client.listInstalledComputerApps(input));
       } catch (error) {
         return mockRefusal(error);
       }
     },
-    "integration.computer.policy.get": async (input) =>
-      rpcSuccess({ appApproval: client.computerUseAppApproval(input.runnerId) }),
-    "integration.computer.setup.review": async ({ setupRequestId }) =>
-      rpcSuccess(client.reviewComputerAppSetup(setupRequestId)),
-    "integration.computer.setup.list": async () =>
-      rpcSuccess(
-        hostApi["integration.computer.setup.list"].success.parse({
-          requests: client.listComputerAppSetupRequests(),
-        }),
-      ),
-    "integration.platform.get": async () =>
-      rpcSuccess(
-        hostApi["integration.platform.get"].success.parse(await client.loadIntegrationPlatform()),
-      ),
-    "integrations.get": async () =>
-      rpcSuccess(
-        hostApi["integrations.get"].success.parse(
-          await client.loadIntegrations(),
-        ) as RpcData<"integrations.get">,
-      ),
     // The preview keeps no durable session history to page back through.
     "machine.access.history": async () => rpcSuccess({ nextCursor: null, sessions: [] }),
     // A computer's placed tasks are counted in this read, from the tasks the preview holds.
@@ -3363,13 +3197,6 @@ async function executeMockCommand(
         message: "Request changed; read it again before answering",
       });
   }
-  if (
-    command.type === "plugins.remove" &&
-    !client.enginePlugins.find(command.pluginId) &&
-    client.removeDevicePlugin(command.pluginId)
-  ) {
-    return rpcSuccess({ type: command.type });
-  }
   if (command.type === "ui.activate" && command.platform === "mobile") {
     try {
       return rpcSuccess({
@@ -3389,13 +3216,8 @@ async function executeMockCommand(
   if (isMockSignInCommand(command))
     return rpcSuccess(await client.enginePlugins.signInCommand(command));
   switch (command.type) {
-    case "settings.plugin.enabled.set":
-      return rpcSuccess(
-        client.settings.mutate(
-          DeploymentIdSchema.parse(client.getSnapshot().deploymentId!),
-          command,
-        ),
-      );
+    case "skill.enabled.set":
+      return rpcSuccess(client.settings.setSkill(command));
     case "attachment.upload.create":
       return rpcSuccess({ type: command.type, attachment: client.createAttachment(command) });
     case "attachment.upload.discard":
@@ -3788,13 +3610,11 @@ async function executeMockCommand(
         deviceId: client.detachPhoneScreen(command.deviceId),
       });
     case "access.set":
-      if (!client.access) return unsupportedMockRpc();
       return rpcSuccess(client.saveAccess(command));
     case "request.command.approve": {
       const request = client.referenceRequest(command.requestId);
       const goal = request?.command && accessProposal(request.command);
-      if (!client.access || !request || request.status !== "pending" || !goal)
-        return unsupportedMockRpc();
+      if (!request || request.status !== "pending" || !goal) return unsupportedMockRpc();
       const result = client.saveAccess(goal, request.id);
       return rpcSuccess({
         type: command.type,
@@ -3816,20 +3636,9 @@ async function executeMockCommand(
     case "machine.notice.dismiss":
       await client.dismissDeviceConnectedNotice(command.machineId);
       return rpcSuccess({ type: command.type });
-    case "machine.access.update": {
-      const revision = await client.updateMachineAccess(
-        "deviceId" in command
-          ? DeviceMachineAccessUpdateCommandSchema.parse(command).deviceId
-          : command.runnerId,
-        command.policy,
-        command.expectedRevision,
-      );
-      return rpcSuccess(
-        revision === null
-          ? { outcome: "conflict" as const, type: command.type }
-          : { outcome: "updated" as const, revision, type: command.type },
-      );
-    }
+    case "machine.keepAwake.set":
+      client.setKeepAwake(command.deviceId, command.on);
+      return rpcSuccess({ type: command.type });
     // The preview never opens a session, so there is never one to stop.
     case "machine.access.session.stop":
       return rpcSuccess({ ended: false, type: command.type });
@@ -3962,45 +3771,8 @@ async function executeMockCommand(
         state: await client.retireRunnerEnrollment(command.enrollmentId),
         type: command.type,
       });
-    case "integration.grant.create":
-      return rpcSuccess({
-        grant: await client.createIntegrationGrant(command.input),
-        type: command.type,
-      });
-    case "integration.disconnect":
-      return rpcSuccess({
-        ...(await client.disconnectIntegration(command.connectionId)),
-        type: command.type,
-      });
-    case "integration.computer.setup.request":
-      if ("deviceId" in command.input) return client.executeCommandOnce(command);
-      return rpcSuccess({
-        type: command.type,
-        request: client.requestComputerAppSetup(command.input),
-      });
-    case "integration.computer.setup.cancel":
-      client.cancelComputerAppSetup(command.requestId);
-      return rpcSuccess({ type: command.type });
-    case "integration.computer.session.stop":
+    case "computer.session.stop":
       await client.stopComputerUseSession(command.sessionId);
-      return rpcSuccess({ type: command.type });
-    case "integration.computer.setup.set":
-      if ("deviceId" in command.input) return client.executeCommandOnce(command);
-      return rpcSuccess({
-        connection: await client.setComputerAppConnection(command.input),
-        type: command.type,
-      });
-    case "integration.computer.setup.respond":
-      await client.respondComputerAppSetup(command.setupRequestId, command.decision);
-      return rpcSuccess({ type: command.type });
-    case "integration.computer.policy.set":
-      await client.setComputerUsePolicy(command.input.runnerId);
-      return rpcSuccess({ appApproval: "ask", type: command.type });
-    case "integration.computer.app.block":
-      await client.blockComputerApp(command.connectionId);
-      return rpcSuccess({ type: command.type });
-    case "integration.grant.revoke":
-      await client.revokeIntegrationGrant(client.getSnapshot().deploymentId!, command.grantId);
       return rpcSuccess({ type: command.type });
     case "channel.connection.create":
       return client
@@ -4020,7 +3792,9 @@ async function executeMockCommand(
         return mockRefusal(error);
       }
     case "channel.connection.computer.create":
-      return mockRefusal(client.computerChannelRefusal(command.provider));
+      return client
+        .createComputerChannel(command.provider, command.runnerId)
+        .then((created) => rpcSuccess({ ...created, type: command.type }), mockRefusal);
     case "channel.me.link": {
       // A preview shows the code the person would send; the mock Host links nobody. An account
       // that is gone is said to be gone, in the Home's words.
@@ -4468,18 +4242,6 @@ function mockBootstrap(
   };
 }
 
-/** An exact request the authenticated owner answers through the Host. */
-const MockMacAnswerSchema = z.discriminatedUnion("kind", [
-  SetComputerAppConnectionSchema.extend({ setupRequestId: z.string().uuid() }),
-  z.strictObject({
-    appApproval: z.literal("automatic"),
-    setupRequestId: z.string().uuid(),
-    kind: z.literal("policy"),
-    runnerId: RunnerIdSchema,
-  }),
-]);
-type MockMacAnswer = z.output<typeof MockMacAnswerSchema>;
-
 type MockHistoryWindow = {
   readonly ids: ReadonlySet<string>;
   readonly before: import("@opensteer/protocol/transcript").TranscriptOrderCursor | null;
@@ -4686,8 +4448,6 @@ export class MockHostClient implements HostClient {
   readonly automaticModelsAvailable: () => boolean;
   readonly getAccess = getAccess.bind(this);
   readonly setAccess = setAccess.bind(this);
-  readonly accessRulesAvailable = () => this.#state.access !== null;
-  readonly pluginAccountAccessAvailable: () => boolean;
   readonly modelAccessAvailable: () => boolean;
   readonly browserPasskeys = new BrowserPasskeys();
   readonly browserHistory: BrowserHistoryClient;
@@ -4761,7 +4521,6 @@ export class MockHostClient implements HostClient {
     this.#lifecycle = options.lifecycle ?? null;
     this.#state = new MockHostState(options);
     this.automaticModelsAvailable = () => options.automaticModelsAvailable !== false;
-    this.pluginAccountAccessAvailable = () => options.pluginAccountAccessAvailable !== false;
     this.modelAccessAvailable = () => options.modelAccessAvailable !== false;
     this.browserPreferences = new BrowserPreferences(options.browserPreferencesStorage);
     this.browserHistory = new BrowserHistoryClient({
@@ -4807,7 +4566,7 @@ export class MockHostClient implements HostClient {
           ...snapshot,
           browserSessions: this.#state.getSnapshot().browserSessions,
         }),
-      () => this.#state.computerConnections(),
+      () => this.#state.allowedApps(),
       options.now ?? (() => new Date()),
     );
     this.#state.computerViews = this.#ownerViews;
@@ -6653,17 +6412,6 @@ export class MockHostClient implements HostClient {
     this.#state.setIphoneScreenState(state, holding);
   }
 
-  async updateMachineAccess(input: MachineAccessUpdateInput): Promise<MachineAccessUpdateOutcome> {
-    const command = deviceAccessCommand(input, `mock-machine-access:${crypto.randomUUID()}`);
-    const result = await this.dispatch(command);
-    if (result.type !== "machine.access.update") {
-      throw new Error("Access settings command mismatch.");
-    }
-    if (result.outcome === "conflict") return { outcome: "conflict" };
-    await this.refresh();
-    return { outcome: "updated", revision: result.revision };
-  }
-
   /** For journeys: a negotiated Runtime's navigation facts, through the session and catalog projections. */
   setBrowserNavigation(
     sessionId: string,
@@ -6832,21 +6580,39 @@ function mockAutomaticModelsView(state: MockHostState): AutomaticModelsView {
     deep: inUse("deep"),
   });
 }
-interface MockPlugin {
-  id: string;
-  name: string;
-  scope: "deployment" | "folder";
-  source: { directory?: string; folderDirectory?: string };
-  currentVersionId: string;
-  versions: {
-    id: string;
-    digest: string;
-    manifest: { name: string; version?: string; description?: string; skills: unknown[] };
-  }[];
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
+/** A phone as its row says it while this is what agents may do with its screen. */
+function withScreenRule(
+  machine: MachineSummary,
+  decision: AccessDecision | undefined,
+): MachineSummary {
+  const display = machine.phoneDisplay;
+  if (!display || !decision) return machine;
+  const control =
+    display.view.state !== "ready" || decision === "allow"
+      ? display.view
+      : decision === "ask"
+        ? { state: "unavailable" as const, reason: { kind: "approval-required" as const } }
+        : { state: "disabled" as const, reason: { kind: "access-off" as const } };
+  const allowed = decision === "allow";
+  return {
+    ...machine,
+    capabilities: withMockCapability(machine.capabilities, "apps", {
+      allowed,
+      revocable: allowed,
+      ...control,
+    }),
+    phoneDisplay: { ...display, control },
+    // Agents lose a screen they may no longer use, and the task holding it.
+    computerUse:
+      allowed || !machine.computerUse
+        ? machine.computerUse
+        : {
+            ...machine.computerUse,
+            sessions: machine.computerUse.sessions.filter((session) => !session.display),
+          },
+  };
 }
+
 class MockHostState {
   onReferenceEvent: ((event: AgentEvent) => void) | undefined;
   nodeEvents: readonly import("@opensteer/core").AgentEventView[] = [];
@@ -6967,10 +6733,7 @@ class MockHostState {
       catalog.addNative({
         tabId,
         kind: "plugin",
-        computerId:
-          plugin.server?.installations?.[0]?.deviceId ??
-          plugin.server?.computerId ??
-          mockMessagesRunnerId,
+        computerId: plugin.server?.installations[0]?.deviceId ?? mockMessagesRunnerId,
         title: plugin.name,
         pluginId: plugin.id,
         openedBy: "person",
@@ -7002,14 +6765,12 @@ class MockHostState {
         createdAt: this.now().toISOString(),
       });
     else {
-      const approved = this.computerViews
-        ?.approved()
-        .find(
-          (app) =>
-            app.machineId === target.computerId &&
-            app.target.kind === "app" &&
-            ("bundleId" in target ? app.target.app.bundleId === target.bundleId : true),
-        );
+      const approved = this.allowedApps().find(
+        (app) =>
+          app.machineId === target.computerId &&
+          app.target.kind === "app" &&
+          ("bundleId" in target ? app.target.app.bundleId === target.bundleId : true),
+      );
       if (!approved || approved.target.kind !== "app")
         throw new HostClientRequestError({
           code: "access_denied",
@@ -7113,7 +6874,6 @@ class MockHostState {
   agentHomeSettings: AgentHomeSettings = {};
   agentHomeSettingsFile: AgentHomeSettingsFileView = { status: "missing" };
   readonly automaticModels: NonNullable<MockHostClientOptions["automaticModels"]>;
-  readonly grantsAvailable: boolean;
   readonly unreadable: boolean;
   private connections: import("@opensteer/protocol").AgentConnection[];
   private channels: import("@opensteer/channel-core").ChannelDashboard | null;
@@ -7121,7 +6881,6 @@ class MockHostState {
   /** The tokens each account was added or last replaced with, as its provider checks them. */
   readonly #channelTokens = new Map<string, Readonly<Record<string, string>>>();
   private pendingConnectionConsent: import("@opensteer/protocol").AgentConnectionConsent | null;
-  readonly approvedComputerApps: readonly import("@opensteer/protocol").ApprovedComputerApp[];
   private connectionDecision: { requestId: string; fingerprint: string } | null = null;
   /** Every waiting sign-in by request id: its code, arrival and wrong tries, as the Home keeps. */
   readonly #signIns = new Map<
@@ -7362,9 +7121,9 @@ class MockHostState {
           label: outsideName(command.decision.label, 120) || consent.clientName,
           clientName: consent.clientName,
           accessMode: command.decision.accessMode,
-          grant: command.decision.grant ?? { scope: "everything" },
+          grant: command.decision.grant,
           grantRevision: 1,
-          consentVersion: command.decision.grant ? 2 : 1,
+          consentVersion: 2,
           client: { fingerprint: null, redirectOrigin: new URL(consent.redirectUri).origin },
           state: "active",
           lastActionUncertain: false,
@@ -7590,18 +7349,42 @@ class MockHostState {
         (row.state !== "stopped" && row.state !== "expired"),
     );
   }
-  readonly settings = new MockSettingsFixtures(
-    () => this.emit(),
-    () => ({
-      devices: this.snapshot.machines.filter(
-        (machine) =>
-          machine.ownership !== "deployment" || machine.allowedModules.includes("agents"),
-      ),
-    }),
-  );
-  readonly access: MockAccess | null;
+  readonly settings = new MockSettingsFixtures(() => this.emit());
+  readonly access: MockAccess;
+  /** The apps and phone screens agents may use, which the person can open and watch too. */
+  allowedApps(): ApprovedComputerApp[] {
+    return this.snapshot.machines.flatMap(({ id }): ApprovedComputerApp[] => {
+      const device = this.access.device(id);
+      if (!device || device.access === "none") return [];
+      const { deviceId, name, features } = device;
+      const apps = (device.apps?.set ?? []).flatMap(({ app, rule }): ApprovedComputerApp[] =>
+        rule === "allow" && "bundleId" in app
+          ? [
+              {
+                thingId: deviceThingId(deviceId, deviceThingKey(app)),
+                machineId: deviceId,
+                target: { kind: "app", app },
+                name: app.displayName,
+                iconPng: null,
+              },
+            ]
+          : [],
+      );
+      return features.some(({ kind, decision }) => kind === "screen" && decision === "allow")
+        ? [
+            ...apps,
+            {
+              thingId: deviceThingId(deviceId, "screen"),
+              machineId: deviceId,
+              target: { kind: "phone", display: "main" },
+              name,
+              iconPng: null,
+            },
+          ]
+        : apps;
+    });
+  }
   saveAccess(input: Pick<AccessSetCommand, "change" | "expectedRevision">, approved?: string) {
-    if (!this.access) throw mockConflict("Access settings aren't available.");
     const saved = this.access.set(input);
     if (saved.outcome === "saved") {
       for (const request of [
@@ -7610,8 +7393,12 @@ class MockHostState {
       ]) {
         const part = request.command;
         const goal = part && accessProposal(part);
-        if (!goal || !part || this.access.decision(accessChangeTarget(goal.change)) !== "allow")
+        const decision = goal && this.access.decision(accessChangeTarget(goal.change));
+        if (!part || !decision || decision === "ask") continue;
+        if (decision !== "allow") {
+          this.#closeRefusedRequest(request);
           continue;
+        }
         const answered = { ...request, command: { ...part, outcome: { status: "done" as const } } };
         const response: RequestResponse =
           approved === request.id
@@ -7656,49 +7443,8 @@ class MockHostState {
         decision.requirement === target.requirement &&
         decision.scope === target.scope
       )
-        this.settleComputerAppAccess(request, "fulfilled");
+        this.settleRequest(request, "fulfilled");
     }
-  }
-  private readonly plugins: MockPlugin[] = [];
-  private readonly devicePlugins: MockDevicePlugin[] = [];
-  /** A device plugin's declaration and setup task, as the Host derives them from its records. */
-  pluginDevice(pluginId: string) {
-    const device = this.devicePlugins.find(({ id }) => id === pluginId);
-    return device
-      ? { device: { kind: device.kind, name: device.name }, setupThreadId: device.setupThreadId }
-      : null;
-  }
-  otherDevices() {
-    return this.devicePlugins
-      .filter((device) => this.plugins.some(({ id }) => id === device.id))
-      .map((device) => {
-        const machine = this.snapshot.machines.find(({ id }) => id === device.runnerId);
-        return {
-          pluginId: device.id,
-          name: device.name,
-          kind: device.kind,
-          computer: machine ? { id: machine.id, name: machine.name, status: machine.status } : null,
-          issue: device.issue,
-          setupThreadId: device.setupThreadId,
-        };
-      });
-  }
-  async listPlugins(_deploymentId?: string): Promise<Record<string, unknown>[]> {
-    return this.plugins.map((plugin) => ({ ...plugin, servers: [] }));
-  }
-  removeDevicePlugin(pluginId: string): boolean {
-    const removed = this.integrations.installations.filter(
-      ({ installation }) => installation.pluginId === pluginId,
-    );
-    const index = this.plugins.findIndex((plugin) => plugin.id === pluginId);
-    if (index < 0 && removed.length === 0) return false;
-    if (index >= 0) this.plugins.splice(index, 1);
-    this.integrations.installations = this.integrations.installations.filter(
-      (entry) => !removed.includes(entry),
-    );
-    this.tabCatalog.removePlugin(pluginId);
-    this.pluginsChanged({ pluginIds: [pluginId], viewPluginIds: [pluginId] });
-    return true;
   }
   readonly remoteAdministrationListeners = new Set<() => void>();
   readonly connectionsListeners = new Set<() => void>();
@@ -7723,9 +7469,6 @@ class MockHostState {
   readonly runPlaces = new RunPlaceStore();
   readonly searchSuggestionRequests: { readonly query: string; readonly at: number }[] = [];
   computerViews: MockComputerViews | undefined;
-  computerConnections() {
-    return [...this.integrations.connections, ...this.#screenConnections.values()];
-  }
   places: MockPlaceWorld | null = null;
   readonly #threadState = new ThreadStateProjection();
   readonly #provisionalTitles = new Set<string>();
@@ -8252,7 +7995,6 @@ class MockHostState {
         });
     }
   }
-  private readonly computerAppSetupRequests = new Map<string, DeviceComputerAppSetupRequest>();
   private readonly referenceRequests = new Map<string, Request>();
   referenceRequest(requestId: string): Request | undefined {
     return (
@@ -8293,7 +8035,6 @@ class MockHostState {
 
   private readonly activeRuns = new Map<string, ActiveMockRun>();
   /** Runs a person stopped: as on the Host, their end is never news. */
-  private readonly integrations = createInitialIntegrationState(mockUserId);
   readonly chrome: MockChromeSignIns;
   private readonly nextRunOrdinals = new Map<string, number>();
   /** Queued messages per Thread in send order; a Run's seed is never here. */
@@ -8371,11 +8112,6 @@ class MockHostState {
           : mockDeviceMachine(machine),
       );
 
-      if (this.access)
-        machines = machines.map((machine) => ({
-          ...machine,
-          name: this.access!.deviceName(machine.id) ?? machine.name,
-        }));
       this.#deviceViews.set(published.machines, machines);
     }
     this.#published = { ...published, machines, tabs: this.tabCatalog.store };
@@ -8389,15 +8125,18 @@ class MockHostState {
       accountLinked: (target) => this.settlePluginAccount(target),
       onPluginRemoved: (pluginId) => {
         this.tabCatalog.removePlugin(pluginId);
-        const index = this.plugins.findIndex((plugin) => plugin.id === pluginId);
-        if (index >= 0) this.plugins.splice(index, 1);
-        this.integrations.installations = this.integrations.installations.filter(
-          ({ installation }) => installation.pluginId !== pluginId,
-        );
+      },
+      device: (deviceId) => {
+        const machine = this.snapshot.machines.find(({ id }) => id === deviceId);
+        const rules = this.access.device(deviceId);
+        return machine && rules
+          ? { name: machine.name, online: machine.status === "online", access: rules.access }
+          : undefined;
       },
       ...(options.plugins ? { scenario: options.plugins } : {}),
       suggestions: options.suggestions,
       elsewhere: options.phoneLayout === "elsewhere",
+      ...(options.latencyMs === 0 ? { engineStartMs: 0 } : {}),
     });
     this.phoneInterface = new MockPhoneInterface(
       () => this.resourceChanged("settings"),
@@ -8436,19 +8175,15 @@ class MockHostState {
           message: "Expected double-quoted property name",
         },
       };
-    this.access = options.accessRulesAvailable
-      ? new MockAccess({ manyPlugins: options.manyPlugins === true })
-      : null;
-    if (this.access && options.plugins === undefined)
-      this.enginePlugins.seedAccessPlugins(this.access.read([]).plugins);
-    const seedAccess =
-      !!this.access &&
-      options.world !== "first-run" &&
-      options.connections === undefined &&
-      options.grantsAvailable !== false;
+    this.access = new MockAccess({
+      machines: () => this.snapshot.machines,
+      plugins: this.enginePlugins,
+      saved: (device) => this.#saveDevice(device),
+    });
+    const seedAsks = options.accessAsks !== undefined;
     this.connections = [
       ...(options.connections ??
-        (seedAccess ? this.access!.connections(options.now?.() ?? new Date()) : [])),
+        (seedAsks ? mockAccessConnections(options.now?.() ?? new Date()) : [])),
     ];
     this.channels = options.channels ?? null;
     // The preview reaches the same stand-in provider the parity script compares, unless a test
@@ -8458,23 +8193,7 @@ class MockHostState {
       this.#channelTokens.set(connectionId, tokens);
     // The Home cleans a client's name where it registers; the preview's consent is that answer.
     this.pendingConnectionConsent = mockConsent(options.connectionConsent);
-    this.approvedComputerApps = options.approvedComputerApps ?? [];
     this.#consentChange = mockConsent(options.connectionConsentChange);
-    for (const p of options.agentPlugins ?? []) {
-      const id = crypto.randomUUID();
-      const at = new Date(0).toISOString();
-      this.plugins.push({
-        id: p.id,
-        name: p.name,
-        scope: "folder",
-        source: { folderDirectory: `plugins/${p.name}` },
-        currentVersionId: id,
-        versions: [{ id, digest: id, manifest: { name: p.name, skills: [{}] } }],
-        enabled: true,
-        createdAt: at,
-        updatedAt: at,
-      });
-    }
     this.sessions = [
       ...(options.sessions ?? [
         {
@@ -8507,7 +8226,6 @@ class MockHostState {
         })),
       ]),
     ];
-    this.grantsAvailable = options.grantsAvailable ?? true;
     this.unreadable = options.unreadable === true;
     this.latencyMs = options.latencyMs ?? 420;
     this.replies = options.replies ?? "scripted";
@@ -8588,9 +8306,12 @@ class MockHostState {
       };
     const firstRun = options.world === "first-run";
     this.snapshot = firstRun ? firstRunWorld(initial) : initial;
-    // An older Home, whose Android screen control is a phone of its own.
-    if (options.unifiedPhonesAvailable === false)
-      this.snapshot = { ...this.snapshot, unifiedPhonesAvailable: false };
+    this.access.allowApps(mockMainDeviceId, [
+      mockComputerUseApps.notes,
+      mockComputerUseApps.calendar,
+    ]);
+    if (options.allowedApps)
+      this.access.allowApps(options.allowedApps.deviceId, options.allowedApps.apps);
     this.applyAutomaticEligibility();
     for (const thread of this.snapshot.threads) {
       if (thread.icon === null && thread.purpose === "task") this.#provisionalIcons.add(thread.id);
@@ -8661,35 +8382,21 @@ class MockHostState {
         });
       }
     }
-    // The setup request behind the seeded Numbers Request, dated from this
-    // client's clock so it is pending for as long as a real one would be.
-    if (!firstRun)
-      this.computerAppSetupRequests.set(mockComputerUseSetupRequestId, {
-        access: "read-write",
-        app: mockComputerUseApps.numbers,
-        createdAt: this.now().toISOString(),
-        definitionDigest: "mock-definition",
-        definitionId: mockComputerUseDefinition.id,
-        deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
-        expiresAt: new Date(this.now().getTime() + 7 * 86400000).toISOString(),
-        id: mockComputerUseSetupRequestId,
-        kind: "app",
-        ownerUserId: mockUserId,
-        policyAppApproval: null,
-        reason: mockComputerUseReason,
-        deviceId: DeviceIdSchema.parse(mockMessagesRunnerId),
-        server: null,
-        threadId: ThreadIdSchema.parse(mockComputerUseThreadId),
-        threadTitle: "Build the new architecture",
-      });
     const pendingRequests = [...(options.pendingRequests ?? [])];
-    if (seedAccess && options.pendingRequests === undefined) {
+    if (seedAsks && options.pendingRequests === undefined) {
       const now = this.now();
-      pendingRequests.push(mockAccessRequest(this.connections[0]!, now));
       const template = this.snapshot.threads[0];
       if (template) {
-        this.access!.set({ change: { ...accessTask.target, rule: "ask" } });
-        pendingRequests.push(mockAccessRequest(this.connections[0]!, now, true));
+        this.enginePlugins.setAccess({ ...accessTask.refusal.target, rule: "refuse" });
+        const [byAgent, byTask] = mockAccessRequests(this.connections[0]!, now);
+        if (options.accessAsks === "files") {
+          this.access.set({
+            change: { kind: "files", deviceId: mockMacBookDeviceId, rule: null, folders: [] },
+          });
+          pendingRequests.push(byAgent!, mockFilesRequest(this.connections[0]!, now));
+        } else if (options.accessAsks === "plugin")
+          pendingRequests.push(byAgent!, mockWholePluginRequest(this.connections[0]!, now));
+        else pendingRequests.push(byAgent!, byTask!);
         const { threadId, runId, title, refusal } = accessTask;
         const at = now.toISOString();
         this.snapshot = {
@@ -8759,34 +8466,6 @@ class MockHostState {
           },
         };
       }
-    }
-    if (options.devices === "seeded" && !firstRun) {
-      pendingRequests.push(...this.seedDevices());
-    }
-    // A task's computer access Request always stands on its setup request,
-    // which the computer — a Mac or a phone — is the one to answer.
-    for (const request of pendingRequests) {
-      const { payload } = request;
-      if (payload.kind !== "computer.app.access") continue;
-      if (this.computerAppSetupRequests.has(payload.setupRequestId)) continue;
-      this.computerAppSetupRequests.set(payload.setupRequestId, {
-        access: payload.access,
-        app: payload.app,
-        createdAt: this.now().toISOString(),
-        definitionDigest: "mock-definition",
-        definitionId: payload.definitionId,
-        deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
-        expiresAt: new Date(this.now().getTime() + 7 * 86400000).toISOString(),
-        id: payload.setupRequestId,
-        kind: "app",
-        ownerUserId: mockUserId,
-        policyAppApproval: null,
-        reason: payload.reason,
-        deviceId: payload.deviceId,
-        server: null,
-        threadId: request.originatingThreadId,
-        threadTitle: null,
-      });
     }
     if (pendingRequests.length) {
       const additions = new Map<string, Request[]>();
@@ -8979,47 +8658,8 @@ class MockHostState {
   >();
   async executeCommandOnce(input: HostApiCommand): ReturnType<typeof executeMockCommand> {
     const command = clientCommandSchema.parse(input);
-    if (command.type === "machine.access.update" && "deviceId" in command) {
-      const revision = await this.updateMachineAccess(
-        command.deviceId,
-        command.policy,
-        command.expectedRevision,
-      );
-      return rpcSuccess(
-        revision === null
-          ? { type: command.type, outcome: "conflict" as const }
-          : { type: command.type, outcome: "updated" as const, revision },
-      );
-    }
-    if (command.type === "integration.computer.setup.request" && "deviceId" in command.input) {
-      const { deviceId, ...input } = command.input;
-      const machine = this.snapshot.machines.find(({ id }) => id === deviceId);
-      const self = machine ? mockDeviceMachine(machine).selfRunnerId : null;
-      if (!self || (input.kind === "app" && isPhoneDisplayDefinitionId(input.definitionId)))
-        throw mockBadRequest("Allow phone access from any Opensteer app.");
-      return rpcSuccess({
-        type: command.type,
-        request: this.requestComputerAppSetup({ ...input, runnerId: self }),
-      });
-    }
-    if (command.type === "integration.computer.setup.set" && "deviceId" in command.input) {
-      const { deviceId, ...input } = command.input;
-      const machine = this.snapshot.machines.find(({ id }) => id === deviceId);
-      if (!machine) throw mockNotFound("Device not found.");
-      const selfRunnerId = mockDeviceMachine(machine).selfRunnerId;
-      const screen =
-        input.definitionId === machine.phoneDisplay?.definitionId && input.app === null;
-      if (!selfRunnerId && !screen)
-        throw mockBadRequest("That is not this Device’s phone display.");
-      // A screen a separate driver holds is approved on the phone, whatever app is signed in.
-      const connection =
-        screen && machine.phoneDisplay?.driver?.role === "screen"
-          ? this.setScreenAccess(deviceId, input.access)
-          : await this.setComputerAppConnection({ ...input, runnerId: selfRunnerId! });
-      return rpcSuccess({ type: command.type, connection } as RpcData<"commands.dispatch">);
-    }
     if (
-      command.type !== "settings.plugin.enabled.set" &&
+      command.type !== "skill.enabled.set" &&
       command.type !== "thread.sendMessage" &&
       command.type !== "thread.start" &&
       command.type !== "thread.icon.set" &&
@@ -9077,37 +8717,22 @@ class MockHostState {
     this.update(seedMockPlaces(this.snapshot, this.now(), world));
     this.#seedTabs(world);
     this.#recentMarkColors.delete(`${this.snapshot.user?.id ?? mockUserId}:thread`);
-    const template = this.integrations.connections.find(
-      (connection) => connection.definitionId === "macos-app" && connection.status === "connected",
-    );
     const studio = this.snapshot.machines.find((machine) => machine.name === "Studio Mac");
-    if (template?.computer && studio)
-      this.integrations.connections.push({
-        ...template,
-        id: createIntegrationId("connection"),
-        displayName: "Keynote on Studio Mac",
-        computer: {
-          ...template.computer,
-          runnerId: RunnerIdSchema.parse(studio.id),
-          app: { bundleId: "com.apple.Keynote", displayName: "Keynote", teamId: null },
-        },
-      });
-
-    // The busy world's Mac mini has more approved apps than its row shows at once.
-    if (world !== "seeded" && template?.computer)
-      for (const [bundleId, displayName] of [
-        ["com.apple.iWork.Numbers", "Numbers"],
-        ["com.apple.mail", "Mail"],
-        ["com.apple.Safari", "Safari"],
-        ["com.apple.reminders", "Reminders"],
-        ["com.apple.iWork.Pages", "Pages"],
-      ] as const)
-        this.integrations.connections.push({
-          ...template,
-          id: createIntegrationId("connection"),
-          displayName: `${displayName} on ${template.computer.runnerId === studio?.id ? "Studio Mac" : "Mac mini"}`,
-          computer: { ...template.computer, app: { bundleId, displayName, teamId: null } },
-        });
+    const app = (bundleId: string, displayName: string): ComputerAppIdentity => ({
+      bundleId,
+      displayName,
+      teamId: null,
+    });
+    if (studio) this.access.allowApps(studio.id, [app("com.apple.Keynote", "Keynote")]);
+    // The busy world's Mac mini has more allowed apps than its row shows at once.
+    if (world !== "seeded")
+      this.access.allowApps(mockMainDeviceId, [
+        app("com.apple.iWork.Numbers", "Numbers"),
+        app("com.apple.mail", "Mail"),
+        app("com.apple.Safari", "Safari"),
+        app("com.apple.reminders", "Reminders"),
+        app("com.apple.iWork.Pages", "Pages"),
+      ]);
   }
   /**
    * One person's mixed workspace: a group holding a page, a Mac window, the
@@ -9117,7 +8742,7 @@ class MockHostState {
     const home = this.snapshot.machines.find((machine) => machine.id === mockMessagesRunnerId);
     const thread = this.snapshot.threads[0]?.id ?? null;
     const seededPages = this.enginePlugins.seedPagePlugins({
-      computerId: mockMessagesRunnerId as RunnerId,
+      computerId: mockMainDeviceId,
       taskId: thread ? ThreadIdSchema.parse(thread) : null,
       now: this.now(),
     });
@@ -9848,6 +9473,7 @@ class MockHostState {
         machine.id === machineId ? { ...machine, status } : machine,
       ),
     });
+    if (status === "online") this.enginePlugins.connected(machineId);
   }
 
   setMachineIntegrationReadiness(
@@ -11577,111 +11203,79 @@ class MockHostState {
     return this.sessions;
   }
 
-  readonly #screenConnections = new Map<string, DeviceIntegrationConnectionSummary>();
-  /**
-   * The phone's screen approval. Allowing it turns the phone's apps switch on with it, as the Home
-   * does, except where a preview scene sets the switch itself.
-   */
-  setScreenAccess(
-    deviceId: string,
-    access: "read" | "read-write",
-    withApps = true,
-  ): DeviceIntegrationConnectionSummary {
-    const machine = this.snapshot.machines.find(({ id }) => id === deviceId);
-    const display = machine?.phoneDisplay;
-    // A phone's screen approval is the phone's own once a screen driver, not the phone, holds it.
-    if (!machine || !display || display.driver?.role !== "screen")
-      throw mockNotFound("Screen Device not found.");
-    const definitionId = display.definitionId;
-    const held =
-      machine.access && withApps && !deviceAllowed(machine.access.policy).apps
-        ? {
-            ...machine.access,
-            policy: { ...machine.access.policy, apps: true },
-            revision: machine.access.revision + 1,
-          }
-        : machine.access;
-    const existing = this.#screenConnections.get(deviceId);
-    const at = this.now().toISOString();
-    const connection = DeviceIntegrationConnectionSummarySchema.parse({
-      accountIdentifier: null,
-      connectionMethod: "computer",
-      createdAt: existing?.createdAt ?? at,
-      externalIdentityId: null,
-      externalTenantId: null,
-      updatedAt: at,
-      id: existing?.id ?? createIntegrationId("connection"),
-      definitionId,
-      provider: definitionId,
-      displayName: machine.name,
-      status: "connected",
-      statusDetail: null,
-      statusReason: null,
-      computer: { deviceId, access, app: null, blockedAt: null, policyRevision: null },
-    });
-    this.#screenConnections.set(deviceId, connection);
-    const view =
-      display.view.reason?.kind === "approval-required"
-        ? { state: "ready" as const, reason: null }
-        : display.view;
-    const control =
-      held && !deviceAccess(held.policy).apps
-        ? { state: "disabled" as const, reason: { kind: "access-off" as const } }
-        : display.control.reason?.kind === "approval-required" ||
-            display.control.reason?.kind === "access-off"
-          ? view
-          : display.control;
+  /** A device's rules as its row in the list carries them, and what they change on a phone's screen. */
+  #saveDevice(device: AccessDeviceView): void {
+    const { deviceId, main, access, apps, files, features } = device;
+    const screen = features.find(({ kind }) => kind === "screen")?.decision;
+    const runs = main || (access !== "none" && files?.runTasks === true);
     this.update({
       ...this.snapshot,
-      machines: this.snapshot.machines.map((entry) =>
-        entry !== machine
-          ? entry
-          : {
-              ...entry,
-              access: held,
-              capabilities: withMockCapability(entry.capabilities, "apps", {
-                ...(held
-                  ? {
-                      allowed: deviceAllowed(held.policy).apps,
-                      revocable: deviceAllowed(held.policy).apps,
-                    }
-                  : {}),
-                level: access,
-                ...control,
-              }),
-              phoneDisplay: {
-                ...display,
-                view,
-                control,
-                input:
-                  access === "read"
-                    ? { state: "disabled", reason: { kind: "approval-required" } }
-                    : view,
-              },
-              computerUse: entry.computerUse
-                ? {
-                    ...entry.computerUse,
-                    sessions:
-                      access === "read" && existing?.computer?.access === "read-write"
-                        ? []
-                        : entry.computerUse.sessions,
-                  }
-                : null,
+      environments: this.snapshot.environments.map((environment) =>
+        environment.runnerId === deviceId
+          ? {
+              ...environment,
+              can: { ...environment.can, executeTasks: environment.connected && runs },
+            }
+          : environment,
+      ),
+      machines: this.snapshot.machines.map((machine) => {
+        if (machine.id !== deviceId || !machine.access) return machine;
+        const policy: MachineAccessPolicy = {
+          ...machine.access.policy,
+          use: main || access !== "none",
+          apps: apps ? apps.rule !== "refuse" : screen === "allow",
+          ...(files
+            ? {
+                reach: files.rule === "refuse" ? ("nobody" as const) : ("owner" as const),
+                commands: files.rule === "allow",
+                shares: files.folders,
+                agents: files.runTasks,
+              }
+            : {}),
+        };
+        const capabilities = refreshMockPolicyCapabilities(machine, policy);
+        return withScreenRule(
+          {
+            ...machine,
+            access: {
+              ...machine.access,
+              preset: access === "none" ? machine.access.preset : access,
+              policy,
+              revision: machine.access.revision + 1,
             },
+            ...(capabilities ? { capabilities } : {}),
+          },
+          screen,
+        );
+      }),
+    });
+    const refused = (apps?.set ?? []).filter(({ rule }) => rule === "refuse");
+    for (const { app } of refused)
+      if ("bundleId" in app) this.endComputerUseSessions(deviceId, app);
+    if (apps?.rule === "refuse")
+      this.updateComputerUse(deviceId, (use) => ({ ...use, sessions: [] }));
+  }
+  setKeepAwake(deviceId: string, on: boolean): void {
+    this.update({
+      ...this.snapshot,
+      machines: this.snapshot.machines.map((machine) =>
+        machine.id === deviceId && machine.access
+          ? {
+              ...machine,
+              access: {
+                ...machine.access,
+                policy: { ...machine.access.policy, keepAwakeWhilePluggedIn: on },
+              },
+            }
+          : machine,
       ),
     });
-    for (const request of this.computerAppSetupRequests.values()) {
-      if (
-        request.kind === "app" &&
-        request.deviceId === deviceId &&
-        request.definitionId === definitionId &&
-        (access === "read-write" || request.access === "read")
-      ) {
-        this.computerAppSetupRequests.delete(request.id);
-        this.fulfilComputerAppAccessRequest(request.id);
-      }
-    }
-    return connection;
+  }
+  /** Setup's own answer to whether agents may use a phone's screen, which lets them use the phone. */
+  #answerScreen(deviceId: DeviceId, access: PhoneScreenAccess): void {
+    if (this.access.device(deviceId)?.access === "none")
+      this.access.set({ change: { kind: "device", deviceId, access: "allow" } });
+    this.access.set({ change: { kind: "screen", deviceId, rule: access ? "allow" : null } });
   }
   readonly #screenReplays = new Map<
     string,
@@ -11710,14 +11304,7 @@ class MockHostState {
     };
     const phone = {
       ...fixture,
-      ...(prior?.access
-        ? {
-            access: {
-              ...prior.access,
-              policy: { ...prior.access.policy, apps: state !== "apps-off" },
-            },
-          }
-        : {}),
+      ...(prior?.access ? { access: prior.access } : {}),
       drivers: [driver],
       phoneDisplay: {
         ...fixture.phoneDisplay!,
@@ -11733,7 +11320,8 @@ class MockHostState {
       ...this.snapshot,
       machines: [...this.snapshot.machines.filter(({ id }) => id !== fixture.id), phone],
     });
-    this.setScreenAccess(fixture.id, state === "read-only" ? "read" : "read-write", false);
+    // The scene says what agents may do with the screen too.
+    this.access.forget(fixture.id);
   }
   #screenReplay(command: IphoneScreenAttachCommand | IphoneScreenDetachCommand) {
     const held = this.#screenReplays.get(command.idempotencyKey);
@@ -11901,27 +11489,20 @@ class MockHostState {
         },
       },
     };
-    if (!prior && phone.access)
-      phone.access = { ...phone.access, policy: { ...phone.access.policy, apps: false } };
-    // Setup's own access choice comes with the attach, and turns the phone on for agents.
-    const screen = target.kind === "existing" ? undefined : command.screen;
-    if (screen && phone.access)
-      phone.access = { ...phone.access, policy: { ...phone.access.policy, use: true } };
-    const enabled = phone.access ? deviceAccess(phone.access.policy).apps : false;
-    const control = enabled
-      ? phone.phoneDisplay.control
-      : { state: "disabled" as const, reason: { kind: "access-off" as const } };
-    phone.capabilities = withMockCapability(
-      phone.capabilities?.filter(({ id }) => id !== "iphone-screen"),
-      "apps",
-      { allowed: enabled, revocable: enabled, ...control },
-    );
-    phone.phoneDisplay = { ...phone.phoneDisplay, control };
+    phone.capabilities = phone.capabilities?.filter(({ id }) => id !== "iphone-screen");
+    // What the person already chose for the screen stands; a new one is asked about.
+    const saved =
+      prior && this.access.device(prior.id)?.features.find(({ kind }) => kind === "screen");
     this.update({
       ...this.snapshot,
-      machines: [...this.snapshot.machines.filter(({ id }) => id !== deviceId), phone],
+      machines: [
+        ...this.snapshot.machines.filter(({ id }) => id !== deviceId),
+        withScreenRule(phone, saved?.decision ?? "ask"),
+      ],
     });
-    if (screen?.access) this.setScreenAccess(deviceId, screen.access);
+    // Setup's own answer comes with the attach.
+    if (target.kind !== "existing" && command.screen)
+      this.#answerScreen(deviceId, command.screen.access);
     const result = { type: command.type, deviceId, generation };
     this.#screenReplays.set(command.idempotencyKey, {
       fingerprint: JSON.stringify(command),
@@ -12103,7 +11684,7 @@ class MockHostState {
       throw new Error("Your agents run on this computer, so it can’t be removed.");
     const machine = this.snapshot.machines.find((machine) => machine.id === machineId);
     const selfRunnerId = machine ? mockDeviceMachine(machine).selfRunnerId : null;
-    this.#screenConnections.delete(machineId);
+    this.access.forget(machineId);
     this.sessions = this.sessions.filter((session) => session.deviceId !== machineId);
     let snapshot = this.snapshot;
     const removedEnvironmentIds = snapshot.environments
@@ -12119,12 +11700,9 @@ class MockHostState {
         }
       : null;
     for (const request of Object.values(snapshot.requests).flat()) {
-      if (
-        request.status !== "pending" ||
-        request.payload.kind !== "device.access" ||
-        request.payload.machineId !== machineId
-      )
-        continue;
+      const change = request.command && accessProposal(request.command)?.change;
+      if (request.status !== "pending" || !change || !("deviceId" in change)) continue;
+      if (change.deviceId !== machineId) continue;
       snapshot = this.settledRequestSnapshot(
         {
           ...request,
@@ -12249,542 +11827,6 @@ class MockHostState {
     return "https://identity.example.test/authorize";
   }
 
-  /** The mock has no provider to revoke at, so it never claims that it did. */
-  async disconnectIntegration(
-    connectionId: string,
-  ): Promise<Omit<CommandOutputOf<"integration.disconnect">, "type">> {
-    const screen = [...this.#screenConnections.values()].find(({ id }) => id === connectionId);
-    if (screen?.computer) {
-      const deviceId = screen.computer.deviceId;
-      this.#screenConnections.delete(deviceId);
-      const unavailable = {
-        state: "unavailable" as const,
-        reason: { kind: "approval-required" as const },
-      };
-      this.update({
-        ...this.snapshot,
-        machines: this.snapshot.machines.map((machine) =>
-          machine.id !== deviceId || !machine.phoneDisplay
-            ? machine
-            : {
-                ...machine,
-                // The Screen entry keeps its switch, and loses the level the approval gave it.
-                capabilities: machine.capabilities?.map((entry) => {
-                  if (entry.id !== "apps") return entry;
-                  const { level: _level, ...kept } = entry;
-                  return { ...kept, ...unavailable };
-                }),
-                phoneDisplay: {
-                  ...machine.phoneDisplay,
-                  view:
-                    machine.phoneDisplay.view.state === "ready"
-                      ? unavailable
-                      : machine.phoneDisplay.view,
-                  control:
-                    machine.phoneDisplay.control.state === "ready"
-                      ? unavailable
-                      : machine.phoneDisplay.control,
-                  input: unavailable,
-                },
-              },
-        ),
-      });
-      this.endComputerUseSessions(deviceId, null);
-      return { notice: null, revokedUpstream: false };
-    }
-    const timestamp = this.now().toISOString();
-    const computerConnection = this.integrations.connections.find(
-      (connection) => connection.id === connectionId && connection.computer !== null,
-    );
-    this.integrations.connections = this.integrations.connections.map((connection) =>
-      connection.id === connectionId
-        ? {
-            ...connection,
-            status: "revoked",
-            statusDetail: "Disconnected from Opensteer.",
-            statusReason: null,
-            updatedAt: timestamp,
-          }
-        : connection,
-    );
-    // A computer app's tools exist only for the connection that materialised
-    // them, so turning the app off takes them — and any grant's reach — with it.
-    if (computerConnection) this.dropComputerAppTools(connectionId);
-    const computer = computerConnection?.computer;
-    if (computer) this.endComputerUseSessions(computer.runnerId, computer.app);
-    return { notice: null, revokedUpstream: false };
-  }
-
-  reviewComputerAppSetup(setupRequestId: string) {
-    const request = this.computerAppSetupRequests.get(setupRequestId);
-    if (!request) throw new Error("This approval is no longer waiting.");
-    this.ownedComputer(request.deviceId);
-    return {
-      request: this.legacyComputerSetupRequest(request),
-      app: request.app
-        ? {
-            identity: request.app,
-            allowed: true,
-            path: `/Applications/${request.app.displayName}.app`,
-            risk: "standard" as const,
-            reason: null,
-            running: false,
-          }
-        : null,
-      name:
-        request.app?.displayName ??
-        request.server?.installationTitle ??
-        mockIphoneAppDefinitions.find(({ id }) => id === request.definitionId)?.name ??
-        request.definitionId,
-    };
-  }
-  async respondComputerAppSetup(setupRequestId: string, decision: "allow" | "deny"): Promise<void> {
-    const { request } = this.reviewComputerAppSetup(setupRequestId);
-    if (decision === "deny") {
-      this.cancelComputerAppSetup(setupRequestId);
-      return;
-    }
-    if (request.kind === "server") {
-      const device = this.devicePlugins.find(({ id }) => id === request.server?.launch.pluginId);
-      if (!device) throw new Error("This mock has no local MCP executor.");
-      // A device's server is only pretended to run: allowing it is all it waited for.
-      this.computerAppSetupRequests.delete(setupRequestId);
-      device.issue = null;
-      this.update({ ...this.snapshot, machines: [...this.snapshot.machines] });
-      return;
-    }
-    if (
-      request.kind === "app" &&
-      !this.integrations.installations.some(({ servers }) =>
-        servers.some(
-          ({ connectionRequirement }) =>
-            connectionRequirement.kind === "computer" &&
-            connectionRequirement.definitionId === request.definitionId,
-        ),
-      )
-    ) {
-      const catalog = this.integrations.catalog.find(
-        ({ definition }) => definition.id === request.definitionId,
-      );
-      if (!catalog) throw new Error("This app is not in the catalog.");
-      await this.installCatalogIntegration({
-        definitionId: request.definitionId,
-        digest: catalog.digest,
-      });
-    }
-
-    await this.setComputerAppConnection(
-      request.kind === "policy"
-        ? { kind: "policy", appApproval: "automatic", runnerId: request.runnerId, setupRequestId }
-        : {
-            kind: "app",
-            app: request.app,
-            definitionId: request.definitionId,
-            access: request.access,
-            runnerId: request.runnerId,
-            setupRequestId,
-          },
-    );
-    this.update({ ...this.snapshot, machines: [...this.snapshot.machines] });
-  }
-
-  /** Seeds the device plugins, their setup tasks and what those tasks wait on; returns the tasks' Requests. */
-  private seedDevices(): Request[] {
-    const at = new Date(0).toISOString();
-    for (const device of mockDevicePlugins()) {
-      this.devicePlugins.push(device);
-      this.integrations.installations.push(
-        mockLocalServerInstallation({
-          pluginId: device.id,
-          name: device.id,
-          title: device.name,
-          installedBy: mockUserId,
-          issue: device.issue,
-        }),
-      );
-      const id = crypto.randomUUID();
-      this.plugins.push({
-        id: device.id,
-        name: device.id,
-        scope: "folder",
-        source: { folderDirectory: `plugins/${device.id}` },
-        currentVersionId: id,
-        versions: [{ id, digest: id, manifest: { name: device.id, skills: [] } }],
-        enabled: true,
-        createdAt: at,
-        updatedAt: at,
-      });
-    }
-    const template = this.snapshot.threads.find(({ purpose }) => purpose === "task");
-    if (!template) return [];
-    for (const task of mockDeviceTasks) {
-      this.#provisionalIcons.add(task.threadId);
-      this.snapshot = {
-        ...this.snapshot,
-        threads: [
-          ...this.snapshot.threads,
-          {
-            ...template,
-            createdAt: task.at,
-            icon: null,
-            id: task.threadId,
-            parentThreadId: null,
-            pendingRequests: 0,
-            status: "waiting",
-            title: task.title,
-            unread: false,
-            updatedAt: task.at,
-          },
-        ],
-        runQueue: [
-          ...this.snapshot.runQueue,
-          {
-            createdAt: task.at,
-            id: task.runId,
-            runOrdinal: 0,
-            status: "waiting",
-            threadId: task.threadId,
-          },
-        ],
-        transcriptWindows: {
-          ...this.snapshot.transcriptWindows,
-          [task.threadId]: {
-            byteCount: 2,
-            hasMore: false,
-            itemCount: 1,
-            nextBefore: null,
-            threadId: task.threadId,
-            totalItems: 1,
-          },
-        },
-        transcripts: {
-          ...this.snapshot.transcripts,
-          [task.threadId]: [
-            {
-              author: mockHumanAuthor(),
-              body: task.body,
-              createdAt: task.at,
-              id: task.messageId,
-              kind: "message",
-              messageKind: "input",
-              runId: null,
-            },
-            {
-              createdAt: task.at,
-              error: null,
-              id: `run:${task.runId}`,
-              kind: "run",
-              replyMessageId: null,
-              runId: task.runId,
-              status: "waiting",
-            },
-          ],
-        },
-      };
-    }
-    const setup = mockLightsServerSetup(mockUserId, this.now());
-    this.computerAppSetupRequests.set(
-      setup.id,
-      DeviceComputerAppSetupRequestReaderSchema.parse(setup),
-    );
-    return [mockTvPairingRequest(mockUserId), mockDeviceAccessRequest(mockUserId)];
-  }
-
-  private selfDeviceId(runnerId: string) {
-    const machine = this.snapshot.machines.find(
-      (machine) => mockDeviceMachine(machine).selfRunnerId === runnerId,
-    );
-    if (!machine) throw new Error("This Runner has no Device.");
-    return DeviceIdSchema.parse(machine.id);
-  }
-  private legacyComputerSetupRequest(
-    request: DeviceComputerAppSetupRequest,
-  ): ComputerAppSetupRequest {
-    const machine = this.snapshot.machines.find(({ id }) => id === request.deviceId);
-    const runnerId = machine ? mockDeviceMachine(machine).selfRunnerId : null;
-    if (!runnerId) throw new Error("This Device has no local app approval to review.");
-    const { deviceId: _deviceId, ...rest } = request;
-    return { ...rest, runnerId };
-  }
-  listComputerAppSetupRequests(): ComputerAppSetupRequest[] {
-    return [...this.computerAppSetupRequests.values()].flatMap((request) => {
-      const machine = this.snapshot.machines.find(({ id }) => id === request.deviceId);
-      return Date.parse(request.expiresAt) > this.now().getTime() &&
-        machine &&
-        mockDeviceMachine(machine).selfRunnerId
-        ? [this.legacyComputerSetupRequest(request)]
-        : [];
-    });
-  }
-
-  /**
-   * One pending question per scope, as on the Host: an app on one computer, or
-   * the automatic policy of one Mac. Asking again for the same access replays
-   * the pending request; anything else replaces it.
-   */
-  requestComputerAppSetup(
-    input: Extract<
-      ParsedCommandOf<"integration.computer.setup.request">["input"],
-      { runnerId: string }
-    >,
-  ): ComputerAppSetupRequest {
-    if (input.kind === "app" && isPhoneDisplayDefinitionId(input.definitionId))
-      throw mockBadRequest("Allow phone access from any Opensteer app.");
-    const machine = this.ownedComputer(input.runnerId);
-    if (
-      machine.device?.platform === "ios" &&
-      (input.kind === "policy" ||
-        !this.integrationDefinition(input.definitionId)?.computerApp?.platforms.includes("ios"))
-    )
-      throw new Error("This app is not supported on an iPhone.");
-    const scope =
-      input.kind === "policy"
-        ? {
-            access: "read-write" as const,
-            app: null,
-            definitionId: mockComputerUseDefinition.id,
-            kind: "policy" as const,
-            policyAppApproval: "automatic" as const,
-          }
-        : {
-            access: input.access,
-            app: input.app,
-            definitionId: input.definitionId,
-            kind: "app" as const,
-            policyAppApproval: null,
-          };
-    if (scope.kind === "policy" && machine.computerUse?.state !== "ready") {
-      throw new Error(`Computer use is not set up on ${machine.name}.`);
-    }
-    const current = this.listComputerAppSetupRequests().find(
-      (request) =>
-        request.runnerId === input.runnerId &&
-        request.kind === scope.kind &&
-        request.definitionId === scope.definitionId &&
-        sameMockApp(request.app, scope.app),
-    );
-    if (current?.access === scope.access) return current;
-    if (current) this.computerAppSetupRequests.delete(current.id);
-    const request: DeviceComputerAppSetupRequest = {
-      ...scope,
-      createdAt: this.now().toISOString(),
-      definitionDigest: "mock-definition",
-      deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
-      expiresAt: new Date(this.now().getTime() + 7 * 86400000).toISOString(),
-      id: crypto.randomUUID(),
-      ownerUserId: mockUserId,
-      reason: null,
-      deviceId: DeviceIdSchema.parse(machine.id),
-      server: null,
-      threadId: null,
-      threadTitle: null,
-    };
-    this.computerAppSetupRequests.set(request.id, request);
-    this.update({ ...this.snapshot, machines: [...this.snapshot.machines] });
-    return this.legacyComputerSetupRequest(request);
-  }
-
-  /** Cancelling a task's request declines it, as the Host settles it. */
-  cancelComputerAppSetup(requestId: string): void {
-    const request = Object.values(this.snapshot.requests)
-      .flat()
-      .find(
-        (candidate) =>
-          candidate.payload.kind === "computer.app.access" &&
-          candidate.payload.setupRequestId === requestId,
-      );
-    if (request) this.settleComputerAppAccess(request, "declined");
-    else this.computerAppSetupRequests.delete(requestId);
-  }
-
-  /** Applies owner-set phone access, a reduction or an exact pending request. */
-  async setComputerAppConnection(
-    input:
-      | Extract<ParsedCommandOf<"integration.computer.setup.set">["input"], { runnerId: string }>
-      | MockMacAnswer,
-  ): Promise<IntegrationConnectionSummary | null> {
-    if (input.kind === "policy") {
-      const pending = this.computerAppSetupRequests.get(input.setupRequestId);
-      if (
-        !pending ||
-        pending.kind !== "policy" ||
-        pending.deviceId !== this.selfDeviceId(input.runnerId) ||
-        Date.parse(pending.expiresAt) <= this.now().getTime()
-      ) {
-        throw new Error("Review automatic approval in Opensteer.");
-      }
-      this.computerAppSetupRequests.delete(pending.id);
-      this.updateComputerUse(input.runnerId, (report) => ({ ...report, appApproval: "automatic" }));
-      return null;
-    }
-    const definition = this.integrationDefinition(input.definitionId);
-    if (!definition?.computerApp) throw new Error("That app is not in this catalog.");
-    if (input.access === "read-write" && definition.computerApp.accessLevels.length < 2) {
-      throw new Error(`${definition.name} can only be read.`);
-    }
-    const machine = this.ownedComputer(input.runnerId);
-    if (!mockDeviceMachine(machine).phoneDisplay && machine.device?.platform === "ios") {
-      this.ownedComputer(input.runnerId);
-      if (!definition.computerApp.platforms.includes("ios"))
-        throw new Error("This app is not supported on this computer.");
-    }
-    const phone =
-      isPhoneDisplayDefinitionId(input.definitionId) &&
-      input.app === null &&
-      mockDeviceMachine(machine).phoneDisplay?.definitionId === input.definitionId;
-    if (isPhoneDisplayDefinitionId(input.definitionId) && !phone) {
-      throw new Error("That is not this device’s phone display connection.");
-    }
-    if (phone && "setupRequestId" in input) {
-      throw new Error("Phone access is set by its owner in Opensteer.");
-    }
-    if (phone) this.ownedComputer(input.runnerId);
-    const entry = this.integrations.installations.find(({ servers }) =>
-      servers.some(
-        ({ connectionRequirement }) =>
-          connectionRequirement.kind === "computer" &&
-          connectionRequirement.definitionId === input.definitionId,
-      ),
-    );
-    if (!entry)
-      throw new Error(`Ask an administrator to add ${definition.name} to this deployment.`);
-    const timestamp = this.now().toISOString();
-    const existing = this.integrations.connections.find(
-      (connection) =>
-        connection.definitionId === input.definitionId &&
-        connection.computer?.runnerId === input.runnerId &&
-        sameMockApp(connection.computer.app, input.app) &&
-        connection.status !== "revoked",
-    );
-    const approval = "setupRequestId" in input ? input.setupRequestId : null;
-    if (
-      !phone &&
-      (!existing ||
-        existing.computer?.blockedAt !== null ||
-        (existing.computer.access === "read" && input.access === "read-write") ||
-        approval)
-    ) {
-      const pending = approval ? this.computerAppSetupRequests.get(approval) : undefined;
-      if (
-        !pending ||
-        pending.kind !== "app" ||
-        pending.deviceId !== this.selfDeviceId(input.runnerId) ||
-        pending.definitionId !== input.definitionId ||
-        !sameMockApp(pending.app, input.app) ||
-        pending.access !== input.access ||
-        Date.parse(pending.expiresAt) <= this.now().getTime()
-      ) {
-        throw new Error("Review this app access in Opensteer.");
-      }
-    }
-    for (const request of this.computerAppSetupRequests.values()) {
-      if (
-        request.kind === "app" &&
-        request.deviceId === this.selfDeviceId(input.runnerId) &&
-        request.definitionId === input.definitionId &&
-        sameMockApp(request.app, input.app) &&
-        // Only what the new access covers is answered; a wider ask keeps waiting.
-        (input.access === "read-write" || request.access === "read")
-      ) {
-        this.computerAppSetupRequests.delete(request.id);
-        this.fulfilComputerAppAccessRequest(request.id);
-      }
-    }
-    const computer = {
-      access: input.access,
-      app: input.app,
-      blockedAt: null,
-      policyRevision: existing?.computer?.policyRevision ?? null,
-      runnerId: input.runnerId,
-    };
-    const displayName = input.app ? `${input.app.displayName} on ${machine.name}` : machine.name;
-    const connection: IntegrationConnectionSummary = existing
-      ? { ...existing, computer, displayName, status: "connected", updatedAt: timestamp }
-      : {
-          accountIdentifier: null,
-          computer,
-          connectionMethod: "computer",
-          createdAt: timestamp,
-          definitionId: definition.id,
-          displayName,
-          externalIdentityId: null,
-          externalTenantId: null,
-          id: createIntegrationId("connection"),
-          provider: definition.provider,
-          status: "connected",
-          statusDetail: null,
-          statusReason: null,
-          updatedAt: timestamp,
-        };
-    this.integrations.connections = existing
-      ? this.integrations.connections.map((candidate) =>
-          candidate.id === connection.id ? connection : candidate,
-        )
-      : [...this.integrations.connections, connection];
-    if (phone && existing?.computer?.access === "read-write" && input.access === "read") {
-      this.endComputerUseSessions(input.runnerId, null);
-    }
-    this.dropComputerAppTools(connection.id);
-    const serverId = entry.servers[0]!.id;
-    this.integrations.installations = this.integrations.installations.map((candidate) =>
-      candidate.installation.id === entry.installation.id
-        ? {
-            ...candidate,
-            tools: [
-              ...candidate.tools,
-              ...mockComputerAppTools({
-                access: input.access,
-                connectionId: connection.id,
-                definitionId: definition.id,
-                serverId,
-              }),
-            ],
-          }
-        : candidate,
-    );
-    return connection;
-  }
-
-  /** Turning automatic off only narrows, so it needs no Mac and keeps every app. */
-  async setComputerUsePolicy(runnerId: string): Promise<void> {
-    this.ownedComputer(runnerId);
-    for (const request of this.computerAppSetupRequests.values()) {
-      if (request.kind === "policy" && request.deviceId === this.selfDeviceId(runnerId)) {
-        this.computerAppSetupRequests.delete(request.id);
-      }
-    }
-    this.updateComputerUse(runnerId, (report) => ({ ...report, appApproval: "ask" }));
-  }
-
-  /**
-   * Keeps the connection so the app can be unblocked on that Mac, and takes
-   * everything else: its tools, and any session using it.
-   */
-  async blockComputerApp(connectionId: string): Promise<void> {
-    const connection = this.integrations.connections.find(
-      (candidate) =>
-        candidate.id === connectionId &&
-        candidate.status !== "revoked" &&
-        candidate.computer?.app != null,
-    );
-    const computer = connection?.computer;
-    if (!connection || !computer?.app) throw new Error("That app is not approved on a Mac.");
-    this.ownedComputer(computer.runnerId);
-    const timestamp = this.now().toISOString();
-    this.integrations.connections = this.integrations.connections.map((candidate) =>
-      candidate.id === connectionId
-        ? {
-            ...candidate,
-            computer: { ...computer, blockedAt: timestamp },
-            status: "paused",
-            updatedAt: timestamp,
-          }
-        : candidate,
-    );
-    this.dropComputerAppTools(connectionId);
-    this.endComputerUseSessions(computer.runnerId, computer.app);
-  }
-
   async stopComputerUseSession(sessionId: string): Promise<void> {
     this.update({
       ...this.snapshot,
@@ -12802,10 +11844,6 @@ class MockHostState {
           : machine,
       ),
     });
-  }
-
-  computerUseAppApproval(runnerId: string): "ask" | "automatic" {
-    return this.ownedComputer(runnerId).computerUse?.appApproval ?? "ask";
   }
 
   /** The picker's listing, filtered and paged as the Mac does it. */
@@ -12840,7 +11878,7 @@ class MockHostState {
     const needle = (input.query ?? "").trim().toLowerCase();
     const sessionApps = machine.computerUse.sessions.flatMap((session) => session.apps);
     // What is open on the Mac is installed on it too.
-    const catalog = this.access ? [...mockInstalledApps, ...mockAccessApps] : mockInstalledApps;
+    const catalog = [...mockInstalledApps, ...mockAccessApps];
     const installed = [
       ...catalog,
       ...sessionApps.filter(
@@ -12856,13 +11894,12 @@ class MockHostState {
         app.displayName.toLowerCase().includes(needle) ||
         app.bundleId.toLowerCase().includes(needle),
     );
-    if (this.access)
-      matches.sort(
-        (a, b) =>
-          Number(b.displayName.toLowerCase().startsWith(needle)) -
-            Number(a.displayName.toLowerCase().startsWith(needle)) ||
-          a.displayName.localeCompare(b.displayName),
-      );
+    matches.sort(
+      (a, b) =>
+        Number(b.displayName.toLowerCase().startsWith(needle)) -
+          Number(a.displayName.toLowerCase().startsWith(needle)) ||
+        a.displayName.localeCompare(b.displayName),
+    );
     const offset = input.offset ?? 0;
     const running = new Set(sessionApps.map((app) => app.bundleId.toLowerCase()));
     return {
@@ -12913,18 +11950,6 @@ class MockHostState {
         app === null ? !session.display : !session.apps.some((held) => sameMockApp(held, app)),
       ),
     }));
-  }
-
-  /** An approval a task asked for fulfils that task's Request, as consume does on the Host. */
-  private fulfilComputerAppAccessRequest(setupRequestId: string): void {
-    const request = Object.values(this.snapshot.requests)
-      .flat()
-      .find(
-        (candidate) =>
-          candidate.payload.kind === "computer.app.access" &&
-          candidate.payload.setupRequestId === setupRequestId,
-      );
-    if (request) this.settleComputerAppAccess(request, "fulfilled");
   }
 
   /**
@@ -13168,11 +12193,8 @@ class MockHostState {
     };
   }
 
-  private settleComputerAppAccess(request: Request, decision: "declined" | "fulfilled"): void {
+  private settleRequest(request: Request, decision: "declined" | "fulfilled"): void {
     const threadId = request.originatingThreadId;
-    if (request.payload.kind === "computer.app.access") {
-      this.computerAppSetupRequests.delete(request.payload.setupRequestId);
-    }
     const resolved = this.#resolvedRequest(request, { kind: "external", value: { decision } });
     if (threadId === null) {
       this.update(this.settledRequestSnapshot(resolved));
@@ -13201,40 +12223,6 @@ class MockHostState {
     });
   }
 
-  private dropComputerAppTools(connectionId: string): void {
-    this.integrations.installations = this.integrations.installations.map((entry) => ({
-      ...entry,
-      tools: entry.tools.filter((tool) => tool.connectionId !== connectionId),
-    }));
-  }
-
-  async createIntegrationGrant(input: CreateIntegrationGrant): Promise<IntegrationGrant> {
-    const entry = this.integrations.installations.find(
-      ({ installation }) => installation.id === input.installationId,
-    );
-    if (!entry) throw new Error("Integration not found.");
-    const grant: IntegrationGrant = {
-      access: input.access,
-      alias: input.alias,
-      connectionId: input.connectionId,
-      createdAt: this.now().toISOString(),
-      id: createIntegrationId("grant"),
-      installationId: input.installationId,
-      isDefault: input.isDefault,
-      ownerUserId: mockUserId,
-      revokedAt: null,
-      status: "active",
-    };
-    this.integrations.grants = [
-      ...this.integrations.grants.filter(
-        (candidate) =>
-          candidate.installationId !== grant.installationId || candidate.alias !== grant.alias,
-      ),
-      grant,
-    ];
-    return grant;
-  }
-
   private readonly preparedLocalRunners = new Map<string, string>();
 
   async createLocalRunnerEnrollment(
@@ -13256,8 +12244,10 @@ class MockHostState {
             ? {
                 activeSessions: [],
                 ownerReachAvailable: true,
+                preset: "allow",
                 revision: 1,
                 policy: {
+                  use: access.use ?? false,
                   browser: access.browser,
                   apps: access.apps,
                   reach: access.files ? "owner" : "nobody",
@@ -13311,7 +12301,6 @@ class MockHostState {
     if (!pending) throw new Error("That enrollment is not waiting to connect.");
     const id = this.preparedLocalRunners.get(pending.id) ?? `rnr_${crypto.randomUUID()}`;
     this.preparedLocalRunners.delete(pending.id);
-    this.access?.addMac(DeviceIdSchema.parse(id), pending.name);
     this.update({
       ...this.snapshot,
       machines: this.snapshot.machines.map((entry) =>
@@ -13330,113 +12319,6 @@ class MockHostState {
       ),
     });
     return id;
-  }
-
-  /** Null when the editor named a revision the preview has already moved past. */
-  async updateMachineAccess(
-    machineId: string,
-    policy: MachineAccessPolicy,
-    expectedRevision: number,
-  ): Promise<number | null> {
-    const machine = this.snapshot.machines.find((entry) => entry.id === machineId);
-    if (!machine?.access || machine.access.revision !== expectedRevision) return null;
-    const mainRefusal = machine.kind === "home" ? mainComputerPolicyRefusal(policy) : null;
-    if (mainRefusal) throw new Error(mainRefusal);
-    const revision = machine.access.revision + 1;
-    const mergedPolicy: MachineAccessPolicy = {
-      ...machine.access.policy,
-      ...policy,
-      use:
-        machine.kind === "home" ? true : (policy.use ?? deviceAllowed(machine.access.policy).use),
-      browser: policy.browser ?? deviceAllowed(machine.access.policy).browser,
-      apps: policy.apps ?? deviceAllowed(machine.access.policy).apps,
-      ...(policy.agents !== undefined
-        ? { agents: policy.agents }
-        : machine.access.policy.agents !== undefined
-          ? { agents: machine.access.policy.agents }
-          : {}),
-    };
-    const nextAgents = machine.kind === "home" || deviceAccess(mergedPolicy).agents;
-    this.update({
-      ...this.snapshot,
-      environments: this.snapshot.environments.map((environment) =>
-        environment.runnerId === machineId
-          ? {
-              ...environment,
-              can: { ...environment.can, executeTasks: environment.connected && nextAgents },
-            }
-          : environment,
-      ),
-      machines: this.snapshot.machines.map((entry) =>
-        entry.id === machineId && entry.access
-          ? {
-              ...entry,
-              access: {
-                ...entry.access,
-                policy: mergedPolicy,
-                revision,
-              },
-              ...(entry.capabilities
-                ? { capabilities: refreshMockPolicyCapabilities(entry, mergedPolicy) }
-                : {}),
-            }
-          : entry,
-      ),
-    });
-    const updatedMachine = this.snapshot.machines.find(({ id }) => id === machineId);
-    if (updatedMachine?.phoneDisplay?.driver?.role === "screen") {
-      const enabled = deviceAccess(updatedMachine.access!.policy).apps;
-      const availability = enabled
-        ? updatedMachine.phoneDisplay.control.reason?.kind === "access-off"
-          ? updatedMachine.phoneDisplay.view
-          : updatedMachine.phoneDisplay.control
-        : { state: "disabled" as const, reason: { kind: "access-off" as const } };
-      this.update({
-        ...this.snapshot,
-        machines: this.snapshot.machines.map((machine) =>
-          machine !== updatedMachine
-            ? machine
-            : {
-                ...machine,
-                capabilities: withMockCapability(machine.capabilities, "apps", availability),
-                phoneDisplay: {
-                  ...machine.phoneDisplay!,
-                  control: availability,
-                  view: machine.phoneDisplay!.view,
-                  input:
-                    this.#screenConnections.get(machineId)?.computer?.access === "read"
-                      ? { state: "disabled", reason: { kind: "approval-required" } }
-                      : machine.phoneDisplay!.view,
-                },
-                // Agents lose a screen they may no longer use, and the task holding it.
-                computerUse:
-                  enabled || !machine.computerUse
-                    ? machine.computerUse
-                    : { ...machine.computerUse, sessions: [] },
-              },
-        ),
-      });
-    }
-    const enabled = deviceAccess(
-      this.snapshot.machines.find((entry) => entry.id === machineId)!.access!.policy,
-    );
-    for (const request of Object.values(this.snapshot.requests).flat()) {
-      if (
-        request.status === "pending" &&
-        request.payload.kind === "device.access" &&
-        request.payload.machineId === machineId &&
-        isDevicePolicyCapability(request.payload.access) &&
-        enabled[request.payload.access]
-      )
-        await this.resolveRequest(
-          {
-            requestId: request.id,
-            response: { kind: "external", value: { decision: "fulfilled" } },
-          },
-          true,
-        );
-    }
-    return revision;
   }
 
   async renameMachine(machineId: string, name: string): Promise<void> {
@@ -13530,8 +12412,10 @@ class MockHostState {
             ? {
                 activeSessions: [],
                 ownerReachAvailable: true,
+                preset: "allow",
                 revision: 1,
                 policy: {
+                  use: access.use ?? false,
                   browser: access.browser,
                   apps: access.apps,
                   reach: access.files ? "owner" : "nobody",
@@ -13653,7 +12537,7 @@ class MockHostState {
               },
         }
       : built;
-    if (folded) this.#screenConnections.delete(folded.id);
+    if (folded) this.access.forget(folded.id);
     this.update({
       ...this.snapshot,
       machines: [
@@ -13661,27 +12545,24 @@ class MockHostState {
         phone,
       ],
     });
-    if (access && !setUpAlready) this.setScreenAccess(deviceId, access);
+    if (access && !setUpAlready) this.#answerScreen(deviceId, access);
     return deviceId;
   }
 
   /**
    * "Turn off screen control" on a phone that keeps its Opensteer app: an Android phone's screen
-   * app is signed out and its approval removed; an iPhone lets go of every Mac, keeping its
-   * approval for when it is set up again. A phone of only its screen is removed instead.
+   * app is signed out; an iPhone lets go of every Mac. A phone of only its screen is removed instead.
    */
   detachPhoneScreen(deviceId: string): DeviceId {
     const phone = this.snapshot.machines.find(({ id }) => id === deviceId);
     if (!phone?.phoneDisplay) throw mockNotFound("Phone not found.");
     if (!phoneHasApp(mockDeviceMachine(phone))) throw mockConflict("Remove the phone instead.");
-    // As on the Home: turning screen control off removes its approval on every phone.
-    this.#screenConnections.delete(deviceId);
-    const kept = this.integrations.connections.filter(
-      ({ computer, definitionId }) =>
-        !isPhoneDisplayDefinitionId(definitionId) || computerTargetId(computer) !== deviceId,
-    );
-    this.integrations.connections.splice(0, this.integrations.connections.length, ...kept);
-    let off: MachineSummary = phone;
+    // As on the Home: setting it up again asks what agents may do.
+    if (this.access.decision({ kind: "screen", deviceId: DeviceIdSchema.parse(deviceId) }))
+      this.access.set({
+        change: { kind: "screen", deviceId: DeviceIdSchema.parse(deviceId), rule: null },
+      });
+    let off: MachineSummary = this.snapshot.machines.find(({ id }) => id === deviceId)!;
     if (hasAndroidScreen(phone))
       off = {
         ...phone,
@@ -13694,18 +12575,10 @@ class MockHostState {
     else {
       for (const mac of phoneScreenAttachedMacs(phone))
         off = this.detachedScreen(off, phoneScreenMaxGeneration(off) + 1, mac.runnerId);
-      off = {
-        ...off,
-        capabilities: off.capabilities?.map((capability) => {
-          if (capability.id !== "apps") return capability;
-          const { level: _level, ...unapproved } = capability;
-          return unapproved;
-        }),
-      };
     }
     this.update({
       ...this.snapshot,
-      machines: this.snapshot.machines.map((machine) => (machine === phone ? off : machine)),
+      machines: this.snapshot.machines.map((machine) => (machine.id === deviceId ? off : machine)),
     });
     return DeviceIdSchema.parse(deviceId);
   }
@@ -13713,18 +12586,10 @@ class MockHostState {
   /** Replaces the preview's phones with one of every kind a Home serving unified phones lists. */
   seedUnifiedPhones(): void {
     const ids = new Set<string>(mockUnifiedPhones.map(({ id }) => id));
-    // Their screens are approved on the phone now, no longer on the app that drives one.
-    const kept = this.integrations.connections.filter(
-      ({ computer, definitionId }) =>
-        !isPhoneDisplayDefinitionId(definitionId) || !ids.has(computerTargetId(computer) ?? ""),
-    );
-    this.integrations.connections.splice(0, this.integrations.connections.length, ...kept);
+    for (const id of ids) this.access.forget(id);
     const prior = new Map(this.snapshot.machines.map((machine) => [machine.id, machine]));
     const phones = mockUnifiedPhones.map((phone) => {
-      const built = mockPhone({
-        ...phone,
-        screen: phone.screen && { ...phone.screen, access: null },
-      });
+      const built = mockPhone(phone);
       const sessions = prior.get(phone.id)?.computerUse?.sessions;
       return sessions && built.computerUse
         ? { ...built, computerUse: { ...built.computerUse, sessions } }
@@ -13734,8 +12599,6 @@ class MockHostState {
       ...this.snapshot,
       machines: [...this.snapshot.machines.filter(({ id }) => !ids.has(id)), ...phones],
     });
-    for (const phone of mockUnifiedPhones)
-      if (phone.screen?.access) this.setScreenAccess(phone.id, phone.screen.access);
   }
 
   /** A phone signs in to the Opensteer app, as one does from the Add a phone code. */
@@ -13812,31 +12675,16 @@ class MockHostState {
       machines: this.snapshot.machines.map((machine) =>
         machine.id === input.enrollmentId
           ? {
-              ...machine,
-              allowedModules: ["browser", "integrations"],
-              id: runnerId,
-              name: input.name,
-              status: "online",
-              expiresAt: null,
-              revocable: true,
-              device: {
-                form: "phone",
+              // A new phone starts with agents off; the person turns them on.
+              ...mockPhone({
+                id: runnerId,
+                name: input.name,
                 platform: input.platform ?? "ios",
-                ...(input.platform === "android" ? { app: "opensteer" as const } : {}),
-              },
-              computerUse: null,
-              lastSeenAt: this.now().toISOString(),
-              apps: !(input.modules ?? ["integrations"]).includes("integrations")
-                ? null
-                : mockIphoneAppDefinitions.map((definition) => ({
-                    definitionId: definition.id,
-                    operations: definition.computerApp!.operations.map(({ name }) => ({
-                      operation: name,
-                      state: "ready",
-                      detail: null,
-                      remedy: null,
-                    })),
-                  })),
+                app: runnerId,
+                screen: null,
+                use: false,
+              }),
+              enrollmentId: machine.enrollmentId,
               modules: Object.fromEntries(
                 (input.modules ?? ["integrations"]).map((module) => [
                   module,
@@ -13862,6 +12710,7 @@ class MockHostState {
     // As the Home lists them: a removed account and its connection are not listed.
     const channels = this.channels ?? {
       accounts: [],
+      computers: [],
       connections: [],
       deliveriesNeedingAttention: 0,
       providers: [...channelProviderCatalog],
@@ -13869,6 +12718,7 @@ class MockHostState {
     return {
       ...channels,
       accounts: channels.accounts.filter(({ status }) => status !== "revoked"),
+      computers: this.enginePlugins.messagesComputers(),
       connections: channels.connections.filter(({ status }) => status !== "revoked"),
     };
   }
@@ -13980,83 +12830,6 @@ class MockHostState {
     return chat;
   }
 
-  async loadIntegrations(): Promise<RpcData<"integrations.get">> {
-    const plugins = this.access?.dashboard() ?? [];
-    return {
-      authorizationSurface: "canonical",
-      connections: [
-        ...plugins,
-        ...this.integrations.connections.filter(
-          (row) =>
-            !plugins.some(
-              (plugin) =>
-                plugin.definitionId === row.definitionId &&
-                computerTargetId(plugin.computer) === computerTargetId(row.computer),
-            ),
-        ),
-        ...this.#screenConnections.values(),
-      ] as RpcData<"integrations.get">["connections"],
-      isAdministrator: true,
-    };
-  }
-
-  async loadIntegrationPlatform(): Promise<RpcData<"integration.platform.get">> {
-    return {
-      authorizationSurface: "canonical",
-      catalog: [...this.integrations.catalog],
-      installations: [...this.integrations.installations],
-    };
-  }
-
-  /** A device app installed from the catalog, as answering an access Request installs it. */
-  async installCatalogIntegration(input: {
-    readonly definitionId: string;
-    readonly digest: string;
-  }): Promise<RpcData<"integration.platform.get">["installations"][number]["installation"]> {
-    const entry = this.integrations.catalog.find(
-      ({ definition }) => definition.id === input.definitionId,
-    );
-    if (!entry) throw new Error("Integration not found.");
-    if (entry.installationId !== null) {
-      const existing = this.integrations.installations.find(
-        ({ installation }) => installation.id === entry.installationId,
-      );
-      if (!existing) throw new Error("Integration installation not found.");
-      return existing.installation;
-    }
-    // Installing resolves an OpenAPI preset's document, so the installation
-    // carries the summary its snapshot discloses, not the catalog projection.
-    const definition = mockIntegrationDefinitions.find(({ id }) => id === input.definitionId);
-    if (!definition) throw new Error("Integration definition not found.");
-    const installation = mockComputerAppInstallation({
-      createdAt: this.now().toISOString(),
-      definition,
-      digest: entry.digest,
-      installedBy: mockUserId,
-      connections: [],
-    });
-    entry.installationId = installation.installation.id;
-    this.integrations.installations.push(installation);
-    return installation.installation;
-  }
-
-  async loadIntegrationGrants(_deploymentId: string): Promise<IntegrationGrant[]> {
-    return this.integrations.grants;
-  }
-
-  async revokeIntegrationGrant(_deploymentId: string, grantId: string): Promise<void> {
-    this.integrations.grants = this.integrations.grants.filter((grant) => grant.id !== grantId);
-  }
-
-  private integrationDefinition(definitionId: string): IntegrationDefinitionSummary | null {
-    return (
-      mockIntegrationDefinitions.find((definition) => definition.id === definitionId) ??
-      this.integrations.catalog.find(({ definition }) => definition.id === definitionId)
-        ?.definition ??
-      null
-    );
-  }
-
   /**
    * The preview has no messaging service to check tokens with, so it answers as a Home whose
    * service has not started, in the Home's words; a provider set up another way is refused first,
@@ -14075,13 +12848,33 @@ class MockHostState {
     const credentials = mockProviderCredentials(manifest, input.credentials);
     const inspection = provider.inspect({ credentials, provider: manifest.provider });
     if (!inspection.ready || !inspection.identity) throw mockInspectionRefusal(inspection);
-    const identity = inspection.identity;
+    const created = await this.#addChannel(manifest, {
+      ...inspection,
+      identity: inspection.identity,
+      connectionMethod: "bring-your-own",
+      routingMode: input.routingMode,
+    });
+    this.#channelTokens.set(created.connection.id, credentials);
+    return created;
+  }
+
+  async #addChannel(
+    manifest: import("@opensteer/channel-core").ChannelProviderManifest,
+    input: Pick<import("@opensteer/channel-core").ChannelConnectionInspection, "capabilities"> & {
+      readonly identity: NonNullable<
+        import("@opensteer/channel-core").ChannelConnectionInspection["identity"]
+      >;
+      readonly connectionMethod: "bring-your-own" | "computer";
+      readonly routingMode: "dedicated" | "shared";
+    },
+  ): Promise<import("../host/client.js").CreatedChannelConnection> {
+    const { identity } = input;
     const now = this.now().toISOString();
     const connectionId = `con_${crypto.randomUUID()}`;
     const ownerUserId = this.snapshot.user!.id;
     const connection = {
-      capabilities: [...inspection.capabilities],
-      connectionMethod: "bring-your-own",
+      capabilities: [...input.capabilities],
+      connectionMethod: input.connectionMethod,
       createdAt: now,
       displayName: outsideName(identity.connectionDisplayName, 160) || manifest.label,
       externalIdentityId: identity.externalIdentityId,
@@ -14118,24 +12911,53 @@ class MockHostState {
       connections: [...(this.channels?.connections ?? []), connection],
     });
     this.channels = parsed;
-    this.#channelTokens.set(connectionId, credentials);
     return {
       account: parsed.accounts.find(({ id }) => id === account.id)!,
       connection: parsed.connections.find(({ id }) => id === connectionId)!,
     } as never;
   }
 
-  /** The preview has no computer carrying a messaging app: answered as the Home answers that. */
-  computerChannelRefusal(provider: string): HostClientRequestError {
+  /** Refused or made as the Home does, by the list the person chose the Mac from. */
+  async createComputerChannel(
+    provider: string,
+    runnerId: string,
+  ): Promise<import("../host/client.js").CreatedChannelConnection> {
     const manifest: import("@opensteer/channel-core").ChannelProviderManifest | undefined =
       channelProviderCatalog.find((entry) => entry.provider === provider);
     if (!manifest)
-      return mockConflict(`${provider} is not a messaging provider this Deployment knows`);
+      throw mockConflict(`${provider} is not a messaging provider this Deployment knows`);
     if (!manifest.transportKinds.includes("computer") || !manifest.computerApp)
-      return mockConflict(`${manifest.label} is not reached through a computer`);
-    return mockConflict(
-      `That computer is not connected with ${manifest.label} yet. Try again once it is online.`,
-    );
+      throw mockConflict(`${manifest.label} is not reached through a computer`);
+    const computer = this.enginePlugins
+      .messagesComputers()
+      .find((candidate) => candidate.runnerId === runnerId);
+    if (!computer || computer.missing === "offline")
+      throw mockConflict(
+        `That computer is not connected with ${manifest.label} yet. Try again once it is online.`,
+      );
+    if (computer.missing)
+      throw new HostClientRequestError({
+        code: "forbidden",
+        message:
+          computer.missing === "permissions"
+            ? `${manifest.label} needs its app on that computer allowed in macOS.`
+            : `${manifest.label} needs its app on that computer turned on, allowed to read and send.`,
+        status: 403,
+      });
+    const handle = "bot@example.com";
+    return this.#addChannel(manifest, {
+      capabilities: ["messages.receive", "messages.send"],
+      identity: {
+        accountDisplayName: handle,
+        connectionDisplayName: `iMessage · ${handle}`,
+        externalAccountId: handle,
+        externalIdentityId: handle,
+        handle,
+        metadata: {},
+      },
+      connectionMethod: "computer",
+      routingMode: "dedicated",
+    });
   }
 
   /** An account that is gone, or one reached through a computer, has no tokens to replace. */
@@ -16096,6 +14918,20 @@ class MockHostState {
     this.#tellAgentLive({ ...this.#agentLiveOf(connectionId), lastActivityAt: at });
   }
 
+  /** A question about what the person now refuses in Settings closes, as at the Home. */
+  #closeRefusedRequest(request: Request): void {
+    const cancelled = {
+      ...request,
+      status: "cancelled" as const,
+      cancellationReason: "authority-revoked" as const,
+      resolvedAt: this.now().toISOString(),
+      resolvedBy: null,
+      response: null,
+    };
+    this.referenceRequests.set(request.id, cancelled);
+    this.update({ ...this.settledRequestSnapshot(cancelled) });
+  }
+
   #resolvedRequest(request: Request, response: RequestResponse) {
     const option =
       response.kind === "choice" && request.presentation.kind === "choice"
@@ -16116,7 +14952,7 @@ class MockHostState {
     });
   }
 
-  async resolveRequest(input: ResolveRequestInput, deviceAccessUpdated = false): Promise<void> {
+  async resolveRequest(input: ResolveRequestInput): Promise<void> {
     const request = [
       ...Object.values(this.snapshot.requests).flat(),
       ...this.#outsideRequests,
@@ -16173,33 +15009,15 @@ class MockHostState {
       this.#resolveOutsideRequest(request, input.response);
       return;
     }
-    if (request.payload.kind === "device.access") {
-      this.ownedComputer(request.payload.machineId);
-      const value = input.response.kind === "external" ? input.response.value : undefined;
-      if (request.requestedBy !== this.snapshot.user?.id)
-        throw mockConflict("Only the device's owner can answer.");
-      if (value?.decision !== "declined") {
-        const payload = request.payload;
-        const machine = this.snapshot.machines.find((entry) => entry.id === payload.machineId);
-        if (
-          !deviceAccessUpdated ||
-          value?.decision !== "fulfilled" ||
-          !machine?.access ||
-          !isDevicePolicyCapability(request.payload.access) ||
-          !deviceAccess(machine.access.policy)[request.payload.access]
-        )
-          throw mockConflict("Turn device access on through its access settings.");
-      }
-    }
     if (request.kind === "plugin.account") {
       // Linking an account is what fulfils it; the only direct answer is no.
       if (input.response.kind !== "external" || input.response.value?.["decision"] !== "declined")
         throw mockConflict("Link an account to answer this Request.");
-      this.settleComputerAppAccess(request, "declined");
+      this.settleRequest(request, "declined");
       return;
     }
     if (request.kind === "plugin.approval" || request.kind === "plugin.input") {
-      this.settleComputerAppAccess(
+      this.settleRequest(
         request,
         (input.response.kind === "choice" && input.response.optionId === "accept") ||
           (input.response.kind === "external" && input.response.value?.["action"] === "accept")
@@ -16207,73 +15025,6 @@ class MockHostState {
           : "declined",
       );
       return;
-    }
-    if (request.kind === "computer.app.access") {
-      // Only that Mac can approve; anywhere else the one answer is no.
-      if (input.response.kind !== "external" || input.response.value?.["decision"] !== "declined") {
-        throw new Error("Approve this app in Opensteer on that Mac.");
-      }
-      this.settleComputerAppAccess(request, "declined");
-      return;
-    }
-    if (request.kind === "integration.access") {
-      if (request.payload.kind !== "integration.access") {
-        throw new Error("The mock integration access Request has an invalid payload.");
-      }
-      const accessPayload = request.payload;
-      if (input.response.kind === "choice" && input.response.optionId === "installed") {
-        if (accessPayload.installationId !== null || accessPayload.manifest === null) {
-          throw new Error("This mock integration access Request is not waiting for installation.");
-        }
-        const manifest = accessPayload.manifest;
-        if (manifest["kind"] !== "catalog") {
-          throw new Error("The mock integration install manifest is invalid.");
-        }
-        const definition = manifest["definition"];
-        const definitionId =
-          typeof definition === "object" && definition !== null && !Array.isArray(definition)
-            ? definition["id"]
-            : null;
-        const digest = manifest["digest"];
-        if (typeof definitionId !== "string" || typeof digest !== "string") {
-          throw new Error("The mock integration install manifest is invalid.");
-        }
-        const catalog = this.integrations.catalog.find(
-          (candidate) => candidate.definition.id === definitionId && candidate.digest === digest,
-        );
-        if (!catalog) {
-          throw new Error("The mock Host does not have this exact catalog integration version.");
-        }
-        const installation = await this.installCatalogIntegration({ definitionId, digest });
-        this.#keepIntegrationAccessPending(request, {
-          ...request.payload,
-          installationId: installation.id,
-          manifest: null,
-        });
-        return;
-      }
-      if (input.response.kind === "choice" && input.response.optionId.startsWith("server:")) {
-        if (accessPayload.installationId === null || accessPayload.requestedServerId !== null) {
-          throw new Error("This mock integration access Request is not waiting for a server.");
-        }
-        const serverId = input.response.optionId.slice("server:".length);
-        const installation = this.integrations.installations.find(
-          ({ installation }) => installation.id === accessPayload.installationId,
-        );
-        const server = installation?.servers.find(
-          ({ id, status }) => id === serverId && status !== "disabled",
-        );
-        if (!server) throw new Error("The requested integration server was not found.");
-        this.#keepIntegrationAccessPending(request, {
-          ...request.payload,
-          requestedServerId: server.id,
-        });
-        return;
-      }
-      const response = MainIntegrationAccessResponseSchema.parse(input.response);
-      if (response.value.decision === "fulfilled") {
-        this.#verifyMockIntegrationAccessFulfillment(request, response.value.connectionId);
-      }
     }
     if (request.kind === "browser.access") {
       const response = input.response;
@@ -16412,68 +15163,6 @@ class MockHostState {
         sequence: String(++this.sequence),
       },
     ];
-  }
-
-  #keepIntegrationAccessPending(
-    request: Extract<Request, { readonly status: "pending" }>,
-    payload: Extract<Request["payload"], { readonly kind: "integration.access" }>,
-  ): void {
-    const updated = RequestSchema.parse({ ...request, payload });
-    const keep = (candidate: Request) => (candidate.id === request.id ? updated : candidate);
-    const threadId = request.originatingThreadId;
-    if (threadId === null) {
-      this.#outsideRequests = this.#outsideRequests.map(keep);
-      this.update({ ...this.snapshot });
-      return;
-    }
-    this.update({
-      ...this.snapshot,
-      requests: {
-        ...this.snapshot.requests,
-        [threadId]: (this.snapshot.requests[threadId] ?? []).map(keep),
-      },
-    });
-  }
-
-  #verifyMockIntegrationAccessFulfillment(
-    request: Extract<Request, { readonly status: "pending" }>,
-    connectionId: string | null,
-  ): void {
-    if (request.payload.kind !== "integration.access" || request.payload.installationId === null) {
-      throw new Error("Install the integration before fulfilling this mock access Request.");
-    }
-    const payload = request.payload;
-    const installation = this.integrations.installations.find(
-      ({ installation }) => installation.id === payload.installationId,
-    );
-    const server = installation?.servers.find(
-      ({ id, status }) => id === payload.requestedServerId && status === "active",
-    );
-    if (!installation || !server) {
-      throw new Error("Choose an active integration server before fulfilling this mock Request.");
-    }
-    if (payload.requestedConnectionId !== null && connectionId !== payload.requestedConnectionId) {
-      throw new Error("The response does not name the exact account this mock Request asked for.");
-    }
-    const requirement = server.connectionRequirement;
-    switch (requirement.kind) {
-      case "none":
-        return;
-      case "computer": {
-        const connected = this.integrations.connections.find(
-          (connection) =>
-            connection.id === connectionId &&
-            connection.definitionId === requirement.definitionId &&
-            connection.status === "connected" &&
-            connection.computer !== null,
-        );
-        if (!connected) throw new Error("Choose the requested computer before granting access.");
-        if (payload.access === "read-write" && connected.computer?.access !== "read-write") {
-          throw new Error("The selected computer app allows reading only.");
-        }
-        return;
-      }
-    }
   }
 
   emit(): void {
@@ -17743,38 +16432,23 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     loadedResources: [...personalResourceKinds],
     requests: {
       [mockComputerUseThreadId]: [
-        RequestSchema.parse({
-          callId: "mock-computer-use-numbers",
-          cancellationReason: null,
-          createdAt: "2026-08-09T16:45:00.000Z",
+        mockRuleRequest({
           id: mockComputerUseRequestId,
-          kind: "computer.app.access",
-          mode: "durable",
-          originatingOccurrenceId: null,
-          originatingRunId: "run_00000000-0000-4000-8000-000000000001",
-          originatingThreadId: mockComputerUseThreadId,
-
-          payload: {
-            access: "read-write",
+          at: "2026-08-09T16:45:00.000Z",
+          target: {
+            kind: "app",
+            deviceId: mockMainDeviceId,
             app: mockComputerUseApps.numbers,
-            definitionId: "macos-app",
-            kind: "computer.app.access",
-            reason: mockComputerUseReason,
-            runnerId: mockMessagesRunnerId,
-            setupRequestId: mockComputerUseSetupRequestId,
           },
-          presentation: {
-            detail: `${mockComputerUseReason} Numbers on Mac mini — can see and control. Allow or decline from any Opensteer app.`,
-            kind: "external",
-            subject: { id: mockComputerUseSetupRequestId, kind: "computer-app-setup" },
-            title: "Wants to use Numbers on Mac mini",
-          },
+          what: `${appInWords(mockComputerUseApps.numbers)} on “Mac mini”`,
+          why: mockComputerUseReason,
+          alsoCovers: [],
           requestedBy: mockUserId,
-          requiredActor: "owner",
-          resolvedAt: null,
-          resolvedBy: null,
-          response: null,
-          status: "pending",
+          from: {
+            threadId: mockComputerUseThreadId,
+            runId: "run_00000000-0000-4000-8000-000000000001",
+            title: "Build the new architecture",
+          },
         }),
       ],
       "thr_00000000-0000-4000-8000-000000000002": [
@@ -18294,12 +16968,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     tabReopenAvailable: true,
     tabPinsAvailable: true,
     browserProfileManageAvailable: true,
-    programmableAppsAvailable: true,
     searchSuggestionsAvailable: true,
-    iphoneAppsAvailable: true,
-    devicesAvailable: true,
-    multiMacScreenDriversAvailable: true,
-    unifiedPhonesAvailable: true,
     ownerViewWindowsAvailable: true,
     voiceAvailable: true,
 
@@ -18560,29 +17229,6 @@ export function mockPasswordSignInRequest(
 }
 
 const mockPasswordSignInThreadId = "thr_00000000-0000-4000-8000-000000000004";
-
-/** A built-in service wears its listing's name, as the Host's own rows do. */
-function listedMockRow(row: PluginRow): PluginRow {
-  const listed =
-    row.source.kind === "built-in" && row.target.kind === "device-app"
-      ? mockCatalogProducts[row.target.definitionId]
-      : undefined;
-  return listed ? { ...row, title: listed.title } : row;
-}
-
-/** The Host's catalog listing, for the definitions these fixtures carry. */
-const mockCatalogProducts: Readonly<
-  Record<string, { title: string; category: string; popular: boolean }>
-> = {
-  "apple-messages": { title: "iMessage", category: "devices", popular: false },
-  "apple-contacts": { title: "Contacts", category: "devices", popular: false },
-  "apple-calendar": { title: "Calendar", category: "devices", popular: false },
-  "apple-reminders": { title: "Reminders", category: "devices", popular: false },
-  "iphone-photos": { title: "Photos", category: "devices", popular: false },
-  "iphone-location": { title: "Location", category: "devices", popular: false },
-  "macos-app": { title: "Computer use", category: "devices", popular: false },
-  "android-phone": { title: "Android phone", category: "devices", popular: false },
-};
 
 export function mockCardUseRequest(
   input: Parameters<typeof mockPasswordSignInRequest>[0] = {},

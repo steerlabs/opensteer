@@ -5,6 +5,7 @@ import {
   type MessageId,
   type ProviderSessionId,
   type RunId,
+  type RunnerId,
   type ThreadId,
   type RequestId,
 } from "@opensteer/core";
@@ -26,11 +27,32 @@ type ProjectionScope = {
   readonly threadIds: readonly ThreadId[];
   readonly inputMessageIds?: readonly MessageId[];
   readonly assignmentIds?: readonly AssignmentId[];
+  /** The computer being removed: the plugins placed on it end with it. */
+  readonly removedRunnerId?: RunnerId;
   /** Caller already ran lockThreadProjectionParents for these rows in this transaction. */
   readonly parentsLocked?: boolean;
   /** Caller already checked `doneWhenFinished` for every Run in `runIds`. */
   readonly doneWhenFinished?: boolean;
 };
+
+/** Holds the plugins placed on a computer that is going, before the Requests about them close. */
+export async function lockRunnerPlacements(
+  transaction: Transaction<DatabaseSchema>,
+  runnerId: RunnerId,
+) {
+  await transaction
+    .selectFrom("pluginServers")
+    .select("installationId")
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("computerId", "=", runnerId), eb("retired", "=", false)]),
+        eb(sql<string>`staged->>'computerId'`, "=", runnerId),
+      ]),
+    )
+    .orderBy("installationId")
+    .forNoKeyUpdate()
+    .execute();
+}
 
 function projectionInputs(transaction: Transaction<DatabaseSchema>, input: ProjectionScope) {
   return transaction
@@ -121,6 +143,7 @@ export async function lockThreadProjectionParents(
     .orderBy("id", "asc")
     .forNoKeyUpdate()
     .execute();
+  if (input.removedRunnerId) await lockRunnerPlacements(transaction, input.removedRunnerId);
   if (input.attachmentIds?.length)
     await transaction
       .selectFrom("attachments")

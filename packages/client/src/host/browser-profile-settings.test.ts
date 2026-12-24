@@ -170,14 +170,6 @@ describe("browser profile settings", () => {
         profile.name === "Work" ? { ...profile, homeRunnerId: null } : profile,
       );
       expect(where(mini, { ...snapshot, browserProfiles: old }).Work).toBe("unopened");
-      // An older Host says nothing of homes: nothing is claimed about any profile.
-      expect(
-        where(mini, {
-          ...snapshot,
-          browserProfileHomes: undefined,
-          browserProfiles: old.map((profile) => ({ ...profile, homeRunnerId: null })),
-        }),
-      ).toEqual({ Design: null, Personal: null, Shopping: null, Travel: null, Work: null });
     } finally {
       mock.dispose();
     }

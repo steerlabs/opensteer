@@ -2,16 +2,6 @@ import { describe, expect, it } from "vitest";
 import { validateJsonSchema } from "../packages/shared/src/jsonSchemaValidation.js";
 import { getDeviceDefinition as getIntegrationDefinition } from "../packages/integration-catalog/src/devices.js";
 import { parseComputerAppConfig } from "../packages/integration-core/src/computer-app.js";
-import { integrationDefinitionDigest } from "../packages/integration-core/src/digest.js";
-
-// Existing providers stay stable when adding iPhone providers. Messages includes Contacts names.
-const baseDigests = {
-  "apple-calendar": "Scd8aWIGu4M4WNeYlBfY2VmmKu3BDlEmtsubztyO78E",
-  "apple-contacts": "S3UUcFG_nYQxmmuZ7V_KB3ksmR3zVEKsTBRy-FajfTY",
-  "apple-reminders": "UziktIs5w2hTEcjUM-8FQLBL1PCmz7qMDZP4jJ5XAx4",
-  "apple-messages": "a9LzUS22O3LA-1fW4jh_cmNVP25un-8gmhJL5MrtS8I",
-};
-const newIds = ["iphone-location", "iphone-photos"] as const;
 
 function config(id: string) {
   const definition = getIntegrationDefinition(id);
@@ -19,20 +9,24 @@ function config(id: string) {
   return parseComputerAppConfig(definition!);
 }
 
-describe("iPhone-only providers", () => {
-  it("leaves the Apple apps' definitions as they were and offers the new ones only on the iPhone, read only", () => {
-    for (const [id, digest] of Object.entries(baseDigests)) {
-      expect(integrationDefinitionDigest(getIntegrationDefinition(id)!)).toBe(digest);
+describe("What an iPhone has of its own", () => {
+  it("has the tools of the Mac's plugin for Calendar, Contacts and Reminders, and belongs to the phone", () => {
+    for (const id of ["calendar", "contacts", "reminders"]) {
+      const { platforms, operations } = config(id);
+      expect(platforms).toEqual(["ios"]);
+      const plugin = config(`apple-${id}`);
+      expect(plugin.platforms).toEqual(["darwin"]);
+      expect(operations).toEqual(plugin.operations);
     }
-    for (const id of newIds) {
-      const provider = config(id);
-      expect(provider.platforms).toEqual(["ios"]);
-      for (const operation of provider.operations) expect(operation.effect).toBe("read");
+    for (const id of ["location", "photos"]) {
+      const { platforms, operations } = config(id);
+      expect(platforms).toEqual(["ios"]);
+      for (const operation of operations) expect(operation.effect).toBe("read");
     }
   });
 
   it("bounds location freshness and exposes accuracy without a write or background tool", () => {
-    const provider = config("iphone-location");
+    const provider = config("location");
     expect(provider.operations.map(({ name }) => name)).toEqual(["current_location"]);
     const operation = provider.operations[0]!;
     for (const input of [{}, { maxAgeSeconds: 0 }, { maxAgeSeconds: 300 }])
@@ -58,7 +52,7 @@ describe("iPhone-only providers", () => {
   });
 
   it("offers bounded metadata pages and excludes photo bytes and location", () => {
-    const provider = config("iphone-photos");
+    const provider = config("photos");
     expect(provider.operations.map(({ name }) => name)).toEqual(["list_assets", "list_albums"]);
     const operation = provider.operations[0]!;
     expect(
@@ -99,9 +93,7 @@ describe("iPhone-only providers", () => {
   });
 
   it("accepts bounded album cursors large enough for a non-ASCII title", () => {
-    const operation = config("iphone-photos").operations.find(
-      ({ name }) => name === "list_albums",
-    )!;
+    const operation = config("photos").operations.find(({ name }) => name === "list_albums")!;
     const title = "相".repeat(256);
     const cursor = Buffer.from(
       JSON.stringify({ v: 1, q: "a".repeat(64), at: title, id: "album-1" }),

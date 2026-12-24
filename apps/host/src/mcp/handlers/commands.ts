@@ -38,7 +38,8 @@ import {
   commandSubject,
   connectionRequests,
   connectionDirectoryScope,
-  grantedDeviceApprovals,
+  shownDeviceThings,
+  PluginSettingsStore,
   listAgentOperations,
   requestFromRow,
   stillReaches,
@@ -141,7 +142,6 @@ export interface OwnerStateReads {
     browserExit?: z.output<(typeof hostApi)["machines.list"]["success"]>["browserExit"];
     machines: readonly { id: string; selfRunnerId?: string | null | undefined }[];
   }>;
-  deviceApps: import("../../devices/device-service.js").DeviceService["deviceAppState"];
   requests: OwnerRead<readonly AgentReadRequest[]>;
   harnesses: OwnerRead<readonly HostBootstrapHarness[]>;
   chrome: OwnerRead<BrowserSourcesState>;
@@ -495,7 +495,13 @@ export class CommandTools {
         return { area: input.area, view: await read(reads?.ui) };
       case "settings":
         if (scope === "selected") throw refuseArea();
-        return { area: input.area, view: await this.#administration.settingsView(caller) };
+        return {
+          area: input.area,
+          view: {
+            ...(await this.#administration.settingsView(caller)),
+            skills: await new PluginSettingsStore(this.#database).skills(caller.userId),
+          },
+        };
       case "sessions": {
         if (scope === "selected") throw refuseArea();
         const sessions =
@@ -521,11 +527,10 @@ export class CommandTools {
       }
       case "browser-sources": {
         if (scope === "selected") throw refuseArea();
-        const { sources, supportsReplaceSource } = await read(reads?.chrome);
+        const { sources } = await read(reads?.chrome);
         return {
           area: input.area,
           view: {
-            supportsReplaceSource,
             sources: sources.map(
               ({ id, name, connected, lastSeenAt, reconnectReason, extensionVersion }) => ({
                 id,
@@ -571,9 +576,6 @@ export class CommandTools {
         return { area: input.area, view: await read(reads?.chats) };
       case "access":
         return { area: input.area, view: await accessView(this.#database, caller.userId, grant) };
-      case "device-apps":
-        if (scope === "selected") throw refuseArea();
-        return { area: input.area, view: await read(reads?.deviceApps) };
       case "devices": {
         const { machines, browserExit } = await read(reads?.machines);
         // Whether a task can start there, as `computerId` naming it is answered.
@@ -590,10 +592,10 @@ export class CommandTools {
             },
           };
         // A selected grant sees the devices of what the one rule lends it now, as its tools do:
-        // an approval blocked, on a removed device, or made again as a new row is no device of it.
-        // Of each, only what the approvals it holds there need (lentMachineView).
+        // a thing refused or on a removed device is no device of it. Of each, only what the things
+        // it holds there need (lentMachineView).
         const lent = await lentNow(caller, (owner, lineageGrant) =>
-          grantedDeviceApprovals(this.#database, owner, lineageGrant),
+          shownDeviceThings(this.#database, owner, lineageGrant),
         );
         const shown = lentDevice(lent);
         // A Mac named in a phone's screen is told only when it is itself one of these devices.
@@ -610,7 +612,7 @@ export class CommandTools {
               .map((machine) =>
                 lentMachineView(
                   machine,
-                  (lent?.approvals ?? []).filter(({ deviceId }) => deviceId === machine.id),
+                  (lent?.things ?? []).filter(({ deviceId }) => deviceId === machine.id),
                   {
                     holdsDevice: agentGrantAllows(
                       grant,

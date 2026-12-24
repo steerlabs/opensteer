@@ -1,16 +1,15 @@
 import {
-  deviceCapabilitiesView,
+  isHomeDevice,
   menuBarHomes,
   menuBarStatus,
   menuBarWords,
-  withDeviceSwitch,
   type HomeRunsOn,
   type MenuBarInput,
   type MenuBarStatus,
   type MenuBarSwitchInput,
 } from "@opensteer/client/computers";
 import {
-  DeviceMachineAccessUpdateCommandSchema,
+  AccessSetCommandSchema,
   type DesktopPersonalDeploymentState,
   type DesktopRunnerStateSchema,
 } from "@opensteer/protocol";
@@ -48,10 +47,7 @@ export interface DesktopMenuBarServiceOptions {
   readonly hostedHome: () => Promise<MenuBarHostedHome | null>;
   readonly deviceHomes: () => Promise<readonly MenuBarDeviceHome[]>;
   /** The Home the window shows, whose switches for this Mac the popover offers. */
-  readonly selected: () => {
-    readonly deploymentId: string;
-    readonly devicesAvailable: boolean;
-  } | null;
+  readonly selected: () => { readonly deploymentId: string } | null;
   /** Each Home's typed API under that Home's own owner session, selected or not. */
   readonly host: (deploymentId: string) => HomeHost;
   /** What this Mac itself knows is using it; read on every status, never from a Home. */
@@ -63,10 +59,6 @@ export interface DesktopMenuBarServiceOptions {
     readonly keepAwakeWhilePluggedIn: boolean | null;
   }) => void;
   readonly log: ShutdownLog;
-}
-
-interface ShownRead extends HomeRead {
-  readonly devicesAvailable: boolean;
 }
 
 /**
@@ -91,7 +83,7 @@ export class DesktopMenuBarService {
    */
   readonly #computerNames = new Map<string, string>();
   #openAtLogin: MenuBarInput["openAtLogin"] = { on: false, available: false };
-  #read: ShownRead | null = null;
+  #read: HomeRead | null = null;
   #hostedRead: HomeRead | null = null;
   /** Whether every Home was out of reach when status was last worked out. */
   #unreachable = false;
@@ -158,7 +150,6 @@ export class DesktopMenuBarService {
         ? {
             deploymentId: read.deploymentId,
             machine: read.machine,
-            devicesAvailable: read.devicesAvailable,
           }
         : null,
       answered: new Set(this.#answered),
@@ -222,8 +213,7 @@ export class DesktopMenuBarService {
     const machine = read?.deploymentId === input.deploymentId ? read.machine : null;
     const access = machine?.access;
     // The one switch the menu bar offers: "Let agents use this Mac", never on the main computer.
-    const use = machine ? deviceCapabilitiesView(machine).use : null;
-    if (!machine || !access || input.capability !== "use" || use === null) {
+    if (!machine || !access || input.capability !== "use" || isHomeDevice(machine)) {
       await this.#refreshAfter();
       throw new Error(menuBarWords("menubar.switch.unavailable"));
     }
@@ -235,17 +225,21 @@ export class DesktopMenuBarService {
     try {
       const result = hostApiData(
         await this.#options.host(input.deploymentId)["commands.dispatch"](
-          DeviceMachineAccessUpdateCommandSchema.parse({
-            type: "machine.access.update",
-            deviceId: input.machineId,
-            policy: withDeviceSwitch(access.policy, input.capability, input.on),
-            expectedRevision: input.revision,
+          AccessSetCommandSchema.parse({
+            type: "access.set",
+            // Every choice made for this Mac is kept while agents can't use it.
+            change: {
+              kind: "device",
+              deviceId: input.machineId,
+              access: input.on ? access.preset : "none",
+            },
+            expectedRevision: String(input.revision),
             idempotencyKey: crypto.randomUUID(),
           }),
           { signal: AbortSignal.timeout(homeReadTimeoutMs) },
         ),
       );
-      conflict = result.type === "machine.access.update" && result.outcome === "conflict";
+      conflict = result.type === "access.set" && result.outcome === "conflict";
     } finally {
       await this.#refreshAfter();
     }
@@ -385,7 +379,7 @@ export class DesktopMenuBarService {
         hosted: false,
         ...(hosted && sharedHostedMachines ? { machines: sharedHostedMachines } : {}),
       });
-      this.#read = { ...read, devicesAvailable: selected.devicesAvailable };
+      this.#read = read;
     } catch {
       this.#options.log("desktop.menu-bar.host-read-failed", {});
       this.#read = null;

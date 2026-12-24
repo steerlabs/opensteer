@@ -308,8 +308,8 @@ async function selectWorkspaceForDraft(state: "sleeping" | "online") {
         .getSnapshot()
         .environments.find((e) => e.name === "Alex's MacBook Pro")!;
       target = environment.id;
-      if (state === "online") environment.managedWorkspace = true;
-      else {
+      environment.managedWorkspace = true;
+      if (state === "sleeping") {
         environment.can = { executeTasks: false, wakeWorkspace: true };
         source.setEnvironmentConnected(target, false);
       }

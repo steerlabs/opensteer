@@ -625,7 +625,7 @@ async function startAgentsRunner(input: {
     messagingModule =
       !applicationConfig.agentsStoppedSince && config.modules.includes("messaging")
         ? prepareMessagingModule({
-            computerUse: integrationsModule?.computerUse,
+            bridge: config.computerUseBridge,
             dataDirectory: config.dataDirectory,
             platform: process.platform,
           })
@@ -781,7 +781,7 @@ async function startReachOnlyRunner(input: {
   const messagingModule =
     !input.applicationConfig.agentsStoppedSince && input.config.modules.includes("messaging")
       ? prepareMessagingModule({
-          computerUse: integrationsModule?.computerUse,
+          bridge: input.config.computerUseBridge,
           dataDirectory: input.config.dataDirectory,
           platform: process.platform,
         })

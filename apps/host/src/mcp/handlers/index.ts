@@ -176,22 +176,23 @@ export function agentToolHandlers(options: {
         : p.saved_login_request(c),
     chrome_cookies_request: async (c) => await p.chrome_cookies_request(c),
     // One ask, whatever it is for: each kind goes to the domain that grants it.
-    access_request: async (c) => {
-      const { ask } = c.input;
-      switch (ask.kind) {
-        case "computer":
-          if (ask.access === "apps" || ask.access === "files" || ask.access === "commands")
-            return d.requestAppAccess(c, ask);
-          return await p.requestComputerAccess(c, ask);
-        case "browser-profile":
-          return await p.requestBrowserProfile(c, ask);
-        case "plugin-account":
-          if (!options.plugins) throw refused("conflict", "This Home has no plugins.");
-          return await options.plugins.requestAccount(c, ask);
-        default:
-          return await d.requestAppAccess(c, ask);
-      }
-    },
+    access_request: async (c) =>
+      d.asking(c, async () => {
+        const { ask } = c.input;
+        switch (ask.kind) {
+          case "computer":
+            return ask.access === "full_disk_access"
+              ? await p.requestFullDiskAccess(c, ask.computerId)
+              : await d.requestAppAccess(c, ask);
+          case "browser-profile":
+            return await p.requestBrowserProfile(c, ask);
+          case "plugin-account":
+            if (!options.plugins) throw refused("conflict", "This Home has no plugins.");
+            return await options.plugins.requestAccount(c, ask);
+          default:
+            return await d.requestAppAccess(c, ask);
+        }
+      }),
     opensteer_automation_read: async (c) => t.read(c),
     opensteer_automation_update: async (c) => t.write(c),
     opensteer_automation_control: async (c) => t.write(c),

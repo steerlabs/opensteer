@@ -346,7 +346,7 @@ export class PersonalActions {
   #chats(owner: UserId) {
     return this.#database
       .selectFrom("channelAccounts as account")
-      .innerJoin("integrationConnections as connection", "connection.id", "account.connectionId")
+      .innerJoin("channelConnections as connection", "connection.id", "account.connectionId")
       .leftJoin("channelIdentities as identity", (join) =>
         join
           .onRef("identity.accountId", "=", "account.id")

@@ -1,9 +1,7 @@
 import {
-  deviceAllowed,
   type DisplayInputEvent,
   type MachineSummary,
   type PhoneDisplayView,
-  type PhoneScreenAccess,
   type PhoneScreenDriverSummary,
 } from "@opensteer/protocol";
 import { deviceReasonLabel } from "../host/device-projection.js";
@@ -30,38 +28,13 @@ export function phoneScreenMac(machine: MachineSummary): PhoneScreenMac | null {
   };
 }
 
-/**
- * Every Mac registered to drive this iPhone's screen, active Mac first. Falls
- * back to the single primary driver when talking to an older Host.
- */
-export function phoneScreenMacs(
+/** The Macs that can drive this iPhone's screen now, the active one first. */
+export function phoneScreenAttachedMacs(
   machine: Pick<MachineSummary, "phoneDisplay">,
 ): readonly PhoneScreenDriverSummary[] {
   const display = machine.phoneDisplay;
   if (display?.setup.location !== "driver-mac") return [];
-  if (display.drivers && display.drivers.length > 0) return display.drivers;
-  if (display.driver?.role === "screen") {
-    return [
-      {
-        runnerId: display.driver.runnerId,
-        runnerName: display.driver.runnerName,
-        generation: display.driver.generation,
-        attached: display.driver.attached,
-        active: true,
-        online: display.driver.attached && display.control.reason?.kind !== "driver-offline",
-        transport: null,
-        availability: display.control,
-      },
-    ];
-  }
-  return [];
-}
-
-/** Attached Macs currently paired to drive this iPhone's screen, active first. */
-export function phoneScreenAttachedMacs(
-  machine: Pick<MachineSummary, "phoneDisplay">,
-): readonly PhoneScreenDriverSummary[] {
-  return phoneScreenMacs(machine).filter((driver) => driver.attached);
+  return (display.drivers ?? []).filter((driver) => driver.attached);
 }
 
 /** Highest screen-driver generation on this iPhone (for expectedGeneration checks). */
@@ -136,35 +109,16 @@ export function screenControlAttached(machine: Pick<MachineSummary, "phoneDispla
   return display.driver?.attached !== false;
 }
 
-/**
- * How screen control is turned off on a phone that keeps the Opensteer app: one command where
- * the Home serves phones whole, else an iPhone one Mac at a time. An older Home keeps no Android
- * phone without its helper, and a phone of only its screen is removed instead.
- */
-export function phoneScreenTurnOff(
+/** Whether screen control can be turned off by itself: on a phone that keeps the Opensteer app. */
+export function phoneScreenTurnsOff(
   machine: Pick<MachineSummary, "drivers" | "phoneDisplay">,
-  unifiedPhones: boolean,
-): "phone" | "each-mac" | null {
-  if (!phoneHasApp(machine) || !screenControlAttached(machine)) return null;
-  if (unifiedPhones) return "phone";
-  return machine.phoneDisplay?.setup.location === "driver-mac" ? "each-mac" : null;
+): boolean {
+  return phoneHasApp(machine) && screenControlAttached(machine);
 }
 
-/**
- * What setting a phone's screen up again keeps: its approval too while one is kept (a Mac was
- * disconnected), not once screen control was turned off.
- */
-export function phoneScreenKeeps(
-  machine: Pick<MachineSummary, "capabilities">,
-  subject = "It",
-): string {
-  return `${subject} keeps its name${screenApprovalKept(machine) ? ", approvals" : ""} and tab.`;
-}
-
-function screenApprovalKept(machine: Pick<MachineSummary, "capabilities">): boolean {
-  return (
-    machine.capabilities?.some(({ id, level }) => id === "apps" && level !== undefined) ?? false
-  );
+/** What setting a phone's screen up again keeps. */
+export function phoneScreenKeeps(subject = "It"): string {
+  return `${subject} keeps its name, access settings and tab.`;
 }
 
 /** Where a phone's screen control stands, for an iPhone a Mac drives or an Android phone. */
@@ -175,19 +129,12 @@ export function phoneScreenStatus(machine: MachineSummary): PhoneScreenStatus | 
   if (!mac || !display) return null;
   const attached = phoneScreenAttachedMacs(machine);
   if (!mac.attached && attached.length === 0)
-    return screenApprovalKept(machine)
-      ? {
-          label: "Not connected",
-          fix: "Screen control was disconnected. Its approvals are kept for when you set it up again.",
-          tone: "offline",
-          needsSetup: true,
-        }
-      : {
-          label: "Off",
-          fix: "Agents can’t use this screen. Set it up again to turn it back on.",
-          tone: "offline",
-          needsSetup: true,
-        };
+    return {
+      label: "Not connected",
+      fix: "Set it up again to let agents use this screen.",
+      tone: "offline",
+      needsSetup: true,
+    };
   const attachedNames = attached.map((driver) => driver.runnerName);
   const multiple = attachedNames.length > 1;
   const reason = display.control.reason;
@@ -380,7 +327,7 @@ export function phoneScreenSetupLine(
       }
     : {
         label: "Set up again on a Mac",
-        detail: `Plug it into one of your Macs, open its page in Opensteer there and choose Set up again. ${phoneScreenKeeps(machine)}`,
+        detail: `Plug it into one of your Macs, open its page in Opensteer there and choose Set up again. ${phoneScreenKeeps()}`,
       };
 }
 
@@ -441,7 +388,7 @@ export function phoneScreenDisconnectCopy(
   return {
     label: "Disconnect screen control",
     title: "Disconnect screen control?",
-    body: `${mac} stops controlling ${phone}, and a task using it now loses it. ${phone} keeps its name, approvals and tab, so you can set it up again on a Mac.`,
+    body: `${mac} stops controlling ${phone}, and a task using it now loses it. ${phone} keeps its name, access settings and tab, so you can set it up again on a Mac.`,
     confirm: "Disconnect",
   } as const;
 }
@@ -456,57 +403,15 @@ export function phoneScreenRemovalCopy(
   return {
     label: "Remove this iPhone",
     title: `Remove ${phone}?`,
-    body: `Your agent can no longer use it, and its approvals and tab are removed. ${macs} and any other phones ${pronoun} stay as they are. Developer Mode and Trust stay on the iPhone until you turn them off there.`,
+    body: `Your agent can no longer use it, and its access settings and tab are removed. ${macs} and any other phones ${pronoun} stay as they are. Developer Mode and Trust stay on the iPhone until you turn them off there.`,
     confirm: "Remove",
   } as const;
 }
 
 /** Whether the Opensteer app is signed in on this phone, beside any screen control. */
-export function phoneHasApp(machine: Pick<MachineSummary, "drivers" | "phoneDisplay">): boolean {
-  // An Android screen app that an older Home lists as the phone's own speaks for its screen only.
-  return (
-    machine.drivers?.some(
-      (driver) =>
-        driver.role === "self" &&
-        driver.attached &&
-        driver.runnerId !== machine.phoneDisplay?.driver?.runnerId,
-    ) === true
-  );
+export function phoneHasApp(machine: Pick<MachineSummary, "drivers">): boolean {
+  return machine.drivers?.some(({ role, attached }) => role === "self" && attached) === true;
 }
-
-/**
- * What agents may do with a phone's screen, as its Home says: its Screen approval's level while
- * the switch that allows it is on, or null while it is off or not set up. "Let agents use this
- * phone" is apart from this. The switch is read from the saved access first, which a change
- * updates before the Home lists the phone again.
- */
-export function phoneScreenAccess(
-  machine: Pick<MachineSummary, "access" | "capabilities" | "phoneDisplay">,
-): PhoneScreenAccess {
-  const screen = machine.phoneDisplay
-    ? machine.capabilities?.find(({ id }) => id === "apps")
-    : undefined;
-  const on = machine.access ? deviceAllowed(machine.access.policy).apps : screen?.allowed;
-  return on && screen?.level ? screen.level : null;
-}
-
-/** What agents may do on a phone's screen; "none" keeps it set up but off. */
-export type PhoneScreenChoice = NonNullable<PhoneScreenAccess> | "none";
-
-/** What agents may do on a phone's screen, from off up, in the words every surface uses. */
-export const phoneScreenChoices: readonly {
-  readonly value: PhoneScreenChoice;
-  readonly label: string;
-  readonly detail: string;
-}[] = [
-  { value: "none", label: "Off", detail: "Stays set up, but off until you turn it on." },
-  { value: "read", label: "View only", detail: "Agents can see the screen but not touch it." },
-  {
-    value: "read-write",
-    label: "View and control",
-    detail: "Agents can see the screen, tap and type.",
-  },
-];
 
 /** Turning screen control off on a phone that keeps the Opensteer app. */
 export function phoneScreenTurnOffCopy(phone: string) {
@@ -537,7 +442,7 @@ export function phoneRemovalCopy(input: {
     title: `Remove ${name}?`,
     body: [
       `${stops}.`,
-      "Agents lose access right away, and its approvals and tab are removed.",
+      "Agents lose access right away, and its access settings and tab are removed.",
       input.ios && input.screen
         ? "Developer Mode and Trust stay on the iPhone until you turn them off there."
         : null,

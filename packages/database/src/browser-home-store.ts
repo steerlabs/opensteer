@@ -1,4 +1,4 @@
-import { assertPersonalOwner } from "./private-resource-owner.js";
+import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import { OpensteerError, type RunnerId, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
@@ -6,6 +6,10 @@ import { databaseOperationOptions } from "./operation-budget.js";
 
 async function eligibleBrowserRunners(database: Kysely<DatabaseSchema>, ownerId: UserId) {
   await assertPersonalOwner(database, ownerId);
+  return browserRunners(database, ownerId);
+}
+
+function browserRunners(database: Kysely<DatabaseSchema>, ownerId: UserId) {
   return database
     .selectFrom("runners")
     .select(["id", "name", "kind", "ownerKind", "ownerUserId", "allowedModules"])
@@ -28,9 +32,9 @@ export async function listEligibleBrowserRunners(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
 ) {
-  return (await eligibleBrowserRunners(database, ownerId))
-    .orderBy("id")
-    .execute(databaseOperationOptions());
+  // A list, so a Home whose own computer has yet to connect has what other devices bring, or none.
+  await assertHomeOwner(database, ownerId);
+  return browserRunners(database, ownerId).orderBy("id").execute(databaseOperationOptions());
 }
 
 export async function readBrowserHomeResourcePage(

@@ -15,7 +15,7 @@ await win.observe();
 ```
 
 - A window keeps its identity and is never matched by title. If the person closes its tab, the window and your session keep running; if the window itself closed, pick another.
-- Apple Messages conversations, photos and files come from its plugin tools, and an iPhone's calendar, contacts and reminders from the Opensteer iPhone app's data tools (`plugin_search`). `computer_use` is for app interfaces, mobile-only apps and messages from a phone's own number. It is Run-only; programs and plugins can delegate a task to use it.
+- Apple Messages conversations, photos and files come from the Messages plugin's tools, and an iPhone's calendar, contacts, reminders, photos and location from the tools it lends (`plugin_search`). `computer_use` is for app interfaces, mobile-only apps and messages from a phone's own number. It is Run-only; programs and plugins can delegate a task to use it.
 - Operate interfaces through `computer_use`, not by reading an app's private data files or using AppleScript, `screencapture`, SSH or synthetic events. Use the computer or phone the person's message includes or names; an iPhone's driving Mac is never a way to reach it.
 
 Read [API](references/api.md) before writing `computer_use` code, [access](references/access.md) when discovering a device or resolving approval, busy or blocked access, [phones](references/phones.md) before operating, unlocking or diagnosing any phone, and [app sign-in](references/sign-in.md) when filling a saved login in a genuine app.

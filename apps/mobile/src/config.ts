@@ -122,8 +122,10 @@ export function readMobileConfiguration(
       parsed.EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN === undefined
         ? null
         : bareServiceOrigin(parsed.EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN, "Opensteer portal origin"),
+    // Mock mode simulates who is signed in, so an Account service named beside it (`pnpm ios` names
+    // the real one) would only stop it at a sign-in it cannot finish.
     accountOrigin:
-      accountOrigin === undefined
+      accountOrigin === undefined || mockEnabled
         ? null
         : bareServiceOrigin(accountOrigin, "Opensteer Account origin"),
     mock: mockEnabled,

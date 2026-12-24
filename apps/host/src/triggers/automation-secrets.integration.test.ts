@@ -148,7 +148,6 @@ describeStore("automation secrets through the one door", (it) => {
     const personDoor: CommandDoor = {
       registry: createCommandRegistry({
         triggers,
-        devices: {} as never,
         channels: {} as never,
         browserSources: {} as never,
         handleCoreCommand: async () => {
@@ -2395,7 +2394,6 @@ describe("0119_automation_secret_names upgrade from an already-applied 0113 data
         const personDoor: CommandDoor = {
           registry: createCommandRegistry({
             triggers: triggerService,
-            devices: {} as never,
             channels: {} as never,
             browserSources: {} as never,
             handleCoreCommand: async () => {

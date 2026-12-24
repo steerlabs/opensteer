@@ -12,8 +12,7 @@ export async function nextPersonalRequestDeadline(database: Kysely<DatabaseSchem
        where ${pendingSignIn} order by payload->>'expiresAt', id limit 1),
       (select edit_lease_expires_at from thread_inputs
        where edit_lease_id is not null and edit_lease_expires_at is not null
-       order by edit_lease_expires_at limit 1),
-      (select expires_at from computer_app_setup_requests order by expires_at limit 1)
+       order by edit_lease_expires_at limit 1)
     ) as deadline
   `.execute(database);
   return result.rows[0]?.deadline ?? null;

@@ -12,13 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import {
-  createId,
-  ModelSelectionSchema,
-  type RunId,
-  type RunnerId,
-  type ThreadId,
-} from "@opensteer/core";
+import { createId, ModelSelectionSchema, type RunId, type ThreadId } from "@opensteer/core";
 import { HarnessRegistry, type HarnessAdapter } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
 import type { MachineAccessPolicy } from "@opensteer/protocol";
@@ -842,7 +836,6 @@ async function startRig(
       api: stack.api,
       ownerHeaders: { cookie: stack.sessionCookie, origin: stack.hostOrigin.origin },
     };
-    const revisions = new Map<RunnerId, number>();
     const runs: RunRecord[] = [];
     const live = new Map<RunId, LiveRun>();
     const sessions = async (): Promise<SessionRow[]> =>
@@ -853,14 +846,11 @@ async function startRig(
         .orderBy("id", "asc")
         .execute();
     const setPolicy = async (machine: TargetMachine, policy: MachineAccessPolicy) => {
-      const expectedRevision = revisions.get(machine.runnerId) ?? 1;
       await updateAccessPolicy(owner, {
-        expectedRevision,
         key: `policy-${randomUUID()}`,
         policy,
         runnerId: machine.runnerId,
       });
-      revisions.set(machine.runnerId, expectedRevision + 1);
     };
     const heldRun = async (text: string): Promise<LiveRun> => {
       await rm(releaseFile, { force: true });

@@ -21,7 +21,7 @@ import {
 import type { PushPermissions } from "../notifications/push-registration.js";
 import type { IphoneAppsBridge } from "../platform/iphone-apps-types.js";
 import type { MobileHostPort, MobileHostPortFactory } from "./host-port.js";
-import type { MobileClientOptions } from "./mobile-client.js";
+import type { MobileClient, MobileClientOptions } from "./mobile-client.js";
 import {
   mockDeploymentConnections,
   mockDeploymentId,
@@ -61,18 +61,22 @@ export function createMockHostPort(
     readonly agents?: MockConnectedAgentScene | null;
     /** The phone interface each Home holds: the sample one, or the standard interface. */
     readonly phoneLayout?: "elsewhere" | null;
+    /** The Homes signed in to since the app started, beside the one it starts signed in to. */
+    readonly signedInTo?: ReadonlySet<string>;
     /** Each command a kept Host accepted, as a real Host would push its effects. */
     readonly onCommand?: (command: Parameters<HostClient["dispatch"]>[0]) => void;
   } = {},
 ): MobileHostPortFactory {
   const loginIds = new Map<string, string>();
   const hosts = options.hosts ?? (options.offline ? new Map<string, MockHostClient>() : undefined);
-  const signedIn = (connection: DeploymentConnection): boolean =>
-    connection.authority.document.deploymentId !== mockSignedOutDeploymentId;
+  const signedIn = (connection: DeploymentConnection): boolean => {
+    const { deploymentId } = connection.authority.document;
+    return (
+      deploymentId !== mockSignedOutDeploymentId || options.signedInTo?.has(deploymentId) === true
+    );
+  };
   const attach: MobileHostPort["attach"] = ({ connection, connectionController, clientScope }) => {
     const hostOptions = {
-      accessRulesAvailable: !!process.env.EXPO_PUBLIC_OPENSTEER_MOCK_ACCESS,
-      manyPlugins: process.env.EXPO_PUBLIC_OPENSTEER_MOCK_ACCESS === "many",
       ...(connectionController ? { connectionController } : {}),
       ...(clientScope ? { clientScope } : {}),
       ...(options.subagents ? { subagents: options.subagents } : {}),
@@ -87,10 +91,7 @@ export function createMockHostPort(
     const deploymentId = connection.authority.document.deploymentId;
     let host = hosts.get(deploymentId);
     if (host === undefined) {
-      const created = new MockHostClient({
-        devices: "seeded",
-        ...hostOptions,
-      });
+      const created = new MockHostClient(hostOptions);
       const dispatch = created.dispatch.bind(created);
       created.dispatch = async (command) => {
         const result = await dispatch(command);
@@ -153,6 +154,8 @@ export interface MockMobileRuntime {
   readonly notificationPort: MobileNotificationPort;
   readonly openIntegrationAuthorization: (url: string, signal?: AbortSignal) => Promise<string>;
   readonly seed?: MobileClientOptions["seed"];
+  /** Stands in for the browser sign-ins, which have no one to answer them here. */
+  readonly begin: (client: MobileClient) => void;
 }
 
 /**
@@ -167,23 +170,28 @@ export function createMockMobileRuntime(options: {
 }): MockMobileRuntime {
   const { configuration } = options;
   const mockHosts = new Map<string, MockHostClient>();
+  const signedInTo = new Set<string>();
   const android = options.platform === "android";
+  const scene = configuration.mockPhone;
+  // The mock world's own iPhone is this phone only where it starts as a device. One still to be
+  // added is a new phone, with an ID of its own.
+  const member = !android && (scene === null || scene === "removed");
   const fakeIphone = createFakeIphoneApps({
     browser: configuration.mockPhone !== "no-browser",
     erasesOnRestart: android,
     host: (deploymentId) => mockHosts.get(deploymentId) ?? null,
     ...(android
       ? { deviceName: "Pixel 9", offers: [], platform: "android" as const }
-      : { runnerId: mockIphoneRunnerId }),
+      : member || scene === "elsewhere"
+        ? { runnerId: mockIphoneRunnerId }
+        : {}),
     scenario:
       configuration.mockPhone === "away" || configuration.mockPhone === "needs-update"
         ? configuration.mockPhone
         : null,
   });
-  // The mock world's own iPhone, which lends a browser there, is this phone.
-  const scene = configuration.mockPhone;
   const offline = scene === "offline-saved" || scene === "offline-empty";
-  if (!android && (scene === null || scene === "removed")) {
+  if (member) {
     fakeIphone.device.enrolledTo({ deploymentId: mockDeploymentId, name: "Alex's iPhone" });
   }
   if (!android && scene === "elsewhere") {
@@ -193,9 +201,26 @@ export function createMockMobileRuntime(options: {
     });
   }
   if (scene === "removed") {
-    setTimeout(() => fakeIphone.device.removedByHost(), 4_000);
+    setTimeout(() => {
+      fakeIphone.device.removedByHost();
+      void mockHosts.get(mockDeploymentId)?.mockPhoneLeave(mockIphoneRunnerId);
+    }, 4_000);
   }
   return {
+    begin: (client) => {
+      client.signIn = async (deploymentId) => {
+        signedInTo.add(deploymentId);
+        await client.openDeployment(deploymentId);
+      };
+      if (scene !== "first-run") return;
+      // Welcome stands for a moment, then the account brings its one Opensteer.
+      setTimeout(() => {
+        const [home] = mockDeploymentConnections();
+        void client.catalog
+          .upsertAndSelect(home!)
+          .then(() => client.openDeployment(mockDeploymentId));
+      }, 4_000);
+    },
     bridge: fakeIphone.bridge,
     cloudComputers: new MockCloudComputerAccount(configuration.mockCloud ?? "none"),
     deliverLeave: async (leave) => {
@@ -207,6 +232,7 @@ export function createMockMobileRuntime(options: {
     },
     hostPort: createMockHostPort({
       hosts: mockHosts,
+      signedInTo,
       ...(offline ? { offline: scene } : {}),
       subagents: configuration.mockSubagents,
       plugins: configuration.mockPlugins,
@@ -215,7 +241,7 @@ export function createMockMobileRuntime(options: {
     }),
     notificationPort: createMockNotificationPort({ permissions: options.permissions }),
     openIntegrationAuthorization: mockIntegrationAuthorizationBrowser(),
-    ...(configuration.mockPhone !== "first-run"
+    ...(scene !== "first-run"
       ? { seed: offline ? mockDeploymentConnections().slice(0, 1) : mockDeploymentConnections() }
       : {}),
   };

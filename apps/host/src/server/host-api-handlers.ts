@@ -1,6 +1,5 @@
 import { pluginOAuthHandlers } from "../plugins/plugin-oauth-routes.js";
 import type { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
-import { createSettingsReadHandlers } from "./settings-read-handlers.js";
 import type { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { OpensteerError } from "@opensteer/core";
 import { requireSession } from "./rpc-context.js";
@@ -14,7 +13,6 @@ import {
 } from "@opensteer/protocol";
 import type { IdentityRpcHandlers } from "../identity/identity-routes.js";
 import type { TriggerService } from "../triggers/trigger-service.js";
-import type { DeviceRpcOptions } from "../devices/device-routes.js";
 import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
 import type { ChannelService } from "../channels/channel-service.js";
 import type { BrowserSourceRpcOptions } from "./browser-source-registration.js";
@@ -30,15 +28,8 @@ export function createHostApiHandlers(
   triggers: TriggerService,
   deviceHandlers: Pick<
     HostApiHandlers,
-    | "integrations.get"
-    | "integration.platform.get"
-    | "integration.grants.list"
-    | "integration.computer.apps.installed"
-    | "integration.computer.setup.review"
-    | "integration.computer.setup.list"
-    | "integration.computer.policy.get"
+    "computer.apps.approved" | "computer.apps.installed" | "skills.list"
   >,
-  devices: DeviceRpcOptions,
   channelHandlers: Pick<HostApiHandlers, "channel.connection.check" | "channels.get">,
   channels: ChannelService,
   browserSourceHandlers: Pick<
@@ -111,7 +102,7 @@ export function createHostApiHandlers(
   handleCoreCommand: (
     command: CoreCommand,
     context: HostApiServerContext,
-    readmit?: CommandProposal["readmit"],
+    proposal?: CommandProposal,
   ) => Promise<HostApiCommandOutput>,
   computerViews: ComputerViewService | undefined,
   plugins: PluginOwnerApi | undefined,
@@ -155,7 +146,6 @@ export function createHostApiHandlers(
           }
         : {}),
       triggers,
-      devices,
       channels,
       browserSources,
       handleCoreCommand,
@@ -182,17 +172,6 @@ export function createHostApiHandlers(
       return rpcSuccess(await ui.get(requireSession(context).user.id));
     },
     ...pluginOAuthHandlers(pluginOAuth),
-    "plugins.overview.get": async (_input, context) => {
-      const overview = await devices.devices.store.settings.overview(
-        requireSession(context).user.id,
-      );
-      return rpcSuccess(overview);
-    },
-    ...createSettingsReadHandlers({
-      otherDevices: (owner, machines) =>
-        devices.devices.store.settings.otherDevices(owner, machines),
-      machines: coreHandlers["machines.list"],
-    }),
     "computer.app.windows": async (input, context) => {
       const owner = requireSession(context).user.id;
       if (!computerViews)
@@ -204,10 +183,6 @@ export function createHostApiHandlers(
       return rpcSuccess({
         windows: await computerViews.windows(owner, input.machineId, input.app),
       });
-    },
-    "integration.computer.apps.approved": async (_input, context) => {
-      const owner = requireSession(context).user.id;
-      return rpcSuccess({ apps: computerViews ? await computerViews.approved(owner) : [] });
     },
     ...(plugins?.reads() ?? pluginsUnavailable()),
     ...identityHandlers,
@@ -251,10 +226,8 @@ function pluginsUnavailable(): ReturnType<PluginOwnerApi["reads"]> {
     "plugins.installed.list": refuse,
     "plugins.installed.page": refuse,
     "plugins.get": refuse,
-    "devices.data-tools.get": refuse,
     "plugins.hosted.logs": refuse,
     "plugins.server.secrets.list": refuse,
-    "plugins.tools.list": refuse,
     "plugins.skills.list": refuse,
     "plugins.versions.list": refuse,
     "plugins.page.view": refuse,

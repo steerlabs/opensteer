@@ -186,14 +186,74 @@ it("resolves a packaged server's part of a shared namespace in Home", async (t) 
     ],
   });
   const path = "tools.notes.read";
-  expect(await service.resolveTools({ paths: [path] }, caller)).toMatchObject([
-    { plugin: server, version: "dpl_local" },
-  ]);
+  const [resolved] = await service.resolveTools({ paths: [path] }, caller);
+  expect(resolved).toMatchObject({ plugin: server, tool: "read", readOnly: true });
   expect(await service.call({ calls: { path, input: {} } }, caller)).toMatchObject({
     state: "completed",
-    targets: [{ plugin: server, version: "dpl_local", tool: "read", write: false }],
+    targets: [{ plugin: server, version: resolved!.version, tool: "read", write: false }],
     result: { execution: { value: { ok: true, value: server } } },
   });
+});
+
+it("reads a result after an update for as long as its tool is the same", async (t) => {
+  let description = "Read notes";
+  let version = "dpl_one";
+  const service = fixture(t, {
+    providers: async () => [
+      {
+        id: server,
+        name: "Notes",
+        slug: localNamespace("test", server),
+        version,
+        tools: [{ name: "read", description, inputSchema: { type: "object" }, readOnly: true }],
+      },
+    ],
+  });
+  const { targets } = await service.call({ calls: { path: path(server), input: {} } }, caller);
+  const readable = () => service.request("resultAccess", { targets: targets! }, caller);
+  version = "dpl_two";
+  expect(await readable()).toBe(true);
+  description = "Read every note";
+  expect(await readable()).toBe(false);
+});
+
+it("asks the person anew about a write whose tool changed while they were asked", async (t) => {
+  const write = { name: "write", description: "Saves", inputSchema: { type: "object" } };
+  let tool = write;
+  let version = 1;
+  const call = vi.fn<NonNullable<PluginServiceOptions["providerCall"]>>(async () => ({
+    kind: "value",
+    value: "saved",
+  }));
+  const service = fixture(t, {
+    providers: async () => [
+      {
+        id: server,
+        name: "Notes",
+        slug: localNamespace("test", server),
+        version: `dpl_${version}`,
+        tools: [tool],
+      },
+    ],
+    providerCall: call,
+  });
+  const answered = async (between: () => void) => {
+    const execution = randomUUID();
+    const calls = { path: path(server, "write"), input: {} };
+    await service.call({ calls, executionId: execution }, asking);
+    between();
+    await service.answer({ execution, response: { action: "accept" } }, asking);
+    return JSON.stringify(await service.resume({ execution }, asking));
+  };
+  // Only the version is another one: what the person allowed is done.
+  expect(await answered(() => (version += 1))).toContain('"saved"');
+  expect(call).toHaveBeenCalledOnce();
+  const changed = await answered(() => {
+    version += 1;
+    tool = { ...write, description: "Saves and shares" };
+  });
+  expect(changed).toContain("This tool changed after the person was asked about the call");
+  expect(call).toHaveBeenCalledOnce();
 });
 
 it("keeps the direct MCP allowance for attachments", async (t) => {

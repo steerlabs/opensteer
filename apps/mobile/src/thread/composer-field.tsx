@@ -8,13 +8,15 @@ import { ComposerEditor, type ComposerEditorProps } from "../ui/composer-editor.
 import { composerLaneHeight } from "./composer-bar.js";
 
 /** Both composers make the same tradeoff between typing space and controls at rest. */
-export function useComposerRoom(tabDock: boolean, inUse: boolean) {
-  const { fontScale } = useWindowDimensions();
+export function useComposerRoom(tabDock: boolean, inUse: boolean, header = 0) {
+  const { fontScale, height } = useWindowDimensions();
   const bar = useBottomBar();
   const kept = useTabDockKeptWidth(tabDock);
   useTabDockYield(tabDock && inUse);
   return {
     compact: kept > 0,
+    /** How high a card over the resting bar may be, to end under the page's own bar. */
+    card: height - header - bar.bottom - bar.height - 2 * space[8],
     fits: (trailing: number) => restLaneFits(bar.width - kept, fontScale, trailing),
   };
 }

@@ -1,14 +1,9 @@
 import {
   deviceAsleepDetail,
-  deviceCapabilitiesView,
   deviceRemovalImpact,
   deviceTemporaryDetail,
-  deviceWords,
-  homeKeptWords,
   isHomeDevice,
   isPhoneMachine,
-  type DeviceAllowedRow,
-  type HomeKind,
 } from "@opensteer/client/computers";
 import {
   phoneHasApp,
@@ -16,70 +11,14 @@ import {
   phoneRemovalCopy,
   screenControlAttached,
 } from "@opensteer/client/integrations";
-import type { MachineAccessReach, MachineSummary } from "@opensteer/protocol";
+import type { HostSnapshot } from "@opensteer/client/host";
+import type { MachineSummary } from "@opensteer/protocol";
 
 export { deviceAsleepDetail, deviceTemporaryDetail, isHomeDevice as isHome };
 
-/** A device page's Agents section: the one switch, what is allowed, and the words under it. */
-export interface DeviceAgentsView {
-  /** "Let agents use this iPhone"; null on the main computer, which has no switch. */
-  readonly use: { readonly title: string; readonly detail: string; readonly value: boolean } | null;
-  readonly allowed: readonly DeviceAllowedRow[];
-  /** What is set up on the device itself, such as an iPhone's Screen, with how. */
-  readonly setUp: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly detail: string;
-  }[];
-  /** Not yet, the main computer's protected line, and why nothing here can change, if so. */
-  readonly footer: string | null;
-}
-
-export function deviceAgents(
-  machine: MachineSummary,
-  options: {
-    /** What the Home is, so its footer never calls a server or Cloud Computer a Mac. */
-    readonly homeKind?: HomeKind;
-  } = {},
-): DeviceAgentsView {
-  const view = deviceCapabilitiesView(machine);
-  const why = isHomeDevice(machine)
-    ? homeKeptWords(options.homeKind ?? "mac")
-    : !machine.access?.policy
-      ? machine.status === "pending"
-        ? "What agents can use here appears once this device has connected."
-        : "Update Opensteer on your Mac to change what agents can use here."
-      : null;
-  const footer = [
-    view.notYet,
-    view.protectedLine,
-    why,
-    view.use ? deviceWords("devices.switch.footer") : null,
-  ]
-    .filter((part): part is string => part !== null)
-    .join(" ");
-  return {
-    use: view.use ? { title: view.use.label, detail: view.summary, value: view.use.on } : null,
-    allowed: view.allowed,
-    setUp: view.setUp,
-    footer: footer === "" ? null : footer,
-  };
-}
-
-export type DeviceReach = MachineAccessReach;
-
-/** Who may use Run commands and shared folders on a computer: the choices the Host reads today. */
-export function deviceReachChoices(access: {
-  readonly ownerReachAvailable: boolean;
-}): readonly { readonly value: DeviceReach; readonly label: string }[] {
-  return [
-    { value: "nobody", label: deviceWords("devices.reach.nobody") },
-    ...(access.ownerReachAvailable
-      ? [{ value: "owner" as const, label: deviceWords("devices.reach.owner") }]
-      : []),
-    { value: "deployment", label: deviceWords("devices.reach.deployment") },
-  ];
-}
+/** Whether the Home said which devices it has; until then none is missing. */
+export const selectMachinesLoaded = (snapshot: HostSnapshot) =>
+  snapshot.loadedResources.includes("machine");
 
 export interface DeviceRemoval {
   readonly label: string;

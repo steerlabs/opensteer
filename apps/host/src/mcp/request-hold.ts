@@ -141,20 +141,14 @@ export class RequestHold {
 
 /** A new Run must rebuild file routes or receive the person's files as input. */
 export function continuationRequired(request: Request): HeldRunStopReason | undefined {
+  const { command } = request;
   if (
     request.status === "fulfilled" &&
-    ((request.command?.type === "access.set" &&
-      isRecord(request.command.command.change) &&
-      request.command.command.change.kind === "files" &&
-      request.command.command.change.rule === "allow" &&
-      request.command.outcome?.status === "done") ||
-      (request.kind === "device.access" &&
-        request.payload.kind === "device.access" &&
-        request.payload.access === "files") ||
-      (request.settlement?.subjectKind === "device-needs" &&
-        request.settlement.needs?.some(
-          (need) => need.kind === "switch" && need.capability === "files",
-        ) === true))
+    command?.type === "access.set" &&
+    isRecord(command.command.change) &&
+    command.command.change.kind === "files" &&
+    command.command.change.rule === "allow" &&
+    command.outcome?.status === "done"
   )
     return "device-access";
   return answerAttachments(request).length ? "answer-files" : undefined;

@@ -15,9 +15,9 @@ apps/desktop/native/computer-use/dist
 # Written by the Swift tests from the helper's own types; prettier must not reshape it.
 apps/desktop/native/computer-use/Tests/Fixtures/helper-wire.json
 apps/desktop/native/passwords/dist
-apps/desktop/native/apple-data-helper/dist
-# Written by its Swift tests from the helper's own types; prettier must not reshape it.
-apps/desktop/native/apple-data-helper/Tests/Fixtures/apple-data-wire.json
+# Written by the Swift tests of the Mac plugins from their own types.
+packages/apple-data/Tests/Fixtures/tool-answers.json
+plugins/apple-messages/Tests/Fixtures/messages-wire.json
 # Exports as each password manager writes them, byte for byte.
 apps/desktop/native/passwords/Tests/PasswordsCoreTests/Fixtures
 # Written by the broker's Swift tests from its own types; prettier must not reshape it.
@@ -46,14 +46,11 @@ packages/apple-dictation/Tests/Fixtures/dictation-wire.json
 
 # Written by the dictation helper's Swift wire test.
 apps/desktop/native/dictation/Tests/Fixtures/request.json
-# Generated personal protocol snapshot and frozen API 80 command readers.
+# Generated personal protocol snapshot.
 packages/protocol/src/personal-wire.baseline.json
-packages/protocol/src/command-request-v80.fixture.json
 # Written by scripts/account-wire.ts; a release tag's copy is what later commits are compared with.
 packages/control-plane-protocol/wire.lock.json
 packages/control-plane-protocol/wire.served/
-# Frozen from main at v60 for the historical Device projection proofs.
-packages/protocol/src/device-wire-v60.fixture.json
 
 # Dependency patches pnpm applies to the plugin engine's packages.
 patches/plugin-engine-*.patch
@@ -67,5 +64,6 @@ packages/protocol/src/command-table.md
 # Copied byte for byte from the hosted browser contracts.
 packages/protocol/fixtures/frame-v1/*.json
 packages/protocol/fixtures/control-v1/front-tab.json
+plugins/defaults.lock.json
 packages/control-plane-protocol/fixtures/cloud-browser/controller.json
 packages/control-plane-protocol/fixtures/cloud-browser/door.json

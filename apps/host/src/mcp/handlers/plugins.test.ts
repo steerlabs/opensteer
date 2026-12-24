@@ -1,16 +1,17 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { createId, type AgentGrantResource } from "@opensteer/core";
 import { opensteer_plugin_list } from "@opensteer/agent-tools/tools";
-import { createId, DeviceIdSchema } from "@opensteer/core";
 import { PluginStore, grantAsHeld } from "@opensteer/database";
 import { agentToolFailureResult } from "@opensteer/agent-tools";
-import { createIntegrationId } from "@opensteer/integration-core";
 import { agentToolFailure } from "../agent-tool-failure.js";
-import type { AgentCaller } from "../agent-caller.js";
-import type { DeviceNeedAnswer } from "../../devices/device-need-ask.js";
-import type { DeviceService } from "../../devices/device-service.js";
+import type { AgentCaller, ConnectionCaller } from "../agent-caller.js";
 import type { PluginHostProvider } from "../../plugins/engine-protocol.js";
 import { localNamespace } from "../../plugins/provider-names.js";
+import { callTurnsOn, pluginAsksFirst } from "../../plugins/plugin-decision.js";
+import { pluginListedOnceAllowed } from "../../plugins/target-blocked.js";
+import { devicePolicy } from "../device-things.test-support.js";
+import { discoverHandler } from "./discover.js";
 import { PluginToolHandlers } from "./plugins.js";
 
 it("pages an agent's plugin list once over every entry while names change between pages", async () => {
@@ -51,17 +52,420 @@ it("pages an agent's plugin list once over every entry while names change betwee
 
 const caller = { kind: "run", userId: "user_1" } as unknown as AgentCaller;
 
-it("counts only server tools within the installed plugin rule and the agent's grant", async () => {
-  const pluginId = "app_fixture";
-  const transportId = "fixture";
+it.each([
+  ["the person's own task", false, "run"],
+  ["a connected agent's task", true, "run"],
+  ["a connected agent", true, "connection"],
+] as const)("lists what the person allows or asks about first to %s", async (_, granted, kind) => {
+  const versions = vi.spyOn(PluginStore.prototype, "versionSummaries").mockResolvedValue([]);
+  const rules = { Allowed: "allow", Asking: "ask", Refused: "refuse", Outside: "allow" } as const;
+  type Name = keyof typeof rules;
+  const names = Object.keys(rules) as Name[];
+  // Each once as a sandbox, by the plugin's own rule, and once as an app on a Mac, by the rule there.
+  const id = (name: Name, place: "cloud" | "mac") => `app_${place}_${name.toLowerCase()}`;
+  const inGrant = names.filter((name) => name !== "Outside");
   const grant = grantAsHeld(
-    { scope: "selected", tasks: false, resources: [] },
+    {
+      scope: "selected",
+      tasks: true,
+      resources: inGrant.flatMap((name) =>
+        (["cloud", "mac"] as const).map((place) => ({
+          kind: "plugin" as const,
+          target: { kind: "installed" as const, pluginId: id(name, place) },
+          access: "read-write" as const,
+        })),
+      ),
+    },
     {
       devices: [],
       homes: [],
       resources: [],
-      serverParts: [{ pluginId, transportId, access: "read", tools: ["list", "update", "other"] }],
+      serverParts: inGrant.map((name) => ({
+        pluginId: id(name, "mac"),
+        transportId: id(name, "mac"),
+        access: "read-write",
+      })),
     },
+  );
+  const alias = (name: Name) => `app_server_${id(name, "mac")}`;
+  const handlers = new PluginToolHandlers({
+    store: { database: {} },
+    service: { installedIfReady: async () => [] },
+    authority: { admit: () => ({}), listingGrant: async () => (granted ? grant : undefined) },
+    settings: {
+      settings: async () =>
+        names.map((name) => ({
+          pluginId: id(name, "cloud"),
+          decision: rules[name],
+          tools: { kind: "all" },
+          accountRules: [],
+        })),
+    },
+    owner: () => ({
+      agentInventory: async (_owner: string, visible: (id: string) => boolean) =>
+        names
+          .flatMap((name) => [
+            {
+              id: id(name, "cloud"),
+              name: `Cloud ${name}`,
+              namespace: `cloud-${name}`,
+              sandbox: true,
+            },
+            {
+              id: id(name, "mac"),
+              name: `Mac ${name}`,
+              namespace: null,
+              sandbox: false,
+              version: 1,
+              provider: alias(name),
+              providers: [
+                {
+                  alias: alias(name),
+                  installation: {
+                    accessPolicy: devicePolicy("allow"),
+                    accessRule: rules[name],
+                    accessLevel: null,
+                    accessTools: null,
+                  },
+                },
+              ],
+              server: {
+                kind: "app",
+                multiple: true,
+                installations: [
+                  {
+                    deviceId: "dev_studio",
+                    name: "Studio Mac",
+                    providerId: alias(name),
+                    state: "running",
+                    desiredState: "running",
+                    lastError: null,
+                    version: 1,
+                  },
+                ],
+              },
+            },
+          ])
+          .filter((row) => visible(row.id)),
+    }),
+    localProviders: {
+      // As the Host gives them: what was refused, or is outside the grant, is not among them.
+      providers: async () =>
+        names
+          .filter((name) => name !== "Refused" && (!granted || name !== "Outside"))
+          .map((name) => ({
+            id: alias(name),
+            name: `Mac ${name}`,
+            slug: `mac-${name}`,
+            version: "dpl_fixture",
+            tools: [
+              { name: "list", readOnly: true },
+              { name: "create", readOnly: false },
+            ],
+          })),
+    },
+  } as unknown as PluginToolHandlers["options"]);
+  try {
+    const caller = { kind, userId: "user_1" } as unknown as AgentCaller;
+    const page = await handlers.list({ caller, input: {}, operationKey: "list" });
+    const { local, plugins } = opensteer_plugin_list.output.parse(page);
+    expect(local).toEqual([]);
+    expect(plugins.map(({ name }) => name).sort()).toEqual(
+      ["Cloud", "Mac"].flatMap((place) => [
+        `${place} Allowed`,
+        `${place} Asking`,
+        ...(granted ? [] : [`${place} Outside`]),
+      ]),
+    );
+    for (const plugin of plugins) {
+      expect(plugin.access, plugin.name).toBe("all");
+      // The same words plugin_search has, and nothing on what may simply be used.
+      expect(plugin.blocked, plugin.name).toEqual(
+        plugin.name.endsWith("Asking") ? pluginAsksFirst : undefined,
+      );
+      if (plugin.name.startsWith("Mac"))
+        expect(plugin).toMatchObject({ status: "active", toolCount: 2 });
+    }
+  } finally {
+    versions.mockRestore();
+  }
+});
+
+describe("a plugin on several computers", () => {
+  const pluginId = "app_calendar";
+  const needs = {
+    code: "permission_required",
+    message: "Calendar is off in macOS on Office.",
+    next: "Tell the person to allow it for Calendar on that Mac, then try again.",
+  };
+  const names = ["Studio", "Office", "Attic", "Hidden"] as const;
+  type Mac = (typeof names)[number];
+  // What the person chose on each Mac, and what an agent in another app is given there.
+  const macs: Record<
+    Mac,
+    { given: "read" | "read-write"; level?: "read"; rule?: "ask"; needs?: typeof needs }
+  > = {
+    Studio: { given: "read-write" },
+    Office: { given: "read-write", level: "read", needs },
+    Attic: { given: "read", rule: "ask" },
+    Hidden: { given: "read" },
+  };
+  const deviceIds = Object.fromEntries(names.map((name) => [name, createId("device")])) as Record<
+    Mac,
+    ReturnType<typeof createId<"device">>
+  >;
+  const slug = (name: Mac) => `calendar-on-${name.toLowerCase()}`;
+  const alias = (name: Mac) => `app_server_${name}`;
+  const path = (name: Mac) => `tools["${slug(name)}"]`;
+
+  /** What is listed to the person's own task, or to an agent that is given these Macs' copies. */
+  function agent(on: readonly Mac[], given?: readonly Mac[]) {
+    const reached = given ?? on;
+    const grant =
+      given &&
+      grantAsHeld(
+        {
+          scope: "selected",
+          tasks: false,
+          resources: given.map((name): AgentGrantResource => ({
+            kind: "plugin",
+            target: { kind: "installed", pluginId, deviceId: deviceIds[name] },
+            access: macs[name].given,
+          })),
+        },
+        {
+          devices: [],
+          homes: [],
+          resources: [],
+          serverParts: on.map((name) => ({
+            pluginId,
+            installationId: name,
+            transportId: name,
+            deviceId: deviceIds[name],
+          })),
+        },
+      );
+    const row = {
+      id: pluginId,
+      name: "Calendar",
+      namespace: null,
+      sandbox: false,
+      version: 1,
+      hasPage: false,
+      provider: alias(on[0]!),
+      providers: on.map((name) => ({
+        alias: alias(name),
+        installation: {
+          deviceId: deviceIds[name],
+          accessPolicy: devicePolicy("allow"),
+          accessRule: macs[name].rule ?? "allow",
+          accessLevel: macs[name].level ?? null,
+          accessTools: null,
+        },
+      })),
+      server: {
+        kind: "app",
+        multiple: true,
+        installations: on.map((name) => ({
+          deviceId: deviceIds[name],
+          name,
+          providerId: alias(name),
+          state: "running",
+          desiredState: "running",
+          lastError: null,
+          version: 1,
+        })),
+      },
+    };
+    const handlers = new PluginToolHandlers({
+      store: { database: {} },
+      service: { state: () => ({ status: "ready" }) },
+      authority: { admit: () => ({}), listingGrant: async () => grant },
+      settings: {
+        settings: async () => [
+          { pluginId, decision: "allow", tools: { kind: "all" }, accountRules: [] },
+        ],
+      },
+      owner: () => ({
+        agentInventory: async (_owner: string, visible: (id: string) => boolean) =>
+          [row].filter(
+            ({ id, providers }) => visible(id) || providers.some((place) => visible(place.alias)),
+          ),
+      }),
+      localProviders: {
+        // As the Host gives them: a copy outside the grant is not among them.
+        providers: async () =>
+          reached.map((name) => ({
+            id: alias(name),
+            name: on.length > 1 ? `Calendar on ${name}` : "Calendar",
+            slug: slug(name),
+            version: "dpl_fixture",
+            tools: [{ name: "list_events", readOnly: true }],
+            ...(macs[name].needs ? { needs: macs[name].needs } : {}),
+          })),
+      },
+    } as unknown as PluginToolHandlers["options"]);
+    const discover = discoverHandler(
+      {
+        opensteer_plugin_list: (call) => handlers.list(call),
+        plugin_search: async () => ({ items: [], namespaces: [], remaining: 0, next: null }),
+      },
+      { tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) } },
+    );
+    const connectionId = createId("agentConnection");
+    const connected: ConnectionCaller = {
+      kind: "connection",
+      connectionId,
+      key: `connection:${connectionId}`,
+      userId: createId("user"),
+      accessMode: "full-access",
+      grantRevision: 1,
+      grant: grant ?? { scope: "everything" },
+    };
+    return {
+      list: async (input: { pluginId?: string } = {}) =>
+        opensteer_plugin_list.output.parse(
+          await handlers.list({ caller, input, operationKey: "list" }),
+        ),
+      discover: (input: { id?: string } = {}) =>
+        discover({ caller: connected, input, operationKey: "discover" }),
+    };
+  }
+
+  beforeEach(() => {
+    const versions = vi.spyOn(PluginStore.prototype, "versionSummaries").mockResolvedValue([]);
+    return () => versions.mockRestore();
+  });
+
+  it("gives the person's own task each copy with its path, its access and what keeps it", async () => {
+    const own = agent(names);
+    for (const input of [{}, { pluginId }]) {
+      const { local, plugins } = await own.list(input);
+      expect(local).toEqual([]);
+      expect(plugins).toHaveLength(1);
+      // Nothing of one copy is said of the plugin.
+      expect(plugins[0]).toMatchObject({ name: "Calendar", slug: null, status: "active" });
+      expect(plugins[0]).not.toHaveProperty("blocked");
+      const copy = (name: Mac, more: object) =>
+        expect.objectContaining({ name, deviceId: deviceIds[name], slug: slug(name), ...more });
+      const { installations } = plugins[0]!.server!;
+      expect(installations).toEqual([
+        copy("Studio", { access: "all" }),
+        copy("Office", { access: "read-only", blocked: needs }),
+        copy("Attic", { access: "all", blocked: pluginAsksFirst }),
+        copy("Hidden", { access: "all" }),
+      ]);
+      for (const at of [0, 3]) expect(installations[at]).not.toHaveProperty("blocked");
+    }
+  });
+
+  it("gives a connected agent an item for each copy it holds, and no trace of another", async () => {
+    const connected = agent(names, ["Studio", "Office", "Attic"]);
+    const item = (name: Mac, more: object) => ({
+      id: path(name),
+      kind: "plugin",
+      name: "Calendar",
+      computer: name,
+      untrusted: true,
+      use: { tool: "discover", argument: "id", value: path(name) },
+      ...more,
+    });
+    const items = [
+      item("Studio", { access: "read-write", reachable: true }),
+      item("Office", { access: "read-only", reachable: false, blocked: needs }),
+      item("Attic", { access: "read-only", reachable: true, blocked: pluginAsksFirst }),
+    ];
+    const shown = await connected.discover();
+    expect(shown).toEqual({ items, nextCursor: null });
+    const details = [];
+    for (const [at, name] of (["Studio", "Office", "Attic"] as const).entries()) {
+      const detail = await connected.discover({ id: path(name) });
+      // What a command on this copy names: the plugin, and its computer.
+      expect(detail.item).toEqual({
+        ...items[at],
+        pluginId,
+        requirements: {},
+        computerId: deviceIds[name],
+      });
+      details.push(detail);
+    }
+    const told = JSON.stringify([shown, details, await connected.list()]);
+    for (const hidden of ["Hidden", slug("Hidden"), alias("Hidden"), deviceIds.Hidden])
+      expect(told).not.toContain(hidden);
+    await expect(connected.discover({ id: path("Hidden") })).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
+  it("says a plugin on one computer is read-only where that computer's rule makes it so", async () => {
+    const { plugins } = await agent(["Office"]).list();
+    expect(plugins).toEqual([expect.objectContaining({ access: "read-only", blocked: needs })]);
+    const { items } = await agent(["Office"], ["Office"]).discover();
+    expect(items).toEqual([expect.objectContaining({ access: "read-only", reachable: false })]);
+  });
+
+  it("reads one copy of several as a plugin that is on that computer alone", async () => {
+    const ofSeveral = agent(names, ["Studio"]);
+    const alone = agent(["Studio"], ["Studio"]);
+    expect(await ofSeveral.list()).toEqual(await alone.list());
+    expect(await ofSeveral.list({ pluginId })).toEqual(await alone.list({ pluginId }));
+    const { items } = await alone.discover();
+    expect(items).toEqual([expect.not.objectContaining({ computer: "Studio" })]);
+    expect(await ofSeveral.discover()).toEqual({ items, nextCursor: null });
+    // Its computer is named where a command is prepared, whether or not it is on others.
+    const detail = await alone.discover({ id: path("Studio") });
+    expect(detail.item).toMatchObject({ computer: "Studio", computerId: deviceIds.Studio });
+    expect(await ofSeveral.discover({ id: path("Studio") })).toEqual(detail);
+  });
+});
+
+it.each([
+  ["a task", callTurnsOn, "active"],
+  [
+    "an agent in another app",
+    "Tell the person to turn it on at https://home, then try again.",
+    "unavailable",
+  ],
+])("says in the list what %s still needs of the person in macOS", async (_who, next, status) => {
+  const needs = { code: "permission_required", message: "Calendar is off in macOS.", next };
+  const handlers = new PluginToolHandlers({
+    authority: { admit: () => ({}), listingGrant: async () => undefined },
+    settings: { settings: async () => [] },
+    owner: () => ({ agentInventory: async () => [] }),
+    localProviders: {
+      providers: async () => [
+        {
+          id: "app_server_calendar",
+          name: "Calendar",
+          slug: "calendar",
+          version: "dpl_fixture",
+          tools: [{ name: "list_events", readOnly: true }],
+          needs,
+        },
+      ],
+    },
+  } as unknown as PluginToolHandlers["options"]);
+  const result = await handlers.list({ caller, input: {}, operationKey: "list" });
+  expect(result.local).toMatchObject([{ blocked: needs, status, toolCount: 1 }]);
+});
+
+it("counts only server tools within the installed plugin rule and the agent's grant", async () => {
+  const pluginId = "app_fixture";
+  const transportId = "fixture";
+  const grant = grantAsHeld(
+    {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        {
+          kind: "plugin",
+          target: { kind: "installed", pluginId },
+          access: "read",
+          tools: ["list", "update", "other"],
+        },
+      ],
+    },
+    { devices: [], homes: [], resources: [], serverParts: [{ pluginId, transportId }] },
   );
   const handlers = new PluginToolHandlers({
     authority: { admit: () => ({}), listingGrant: async () => grant },
@@ -96,7 +500,7 @@ it("counts only server tools within the installed plugin rule and the agent's gr
   expect(result.local).toMatchObject([{ toolCount: 1, readOnlyToolCount: 1, access: "read-only" }]);
 });
 
-it("reads exactly the editable account selection and limits each visible link to the caller", async () => {
+it("limits each visible link to the person's choice for its account and to the caller", async () => {
   const versions = vi.spyOn(PluginStore.prototype, "versionSummaries").mockResolvedValue([]);
   const pluginId = "mail";
   const limits = [
@@ -115,7 +519,13 @@ it("reads exactly the editable account selection and limits each visible link to
       },
     ],
   };
-  const list = async (selected: boolean, accounts?: typeof limits, discoverId?: string) => {
+  const list = async (
+    selected: boolean,
+    accounts?: typeof limits,
+    discoverId?: string,
+    /** Accounts that ask first, of a plugin whose version came from here. */
+    asks: { readonly author?: "catalog" | "agent"; readonly ids?: readonly string[] } = {},
+  ) => {
     const handlers = new PluginToolHandlers({
       store: { database: {} },
       owner: () => ({
@@ -127,6 +537,7 @@ it("reads exactly the editable account selection and limits each visible link to
         settings: async () => [
           {
             pluginId,
+            author: asks.author ?? "catalog",
             access: "all",
             accountAccess: accounts,
             decision: "allow",
@@ -136,7 +547,7 @@ it("reads exactly the editable account selection and limits each visible link to
             accountRules:
               accounts?.map((row) => ({
                 accountId: row.accountId,
-                decision: "allow",
+                decision: asks.ids?.includes(row.accountId) ? "ask" : "allow",
                 tools: { kind: row.access === "read" ? "readOnly" : "all" },
               })) ?? [],
           },
@@ -173,26 +584,20 @@ it("reads exactly the editable account selection and limits each visible link to
     return opensteer_plugin_list.output.parse(page).plugins[0]!;
   };
   try {
-    expect(await list(false)).toMatchObject({ accountAccess: null });
-    expect(await list(false, [])).toMatchObject({ accountAccess: [], links: [] });
+    expect(await list(false, [])).toMatchObject({ links: [] });
     for (const access of ["read", "read-write"]) {
       const selection = [
         { accountId: "acc_work", access: "read" },
         { accountId: "acc_personal", access },
       ];
       expect(await list(false, selection)).toMatchObject({
-        accountAccess: [...selection].reverse(),
         links: [
           { account: "acc_work", access: "read" },
           { account: "acc_personal", access },
         ],
       });
     }
-    expect(await list(false, limits, "tools.mail")).toHaveProperty("accountAccess");
-    expect(await list(false, limits, "tools.other")).not.toHaveProperty("accountAccess");
-    expect(await list(true, limits, "tools.mail")).not.toHaveProperty("accountAccess");
     const limited = await list(true, limits);
-    expect(limited).not.toHaveProperty("accountAccess");
     expect(limited).toMatchObject({
       links: [{ scope: "user", requirement: "mail", access: "read" }],
     });
@@ -202,123 +607,132 @@ it("reads exactly the editable account selection and limits each visible link to
     const writable = await list(true, limits);
     expect(writable).toMatchObject({ links: [{ account: "acc_work", access: "read-write" }] });
     expect(JSON.stringify(writable)).not.toContain("acc_personal");
+    // One that asks first is there with the note, by its ID, and with no name for a grant.
+    const personal = ["acc_personal"];
+    expect(await list(false, limits, undefined, { ids: personal })).toMatchObject({
+      links: [
+        { account: "acc_work", access: "read-write" },
+        { account: "acc_personal", access: "read", blocked: pluginAsksFirst },
+      ],
+    });
+    grant.resources[0]!.accounts[0]!.access = "read";
+    const asking = await list(true, limits, undefined, { ids: ["acc_work", ...personal] });
+    expect("links" in asking && asking.links).toEqual([
+      {
+        account: "acc_work",
+        scope: "user",
+        requirement: "mail",
+        access: "read",
+        blocked: pluginAsksFirst,
+      },
+    ]);
+    // A version an agent wrote is listed for no such account, so a call can't be what asks.
+    expect(
+      await list(true, limits, undefined, { author: "agent", ids: ["acc_work", ...personal] }),
+    ).toMatchObject({ links: [{ account: "acc_work", blocked: pluginListedOnceAllowed }] });
   } finally {
     versions.mockRestore();
   }
 });
 
-function catalogTool(
-  page: { items: unknown[]; cursor: string | null; feed: { status: string } },
-  defaultCatalog?: PluginToolHandlers["options"]["defaultCatalog"],
-  selected = false,
-) {
-  const service = { catalogList: vi.fn(async () => page) };
-  const handlers = new PluginToolHandlers({
-    service,
-    authority: {
-      admit: () => ({ caller: "run", mode: "automatic" }),
-      listingGrant: async () =>
-        selected ? { scope: "selected", tasks: true, resources: [] } : undefined,
-      scoped: (_caller: unknown, work: () => unknown) => work(),
-    },
-    ...(defaultCatalog ? { defaultCatalog } : {}),
-  } as unknown as PluginToolHandlers["options"]).handlers();
-  return (cursor?: string) =>
-    handlers.opensteer_plugin_catalog!({
-      caller,
-      input: { search: "mail", ...(cursor ? { cursor } : {}) },
-      operationKey: "k",
-    });
-}
-
 describe("opensteer_plugin_catalog", () => {
-  it("lists what the feed lists", async () => {
-    const read = catalogTool({
-      items: [
-        {
-          id: "mail",
-          name: "Mail",
-          description: "Send mail\nand more",
-          auth: [{ method: "key", kind: "secrets", label: "API key" }],
-        },
-      ],
-      cursor: null,
-      feed: { status: "listed" },
-    });
+  const mail = {
+    id: "mail",
+    name: "Mail",
+    description: "Send mail\nand more",
+    iconRef: null,
+    runsOn: null,
+    auth: [{ method: "key", kind: "secrets" as const, label: "API key" }],
+  };
+  const calendar = {
+    ...mail,
+    id: "apple-calendar",
+    name: "Calendar",
+    description: "Calendars on a Mac",
+    auth: [],
+    runsOn: {
+      platforms: ["macos" as const],
+      minimumOS: "14.0",
+      permissions: ["calendars" as const],
+      downloadBytes: 5_000_000,
+    },
+  };
+  type Page = Awaited<ReturnType<PluginToolHandlers["options"]["catalog"]["list"]>>;
+  function tool(page: Page, selected = false) {
+    const list = vi.fn(async () => page);
+    const handlers = new PluginToolHandlers({
+      catalog: { list },
+      store: { database: {} },
+      authority: {
+        admit: () => ({ caller: "run", mode: "automatic" }),
+        listingGrant: async () =>
+          selected ? { scope: "selected", tasks: true, resources: [] } : undefined,
+        scoped: (_caller: unknown, work: () => unknown) => work(),
+      },
+    } as unknown as PluginToolHandlers["options"]).handlers();
+    const read = () =>
+      handlers.opensteer_plugin_catalog!({ caller, input: { search: "mail" }, operationKey: "k" });
+    return { list, read };
+  }
+
+  it("says what a plugin runs on, what it needs and which installed plugin it is", async (test) => {
+    const fromCatalog = vi.spyOn(PluginStore.prototype, "fromCatalog").mockResolvedValue([
+      {
+        id: "app_mail",
+        activeVersion: 1,
+        source: { origin: "catalog", id: "mail", installed: { version: 1, digest: "a" } },
+      },
+    ]);
+    test.onTestFinished(() => fromCatalog.mockRestore());
+    const page: Page = { items: [calendar, mail], cursor: "next", catalog: "listed" };
+    const { list, read } = tool(page);
+    const runsOn = { platforms: ["macos"], minimumOS: "14.0", permissions: ["calendars"] };
+    const listed = [
+      {
+        id: "apple-calendar",
+        name: "Calendar",
+        description: "Calendars on a Mac",
+        accounts: [],
+        runsOn,
+      },
+      { id: "mail", name: "Mail", description: "Send mail", accounts: ["API key"] },
+    ];
     expect(await read()).toEqual({
-      items: [{ id: "mail", name: "Mail", description: "Send mail", accounts: ["API key"] }],
-      cursor: null,
+      items: [
+        { ...listed[0], pluginId: null },
+        { ...listed[1], pluginId: "app_mail" },
+      ],
+      cursor: "next",
     });
+    expect(list).toHaveBeenCalledWith({ search: "mail", limit: 20 });
+    // What is installed is the person's: a selected grant shows the public catalog alone.
+    fromCatalog.mockClear();
+    expect(await tool(page, true).read()).toEqual({ items: listed, cursor: "next" });
+    expect(fromCatalog).not.toHaveBeenCalled();
   });
 
-  it("lists a default the person removed first, on the first page, even when the feed can't be read", async () => {
-    const shipped = {
-      key: "mail",
-      name: "Mail",
-      description: "Mail for your Home",
-      catalogId: "default:mail",
-      files: [],
-      digest: "0".repeat(64),
-    };
-    const defaultCatalog = vi.fn(async () => [shipped]);
-    const listed = {
-      id: "default:mail",
-      name: "Mail",
-      description: "Mail for your Home",
-      accounts: [],
-      accountsKnown: false,
-    };
-    const listedFeed = catalogTool(
-      { items: [], cursor: null, feed: { status: "listed" } },
-      defaultCatalog,
-    );
-    const sharedFeed = catalogTool(
-      {
-        items: [{ id: "mail", name: "Mail", description: "Public", auth: [] }],
-        cursor: null,
-        feed: { status: "listed" },
-      },
-      defaultCatalog,
-      true,
-    );
-    expect(await sharedFeed()).toEqual({
-      items: [{ id: "mail", name: "Mail", description: "Public", accounts: [] }],
-      cursor: null,
-    });
-    expect(defaultCatalog).not.toHaveBeenCalled();
-    expect(await listedFeed()).toEqual({ items: [listed], cursor: null });
-    expect(await listedFeed("next")).toEqual({ items: [], cursor: null });
-    const unread = catalogTool(
-      { items: [], cursor: null, feed: { status: "unavailable" } },
-      defaultCatalog,
-    );
-    expect(await unread()).toEqual({
-      items: [listed],
-      cursor: null,
+  it("without the feed lists what the Home carries, or says to retry, never an empty list", async (test) => {
+    const fromCatalog = vi.spyOn(PluginStore.prototype, "fromCatalog").mockResolvedValue([]);
+    test.onTestFinished(() => fromCatalog.mockRestore());
+    expect(
+      await tool({ items: [calendar], cursor: null, catalog: "unavailable" }).read(),
+    ).toMatchObject({
+      items: [{ id: "apple-calendar", pluginId: null }],
       next: expect.stringContaining("Only built-in"),
     });
-    await expect(unread("next")).rejects.toThrow();
-    expect(defaultCatalog.mock.calls).toEqual([
-      ["user_1", "mail"],
-      ["user_1", "mail"],
-    ]);
-  });
-
-  it("refuses with a typed reason to retry when the feed can't be read, never an empty list", async () => {
-    for (const status of ["unavailable", "off"]) {
-      const read = catalogTool({ items: [], cursor: null, feed: { status } });
-      const error = await read().then(
+    const error = await tool({ items: [], cursor: null, catalog: "unavailable" })
+      .read()
+      .then(
         () => undefined,
         (reason: unknown) => reason,
       );
-      const result = agentToolFailureResult(agentToolFailure(error, "read"));
-      expect(result.isError).toBe(true);
-      expect(result.structuredContent.error).toEqual({
-        code: "catalog_unavailable",
-        message: "The plugin catalog can't be reached right now.",
-        next: "Installed plugins still work. A later call may list the catalog.",
-      });
-    }
+    const result = agentToolFailureResult(agentToolFailure(error, "read"));
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent.error).toEqual({
+      code: "catalog_unavailable",
+      message: "The plugin catalog can't be reached right now.",
+      next: "Installed plugins still work. A later call may list the catalog.",
+    });
   });
 });
 
@@ -390,23 +804,32 @@ describe("plugin_call's reason for a tool that is there but cannot run", () => {
     [bracket("x%25")]: { name: "x%", readOnly: false, blocked: write },
     [`tools.${namespace}.x%2525`]: { name: "x%25", readOnly: true, blocked: read },
   };
-  const call = async (access: "read" | "read-write", path: string, withheld = false) => {
+  const call = async (
+    access: "read" | "read-write",
+    path: string,
+    withheld: boolean | "at first" = false,
+  ) => {
+    let reads = 0;
     const handlers = new PluginToolHandlers({
       service: {
         list: async () => [],
-        resolveTools: async ({ paths }: { paths: string[] }) =>
-          paths.map((each) => {
+        resolveTools: async ({ paths }: { paths: string[] }) => {
+          reads += 1;
+          return paths.map((each) => {
             const found = engine[each];
             // `withheld`: the engine leaves a blocked tool out, as it did before it said why.
-            return found && !withheld
+            return found && !(withheld === "at first" ? reads === 1 : withheld)
               ? { plugin: provider, version: listed.version, ...found, name: listed.name }
               : null;
-          }),
+          });
+        },
+        search: async () => ({ items: [], namespaces: [], remaining: 0, next: null }),
       },
       localProviders: { providers: async () => [listed] },
       agentWork: () => ({}),
       authority: {
         admit: () => ({ caller: "connection", mode: "automatic" }),
+        caller: () => undefined,
         scoped: (_caller: unknown, work: () => unknown) => work(),
       },
       settings: { settings: async () => [] },
@@ -416,17 +839,23 @@ describe("plugin_call's reason for a tool that is there but cannot run", () => {
       userId: "usr_test",
       connectionId: "agc_test",
       grant: grantAsHeld(
-        { scope: "selected", tasks: false, resources: [] },
+        {
+          scope: "selected",
+          tasks: false,
+          resources: [
+            {
+              kind: "plugin",
+              target: { kind: "installed", pluginId: "plugin-fixture" },
+              access,
+            },
+          ],
+        },
         {
           devices: [],
           homes: [],
           resources: [],
           serverParts: [
-            {
-              pluginId: "plugin-fixture",
-              transportId: provider.slice("app_server_".length),
-              access,
-            },
+            { pluginId: "plugin-fixture", transportId: provider.slice("app_server_".length) },
           ],
         },
       ),
@@ -451,184 +880,15 @@ describe("plugin_call's reason for a tool that is there but cannot run", () => {
         expect(await call("read", path, withheld)).toBe(await absent("read"));
   });
 
+  it("finds a tool whose listing came while the call looked why it was not there", async () => {
+    const path = `tools.${namespace}.x%2525`;
+    expect(await call("read", path, true)).toBe(await absent("read"));
+    expect(await call("read", path, "at first")).toContain(read.message);
+  });
+
   it("tells the reason of the tool the engine names, in its own escaping", async () => {
     expect(await call("read-write", `tools.${namespace}.x%25`)).toContain(write.message);
     expect(await call("read", `tools.${namespace}.x%2525`)).toContain(read.message);
-  });
-});
-
-describe("plugin_call to a device app whose Mac keeps its permission off", () => {
-  const deviceId = DeviceIdSchema.parse(createId("runner"));
-  const requestId = createId("request");
-  const reads = createIntegrationId("connection");
-  const other = createIntegrationId("connection");
-  const off = { code: "permission_required", message: "Messages is off on Studio Mac.", next: "" };
-  type Off = Awaited<ReturnType<DeviceService["appPermissionOff"]>>;
-
-  /** Each path names its app's connection and whether it reads; every call is blocked as listed. */
-  async function call(input: {
-    readonly calls: readonly { id: string; tool: string; readOnly: boolean }[];
-    readonly observe?: (spies: {
-      appPermissionOff: unknown;
-      refused: unknown;
-      ask: unknown;
-      execute: unknown;
-    }) => void;
-    readonly permissions?: (call: { operation: string; effect: "read" | "write" }) => Off;
-    readonly answers?: readonly Pick<DeviceNeedAnswer, "status" | "text">[];
-    readonly caller?: AgentCaller;
-  }) {
-    const entries = input.calls.map(({ id, tool, readOnly }) => ({
-      plugin: `app_device_${id}`,
-      version: "dpl_1",
-      name: "Messages",
-      tool,
-      readOnly,
-      blocked: off,
-    }));
-    const appPermissionOff = vi.fn(
-      async (asked: { operation: string; effect: "read" | "write" }): Promise<Off> =>
-        input.permissions
-          ? input.permissions(asked)
-          : { machineId: deviceId, permission: "messages", also: ["messages", "contacts"] },
-    );
-    const refused = vi.fn(async (refusal: object) => refusal as never);
-    const answers = [...(input.answers ?? [])];
-    const ask = vi.fn(async () => {
-      return {
-        requestId,
-        replayed: false,
-        ...(answers.shift() ?? { status: "ready" as const, text: "Studio Mac is ready." }),
-      };
-    });
-    const execute = vi.fn(async () => ({ status: "completed", result: "Three messages" }));
-    // The person has no rule of their own for this app, so access itself asks nothing.
-    const noRule: object = new Proxy(
-      {},
-      { get: (_, name) => (name === "executeTakeFirst" ? async () => undefined : () => noRule) },
-    );
-    const handlers = new PluginToolHandlers({
-      access: () => ({ database: noRule }),
-      service: {
-        list: async () => [],
-        resolveTools: async () => entries,
-      },
-      authority: {
-        admit: () => ({ caller: "personal", mode: "automatic" }),
-        scoped: (_caller: unknown, work: () => unknown) => work(),
-      },
-      settings: { settings: async () => [] },
-      executions: { execute },
-      devices: { appPermissionOff },
-      needAsk: { refused, ask },
-    } as unknown as PluginToolHandlers["options"]).handlers();
-    input.observe?.({ appPermissionOff, refused, ask, execute });
-    const result = await handlers.plugin_call!({
-      caller: input.caller ?? caller,
-      input: {
-        calls: entries.map(({ tool }) => ({ path: `tools.messages.${tool}`, input: {} })),
-        reason: "Find the address",
-      },
-      operationKey: "read-messages",
-    } as never);
-    return { appPermissionOff, refused, ask, execute, result };
-  }
-  const read = { id: reads, tool: "query_messages", readOnly: true };
-  const write = { id: reads, tool: "send_message", readOnly: false };
-
-  it("asks before the call runs, and runs it once when it is on", async () => {
-    const { appPermissionOff, ask, execute, refused, result } = await call({ calls: [read] });
-    expect(appPermissionOff).toHaveBeenCalledExactlyOnceWith({
-      ownerUserId: "user_1",
-      connectionId: reads,
-      operation: "query_messages",
-      effect: "read",
-    });
-    expect(refused).toHaveBeenCalledExactlyOnceWith({
-      code: "permission_required",
-      machineId: deviceId,
-      permission: "messages",
-      also: ["messages", "contacts"],
-    });
-    expect(ask).toHaveBeenCalledExactlyOnceWith(
-      caller,
-      expect.anything(),
-      expect.objectContaining({ tool: "plugin_call", reason: "Find the address" }),
-    );
-    expect(execute).toHaveBeenCalledOnce();
-    expect(result).toEqual({ status: "completed", result: "Three messages" });
-  });
-
-  it("asks for what each call does: a read never for what only a change needs", async () => {
-    const { appPermissionOff } = await call({ calls: [read, write] });
-    expect(
-      appPermissionOff.mock.calls.map(([{ operation, effect }]) => [operation, effect]),
-    ).toEqual([
-      ["query_messages", "read"],
-      ["send_message", "write"],
-    ]);
-  });
-
-  it("asks once for calls that lack the same thing, and again only for another device's", async () => {
-    let on = false;
-    const same = await call({
-      calls: [read, { ...read, tool: "list_threads" }],
-      permissions: () => {
-        if (on) return null;
-        on = true;
-        return { machineId: deviceId, permission: "messages", also: [] };
-      },
-    });
-    expect(same.ask).toHaveBeenCalledOnce();
-    expect(same.execute).toHaveBeenCalledOnce();
-
-    const two = await call({ calls: [read, { ...read, id: other }] });
-    expect(two.ask).toHaveBeenCalledTimes(2);
-    expect(two.execute).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ["pending", "pending"],
-    ["declined", "declined"],
-    ["ended", "cancelled"],
-  ] as const)("runs nothing while the Request is %s", async (status, told) => {
-    const text = `Request ${requestId} is ${status}.`;
-    const { ask, execute, result } = await call({
-      calls: [read, { ...read, id: other }],
-      answers: [{ status, text }],
-    });
-    expect(result).toEqual({
-      requestId,
-      status: told,
-      phase: "access",
-      replayed: false,
-      next: "No plugin calls ran. " + text,
-    });
-    expect(ask).toHaveBeenCalledOnce();
-    expect(execute).not.toHaveBeenCalled();
-  });
-
-  it("asks nothing for an app outside the grant the task works under", async () => {
-    const observe = vi.fn();
-    await expect(
-      call({
-        calls: [read],
-        observe,
-        caller: {
-          ...caller,
-          agentConnection: { grant: { scope: "selected", tasks: true, resources: [] } },
-        } as unknown as AgentCaller,
-      }),
-    ).rejects.toMatchObject({ reason: "target-unavailable" });
-    expect(observe).toHaveBeenCalledOnce();
-    const { appPermissionOff, refused, ask, execute } = observe.mock.calls[0]![0];
-    for (const spy of [appPermissionOff, refused, ask, execute]) expect(spy).not.toHaveBeenCalled();
-  });
-
-  it("opens nothing when no permission stands in the way any more", async () => {
-    const { ask, execute } = await call({ calls: [read], permissions: () => null });
-    expect(ask).not.toHaveBeenCalled();
-    expect(execute).toHaveBeenCalledOnce();
   });
 });
 

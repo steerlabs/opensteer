@@ -31,6 +31,8 @@ function prepared(overrides: Partial<PluginOAuthMethods> = {}): PluginOAuthMetho
       {
         method: "oauth",
         oneClick: true,
+        service: { name: "Linear", appsUrl: null },
+        ownApp: true,
         review,
         setup: {
           kind: "oauth2",
@@ -42,7 +44,14 @@ function prepared(overrides: Partial<PluginOAuthMethods> = {}): PluginOAuthMetho
           clients: [{ id: "oac_1", clientId: "my-app", source: "manual", hasSecret: true }],
         },
       },
-      { method: "key", oneClick: false, review: "K".repeat(43), setup: { kind: "secrets" } },
+      {
+        method: "key",
+        oneClick: false,
+        service: null,
+        ownApp: false,
+        review: "K".repeat(43),
+        setup: { kind: "secrets" },
+      },
     ],
     ...overrides,
   };
@@ -140,7 +149,6 @@ const flowOf = (client: never, sign: ReturnType<typeof surface>) =>
     client,
     surface: sign.surface,
     target,
-    providerName: "Linear",
     pollIntervalMilliseconds: 1,
   });
 
@@ -151,7 +159,7 @@ describe("plugin sign-in choices", () => {
     return { ...first, ...method, setup: { ...first.setup, ...setup } } as typeof first;
   };
   const choices = (...methods: ReturnType<typeof oauth>[]) =>
-    pluginSignInChoices(prepared({ methods }), "Linear");
+    pluginSignInChoices(prepared({ methods }));
 
   it("offers one press a method, by whose app signs in", () => {
     // Opensteer's app, one it registered before and one it would register are the same press.
@@ -159,7 +167,7 @@ describe("plugin sign-in choices", () => {
       expect(choices(oauth({ clients })).methods).toMatchObject([
         { method: "oauth", app: "ready", client: null, label: null },
       ]);
-    // The person's own app is used once they have added it; an older Host may hold several.
+    // The person's own app is used once they have added it: the newest, where it holds several.
     const own = [
       { id: "oac_1", clientId: "old", source: "manual" },
       { id: "oac_2", clientId: "new", source: "manual" },
@@ -171,7 +179,7 @@ describe("plugin sign-in choices", () => {
       { app: "needed", client: null },
     ]);
     // An API key is offered by the review, never here.
-    expect(pluginSignInChoices(prepared(), "Linear").methods).toHaveLength(1);
+    expect(pluginSignInChoices(prepared()).methods).toHaveLength(1);
   });
 
   it("says how to register an app of the person's own, unless only Opensteer's may sign in", () => {
@@ -187,8 +195,6 @@ describe("plugin sign-in choices", () => {
         secret: "required",
       },
     });
-    // An older Host names no service and lets any app try.
-    expect(choices(oauth()).methods[0]!.service).toEqual({ name: "Linear", appsUrl: null });
     expect(choices(oauth({ clients: [] }, { ownApp: false })).methods[0]!.ownApp).toBeNull();
     expect(
       choices(oauth({ mode: "client-required", clients: [] }, { ownApp: false })).methods,

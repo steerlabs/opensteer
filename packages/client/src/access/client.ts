@@ -43,18 +43,16 @@ export function accessRead(client: AccessHost) {
 
 export type AccessSaveResult = AccessSetResult & { message: string | null };
 export async function getAccess(
-  this: Pick<HostClient, "accessRulesAvailable" | "rpc">,
+  this: Pick<HostClient, "rpc">,
   signal?: AbortSignal,
 ): Promise<AccessView> {
-  if (!this.accessRulesAvailable()) throw new Error(accessCopy.update);
   return unwrapRpcResult(await this.rpc["access.get"]({}, signal ? { signal } : undefined));
 }
 export async function setAccess(
-  this: AccessHost & Pick<HostClient, "accessRulesAvailable" | "dispatch">,
+  this: AccessHost & Pick<HostClient, "dispatch">,
   change: AccessChange,
   expectedRevision?: string,
 ): Promise<AccessSaveResult> {
-  if (!this.accessRulesAvailable()) throw new Error(accessCopy.update);
   const result = await this.dispatch({
     type: "access.set",
     idempotencyKey: mutationIdempotencyKey("access"),
@@ -63,9 +61,7 @@ export async function setAccess(
   });
   if (result.type !== "access.set") throw new Error("Unexpected access result.");
   const conflict = result.outcome === "conflict";
-  const read = reads.get(this);
-  if (read) await read.refresh();
-  else if (conflict) await this.getAccess();
+  await reads.get(this)?.refresh();
   return { ...result, message: conflict ? accessCopy.conflict : null };
 }
 

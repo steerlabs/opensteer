@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createId, runBackgroundMaxMs } from "@opensteer/core";
+import { everythingAgentGrant, createId, runBackgroundMaxMs } from "@opensteer/core";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import pg from "pg";
 import { expect, vi } from "vitest";
@@ -347,6 +347,7 @@ describeStore("execution lease clock", (it) => {
       label: "Connected Agent",
       clientName: "Connected Agent",
       accessMode: "auto",
+      grant: everythingAgentGrant,
       resource: "https://example.test/mcp",
       expiresAt: new Date(Date.now() + 60 * 60 * 1_000),
     });

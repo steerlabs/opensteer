@@ -124,6 +124,17 @@ export function agentActionParts(
   );
 }
 
+/**
+ * A place as the person watching is shown it: an app by the name it gives itself, which the Home
+ * leaves out of everything it asks, stores or tells an agent. For display only.
+ */
+export function shownTarget<Target extends Pick<AgentOperationTarget, "grant" | "name">>(
+  target: Target,
+): Target {
+  const name = target.grant.kind === "device-thing" ? target.grant.app?.displayName : undefined;
+  return name ? { ...target, name } : target;
+}
+
 export function agentPlaceParts(
   { name, device }: Pick<AgentOperationTarget, "name" | "device">,
   sharedDeviceName?: string | null,
@@ -145,8 +156,8 @@ function placeResourceKey(grant: AgentOperationTarget["grant"]): string {
   switch (grant.kind) {
     case "browser-profile":
       return `browser-profile:${grant.profileId}`;
-    case "computer-app":
-      return `computer-app:${grant.approvalId}`;
+    case "device-thing":
+      return `device-thing:${grant.deviceId}/${grant.thing}`;
     case "plugin":
       return `plugin:${agentGrantPluginTargetKey(grant.target)}`;
     case "device":
@@ -178,7 +189,7 @@ export interface OperationRow {
 
 const glyphs: Readonly<Record<AgentOperationTarget["grant"]["kind"], OperationGlyph>> = {
   "browser-profile": "globe",
-  "computer-app": "app",
+  "device-thing": "app",
   plugin: "plugin",
   device: "list",
 };
@@ -434,7 +445,7 @@ export function agentQuestionShare(
   if (request.kind !== "person.question" || connectionId === null) return null;
   const connection = connections?.find(({ id }) => id === connectionId);
   if (!connection || connection.bridge || connection.revokedAt) return null;
-  if ((connection.grant?.scope ?? "selected") !== "selected") return null;
+  if (connection.grant.scope !== "selected") return null;
   return {
     connectionId: connection.id,
     labelParts: workSentence("ask.share", {
@@ -451,9 +462,8 @@ export function agentRequestQuestion(
   request: Pick<Request, "kind" | "presentation" | "agentOperation" | "command">,
 ): string {
   const presentation = request.presentation;
-  // The form prompt describes how approval works. The sentence says what was asked.
-  if (request.command?.type === "access.set" && request.command.sentence)
-    return request.command.sentence;
+  // The form prompt describes how approval works. The Home's sentence says what was asked.
+  if (request.command?.sentence) return request.command.sentence;
   if (request.agentOperation) return presentation.title;
   const prompt =
     request.kind === "person.question" &&

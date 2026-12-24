@@ -59,7 +59,7 @@ import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomBytes, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
-import { readDeviceSigningIdentity } from "./local-runner-service.js";
+import { readDeviceSigningIdentity, runnerModules } from "./local-runner-service.js";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -2439,19 +2439,30 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       if (!continueCurrentIntent()) return;
       if (await recoverMissingRequiredChild()) return;
       const manifest = plan.hostLaunch?.manifest;
+      let { spec } = plan;
       if (plan.deploymentId && manifest) {
-        await this.#computerUse?.startForSlot(plan.deploymentId, {
+        const bridge = await this.#computerUse?.startForSlot(plan.deploymentId, {
           deploymentId: manifest.deploymentId,
           hostInstanceId: manifest.hostInstanceId,
           runnerId: manifest.runnerId,
         });
+        // The bridge takes each worker by a token of its own.
+        if (bridge && spec.secretInput?.OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN)
+          spec = {
+            ...spec,
+            secretInput: {
+              ...spec.secretInput,
+              OPENSTEER_COMPUTER_USE_BRIDGE_TOKEN: bridge.token,
+            },
+          };
       }
       if (!continueCurrentIntent()) return;
       if (await recoverMissingRequiredChild()) return;
       if (!ownsWorker()) return;
       if (plan.bridgeDrain && this.#computerUseDrain === plan.bridgeDrain)
         this.#computerUseDrain = undefined;
-      const child = this.#spawn(plan.spec);
+      this.#runnerSpec = spec;
+      const child = this.#spawn(spec);
       if (child.runnerReceipt) {
         let earlierBootsContained: boolean;
         try {
@@ -3777,6 +3788,8 @@ function runnerSpec(
       OPENSTEER_RUNNER_DATA_DIR: paths.runnerDataDirectory,
       OPENSTEER_RUNNER_ID: manifest.runnerId,
       OPENSTEER_RUNNER_KIND: "main",
+      // This Mac's Messages is the person's as much as a second Mac's: it carries their iMessage chat.
+      OPENSTEER_RUNNER_MODULES: runnerModules(true, computerUse !== null),
       OPENSTEER_RUNNER_NAME: manifest.name,
     }),
     executable: release.entrypoints.runner,

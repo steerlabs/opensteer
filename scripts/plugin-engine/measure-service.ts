@@ -68,7 +68,6 @@ if (!process.argv.includes("--payload-only")) {
     dataDirectory: directory,
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
-    catalogUrl: registry.origin + "/catalog",
     processEntry: new URL("../../apps/host/dist/plugin-engine.js", import.meta.url),
     bridge: new URL("../../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
   } as const;

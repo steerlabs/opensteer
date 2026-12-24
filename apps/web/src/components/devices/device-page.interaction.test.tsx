@@ -16,6 +16,7 @@ import {
 import { phoneHasApp } from "@opensteer/client/integrations";
 import { client, goTo, mount } from "../workspace/workspace.interaction.test-support.js";
 import * as here from "../computers/here.js";
+import { desktopWithPermissions } from "./device-permissions.test-support.js";
 import { deviceRoute, devicesRoute } from "./device-routes.js";
 
 const button = (name: string) =>
@@ -30,19 +31,21 @@ const confirm = async (name: string) => {
 /** The phone's own section for its screen. */
 const screenControl = () =>
   document.querySelector('[aria-labelledby^="phone-screen-title-"]')?.textContent ?? "";
-/** What its Access chips say agents may do on the screen. */
-const pressed = () =>
-  document.querySelector('.phone-section__access [aria-checked="true"]')?.textContent;
-const agentsSection = () =>
-  document.querySelector("#device-uses-title")?.parentElement?.textContent;
+/** What agents may do with a thing of its own, as its row says. */
+const rule = (name: string) =>
+  document.querySelector<HTMLSelectElement>(`select[aria-label="${name}"]`);
 /** The device page of one of the phones of a Home that serves them whole. */
 const unified = (id: string) => (source: MockHostClient) => {
   source.seedUnifiedPhones();
   return deviceRoute(id);
 };
 
-async function mountThisMac(methods: Partial<OpensteerDesktopBridge>) {
+async function mountThisMac(
+  methods: Partial<OpensteerDesktopBridge>,
+  hostClient: (source: MockHostClient) => HostClient = (source) => source,
+) {
   const desktopBridge = {
+    ...desktopWithPermissions({}).bridge,
     ...methods,
     setBadgeCount: vi.fn(async () => undefined),
   } as OpensteerDesktopBridge;
@@ -61,9 +64,38 @@ async function mountThisMac(methods: Partial<OpensteerDesktopBridge>) {
   >;
 
   await mount(deviceRoute("rnr_11111111-1111-4111-8111-111111111111"), {
+    hostClient,
     shell: { desktopBridge, desktopDeployment },
   });
 }
+
+it("says on this Mac's page why its plugins are off, and turns one on", async () => {
+  window.localStorage.clear();
+  const turnOnPermissions = vi.fn(async () => undefined);
+  try {
+    await mountThisMac({ turnOnPermissions }, (source) => {
+      source.enginePlugins.macAppsNotAsked();
+      return source;
+    });
+    const button = await vi.waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>(".mac-apps-note button")].find(
+        ({ textContent }) => textContent === "Turn on Messages",
+      );
+      if (!found) throw new Error("The note did not show");
+      return found;
+    });
+    expect(document.querySelector(".mac-apps-note p")?.textContent).toBe(
+      "Messages is a small app of its own, so macOS asks for it.",
+    );
+    await act(async () => button.click());
+    expect(turnOnPermissions).toHaveBeenCalledWith({
+      permissions: ["full-disk-access", "contacts", "automation"],
+      plugin: "com.opensteer.plugin.apple-messages",
+    });
+  } finally {
+    window.localStorage.clear();
+  }
+});
 
 it.each(["neither", "read only", "write only"])(
   "keeps the device page usable on a desktop with %s Locked Use methods",
@@ -201,19 +233,13 @@ it("turns an Android phone's screen control off and keeps the phone and its app"
     if (!button("Turn off screen control")) throw new Error("No way to turn screen control off");
   });
   expect(screenControl()).toContain("Agents use it through Opensteer Screen Control on the phone.");
-  expect(pressed()).toBe("View and control");
-  // The Screen is in its own section, not among what agents may use.
-  expect(agentsSection()).toContain("AllowedBrowserRevoke");
-  expect(agentsSection()).not.toContain("ScreenRevoke");
-
-  await act(async () => button("View only")!.click());
-  await vi.waitFor(() => expect(pressed()).toBe("View only"));
-  expect(
-    client
-      .getSnapshot()
-      .machines.find(({ id }) => id === mockAgentPhoneRunnerId)
-      ?.capabilities?.find(({ id }) => id === "apps")?.level,
-  ).toBe("read");
+  await vi.waitFor(() => expect(rule("Screen")?.value).toBe("allow"));
+  await act(async () => {
+    rule("Screen")!.value = "ask";
+    rule("Screen")!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(rule("Screen")?.disabled).toBe(false));
+  expect(rule("Screen")?.value).toBe("ask");
 
   await act(async () => button("Remove phone")!.click());
   expect(document.querySelector(".dialog:not(.dialog--large)")?.textContent).toContain(
@@ -253,7 +279,7 @@ it("removes a phone of only its screen, saying the screen control goes with it",
   await vi.waitFor(() => {
     if (!button("Remove phone")) throw new Error("No way to remove Lab Pixel");
   });
-  expect(pressed()).toBe("View only");
+  await vi.waitFor(() => expect(rule("Screen")).not.toBeNull());
   expect(button("Turn off screen control")).toBeUndefined();
   await act(async () => button("Remove phone")!.click());
   const dialog = document.querySelector(".dialog:not(.dialog--large)")?.textContent ?? "";
@@ -296,19 +322,6 @@ it("turns an iPhone's screen control off on every Mac in one command, keeping it
     [expect.objectContaining({ type: "phone.screen.detach", deviceId: mockIphoneRunnerId })],
   ]);
   expect(perMac).toBe(0);
-});
-
-it("lets an iPhone go one Mac at a time on an older Home, which keeps no Android phone without its helper", async () => {
-  await mount(unified(mockIphoneRunnerId), { mock: { unifiedPhonesAvailable: false } });
-  const { detached, perMac } = await turnOffIphoneScreen();
-  expect(detached).toEqual([]);
-  expect(perMac).toBe(1);
-
-  await act(async () => goTo!(deviceRoute(mockAgentPhoneRunnerId)));
-  await vi.waitFor(() => {
-    if (!button("Remove phone")) throw new Error("No way to remove Pixel 7");
-  });
-  expect(button("Turn off screen control")).toBeUndefined();
 });
 
 it("sets a disconnected iPhone up again from its page in Opensteer on a Mac", async () => {
@@ -399,6 +412,7 @@ it("opens Add this Mac once from a request on the target Mac using the current s
       {
         shell: {
           desktopBridge: {
+            ...desktopWithPermissions({}).bridge,
             setBadgeCount: vi.fn(async () => undefined),
           } as unknown as OpensteerDesktopBridge,
         },
@@ -527,30 +541,6 @@ it("shows Asleep status and calm explanation on Devices list and device page", a
       throw new Error(`Device page never showed asleep explanation: ${document.body.textContent}`);
   });
   expect(document.querySelector(".computer-status__dot--waiting")).not.toBeNull();
-});
-
-it("lists Run tasks as allowed on a connected Mac and revokes it through machine.access.update", async () => {
-  await mount(devicesRoute);
-  const laptop = client.getSnapshot().machines.find((m) => m.name === "Alex's MacBook Pro")!;
-  await act(async () => goTo!(deviceRoute(laptop.id)));
-  await vi.waitFor(() => {
-    if (!document.querySelector("#device-use-agents"))
-      throw new Error("Run tasks never listed on the device page");
-  });
-  expect(document.querySelector("#device-use-agents")?.textContent).toBe("Run tasks");
-  const use = document.querySelector<HTMLInputElement>('input[aria-labelledby="device-use-use"]');
-  expect(document.querySelector("#device-use-use")?.textContent).toBe("Let agents use this Mac");
-  expect(use?.checked).toBe(true);
-  const revoke = document.querySelector<HTMLButtonElement>(
-    'button[aria-label="Revoke Run tasks"]',
-  )!;
-  await act(async () => revoke.click());
-  await vi.waitFor(() => {
-    const env = client.getSnapshot().environments.find((e) => e.runnerId === laptop.id);
-    if (env?.can.executeTasks !== false) throw new Error("Run tasks was not revoked");
-  });
-  expect(document.querySelector("#device-use-agents")).toBeNull();
-  expect(document.body.textContent).toContain("(agents ask first)");
 });
 
 it("shows a Mac whose person stopped agents on it as stopped, on Devices and on its page", async () => {

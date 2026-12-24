@@ -1,15 +1,20 @@
 import { z } from "zod";
-import { advertisedRunnerModules, type RunnerDescriptor } from "./runner.js";
+import {
+  advertisedRunnerModules,
+  runnerDeviceFactsCapability,
+  type RunnerDescriptor,
+} from "./runner.js";
 
-export const iphoneIntegrationsProtocolVersion = 2;
+/** 3: the phone names its own features and reports what iOS allows them as device facts. */
+export const iphoneIntegrationsProtocolVersion = 3;
 /**
- * What a runner's enrollment pinned it to be. `iphone`: the Opensteer app's data-apps runner on an
- * iPhone. `android-screen`: the screen-control helper on an Android phone (the app people see as
- * "Opensteer Screen Control"); it is never a device of its own, only the screen driver of a phone.
+ * What a runner's enrollment pinned it to be. `iphone`: the Opensteer app on an iPhone.
+ * `android-screen`: the screen-control helper on an Android phone (the app people see as "Opensteer
+ * Screen Control"); it is never a device of its own, only the screen driver of a phone.
  */
 export const RunnerDeviceProfileSchema = z.enum(["iphone", "android-screen"]);
 export type RunnerDeviceProfile = z.infer<typeof RunnerDeviceProfileSchema>;
-export const iphoneOutdatedReason = "Update Opensteer on this iPhone to keep sharing its apps.";
+export const iphoneOutdatedReason = "Update Opensteer on this iPhone.";
 export const runnerDeviceProfileMismatchReason =
   "This device doesn't match how it was added to Opensteer. Remove it and add it again.";
 
@@ -31,7 +36,10 @@ export function runnerDescriptorProfileRefusal(
   if (profile === "android-screen") return isAndroidScreenDescriptor(descriptor) ? null : mismatch;
   if (
     descriptor.runnerKind !== "local" ||
-    descriptor.capabilities.some((capability) => capability !== "builtin-plugins-v1") ||
+    descriptor.capabilities.some(
+      (capability) =>
+        capability !== "builtin-plugins-v1" && capability !== runnerDeviceFactsCapability,
+    ) ||
     descriptor.device?.form !== "phone" ||
     descriptor.device.platform !== "ios" ||
     !modules.includes("integrations") ||

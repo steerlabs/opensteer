@@ -11,6 +11,7 @@ import { desktopWithPermissions } from "./device-permissions.test-support.js";
 import {
   TurnOnButton,
   useDesktopPermissions,
+  useHereDeviceId,
   useIsHere,
   usePermissionsOf,
 } from "./device-permissions.js";
@@ -130,6 +131,19 @@ it.each([
     ...(onThisComputer ? { onThisComputer } : {}),
   });
   expect(text()).toBe(expected);
+});
+
+function HereDevice() {
+  return <output>{useHereDeviceId()}</output>;
+}
+
+it("names this Mac as the Home lists it, where its Runner goes by another id", async () => {
+  vi.spyOn(here, "useHereId").mockReturnValue(laptopId);
+  await render(<HereDevice />, {
+    desktopBridge: desktopWithPermissions({}).bridge,
+    machine: { ...mac, id: "dev_laptop", selfRunnerId: laptopId } as unknown as MachineSummary,
+  });
+  expect(text()).toBe("dev_laptop");
 });
 
 function Permissions() {

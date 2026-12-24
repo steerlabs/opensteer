@@ -1,10 +1,5 @@
 import { commitPersonalMutation } from "./personal-mutation.js";
-import {
-  CommandRequestPartSchema,
-  OpensteerError,
-  type PluginAccountAccess,
-  type UserId,
-} from "@opensteer/core";
+import { CommandRequestPartSchema, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Insertable, type Transaction } from "kysely";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -12,12 +7,7 @@ import { preparePendingCancellation } from "./request-cancellation.js";
 import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
 import { jsonValue } from "./store-primitives.js";
 
-import {
-  legacyPluginAccess,
-  linkedPluginAccounts,
-  setPluginRule,
-  type PluginAgentAccess,
-} from "./plugin-rule-store.js";
+import { pluginAgentAccess, linkedPluginAccounts } from "./plugin-rule-store.js";
 export type PluginExecutionRecord = Selectable<DatabaseSchema["pluginExecutions"]>;
 export const pluginAccountDisconnected =
   "Plugin account disconnected. Reconnect it before starting new work.";
@@ -118,10 +108,10 @@ export class PluginAgentStore {
   constructor(database: Kysely<DatabaseSchema>) {
     this.database = database;
   }
-  /** Every plugin's access, read on each authorization; per-version provenance stays out of it. */
-  async settings(owner: UserId) {
+  /** A named call reads only its plugin's rules and linked accounts. */
+  async settings(owner: UserId, pluginId?: string) {
     await requirePersonalOwner(this.database, owner);
-    const rows = await this.database
+    let query = this.database
       .selectFrom("pluginAgentSettings")
       .select([
         "pluginId",
@@ -132,8 +122,9 @@ export class PluginAgentStore {
         "askUnlisted",
         "revision",
       ])
-      .where("ownerUserId", "=", owner)
-      .execute();
+      .where("ownerUserId", "=", owner);
+    if (pluginId !== undefined) query = query.where("pluginId", "=", pluginId);
+    const rows = await query.execute();
     const linked = await linkedPluginAccounts(
       this.database,
       rows
@@ -149,7 +140,7 @@ export class PluginAgentStore {
     return rows.map((row) => {
       // Omitted means every link follows an unrestricted plugin. An empty list permits none.
       const linkedAccounts = linked.get(row.pluginId);
-      return { ...row, linkedAccounts, ...legacyPluginAccess(row, linkedAccounts) };
+      return { ...row, linkedAccounts, ...pluginAgentAccess(row, linkedAccounts) };
     });
   }
   /**
@@ -178,28 +169,6 @@ export class PluginAgentStore {
           : [],
       ),
     );
-  }
-  async setAccess(
-    owner: UserId,
-    plugin: string,
-    access: PluginAgentAccess,
-    accountAccess?: PluginAccountAccess | null,
-    expectedAccountAccess?: PluginAccountAccess | null,
-  ) {
-    if (!["all", "off"].includes(access))
-      throw new OpensteerError({ code: "bad_request", message: "Choose all or off." });
-    let effect = { narrowed: false, accessChanged: false };
-    await setPluginRule(
-      this.database,
-      { pluginId: plugin, access, accountAccess, expectedAccountAccess },
-      {
-        ownerUserId: owner,
-        pluginChanged: ({ narrowed, accessChanged }) => {
-          effect = { narrowed, accessChanged };
-        },
-      },
-    );
-    return effect;
   }
   unfinishedRequest(requestId: import("@opensteer/core").RequestId) {
     return this.database

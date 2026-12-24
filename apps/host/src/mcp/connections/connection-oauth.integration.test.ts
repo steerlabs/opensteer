@@ -3,7 +3,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
-import { createId, type ThreadAccessMode } from "@opensteer/core";
+import {
+  createId,
+  everythingAgentGrant,
+  type AgentGrant,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import {
   agentDirectoryJwtTyp,
   agentDirectoryPath,
@@ -61,6 +66,7 @@ import {
   registerConnectionRoutes,
   type ConnectionRoutesOptions,
 } from "./connection-routes.js";
+import { allowWith } from "./connection-approval.test-support.js";
 import { credentialHash } from "./connection-authenticator.js";
 import { AgentDirectoryCache } from "./agent-directory.js";
 
@@ -322,7 +328,6 @@ async function fixture(
       headers,
     );
     expect(read.statusCode, read.body).toBe(200);
-    expect(read.json().data.grantsAvailable).toBe(true);
     // The page that started it reads its own code; the approval carries it.
     const confirmationCode = await codeOf(requestId);
     const approval = await injectRpcRequest(
@@ -332,7 +337,11 @@ async function fixture(
         type: "connection.authorize",
         requestId,
         idempotencyKey: "consent",
-        decision: { kind: "approve", label: "My agent", accessMode: mode, confirmationCode },
+        decision: allowWith(everythingAgentGrant, {
+          label: "My agent",
+          accessMode: mode,
+          confirmationCode,
+        }),
       },
       headers,
     );
@@ -563,10 +572,10 @@ integration("external MCP OAuth over HTTP", () => {
         label: "My agent",
         clientName: "Test agent",
         lastUsedAt: expect.any(String),
-        // An old client's consent keeps today's authority; the Home records what it can prove.
+        // The Home records what it can prove beside what the person gave.
         grant: { scope: "everything" },
         grantRevision: 1,
-        consentVersion: 1,
+        consentVersion: 2,
         state: "active",
         client: {
           fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/u),
@@ -768,12 +777,10 @@ integration("external MCP OAuth over HTTP", () => {
           type: "connection.authorize",
           requestId,
           idempotencyKey: `consent-${route}`,
-          decision: {
-            kind: "approve",
+          decision: allowWith(everythingAgentGrant, {
             label: "Moving agent",
-            accessMode: "approval-required",
             confirmationCode: waiting.code,
-          },
+          }),
         },
         f.owner.user.id,
         f.owner.id,
@@ -1227,12 +1234,10 @@ integration("external MCP OAuth over HTTP", () => {
         type: "connection.authorize",
         requestId: verified.requestId,
         idempotencyKey: "verified-consent",
-        decision: {
-          kind: "approve",
+        decision: allowWith(everythingAgentGrant, {
           label: "AgentPay",
-          accessMode: "approval-required",
           confirmationCode: await f.codeOf(verified.requestId),
-        },
+        }),
       },
       f.headers,
     );
@@ -1286,13 +1291,11 @@ integration("external MCP OAuth over HTTP", () => {
             type: "connection.authorize",
             requestId,
             idempotencyKey: randomUUID(),
-            decision: {
-              kind: "approve",
+            decision: allowWith(everythingAgentGrant, {
               label: "My agent",
-              accessMode: "approval-required",
               verificationSnapshot,
               confirmationCode: await f.codeOf(requestId),
-            },
+            }),
           },
           f.headers,
         ),
@@ -1523,6 +1526,24 @@ integration("external MCP OAuth over HTTP", () => {
     expect(expired.body).toContain("expired. Start again from the agent.");
   });
 
+  it("refuses an approval that names no grant, and gives the agent nothing", async () => {
+    const f = await fixture();
+    const { requestId } = await f.begin();
+    const { grant: _grant, ...decision } = allowWith(everythingAgentGrant, {
+      confirmationCode: await f.codeOf(requestId),
+    });
+    const refused = await injectRpcRequest(
+      f.app,
+      "commands.dispatch",
+      { type: "connection.authorize", requestId, idempotencyKey: "no-grant", decision },
+      f.headers,
+    );
+    expect(refused.statusCode, refused.body).toBe(400);
+    expect(await f.database.selectFrom("agentConnections").select("id").execute()).toEqual([]);
+    // It still waits for the person's answer.
+    expect((await f.status(requestId)).json()).toMatchObject({ status: "waiting" });
+  });
+
   it("keeps the AI engine sign-in profile out of a selected grant, at consent and on edit", async () => {
     const f = await fixture();
     const ownerId = f.owner.user.id;
@@ -1554,13 +1575,11 @@ integration("external MCP OAuth over HTTP", () => {
           type: "connection.authorize",
           requestId,
           idempotencyKey: key,
-          decision: {
-            kind: "approve",
+          decision: allowWith(grant as AgentGrant, {
             label: "My agent",
             accessMode: "auto",
-            grant,
             confirmationCode,
-          },
+          }),
         },
         f.headers,
       );
@@ -1805,12 +1824,7 @@ integration("external MCP OAuth over HTTP", () => {
         type: "connection.authorize",
         requestId: begun.requestId,
         idempotencyKey: "approve",
-        decision: {
-          kind: "approve",
-          label: "Agent",
-          accessMode: "approval-required",
-          confirmationCode: code,
-        },
+        decision: allowWith(everythingAgentGrant, { confirmationCode: code }),
       },
       f.headers,
     );
@@ -1859,12 +1873,10 @@ integration("external MCP OAuth over HTTP", () => {
           type: "connection.authorize",
           requestId: begun.requestId,
           idempotencyKey: key,
-          decision: {
-            kind: "approve",
-            label: "Agent",
-            accessMode: "approval-required",
-            ...(confirmationCode === undefined ? {} : { confirmationCode }),
-          },
+          decision: allowWith(
+            everythingAgentGrant,
+            confirmationCode === undefined ? {} : { confirmationCode },
+          ),
         },
         f.headers,
       );
@@ -1940,12 +1952,7 @@ integration("external MCP OAuth over HTTP", () => {
         type: "connection.authorize",
         requestId: begun.requestId,
         idempotencyKey: "phone",
-        decision: {
-          kind: "approve",
-          label: "Agent",
-          accessMode: "approval-required",
-          confirmationCode: code,
-        },
+        decision: allowWith(everythingAgentGrant, { confirmationCode: code }),
       },
       f.headers,
     );
@@ -2106,12 +2113,7 @@ integration("external MCP OAuth over HTTP", () => {
         type: "connection.authorize",
         requestId: person.requestId,
         idempotencyKey: "person",
-        decision: {
-          kind: "approve",
-          label: "Agent",
-          accessMode: "approval-required",
-          confirmationCode: code,
-        },
+        decision: allowWith(everythingAgentGrant, { confirmationCode: code }),
       },
       f.headers,
     );
@@ -2233,12 +2235,7 @@ integration("external MCP OAuth over HTTP", () => {
         type: "connection.authorize",
         requestId: late.requestId,
         idempotencyKey: "late",
-        decision: {
-          kind: "approve",
-          label: "Agent",
-          accessMode: "approval-required",
-          confirmationCode: code,
-        },
+        decision: allowWith(everythingAgentGrant, { confirmationCode: code }),
       },
       f.headers,
     );
@@ -2383,12 +2380,7 @@ integration("Owner management of agent authority without recent sign-in", () => 
         type: "connection.authorize",
         requestId,
         idempotencyKey: `approve-${requestId}`,
-        decision: {
-          kind: "approve",
-          label: "My agent",
-          accessMode: "approval-required",
-          confirmationCode: code,
-        },
+        decision: allowWith(everythingAgentGrant, { label: "My agent", confirmationCode: code }),
       });
     const denied = await dispatch(f, {
       type: "connection.authorize",

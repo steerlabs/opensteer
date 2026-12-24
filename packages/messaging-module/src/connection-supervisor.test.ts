@@ -48,6 +48,51 @@ describe("Channel connection supervisor", () => {
   });
 });
 
+it("starts a channel anew when its Mac's app is another version, and only then", async () => {
+  const apps: (string | undefined)[] = [];
+  const adapter: ChannelAdapter = {
+    connection: {
+      inspect: vi.fn(async () => inspection),
+      async run(input) {
+        apps.push(input.app?.sha256);
+        await input.onReady();
+        await new Promise<void>((resolve) => {
+          input.signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      },
+    },
+    manifest: slackChannelProviderManifest,
+    outbound: { send: vi.fn() },
+  };
+  const supervisor = new ChannelConnectionSupervisor(host(), new ChannelAdapterRegistry([adapter]));
+  const request = syncRequest();
+  const withApp = (digit: string) => ({
+    ...request,
+    payload: {
+      connections: request.payload.connections.map((connection) => ({
+        ...connection,
+        app: {
+          build: 1,
+          bundleId: "com.opensteer.plugin.apple-messages",
+          name: "Opensteer Messages",
+          sha256: digit.repeat(64),
+          size: 10,
+          type: "mac-app" as const,
+          url: `https://catalog.opensteer.com/blobs/${digit.repeat(64)}.zip`,
+        },
+      })),
+    },
+  });
+  await supervisor.opened(1);
+  for (const digit of ["a", "a", "b", "b", "a"]) {
+    await supervisor.handle(withApp(digit), context(1));
+    // It is on before the next sync: this transport hears only a stop that comes while it runs.
+    await vi.waitFor(() => expect(apps.at(-1)?.[0]).toBe(digit));
+  }
+  await vi.waitFor(() => expect(apps.map((sha256) => sha256?.[0])).toEqual(["a", "b", "a"]));
+  await supervisor.close();
+});
+
 describe("reconnectDelayMs", () => {
   it("backs off exponentially up to half a minute", () => {
     expect(reconnectDelayMs(0, () => 0.5)).toBe(500);

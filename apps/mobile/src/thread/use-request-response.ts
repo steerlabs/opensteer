@@ -4,11 +4,11 @@ import {
   browserSiteLabel,
   browserSignInProblemMessage,
   mutationIdempotencyKey,
+  requestStillPending,
   type HostClient,
   type PasswordSignInAccount,
   type SurfaceModel,
 } from "@opensteer/client/host";
-import { requestStillPending } from "@opensteer/client/integrations";
 import { requestOptionDeclines, type RequestResponse } from "@opensteer/core";
 import type { BrowserSignInDecision } from "@opensteer/protocol/browser-sources";
 import * as Haptics from "expo-haptics";

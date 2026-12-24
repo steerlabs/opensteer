@@ -4,7 +4,6 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 interface SettingsHost {
   readonly deploymentShape: HostSnapshot["deploymentShape"];
   readonly identityConfig: HostSnapshot["identityConfig"];
-  readonly iphoneAppsAvailable: boolean;
   readonly machineRevision: number;
   readonly machines: HostSnapshot["machines"];
   /** Null while the Host does not move quiet tasks to Done, or has not said after how long. */
@@ -30,7 +29,6 @@ export function useSettingsHost(hostClient: HostClient | null): SettingsHost | n
     const next: SettingsHost = {
       deploymentShape: snapshot.deploymentShape,
       identityConfig: snapshot.identityConfig,
-      iphoneAppsAvailable: snapshot.iphoneAppsAvailable,
       machineRevision: snapshot.machineRevision,
       machines: snapshot.machines,
       quietTaskDays: snapshot.quietTasksAvailable === true ? snapshot.quietTaskDays : null,

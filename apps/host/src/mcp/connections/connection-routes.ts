@@ -534,12 +534,8 @@ export function createConnectionRpcHandlers(
     },
     "connections.authorization.get": async (input, context) => {
       const ownerId = requireOwner(context).user.id;
-      const consent = await oauth.consent(input.requestId, ownerId);
       return rpcSuccess(
-        AgentConnectionConsentSchema.parse({
-          ...consent,
-          grantsAvailable: true,
-        }),
+        AgentConnectionConsentSchema.parse(await oauth.consent(input.requestId, ownerId)),
       );
     },
   };
@@ -594,9 +590,10 @@ export function connectionCommandEffects(options: {
     reason: "disconnect" | "narrowed",
     cause: "revoked" | "expired" | "narrowed",
   ) => Promise<void>;
-}): ConnectionCommandEffects & { readonly driveCleanups: () => Promise<void> } {
-  const driveCleanups = async () => {
+}): Required<ConnectionCommandEffects> & { readonly driveCleanups: () => Promise<void> } {
+  const drive = async (connectionId?: string) => {
     const { failures } = await options.store.driveConnectionCleanups({
+      ...(connectionId ? { connectionId } : {}),
       ...(options.stopper ? { stopper: options.stopper } : {}),
       onCleanup: async ({ connectionId, reason, minimumGrantRevision }) => {
         const narrowed = reason === "narrowed";
@@ -606,19 +603,25 @@ export function connectionCommandEffects(options: {
     });
     for (const error of failures) options.onFailure(error);
   };
-  return { driveCleanups, stopLineage: driveCleanups };
+  return {
+    driveCleanups: () => drive(),
+    // The person waits for this one: every other agent's cleanup is the maintenance's to drive.
+    stopLineage: (_userId, connectionId) => drive(connectionId),
+  };
 }
 export async function handleConnectionCommand(
   oauth: ConnectionOAuth,
   command: ConnectionCommand,
   context: HostApiServerContext,
   effects: ConnectionCommandEffects = {},
+  /** What the person said yes to, where they allowed an agent's change. */
+  compared?: string,
 ) {
   const session = requireOwner(context);
   return connectionCommand(
     oauth,
     command,
-    { userId: session.user.id, sessionId: session.id },
+    { userId: session.user.id, sessionId: session.id, compared },
     effects,
   );
 }
@@ -633,6 +636,7 @@ export async function connectionCommand(
   owner: {
     readonly userId: UserId;
     readonly sessionId: AuthSessionId | null;
+    readonly compared?: string | undefined;
   },
   effects: ConnectionCommandEffects = {},
 ) {
@@ -647,12 +651,10 @@ export async function connectionCommand(
       const { connection, narrowed } = await oauth.store.update(session.user.id, {
         connectionId: command.connectionId,
         expectedRevision: command.expectedRevision,
+        compared: owner.compared,
         ...(command.label !== undefined ? { label: command.label } : {}),
         ...(command.accessMode !== undefined ? { accessMode: command.accessMode } : {}),
         ...(command.grant !== undefined ? { grant: command.grant } : {}),
-        ...(command.resetPluginAccounts
-          ? { resetPluginAccounts: command.resetPluginAccounts }
-          : {}),
       });
       if (narrowed) await effects.stopLineage?.(session.user.id, command.connectionId, "narrowed");
       // The connection as the list draws it (a chat with its account, who is you, its tasks), so

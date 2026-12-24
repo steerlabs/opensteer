@@ -570,7 +570,6 @@ export class BrowserSourceService {
         site: grant.site,
         deploymentId: grant.deploymentId,
       })),
-      supportsReplaceSource: true,
     };
   }
 
@@ -587,7 +586,6 @@ export class BrowserSourceService {
     const candidates = await this.#candidates(sources, site);
     return {
       site,
-      supportsSkip: true,
       candidates: candidates.map((candidate) => {
         const reconnectReason = this.#reconnectReason(candidate.source, currentRoute);
         return {

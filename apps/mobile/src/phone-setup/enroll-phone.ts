@@ -5,7 +5,7 @@ import {
   saveAccess,
   setupAccessChanges,
   setupEnrollmentAccess,
-  type AccessView,
+  type AccessDeviceView,
 } from "@opensteer/client/access";
 import type { HostClient } from "@opensteer/client/host";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -13,34 +13,30 @@ import type { IphoneAppsController } from "../iphone-apps/controller.js";
 import { addIphoneFailureText } from "../iphone-apps/model.js";
 import type { PhoneSetupProgress } from "./setup-file.js";
 
-/** This is the only path from the rules form to enrollment. Persist the
- * draft before asking for a runner, so interruption can't lose a restriction.
- * Until the last command succeeds, the new device stays at No access. */
+/**
+ * The only path from setup to enrollment. The choices are saved before a runner is asked for, so
+ * an interruption can't lose a restriction, and the new device stays at No access until the last
+ * of them is saved. Null when it worked, else why not.
+ */
 export async function enrollPhone(input: {
   controller: IphoneAppsController;
   deploymentId: string;
   host: HostClient;
-  view: AccessView;
+  device: AccessDeviceView;
   noun: string;
   home: string;
 }): Promise<string | null> {
-  const { controller, deploymentId, host, view, noun, home } = input;
-  const device = view.devices[0]!;
+  const { controller, deploymentId, device, host, noun, home } = input;
   const progress: PhoneSetupProgress = {
-    rules: setupAccessChanges(view, device),
+    name: device.name,
+    rules: setupAccessChanges(device),
     runnerId: null,
-    completed: [],
     deferred: false,
-    draft: { name: device.name, browser: true, apps: {}, notifications: false },
-    apps: {},
-    browser: "waiting",
-    notifications: "waiting",
   };
   await controller.savePhoneSetup(deploymentId, progress);
   const added = await controller.add({
     deploymentId,
     hostClient: host,
-    iphoneAppsAvailable: host.getSnapshot().iphoneAppsAvailable,
     name: device.name,
     // A phone hosts tabs, but never files. This is a capability, kept
     // behind use:false until the person’s rules have been applied.
@@ -54,7 +50,7 @@ export async function enrollPhone(input: {
     );
   const id = DeviceIdSchema.parse(added.runnerId);
   await controller.savePhoneSetup(deploymentId, { ...progress, runnerId: id });
-  const changes = setupAccessChanges(view, device, id);
+  const changes = setupAccessChanges(device, id);
   let live = await host.getAccess();
   const current = live.devices.find((d) => d.deviceId === id);
   if (!current) return "Waiting for this " + noun + " to appear in Devices. Try again.";

@@ -1,12 +1,24 @@
-import { createId, DeviceIdSchema, type DeviceId, type RunnerId } from "@opensteer/core";
-import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
-import { machineAccessPolicyDefault, type RunnerDescriptor } from "@opensteer/protocol";
+import { storeDevicePolicy } from "./device-policy.test-support.js";
+import {
+  compileDeviceAccess,
+  phoneScreenLockstep,
+  phoneScreenAllowed,
+} from "./device-access-compiler.js";
+import {
+  deviceThingId,
+  createId,
+  DeviceIdSchema,
+  type DeviceId,
+  type RunnerId,
+} from "@opensteer/core";
+import {
+  iphoneIntegrationsProtocolVersion,
+  machineAccessPolicyDefault,
+  type RunnerDescriptor,
+} from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
-import { prepareDeviceDefinition } from "./device-access-compiler.js";
-import { computerDefinitions } from "./device-access-lock.js";
-import { IntegrationPlatformStore } from "./integration-platform-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import type { RunnerEnrollmentScreenSetup } from "./schema.js";
@@ -169,7 +181,9 @@ async function iphoneApp() {
         runnerKind: "local",
         name: "iPhone",
         environmentId: createId("environment"),
-        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+        modules: {
+          integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+        },
       }),
       capabilities: [],
       device: { platform: "ios", form: "phone" },
@@ -207,12 +221,29 @@ const drivers = async (deviceId: DeviceId) =>
   (await store.listDeviceDrivers({ deviceId })).map(({ role, runnerId }) => ({ role, runnerId }));
 const screenApproval = (deviceId: DeviceId) =>
   db
-    .selectFrom("integrationConnections")
-    .select(["id", "runnerId", "deviceId", "computerAccess", "computerRule", "status"])
-    .where("integrationDefinitionId", "=", "android-phone")
+    .selectFrom("deviceRules")
+    .select(["deviceId", "rule", "access"])
     .where("deviceId", "=", deviceId)
-    .where("status", "!=", "revoked")
+    .where("thing", "=", "screen")
     .executeTakeFirst();
+async function saveScreen(deviceId: DeviceId, access: "read" | "read-write") {
+  const { accessPolicy: policy } = await db
+    .selectFrom("devices")
+    .select("accessPolicy")
+    .where("id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  const next = phoneScreenLockstep(
+    policy,
+    phoneScreenAllowed(await screenApproval(deviceId)),
+    access,
+  );
+  await db.transaction().execute((tx) =>
+    compileDeviceAccess(tx, deviceId, {
+      policy: next ?? policy,
+      edits: [{ definitionId: "android-phone", app: null, rule: "allow", access, names: null }],
+    }),
+  );
+}
 const device = async (deviceId: DeviceId) => (await store.getDevice(deviceId))!;
 const revoked = async (runnerId: RunnerId) =>
   (
@@ -222,16 +253,6 @@ const revoked = async (runnerId: RunnerId) =>
       .where("id", "=", runnerId)
       .executeTakeFirstOrThrow()
   ).revokedAt !== null;
-/** A Home installs its built-in apps as it needs them; these tests approve one directly. */
-async function installAndroidScreen() {
-  const definition = computerDefinitions.find(({ id }) => id === "android-phone")!;
-  await new IntegrationPlatformStore(db).install({
-    ...prepareDeviceDefinition({ definition }),
-    actorUserId: fixture.userId,
-    requestId: randomUUID(),
-  });
-  return definition;
-}
 const actor = () => ({ sessionId, userId: fixture.userId, idempotencyKey: randomUUID() });
 async function agentGrant(resources: readonly unknown[]) {
   const id = `con_${randomUUID()}`;
@@ -283,10 +304,8 @@ it("sets up a new phone's screen in one step: one row, its screen on, no device 
   });
   expect(await drivers(phoneId)).toEqual([{ role: "screen", runnerId: helper }]);
   expect(await screenApproval(phoneId)).toMatchObject({
-    runnerId: null,
-    computerAccess: "read-write",
-    computerRule: "allow",
-    status: "connected",
+    access: "read-write",
+    rule: "allow",
   });
   expect(
     await db
@@ -325,10 +344,8 @@ it("adds the screen to the phone its app is: one row with two drivers, screen al
     accessPolicy: { use: true, apps: true },
   });
   expect(await screenApproval(app.deviceId)).toMatchObject({
-    computerAccess: "read",
-    computerRule: "allow",
-    status: "connected",
-    runnerId: null,
+    access: "read",
+    rule: "allow",
   });
   // Older clients name the phone by its app's Runner, and its helper by the phone.
   expect(await store.getDeviceLegacyRunnerId(app.deviceId)).toBe(app.runnerId);
@@ -456,72 +473,35 @@ it("makes an older client's helper a screen-only phone, whose access is set afte
   });
   expect(await screenApproval(phoneId)).toBeUndefined();
   // Turned on as it always was, by the helper's Runner: the approval and the phone's apps together.
-  await store.updateDeviceAccessPolicy({
-    deviceId: phoneId,
-    ownerId: fixture.userId,
-    allowDeployment: false,
-    expectedRevision: (await device(phoneId)).accessPolicyRevision,
-    policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: false },
+  await storeDevicePolicy(store, phoneId, {
+    ...machineAccessPolicyDefault,
+    use: true,
+    browser: false,
+    apps: false,
   });
   expect((await device(phoneId)).accessPolicy.apps).toBe(false);
-  const definition = await installAndroidScreen();
-  const platform = new IntegrationPlatformStore(db);
-  const set = await platform.setComputerConnection({
-    runnerId: helper,
-    actorUserId: fixture.userId,
-    access: "read-write",
-    app: null,
-    definitionId: "android-phone",
-    definitionDigest: integrationDefinitionDigest(definition),
-    createIfMissing: true,
-    requestId: randomUUID(),
-    tools: () => [],
-  });
-  expect(set.connection.computer).toMatchObject({ access: "read-write", runnerId: helper });
+  await saveScreen(phoneId, "read-write");
   expect((await device(phoneId)).accessPolicy.apps).toBe(true);
-  expect(await screenApproval(phoneId)).toMatchObject({ status: "connected", runnerId: null });
-  // Lowering it leaves the phone's apps alone.
-  await platform.setComputerConnection({
-    runnerId: helper,
-    actorUserId: fixture.userId,
-    access: "read",
-    app: null,
-    definitionId: "android-phone",
-    definitionDigest: integrationDefinitionDigest(definition),
-    createIfMissing: true,
-    requestId: randomUUID(),
-    tools: () => [],
-  });
+  expect(await screenApproval(phoneId)).toMatchObject({ access: "read-write", rule: "allow" });
+  await saveScreen(phoneId, "read");
   expect((await device(phoneId)).accessPolicy.apps).toBe(true);
   // With the phone's apps turned off, raising its screen turns them back on with it; lowering it
   // leaves them off and asks nothing.
   const appsOff = async () =>
-    store.updateDeviceAccessPolicy({
-      deviceId: phoneId,
-      ownerId: fixture.userId,
-      allowDeployment: false,
-      expectedRevision: (await device(phoneId)).accessPolicyRevision,
-      policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: false },
+    storeDevicePolicy(store, phoneId, {
+      ...machineAccessPolicyDefault,
+      use: true,
+      browser: false,
+      apps: false,
     });
-  const screenAccess = (access: "read" | "read-write") =>
-    platform.setComputerConnection({
-      runnerId: helper,
-      actorUserId: fixture.userId,
-      access,
-      app: null,
-      definitionId: "android-phone",
-      definitionDigest: integrationDefinitionDigest(definition),
-      createIfMissing: true,
-      requestId: randomUUID(),
-      tools: () => [],
-    });
+  const screenAccess = (access: "read" | "read-write") => saveScreen(phoneId, access);
   await appsOff();
   await screenAccess("read-write");
   expect((await device(phoneId)).accessPolicy.apps).toBe(true);
   await appsOff();
   await screenAccess("read");
   expect((await device(phoneId)).accessPolicy.apps).toBe(false);
-  expect(await screenApproval(phoneId)).toMatchObject({ computerAccess: "read", status: "paused" });
+  expect(await screenApproval(phoneId)).toMatchObject({ access: "read" });
   // An older client names this phone by its helper.
   expect(await store.getDeviceLegacyRunnerId(phoneId)).toBe(helper);
   // Removing the phone signs its helper out with it.
@@ -535,26 +515,17 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
   // A phone set up before phones were one device: the helper's row, and the app's.
   const helper = await screenHelper();
   const screenOnly = (await store.getRunnerHomeDeviceId(helper))!;
-  const platform = new IntegrationPlatformStore(db);
-  const definition = await installAndroidScreen();
-  const approved = await platform.setComputerConnection({
-    runnerId: helper,
-    actorUserId: fixture.userId,
-    access: "read",
-    app: null,
-    definitionId: "android-phone",
-    definitionDigest: integrationDefinitionDigest(definition),
-    createIfMissing: true,
-    requestId: randomUUID(),
-    tools: () => [],
-  });
+  await saveScreen(screenOnly, "read");
   const screenGrant = {
-    kind: "computer-app" as const,
-    approvalId: approved.connection.id,
+    kind: "device-thing" as const,
+    thing: "screen" as const,
+    access: "read-write" as const,
     deviceId: screenOnly,
-    app: { kind: "phone-screen" as const, definitionId: "android-phone" },
   };
   const grant = await agentGrant([screenGrant]);
+  // "All of this phone, but not its screen" says the same of the phone it becomes.
+  const excluded = { ...screenGrant, access: "read" as const, tools: [] };
+  const without = await agentGrant([{ kind: "device", deviceId: screenOnly }, excluded]);
   const tabId = createId("tab");
   await db
     .insertInto("personalTabs")
@@ -595,13 +566,16 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
   });
   // Its approval, the agent's grant of it and the person's tab are the phone's now.
   expect(await screenApproval(app.deviceId)).toMatchObject({
-    id: approved.connection.id,
-    computerAccess: "read",
-    status: "connected",
+    deviceId: app.deviceId,
+    access: "read",
   });
   expect(await grant()).toEqual({
     scope: "selected",
     resources: [{ ...screenGrant, deviceId: app.deviceId }],
+  });
+  expect(await without()).toEqual({
+    scope: "selected",
+    resources: [{ ...excluded, deviceId: app.deviceId }],
   });
   expect(
     (
@@ -628,13 +602,7 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
   // Set up again, the phone keeps what the person chose: a wider access changes nothing and asks
   // nothing, with its agents switched off too. Its access changes where the person chooses it.
   const chosen = await device(app.deviceId);
-  await store.updateDeviceAccessPolicy({
-    deviceId: app.deviceId,
-    ownerId: fixture.userId,
-    allowDeployment: false,
-    expectedRevision: chosen.accessPolicyRevision,
-    policy: { ...chosen.accessPolicy, use: false },
-  });
+  await storeDevicePolicy(store, app.deviceId, { ...chosen.accessPolicy, use: false });
   const switchedOff = (await device(app.deviceId)).accessPolicyRevision;
   expect(
     await store.attachPhoneScreen({
@@ -644,7 +612,7 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
       access: "read-write",
     }),
   ).toEqual({ deviceId: app.deviceId, mergedDeviceIds: [], removal: null });
-  expect(await screenApproval(app.deviceId)).toMatchObject({ computerAccess: "read" });
+  expect(await screenApproval(app.deviceId)).toMatchObject({ access: "read" });
   expect(await device(app.deviceId)).toMatchObject({
     accessPolicyRevision: switchedOff,
     accessPolicy: { use: false },
@@ -701,7 +669,7 @@ it("keeps a helper that drives a phone beside its app on that phone, unless the 
   ]);
   expect(await drivers(pixel.deviceId)).toEqual([{ role: "self", runnerId: pixel.runnerId }]);
   // Galaxy had no screen, so setting it up turned it on.
-  expect(await screenApproval(galaxy.deviceId)).toMatchObject({ computerAccess: "read" });
+  expect(await screenApproval(galaxy.deviceId)).toMatchObject({ access: "read" });
 });
 
 it("turns screen control off on a phone whose app stays, and refuses it on a phone that is only its screen", async () => {
@@ -755,7 +723,9 @@ it("removing a phone signs out its app and its screen helper together", async ()
   const removed = await store.removeDevice(app.deviceId, fixture.userId);
   expect(removed.removedDeviceIds).toEqual([app.deviceId]);
   expect([...removed.revokedRunnerIds].sort()).toEqual([app.runnerId, helper].sort());
-  expect(removed.revokedComputerConnectionIds).toContain(approval.id);
+  expect(removed.revokedComputerConnectionIds).toContain(
+    deviceThingId(approval.deviceId, "screen"),
+  );
   expect(await revoked(app.runnerId)).toBe(true);
   expect(await revoked(helper)).toBe(true);
   expect(await store.listDeviceDrivers({ deviceId: app.deviceId })).toEqual([]);
@@ -773,10 +743,10 @@ it("signing the app out keeps a phone that still has its screen, with its approv
   const grant = await agentGrant([
     { kind: "device", deviceId: app.deviceId },
     {
-      kind: "computer-app",
-      approvalId: approval.id,
+      kind: "device-thing" as const,
+      thing: "screen" as const,
+      access: "read-write" as const,
       deviceId: app.deviceId,
-      app: { kind: "phone-screen", definitionId: "android-phone" },
     },
   ]);
   const before = await grant();
@@ -806,14 +776,13 @@ it("signing the app out keeps a phone that still has its screen, with its approv
     },
   });
   await expect(
-    store.updateDeviceAccessPolicy({
-      deviceId: app.deviceId,
-      ownerId: fixture.userId,
-      allowDeployment: false,
-      expectedRevision: (await device(app.deviceId)).accessPolicyRevision,
-      policy: { ...machineAccessPolicyDefault, use: false, browser: false, apps: true },
+    storeDevicePolicy(store, app.deviceId, {
+      ...machineAccessPolicyDefault,
+      use: false,
+      browser: false,
+      apps: true,
     }),
-  ).resolves.toMatchObject({ outcome: "updated" });
+  ).resolves.toBeGreaterThan(1);
   // Its helper still speaks for it; signing out again changes nothing.
   expect(await store.getRunnerHomeDeviceId(helper)).toBe(app.deviceId);
   expect(await store.revokeRunner(app.runnerId, fixture.userId)).toMatchObject({
@@ -838,28 +807,15 @@ it("signing the iPhone app out keeps the iPhone its Mac drives", async () => {
   const mac = macDriver.runnerId;
   const { runnerId: iphone, deviceId: phoneId } = await iphoneApp();
   await attachMac(macDriver, phoneId, { access: "read-write" });
-  const approval = await db
-    .selectFrom("integrationConnections")
-    .select(["id", "runnerId", "status", "computerAccess"])
-    .where("integrationDefinitionId", "=", "iphone-screen")
-    .where("deviceId", "=", phoneId)
-    .executeTakeFirstOrThrow();
+  const approval = await screenApproval(phoneId);
   expect(approval).toMatchObject({
-    runnerId: null,
-    status: "connected",
-    computerAccess: "read-write",
+    access: "read-write",
   });
   expect(await device(phoneId)).toMatchObject({ accessPolicy: { use: true, apps: true } });
   const signedOut = await store.revokeRunner(iphone, fixture.userId);
   expect(signedOut).toMatchObject({ removedDeviceIds: [], keptDeviceIds: [phoneId] });
   expect(await drivers(phoneId)).toEqual([{ role: "screen", runnerId: mac }]);
-  expect(
-    await db
-      .selectFrom("integrationConnections")
-      .select(["id", "runnerId", "status", "computerAccess"])
-      .where("id", "=", approval.id)
-      .executeTakeFirstOrThrow(),
-  ).toEqual(approval);
+  expect(await screenApproval(phoneId)).toEqual(approval);
   expect((await device(phoneId)).removedAt).toBeNull();
 });
 
@@ -880,16 +836,12 @@ it("turns screen control off on an iPhone whose app stays: each Mac lets go of i
   const before = await slots();
   expect(before.map(({ detachedAt }) => detachedAt)).toEqual([null, null]);
   const grant = await agentGrant([{ kind: "device", deviceId: iphone.deviceId }]);
-  const iphoneScreen = () =>
-    db
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("integrationDefinitionId", "=", "iphone-screen")
-      .where("deviceId", "=", iphone.deviceId)
-      .where("status", "!=", "revoked")
-      .executeTakeFirst();
+  const iphoneScreen = () => screenApproval(iphone.deviceId);
   const approval = (await iphoneScreen())!;
 
+  const named = await agentGrant([
+    { kind: "device-thing", thing: "screen", deviceId: iphone.deviceId, access: "read" },
+  ]);
   const request = { ...actor(), deviceId: iphone.deviceId };
   const off = await store.detachPhoneScreen(request);
   expect(off).toEqual({
@@ -898,10 +850,11 @@ it("turns screen control off on an iPhone whose app stays: each Mac lets go of i
     removal: expect.objectContaining({
       revokedRunnerIds: [],
       removedDeviceIds: [],
-      revokedComputerConnectionIds: [approval.id],
+      revokedComputerConnectionIds: [deviceThingId(approval.deviceId, "screen")],
     }),
   });
   expect(await store.detachPhoneScreen(request)).toEqual(off);
+  expect(await named()).toEqual({ scope: "selected", resources: [] });
   // Each Mac's slot is detached under a generation of its own, past every earlier one; the Macs
   // and the app stay signed in.
   const after = await slots();

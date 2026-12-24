@@ -1,8 +1,6 @@
 import { RunnerIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import { MockHostClient, mockDeviceMachine } from "@opensteer/client/mock";
 import { finishSetupLine, setUpThisDevice, type DeviceSetupPorts } from "./device-setup.js";
-import { capabilityName, waitingForMacos } from "./device-access.js";
 import { deviceRemovalCopy } from "./device-page.js";
 
 const access = { browser: true, apps: false, files: true };
@@ -26,8 +24,8 @@ function ports(overrides: Partial<DeviceSetupPorts> = {}) {
       calls.push("setUp");
       return { runnerId: "rnr_1" };
     },
-    applyAccess: async (runnerId, chosen) => {
-      calls.push(`apply:${runnerId}:${JSON.stringify(chosen)}`);
+    applyAccess: async (runnerId) => {
+      calls.push(`apply:${runnerId}`);
     },
     ...overrides,
   };
@@ -38,31 +36,15 @@ describe("setting up this computer", () => {
   it("mints with the chosen switches, starts the Runner, and applies device access", async () => {
     const { calls, value } = ports();
     await expect(
-      setUpThisDevice(value, { name: "MBP", access, devicesAvailable: true, homeName: "Mac mini" }),
+      setUpThisDevice(value, { name: "MBP", access, homeName: "Mac mini" }),
     ).resolves.toEqual({ ok: true, runnerId: "rnr_1" });
-    expect(calls).toEqual([
-      "prepare",
-      `mint:${JSON.stringify(access)}`,
-      "setUp",
-      `apply:rnr_1:${JSON.stringify(access)}`,
-    ]);
-  });
-
-  it("asks an older Host for the plain enrollment and binds nothing", async () => {
-    const { calls, value } = ports();
-    await setUpThisDevice(value, {
-      name: "MBP",
-      access,
-      devicesAvailable: false,
-      homeName: "Mac mini",
-    });
-    expect(calls).toEqual(["mint:null", "setUp"]);
+    expect(calls).toEqual(["prepare", `mint:${JSON.stringify(access)}`, "setUp", "apply:rnr_1"]);
   });
 
   it("stops before minting when Home's Remote access is off", async () => {
     const { calls, value } = ports({ remoteAccessMode: async () => "off" });
     await expect(
-      setUpThisDevice(value, { name: "MBP", access, devicesAvailable: true, homeName: "Mac mini" }),
+      setUpThisDevice(value, { name: "MBP", access, homeName: "Mac mini" }),
     ).resolves.toEqual({
       ok: false,
       cause: { kind: "use-from-anywhere", homeName: "Mac mini" },
@@ -80,7 +62,7 @@ describe("setting up this computer", () => {
       }),
     });
     await expect(
-      setUpThisDevice(value, { name: "MBP", access, devicesAvailable: true, homeName: "Mac mini" }),
+      setUpThisDevice(value, { name: "MBP", access, homeName: "Mac mini" }),
     ).resolves.toEqual({
       ok: false,
       // The binding's own exception text is never shown.
@@ -95,12 +77,12 @@ describe("setting up this computer", () => {
       setUpThisDevice(value, {
         name: "MBP",
         access,
-        devicesAvailable: true,
+
         homeName: "Mac mini",
         enrolledRunnerId: "rnr_existing",
       }),
     ).resolves.toEqual({ ok: true, runnerId: "rnr_existing" });
-    expect(calls).toEqual([`apply:rnr_existing:${JSON.stringify(access)}`]);
+    expect(calls).toEqual(["apply:rnr_existing"]);
   });
 
   it("offers Reconnect when an enrolled Mac's background Runner stopped", () => {
@@ -108,51 +90,6 @@ describe("setting up this computer", () => {
       text: "This computer’s background connection stopped",
       action: "Reconnect",
     });
-  });
-});
-
-describe("access switches", () => {
-  const laptop = () => {
-    const client = new MockHostClient({ latencyMs: 0 });
-    const machine = client
-      .getSnapshot()
-      .machines.find((entry) => entry.id === "rnr_33333333-3333-4333-8333-333333333333")!;
-    client.dispose();
-    return machine;
-  };
-
-  it("marks an allowed capability waiting on macOS, only on a Mac", () => {
-    const mac = laptop();
-    const waiting = { ...mac, fullDiskAccess: false };
-    expect(waitingForMacos(waiting, "files")).toBe(true);
-    expect(waitingForMacos(waiting, "browser")).toBe(false);
-    const server = mockDeviceMachine({
-      ...waiting,
-      kind: "server",
-      device: { form: "server", platform: "linux" },
-    });
-    expect(waitingForMacos(server, "files")).toBe(false);
-  });
-
-  it("names any capability a device reports, by its list's name or its id", () => {
-    const mac = laptop();
-    expect(capabilityName("commands")).toBe("Run commands");
-    expect(capabilityName("acme-sensor")).toBe("acme-sensor");
-    expect(
-      capabilityName("apple-calendar", {
-        ...mac,
-        capabilities: [
-          {
-            id: "apple-calendar",
-            name: "Calendar",
-            allowed: false,
-            revocable: false,
-            state: "ready",
-            reason: null,
-          },
-        ],
-      }),
-    ).toBe("Calendar");
   });
 });
 

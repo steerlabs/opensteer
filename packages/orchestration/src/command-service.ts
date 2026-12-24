@@ -136,6 +136,7 @@ export class CommandService {
   updateThreadAccessMode(input: {
     readonly person?: true;
     readonly accessMode: ThreadAccessMode;
+    readonly compared?: string | undefined;
     readonly requestedBy: UserId;
     readonly threadId: ThreadId;
   }): Promise<{

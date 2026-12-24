@@ -1,8 +1,0 @@
-{
-  "name": "opensteer-suggestions",
-  "private": true,
-  "type": "module",
-  "devDependencies": {
-    "apps": "workspace:*"
-  }
-}

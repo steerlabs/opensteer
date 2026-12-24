@@ -1,3 +1,4 @@
+import { macAppTarget } from "../mcp/device-things.test-support.js";
 import { describe, expect, it } from "vitest";
 import { directOperationCopy } from "./agent-work-service.js";
 
@@ -7,16 +8,7 @@ describe("directOperationCopy", () => {
     const copy = directOperationCopy(
       "computer_use",
       {
-        grant: {
-          kind: "computer-app",
-          approvalId: "editor-approval",
-          deviceId: "dev_00000000-0000-4000-8000-000000000001" as never,
-          app: {
-            kind: "mac-app",
-            bundleId: "com.example.editor",
-            teamId: null,
-          },
-        },
+        grant: macAppTarget("dev_00000000-0000-4000-8000-000000000001", "com.example.editor"),
         name: "Editor",
         device: {
           id: "dev_00000000-0000-4000-8000-000000000001" as never,

@@ -24,6 +24,9 @@ export interface CommandReviewNote {
   readonly path: string;
   /** What the id names, in the Home's words (a task's title, a profile's name). */
   readonly name?: string | undefined;
+  /** When the thing came to be there, where another one has the same name. */
+  readonly since?:
+    { readonly did: "connected" | "added" | "started"; readonly at: string } | undefined;
   /** What it is now, where the Home can say and the proposal changes it. */
   readonly current?: string | undefined;
 }
@@ -31,6 +34,7 @@ export interface CommandReviewNote {
 /** A field as a card shows it: the proposed value with what the Home said beside it. */
 export interface CommandReviewRow extends CommandReviewField {
   readonly name: string | null;
+  readonly since: CommandReviewNote["since"] | null;
   readonly current: string | null;
 }
 
@@ -141,27 +145,44 @@ export function commandReviewFields(
   return fields;
 }
 
-/** The fields with what the Home said beside them; a note for a path not proposed is dropped. */
+/**
+ * The fields with what the Home said beside them; a note for a path not proposed is dropped. Left
+ * out are the values the Home's words say, each named in `said` by its own path and never by one
+ * over it, and a heading with nothing left under it.
+ */
 export function commandReviewRows(
   command: Readonly<Record<string, unknown>>,
   notes: readonly CommandReviewNote[] = [],
+  said: readonly string[] = [],
 ): readonly CommandReviewRow[] {
   const byPath = new Map(notes.map((note) => [note.path, note]));
-  return commandReviewFields(command).map((field) => ({
-    ...field,
-    name: byPath.get(field.path)?.name ?? null,
-    current: byPath.get(field.path)?.current ?? null,
-  }));
+  const hidden = new Set(said);
+  const fields = commandReviewFields(command);
+  const left = fields.filter(({ path, value }) => value !== null && !hidden.has(path));
+  return fields
+    .filter((field) =>
+      field.value === null
+        ? left.some(({ path }) => path.startsWith(`${field.path}/`))
+        : !hidden.has(field.path),
+    )
+    .map((field) => ({
+      ...field,
+      name: byPath.get(field.path)?.name ?? null,
+      since: byPath.get(field.path)?.since ?? null,
+      current: byPath.get(field.path)?.current ?? null,
+    }));
 }
 
-/** A whole object or value as review text, one line per value: how the Home says what is now. */
-export function commandReviewText(value: unknown): string {
+/**
+ * A whole object or value as review text, one line per value: how the Home says what is now.
+ * Without the values that words say, by their paths in it (`commandReviewRows`).
+ */
+export function commandReviewText(value: unknown, said: readonly string[] = []): string {
   if (value === null || typeof value !== "object") return commandValueText(value);
-  const lines = commandReviewFields(value as Record<string, unknown>).map(
-    (field) =>
-      `${"  ".repeat(field.depth)}${field.label}${field.value === null ? "" : `: ${field.value}`}`,
+  const lines = commandReviewRows(value as Record<string, unknown>, [], said).map(
+    (row) => `${"  ".repeat(row.depth)}${row.label}${row.value === null ? "" : `: ${row.value}`}`,
   );
-  return lines.length ? lines.join("\n") : commandValueText(value);
+  return lines.length || said.length ? lines.join("\n") : commandValueText(value);
 }
 
 /**
@@ -178,15 +199,53 @@ export function outsideProse(value: string): string {
     .trim();
 }
 
+/** The Home's own words as a client shows them: one line, with nothing unseen but its isolates. */
+export function homeWords(value: string): string {
+  return value
+    .replace(/\s*[\r\n]+\s*/gu, " ")
+    .replace(unseen, (character) => (/[\u2068\u2069]/u.test(character) ? character : ""))
+    .trim();
+}
+
+/** How long a name inside the Home's “…” may be on a card or in its sentence: one limit for all. */
+export const commandNameLimit = 80;
+
+/** Every mark that reads as a quotation mark around a name, or could close the Home's own. */
+const quoteMarks = /[\u0022“”„‟«»‹›〝〞〟＂❝❞❠⹂‶″״ʺ˝ˮ「」『』｢｣﹁﹂﹃﹄\u{1F676}-\u{1F678}]/gu;
+
 /**
  * A name from outside the Home (a task's title, an automation's, an agent's label), to sit inside
  * the Home's “…”: cleaned as the repository cleans every outside name (`outsideName` in
  * `@opensteer/shared`: one line, no control, format or direction character), bounded, and with no
  * quote mark that could close the Home's own.
  */
-/** How long a name inside the Home's “…” may be on a card or in its sentence: one limit for all. */
-export const commandNameLimit = 80;
-
 export function outsideName(value: string, maximum = commandNameLimit): string {
-  return cleanOutsideName(value, maximum).replace(/[“”„"«»]/gu, "'") || "(no name)";
+  return cleanOutsideName(value, maximum).replace(quoteMarks, "'") || "(no name)";
+}
+
+const rightToLeft =
+  /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+
+/** A name in the Home's quotes, in a direction of its own so it can't move the words around it. */
+export function quotedName(value: string, maximum = commandNameLimit): string {
+  const name = outsideName(value, maximum);
+  return `“${rightToLeft.test(name) ? `\u2068${name}\u2069` : name}”`;
+}
+
+/** Several things in one sentence: "“Claude”, “Codex” and “Gemini”". */
+export const nameList = (items: readonly string[]) =>
+  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+
+/** Whom else a change of access is for: said once, by whatever shows the change. */
+export const alsoCoversWords = (names: readonly string[]) =>
+  names.length ? `It also covers ${nameList(names)}.` : null;
+
+/** Names in quotes, each once: several things of the same name are said with their number. */
+export function quotedNames(names: readonly string[], things: string): string[] {
+  const count = new Map<string, number>();
+  for (const name of names.map((value) => quotedName(value)))
+    count.set(name, (count.get(name) ?? 0) + 1);
+  return [...count].map(([name, times]) =>
+    times > 1 ? `${times} ${things} called ${name}` : name,
+  );
 }

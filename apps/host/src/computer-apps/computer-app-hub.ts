@@ -1,5 +1,3 @@
-import type { DatabaseSchema } from "@opensteer/database";
-import type { Kysely } from "kysely";
 import type { KnownDevice } from "../administration/device-access.js";
 import type { DeviceDriverResolver, DeviceDriverRoute } from "../computer-use/device-drivers.js";
 import {
@@ -28,8 +26,10 @@ import {
   DeviceIdSchema,
   iphoneScreenDefinitionId,
   isPhoneDisplayDefinitionId,
+  macPluginAppsCapability,
   OpensteerError,
   type DeviceId,
+  type RunnerCapability,
   type DeviceDriverIdentity,
   type RunId,
   type RunnerId,
@@ -89,6 +89,8 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 export const computerAppSubmitTimeoutMs = 10_000;
 /** How long a computer has to start an MCP server it was asked to run. */
 export const computerMcpOpenTimeoutMs = 30_000;
+/** The first call after an update can wait for the Mac to download the app. */
+const macAppOpenTimeoutMs = 120_000;
 const screenBringUpGraceMs = 5_000;
 const screenFailureCooldownMs = 15_000;
 const screenProbeMissCooldownMs = 10_000;
@@ -145,7 +147,7 @@ export interface ComputerMcpSession {
 }
 
 interface McpSessionEntry {
-  readonly builtin?: boolean;
+  readonly launch?: LocalMcpLaunch["type"];
   exitUnconfirmed?: true;
   readonly serverId: IntegrationServerId;
   readonly onclose: (error: ComputerMcpSessionError | null) => void;
@@ -325,15 +327,10 @@ export interface ComputerAppHubOptions {
   readonly onDeviceInputWithdrawn?: (deviceId: DeviceId) => void;
   readonly onDeviceRemoved?: (deviceId: DeviceId, removed: boolean) => void;
   /**
-   * Device plugins follow the device switch. A plugin's server (`server`) is a program agents run
-   * there, so it needs Run tasks instead.
+   * `program`: a plugin's server is a program agents run there, so it needs Run tasks. Our own
+   * signed app and a plugin that comes with the device follow the device switch.
    */
-  readonly requireAgentAccess?: (
-    runnerId: RunnerId,
-    database?: Kysely<DatabaseSchema>,
-    server?: boolean,
-    definitionId?: string,
-  ) => Promise<void>;
+  readonly requireAgentAccess?: (runnerId: RunnerId, program?: boolean) => Promise<void>;
   readonly packageSource?: (
     serverId: IntegrationServerId,
     runnerId: RunnerId,
@@ -384,17 +381,9 @@ export interface ComputerAppHubOptions {
     event: ComputerUseHelperEvent,
     route?: DeviceDriverRoute,
   ) => void;
-  /**
-   * That computer's `integrations` stream is now the current one. Its Mac is
-   * owed the whole approval list, which is how an approval made while it was
-   * away reaches it.
-   */
   readonly onPluginDataRemoved?: (runnerId: RunnerId, pluginId: string) => Promise<void>;
-  readonly onBuiltinPluginsChanged?: (runnerId: RunnerId) => void;
+  /** That computer's `integrations` stream is now the current one. */
   readonly onRunnerAttached?: (runnerId: RunnerId) => void;
-  /** The person's answer to one approval, from the Mac it waits on. */
-
-  /** That Mac asked for its whole approval list again. */
 }
 
 interface PendingComputerUse {
@@ -465,6 +454,18 @@ export interface ComputerAppMachine {
   readonly name: string;
   readonly runnerId: ComputerTargetId;
   readonly status: MachineAppStatus | null;
+}
+
+/** What a device says it can do before it is sent a session of this kind. */
+function sessionCapability(launch: LocalMcpLaunch["type"] | undefined): RunnerCapability {
+  switch (launch) {
+    case "builtin":
+      return "builtin-plugins-v1";
+    case "mac-app":
+      return macPluginAppsCapability;
+    default:
+      return pluginServersCapability;
+  }
 }
 
 /**
@@ -1552,20 +1553,12 @@ export class ComputerAppHub {
       })
       .catch(() => undefined);
     this.#options.onRunnerAttached?.(runnerId);
-    this.#options.onBuiltinPluginsChanged?.(runnerId);
   }
 
   renew(peer: ComputerAppControlPeer, stream: RunnerAuxiliaryStream): void {
     const entry = this.#byPeer.get(peer.id);
     if (!entry || entry.peer !== peer) return;
-    const previous = entry.stream.identity;
     entry.stream = stream;
-    if (
-      previous.runtimeVersion !== stream.identity.runtimeVersion ||
-      previous.capabilities?.includes("builtin-plugins-v1") !==
-        stream.identity.capabilities?.includes("builtin-plugins-v1")
-    )
-      this.#options.onBuiltinPluginsChanged?.(stream.identity.runnerId);
   }
 
   detach(peer: ComputerAppControlPeer, reason: RunnerStreamLossReason): void {
@@ -1889,6 +1882,8 @@ export class ComputerAppHub {
   async openMcpSession(input: {
     /** The installed launch, which its package is fetched for. */
     readonly launch: LocalMcpLaunch;
+    /** Has the Mac download and check the app, and opens nothing. */
+    readonly prepare?: true;
     readonly beforeHandoff?: (() => Promise<void>) | undefined;
     readonly owner?: { readonly id: string; readonly runnerConnectionId: string } | undefined;
     readonly onclose: (error: ComputerMcpSessionError | null) => void;
@@ -1916,7 +1911,7 @@ export class ComputerAppHub {
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close (its
     // `close` emits nothing), so a session opened there could only ever end unknown. Nothing is
     // opened there, a server migrated from it included, until it updates.
-    const capability = builtin ? "builtin-plugins-v1" : pluginServersCapability;
+    const capability = sessionCapability(input.launch.type);
     if (!entry.stream.identity.capabilities.includes(capability))
       throw new ComputerMcpSessionError("failed", pluginServersUpdateReason);
     if (input.signal.aborted) throw abandonedMcpSession();
@@ -1931,7 +1926,7 @@ export class ComputerAppHub {
     }
     const sessionId = input.owner?.id ?? randomUUID();
     const session: McpSessionEntry = {
-      builtin,
+      launch: input.launch.type,
       serverId: input.serverId,
       onclose: input.onclose,
       onmessage: input.onmessage,
@@ -1961,6 +1956,7 @@ export class ComputerAppHub {
               ),
               launch: localMcpLaunchWithSecrets(input.launch, input.secrets),
             }),
+        ...(input.prepare ? { prepare: true as const } : {}),
         serverId: input.serverId,
         sessionId,
         type: "host.integrations.mcp.open",
@@ -1982,7 +1978,7 @@ export class ComputerAppHub {
                 "That computer did not start the MCP server in time.",
               ),
             ),
-          computerMcpOpenTimeoutMs,
+          input.launch.type === "mac-app" ? macAppOpenTimeoutMs : computerMcpOpenTimeoutMs,
         );
         timer.unref();
       });
@@ -2086,11 +2082,7 @@ export class ComputerAppHub {
     // Kept for 0.1.808: a Runner without `plugin-servers-v1` never confirms a session's close, so
     // sending `host.integrations.mcp.close` would wait for a frame that never comes. Settle at
     // once as unconfirmed without sending anything.
-    if (
-      !entry.stream.identity.capabilities.includes(
-        session.builtin ? "builtin-plugins-v1" : pluginServersCapability,
-      )
-    ) {
+    if (!entry.stream.identity.capabilities.includes(sessionCapability(session.launch))) {
       session.exitUnconfirmed = true;
       const error = new ComputerMcpSessionError(
         "outcome-unknown",
@@ -3096,8 +3088,8 @@ export class ComputerAppHub {
   }
 
   /** A plugin's server on this computer may be used: see the option of the same name. */
-  async requireAgentAccess(runnerId: RunnerId, database?: Kysely<DatabaseSchema>): Promise<void> {
-    await this.#options.requireAgentAccess?.(runnerId, database, true);
+  async requireAgentAccess(runnerId: RunnerId, launch: LocalMcpLaunch["type"]): Promise<void> {
+    await this.#options.requireAgentAccess?.(runnerId, launch !== "mac-app");
   }
   async disableAgentAccess(target: ComputerTargetId, computerUseOnly = false): Promise<void> {
     const screen = this.#isRelayed(target);
@@ -3129,15 +3121,18 @@ export class ComputerAppHub {
     if (entry)
       this.#endServerSessions(entry, "Tasks and plugin servers were turned off there.", true);
   }
-  #endServerSessions(entry: AttachedIntegrations, message: string, packagedOnly = false): void {
+  #endServerSessions(entry: AttachedIntegrations, message: string, programsOnly = false): void {
     for (const [sessionId, session] of entry.mcpSessions) {
-      if (packagedOnly && session.builtin) continue;
+      if (programsOnly && (session.launch === "builtin" || session.launch === "mac-app")) continue;
       entry.mcpSessions.delete(sessionId);
       const error = new ComputerMcpSessionError("offline", message);
       session.closing?.reject(error);
       if (session.opening) session.opening.reject(error);
       else session.onclose(error);
-      if (session.builtin && !entry.stream.identity.capabilities.includes("builtin-plugins-v1"))
+      if (
+        session.launch === "builtin" &&
+        !entry.stream.identity.capabilities.includes("builtin-plugins-v1")
+      )
         continue;
       void this.#sendControl(entry, {
         ...entry.stream.fence,

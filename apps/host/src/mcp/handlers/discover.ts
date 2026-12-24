@@ -20,6 +20,7 @@ import {
   BrowserProfileIdSchema,
   DeviceIdSchema,
   OpensteerError,
+  ToolBlockedError,
   TabIdSchema,
   ThreadIdSchema,
   type Tab,
@@ -28,6 +29,7 @@ import {
 import { coveredPluginServers } from "@opensteer/database";
 import { z } from "zod";
 import { AgentOperationFailure } from "../../agent-work/agent-work-service.js";
+import { asksWhenCalled } from "../../plugins/plugin-decision.js";
 import { localToolPath } from "../../plugins/provider-names.js";
 
 import type { TabService } from "../../tabs/tab-service.js";
@@ -439,14 +441,35 @@ export function discoverHandler(
         { cursor: after },
         opensteer_plugin_list.output,
       );
-      return {
+      const plugins = result.plugins.flatMap((plugin) => {
+        const { server, slug } = plugin;
+        const places = server?.installations ?? [];
+        // On several computers each copy is called, given and kept from the agent by itself.
+        const copies = places.flatMap(({ slug, blocked, ...place }) =>
+          slug === undefined
+            ? []
+            : [
+                {
+                  ...plugin,
+                  slug,
+                  access: place.access ?? plugin.access,
+                  blocked,
+                  status: blocked && !asksWhenCalled(blocked) ? "unavailable" : "active",
+                  links: [],
+                  computer: place.name,
+                  place,
+                  serverOnly: true,
+                },
+              ],
+        );
         // A plugin with only a page has no tools to discover.
-        items: [
-          ...result.plugins.flatMap((plugin) =>
-            plugin.slug === null ? [] : [{ ...plugin, slug: plugin.slug }],
-          ),
-          ...result.local,
-        ].map((plugin): DiscoverItem => {
+        if (slug === null) return copies;
+        const place = places.length === 1 && !copies.length ? places[0] : undefined;
+        const serverOnly = server !== null && plugin.toolCount !== undefined;
+        return [{ ...plugin, slug, place, serverOnly }, ...copies];
+      });
+      return {
+        items: [...plugins, ...result.local].map((plugin): DiscoverItem => {
           const pluginId = localToolPath(plugin.slug);
           const readiness = "status" in plugin ? plugin : undefined;
           // Only a targeted read includes the command IDs. The plugin listing
@@ -465,6 +488,7 @@ export function discoverHandler(
                           requirement: link.requirement,
                           access: link.access,
                           ...(link.label ? { label: link.label } : {}),
+                          ...(link.blocked ? { blocked: link.blocked } : {}),
                         },
                       ]
                     : [],
@@ -474,27 +498,32 @@ export function discoverHandler(
             id: pluginId,
             kind: "plugin",
             name: plugin.name,
+            ...("computer" in plugin ? { computer: plugin.computer } : {}),
             ...(detail
               ? {
                   pluginId: detail.id,
                   ...("requirements" in detail ? { requirements: detail.requirements } : {}),
+                  ...(detail.place
+                    ? { computer: detail.place.name, computerId: detail.place.deviceId }
+                    : {}),
                 }
               : {}),
-            ...(detail && grant.scope === "everything" && detail.accountAccess !== undefined
-              ? { accountAccess: detail.accountAccess, accounts }
-              : accounts.length
-                ? { accounts }
-                : {}),
+            ...(accounts.length ? { accounts } : {}),
             access: plugin.access === "all" ? "read-write" : "read-only",
             ...(readiness ? { reachable: readiness.status === "active" } : {}),
             // What keeps it, as a call to it says it.
-            ...(readiness?.blocked ? { blocked: readiness.blocked } : {}),
+            ...(plugin.blocked ? { blocked: plugin.blocked } : {}),
             untrusted: true,
             use: itemUse("discover", "id", pluginId),
           };
         }),
         cursor: result.cursor ?? null,
-        local: new Set(result.local.map(({ slug }) => localToolPath(slug))),
+        // Only a server's own tools: there is no sandbox to ask for skills.
+        local: new Set(
+          [...plugins.filter(({ serverOnly }) => serverOnly), ...result.local].map(({ slug }) =>
+            localToolPath(slug),
+          ),
+        ),
         pluginsUnavailable: result.pluginsUnavailable === true,
       };
     };
@@ -758,7 +787,11 @@ export function discoverHandler(
       const tool = found.items.find((entry) => entry.path === target.id);
       // What the grant does not hold is already left out; what remains blocked is there and says
       // why, as a call to it does: its own reason, else its app's.
-      if (!tool) return unavailable();
+      if (!tool) {
+        const unread = found.unavailableApps?.[0]?.blocked;
+        if (unread) throw new ToolBlockedError(unread);
+        return unavailable();
+      }
       const blocked = tool.blocked ?? appBlocked(found.namespaces);
       detailPosition();
       return details([], null, {
@@ -813,30 +846,34 @@ export function discoverHandler(
       plugin_search.output,
     );
     // A tool says what keeps it: its own reason, else its app's (said once on the namespace), as
-    // a call to it does; it is not offered to plugin_call while it cannot run.
+    // a call to it does; it is not offered to plugin_call while it cannot run. One that asks first
+    // is: calling it is what asks the person.
     const ofApp = appBlocked(result.namespaces ?? []);
     const tools = result.items.map(({ path, description, input, blocked }): DiscoverItem => {
       const reason = blocked ?? ofApp;
       return {
         ...toolItem(path, description),
         ...(input ? { input } : {}),
-        ...(reason ? { blocked: reason, use: itemUse("discover", "id", target.id) } : {}),
+        ...(reason ? { blocked: reason } : {}),
+        ...(reason && !asksWhenCalled(reason) ? { use: itemUse("discover", "id", target.id) } : {}),
       };
     });
     // Skills are decoded with the app's own account selection. An unavailable
     // app can still describe its target and what the caller can do to unblock it.
     const documents =
-      after || serverOnly || item.reachable === false
+      after || serverOnly || item.reachable === false || item.blocked
         ? []
         : (await lookup(lookups.plugin_skills, { app: target.slug }, skillIndex)).skills
             .filter(({ name }) => matches(name))
             .map(({ name, version, revision }) =>
               documentItem([target.slug, name, version, revision]),
             );
+    // A plugin whose tools could not be read has none to show, which is not that it has none.
+    const unread = tools.length || item.blocked ? undefined : result.unavailableApps?.[0]?.blocked;
     return details(
       [...tools, ...documents],
       result.next?.offset === undefined ? null : String(result.next.offset),
-      item,
+      unread ? { ...item, reachable: false, blocked: unread } : item,
     );
   }
 }

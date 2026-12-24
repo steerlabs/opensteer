@@ -98,8 +98,11 @@ final class RemindersTests: XCTestCase {
   }
 
   func testAStatusIsIncompleteOrCompleted() {
-    XCTAssertEqual(
-      refusal { _ = try self.listing(#"{"status":"all"}"#) }?.code, .failed)
+    XCTAssertThrowsError(try listing(#"{"status":"all"}"#)) { error in
+      XCTAssertEqual(
+        error as? PluginArgumentsError,
+        PluginArgumentsError("status is not a value this tool takes."))
+    }
   }
 
   // MARK: - Creating and changing

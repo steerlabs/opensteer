@@ -459,14 +459,6 @@ export async function runPasswordsMacJourney(): Promise<void> {
     await evidence.run("old-helper-preflight", async () => {
       let calls = 0;
       const old = new ComputerUseBridgeServer({
-        appleData: {
-          readinessDataGrants: async () => {
-            throw new Error("No data request expected");
-          },
-          request: async () => {
-            throw new Error("No data request expected");
-          },
-        },
         helper: {
           onDisconnect: () => () => undefined,
           onEvent: () => () => undefined,

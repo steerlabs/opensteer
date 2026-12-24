@@ -1,40 +1,37 @@
 import {
+  agentGrantAccess,
+  allTools,
+  commandRequestAnswers,
+  deviceFeaturePermission,
+  RequestSchema,
   type AgentGrant,
   type ComputerAppIdentity,
-  type DeviceId,
-  type ToolScope,
-  allTools,
-  readOnlyTools,
-  pluginGrantResource,
-  RequestSchema,
-  commandRequestAnswers,
-  agentGrantAccess,
+  type DeviceFeature,
+  type Request,
 } from "@opensteer/core";
 import {
   accessChangeTarget,
   accessTargetKey,
   AccessViewSchema,
   machineAccessShareIssues,
+  type AccessChange,
   type AccessDeviceView,
   type AccessSetCommand,
   type AccessSetResult,
-  type AccessPluginSourceView,
-  type AccessPluginView,
+  type AccessTarget,
   type AccessView,
   type AgentConnection,
-  type AccessTarget,
+  type MachineSummary,
 } from "@opensteer/protocol";
-import { DeviceIntegrationConnectionSummarySchema } from "@opensteer/integration-core";
-import { previewAccessChange } from "../access/setup.js";
-import { accessRevision } from "../access/destinations.js";
+import { commandReviewFields, quotedName } from "@opensteer/protocol/command-review";
 import { appRow } from "../access/computer-use.js";
-import { pluginSourceTarget } from "../access/plugins.js";
 import { accessCopy as words } from "../access/copy.js";
-import { mockIphoneScreenDeviceId as phone } from "./mock-screen-devices.js";
-import { mockCoveringDevices, mockAccessConnections } from "./mock-connected-agents.js";
+import { pluginSourceTarget } from "../access/plugins.js";
+import { previewAccessChange } from "../access/setup.js";
+import { mockMacBookDeviceId } from "./mock-device-ids.js";
+import { mockDeviceMachine } from "./mock-device-machine.js";
+import type { MockPlugins } from "./mock-plugins.js";
 
-const { macMini: studio, macBook: air } = mockCoveringDevices;
-const macPlugins = ["apple-calendar", "apple-contacts", "apple-messages", "apple-reminders"];
 const slack = { bundleId: "com.tinyspeck.slackmacgap", displayName: "Slack", teamId: "BQR82RBBHL" };
 const messages = { bundleId: "com.apple.MobileSMS", displayName: "Messages", teamId: null };
 export const mockAccessApps: ComputerAppIdentity[] = [
@@ -51,302 +48,171 @@ export const mockAccessApps: ComputerAppIdentity[] = [
 
 const keynote = mockAccessApps.find((app) => app.displayName === "Keynote")!;
 
-function device(deviceId: DeviceId, name: string): AccessDeviceView {
-  const main = deviceId === studio;
-  const mac = deviceId !== phone;
-  return {
-    deviceId,
-    name,
+/** What agents can do with each thing a phone has of its own. A screen is used whole. */
+const offers: Readonly<Record<DeviceFeature, readonly (readonly [string, "read" | "write"])[]>> = {
+  screen: [],
+  photos: [
+    ["List photos", "read"],
+    ["List albums", "read"],
+  ],
+  location: [["Current location", "read"]],
+  calendar: [
+    ["List calendars", "read"],
+    ["List events", "read"],
+    ["Create event", "write"],
+    ["Update event", "write"],
+    ["Delete event", "write"],
+  ],
+  contacts: [["Search contacts", "read"]],
+  reminders: [
+    ["List reminders", "read"],
+    ["Create reminder", "write"],
+    ["Update reminder", "write"],
+    ["Delete reminder", "write"],
+  ],
+};
+
+/** A device's rules before the person changes one, from what its row in the list says. */
+function firstRules(machine: MachineSummary): AccessDeviceView {
+  const main = machine.kind === "home";
+  const platform = machine.device?.platform ?? "macos";
+  const phone = platform === "ios" || platform === "android" || Boolean(machine.phoneDisplay);
+  const policy = machine.access?.policy;
+  const screen = machine.phoneDisplay?.control.reason?.kind;
+  const features: DeviceFeature[] = [
+    ...(machine.phoneDisplay ? (["screen"] as const) : []),
+    ...(platform === "ios" && machine.selfRunnerId
+      ? (["photos", "location", "calendar", "contacts", "reminders"] as const)
+      : []),
+  ];
+  const device: AccessDeviceView = {
+    deviceId: machine.id as AccessDeviceView["deviceId"],
+    name: machine.name,
+    platform,
     main,
-    access: "allow",
-    platform: mac ? "macos" : "ios",
     revision: "1",
-    changed: main ? 4 : 0,
-    apps: mac
-      ? {
+    access: !main && policy?.use === false ? "none" : (machine.access?.preset ?? "allow"),
+    changed: 0,
+    apps: phone ? null : { rule: "allow", own: null, canAllowAll: platform === "macos", set: [] },
+    files: phone
+      ? null
+      : {
           rule: "allow",
           own: null,
-          canAllowAll: true,
-          set: main
-            ? [
-                { app: slack, rule: "ask" },
-                { app: messages, rule: "refuse" },
-              ]
-            : [],
-        }
-      : null,
-    screen: mac ? null : { decision: "ask", own: null },
-    files: mac ? { alwaysOn: main, folders: [], runTasks: main, rule: "allow", own: null } : null,
-    agents: [],
-    needs: null,
-    plugins: mac
-      ? macPlugins
-      : ["apple-calendar", "apple-contacts", "apple-reminders", "iphone-photos"],
-  };
-}
-function account(
-  accountId: string,
-  name: string,
-  tools: ToolScope = allTools,
-  decision: "allow" | "ask" = "allow",
-): AccessPluginSourceView {
-  return {
-    name,
-    source: { kind: "account", accountId },
-    grantTarget: null,
-    tools,
-    decision,
-    own: decision,
-    needs: null,
-    agents: [],
-  };
-}
-/** Plugins a person and their agents add over time: enough for a long list, and some long names. */
-const addedPlugins =
-  "Apartment Hunt · Brooklyn,Book Club,Budget 2026,Field Notes,Garden Planner,Home Inventory,Invoice Tracker,Language Cards,Living Room TV,Marathon Training Log,Meal Plan,Northwind Quarterly Review & Renewals Package,Paper Reading List,Parts & Machinery Price Aggregator,Photo Contact Sheet,Reading Room,Recipe Box,Support Queue,Travel Desk,Weather Wall,Website Preview · Draft 19".split(
-    ",",
-  );
-
-function seed(manyPlugins: boolean): AccessView {
-  const devices = [
-    device(studio, "Studio Mac"),
-    device(air, "MacBook Air"),
-    device(phone, "Tim’s iPhone"),
-  ];
-  function plugin(
-    pluginId: string,
-    name: string,
-    read: string[],
-    write: string[],
-    accounts?: AccessPluginSourceView[],
-  ): AccessPluginView {
-    const sources =
-      accounts?.map((item) => ({
-        ...item,
-        grantTarget: { kind: "installed" as const, pluginId },
-      })) ??
-      devices
-        .filter((d) => d.plugins.includes(pluginId))
-        .map((d): AccessPluginSourceView => {
-          const own =
-            d.main && pluginId === "apple-calendar"
-              ? "ask"
-              : d.main && pluginId === "apple-messages"
-                ? "refuse"
-                : null;
-          return {
-            name: d.name,
-            source: { kind: "device", deviceId: d.deviceId },
-            grantTarget: {
-              kind: "device-account",
-              integrationConnectionId: "con_" + crypto.randomUUID(),
-            },
-            decision: own ?? "allow",
-            own,
-            agents: [],
-            tools: allTools,
-            needs: null,
-          };
-        });
-    return {
-      pluginId,
-      name,
-      sources,
-      revision: "1",
-      fromDevice: !accounts,
-      icon: null,
-      tools: [...read, ...write].map((title) => ({
+          alwaysOn: main,
+          folders: [],
+          runTasks: main || policy?.agents !== false,
+        },
+    features: features.map((kind) => ({
+      kind,
+      decision: "ask",
+      own: null,
+      tools: allTools,
+      offers: offers[kind].map(([title, effect]) => ({
         title,
         name: title.toLowerCase().replaceAll(" ", "_"),
-        readOnly: read.includes(title),
+        readOnly: effect === "read",
       })),
-    };
-  }
-  return {
-    devices,
-    plugins: [
-      plugin(
-        "apple-calendar",
-        "Calendar",
-        ["List calendars", "Find events"],
-        ["Create event", "Change event", "Delete event"],
-      ),
-      plugin("apple-contacts", "Contacts", ["Find people"], []),
-      plugin(
-        "apple-messages",
-        "Messages",
-        ["Search messages", "Export attachment"],
-        ["Send message"],
-      ),
-      plugin(
-        "apple-reminders",
-        "Reminders",
-        ["List reminders"],
-        ["Create reminder", "Change reminder", "Delete reminder"],
-      ),
-      plugin("iphone-photos", "Photos", ["Find photos", "Export photo"], []),
-      plugin(
-        "plg_gmail",
-        "Gmail",
-        ["Search mail", "Read mail"],
-        ["Write draft", "Send mail", "Archive mail"],
-        [
-          account("acc_personal", "tim@example.com"),
-          account("acc_work", "tim@work.example", readOnlyTools),
-        ],
-      ),
-      plugin(
-        "plg_github",
-        "GitHub",
-        ["Read repositories", "Read issues"],
-        ["Comment", "Open pull request", "Merge pull request"],
-        [account("acc_tim", "tim")],
-      ),
-      plugin(
-        "plg_slack",
-        "Slack",
-        ["Search messages", "Read channel"],
-        ["Send message"],
-        [account("acc_acme", "Acme team", allTools, "ask")],
-      ),
-      ...(manyPlugins ? addedPlugins : []).map((name): AccessPluginView => {
-        const pluginId = "plg_" + name.toLowerCase().replace(/[^a-z0-9]+/gu, "_");
-        return {
-          pluginId,
-          name,
-          icon: null,
-          fromDevice: false,
-          revision: "1",
-          tools: [{ name: "open", title: "Open", readOnly: true }],
-          sources: [
-            {
-              name: "MacBook Air",
-              source: { kind: "device", deviceId: air },
-              grantTarget: { kind: "installed", pluginId },
-              decision: "allow",
-              own: null,
-              tools: allTools,
-              needs: null,
-              agents: [],
-            },
-          ],
-        };
-      }),
-    ],
+      system: null,
+    })),
+    agents: [],
   };
+  const { deviceId } = device;
+  const changes: AccessChange[] = [{ kind: "device", deviceId, access: device.access }];
+  if (!phone && policy?.apps === false) changes.push({ kind: "apps", deviceId, rule: "refuse" });
+  if (!phone && !main && policy) {
+    if (policy.reach === "nobody") changes.push({ kind: "files", deviceId, rule: "refuse" });
+    else if (policy.shares.length)
+      changes.push({ kind: "files", deviceId, rule: "selected", folders: policy.shares });
+  }
+  if (screen !== "approval-required" && screen !== "setup-required" && features.includes("screen"))
+    changes.push({
+      kind: "screen",
+      deviceId,
+      rule: screen === "access-off" && policy?.use !== false ? "refuse" : "allow",
+    });
+  return changes.reduce(previewAccessChange, { devices: [device], plugins: [] }).devices[0]!;
 }
 
-function decision(view: AccessView, target: AccessTarget) {
-  if (target.kind === "plugin") {
-    const plugin = view.plugins.find((p) => p.pluginId === target.pluginId);
-    return plugin?.sources.find(
-      (s) => accessTargetKey(pluginSourceTarget(plugin, s)) === accessTargetKey(target),
-    )?.decision;
-  }
-  const device = view.devices.find((d) => d.deviceId === target.deviceId);
-  if (!device) return;
-  switch (target.kind) {
-    case "device":
-      return device.access === "none" ? "refuse" : device.access;
-    case "app":
-      return device.apps ? appRow(device, target.app).decision : undefined;
-    case "screen":
-      return device.screen?.decision;
-    default:
-      return device[target.kind]?.rule;
-  }
-}
-
-function hasDevice(grant: AgentGrant, id: string) {
+/** Whether a grant names something on a device. */
+function reachesDevice(grant: AgentGrant, id: string) {
   return (
     grant.scope === "everything" ||
     grant.files?.includes(id) ||
-    grant.resources.some((r) => "deviceId" in r && r.deviceId === id)
+    grant.resources.some((resource) => "deviceId" in resource && resource.deviceId === id)
   );
 }
 
+/** What the preview's person lets agents use, resolved by core as the Home resolves it. */
 export class MockAccess {
-  #view: AccessView;
-  readonly #ids = new Map<string, string>();
-  constructor(options: { manyPlugins?: boolean } = {}) {
-    this.#view = seed(options.manyPlugins === true);
-    for (const plugin of this.#view.plugins)
-      for (const item of plugin.sources)
-        if (item.grantTarget?.kind === "device-account")
-          this.#ids.set(
-            accessTargetKey(pluginSourceTarget(plugin, item)),
-            item.grantTarget.integrationConnectionId,
-          );
+  readonly #machines: () => readonly MachineSummary[];
+  readonly #plugins: Pick<MockPlugins, "accessViews" | "resetDevice" | "rule" | "setAccess">;
+  readonly #saved: (device: AccessDeviceView) => void;
+  readonly #devices = new Map<string, AccessDeviceView>();
+
+  constructor(input: {
+    readonly machines: () => readonly MachineSummary[];
+    readonly plugins: Pick<MockPlugins, "accessViews" | "resetDevice" | "rule" | "setAccess">;
+    /** Writes a device's rules onto its row in the list, which has their revision. */
+    readonly saved: (device: AccessDeviceView) => void;
+  }) {
+    this.#machines = input.machines;
+    this.#plugins = input.plugins;
+    this.#saved = input.saved;
   }
-  addMac(id: DeviceId, name: string) {
-    const mac = device(id, name);
-    mac.access = "none";
-    this.#view.devices.push(mac);
-    for (const plugin of this.#view.plugins) {
-      if (!mac.plugins.includes(plugin.pluginId)) continue;
-      const integrationConnectionId = "con_" + crypto.randomUUID();
-      const item: AccessPluginSourceView = {
-        source: { kind: "device", deviceId: id },
-        name,
-        grantTarget: { kind: "device-account", integrationConnectionId },
-        decision: "refuse",
-        own: null,
-        tools: allTools,
-        needs: null,
-        agents: [],
+
+  /** The rules of a device in the list; undefined for one that has none, as a service. */
+  device(deviceId: string): AccessDeviceView | undefined {
+    const listed = this.#machines().find(({ id }) => id === deviceId);
+    if (!listed || listed.status === "pending" || !listed.access) return undefined;
+    if (listed.ownership !== "mine" && listed.kind !== "home") return undefined;
+    const machine = mockDeviceMachine(listed);
+    let rules = this.#devices.get(deviceId);
+    const first = firstRules(machine);
+    // A phone can gain its app or its screen after its rules were first made.
+    if (!rules || rules.features.length !== first.features.length) {
+      const kept = new Map(rules?.features.map((feature) => [feature.kind, feature]));
+      rules = {
+        ...(rules ?? first),
+        features: first.features.map((feature) => kept.get(feature.kind) ?? feature),
       };
-      plugin.sources.push(item);
-      this.#ids.set(accessTargetKey(pluginSourceTarget(plugin, item)), integrationConnectionId);
+      this.#devices.set(deviceId, rules);
     }
-    this.#view = previewAccessChange(this.#view, { kind: "device", deviceId: id, access: "none" });
-  }
-  deviceName(id: string) {
-    return this.#view.devices.find((d) => d.deviceId === id)?.name;
-  }
-  connections(now: Date) {
-    const target = {
-      kind: "plugin",
-      pluginId: "apple-calendar",
-      source: { kind: "device", deviceId: studio },
-    } as const;
-    return mockAccessConnections(now, this.#ids.get(accessTargetKey(target))!);
-  }
-  dashboard() {
-    return this.#view.plugins.flatMap((plugin) =>
-      plugin.sources.flatMap((item) => {
-        if (item.source.kind !== "device") return [];
-        const deviceId = item.source.deviceId;
-        return [
-          DeviceIntegrationConnectionSummarySchema.parse({
-            id: this.#ids.get(accessTargetKey(pluginSourceTarget(plugin, item))),
-            accountIdentifier: null,
-            computer: {
-              deviceId,
-              access: item.tools.kind === "readOnly" ? "read" : "read-write",
-              app: null,
-              blockedAt: null,
-              policyRevision: null,
-            },
-            connectionMethod: "computer",
-            createdAt: "2026-10-11T09:00:00.000Z",
-            definitionId: plugin.pluginId,
-            displayName: plugin.name + " on " + item.name,
-            externalIdentityId: null,
-            externalTenantId: null,
-            provider: plugin.pluginId,
-            status: item.decision === "allow" ? "connected" : "paused",
-            statusDetail: null,
-            statusReason: null,
-            updatedAt: "2026-10-11T09:00:00.000Z",
-          }),
-        ];
+    return {
+      ...rules,
+      name: machine.name,
+      revision: String(listed.access.revision),
+      features: rules.features.map((feature) => {
+        const permission = deviceFeaturePermission[feature.kind];
+        return {
+          ...feature,
+          system: permission && (machine.facts?.permissions[permission] ?? "granted"),
+        };
       }),
-    );
+    };
   }
-  read(connections: AgentConnection[]) {
-    const agents = (includes: (grant: AgentGrant) => boolean) =>
+
+  /** A device that is gone or starts again: its rules are read from its row the next time. */
+  forget(deviceId: string): void {
+    this.#devices.delete(deviceId);
+  }
+
+  /** The apps agents can use on a computer without asking, as the person chose them. */
+  allowApps(deviceId: string, apps: readonly ComputerAppIdentity[]): void {
+    const device = this.device(deviceId);
+    if (!device) return;
+    const view = apps.reduce(
+      (prior, app) =>
+        previewAccessChange(prior, { kind: "app", deviceId: device.deviceId, app, rule: "allow" }),
+      { devices: [device], plugins: [] } as AccessView,
+    );
+    this.#devices.set(deviceId, view.devices[0]!);
+  }
+
+  read(connections: readonly AgentConnection[]): AccessView {
+    const agents = (reaches: (grant: AgentGrant) => boolean) =>
       connections.flatMap((agent) =>
-        agent.grant && includes(agent.grant) && !agent.revokedAt
+        agent.grant && reaches(agent.grant) && !agent.revokedAt
           ? [
               {
                 connectionId: agent.id,
@@ -356,140 +222,156 @@ export class MockAccess {
             ]
           : [],
       );
-    return {
-      devices: this.#view.devices.map((d) => ({
-        ...d,
-        agents: agents((grant) => hasDevice(grant, d.deviceId)),
-      })),
-      plugins: this.#view.plugins.map((plugin) => ({
+    return AccessViewSchema.parse({
+      devices: this.#machines().flatMap(({ id }) => {
+        const device = this.device(id);
+        return device ? [{ ...device, agents: agents((grant) => reachesDevice(grant, id)) }] : [];
+      }),
+      plugins: this.#plugins.accessViews().map((plugin) => ({
         ...plugin,
-        sources: plugin.sources.map((item) => ({
-          ...item,
-          agents: agents((grant) => {
-            const source = item.source;
-            if (grant.scope === "everything") return true;
-            if (source.kind === "device") {
-              const integrationConnectionId = this.#ids.get(
-                accessTargetKey(pluginSourceTarget(plugin, item)),
-              )!;
-              return (
-                grant.resources.some(
-                  (r) => r.kind === "device" && r.deviceId === source.deviceId,
-                ) ||
-                !!agentGrantAccess(grant, {
+        sources: plugin.sources.map((item) => {
+          const { source } = item;
+          const deviceId = source.kind === "device" ? source.deviceId : undefined;
+          return {
+            ...item,
+            agents: agents(
+              (grant) =>
+                (deviceId !== undefined &&
+                  grant.scope === "selected" &&
+                  grant.resources.some((r) => r.kind === "device" && r.deviceId === deviceId)) ||
+                agentGrantAccess(grant, {
                   kind: "plugin",
-                  target: { kind: "device-account", integrationConnectionId },
-                })
-              );
-            }
-            const held = pluginGrantResource(grant, {
-              kind: "installed",
-              pluginId: plugin.pluginId,
-            });
-            return (
-              !!held &&
-              (source.kind !== "account" ||
-                !held.accounts ||
-                held.accounts.some((a) => a.accountId === source.accountId))
-            );
-          }),
-        })),
+                  target: {
+                    kind: "installed",
+                    pluginId: plugin.pluginId,
+                    ...(deviceId ? { deviceId } : {}),
+                  },
+                }) !== null,
+            ),
+          };
+        }),
       })),
-    };
+    });
   }
-  decision(target: AccessTarget) {
-    return decision(this.#view, target);
+
+  decision(target: AccessTarget): AccessSetResult["decision"] {
+    if (target.kind === "plugin") {
+      const plugin = this.#plugins.accessViews().find((p) => p.pluginId === target.pluginId);
+      if (!plugin) return null;
+      if (target.source.kind === "plugin") return this.#plugins.rule(target.pluginId).decision;
+      return (
+        plugin.sources.find(
+          (s) => accessTargetKey(pluginSourceTarget(plugin, s)) === accessTargetKey(target),
+        )?.decision ?? null
+      );
+    }
+    const device = this.device(target.deviceId);
+    if (!device) return null;
+    switch (target.kind) {
+      case "device":
+        return device.access === "none" ? "refuse" : device.access;
+      case "app":
+        return device.apps ? appRow(device, target.app).decision : null;
+      case "apps":
+      case "files":
+        return device[target.kind]?.rule ?? null;
+      default:
+        return device.features.find(({ kind }) => kind === target.kind)?.decision ?? null;
+    }
   }
+
+  #revision(target: AccessTarget): string | undefined {
+    return target.kind === "plugin"
+      ? this.#plugins.accessViews().find((p) => p.pluginId === target.pluginId)?.revision
+      : this.device(target.deviceId)?.revision;
+  }
+
   set({
     change,
     expectedRevision,
   }: Pick<AccessSetCommand, "change" | "expectedRevision">): AccessSetResult {
     const target = accessChangeTarget(change);
-    const revision = accessRevision(this.#view, target);
+    const revision = this.#revision(target);
     if (!revision || !this.decision(target)) throw new Error("This setting isn’t available.");
     if (expectedRevision !== undefined && revision !== expectedRevision)
       return { type: "access.set", outcome: "conflict", revision: null, decision: null };
-    const deviceId =
-      change.kind === "plugin"
-        ? change.source.kind === "device"
-          ? change.source.deviceId
-          : null
-        : change.deviceId;
-    const device = this.#view.devices.find((d) => d.deviceId === deviceId);
-    if (
-      (change.kind === "device" && device?.main && change.access === "none") ||
-      (change.kind === "files" &&
-        (device?.files?.alwaysOn || machineAccessShareIssues(change.folders ?? []).length)) ||
-      (change.kind === "apps" && change.rule === "allow" && !device?.apps?.canAllowAll)
-    )
-      throw new Error("You can’t choose that on this device.");
-    const updated = previewAccessChange(this.#view, change);
-    const installedPlugin =
-      change.kind === "plugin" &&
-      !this.#view.plugins.find((p) => p.pluginId === change.pluginId)?.fromDevice;
-    for (const d of updated.devices)
-      if (!installedPlugin && d.deviceId === deviceId) d.revision = String(Number(d.revision) + 1);
-    for (const p of updated.plugins)
+    if (change.kind === "plugin") this.#plugins.setAccess(change);
+    else {
+      const device = this.device(change.deviceId)!;
       if (
-        (installedPlugin || !deviceId) &&
-        change.kind === "plugin" &&
-        p.pluginId === change.pluginId
+        (change.kind === "device" && device.main && change.access === "none") ||
+        (change.kind === "files" &&
+          (device.files?.alwaysOn || machineAccessShareIssues(change.folders ?? []).length)) ||
+        (change.kind === "apps" && change.rule === "allow" && !device.apps?.canAllowAll)
       )
-        p.revision = String(Number(p.revision) + 1);
-    this.#view = AccessViewSchema.parse(updated);
+        throw new Error("You can’t choose that on this device.");
+      const next = previewAccessChange({ devices: [device], plugins: [] }, change).devices[0]!;
+      this.#devices.set(change.deviceId, next);
+      this.#saved(next);
+      if (change.kind === "device" && change.reset) this.#plugins.resetDevice(change.deviceId);
+    }
     return {
       type: "access.set",
       outcome: "saved",
-      decision: this.decision(target)!,
-      revision: accessRevision(updated, target)!,
+      decision: this.decision(target),
+      revision: this.#revision(target)!,
     };
   }
 }
 
 export const accessTask = {
   title: "Update launch slides",
-  target: { kind: "app", deviceId: air, app: keynote } as const,
+  target: { kind: "app", deviceId: mockMacBookDeviceId, app: keynote } as const,
   threadId: "thr_00000000-0000-4000-8000-000000000008",
   runId: "run_00000000-0000-4000-8000-000000000008",
   refusal: {
     target: {
       kind: "plugin",
-      pluginId: "apple-messages",
-      source: { kind: "device", deviceId: studio },
+      pluginId: "plg_apple_messages",
+      source: { kind: "device", deviceId: mockMacBookDeviceId },
     },
     because: "rule",
   } as const,
 };
 
-export function mockAccessRequest(claude: AgentConnection, now: Date, task = false) {
-  const target: AccessTarget = task
-    ? accessTask.target
-    : {
-        kind: "plugin",
-        pluginId: "apple-calendar",
-        source: { kind: "device", deviceId: studio },
-      };
-  const title = task
-    ? words.requestTitle(words.thisTask, words.at("Keynote", "MacBook Air"))
-    : words.requestTitle(claude.label, words.at("Calendar", "Studio Mac"));
-  const why = task
-    ? "I need Keynote to change the date on the title slide."
-    : "It needs Calendar to look at Thursday’s events.";
-  const alsoCovers = task ? ["Codex"] : [words.yourTasks, "Codex"];
-  const note = words.requestNote(alsoCovers);
+/** An app as the Home's question names it, with what tells it from another of that name. */
+export const appInWords = ({ bundleId, displayName, teamId }: ComputerAppIdentity) =>
+  `“${displayName}” (${bundleId}, ${teamId ? `team ${teamId}` : "no team ID"})`;
+
+/** An agent asking for one rule to be Allow, from a task or as a connected agent. */
+export function mockRuleRequest(input: {
+  readonly id: string;
+  readonly at: string;
+  readonly target: AccessTarget;
+  /** "“Numbers” on “Mac mini”", as the question names it. */
+  readonly what: string;
+  readonly why: string;
+  /** Who else the rule would let use it. */
+  readonly alsoCovers: readonly string[];
+  /** What it would change beside the thing itself. */
+  readonly changes?: readonly string[];
+  readonly requestedBy: Request["requestedBy"];
+  readonly from:
+    | { readonly connection: Pick<AgentConnection, "id" | "label"> }
+    | { readonly threadId: string; readonly runId: string; readonly title: string };
+}) {
+  const { target } = input;
+  const connection = "connection" in input.from ? input.from.connection : null;
+  const task = "threadId" in input.from ? input.from : null;
+  const title = `Let ${connection ? quotedName(connection.label) : words.thisTask} use ${input.what}`;
+  const command = { type: "access.set", change: { ...target, rule: "allow" } };
+  const note = words.requestNote(input.alsoCovers);
   return RequestSchema.parse({
-    callId: task ? "command:keynote" : "command:calendar",
-    createdAt: now.toISOString(),
-    id: task
-      ? "req_00000000-0000-4000-8000-000000000081"
-      : "req_00000000-0000-4000-8000-000000000082",
+    callId: `command:${input.id}`,
+    createdAt: input.at,
+    id: input.id,
     kind: "person.question",
     mode: "durable",
     cancellationReason: null,
     originatingOccurrenceId: null,
-    originatingConnectionId: task ? null : claude.id,
-    originatingRunId: task ? accessTask.runId : null,
-    originatingThreadId: task ? accessTask.threadId : null,
+    originatingConnectionId: connection?.id ?? null,
+    originatingRunId: task?.runId ?? null,
+    originatingThreadId: task?.threadId ?? null,
     payload: { kind: "person.question" },
     presentation: {
       kind: "form",
@@ -513,31 +395,97 @@ export function mockAccessRequest(claude: AgentConnection, now: Date, task = fal
       face: "approve",
       summary: title,
       sentence: title,
-      gives: note,
-      alsoCovers,
-      command: { type: "access.set", change: { ...target, rule: "allow" } },
+      gives: null,
+      alsoCovers: input.alsoCovers,
+      fromCall: true,
+      words: {
+        lines: input.changes
+          ? ["This would change too", ...input.changes.map((change) => `• ${change}`)]
+          : [],
+        paths: commandReviewFields(command).map(({ path }) => path),
+      },
+      command,
       secretPaths: [],
       governs: { kind: "access", id: accessTargetKey(target) },
       askKey: "0".repeat(64),
       argumentsDigest: "1".repeat(64),
-      proposer: task
-        ? { kind: "run", name: "Codex", key: accessTask.threadId, taskTitle: accessTask.title }
-        : {
+      proposer: connection
+        ? {
             kind: "connection",
-            name: claude.label,
-            key: "connection:" + claude.id,
-            connectionId: claude.id,
+            name: connection.label,
+            key: "connection:" + connection.id,
+            connectionId: connection.id,
             taskTitle: null,
             grantRevision: 1,
-          },
-      agentReason: why,
+          }
+        : { kind: "run", name: "Codex", key: task!.threadId, taskTitle: task!.title },
+      agentReason: input.why,
       editor: null,
     },
-    requestedBy: claude.userId,
+    requestedBy: input.requestedBy,
     requiredActor: "requester",
     resolvedAt: null,
     resolvedBy: null,
     response: null,
     status: "pending",
   });
+}
+
+/** The question whose answer changes something else too: files, and so tasks. */
+export const mockFilesRequest = (claude: AgentConnection, now: Date) =>
+  mockRuleRequest({
+    id: "req_00000000-0000-4000-8000-000000000083",
+    at: now.toISOString(),
+    target: { kind: "files", deviceId: mockMacBookDeviceId },
+    what: words.at(words.filesRequest, "“Alex's MacBook Pro”"),
+    why: "I need the slides in your Documents folder.",
+    alsoCovers: ["“Codex”"],
+    changes: ["Running tasks on “Alex's MacBook Pro” would be allowed without asking"],
+    requestedBy: claude.userId,
+    from: accessTask,
+  });
+
+/** One for a whole plugin that has accounts, and so no row of its own in the settings. */
+export const mockWholePluginRequest = (claude: AgentConnection, now: Date) =>
+  mockRuleRequest({
+    id: "req_00000000-0000-4000-8000-000000000084",
+    at: now.toISOString(),
+    target: { kind: "plugin", pluginId: "plg_gmail", source: { kind: "plugin" } },
+    what: "“Gmail”",
+    why: "I need the mail about the launch.",
+    alsoCovers: ["“Codex”"],
+    requestedBy: claude.userId,
+    from: accessTask,
+  });
+
+/** What the two agents of `mockAccessConnections` ask for: one itself, one from a task. */
+export function mockAccessRequests(claude: AgentConnection, now: Date) {
+  const at = now.toISOString();
+  const requestedBy = claude.userId;
+  return [
+    mockRuleRequest({
+      id: "req_00000000-0000-4000-8000-000000000082",
+      at,
+      target: {
+        kind: "plugin",
+        pluginId: "plg_apple_calendar",
+        source: { kind: "device", deviceId: mockMacBookDeviceId },
+      },
+      what: words.at("“Calendar”", "“Alex's MacBook Pro”"),
+      why: "It needs Calendar to look at Thursday’s events.",
+      alsoCovers: [words.yourTasks, "“Codex”"],
+      requestedBy,
+      from: { connection: claude },
+    }),
+    mockRuleRequest({
+      id: "req_00000000-0000-4000-8000-000000000081",
+      at,
+      target: accessTask.target,
+      what: words.at(appInWords(keynote), "“Alex's MacBook Pro”"),
+      why: "I need Keynote to change the date on the title slide.",
+      alsoCovers: ["“Codex”"],
+      requestedBy,
+      from: accessTask,
+    }),
+  ];
 }

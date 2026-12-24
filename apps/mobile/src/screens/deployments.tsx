@@ -80,7 +80,7 @@ import {
 } from "./phone-sign-out.js";
 import { Welcome } from "./welcome.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
-import { deploymentsTitle } from "./deployments-title.js";
+import { deploymentsBarTitle } from "./deployments-title.js";
 import { headerActions } from "../navigation-header.js";
 import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
@@ -328,7 +328,7 @@ export function deploymentsOptions({
       },
     }),
     headerLargeTitle: true,
-    title: deploymentsTitle,
+    title: deploymentsBarTitle,
   };
 }
 
@@ -703,7 +703,7 @@ export function DeploymentsScreen(): ReactNode {
   useLayoutEffect(() => {
     navigation.setOptions({
       headerLargeTitle: !fullScreen,
-      title: fullScreen ? "" : deploymentsTitle,
+      title: fullScreen ? "" : deploymentsBarTitle,
     });
   }, [fullScreen, navigation]);
 

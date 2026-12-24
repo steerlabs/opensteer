@@ -36,7 +36,6 @@ export function hostServerTestDependencies(
     browserSources: inert(),
     passwordSignIns: inert(),
     signBrowserSourceInvitation: inert(),
-    deviceAccess: inert(),
     browserAttachPublicKeys: [],
     browserRelay: inert(),
     channels: {
@@ -84,17 +83,12 @@ export function hostServerTestDependencies(
       },
     }),
     integrations: {
-      access: inert(),
       authAttempts: inert(),
       continuations: inert(),
-      definitions: [],
       devices: {
-        deviceConnections: async () => [],
-        computerAppApprovals: {
-          computerUsePolicy: async () => ({ appApproval: "ask", approvalKeyId: null }),
-        },
+        appResolver: {},
       } as unknown as HostServerDependencies["integrations"]["devices"],
-      listConnections: async () => [],
+      settings: { skills: async () => [], setEnabled: inert() as never },
       skills: inert(),
     },
     // Not inert: every command that touches a computer tells the connected

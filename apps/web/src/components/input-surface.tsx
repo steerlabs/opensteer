@@ -39,7 +39,6 @@ import { RequestDetail } from "./request-detail.js";
 import { useScrollEdges } from "./workspace/scroll-edges.js";
 import { requestFieldAnswerProblem, type Request, type RequestResponse } from "@opensteer/core";
 import { EngineDotMark } from "./subagent-rows.js";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
 import { ChoiceRows } from "./action-rows.js";
 import { useShell } from "./app-shell.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
@@ -63,13 +62,7 @@ import { requestAnswer, useAction } from "./use-action.js";
 import { VoiceButton, VoiceDock } from "./voice.js";
 import { ThreadBrowserRequestAction } from "./thread-browser-access-action.js";
 import { ThreadBrowserSignInAction } from "./thread-browser-sign-in-action.js";
-import { ThreadComputerAppAccessAction } from "./thread-computer-app-access-action.js";
-import {
-  ThreadDeviceAccessAction,
-  deviceAccessRequestTitle,
-} from "./thread-device-access-action.js";
 import { ThreadPasswordSignInAction } from "./thread-password-sign-in-action.js";
-import { ThreadIntegrationAction } from "./thread-integration-action.js";
 import { PausedTaskAction } from "./paused-task-action.js";
 import { UnifiedRequestAction } from "./unified-request-card.js";
 import {
@@ -831,7 +824,6 @@ function useAgentQuestionTitle(request: Request) {
 function requestTitle(request: Request): string {
   if (request.payload.kind === "browser.password-sign-in" && request.payload.credential === "card")
     return cardUseTitle(request.payload.site);
-  if (request.payload.kind === "device.access") return deviceAccessRequestTitle(request.payload);
   // An engine's lone question is its own heading; the stock title adds nothing.
   if (
     request.presentation.kind === "form" &&
@@ -899,19 +891,14 @@ function RequestPanel({
   const detail =
     request.payload.kind === "browser.password-sign-in"
       ? undefined
-      : request.payload.kind === "computer.app.access" ||
-          request.payload.kind === "browser.sign-in" ||
-          request.payload.kind === "device.access"
+      : request.payload.kind === "browser.sign-in"
         ? request.payload.reason
         : request.presentation.detail;
   const titleParts = useAgentQuestionTitle(request);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);
-  // An access card names the app and the reason itself, and a Chrome sign-in
-  // card names the site with its own icon, so the panel's own head would only
-  // say them twice.
-  const ownHead =
-    (request.kind === "integration.access" || request.kind === "browser.sign-in") &&
-    !surface.denied;
+  // A Chrome sign-in card names the site with its own icon, so the panel's own head would only say
+  // it twice.
+  const ownHead = request.kind === "browser.sign-in" && !surface.denied;
   const icon = ownHead || marked ? null : requestIcon(request);
   const contentRef = useRef<HTMLDivElement | null>(null);
   useScrollEdges(contentRef);
@@ -1002,15 +989,6 @@ function ActionBody({ disabled, surface }: { disabled: boolean; surface: Surface
   if (request.kind === "browser.password-sign-in") {
     return <ThreadPasswordSignInAction disabled={disabled} request={request} />;
   }
-  if (request.kind === "integration.access") {
-    return <ThreadIntegrationAction disabled={disabled} request={request} />;
-  }
-  if (request.kind === "device.access") {
-    return <ThreadDeviceAccessAction disabled={disabled} request={request} />;
-  }
-  if (request.kind === "computer.app.access") {
-    return <ThreadComputerAppAccessAction disabled={disabled} request={request} />;
-  }
   if (isPluginRequest(request)) {
     return <ThreadPluginAction disabled={disabled} request={request} />;
   }
@@ -1074,18 +1052,10 @@ function requestIcon(request: Request): IconName | null {
   if (request.settlement?.subjectKind === "device-needs") return "laptop";
   if (request.settlement?.subjectKind === "home-auth") return "lock";
   if (request.kind === "harness.input" || request.kind === "person.question") return null;
-  // A phone's access Request asks for the phone itself, so it reads as one.
-  if (
-    request.payload.kind === "computer.app.access" &&
-    isPhoneDisplayDefinitionId(request.payload.definitionId)
-  )
-    return "phone";
-  // Both name one enrolled computer, so both read as one.
-  if (request.kind === "computer.app.access" || request.kind === "device.access") return "laptop";
   if (request.kind === "browser.sign-in" || request.kind === "browser.password-sign-in")
     return "key";
   if (request.kind.startsWith("browser.")) return "browser";
-  if (request.kind.startsWith("integration.") || request.kind.startsWith("plugin.")) {
+  if (request.kind.startsWith("plugin.")) {
     return "puzzle";
   }
   return "shield";

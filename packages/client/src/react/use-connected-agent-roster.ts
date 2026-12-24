@@ -1,11 +1,10 @@
 import { useMemo } from "react";
-import { shownOperations } from "../host/approved-app-names.js";
+import { shownTarget } from "../host/agent-work.js";
 import type { HostClient } from "../host/client.js";
 import {
   connectedAgentRoster,
   type ConnectedAgentRosterLine,
 } from "../host/connected-agent-roster.js";
-import { useApprovedAppNames } from "./use-approved-app-names.js";
 import { useConnectedAgents } from "./use-connected-agents.js";
 import { useConnectedAgentsNow } from "./use-connected-agents-now.js";
 
@@ -22,15 +21,6 @@ export function useConnectedAgentRoster(
   const { connections, revoked } = useConnectedAgents(client);
   const now = useConnectedAgentsNow(client);
 
-  // The person reads this list: a Mac app in it goes by the name they approved.
-  const targets = useMemo(
-    () =>
-      (connections ?? []).flatMap(({ latestOperation }) =>
-        latestOperation ? [latestOperation.target] : [],
-      ),
-    [connections],
-  );
-  const names = useApprovedAppNames(client, targets);
   return useMemo(() => {
     if (!connections) return null;
     return connectedAgentRoster({
@@ -38,7 +28,10 @@ export function useConnectedAgentRoster(
         connection.latestOperation
           ? {
               ...connection,
-              latestOperation: shownOperations([connection.latestOperation], names)[0]!,
+              latestOperation: {
+                ...connection.latestOperation,
+                target: shownTarget(connection.latestOperation.target),
+              },
             }
           : connection,
       ),
@@ -46,5 +39,5 @@ export function useConnectedAgentRoster(
       revoked,
       sharedDeviceName: options.sharedDeviceName ?? null,
     });
-  }, [connections, names, now, options.sharedDeviceName, revoked]);
+  }, [connections, now, options.sharedDeviceName, revoked]);
 }

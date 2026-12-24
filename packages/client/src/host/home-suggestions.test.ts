@@ -7,6 +7,7 @@ import {
   dismissHomeSetup,
   dismissHomeSuggestion,
   homeSetupStarter,
+  unfinishedHomeSetupStarter,
   homeSuggestionsKey,
   parseHomeSuggestions,
   readHomeSuggestions,
@@ -68,6 +69,16 @@ it("shows only the setup starter when offered and filters expiry again at displa
     { ...suggestion, id: "second" },
     { ...suggestion, id: "third" },
   ]);
+  // Begun and not finished: the way back to it stays, before anything else.
+  expect(buildHomeStarters({ setup: "started", items }, { nowMs })).toEqual([
+    unfinishedHomeSetupStarter,
+    suggestion,
+    { ...suggestion, id: "second" },
+  ]);
+  expect(unfinishedHomeSetupStarter).toMatchObject({
+    id: homeSetupStarter.id,
+    title: "Finish setting up my Home",
+  });
   expect(buildHomeStarters({ setup: "dismissed", items }, { nowMs, maxItems: 1 })).toEqual([
     suggestion,
   ]);
@@ -111,9 +122,9 @@ it("finds the plugin by the ID the Home recorded without waking the engine and r
     expect(host.getSnapshot().pluginDataVersions?.[pluginId]).toBe(2);
 
     const plugin = host.enginePlugins.find(pluginId)!;
-    plugin.access = "off";
+    plugin.rule = { decision: "refuse", tools: { kind: "all" } };
     expect(await suggestionsPluginOn(client, pluginId)).toBe(false);
-    plugin.access = "all";
+    plugin.rule = { decision: "allow", tools: { kind: "all" } };
     plugin.activeVersion = null;
     expect(await suggestionsPluginOn(client, pluginId)).toBe(false);
   } finally {

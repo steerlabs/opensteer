@@ -285,6 +285,26 @@ integration("Personal computer membership", () => {
     await registry.close();
   }, 180_000);
 
+  it("lists each computer with what the person chose for it", async () => {
+    scenario = await startShellAccessScenario(databaseUrl, { policy: openPolicy });
+    const { host } = scenario;
+    const [listed] = (await machineRows(host)).filter(({ access }) => access);
+    for (const access of ["allow", "ask"] as const) {
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "access.set",
+          idempotencyKey: `choose-${access}`,
+          change: { kind: "device", deviceId: listed!.id, access },
+        } as never,
+        { headers: host.ownerHeaders },
+      );
+      const now = (await machineRows(host)).find(({ id }) => id === listed!.id);
+      expect(now?.access?.preset).toBe(access);
+    }
+  }, 180_000);
+
   it("issues a Personal computer enrollment that runs tasks, whatever its app asked for", async () => {
     scenario = await startShellAccessScenario(databaseUrl, { policy: openPolicy });
     const { host } = scenario;

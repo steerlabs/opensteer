@@ -23,16 +23,10 @@ export function useDraftComputer<Choice extends { readonly environmentId: string
   const choose = useCallback(
     (pick: Choice) => {
       const { environmentId } = pick;
-      // Older Homes identify the workspace only while it is asleep. Newer
-      // Homes also identify an online pick, before the user closes the draft.
       const workspace =
         scope &&
         environments.some(
-          (env) =>
-            env.id === environmentId &&
-            env.runnerId &&
-            (env.managedWorkspace ||
-              (env.kind === "local" && !env.connected && env.can.wakeWorkspace)),
+          (env) => env.id === environmentId && env.runnerId && env.managedWorkspace,
         );
       const target = workspace && scope ? { environmentId, scope } : undefined;
       setChoice({ pick, target });

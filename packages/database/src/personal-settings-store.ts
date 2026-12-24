@@ -1,8 +1,6 @@
 import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
 import { MachineAccessPolicySchema, machineAccessShareIssues } from "@opensteer/protocol";
 import { withPersonalTransaction } from "./personal-transaction.js";
-import { randomUUID } from "node:crypto";
-import { PrincipalIdSchema } from "@opensteer/channel-core";
 import {
   OpensteerError,
   PersonalSettingsSchema,
@@ -16,7 +14,7 @@ import {
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { personalDeploymentOwner } from "./machine-store.js";
-import { systemPrincipalId } from "./store-primitives.js";
+import { principalIdForUser, systemPrincipalId } from "./store-primitives.js";
 import { readTaskGroups } from "./task-groups.js";
 
 export async function insertPersonalSettings(
@@ -24,26 +22,12 @@ export async function insertPersonalSettings(
   ownerId: UserId,
   agentHome: ComputerFolder,
 ) {
-  const owner = await transaction
-    .selectFrom("users")
-    .select("displayName")
-    .where("id", "=", ownerId)
-    .executeTakeFirstOrThrow();
   await transaction
     .insertInto("principals")
     .values({ id: systemPrincipalId, kind: "system", userId: null, displayName: "Opensteer" })
     .onConflict((c) => c.doNothing())
     .execute();
-  await transaction
-    .insertInto("principals")
-    .values({
-      id: PrincipalIdSchema.parse(`pri_${randomUUID()}`),
-      kind: "user",
-      userId: ownerId,
-      displayName: owner.displayName,
-    })
-    .onConflict((c) => c.doNothing())
-    .execute();
+  await principalIdForUser(transaction, ownerId);
   const inserted = await transaction
     .insertInto("personalSettings")
     .values({
@@ -152,7 +136,7 @@ function settingsOf(
         agentHome: { computerId: row.agentHomeComputerId, path: row.agentHomePath },
         voiceThreadId: row.voiceThreadId,
         defaultPlugins: Object.fromEntries(
-          Object.entries(row.defaultPlugins).map(([key, { pluginId }]) => [key, pluginId]),
+          Object.entries(row.defaultPlugins).filter(([, id]) => id !== null),
         ),
       })
     : null;
@@ -175,6 +159,21 @@ export async function personalSettings(database: Kysely<DatabaseSchema>) {
   const settings = await findPersonalSettings(database);
   if (!settings) throw hostingComputerNotReady();
   return settings;
+}
+
+/**
+ * Who owns this Home, as SQL. Its settings come with its own computer; until that has connected the
+ * owner is the user who claimed it, so what needs only the owner works from the first phone on.
+ */
+export const personalOwner = sql<UserId | null>`coalesce(
+  (select settings.owner_id from personal_settings settings where settings.singleton_key = 'personal'),
+  (select claimed.id from users claimed order by claimed.created_at, claimed.id limit 1))`;
+
+/** The owner alone, for work that needs neither Agent home nor the Home's own computer. */
+export async function personalOwnerId(database: Kysely<DatabaseSchema>): Promise<UserId> {
+  const owner = await personalDeploymentOwner(database);
+  if (!owner) throw hostingComputerNotReady();
+  return owner;
 }
 
 export async function requirePersonalOwner(database: Kysely<DatabaseSchema>, userId: UserId) {

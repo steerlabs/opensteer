@@ -145,7 +145,7 @@ describe("ComputerAppModuleHandler", () => {
     });
   });
 
-  it("tells a Home that still invokes a plugin to update, and refuses anything else it invokes", async () => {
+  it("refuses whatever is invoked: nothing here is reached that way", async () => {
     const fixture = setup();
     await eventually(() => expect(statuses(fixture.events)).toHaveLength(1));
     await fixture.handle(invoke("read", readOperation));
@@ -157,14 +157,14 @@ describe("ComputerAppModuleHandler", () => {
       requestId: "read",
       type: "host.integrations.cancel",
     });
-    const update = {
+    const refused = {
       code: "unsupported",
       kind: "error",
-      message: "Update Opensteer on your main computer.",
+      message: "Computer use operations do not go through invoke.",
     };
     expect(results(fixture.events).map(({ requestId, result }) => [requestId, result])).toEqual([
-      ["read", update],
-      ["write", update],
+      ["read", refused],
+      ["write", refused],
       ["other", { code: "unsupported", kind: "error", message: "This app is not available here." }],
     ]);
     expect(fixture.handler.busy).toBe(false);

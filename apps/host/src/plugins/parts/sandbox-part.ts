@@ -2,6 +2,7 @@ import { hiddenTarget, OpensteerError, raisedBeforeEffect } from "@opensteer/cor
 import { z } from "zod";
 import { confirmedCommandFailure } from "../../commands/command-effect.js";
 import {
+  pluginAccountsChanged,
   PluginServiceError,
   type PluginCaller,
   type SandboxCommit,
@@ -13,10 +14,9 @@ import type { PluginService } from "../plugin-service.js";
 /** The person's own authority over their plugins: the engine's owner, never a client's word. */
 const owner: PluginCaller = { caller: "personal", mode: "automatic" };
 
-/** What an install builds from: a folder's files, a catalog entry, or an address to wrap. */
+/** What an install builds from: a folder's or a catalog document's files, or an address to wrap. */
 export type SandboxSource =
   | SandboxFiles
-  | { readonly kind: "catalog"; readonly id: string }
   | { readonly kind: "mcp" | "openapi" | "graphql"; readonly url: string; readonly name: string };
 
 export interface SandboxSourceFiles {
@@ -31,7 +31,9 @@ export function sandboxSourceFiles(files: SandboxFiles["files"]): SandboxSourceF
 
 export type SandboxInstall =
   | { readonly status: "installed"; readonly warnings?: readonly string[] }
-  | { readonly status: "build-error"; readonly error: Readonly<Record<string, unknown>> };
+  | { readonly status: "build-error"; readonly error: Readonly<Record<string, unknown>> }
+  /** With `keepsAccounts`: an account linked now would need linking again. Nothing changed. */
+  | { readonly status: "needs-sign-in" };
 
 export interface SandboxPartOptions {
   readonly service: Pick<PluginService, "install" | "activate" | "remove">;
@@ -167,6 +169,9 @@ export class SandboxPart {
     readonly commit: SandboxCommit;
     readonly publisher: SandboxPublication["publisher"];
     readonly serverTools?: readonly string[];
+    /** Reviewed upstream; without it, code an agent or the person gave. */
+    readonly author?: "catalog";
+    readonly keepsAccounts?: true;
     readonly readmit?: () => Promise<void>;
     readonly signal?: AbortSignal;
   }): Promise<SandboxInstall> {
@@ -183,17 +188,22 @@ export class SandboxPart {
               kind: "files",
               files: source.files,
               ...(input.name ? { name: input.name } : {}),
+              ...(input.author ? { author: input.author } : {}),
+              ...(input.keepsAccounts ? { keepsAccounts: true } : {}),
               key: input.key,
               publication,
             }
-          : source.kind === "catalog"
-            ? { kind: "catalog", id: source.id, key: input.key, publication }
-            : { ...source, key: input.key, publication },
+          : { ...source, key: input.key, publication },
         owner,
         input.signal,
         input.readmit,
       )
-      .catch(hostError);
+      .catch((error: unknown) =>
+        error instanceof PluginServiceError && error.tag === pluginAccountsChanged
+          ? { status: "needs-sign-in" as const }
+          : hostError(error),
+      );
+    if (result.status === "needs-sign-in") return result;
     return result.status === "installed"
       ? { status: "installed", ...(result.warnings ? { warnings: result.warnings } : {}) }
       : { status: "build-error", error: result.error };
@@ -204,6 +214,7 @@ export class SandboxPart {
     readonly pluginId: string;
     readonly deploymentId: string;
     readonly expectedVersion: number;
+    readonly publisher: SandboxPublication["publisher"];
     readonly readmit?: () => Promise<void>;
   }): Promise<void> {
     await this.#options.service
@@ -212,6 +223,7 @@ export class SandboxPart {
           plugin: input.pluginId,
           version: input.deploymentId,
           expectedVersion: input.expectedVersion,
+          publisher: input.publisher,
         },
         owner,
         undefined,

@@ -1,5 +1,5 @@
-import { markColors, type AppAccessView, type IconName, type MarkColor } from "@opensteer/core";
-import type { PluginServerSummaryView, PluginSummaryView } from "@opensteer/protocol";
+import { markColors, type IconName, type MarkColor } from "@opensteer/core";
+import type { PluginServerView, PluginSummaryView } from "@opensteer/protocol";
 import type { AppAction } from "./apps.js";
 import type { HostSnapshot } from "./client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
@@ -19,19 +19,9 @@ export interface AppStatus {
   readonly tone: AppStatusTone;
 }
 
-/**
- * Whether a plugin runs a server on a computer, rather than being a page or sandbox only.
- */
-export function appIsServer(plugin: { readonly server: PluginServerSummaryView | null }): boolean {
-  return plugin.server !== null;
-}
-
-export type PluginServerInstallationState = NonNullable<
-  PluginServerSummaryView["installations"]
->[number]["state"];
-export type PluginServerInstallationDesiredState = NonNullable<
-  PluginServerSummaryView["installations"]
->[number]["desiredState"];
+export type PluginServerInstallationState = PluginServerView["installations"][number]["state"];
+export type PluginServerInstallationDesiredState =
+  PluginServerView["installations"][number]["desiredState"];
 
 const serverStatus: Record<PluginServerInstallationState, AppStatus> = {
   running: { label: "Running", tone: "ok" },
@@ -49,12 +39,12 @@ export function appServerStatus(state: PluginServerInstallationState): AppStatus
  * Shows an open in progress or the server's state, if the plugin has a server.
  */
 export function appStatus(
-  plugin: { readonly server: Pick<PluginServerSummaryView, "installations"> | null },
+  plugin: { readonly server: Pick<PluginServerView, "installations"> | null },
   pending: AppAction | null,
 ): AppStatus | null {
   if (pending === "open") return { label: "Opening…", tone: "busy" };
   if (!plugin.server) return null;
-  const installations = plugin.server.installations ?? [];
+  const installations = plugin.server.installations;
   if (installations.some((row) => row.state === "running")) return serverStatus.running;
   if (installations.some((row) => row.state === "failed")) return serverStatus.failed;
   if (installations.some((row) => row.state === "offline")) return serverStatus.offline;
@@ -83,60 +73,23 @@ export function appServerControls(plugin: {
   return { start: !wanted || plugin.server.state === "failed", stop: wanted };
 }
 
-/** Whether anyone with a link may open the page. */
-export function appIsShared(plugin: { readonly share: AppAccessView | null }): boolean {
-  return (plugin.share?.entries.length ?? 0) > 0;
-}
-
 /**
- * The facts after a plugin's status, in order: whether it is shared (when detail is loaded), which
+ * The facts after a plugin's status, in order: whether anyone with a link may open its page, which
  * computer runs it (worth saying once there is more than one), and when it last changed.
  */
 export function appFacts(
-  plugin: {
-    readonly updatedAt: string;
-    /** From the list's summary; a Home from before it said leaves it to the detail's share. */
-    readonly shared?: boolean | undefined;
-    readonly share?: AppAccessView | null;
-  },
+  plugin: Pick<PluginSummaryView, "shared" | "updatedAt">,
   input: {
     readonly computer: string | null;
     readonly now: Date;
   },
 ): string[] {
   const updated = formatTimeAgo(plugin.updatedAt, input.now);
-  const shared = plugin.shared ?? appIsShared({ share: plugin.share ?? null });
-  return [shared ? "Shared" : null, input.computer, updated ? `Updated ${updated}` : null].filter(
-    (fact): fact is string => fact !== null,
-  );
-}
-
-export type AppsFilter = "all" | "running";
-export const appsFilters: readonly { readonly label: string; readonly value: AppsFilter }[] = [
-  { label: "All", value: "all" },
-  { label: "Running", value: "running" },
-];
-
-/** A server whose process answers now. A page without a server has nothing to run. */
-function isRunning(plugin: Pick<PluginSummaryView, "server">): boolean {
-  if (plugin.server === null) return false;
-  return (plugin.server.installations ?? []).some((row) => row.state === "running");
-}
-
-/** The plugins a filter keeps, in the list's own order. Search goes through `usePluginsList({ query })`. */
-export function filterApps<T extends Pick<PluginSummaryView, "server">>(
-  plugins: readonly T[],
-  filter: AppsFilter,
-): T[] {
-  return filter === "all" ? [...plugins] : plugins.filter(isRunning);
-}
-
-/** How many page plugins there are and how many servers answer now. */
-export function appsSummary(plugins: readonly Pick<PluginSummaryView, "server">[]): {
-  readonly total: number;
-  readonly running: number;
-} {
-  return { total: plugins.length, running: plugins.filter(isRunning).length };
+  return [
+    plugin.shared ? "Shared" : null,
+    input.computer,
+    updated ? `Updated ${updated}` : null,
+  ].filter((fact): fact is string => fact !== null);
 }
 
 /**

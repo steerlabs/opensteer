@@ -28,6 +28,17 @@ describe("readMobileConfiguration", () => {
     ).toBe(false);
   });
 
+  it("never waits at a real Account sign-in while it is simulated", () => {
+    const origins = { EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN: "https://accounts.example.com" };
+    expect(readMobileConfiguration(origins, developmentBundle).accountOrigin).toBe(
+      "https://accounts.example.com",
+    );
+    expect(
+      readMobileConfiguration({ ...origins, EXPO_PUBLIC_OPENSTEER_MOCK: "1" }, developmentBundle)
+        .accountOrigin,
+    ).toBeNull();
+  });
+
   it("refuses a value it cannot read rather than guessing what was meant", () => {
     expect(() =>
       readMobileConfiguration({ EXPO_PUBLIC_OPENSTEER_MOCK: "true" }, developmentBundle),

@@ -1,19 +1,21 @@
 import { z } from "zod";
-import { devicePermissionLabel, type DevicePermissionKey } from "./device-facts.js";
+import {
+  devicePermissionLabel,
+  type DevicePermissionKey,
+  type MacPluginApp,
+} from "./device-facts.js";
 
 /**
  * The macOS permissions agents can need on a Mac, in the order a person is taken through them.
  *
  * Each belongs to one app in System Settings: Opensteer Computer Use holds the first two,
- * Opensteer itself holds Full Disk Access for files and commands, and Opensteer Apple Data holds
- * the rest. `messages` is that app's own Full Disk Access, which reading Messages takes: it is a
- * separate switch from Opensteer's, so it is a separate permission here. Opensteer's own comes last:
- * macOS offers to quit the app it was for, which would end the rest.
+ * Opensteer itself holds Full Disk Access for files and commands, and a plugin that is a Mac app
+ * holds what it needs itself (`macPluginPermissionKeys`). Opensteer's own Full Disk Access comes
+ * last: macOS offers to quit the app it was for, which would end the rest.
  */
 export const macPermissionKeys = [
   "screen-recording",
   "accessibility",
-  "messages",
   "contacts",
   "calendars",
   "reminders",
@@ -34,7 +36,11 @@ export const computerUseMacPermissions = [
 ] as const satisfies readonly MacPermission[];
 
 /** What a person turns on with a permission, in the words the rest of Opensteer uses for it. */
-export function devicePermissionFeature(permission: DevicePermissionKey): string {
+export function devicePermissionFeature(
+  permission: DevicePermissionKey,
+  plugin?: Pick<MacPluginApp, "name"> | undefined,
+): string {
+  if (plugin) return plugin.name.replace(/^Opensteer /u, "");
   switch (permission) {
     case "screen-recording":
     case "accessibility":
@@ -54,8 +60,6 @@ export function macPermissionPage(permission: MacPermission, asksHowMuch: boolea
   switch (permission) {
     case "accessibility":
       return asksHowMuch ? "System & App Protection Override" : "Accessibility";
-    case "messages":
-      return "Full Disk Access";
     default:
       return devicePermissionLabel(permission);
   }

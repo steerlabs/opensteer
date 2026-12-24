@@ -31,10 +31,21 @@ export function emptyPublicSchema(): string {
  * migration (0046), as main's own code made them (`fixtures/released-home-0046.sql`, which says
  * how). Not this branch's copy of main's migrations, so a released body the branch changed shows.
  */
-export async function loadReleasedHome(url: string): Promise<void> {
-  const schema = await readFile(new URL("./fixtures/released-home-0046.sql", import.meta.url), {
-    encoding: "utf8",
-  });
+export async function loadReleasedHome(
+  url: string,
+  release: "0046" | "0.1.808" = "0046",
+): Promise<void> {
+  const schema = await readFile(
+    new URL(`./fixtures/released-home-${release}.sql`, import.meta.url),
+    {
+      encoding: "utf8",
+    },
+  );
+  await loadHomeDump(url, schema);
+}
+
+/** Puts a `pg_dump --inserts` of a whole Home in place of what the database at `url` holds. */
+export async function loadHomeDump(url: string, schema: string): Promise<void> {
   // Its own connection: the dump empties this session's search_path. One object at a time, as
   // pg_dump heads each, so no one transaction holds a lock on every table of the schema.
   const client = new Client({ connectionString: url });

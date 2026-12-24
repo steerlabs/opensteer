@@ -27,7 +27,7 @@
     "apps/host/src/plugins",
     "scripts/host-build-options.ts",
     "apps/host/tsup.config.ts",
-    "experiments/google-connectors/google-drive-mcp",
+    "plugins/google-drive-mcp",
     "scripts/plugin-engine",
     "packages/plugin-engine",
     "packages/plugin-source"
@@ -57,5 +57,6 @@
     "scripts/plugin-engine",
     "packages/plugin-engine",
     "packages/plugin-source"
-  ]
+  ],
+  "tests/plugins-lock.test.ts": ["plugins", "scripts/plugins-lock.ts", "scripts/catalog-snapshot"]
 }

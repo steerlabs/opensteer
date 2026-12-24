@@ -530,9 +530,7 @@ export interface ComputerUseServiceOptions {
   /**
    * Settles the approvals nobody answered inside their week, on the same
    * minute tick as the idle sessions. Both are the same kind of housekeeping —
-   * something the Host opened that nobody will ever finish — and a
-   * `computer.app.access` Request whose approval expired would otherwise sit
-   * pending forever with no sweep to end it.
+   * something the Host opened that nobody will ever finish.
    */
   readonly expireSetupRequests?: () => Promise<void>;
   /** Where a person's Stops are kept so that they outlive this Host. */

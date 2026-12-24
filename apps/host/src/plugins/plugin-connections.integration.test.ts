@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { expect } from "vitest";
 import {
   AgentConnectionStore,
+  PluginAgentStore,
   PluginStore,
   admitCommand,
   admitExecution,
@@ -93,8 +94,15 @@ describeStore("plugin connections", (test) => {
         clientName: "Publisher",
         accessMode: "auto",
         resource: "local",
-        ...(version === 2 ? { grant: tasksOnly } : {}),
+        grant: version === 2 ? tasksOnly : everything,
       });
+      // One approved before the grant screen kept everything, for tasks alone.
+      if (version === 1)
+        await database
+          .updateTable("agentConnections")
+          .set({ consentVersion: 1 })
+          .where("id", "=", parent.id)
+          .execute();
       await connections.connect(parent.id, { accessHash: randomUUID() });
       const subject: AuthoritySubject = { kind: "connection", agentConnectionId: parent.id };
 
@@ -311,8 +319,10 @@ describeStore("plugin connections", (test) => {
       pageActivation: (owner: UserId, pluginId: string) =>
         new PluginCatalogue({
           plugins: new PluginStore(database),
-          server: { online: () => true, observed: () => undefined },
+          server: { online: () => true, observed: () => undefined, refusal: () => undefined },
           hosting: { detail: async () => ({ share: null, hosted: null }) },
+          settings: new PluginAgentStore(database),
+          accounts: async () => new Map(),
         }).page(owner, pluginId),
     };
     for (const pageSource of ["pages", "server", "sandbox"] as const) {
@@ -415,8 +425,16 @@ describeStore("plugin connections", (test) => {
           .executeTakeFirstOrThrow();
         await commit!(first.appId, first.version);
         const child = (await binding.pluginBinding(userId, first.appId, first.version))!;
+        // Agents are locked by ID. A Home's own handover is behind the global sync fence, so this
+        // child is there for the activation's first look; here it comes later, so it sorts last.
+        const childId = `mcn_ffffffff-${randomUUID().slice(9)}`;
+        await tx
+          .updateTable("agentConnections")
+          .set({ id: childId })
+          .where("id", "=", child.id)
+          .execute();
         const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(tx);
-        staged.resolve({ childId: child.id, pid: rows[0]!.pid });
+        staged.resolve({ childId, pid: rows[0]!.pid });
         await release.promise;
       });
       void handover.catch(staged.reject);

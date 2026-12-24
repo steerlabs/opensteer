@@ -6,6 +6,7 @@ import {
   opensteerAgentSkillNames,
 } from "../packages/agent-tools/src/skills.js";
 import { AgentGrantSchema } from "../packages/core/src/agent-grants.js";
+import { deviceThingKey } from "../packages/core/src/device-thing.js";
 import { createId } from "../packages/core/src/ids.js";
 import type { RunToolCapabilities } from "../packages/agent-tools/src/registry.js";
 import { renderHarnessSkillCatalog } from "../packages/harness/src/skill-catalog.js";
@@ -65,6 +66,7 @@ it("matches the caller-visible MCP context byte budget", async () => {
   const deferredProxy = await measureMcpContext("run", { toolExposure: "deferred-proxy" });
   metrics["opensteer.run.deferredProxy.toolsJsonBytes"] = bytes(deferredProxy.toolsJson);
   metrics["opensteer.run.deferredProxy.toolCount"] = deferredProxy.tools.length;
+  const notes = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null };
   const resourcesByCase = {
     tasksOnly: null,
     oneReadWritePlugin: {
@@ -73,10 +75,10 @@ it("matches the caller-visible MCP context byte budget", async () => {
       access: "read-write",
     },
     onePhone: {
-      kind: "computer-app",
+      kind: "device-thing",
       deviceId: createId("device"),
-      approvalId: "con_9ff5456a-1a0a-4f3a-8624-ad2e56604518",
-      app: { kind: "phone-screen", definitionId: "iphone-screen" },
+      thing: "screen",
+      access: "read-write",
     },
     oneProfile: { kind: "browser-profile", profileId: createId("browserProfile") },
     oneReadOnlyPlugin: {
@@ -85,10 +87,11 @@ it("matches the caller-visible MCP context byte budget", async () => {
       access: "read",
     },
     oneMacApp: {
-      kind: "computer-app",
+      kind: "device-thing",
       deviceId: createId("device"),
-      approvalId: "con_9ff5456a-1a0a-4f3a-8624-ad2e56604518",
-      app: { kind: "mac-app", bundleId: "com.apple.Notes", teamId: null },
+      thing: deviceThingKey(notes),
+      app: notes,
+      access: "read-write",
     },
   };
   for (const [name, resource] of Object.entries(resourcesByCase)) {

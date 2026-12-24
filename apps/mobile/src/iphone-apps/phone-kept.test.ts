@@ -1,55 +1,34 @@
 import type { MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
-import { listedPhone, phoneKept } from "./phone-kept.js";
+import { listedPhone, phoneKeepsScreen } from "./phone-kept.js";
 
-const listed = (roles: readonly string[] | undefined) =>
-  ({
-    drivers: roles?.map((role) => ({ role, runnerId: "rnr_x", attached: false })),
-  }) as unknown as Pick<MachineSummary, "drivers">;
+const machines = (roles?: readonly string[]) =>
+  [
+    { id: "rnr_other", selfRunnerId: null },
+    {
+      id: "dev_phone",
+      selfRunnerId: "rnr_phone",
+      drivers: roles?.map((role) => ({ role, runnerId: "rnr_x", attached: false })),
+    },
+  ] as unknown as readonly MachineSummary[];
 
 describe("whether a Home keeps this phone when its app signs out", () => {
   it("keeps it with screen control set up there, attached right now or not", () => {
-    expect(phoneKept({ unified: true, listed: listed(["self", "screen"]) })).toEqual({
-      keepsPhone: true,
-      screen: true,
-    });
+    expect(phoneKeepsScreen(machines(["self", "screen"]), "rnr_phone")).toBe(true);
+    expect(phoneKeepsScreen(machines(["self"]), "rnr_phone")).toBe(false);
   });
 
-  it("removes it without screen control, or from a Home that doesn't keep phones for it", () => {
-    expect(phoneKept({ unified: true, listed: listed(["self"]) })).toEqual({
-      keepsPhone: false,
-      screen: false,
-    });
-    expect(phoneKept({ unified: false, listed: listed(["self", "screen"]) })).toEqual({
-      keepsPhone: false,
-      screen: false,
-    });
-  });
-
-  it("never removes one it doesn't list yet, and says nothing about it", () => {
-    expect(phoneKept({ unified: true, listed: undefined })).toEqual({ keepsPhone: true });
-  });
-
-  it("decides nothing for a Home not read: neither kept nor removed, and not said", () => {
-    expect(phoneKept(null)).toEqual({});
-  });
-
-  it("keeps one listed without its drivers, claiming nothing about its screen control", () => {
-    expect(phoneKept({ unified: true, listed: listed(undefined) })).toEqual({ keepsPhone: true });
-    // A Home that doesn't keep phones for their screen control removes it all the same.
-    expect(phoneKept({ unified: false, listed: listed(undefined) })).toEqual({
-      keepsPhone: false,
-      screen: false,
-    });
+  it("says nothing of a phone the Home's list doesn't say, or a Home not read", () => {
+    expect(phoneKeepsScreen(machines(), "rnr_phone")).toBeUndefined();
+    expect(phoneKeepsScreen(machines(["screen"]), "rnr_unknown")).toBeUndefined();
+    expect(phoneKeepsScreen(machines(["screen"]), null)).toBeUndefined();
+    expect(phoneKeepsScreen(undefined, "rnr_phone")).toBeUndefined();
   });
 
   it("finds this phone by the runner it enrolled as", () => {
-    const machines = [
-      { id: "rnr_other", selfRunnerId: null },
-      { id: "dev_phone", selfRunnerId: "rnr_phone" },
-    ] as unknown as readonly MachineSummary[];
-    expect(listedPhone(machines, "rnr_phone")).toBe(machines[1]);
-    expect(listedPhone(machines, "rnr_other")).toBe(machines[0]);
-    expect(listedPhone(machines, null)).toBeUndefined();
+    const listed = machines(["self"]);
+    expect(listedPhone(listed, "rnr_phone")).toBe(listed[1]);
+    expect(listedPhone(listed, "rnr_other")).toBe(listed[0]);
+    expect(listedPhone(listed, null)).toBeUndefined();
   });
 });

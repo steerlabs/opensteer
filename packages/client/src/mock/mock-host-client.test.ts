@@ -1,18 +1,10 @@
 import { requestDecision } from "../host/client.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { appFrameReadinessScript } from "@opensteer/shared/appFrame";
-import { phoneUseView } from "../integrations/computer-use.js";
 import { mockConnectedAgents } from "./mock-connected-agents.js";
 import { mockIphoneScreenStates } from "./mock-screen-devices.js";
 import { DeviceMachineSummarySchema } from "@opensteer/protocol";
-import { computerTargetId } from "../host/device-projection.js";
 import { describe, expect, it, vi } from "vitest";
-import {
-  IntegrationDashboardSchema,
-  DeviceIntegrationConnectionSummarySchema,
-  IntegrationPlatformDashboardSchema,
-} from "@opensteer/integration-core";
-
 import {
   AgentEventSchema,
   BrowserSessionIdSchema,
@@ -27,6 +19,7 @@ import {
   type PlaceContentPart,
 } from "@opensteer/core";
 import { hostApi, type HostApiCommandInput } from "@opensteer/protocol";
+import { phoneScreenUse } from "../integrations/computer-use.js";
 import type { ThreadSummary } from "../host/client.js";
 import { threadStopTarget } from "../host/thread-activity.js";
 import { isThreadUnread } from "../host/thread-unread.js";
@@ -224,18 +217,6 @@ function unwrap<Success>(
 function unwrapSend(result: Awaited<ReturnType<typeof sendMessage>>) {
   if (!result || result.type !== "thread.sendMessage") throw new Error("Command mismatch.");
   return result;
-}
-
-async function integrations(client: MockHostClient) {
-  const result = await client.rpc["integrations.get"]({});
-  if (!result.ok) throw new Error(result.error.message);
-  return result.data;
-}
-
-async function integrationPlatform(client: MockHostClient) {
-  const result = await client.rpc["integration.platform.get"]({});
-  if (!result.ok) throw new Error(result.error.message);
-  return result.data;
 }
 
 describe("MockHostClient", () => {
@@ -613,48 +594,6 @@ describe("MockHostClient", () => {
     });
     expect(again).toMatchObject({ ok: false, error: { code: "conflict" } });
     await first;
-  });
-
-  it("seeds integrations that satisfy the Host dashboard contracts", async () => {
-    const client = createClient();
-
-    const dashboard = IntegrationDashboardSchema.extend({
-      connections: IntegrationDashboardSchema.shape.connections.element
-        .or(DeviceIntegrationConnectionSummarySchema)
-        .array(),
-    }).parse(await integrations(client));
-    const platform = IntegrationPlatformDashboardSchema.parse(await integrationPlatform(client));
-
-    expect(platform.catalog.map(({ definition }) => definition.id)).toEqual([
-      "apple-contacts",
-      "apple-calendar",
-      "apple-reminders",
-      "iphone-location",
-      "iphone-photos",
-      "apple-messages",
-      "macos-app",
-      "android-phone",
-      "iphone-screen",
-    ]);
-    // Only device data apps, computer use, the phone and local servers remain.
-    expect(
-      platform.installations.map(({ installation }) => installation.sourceKind).sort(),
-    ).not.toContain("remote-mcp");
-    expect(dashboard.connections.map(({ definitionId, status }) => [definitionId, status])).toEqual(
-      [
-        // Two Macs with Messages are two connections, never one that moves.
-        ["apple-messages", "connected"],
-        ["apple-messages", "connected"],
-        // Computer use is one connection per app, and a blocked app is paused.
-        ["macos-app", "connected"],
-        ["macos-app", "connected"],
-        ["macos-app", "paused"],
-        // A phone is one connection for its whole screen.
-        ["android-phone", "connected"],
-        ["macos-app", "connected"],
-        ["iphone-screen", "connected"],
-      ],
-    );
   });
   it("keeps every seeded Thread at work holding the Run the Host would, and stops it", async () => {
     const client = createClient();
@@ -1103,6 +1042,15 @@ describe("MockHostClient task input queue", () => {
   });
 });
 
+it("remembers each allowed site once, as the Home does", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  const answer = await client.rpc["browser.sources.get"]({});
+  if (!answer.ok) throw new Error(answer.error.message);
+  const sites = answer.data.sites.map(({ site }) => site);
+  expect(sites).toEqual([...new Set(sites)]);
+  client.dispose();
+});
+
 it("answers where a phone reaches the preview, the same target a phone enrollment pairs with", async () => {
   const client = createClient();
   const target = unwrap(await client.rpc["agentPhone.target.get"]({}));
@@ -1179,10 +1127,9 @@ it("keeps a browser-only Android Opensteer phone distinct from the mock Agent Ph
   }
 });
 
-it("models iPhone capability, pairing, pending enrollment, owner-session approvals and removal", async () => {
+it("pairs an iPhone, asks before its own features are used, and removes it", async () => {
   const client = createClient();
   try {
-    expect(client.getSnapshot().iphoneAppsAvailable).toBe(true);
     const minted = await client.dispatch({
       type: "runner.enrollment.createPhone",
       profile: "iphone",
@@ -1220,35 +1167,37 @@ it("models iPhone capability, pairing, pending enrollment, owner-session approva
       computerUse: null,
       status: "online",
     });
-    expect(machine.apps?.map(({ definitionId }) => definitionId).sort()).toEqual([
-      "apple-calendar",
-      "apple-contacts",
-      "apple-reminders",
-      "iphone-location",
-      "iphone-photos",
+    const features = async () =>
+      (await client.getAccess()).devices.find(
+        ({ deviceId }) => deviceId === DeviceIdSchema.parse(runnerId),
+      )!.features;
+    expect((await features()).map(({ kind }) => kind)).toEqual([
+      "photos",
+      "location",
+      "calendar",
+      "contacts",
+      "reminders",
     ]);
-    expect(client.getSnapshot().machines.find(({ id }) => id === runnerId)?.computerUse).toBeNull();
-    const request = await client.dispatch({
-      type: "integration.computer.setup.request",
-      idempotencyKey: "iphone-app",
-      input: { kind: "app", app: null, runnerId, definitionId: "apple-calendar", access: "read" },
-    });
-    if (request.type !== "integration.computer.setup.request") throw new Error("Expected setup");
-    await expect(
-      client.dispatch({
-        type: "integration.computer.setup.set",
-        idempotencyKey: "unsigned-iphone",
-        input: { kind: "app", app: null, runnerId, definitionId: "apple-calendar", access: "read" },
-      }),
-    ).rejects.toThrow();
+    const calendar = async () => (await features()).find(({ kind }) => kind === "calendar");
+    // A new phone starts with agents off.
+    expect(await calendar()).toMatchObject({ decision: "refuse", own: null });
     await client.dispatch({
-      type: "integration.computer.setup.respond",
-      idempotencyKey: "iphone-allow",
-      setupRequestId: request.request.id,
-      decision: "allow",
+      type: "access.set",
+      idempotencyKey: "iphone",
+      change: { kind: "device", deviceId: DeviceIdSchema.parse(runnerId), access: "ask" },
     });
-    const connections = unwrap(await client.rpc["integrations.get"]({})).connections;
-    expect(connections.some(({ computer }) => computer?.runnerId === runnerId)).toBe(true);
+    expect(await calendar()).toMatchObject({ decision: "ask", own: null });
+    await client.dispatch({
+      type: "access.set",
+      idempotencyKey: "iphone-calendar",
+      change: {
+        kind: "calendar",
+        deviceId: DeviceIdSchema.parse(runnerId),
+        rule: "allow",
+        tools: { kind: "readOnly" },
+      },
+    });
+    expect(await calendar()).toMatchObject({ decision: "allow", tools: { kind: "readOnly" } });
     await client.dispatch({
       type: "machine.revoke",
       idempotencyKey: "remove-iphone",
@@ -1535,12 +1484,12 @@ it("shows a Host return hint and compacts once before the mock human message", a
   }
 });
 
-it("projects each screen preview as its own Device and preserves both existing phone fixtures", async () => {
+it("shows each state of a phone's screen on its own Device, ruled from one place", async () => {
   for (const state of mockIphoneScreenStates) {
     const client = new MockHostClient({ latencyMs: 0, iphoneScreen: state });
     try {
-      const snapshot = client.getSnapshot();
-      const phone = snapshot.machines.find(
+      const { machines } = client.getSnapshot();
+      const phone = machines.find(
         (machine) => machine.phoneDisplay?.definitionId === "iphone-screen",
       )!;
       expect(DeviceMachineSummarySchema.parse(phone)).toMatchObject({
@@ -1548,50 +1497,21 @@ it("projects each screen preview as its own Device and preserves both existing p
         allowedModules: [],
         modules: {},
       });
-      expect(
-        snapshot.machines.some((machine) => machine.id === phone.phoneDisplay?.driver?.runnerId),
-      ).toBe(true);
-      expect(snapshot.machines.some((machine) => machine.device?.platform === "android")).toBe(
-        true,
-      );
-      expect(
-        snapshot.machines.some(
-          (machine) => machine.device?.platform === "ios" && machine.id !== phone.id,
-        ),
-      ).toBe(true);
-      const dashboard = await client.rpc["integrations.get"]({});
-      if (!dashboard.ok) throw new Error(dashboard.error.message);
-      const connection = dashboard.data.connections.find(
-        ({ computer }) => computerTargetId(computer) === phone.id,
-      )!;
-      expect(connection.computer).toMatchObject({
-        deviceId: phone.id,
-        access: state === "read-only" ? "read" : "read-write",
-      });
-      expect(connection.computer).not.toHaveProperty("runnerId");
-      const platform = unwrap(await client.rpc["integration.platform.get"]({}));
-      const projected = phoneUseView({
-        machine: phone,
-        connections: dashboard.data.connections,
-        definitions: platform.catalog.map(({ definition }) => definition),
-        hostConnected: true,
-      });
-      expect(projected?.access).toBe(state === "read-only" ? "read" : "read-write");
-      expect(projected?.canView).toBe(["ready", "read-only", "apps-off"].includes(state));
-      const before = phone.access!.revision;
-      const result = await client.updateMachineAccess({
-        deviceId: phone.id,
-        expectedRevision: before,
-        policy: { ...phone.access!.policy, apps: false },
-      });
-      expect(result).toEqual({ outcome: "updated", revision: before + 1 });
-      expect(
-        await client.updateMachineAccess({
-          deviceId: phone.id,
-          expectedRevision: before,
-          policy: phone.access!.policy,
-        }),
-      ).toEqual({ outcome: "conflict" });
+      expect(machines.some(({ id }) => id === phone.phoneDisplay?.driver?.runnerId)).toBe(true);
+      expect(phoneScreenUse(phone, true).canView).toBe(["ready", "apps-off"].includes(state));
+      const off = () =>
+        client.dispatch({
+          type: "access.set",
+          idempotencyKey: crypto.randomUUID(),
+          expectedRevision: String(phone.access!.revision),
+          change: { kind: "screen", deviceId: DeviceIdSchema.parse(phone.id), rule: "refuse" },
+        });
+      expect(await off()).toMatchObject({ outcome: "saved", decision: "refuse" });
+      expect(await off()).toMatchObject({ outcome: "conflict" });
+      const after = client.getSnapshot().machines.find(({ id }) => id === phone.id)!;
+      expect(after.access!.policy.apps).toBe(false);
+      if (phone.phoneDisplay!.view.state === "ready")
+        expect(after.phoneDisplay!.control.reason).toEqual({ kind: "access-off" });
     } finally {
       client.dispose();
     }

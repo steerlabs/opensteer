@@ -11,8 +11,14 @@ import {
 import { readAskWithNoTask } from "../host/ask-read.js";
 import type { Turn } from "../host/agent-activity-model.js";
 import type { HostClient, RequestView, ToolEntry, RequestReceiptEntry } from "../host/client.js";
+import { mutationIdempotencyKey } from "../host/rpc-result.js";
 import {
+  commandApproval,
+  type CommandApprovalRefusal,
+  commandApprovalRefusal,
   commandApproveArmMs,
+  commandDecline,
+  commandDoneMyself,
   commandRequestView,
   type CommandRequestView,
 } from "../host/command-request.js";
@@ -28,9 +34,8 @@ function readRequest(client: HostClient, threadId: string | null, requestId: str
 }
 
 export function useAccessRequest(client: HostClient | null, request: ReviewRequest | null) {
-  const enabled =
-    client?.accessRulesAvailable?.() && request?.command && accessProposal(request.command);
-  const read = useClientRead(enabled && client ? accessRead(client) : null);
+  const enabled = client && request?.command && accessProposal(request.command);
+  const read = useClientRead(enabled ? accessRead(client) : null);
   // An approval can leave the waiting list before the write finishes. A linked page
   // or a transcript holds a snapshot, so re-read only while that write is running.
   const running = enabled && request.command?.outcome?.status === "running" ? request : null;
@@ -41,6 +46,9 @@ export function useAccessRequest(client: HostClient | null, request: ReviewReque
   );
   const current = result.data && result.data.status !== "pending" ? result.data : request;
   const saving = !!running && current?.command?.outcome?.status === "running";
+  // What it asks is the Home's own words; only what it came to is read from the settings.
+  const asked = current?.status === "pending" && !current.command?.outcome;
+  const loading = !!enabled && !asked && !read.data && !read.issue;
   const refresh = result.refresh;
   useEffect(() => {
     if (!saving) return;
@@ -48,9 +56,17 @@ export function useAccessRequest(client: HostClient | null, request: ReviewReque
     return () => clearInterval(timer);
   }, [saving, refresh]);
   return {
-    card: current && read.data ? accessRequestView(current, read.data) : null,
-    loading: !!enabled && !read.data && !read.issue,
+    card: enabled && current && !loading ? accessRequestView(current, read.data) : null,
+    loading,
   };
+}
+
+/** What an answer came to, as each surface's own line says it beside the buttons. */
+interface Said {
+  readonly key: string;
+  readonly text: string;
+  readonly tone: "danger";
+  readonly haptic: "error";
 }
 
 /** The approval response can arrive before the live request catches up. Never carry a local
@@ -60,6 +76,8 @@ export function useCommandReview(
   request: RequestView,
   original: CommandRequestView,
 ) {
+  // Said of the Request and not of one revision: the card written anew says why, until a press.
+  const [changed, setChanged] = useState<{ readonly id: string; readonly line: Said } | null>(null);
   const [result, setResult] = useState<{
     identity: string;
     outcome: CommandRequestOutcome | null;
@@ -80,7 +98,7 @@ export function useCommandReview(
   const { card: access, loading } = useAccessRequest(client, answered ?? request);
   const connection = useClientConnection(access || loading ? client.connection : null);
   const identity = access
-    ? JSON.stringify([view.identity, access.title, access.note])
+    ? JSON.stringify([view.identity, access.title, access.lines, access.note])
     : view.identity;
   const [armedFor, setArmedFor] = useState<string | null>(null);
   useEffect(() => {
@@ -88,6 +106,8 @@ export function useCommandReview(
     const timer = setTimeout(() => setArmedFor(identity), commandApproveArmMs);
     return () => clearTimeout(timer);
   }, [identity, loading]);
+  const record = (outcome: CommandRequestOutcome | null) =>
+    setResult({ identity: original.identity, outcome });
   return {
     view,
     identity,
@@ -95,8 +115,33 @@ export function useCommandReview(
     loading,
     armed: armedFor === identity,
     offline: connection?.network === "offline",
-    record: (outcome: CommandRequestOutcome | null) =>
-      setResult({ identity: original.identity, outcome }),
+    /** Why the last Allow was refused, where the card changed: also on the one written anew. */
+    changed: request.status === "pending" && changed?.id === request.id ? changed.line : null,
+    /** Allows it. `refusal` makes the failure of the Home's reason that this surface says. */
+    approve: async (refusal: (refused: CommandApprovalRefusal) => Error) => {
+      setChanged(null);
+      try {
+        const answered = (await client.dispatch(commandApproval(request))) as {
+          readonly outcome?: CommandRequestOutcome;
+        };
+        if (answered.outcome) record(answered.outcome);
+      } catch (error) {
+        // The Home's reason, where it says one: changed since it was read, or no longer asked.
+        const refused = commandApprovalRefusal(error);
+        if (refused?.reason !== "request-changed") throw refused ? refusal(refused) : error;
+        // Only this is as true of the next revision. Any other outcome stays with the one it is of.
+        const { words: text } = refused;
+        const line = { key: original.identity, text, tone: "danger", haptic: "error" } as const;
+        setChanged({ id: request.id, line });
+      }
+    },
+    /** Not now, or done by the person themselves. */
+    decline: async (done: boolean) => {
+      setChanged(null);
+      const key = mutationIdempotencyKey(`request:${request.id}`);
+      await client.dispatch((done ? commandDoneMyself : commandDecline)(request, key));
+      if (access && !done) record(null);
+    },
   };
 }
 
@@ -109,9 +154,7 @@ export function useAccessReceipt(
   connectionId?: string,
 ) {
   const read = useHostRead(
-    client?.accessRulesAvailable?.() && requestId
-      ? () => readRequest(client, threadId, requestId)
-      : null,
+    client && requestId ? () => readRequest(client, threadId, requestId) : null,
     JSON.stringify([threadId, requestId]),
     client,
   );
@@ -131,9 +174,8 @@ export function useAccessFailure(
   threadId: string | null,
   entry: ToolEntry,
 ) {
-  const available = client?.accessRulesAvailable?.();
-  const { tool } = useToolOutput(available ? client : null, threadId, entry);
-  const refusal = available ? toolAccessRefusal(tool) : null;
+  const { tool } = useToolOutput(client, threadId, entry);
+  const refusal = client ? toolAccessRefusal(tool) : null;
   const read = useClientRead(client && refusal ? accessRead(client) : null);
   return read.data && refusal ? accessRefusalView(read.data, refusal.target, refusal) : null;
 }

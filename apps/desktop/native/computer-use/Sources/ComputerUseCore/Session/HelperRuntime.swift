@@ -14,7 +14,7 @@ import LockedUseCore
 public final class HelperRuntime {
   public nonisolated static let protocolVersion = 13
   /// Protocol 13 leaves Contacts, Calendar, Reminders, Messages and iMessage
-  /// to `Opensteer Apple Data` (12 is the Windows and Linux drivers' number).
+  /// to their own plugins (12 is the Windows and Linux drivers' number).
   /// The app and its helper are one release, so no earlier protocol is served.
   public nonisolated static let minProtocolVersion = 13
   /// No session and no connection for this long and the helper quits; the

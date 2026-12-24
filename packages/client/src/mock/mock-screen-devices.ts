@@ -18,7 +18,6 @@ export const mockIphoneScreenStates = [
   "driver-offline",
   "locked",
   "setup-needed",
-  "read-only",
   "apps-off",
 ] as const;
 export type MockIphoneScreenState = (typeof mockIphoneScreenStates)[number];
@@ -63,7 +62,6 @@ export function mockIphoneScreenDevice(
         name: "Screen",
         allowed: state !== "apps-off",
         revocable: state !== "apps-off",
-        level: state === "read-only" ? "read" : "read-write",
       },
     ],
     phoneDisplay: {
@@ -83,12 +81,7 @@ export function mockIphoneScreenDevice(
       ],
       control: availability,
       view: state === "apps-off" ? ready : availability,
-      input:
-        state === "read-only"
-          ? { state: "disabled", reason: { kind: "approval-required" } }
-          : state === "apps-off"
-            ? ready
-            : availability,
+      input: state === "apps-off" ? ready : availability,
       setup: {
         location: "driver-mac",
         driverRunnerId: driver.runnerId,
@@ -113,6 +106,7 @@ export function mockIphoneScreenDevice(
     access: {
       activeSessions: [],
       ownerReachAvailable: true,
+      preset: "allow",
       revision: 1,
       policy: {
         apps: state !== "apps-off",

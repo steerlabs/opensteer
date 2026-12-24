@@ -1,7 +1,6 @@
-import { useAccessRead } from "./access-settings.js";
 import { useUnreadableResources } from "@opensteer/client/react";
 import { Sheet } from "../ui/sheet.js";
-import { NativeSettingsPage } from "./native-settings-page.js";
+import { HostSettingsPage } from "./host-settings-page.js";
 import { AddDeviceGuide, addDeviceGuideSections } from "./add-device-guide.js";
 import {
   mutationIdempotencyKey,
@@ -9,12 +8,6 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import {
-  computerAppDefinitions,
-  computerAppPlatformRequirementLabel,
-  type IntegrationDefinitionSummaryView,
-} from "@opensteer/client/integrations";
-import { pluginChangeAffects } from "@opensteer/client/plugins";
 import { useNavigation } from "@react-navigation/native";
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -25,6 +18,7 @@ import {
 } from "../computers/home-kind.js";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { useIphoneApps, useIphoneAppsState } from "../iphone-apps/context.js";
+import { iphoneStatusLine, opensteerOn } from "../iphone-apps/model.js";
 import { movePhoneHere } from "../phone-setup/move-phone-here.js";
 import { headerActions } from "../navigation-header.js";
 import {
@@ -35,12 +29,11 @@ import {
   useScreenRead,
   failureWords,
 } from "../ui/client-feedback.js";
+import { useShowsLive } from "../ui/connection-live.js";
 import { useMobileClient, useHostValue, useMobileState } from "../ui/mobile-client-context.js";
-import { useOpenTask } from "./open-task.js";
 import { confirmDestructive } from "./confirm.js";
 import { phoneLeavesWords } from "./phone-sign-out.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
-import { DeviceAppSetupSheet } from "./device-app-setup-sheet.js";
 import {
   deviceListSections,
   phoneHere,
@@ -49,9 +42,9 @@ import {
 } from "./devices-model.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { ChangeMainComputer } from "./change-main-computer.js";
+import { selectMachinesLoaded } from "./device-page-model.js";
 import { mainComputerRows } from "./main-computer-model.js";
 import { mainComputerWords } from "@opensteer/client/computers";
-import { otherDevicesSettingsRows } from "./settings-model.js";
 import { useSettingsHost } from "./use-settings-host.js";
 import { shareMacLink } from "./welcome-model.js";
 
@@ -59,7 +52,6 @@ const machineKinds = ["machine"] as const;
 
 export function DevicesSettingsController(): ReactNode {
   const [adding, setAdding] = useState(false);
-  const [settingUp, setSettingUp] = useState<IntegrationDefinitionSummaryView | null>(null);
   const [changing, setChanging] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const navigation = useNavigation();
@@ -69,50 +61,15 @@ export function DevicesSettingsController(): ReactNode {
   const snapshot = useSettingsHost(selection.hostClient);
   const iphoneApps = useIphoneApps();
   const iphone = useIphoneAppsState(iphoneApps);
-  const tasks = useOpenTask(selection.deploymentId, selection.hostClient);
   const host = selection.hostClient;
-  const access = useAccessRead(host);
   const machinesRead = useUnreadableResources(host, machineKinds);
+  const machinesLoaded = useHostValue(host, selectMachinesLoaded, false);
+  const live = useShowsLive(host?.connection ?? null);
   const deploymentId = selection.deploymentId;
-  const overview = useScreenRead(host, {
-    key: "devices-overview",
-    label: "devices",
-    read: host === null ? null : () => host.rpc["devices.overview.get"]({}).then(unwrapRpcResult),
-    subscribeInvalidation: (listener) => {
-      if (host === null) return () => {};
-      const plugins = host.subscribePluginsChanged((change) => {
-        if (pluginChangeAffects(change)) listener();
-      });
-      const machines = onMachinesChanged(host, listener);
-      return () => {
-        plugins();
-        machines();
-      };
-    },
-  });
   const sessions = useScreenRead(host, {
     key: "devices-sessions",
     label: "where you're signed in",
     read: host === null ? null : () => host.rpc["sessions.list"]({}).then(unwrapRpcResult),
-    subscribeInvalidation: (listener) =>
-      host === null ? () => {} : onMachinesChanged(host, listener),
-  });
-  const dataTools = useScreenRead(host, {
-    key: "device-data-tools",
-    label: "device plugins",
-    read:
-      host === null || access.available
-        ? null
-        : () =>
-            Promise.all([
-              host.rpc["integrations.get"]({}).then(unwrapRpcResult),
-              host.rpc["integration.platform.get"]({}).then(unwrapRpcResult),
-            ]).then(([dashboard, platform]) => ({
-              connections: dashboard.connections,
-              definitions: computerAppDefinitions(
-                platform.catalog.map(({ definition }) => definition),
-              ),
-            })),
     subscribeInvalidation: (listener) =>
       host === null ? () => {} : onMachinesChanged(host, listener),
   });
@@ -130,9 +87,6 @@ export function DevicesSettingsController(): ReactNode {
         : { kind: "confirmed", value: undefined };
     },
   });
-  const waiting = useHostValue(host, selectWaitingThreads, "");
-  const iphoneAppsAvailable = useHostValue(host, (value) => value.iphoneAppsAvailable, false);
-  const devicesAvailable = useHostValue(host, selectDevicesAvailable, false);
   const home = usePhoneHome({
     exposure: useHostValue(host, selectHomeExposure, undefined),
     homeKind: useHostValue(host, selectHomeKind, undefined),
@@ -181,45 +135,31 @@ export function DevicesSettingsController(): ReactNode {
         ? { state: "none" }
         : phoneHere({
             deploymentId,
-            iphoneAppsAvailable,
             iphone,
             deploymentName: (id) => rows.find((row) => row.deploymentId === id)?.name,
           }),
-    [deploymentId, iphone, iphoneAppsAvailable, rows],
+    [deploymentId, iphone, rows],
   );
 
   const sections = useMemo(
     () =>
       deviceListSections({
         machines: snapshot?.machines ?? [],
-        ...(access.available ? { access: access.view ?? null } : {}),
         sessions: sessions.data?.sessions ?? [],
         here,
+        hereStatus: iphoneStatusLine(
+          iphone.snapshot,
+          opensteerOn(deploymentName),
+          thisPhoneNoun,
+          live,
+        ),
+        live,
         noun: thisPhoneNoun,
         home: homeKind,
         deploymentName,
-        devicesAvailable,
       }),
-    [
-      access.available,
-      access.view,
-      deploymentName,
-      devicesAvailable,
-      here,
-      homeKind,
-      sessions.data,
-      snapshot?.machines,
-    ],
+    [deploymentName, here, homeKind, iphone.snapshot, live, sessions.data, snapshot?.machines],
   );
-  const pluginRows = useMemo(
-    () =>
-      otherDevicesSettingsRows(
-        overview.data?.otherDevices ?? [],
-        new Set(waiting.split(" ").filter(Boolean)),
-      ),
-    [overview.data, waiting],
-  );
-
   const open = (row: DeviceListRow): void => {
     const opens = row.opens;
     if (opens === null || deploymentId === null) return;
@@ -233,8 +173,7 @@ export function DevicesSettingsController(): ReactNode {
       case "use-here": {
         const elsewhere = opens.elsewhereName;
         const there = rows.find((candidate) => candidate.deploymentId === opens.elsewhere);
-        // It leaves that Opensteer as any sign-out from one does, by the rule its leave follows:
-        // as that Opensteer last said while it was open here, else not known.
+        // It leaves that Opensteer as any sign-out from one does.
         const leaving = iphoneApps.owner.leaving?.() ?? null;
         const leaves = phoneLeavesWords({
           name: elsewhere,
@@ -299,7 +238,6 @@ export function DevicesSettingsController(): ReactNode {
       onConfirm: () => void stopMove.run(undefined),
     });
   const missing = settingsFooter(readLine(sessions, sessions.refresh));
-  const dataToolsFooter = settingsFooter(readLine(dataTools, dataTools.refresh));
   // Devices that could not be read are said so, with Try again, never listed empty or stale.
   const unreadableDevices: NativeSettingsSection[] = machinesRead.unreadable
     ? [
@@ -318,7 +256,6 @@ export function DevicesSettingsController(): ReactNode {
       ]
     : [];
   const nativeSections: NativeSettingsSection[] = [
-    ...access.status,
     ...(answer === undefined ? [] : [{ key: "failure", title: "", rows: [], footer: answer }]),
     ...unreadableDevices,
     // Held devices stay with their controls, under the error.
@@ -327,17 +264,20 @@ export function DevicesSettingsController(): ReactNode {
       title: section.title,
       ...(section.footer === null ? {} : { footer: { text: section.footer } }),
       rows: section.rows.flatMap((row): NativeSettingsRow[] => [
-        {
-          key: row.key,
-          kind: "button" as const,
-          label: row.title,
-          detail: row.detail,
-          symbol: row.symbol,
-          ...(row.tone ? { tone: row.tone } : {}),
-          opens:
-            row.opens !== null && row.opens.kind !== "use-here" && row.opens.kind !== "session",
-          onPress: () => open(row),
-        },
+        // The computer's name can come before its devices, when its row would open nothing yet.
+        section.key === "main" && row.opens === null && !machinesLoaded
+          ? { key: row.key, kind: "placeholder" as const, label: "Not loaded yet" }
+          : {
+              key: row.key,
+              kind: "button" as const,
+              label: row.title,
+              ...(row.detail ? { detail: row.detail } : {}),
+              symbol: row.symbol,
+              ...(row.tone ? { tone: row.tone } : {}),
+              opens:
+                row.opens !== null && row.opens.kind !== "use-here" && row.opens.kind !== "session",
+              onPress: () => open(row),
+            },
         ...(row.opens?.kind === "use-here"
           ? [
               {
@@ -366,52 +306,7 @@ export function DevicesSettingsController(): ReactNode {
           },
         ]
       : []),
-    ...(pluginRows.length === 0
-      ? []
-      : [
-          {
-            key: "plugins",
-            title: "Reached through plugins",
-            rows: pluginRows.map((device) => ({
-              key: device.key,
-              kind: "button" as const,
-              label: device.name,
-              detail: device.detail,
-              symbol: device.symbol,
-              opens: true,
-              onPress: () => {
-                const opens = device.opens;
-                if (opens.kind === "task") {
-                  tasks.openThread(opens.threadId);
-                  return;
-                }
-                if (deploymentId === null) return;
-                navigation.navigate("SettingsOtherDevice", {
-                  deploymentId,
-                  pluginId: opens.pluginId,
-                });
-              },
-            })),
-          },
-        ]),
   ];
-  if (!access.available && (dataTools.data?.definitions.length || dataToolsFooter))
-    nativeSections.push({
-      key: "device-data-tools",
-      title: "Device data tools",
-      rows: (dataTools.data?.definitions ?? []).map((definition) => ({
-        key: definition.id,
-        kind: "button",
-        label: definition.name,
-        detail: [computerAppPlatformRequirementLabel(definition), definition.description]
-          .filter(Boolean)
-          .join(" · "),
-        mark: { definitionId: definition.id, name: definition.name },
-        onPress: () => setSettingUp(definition),
-      })),
-      ...(dataToolsFooter ? { footer: dataToolsFooter } : {}),
-    });
-
   // The main computer's own rows: Change…, or the move or pause in their place.
   const shownSections = nativeSections.map((section) =>
     section.key === "main" && section.rows[0]
@@ -420,7 +315,7 @@ export function DevicesSettingsController(): ReactNode {
           rows: mainComputerRows({
             status: mainComputer,
             computer: section.rows[0],
-            onChange: () => setChanging(true),
+            onChange: live ? () => setChanging(true) : null,
             onStop: stop,
             onResume: (id) => void resumeRestore.run(id),
           }),
@@ -429,19 +324,15 @@ export function DevicesSettingsController(): ReactNode {
   );
   return (
     <>
-      <NativeSettingsPage sections={shownSections} />
-      {settingUp && dataTools.data && host && deploymentId ? (
-        <DeviceAppSetupSheet
-          connections={dataTools.data.connections}
-          definition={settingUp}
+      {/* Drawn only for an attached Home (`settings-home.tsx`). */}
+      {host === null || deploymentId === null ? null : (
+        <HostSettingsPage
           deploymentId={deploymentId}
           host={host}
-          onClose={() => {
-            setSettingUp(null);
-            dataTools.refresh();
-          }}
+          read={machinesLoaded}
+          sections={shownSections}
         />
-      ) : null}
+      )}
       <Sheet
         open={changing}
         title={mainComputerWords("change.title")}
@@ -483,16 +374,6 @@ export function DevicesSettingsController(): ReactNode {
 }
 
 const selectMainComputer = (snapshot: HostSnapshot) => snapshot.mainComputer;
-
-const selectDevicesAvailable = (snapshot: HostSnapshot): boolean =>
-  snapshot.devicesAvailable === true;
-
-/** The Threads with a pending Request, as one string so a change elsewhere re-renders nothing. */
-const selectWaitingThreads = (snapshot: HostSnapshot): string =>
-  snapshot.threads
-    .filter((thread) => thread.pendingRequests > 0)
-    .map((thread) => thread.id)
-    .join(" ");
 
 /** Calls `listener` when the Host's list of computers moves; their sessions and plugins move with it. */
 function onMachinesChanged(host: HostClient, listener: () => void): () => void {

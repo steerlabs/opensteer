@@ -61,11 +61,8 @@ export function markSetupTelemetryCompleted(deploymentId: string): void {
  * The computer the agents run on chooses what they may use before AI, whatever its system: a
  * Windows or Linux computer is set up as a Mac is.
  */
-export function setupSteps(input: {
-  readonly onThisComputer: boolean;
-  readonly accessRules?: boolean;
-}): readonly SetupStepId[] {
-  return input.onThisComputer && input.accessRules ? ["permissions", "ai"] : ["ai"];
+export function setupSteps(onThisComputer: boolean): readonly SetupStepId[] {
+  return onThisComputer ? ["permissions", "ai"] : ["ai"];
 }
 
 export function resumeStep(

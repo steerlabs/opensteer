@@ -1,5 +1,4 @@
 import { createId } from "@opensteer/core";
-import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { createDatabase } from "./connection.js";
@@ -7,7 +6,6 @@ import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { cloneTestDatabase } from "./test-database.test-support.js";
 import { PrivateResourceStore } from "./private-resource-store.js";
 import { listEligibleBrowserRunners } from "./browser-home-store.js";
-import { withPersonalTransaction } from "./personal-transaction.js";
 
 async function fixture() {
   const clone = await cloneTestDatabase("host");
@@ -48,60 +46,10 @@ async function fixture() {
     throw error;
   }
 }
-async function installFixture(database: ReturnType<typeof createDatabase>) {
-  const installationId = createIntegrationId("installation");
-  await database
-    .insertInto("integrationInstallations")
-    .values({
-      id: installationId,
-      name: "local-tool",
-      title: "Local tool",
-      description: "",
-      sourceKind: "built-in",
-      trust: "built-in",
-      manifest: sql`'{}'::jsonb`,
-      provenance: sql`'{}'::jsonb`,
-      status: "active",
-      revision: 1,
-    })
-    .execute();
-  return installationId;
-}
-
-it("fences private grants to the personal owner and deployment, with explicit installation consent", async () => {
+it("fences private grants to the personal owner and deployment", async () => {
   const f = await fixture();
   try {
-    const installationId = await installFixture(f.database);
-    const serverId = createIntegrationId("server");
-    await f.database
-      .insertInto("integrationServers")
-      .values({
-        id: serverId,
-        installationId,
-        name: "local",
-        transport: sql`'{"type":"in-process"}'::jsonb`,
-        connectionRequirement: sql`'{"kind":"none"}'::jsonb`,
-        status: "active",
-        toolGeneration: 1,
-      })
-      .execute();
-    expect(await f.store.integrationGrants(f.actor)).toEqual([]);
-    const grant = {
-      installationId,
-      connectionId: null,
-      access: "read-write" as const,
-      alias: "My tool",
-      isDefault: true,
-    };
-    await f.store.setIntegrationGrant(f.actor, grant);
-    expect(await f.store.integrationGrants(f.actor)).toEqual([grant]);
-    await f.store.setIntegrationGrant(f.actor, { ...grant, access: "read" });
-    expect(await f.store.integrationGrants(f.actor)).toEqual([{ ...grant, access: "read" }]);
-    await f.store.revokeIntegrationGrant(f.actor, { installationId, connectionId: null });
-    expect(await f.store.integrationGrants(f.actor)).toEqual([]);
-    await expect(
-      f.store.integrationGrants({ ...f.actor, ownerId: createId("user") }),
-    ).rejects.toThrow();
+    await expect(f.store.assertOwner({ ...f.actor, ownerId: createId("user") })).rejects.toThrow();
     await expect(
       f.store.passwordsGrant(
         { ...f.actor, deploymentId: createId("deployment") },
@@ -119,46 +67,6 @@ it("fences private grants to the personal owner and deployment, with explicit in
     await f.close();
   }
 });
-it("refuses to set an integration grant if the owner loses access while waiting for the personal fence", async () => {
-  const f = await fixture();
-  try {
-    await using other = createDatabase({ connectionString: f.databaseUrl });
-    const installationId = await installFixture(f.database);
-    const grant = {
-      installationId,
-      connectionId: null,
-      access: "read-write" as const,
-      alias: "My tool",
-      isDefault: true,
-    };
-    const result = await withPersonalTransaction(other, async (tx) => {
-      const setting = f.store.setIntegrationGrant(f.actor, grant);
-      void setting.catch(() => undefined);
-      await vi.waitFor(async () => {
-        const { rows } = await sql<{ waiting: boolean }>`
-          select exists (
-            select 1 from pg_stat_activity
-            where datname = current_database() and pg_backend_pid() = any(pg_blocking_pids(pid))
-          ) as waiting
-        `.execute(tx);
-        expect(rows[0]?.waiting).toBe(true);
-      });
-      await tx
-        .updateTable("users")
-        .set({ disabledAt: new Date() })
-        .where("id", "=", f.actor.ownerId)
-        .executeTakeFirstOrThrow();
-      return { setting };
-    });
-    await expect(result.setting).rejects.toMatchObject({ code: "forbidden" });
-    expect(
-      await f.database.selectFrom("integrationGrants").select("installationId").execute(),
-    ).toEqual([]);
-  } finally {
-    await f.close();
-  }
-});
-
 it("keeps profile authority on its exact owner-enrolled computer and cuts it on revocation", async () => {
   const f = await fixture();
   try {

@@ -655,6 +655,7 @@ export const makeApps = (
             ),
           input.owner,
           deployName,
+          { app: appId, id: built.build, requirements },
         );
       if (requirements.sql === true)
         yield* runtime.migrate({ app: appId, build: built.build }).pipe(

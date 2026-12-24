@@ -1,8 +1,8 @@
+import { storeDevicePolicy } from "./device-policy.test-support.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createId, type AuthSessionId, type RunnerId, type UserId } from "@opensteer/core";
 import {
-  deviceAccess,
   deviceAllowed,
   machineAccessPolicyDefault,
   type DeviceInitialAccess,
@@ -191,48 +191,6 @@ it("starts a device added without choices with every capability not yet allowed"
   });
 });
 
-it("preserves false switches in old-shaped updates and fingerprints stale retry intent", async () => {
-  const target = await device({ browser: false, apps: false, files: true });
-  const request = {
-    allowDeployment: true,
-    ownerId: fixture.userId,
-    runnerId: target.runnerId,
-    expectedRevision: 1,
-    idempotency: { key: "folders", requestedBy: fixture.userId },
-    policy: { ...machineAccessPolicyDefault, reach: "owner" as const, commands: true },
-  };
-  const first = await store.updateMachineAccessPolicy(request);
-  expect(first).toMatchObject({
-    outcome: "updated",
-    revision: 2,
-    changed: { shell: true, browser: false, apps: false, agents: false },
-  });
-  // What the person allowed, kept as stored; "Let agents use this device" is still off.
-  expect(deviceAllowed((await policy(target.runnerId)).accessPolicy)).toEqual({
-    use: false,
-    browser: false,
-    apps: true,
-    files: true,
-    commands: true,
-    agents: true,
-  });
-  expect(await store.updateMachineAccessPolicy(request)).toMatchObject({
-    outcome: "updated",
-    revision: 2,
-    replayed: true,
-    changed: { shell: false, browser: false, apps: false, agents: false },
-  });
-  expect(
-    await store.updateMachineAccessPolicy({
-      ...request,
-      idempotency: { ...request.idempotency, key: "stale" },
-    }),
-  ).toMatchObject({ outcome: "conflict" });
-  await expect(
-    store.updateMachineAccessPolicy({ ...request, policy: { ...request.policy, apps: true } }),
-  ).rejects.toMatchObject({ code: "conflict" });
-});
-
 it("applies initial access only on first redemption and conflicts when replayed with different switches", async () => {
   const target = await device({ browser: false, apps: true, files: true });
   expect((await policy(target.runnerId)).accessPolicy).toMatchObject({
@@ -244,13 +202,11 @@ it("applies initial access only on first redemption and conflicts when replayed 
     forwarding: true,
     shares: [],
   });
-  await store.updateMachineAccessPolicy({
-    allowDeployment: true,
-    ownerId: fixture.userId,
-    runnerId: target.runnerId,
-    expectedRevision: 1,
-    policy: { ...machineAccessPolicyDefault, browser: true, apps: false },
-  });
+  await storeDevicePolicy(
+    store,
+    { runnerId: target.runnerId },
+    { ...machineAccessPolicyDefault, browser: true, apps: false },
+  );
   await store.enrollRunnerConnection(target.connection);
   expect(deviceAllowed((await policy(target.runnerId)).accessPolicy)).toEqual({
     use: false,
@@ -268,42 +224,12 @@ it("applies initial access only on first redemption and conflicts when replayed 
   ).rejects.toMatchObject({ code: "conflict" });
 });
 
-it("stores a computer's Agents switch at enrollment and keeps it across old-shaped updates", async () => {
-  const target = await device({ use: true, browser: true, apps: true, files: true, agents: false });
-  expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(false);
-  const kept = await store.updateMachineAccessPolicy({
-    allowDeployment: true,
-    ownerId: fixture.userId,
-    runnerId: target.runnerId,
-    expectedRevision: 1,
-    // A policy written without the switch keeps it as stored.
-    policy: { ...machineAccessPolicyDefault, reach: "owner", commands: true },
-  });
-  expect(kept).toMatchObject({ outcome: "updated", changed: { agents: false } });
-  expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(false);
-  const on = await store.updateMachineAccessPolicy({
-    allowDeployment: true,
-    ownerId: fixture.userId,
-    runnerId: target.runnerId,
-    expectedRevision: 2,
-    policy: { ...machineAccessPolicyDefault, reach: "owner", commands: true, agents: true },
-  });
-  expect(on).toMatchObject({ outcome: "updated", changed: { agents: true } });
-  expect(deviceAccess((await policy(target.runnerId)).accessPolicy).agents).toBe(true);
-});
-
 it("keeps Run commands with Files when Files starts off and its master switch turns on", async () => {
   const target = await device({ browser: true, apps: true, files: false });
   const saved = (await policy(target.runnerId)).accessPolicy;
   // Run commands, omitted, follows Files: off with it.
   expect(saved).toMatchObject({ reach: "nobody", commands: false, forwarding: false, shares: [] });
-  await store.updateMachineAccessPolicy({
-    allowDeployment: true,
-    ownerId: fixture.userId,
-    runnerId: target.runnerId,
-    expectedRevision: 1,
-    policy: { ...saved, reach: "owner" },
-  });
+  await storeDevicePolicy(store, { runnerId: target.runnerId }, { ...saved, reach: "owner" });
   expect((await policy(target.runnerId)).accessPolicy).toMatchObject({
     reach: "owner",
     commands: false,
@@ -609,32 +535,4 @@ it("a main computer's handshake holds its policy to what a main computer's must"
   // A handshake that changes nothing leaves the revision where it is.
   await upsertSelfDeviceInTransaction(db, fixture.runnerId);
   expect((await policy(fixture.runnerId)).accessPolicyRevision).toBe(after.accessPolicyRevision);
-});
-
-it("keeps Home Browser fixed while allowing its Apps switch to change", async () => {
-  const home = await policy(fixture.runnerId);
-  const input = {
-    runnerId: fixture.runnerId,
-    ownerId: fixture.userId,
-    allowDeployment: true,
-    expectedRevision: home.accessPolicyRevision,
-    policy: { ...home.accessPolicy, browser: false },
-  };
-  await expect(store.updateMachineAccessPolicy(input)).rejects.toMatchObject({
-    code: "bad_request",
-  });
-  // Tasks always run on the Home's own computer.
-  await expect(
-    store.updateMachineAccessPolicy({ ...input, policy: { ...home.accessPolicy, agents: false } }),
-  ).rejects.toMatchObject({
-    code: "bad_request",
-    message: "Tasks always run on the computer your agents run on.",
-  });
-  await expect(
-    store.updateMachineAccessPolicy({ ...input, policy: { ...home.accessPolicy, apps: false } }),
-  ).resolves.toMatchObject({ outcome: "updated" });
-  expect(deviceAccess((await policy(fixture.runnerId)).accessPolicy)).toMatchObject({
-    browser: true,
-    apps: false,
-  });
 });

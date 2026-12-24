@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createId, ThreadIdSchema } from "@opensteer/core";
-import { AssetVariantSchema, type AssetUrlsInput } from "@opensteer/protocol";
-import { z } from "zod";
+import { createId } from "@opensteer/core";
+import type { AssetUrlsInput } from "@opensteer/protocol";
 import { AssetUrlStore, assetImageUrl } from "./asset-urls.js";
 
 const stores: AssetUrlStore[] = [];
@@ -20,7 +19,7 @@ function setup() {
   const read = vi.fn(async (input: AssetUrlsInput) => ({
     ok: true as const,
     data: {
-      assets: input.assets.map(({ path, source = { kind: "path", path: path! }, variant }) => ({
+      assets: input.assets.map(({ source, variant }) => ({
         status: "ok" as const,
         url: `/media/token-${revision}/${variant}-${encodeURIComponent(source.kind === "path" ? source.path : source.kind === "attachment" ? source.attachmentId : source.imageId)}`,
         expiresAt: new Date(Date.now() + 8 * 60 * 60_000).toISOString(),
@@ -221,7 +220,7 @@ it("settles every item when the RPC fails, and asks again on the next use", asyn
   expect(await store.image("d", thread, "/a.png", "preview")).toMatchObject({ revision: "1" });
 });
 
-it("mints nothing for invisible rows or rows released before the batch, preserving legacy image paths", async () => {
+it("mints nothing for invisible rows or rows released before the batch, preserving an image path's spelling", async () => {
   const { store, read, thread } = setup();
   await store.get("d", thread, "~/legacy%20image.png", "preview", false, { enabled: false });
   const controller = new AbortController();
@@ -233,9 +232,8 @@ it("mints nothing for invisible rows or rows released before the batch, preservi
   await Promise.resolve();
   expect(read).not.toHaveBeenCalled();
   await store.get("d", thread, "file:///home/a%2520b.png", "preview");
-  // Paths go in the shape every Host in the API window reads.
   expect(read.mock.calls[0]![0].assets[0]).toEqual({
-    path: "file:///home/a%2520b.png",
+    source: { kind: "path", path: "file:///home/a%2520b.png" },
     variant: "preview",
   });
 });
@@ -255,21 +253,15 @@ it("includes FileSource kind and variant in identity and only notifies the affec
     store.get("d", thread, attachment, "preview"),
     store.get("d", thread, path, "original"),
   ]);
-  expect(read).toHaveBeenCalledTimes(3);
-  // The path batch stays readable by a Host from before `source`.
-  const batches = read.mock.calls.slice(1).map(([input]) => input);
-  const attachmentBatch = batches.find((input) => input.assets[0]!.source);
-  const pathBatch = batches.find((input) => input.assets[0]!.path);
-  expect(attachmentBatch!.assets).toEqual([{ source: attachment, variant: "preview" }]);
-  expect(pathBatch).toEqual({ threadId: thread, assets: [{ path: id, variant: "original" }] });
-  expect(
-    z
-      .strictObject({
-        threadId: ThreadIdSchema,
-        assets: z.array(z.strictObject({ path: z.string().min(1), variant: AssetVariantSchema })),
-      })
-      .safeParse(pathBatch).success,
-  ).toBe(true);
+  // What is asked together goes in one read.
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read.mock.calls[1]![0]).toEqual({
+    threadId: thread,
+    assets: [
+      { source: attachment, variant: "preview" },
+      { source: path, variant: "original" },
+    ],
+  });
 });
 it("drops late mint answers after ownership reset and preserves retained subscriptions", async () => {
   const { store, read, thread } = setup();

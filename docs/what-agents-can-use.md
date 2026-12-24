@@ -25,26 +25,53 @@ Inside a device you can set things differently:
 - **Files and commands.** All files and commands, ask first, specific folders
   (read only, or read and change), or don't allow. With specific folders,
   commands are off and tasks run on your main computer instead. An app you allow
-  can still open files outside those folders.
-- **Plugins** that come with the device, such as Calendar, Contacts, Reminders
-  and Messages. The Messages plugin and the Messages app are set separately.
+  can still open files outside those folders. macOS keeps some folders from
+  Opensteer until you turn on Full Disk Access. Agents that run commands can then
+  also read Messages and other private files.
+- **Plugins on this Mac** opens the list of plugins installed there.
 
-Agents can also use Opensteer's own browser on a device. It is separate from
+**Reset** puts everything on a device back to what you picked for the device,
+including what you chose for the plugins on it. It names all of that and asks you
+first.
+
+An iPhone lends its own things, each set in its row: **Screen**, **Photos**,
+**Location**, **Calendar**, **Contacts** and **Reminders**. iOS asks you there for
+each one the first time.
+
+Agents can also use Opensteer's own browser on a computer. It is separate from
 your Chrome.
 
 ## Plugins
 
-A plugin can work through several devices or accounts, and each has its own
-setting. Choose all tools, read-only tools, or specific tools. Read-only is the
+**Settings › Plugins** lists everything you have installed, and says at the end of
+each row whether it works or what it needs from you. **Add** opens the catalog. A
+plugin that needs a Mac, such as Messages, Calendar, Contacts or Reminders, is
+installed on the Mac you pick, and needs your OK in macOS for what it uses and
+nothing more. Plugins from the catalog keep themselves up to date.
+
+A plugin's page is the one place where you choose what agents can do with it. A
+plugin can work through several computers or accounts, and each has its own
+choice. Choose all tools, read-only tools, or specific tools. Read-only is the
 plugin author's label for a tool, not something Opensteer can guarantee about an
 outside service. Schedules and webhooks can't ask you, so they run only on what
 you have allowed.
 
+If you install a plugin on two computers, each has its own choice, and **Every
+computer** sets them all to what you choose there. You can still change one
+computer afterwards. Tools you choose for every computer are also a limit: each
+computer, including one you add later, offers only what the limit leaves.
+A plugin you add to another computer starts there with the strictest choice you
+made for any computer it is on.
+A computer set to Ask first makes its plugins ask too, unless you allow one there.
+You can let an agent read from one computer and make changes on the other. If the
+chosen computer is offline, the call waits for you to try again on that computer.
 If a plugin can run on only one computer, installing it elsewhere moves it.
-If you install a plugin on two computers, both follow the plugin's setting
-until you change one. You can let an agent read from one computer and make
-changes on the other. If the chosen computer is offline, the call waits for
-you to try again on that computer.
+
+**Remove**, at the end of the page, takes the plugin off every computer it is on
+and forgets what you chose for it. If you add it again, it starts fresh.
+If you text Opensteer through iMessage, removing Messages stops that, and says so
+first. The Messages plugin and the Messages app are separate: seeing and clicking
+in the app is Computer Use.
 
 Giving a connected agent a computer covers only the copies installed there.
 Giving it the plugin covers every copy, within the limits you set for each.
@@ -52,8 +79,14 @@ Giving it the plugin covers every copy, within the limits you set for each.
 ## Connected agents
 
 A connected agent gets **Everything I've allowed**, or **Selected access**, which
-is only what you pick. It can never do more than you allow. Choose whether it
-asks before each change with **Ask me** or **Don't ask**.
+is only what you pick. It can never do more than you allow. The tools you pick for
+an agent stay its own choice: limiting a plugin for everyone, or lifting that
+limit, doesn't change them. Choose whether it asks before each change with **Ask
+me** or **Don't ask**.
+
+A plugin that a connected agent makes can do no more than that agent, and loses
+its access when you disconnect it. You can give such a plugin access of its own.
+From then on, that agent asks you before it changes the plugin's code.
 
 Your own tasks use the access mode you pick when you start them. In Supervised
 and Auto-accept edits, Opensteer asks before each change a plugin, an app or a
@@ -61,7 +94,7 @@ browser script makes.
 
 ## After an update
 
-Nothing is opened up. What was off becomes Ask first, a device that was off
-becomes No access, a blocked app becomes Don't allow, and read-only stays
-read-only. A computer that had Files off with Run tasks on stops running tasks
-until you allow all its files and commands.
+Nothing is opened up. Messages, Calendar, Contacts and Reminders are now plugins,
+with the choices you had made for them, and connected agents keep what you gave
+them. Each is an app of its own to macOS, so each needs your OK there once
+more. The older Opensteer Apple Data helper is removed.

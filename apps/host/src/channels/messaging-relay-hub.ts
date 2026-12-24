@@ -51,10 +51,18 @@ export class MessagingRelayHub {
     { readonly capabilities: readonly ChannelRuntimeCapability[]; readonly expiresAt: number }
   >();
   readonly #now: () => number;
+  readonly #onChanged: (runnerId: RunnerId) => void;
   #closed = false;
 
-  constructor(options: { readonly now?: () => number } = {}) {
+  constructor(
+    options: {
+      readonly now?: () => number;
+      /** A computer's messaging service connected or went away. */
+      readonly onChanged?: (runnerId: RunnerId) => void;
+    } = {},
+  ) {
     this.#now = options.now ?? Date.now;
+    this.#onChanged = options.onChanged ?? (() => {});
   }
 
   attach(peer: MessagingRelayPeer, stream: RunnerAuxiliaryStream): void {
@@ -72,6 +80,7 @@ export class MessagingRelayHub {
       );
       previous.peer.close(4001, "Messaging relay superseded");
     }
+    this.#onChanged(stream.identity.runnerId);
   }
 
   /** Keeps flap retention aligned with the registry's renewed stream lease. */
@@ -92,6 +101,7 @@ export class MessagingRelayHub {
     if (this.#attached.get(entry.stream.identity.runnerId) !== entry) return;
     this.#attached.delete(entry.stream.identity.runnerId);
     this.#rejectRunnerRequests(entry.stream.identity.runnerId, "The messaging relay disconnected");
+    this.#onChanged(entry.stream.identity.runnerId);
     const capabilities = entry.stream.identity.modules.messaging?.capabilities;
     if (reason === "revoked" || reason === "lease-expired" || !capabilities) return;
     this.#recentlyLost.set(entry.stream.identity.runnerId, {

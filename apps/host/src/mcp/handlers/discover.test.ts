@@ -18,6 +18,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import { AgentOperationFailure } from "../../agent-work/agent-work-service.js";
+import { pluginAsksFirst } from "../../plugins/plugin-decision.js";
 import type { ConnectionCaller } from "../agent-caller.js";
 import { agentToolFailure } from "../agent-tool-failure.js";
 import { discoverHandler } from "./discover.js";
@@ -47,6 +48,7 @@ function fixture(
   windows = 1,
   project?: () => Promise<{ tabs: Tab[]; layout: { revision: number; items: [] } }>,
   pluginsUnavailable = false,
+  asks = false,
 ) {
   const computer = { computerId: macId, name: "Studio" };
   const common = {
@@ -140,6 +142,7 @@ function fixture(
     nextBefore: null,
   }));
   const plugin = {
+    ...(asks ? { blocked: pluginAsksFirst } : {}),
     id: "plg-test",
     name: "Calendar",
     slug: "calendar",
@@ -150,7 +153,6 @@ function fixture(
     versionCount: 1,
     requirements: {},
     access: "read-only",
-    accountAccess: [{ accountId: "acc_work", access: "read" }],
     links: [
       {
         account: "acc_work",
@@ -189,7 +191,7 @@ function fixture(
       }),
       plugin_search: async () => ({
         items: visible ? [pluginTool] : [],
-        namespaces: [],
+        namespaces: asks ? [{ namespace: "calendar", blocked: pluginAsksFirst }] : [],
         remaining: 0,
         next: null,
       }),
@@ -353,12 +355,26 @@ describe("discover before registration", () => {
     });
   });
 
+  it("offers a plugin that asks first, and its tools, to plugin_call with the note that calling asks", async () => {
+    const { read } = fixture(true, 1, undefined, false, true);
+    const calendar = { name: "Calendar", reachable: true, blocked: pluginAsksFirst };
+    expect((await read()).items).toContainEqual(expect.objectContaining(calendar));
+    const detail = await read({ id: "tools.calendar" });
+    expect(detail.item).toMatchObject(calendar);
+    expect(detail.items).toMatchObject([
+      {
+        id: "tools.calendar.read",
+        blocked: pluginAsksFirst,
+        use: { tool: "plugin_call", value: "tools.calendar.read" },
+      },
+    ]);
+  });
+
   it("routes tool signatures, documents and references by their returned IDs", async () => {
     const { read } = fixture();
     const result = await read({ id: "tools.calendar" });
     expect(result.item).toMatchObject({
       pluginId: "plg-test",
-      accountAccess: [{ accountId: "acc_work", access: "read" }],
       accounts: [{ accountId: "acc_work", label: "Work", access: "read" }],
     });
     expect(JSON.stringify(await read())).not.toContain("acc_work");

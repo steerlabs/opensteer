@@ -35,7 +35,7 @@ compile() {
     if [[ -z "$replacements" ]]; then flags+=(-D SAFARI_OWNER_RELEASE_FIXTURE); fi
   fi
   xcrun swiftc -parse-as-library -module-name ComputerUseCore -swift-version 5 \
-    "${flags[@]}" "${sources[@]}" "$fixtures/Journey.swift" "$fixtures/Chip.swift" "$fixtures/Reminders.swift"
+    "${flags[@]}" "${sources[@]}" "$fixtures/Journey.swift" "$fixtures/Chip.swift"
 }
 
 if [[ "${1:-}" == --check ]]; then
@@ -171,21 +171,6 @@ if [[ -x "$work/Red" ]]; then
 fi
 run_journey green "$work/Green" "${OPENSTEER_SAFARI_FRONT_CASES:-$default_cases}"
 [[ "$(cat "$out/green/exit-code.txt")" == 0 ]] || result=1
-
-# Item i: Calendar and Reminders set up through the real helper app built from this checkout.
-if [[ "${OPENSTEER_SAFARI_FRONT_REMINDERS:-1}" == 1 ]]; then
-  mkdir -p "$out/reminders"
-  pnpm build:apple-data-helper > "$out/reminders/helper-build.log" 2>&1
-  helper_app="$PWD/native/apple-data-helper/dist/Opensteer Apple Data.app"
-  codesign -dv "$helper_app" > "$out/reminders/helper-signature.txt" 2>&1 || true
-  log stream --info --predicate 'process == "tccd" OR subsystem == "com.apple.TCC"' > "$out/reminders/tcc.log" 2>&1 &
-  log_pid=$!
-  "$work/Green" --reminders "$out/reminders" "$helper_app" && status=0 || status=$?
-  kill "$log_pid" 2>/dev/null || true
-  wait "$log_pid" 2>/dev/null || true
-  echo "$status" > "$out/reminders/exit-code.txt"
-  echo "reminders finished with $status at $((SECONDS - began)) s (log stream $log_pid stopped)"
-fi
 
 # Last, up to the suite's deadline: about 2,000 single-key acts in bursts of 64 (none: skipped).
 if [[ "${OPENSTEER_SAFARI_FRONT_CHURN_CASES:-}" != none ]]; then

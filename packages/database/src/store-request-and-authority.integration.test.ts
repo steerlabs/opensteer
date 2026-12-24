@@ -1,5 +1,4 @@
 import {
-  DeviceIdSchema,
   createId,
   emptyExecutionPreferences,
   HarnessIdSchema,
@@ -475,16 +474,10 @@ describeStore("PostgreSQL store", (it) => {
     const occurrence = await startTriggerOccurrence(fixture, "request-trigger-authority");
     const input = {
       callId: "trigger-authority-call-1",
-      kind: "device.access" as const,
+      kind: "person.question" as const,
       mode: "durable" as const,
       originatingThreadId: fixture.thread.id,
-      payload: {
-        access: "files" as const,
-        kind: "device.access" as const,
-        machineId: DeviceIdSchema.parse(fixture.runnerId),
-        machineName: "Studio Mac",
-        reason: "The schedule needs it",
-      },
+      payload: { kind: "person.question" as const },
       presentation: {
         kind: "choice" as const,
         options: [

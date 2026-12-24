@@ -58,7 +58,11 @@ export type McpApp = Pick<App, "id" | "name" | "slug" | "activeVersion"> & {
   readonly blocked?: McpBlocked;
 };
 /** A tool as discovery lists it to one caller, with what keeps the caller from it alone now. */
-export type McpTool = Tool & { readonly blocked?: McpBlocked };
+export type McpTool = Tool & {
+  readonly blocked?: McpBlocked;
+  /** The caller is not told of it. Only a call that names it reads why it cannot run. */
+  readonly unlisted?: true;
+};
 /** A page of tools as discovery lists them to one caller. */
 export type McpToolPage = Omit<ToolPage, "items"> & { readonly items: ReadonlyArray<McpTool> };
 /** A ranked tool as discovery lists it to one caller. */

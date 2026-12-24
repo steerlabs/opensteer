@@ -50,7 +50,7 @@ export function assetImageUrl(
     : new URL(relative, origin).href;
 }
 function sourceValue(source: AssetSource | string): AssetSource {
-  // Legacy image spellings are passed intact to the Host's confined normalizer.
+  // An image's spelling is passed intact to the Host's confined normalizer.
   return AssetSourceSchema.parse(
     typeof source === "string" ? { kind: "path", path: source } : source,
   );
@@ -307,10 +307,7 @@ export class AssetUrlStore {
     if (this.#disposed) return;
     const groups = new Map<string, Entry[]>();
     for (const entry of this.#queue) {
-      // A task's paths batch apart from everything else, in the shape every Host in the API
-      // window reads, so one newer item cannot fail an older Host's whole batch.
-      const legacy = entry.threadId !== null && entry.source.kind === "path" && !entry.source.runId;
-      const key = JSON.stringify([entry.deploymentId, entry.threadId, legacy]);
+      const key = JSON.stringify([entry.deploymentId, entry.threadId]);
       const group = groups.get(key) ?? [];
       group.push(entry);
       groups.set(key, group);
@@ -334,12 +331,7 @@ export class AssetUrlStore {
                   ...(batch[0]!.threadId === null
                     ? {}
                     : { threadId: ThreadIdSchema.parse(batch[0]!.threadId) }),
-                  // Paths keep the shape every Host in the API window reads.
-                  assets: batch.map(({ source, variant }) =>
-                    source.kind === "path" && !source.runId
-                      ? { path: source.path, variant }
-                      : { source, variant },
-                  ),
+                  assets: batch.map(({ source, variant }) => ({ source, variant })),
                 },
                 controller.signal,
               )

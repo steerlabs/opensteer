@@ -216,10 +216,6 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it, with readback through opensteer_state settings",
   "task.group.delete":
     "only opensteer_command sends it, with readback through opensteer_state settings",
-  "integration.grant.revoke":
-    "no tool revokes a device grant: computer_apps lists, access_request asks for more",
-  "integration.disconnect":
-    "no tool disconnects a device app: computer_apps lists, access_request asks for more",
   "trigger.secrets.set":
     "no legacy tool sets automation secrets; added directly through opensteer_command",
   "plugins.hosted.exec": "Only the command door offers live app maintenance.",
@@ -231,8 +227,6 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no legacy tool cancels a plugin's cloud publish; the canonical command has no tool of the same shape",
   "plugins.hosted.remove":
     "no legacy tool removes a plugin's cloud copy; the canonical command has no tool of the same shape",
-  "agent.session.stop":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "device.exit.enable": "Native setup through the command door only.",
   "browser.exit.set": "Browser-wide exit selection through the command door only.",
   "browser.pool.restart": "The wire still names it, but neither Home door offers it.",
@@ -264,17 +258,15 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sets extra model IDs for an account. No legacy tool edits that list.",
   "harness.automaticUpdates.set":
     "only opensteer_command sends it: no tool changes a computer's automatic engine updates",
-  "integration.computer.app.block":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
-  "integration.computer.policy.set":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
-  "integration.computer.session.stop":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
-  "integration.computer.setup.cancel":
+  "machine.keepAwake.set":
+    "only opensteer_command sends it: it was part of machine.access.update, which no tool sent either",
+  "plugins.update":
+    "only opensteer_command takes the catalog's newer version: the older updates ran by themselves",
+  "skill.enabled.set":
+    "only opensteer_command sends it: it was settings.plugin.enabled.set, which no tool sent either",
+  "computer.session.stop":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "iphone.screen.detach":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
-  "machine.access.update":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "phone.screen.detach":
     "only opensteer_command sends it: no tool turns a phone's screen control off, as for iphone.screen.detach",
@@ -283,8 +275,6 @@ const withoutTool: Readonly<Record<string, string>> = {
   "plugin.authorization.cancel":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugin.oauthApp.remove":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
-  "plugins.access.set":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugins.account.update": "Agent account metadata edits use opensteer_command.",
   "plugins.account.remove":
@@ -305,8 +295,6 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "settings.usageLimitRecovery.set":
     "only opensteer_command sends it, with readback through opensteer_state settings",
-  "settings.plugin.enabled.set":
-    "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "tab.group.close":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "tab.reopen":
@@ -371,9 +359,9 @@ async function setUpParity() {
         relay,
         requestHomeFile: (...args) => homeFiles.requestHomeFile(...args),
       },
+      pluginCatalog: { url: `${registry.origin}/catalog` },
       pluginEngine: {
         npmRegistry: registry.origin,
-        catalogUrl: `${registry.origin}/catalog`,
         selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
       },
     });

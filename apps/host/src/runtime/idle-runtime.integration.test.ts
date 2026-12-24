@@ -1,3 +1,4 @@
+import { everythingAgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import pg from "pg";
 import WebSocket from "ws";
@@ -111,6 +112,7 @@ integration("An idle personal Host", () => {
       label: "Test agent",
       clientName: "Test client",
       accessMode: "full-access",
+      grant: everythingAgentGrant,
       resource: new URL("/mcp", personal.origin).href,
       expiresAt,
     });

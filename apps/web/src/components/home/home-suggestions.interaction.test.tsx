@@ -86,9 +86,8 @@ it("shows only Set up my Home while setup is offered, and hides it when plugin a
 
   await act(async () => {
     await client.dispatch({
-      type: "plugins.access.set",
-      pluginId,
-      access: "off",
+      type: "access.set",
+      change: { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" },
       idempotencyKey: crypto.randomUUID(),
     });
   });

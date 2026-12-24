@@ -4,6 +4,9 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   search: null as null | { onChange: (value: string) => void },
+  sheet: null as null | { isPresented: boolean; onDismiss: () => void },
+  /** How each SwiftUI view stands among the page's own. */
+  hosts: [] as { flex?: number; position?: string }[],
   back: vi.fn(),
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: state.back }) }));
@@ -52,10 +55,16 @@ vi.mock("@expo/ui/swift-ui", () => {
       Items: view("ContextMenu.Items"),
     }),
     SwipeActions: Object.assign(view("SwipeActions"), { Actions: view("SwipeActions.Actions") }),
-    Host: view("Host"),
+    Host: (props: { children?: ReactNode; style: (typeof state.hosts)[number] }) => {
+      state.hosts.push(props.style);
+      return <div data-native="Host">{props.children}</div>;
+    },
     HStack: view("HStack"),
     RNHostView: view("RNHostView"),
-    BottomSheet: view("BottomSheet"),
+    BottomSheet: (props: NonNullable<typeof state.sheet> & { children?: ReactNode }) => {
+      state.sheet = props;
+      return <div data-native="BottomSheet">{props.children}</div>;
+    },
     List: view("List"),
     NavigationStack: view("NavigationStack"),
     Section: view("Section"),
@@ -88,16 +97,23 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => ({
   font: () => ({}),
   foregroundStyle: () => ({}),
   labelStyle: (style: string) => ({ labelStyle: style }),
+  lineLimit: (lines: number) => ({ lineLimit: lines }),
+  listRowBackground: () => ({ pillRoom: true }),
+  listRowInsets: () => ({}),
+  listSectionSpacing: () => ({}),
   listStyle: () => ({}),
   shapes: { rectangle: () => ({}), roundedRectangle: () => ({}), circle: () => ({}) },
   textSelection: (value: boolean) => ({ textSelection: value }),
   tint: () => ({}),
+  truncationMode: (mode: string) => ({ truncationMode: mode }),
   disabled: () => ({}),
   fixedSize: () => ({}),
   frame: () => ({}),
   labelsHidden: () => ({ labelsHidden: true }),
+  navigationBarTitleDisplayMode: () => ({}),
   navigationTitle: () => ({}),
   onTapGesture: () => ({}),
+  padding: (room: object) => ({ padding: room }),
   tag: () => ({}),
   pickerStyle: (style: string) => ({ pickerStyle: style }),
   searchable: (_query: unknown, options: { onChange: (value: string) => void }) => {
@@ -121,6 +137,7 @@ vi.mock("expo-clipboard", () => ({
 const stacked = vi.hoisted(() => ({ value: false }));
 vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => stacked.value }));
 const { NativeSettingsPage } = await import("./native-settings-page.ios.js");
+const { publishPill } = await import("../ui/pill-room.js");
 const { addressWords } = await import("../ui/address-words.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 it("hosts native search in one SwiftUI navigation environment and returns through the Expo stack", async () => {
@@ -167,6 +184,212 @@ it("hosts native search in one SwiftUI navigation environment and returns throug
     expect(container.textContent).not.toContain("Plugins");
     await act(async () => back.querySelector("button")!.click());
     expect(state.back).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("names what each button and switch is about, and leaves the floating pill a row", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const open = vi.fn();
+  const row = { definitionId: "apple-contacts", name: "Contacts" };
+  const said = () =>
+    [...container.querySelectorAll("[data-modifiers]")].flatMap((element) =>
+      (JSON.parse(element.getAttribute("data-modifiers")!) as Record<string, unknown>[]).flatMap(
+        ({ accessibilityLabel }) => accessibilityLabel ?? [],
+      ),
+    );
+  try {
+    await act(async () =>
+      root.render(
+        <NativeSettingsPage
+          sections={[
+            {
+              key: "features",
+              title: "",
+              rows: [
+                {
+                  key: "contacts",
+                  kind: "button",
+                  label: "Contacts",
+                  mark: row,
+                  detail: "Off in iPhone Settings",
+                  acts: "Open Settings",
+                  spoken: "Open Settings for Contacts",
+                  onPress: vi.fn(),
+                },
+                { key: "tools", kind: "text", role: "heading", label: "Tools" },
+                {
+                  key: "all",
+                  kind: "choice",
+                  label: "All tools",
+                  spoken: "All tools, Linear",
+                  selected: true,
+                  onPress: vi.fn(),
+                },
+                {
+                  key: "linear",
+                  kind: "toggle",
+                  label: "Linear",
+                  mark: row,
+                  value: true,
+                  onChange: vi.fn(),
+                  more: { expanded: false, onOpen: open },
+                },
+                {
+                  key: "work",
+                  kind: "toggle",
+                  label: "alex@work.example",
+                  spoken: "alex@work.example, Gmail",
+                  detail: "Read only",
+                  value: true,
+                  onChange: vi.fn(),
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+    expect(said()).toEqual(
+      expect.arrayContaining([
+        "Open Settings for Contacts, Off in iPhone Settings",
+        "All tools, Linear",
+        "alex@work.example, Gmail, Read only",
+        "Linear, collapsed",
+      ]),
+    );
+    expect(container.textContent).toContain("Open Settings");
+    // A tap beside the switch opens its other choices.
+    const toggle = container.querySelector('[data-native="Toggle"]')!.parentElement!;
+    await act(async () => toggle.querySelector("button")!.click());
+    expect(open).toHaveBeenCalledOnce();
+    expect(container.innerHTML).not.toContain("pillRoom");
+    await act(async () => publishPill(true));
+    expect(container.innerHTML).toContain("pillRoom");
+  } finally {
+    publishPill(false);
+    act(() => root.unmount());
+  }
+});
+
+it("takes no room for a sheet from the page it stands over", async () => {
+  const root = createRoot(document.createElement("div"));
+  state.hosts = [];
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <NativeSettingsPage sections={[]} />
+          <NativeSettingsPage
+            sections={[]}
+            sheet={{ title: "Install Notion?", onClose: vi.fn() }}
+          />
+        </>,
+      ),
+    );
+    const [page, sheet] = state.hosts;
+    expect(page).toEqual({ flex: 1 });
+    // Beside a page of its own size it would halve it, seen as the sheet goes down.
+    expect(sheet).toMatchObject({ position: "absolute" });
+    expect(sheet).not.toHaveProperty("flex");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("lets a sheet go with what it holds still in it, and says once it is away", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onGone = vi.fn();
+  const draw = (leaving: boolean) =>
+    act(async () =>
+      root.render(
+        <NativeSettingsPage
+          sheet={{ title: "Install Notion?", onClose: vi.fn(), ...(leaving ? { onGone } : {}) }}
+          sections={[
+            { key: "about", title: "", rows: [{ key: "what", kind: "text", label: "Notes" }] },
+          ]}
+        />,
+      ),
+    );
+  try {
+    await draw(false);
+    expect(state.sheet?.isPresented).toBe(true);
+    await draw(true);
+    expect(state.sheet?.isPresented).toBe(false);
+    expect(container.textContent).toContain("Notes");
+    expect(onGone).not.toHaveBeenCalled();
+    await act(async () => state.sheet!.onDismiss());
+    expect(onGone).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("says a sheet is away at once where it was swiped down before it was asked to go", async () => {
+  const root = createRoot(document.createElement("div"));
+  const onGone = vi.fn();
+  const sheet = { title: "Install Notion?", onClose: vi.fn() };
+  try {
+    await act(async () => root.render(<NativeSettingsPage sheet={sheet} sections={[]} />));
+    await act(async () => state.sheet!.onDismiss());
+    await act(async () =>
+      root.render(<NativeSettingsPage sheet={{ ...sheet, onGone }} sections={[]} />),
+    );
+    expect(onGone).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("draws an ID on one line, its middle cut out, never broken with a hyphen", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const id = "1234-abc.apps.googleusercontent.com";
+  const app = { kind: "button", label: "Google", detail: id, onPress: vi.fn() } as const;
+  try {
+    await act(async () =>
+      root.render(
+        <NativeSettingsPage
+          sections={[{ key: "apps", title: "", rows: [{ ...app, key: "own", oneLine: true }] }]}
+        />,
+      ),
+    );
+    const [line] = [...container.querySelectorAll<HTMLElement>('[data-native="Text"]')].filter(
+      ({ textContent }) => textContent === id,
+    );
+    expect(line?.dataset["modifiers"]).toContain('{"lineLimit":1},{"truncationMode":"middle"}');
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("starts what is inside an opened row under that row's name, past its mark", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const photos = { kind: "toggle", label: "Photos", value: true, onChange: vi.fn() } as const;
+  try {
+    await act(async () =>
+      root.render(
+        <NativeSettingsPage
+          sections={[
+            {
+              key: "devices",
+              title: "",
+              rows: [
+                { ...photos, key: "in", inside: true },
+                { ...photos, key: "out" },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+    const [inside, outside] = container.querySelectorAll('[data-native="Toggle"]');
+    expect(inside!.parentElement!.dataset["modifiers"]).toBe('[{"padding":{"leading":42}}]');
+    expect(outside!.parentElement!.dataset["native"]).toBe("Section");
   } finally {
     act(() => root.unmount());
   }

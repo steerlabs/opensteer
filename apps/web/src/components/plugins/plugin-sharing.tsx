@@ -93,7 +93,7 @@ function CloudCopy({
 }) {
   const actions = useCloudActions(data, hosted, reload);
   const [showLogs, setShowLogs] = useState(false);
-  const server = hosted.kind ? hosted.kind === "server" : data.server?.kind === "start";
+  const server = hosted.kind ? hosted.kind === "server" : data.plugin.server?.kind === "start";
   const archived = hosted.status === "archived";
   const current = hosted.releases?.current;
   return (

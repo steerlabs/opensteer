@@ -92,15 +92,6 @@ describeStore("Continuation paging", (it) => {
       commands: {
         enqueueThreadInput: (input) => store.enqueueThreadInput(input),
       },
-      integrations: {
-        listDiscoveryInventory: async () => [],
-        listCallableTools: async () => [],
-        computerAccess: async () => {
-          throw new Error("No computer access fixture");
-        },
-        computerUseMachines: async () => [],
-        computerUsePhones: async () => [],
-      },
       onError: (error) => {
         throw error;
       },

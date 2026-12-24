@@ -834,7 +834,6 @@ async function verifySignedBundle(
   ]);
   for (const [identifier, helper] of [
     ["com.opensteer.computer-use", "computer-use/Opensteer Computer Use.app"],
-    ["com.opensteer.data", "apple-data/Opensteer Apple Data.app"],
   ] as const) {
     await onTarget(context, target, "/usr/bin/codesign", [
       "--verify",

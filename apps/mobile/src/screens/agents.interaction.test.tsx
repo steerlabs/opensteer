@@ -81,6 +81,7 @@ vi.mock(
 );
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId: "deployment-a", hostClient: state.host } }),
+  useHostValue: (_host: unknown, _select: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("./use-settings-host.js", () => ({
   useSettingsHost: () => ({

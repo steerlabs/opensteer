@@ -1,10 +1,12 @@
 import { z } from "zod";
 import {
+  AccessDecisionSchema,
   AgentGrantSchema,
-  PluginAccountAccessSchema,
-  PluginAccountAccessViewSchema,
-  ResetPluginAccountsSchema,
+  DevicePermissionStateSchema,
+  MacPluginAppSchema,
+  MacPluginPermissionSchema,
   PluginAccountIdSchema,
+  PluginIconRefSchema,
   PluginIdSchema,
   AppAccessIdSchema,
   AppAccessViewSchema,
@@ -22,7 +24,6 @@ import {
   AppStateSchema,
   DeviceIdSchema,
   IsoDateTimeSchema,
-  RunnerIdSchema,
   ThreadAccessModeSchema,
   ThreadIdSchema,
 } from "@opensteer/core";
@@ -32,6 +33,7 @@ import {
   LocalMcpSecretValuesSchema,
   localMcpMaxSecrets,
 } from "@opensteer/integration-core/local-mcp";
+import { AccessPluginViewSchema } from "./access.js";
 import { PluginPagePathSchema } from "./phone-layout.js";
 import { PluginSignInServiceSchema } from "./plugin-oauth.js";
 
@@ -44,7 +46,6 @@ import { PluginSignInServiceSchema } from "./plugin-oauth.js";
  */
 export const pluginsInstalledPageMax = 50;
 export const pluginCatalogPageMax = 50;
-export const pluginToolsMax = 500;
 export const pluginRunsMax = 50;
 export const pluginScheduleApprovalsPageMax = 10;
 export const PluginResourceCategorySchema = z.enum([
@@ -71,10 +72,10 @@ export const PluginChangeSchema = z.object({
   dataPluginIds: z.array(z.string().min(1).max(200)).max(500).optional(),
 });
 export type PluginChange = z.infer<typeof PluginChangeSchema>;
-/** One page of a plugin's tools, skills or versions after the detail's first few. */
+/** One page of a plugin's skills or versions after the detail's first few. */
 export const pluginDetailPageMax = 50;
-/** How many tools, skills and versions the detail carries; the rest page. */
-export const pluginDetailPreview = { tools: 8, skills: 5, versions: 5 } as const;
+/** How many skills and versions the detail carries; the rest page. */
+export const pluginDetailPreview = { skills: 5, versions: 5 } as const;
 /** The most bytes of a declared icon the Host reads. */
 export const pluginIconMaxBytes = 32 * 1_024;
 /** The most bytes of an icon the Host serves, after drawing it as a small WebP. */
@@ -83,18 +84,18 @@ export const pluginIconImageMaxBytes = 24 * 1_024;
 export const pluginIconsMaxRefs = 30;
 
 const text = (max: number) => z.string().max(max);
-export { PluginIdSchema };
+export { PluginIconRefSchema, PluginIdSchema };
 const name = z.string().min(1).max(240);
 const idempotencyKey = z.string().trim().min(1).max(255);
 const json = z.json();
 const jsonObject = z.record(z.string(), z.json());
 
-/** The person's switch on a plugin for agents: Off, or All (the grant and the mode decide). */
-export const PluginAccessSchema = z.enum(["all", "off"]);
-export type PluginAccess = z.infer<typeof PluginAccessSchema>;
+/** Who wrote one version of a plugin. */
 export const PluginAuthorSchema = z.enum(["catalog", "agent"]);
 export type PluginAuthor = z.infer<typeof PluginAuthorSchema>;
 export const PluginScopeSchema = z.enum(["app", "user"]);
+export const PluginPlatformSchema = z.enum(["macos", "windows", "linux"]);
+export type PluginPlatform = z.infer<typeof PluginPlatformSchema>;
 
 /**
  * The plugin engine starts on demand. `idle` costs nothing and starts on the
@@ -114,151 +115,170 @@ export const PluginEngineStateViewSchema = z.object({
 });
 export type PluginEngineStateView = z.infer<typeof PluginEngineStateViewSchema>;
 
-/**
- * One declared plugin icon, served through `plugins.icons.get`. Clients never load a plugin icon
- * from anywhere else, and keep what they read for a ref: a declaration names an icon once.
- */
-export const PluginIconRefSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 /** An icon as the Host draws it: a small WebP, never a plugin's own SVG or raster. */
 export const PluginIconImageSchema = z
   .string()
   .max(64 + Math.ceil(pluginIconImageMaxBytes / 3) * 4)
   .regex(/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/u);
-/** What Hosts before `iconRef` sent as an icon. Apps still read it; this Host sends null. */
-const legacyPluginIcon = z
-  .string()
-  .max(8_192)
-  .regex(/^(?:https:\/\/\S+|data:image\/(?:svg\+xml|png|webp|jpeg);base64,[A-Za-z0-9+/]*={0,2})$/u)
-  .nullable();
-/** A plugin's icon, drawn on a light tile in both themes; null when it has none. An older Host omits it. */
-const pluginIconRef = PluginIconRefSchema.nullable().optional();
+/** Drawn on a light tile in both themes; null when it has none. See `plugins.icons.get`. */
+const iconRef = PluginIconRefSchema.nullable();
 
 /**
- * `needs-account`: a required link is missing or an existing link needs review.
- * `not-built`: no version is active, usually because its build failed.
+ * How an account a plugin asks for stands. `consent-needs-review`: what the plugin asks changed
+ * since the person linked it.
  */
-export const PluginStatusSchema = z.enum(["ready", "needs-account", "not-built"]);
-export type PluginStatus = z.infer<typeof PluginStatusSchema>;
-
 export const PluginAccountReadinessSchema = z.enum([
   "required-but-missing",
   "consent-needs-review",
   "usable",
 ]);
 
-/**
- * A plugin's server part as its lists show it: where it runs and whether it is running. `offline`:
- * its computer is not connected.
- */
-export const PluginServerSummaryViewSchema = z.object({
-  // Kept for 0.1.998: mobile requires computerId and state, plus desiredState and lastError on detail.
-  computerId: RunnerIdSchema.nullable(),
+/** A plugin on one computer. */
+export const PluginInstallationViewSchema = z.object({
+  deviceId: DeviceIdSchema,
+  /** The computer's own name. */
+  name,
+  version: z.number().int().positive(),
+  /** `offline`: that computer is not connected. An `app` that is on is `running` between calls too. */
   state: AppStateSchema,
+  desiredState: z.enum(["running", "stopped"]),
+  /** Why it failed or needs repair. */
+  lastError: text(2_000).nullable(),
   /**
-   * Whether the server can run on several computers at once, and each computer it is on. A Home
-   * from before `plugin-installations-v1` sends neither, and reads as on no computer the app can
-   * manage until it updates.
+   * The version chosen for the plugin, later or earlier, when this computer could not take it, and
+   * why, for a person to read. `version` goes on working there. It is tried again by itself.
    */
-  multiple: z.boolean().default(false),
-  installations: z
-    .array(
-      z.object({
-        deviceId: DeviceIdSchema,
-        state: AppStateSchema,
-        desiredState: z.enum(["running", "stopped"]),
-        lastError: z.string().nullable(),
-        version: z.number().int().positive(),
-      }),
-    )
-    .default([]),
+  refusal: z.object({ version: z.number().int().positive(), reason: text(2_000) }).nullable(),
+  /**
+   * Each macOS permission the plugin's own app asks for, and what the app last said of it on that
+   * Mac: `requestable`, so off, until it said anything there, and `unknown` while a Mac that never
+   * said is offline. Empty for a plugin that asks for none.
+   */
+  permissions: z
+    .array(z.object({ permission: MacPluginPermissionSchema, state: DevicePermissionStateSchema }))
+    .max(16),
+  /** The chat channel that runs through it here, such as `imessage`, and ends when it is removed. */
+  channel: z.string().min(1).max(64).nullable(),
 });
-export type PluginServerSummaryView = z.infer<typeof PluginServerSummaryViewSchema>;
+export type PluginInstallationView = z.infer<typeof PluginInstallationViewSchema>;
 
+/** What a plugin runs on a computer; a plugin without one runs in the Home. */
+export const PluginServerViewSchema = z.object({
+  /**
+   * `start`: the Home starts a program that serves a page or MCP on a port. `launch`: the Home
+   * launches an MCP server over stdio. `attach`: an MCP server already running at an address.
+   * `app`: a signed Mac app from the catalog, open only while it is used; it has no Start or Stop.
+   */
+  kind: z.enum(["start", "launch", "attach", "app"]),
+  /** The Mac app an `app` is, as macOS lists it; null for every other kind. */
+  app: MacPluginAppSchema.nullable(),
+  /** The systems it runs on; null when it does not say. */
+  platforms: z.array(PluginPlatformSchema).nullable(),
+  /** Whether it can be on several computers at once. */
+  multiple: z.boolean(),
+  installations: z.array(PluginInstallationViewSchema),
+  /** Declared secrets, which `plugins.server.secrets.list` reads and the person sets. */
+  secretCount: z.number().int().nonnegative(),
+});
+export type PluginServerView = z.infer<typeof PluginServerViewSchema>;
+
+/** Where a plugin came from. Somebody may have changed it since, which `author` says. */
+export const PluginOriginViewSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("catalog"), catalogId: name }),
+  /** Made from an address: an MCP server, an OpenAPI document or a GraphQL API. */
+  z.object({ kind: z.enum(["mcp", "openapi", "graphql"]), url: z.string().max(2_048).nullable() }),
+  z.object({ kind: z.literal("agent") }),
+]);
+export type PluginOriginView = z.infer<typeof PluginOriginViewSchema>;
+
+/**
+ * How a plugin from the catalog stands with its newest release there. `current`: it has it, or gets
+ * it by itself. `available`: somebody changed this plugin or went back to an older version, so it
+ * waits for the person. `sign-in`: the release needs an account linked again; the version it has
+ * keeps working until the person takes it. `plugins.update` takes a waiting one. `failed`: the
+ * release does not build, and the version it has keeps working. What one computer could not take is
+ * that installation's `refusal`.
+ */
+export const PluginUpdateStateSchema = z.enum(["current", "available", "sign-in", "failed"]);
+export type PluginUpdateState = z.infer<typeof PluginUpdateStateSchema>;
+
+/** One account a plugin asks for, and whether it has one it may use. */
+export const PluginAccountNeedViewSchema = z.object({
+  requirement: name,
+  scope: PluginScopeSchema,
+  providerName: name,
+  readiness: PluginAccountReadinessSchema,
+});
+export type PluginAccountNeedView = z.infer<typeof PluginAccountNeedViewSchema>;
+
+/**
+ * A plugin as every list shows it and as its page begins. All of it is the Home's own record, read
+ * without the plugin engine, so a list never waits for the engine and never starts it.
+ */
 export const PluginSummaryViewSchema = z.object({
   id: PluginIdSchema,
   name,
+  /** What agents type after `tools.`; its icon's name where it has no image. */
   slug: name,
-  icon: legacyPluginIcon,
-  iconRef: pluginIconRef,
+  description: text(1_000).nullable(),
+  iconRef,
+  origin: PluginOriginViewSchema,
+  /** Who wrote the version it runs. */
   author: PluginAuthorSchema,
-  access: PluginAccessSchema,
-  activeVersion: name.nullable(),
-  status: PluginStatusSchema,
-  accountReadiness: PluginAccountReadinessSchema.optional(),
-  accountAccess: PluginAccountAccessViewSchema.optional(),
-  /** Account requirements, and how many of them have at least one linked account. */
-  accounts: z.object({
-    required: z.number().int().nonnegative(),
-    linked: z.number().int().nonnegative(),
-    users: z
-      .array(z.object({ id: name, label: text(240), identity: text(240).optional() }))
-      .optional(),
-  }),
-  /** The active version, as `plugins.version.activate` names it; null while none is active. */
+  /** The version that works, as `plugins.version.activate` names it; null while none has built. */
   version: z.number().int().positive().nullable(),
+  /**
+   * The version it was last put on, by an update or by the person. A computer that is away, or that
+   * refused it, goes on with the one it has, so `version` may still be another.
+   */
+  chosenVersion: z.number().int().positive().nullable(),
+  /**
+   * What agents may do with it now: the one answer everywhere it works, or null where its computers
+   * or accounts differ.
+   */
+  decision: AccessDecisionSchema.nullable(),
+  /** The accounts it asks for. */
+  accounts: z.array(PluginAccountNeedViewSchema).max(50),
+  /** What it runs on a computer; null when the Home runs it. */
+  server: PluginServerViewSchema.nullable(),
+  /** Null for a plugin the catalog does not update. */
+  update: PluginUpdateStateSchema.nullable(),
   /** Whether its active version serves a page, opened through `plugins.page.view`. */
   hasPage: z.boolean(),
+  /** Whether anyone with a link may open its page now. */
+  shared: z.boolean(),
   /** The task that published it; null when the person did or that task is gone. */
   taskId: ThreadIdSchema.nullable(),
-  /** Its server part; null when it has none. */
-  server: PluginServerSummaryViewSchema.nullable(),
-  /** Whether anyone with a link may open its page now. Absent from a Home before it said. */
-  shared: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
 });
 export type PluginSummaryView = z.infer<typeof PluginSummaryViewSchema>;
 
-export const pluginLocalToolsMax = 100;
 /**
- * A device data app or local server agents reach as `tools.<name>` beside plugins, as the
- * installed list shows it, with tool counts. Device permissions and secrets stay on the
- * device screens.
+ * The mark a plugin wears where it has no image of its own, as `integrationMark` names it. Every
+ * screen that shows a plugin asks this, so it looks the same on each.
  */
-export const PluginLocalToolSummaryViewSchema = z.object({
-  /** `app_device_…` or `app_server_…`; the key `plugins.access.set` takes. */
-  id: PluginIdSchema,
-  /** The plugin a Runner provider belongs to. */
-  pluginId: PluginIdSchema.optional(),
-  kind: z.enum(["device-app", "local-server"]),
-  /** What agents type after `tools.`: the Host's collision-safe name, never derived here. */
-  name,
-  title: name,
-  /** Where it runs; null while a local server has no computer. */
-  computer: z.object({ id: name, name }).nullable(),
-  /** The Host's sentence when agents can't reach it now. */
-  unavailable: text(1_000).nullable(),
-  waitingForLaunchApproval: z.literal(true).optional(),
-  toolCount: z.number().int().nonnegative(),
-  readOnlyToolCount: z.number().int().nonnegative(),
-  access: PluginAccessSchema,
-});
-export type PluginLocalToolSummaryView = z.infer<typeof PluginLocalToolSummaryViewSchema>;
-/** One local tool with its tools, for its own page. */
-export const PluginLocalToolViewSchema = PluginLocalToolSummaryViewSchema.extend({
-  tools: z.array(z.object({ name, readOnly: z.boolean() })).max(pluginToolsMax),
-});
-export type PluginLocalToolView = z.infer<typeof PluginLocalToolViewSchema>;
+export function pluginMark({ origin, slug }: Pick<PluginSummaryView, "origin" | "slug">): string {
+  return origin.kind === "catalog" ? origin.catalogId : slug;
+}
 
 const pageCursor = z.string().min(1).max(2_048);
-/** Which installed plugins a list shows: those with a page (the Apps page), by name, or one by ID. */
+/**
+ * Which installed plugins a list shows: those with a page (the Apps page), those on one computer, by
+ * name, or one by ID.
+ */
 export const PluginsInstalledFilterSchema = z.strictObject({
-  /** Fetch user links for explicit account selection, even if the engine is idle. */
-  includeAccounts: z.boolean().optional(),
   hasPage: z.boolean().optional(),
+  deviceId: DeviceIdSchema.optional(),
   query: z.string().trim().min(1).max(200).optional(),
   pluginId: PluginIdSchema.optional(),
 });
 export type PluginsInstalledFilter = z.infer<typeof PluginsInstalledFilterSchema>;
 export const PluginsInstalledViewSchema = z.object({
+  /** Why plugins the Home runs itself can't work here, when they can't. The list never waits for it. */
   engine: PluginEngineStateViewSchema,
-  /**
-   * The first page, those needing the person first. Null until the engine is ready: local tools
-   * never wait for it, and `host.plugins-changed` says when to read again.
-   */
-  plugins: z.array(PluginSummaryViewSchema).max(pluginsInstalledPageMax).nullable(),
+  plugins: z.array(PluginSummaryViewSchema).max(pluginsInstalledPageMax),
   /** `plugins.installed.page` continues from here; null on the last page. */
   cursor: pageCursor.nullable(),
-  local: z.array(PluginLocalToolSummaryViewSchema).max(pluginLocalToolsMax),
 });
 export type PluginsInstalledView = z.infer<typeof PluginsInstalledViewSchema>;
 
@@ -319,7 +339,7 @@ export const PluginSignInViewSchema = z.object({
 export type PluginSignInView = z.infer<typeof PluginSignInViewSchema>;
 
 export const PluginRequirementViewSchema = z.object({
-  readiness: PluginAccountReadinessSchema.optional(),
+  readiness: PluginAccountReadinessSchema,
   name,
   scope: PluginScopeSchema,
   provider: name,
@@ -339,12 +359,6 @@ export const PluginRequirementViewSchema = z.object({
 });
 export type PluginRequirementView = z.infer<typeof PluginRequirementViewSchema>;
 
-export const PluginToolViewSchema = z.object({
-  name,
-  description: text(2_000),
-  readOnly: z.boolean(),
-});
-export type PluginToolView = z.infer<typeof PluginToolViewSchema>;
 export const PluginSkillViewSchema = z.object({ name, description: text(2_000) });
 export type PluginSkillView = z.infer<typeof PluginSkillViewSchema>;
 export const PluginVersionViewSchema = z.object({
@@ -397,38 +411,19 @@ export const PluginWebhookViewSchema = z.object({
 });
 export type PluginWebhookView = z.infer<typeof PluginWebhookViewSchema>;
 
-/** A plugin's server part on its own screen. */
-export const PluginServerViewSchema = PluginServerSummaryViewSchema.extend({
-  /**
-   * `start`: the Home starts a program that serves a page or MCP on a port. `launch`: the Home
-   * launches an MCP server over stdio. `attach`: an MCP server already running at an address.
-   */
-  kind: z.enum(["start", "launch", "attach"]),
-  desiredState: z.enum(["running", "stopped"]),
-  lastError: text(2_000).nullable(),
-  /** Declared secrets, which `plugins.server.secrets.list` reads and the person sets. */
-  secretCount: z.number().int().nonnegative(),
-});
-export type PluginServerView = z.infer<typeof PluginServerViewSchema>;
-
 /** A declared server secret: its name and label and whether a value is stored, never the value. */
 export const PluginServerSecretViewSchema = LocalMcpSecretViewSchema.extend({
   stored: z.boolean(),
 });
 export type PluginServerSecretView = z.infer<typeof PluginServerSecretViewSchema>;
 
+/** One plugin with everything its page shows, in one read. */
 export const InstalledPluginViewSchema = z.object({
   plugin: PluginSummaryViewSchema,
-  /** This Home accepts expectedAccountAccess when replacing the selection shown here. */
-  checksAccountAccess: z.boolean().optional(),
+  /** Its rules, where it works, and the tools they can name. `access.set` changes them. */
+  access: AccessPluginViewSchema,
   requirements: z.array(PluginRequirementViewSchema).max(50),
   importWarnings: z.array(text(1_000)).optional(),
-  /**
-   * The first tools by name, null until every required account is linked: a plugin lists its
-   * tools with its accounts. `plugins.tools.list` pages all of them.
-   */
-  tools: z.array(PluginToolViewSchema).max(pluginDetailPreview.tools).nullable(),
-  toolCount: z.number().int().nonnegative(),
   /** The first skills by name; `plugins.skills.list` pages all of them. */
   skills: z.array(PluginSkillViewSchema).max(pluginDetailPreview.skills).nullable(),
   skillCount: z.number().int().nonnegative(),
@@ -450,8 +445,6 @@ export const InstalledPluginViewSchema = z.object({
       unavailable: text(500).nullable(),
     })
     .nullable(),
-  /** Its server part with what the person reads of it; null when it has none. */
-  server: PluginServerViewSchema.nullable(),
   /** Who other than the person may open its page; null when it has no page. Links are the person's alone. */
   share: AppAccessViewSchema.nullable(),
   /** Its copy in Opensteer's cloud; null when it was never published there. */
@@ -463,14 +456,23 @@ export const PluginCatalogEntryViewSchema = z.object({
   id: name,
   name,
   description: text(1_000),
-  icon: legacyPluginIcon,
-  iconRef: pluginIconRef,
+  iconRef,
   /** How an account is connected: an API key or a sign-in. */
   auth: z
     .array(z.object({ method: name, kind: z.enum(["secrets", "oauth2"]), label: text(240) }))
     .max(8),
-  /** Whether this exact catalog entry is installed on this Home. Older Hosts omit it. */
-  installed: z.boolean().optional(),
+  /** What a plugin that runs on a computer needs there; null for one the Home runs itself. */
+  runsOn: z
+    .object({
+      platforms: z.array(PluginPlatformSchema).min(1),
+      minimumOS: text(32),
+      /** What it needs the person's OK for in macOS. */
+      permissions: z.array(MacPluginPermissionSchema).max(16),
+      downloadBytes: z.number().int().positive(),
+    })
+    .nullable(),
+  /** The plugin this entry is installed as; null while it is not. */
+  pluginId: PluginIdSchema.nullable(),
 });
 export type PluginCatalogEntryView = z.infer<typeof PluginCatalogEntryViewSchema>;
 export const PluginCatalogPageViewSchema = z.object({
@@ -479,10 +481,10 @@ export const PluginCatalogPageViewSchema = z.object({
   cursor: z.string().max(2_048).nullable(),
   /**
    * Whether the Host could read the catalog. `unavailable`: it can't be reached
-   * right now, `items` holds only the Home's own defaults the person does not
-   * have, and asking again later may list it. An older Host omits it.
+   * right now, `items` holds only the plugins the Home carries itself, and
+   * asking again later may list it.
    */
-  catalog: z.enum(["listed", "unavailable"]).optional(),
+  catalog: z.enum(["listed", "unavailable"]),
 });
 export type PluginCatalogPageView = z.infer<typeof PluginCatalogPageViewSchema>;
 export const PluginCatalogPageInputSchema = z.strictObject({
@@ -531,7 +533,7 @@ export const PluginAccountReviewViewSchema = z.object({
     id: PluginIdSchema,
     name,
     author: PluginAuthorSchema,
-    iconRef: pluginIconRef.optional(),
+    iconRef,
   }),
   requirement: PluginRequirementViewSchema.omit({ consent: true, links: true, readiness: true }),
   consent: PluginConsentViewSchema,
@@ -550,7 +552,7 @@ export const PluginAccountReviewViewSchema = z.object({
   accounts: z.array(ConnectedAccountViewSchema).max(100),
   linked: z.array(name).max(50),
   /** Of those linked, the ones to review again because the plugin changed what it asks for. */
-  stale: z.array(name).max(50).optional(),
+  stale: z.array(name).max(50),
 });
 export type PluginAccountReviewView = z.infer<typeof PluginAccountReviewViewSchema>;
 
@@ -642,22 +644,28 @@ export const pluginReads = {
     input: z.strictObject({
       pluginId: PluginIdSchema,
       version: z.number().int().positive().optional(),
+      /**
+       * The computer whose installation answers, at the version there. Needed for a plugin that is on
+       * several: without it the call is refused with their names.
+       */
+      deviceId: DeviceIdSchema.optional(),
       tool: z.string().min(1).max(240),
       input: jsonObject,
       idempotencyKey,
       /**
        * Call it only if it is a read tool (`readOnly`, an MCP tool's `readOnlyHint`) of a plugin
-       * that is on: any other is `refused` before it runs, with code `not_read_only`, or
-       * `plugin_off` for a plugin that is Off. A phone layout's sidebar asks this.
+       * that is on: any other is `refused` before it runs, with code `not_read_only`,
+       * `plugin_off` for a plugin that is not set to Allow, or `tool_off` for a tool the person
+       * does not allow. Nobody acts in such a call, so the plugin's limits hold and nothing it
+       * calls in turn may write. A phone layout's sidebar asks this.
        */
       readOnly: z.literal(true).optional(),
     }),
-    /**
-     * The version that answered, and the call's result: the Host always answers
-     * `PluginCallResultSchema` here. The wire still declares any JSON, as the apps inside the
-     * window read it; narrowing it waits for the next API version.
-     */
-    output: z.object({ version: z.number().int().positive(), result: json }),
+    /** The version that answered, and the call's result. */
+    output: z.object({
+      version: z.number().int().positive(),
+      result: PluginCallResultSchema,
+    }),
   },
   "plugins.page.view": {
     input: z.strictObject({
@@ -688,11 +696,6 @@ export const pluginReads = {
     input: z.strictObject({ pluginId: PluginIdSchema }),
     output: InstalledPluginViewSchema,
   },
-  /** A device data app's tools, as Devices shows it, by its device provider ID. */
-  "devices.data-tools.get": {
-    input: z.strictObject({ id: PluginIdSchema }),
-    output: PluginLocalToolViewSchema,
-  },
   /** The cloud copy's recent logs. */
   "plugins.hosted.logs": {
     input: z.strictObject({ pluginId: PluginIdSchema }),
@@ -708,13 +711,6 @@ export const pluginReads = {
     input: z.strictObject({ pluginId: PluginIdSchema, deviceId: DeviceIdSchema.optional() }),
     output: z.object({
       secrets: z.array(PluginServerSecretViewSchema).max(localMcpMaxSecrets),
-    }),
-  },
-  "plugins.tools.list": {
-    input: z.strictObject({ pluginId: PluginIdSchema, cursor: pageCursor.optional() }),
-    output: z.object({
-      tools: z.array(PluginToolViewSchema).max(pluginDetailPageMax),
-      cursor: pageCursor.nullable(),
     }),
   },
   "plugins.skills.list": {
@@ -754,10 +750,10 @@ export const pluginReads = {
     input: z.strictObject({}),
     output: z.object({
       accounts: z.array(PluginAccountViewSchema).max(500),
-      /** The person's own sign-in apps, one per service. Absent from an older Host, with `signIns`. */
-      ownApps: z.array(PluginOwnAppViewSchema).max(100).optional(),
+      /** The person's own sign-in apps, one per service. */
+      ownApps: z.array(PluginOwnAppViewSchema).max(100),
       /** The services installed plugins sign in to that take an app of the person's own. */
-      signIns: z.array(PluginSignInViewSchema).max(500).optional(),
+      signIns: z.array(PluginSignInViewSchema).max(500),
     }),
   },
   "plugins.account.review": {
@@ -825,10 +821,7 @@ const pluginPublishParts = z
         z.strictObject({
           ...serverPlacement,
           kind: z.literal("launch"),
-          platforms: z
-            .array(z.enum(["macos", "windows", "linux"]))
-            .min(1)
-            .optional(),
+          platforms: z.array(PluginPlatformSchema).min(1).optional(),
           source: pluginSourcePath.optional(),
           launch: LocalMcpLaunchSchema.options[0]
             .omit({ pluginId: true, packageDigest: true, type: true })
@@ -837,10 +830,7 @@ const pluginPublishParts = z
         z.strictObject({
           ...serverPlacement,
           kind: z.literal("attach"),
-          platforms: z
-            .array(z.enum(["macos", "windows", "linux"]))
-            .min(1)
-            .optional(),
+          platforms: z.array(PluginPlatformSchema).min(1).optional(),
           url: LocalMcpLaunchSchema.options[1].shape.url,
         }),
       ])
@@ -850,29 +840,10 @@ const pluginPublishParts = z
     message: "Choose at least one part to publish.",
   });
 
+/** The whole grant, as it is sent: one that leaves a list out gives what that means. */
 const pluginConnection = z.strictObject({
   grant: AgentGrantSchema,
   accessMode: ThreadAccessModeSchema,
-  resetPluginAccounts: ResetPluginAccountsSchema.optional(),
-});
-
-// Turning a plugin on or off leaves its accounts alone. Replacing the selection
-// from an agent requires the complete selection it saw on the plugin detail.
-export const PluginAccessSwitchSchema = z.strictObject({
-  type: z.literal("plugins.access.set"),
-  idempotencyKey,
-  pluginId: PluginIdSchema,
-  access: PluginAccessSchema,
-});
-export const PluginAccountEditSchema = PluginAccessSwitchSchema.extend({
-  pluginId: PluginIdSchema.refine(
-    (id) => !id.startsWith("app_server_") && !id.startsWith("app_device_"),
-    "Use the plugin ID from its details.",
-  ),
-  accountAccess: PluginAccountAccessSchema.nullable(),
-  expectedAccountAccess: PluginAccountAccessSchema.nullable().describe(
-    "Copy accountAccess from plugin details (discover for a connected agent), including null for all. Preserve other entries in the replacement.",
-  ),
 });
 
 export const PluginCommandSchema = z.discriminatedUnion("type", [
@@ -895,7 +866,12 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("plugins.install"),
     idempotencyKey,
     source: PluginInstallSourceSchema,
+    deviceId: DeviceIdSchema.optional().describe(
+      "The computer a catalog plugin with runsOn goes on. Left out, the only one it can.",
+    ),
   }),
+  /** Takes the catalog's newest release, over a changed version or one held for a sign-in. */
+  z.strictObject({ type: z.literal("plugins.update"), idempotencyKey, pluginId: PluginIdSchema }),
   z.strictObject({
     type: z.literal("plugins.version.activate"),
     idempotencyKey,
@@ -1048,11 +1024,6 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     idempotencyKey,
     pluginId: PluginIdSchema,
   }),
-  // Older personal clients don't send a precondition.
-  PluginAccessSwitchSchema.extend({
-    accountAccess: PluginAccountEditSchema.shape.accountAccess.optional(),
-    expectedAccountAccess: PluginAccountEditSchema.shape.expectedAccountAccess.optional(),
-  }),
   /** Saves an API key as a connected account and, with `link`, links it as reviewed. */
   z.strictObject({
     type: z.literal("plugins.account.create"),
@@ -1152,6 +1123,7 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
       z.object({ status: z.literal("build-error"), message: text(4_000) }),
     ]),
   }),
+  z.object({ type: z.literal("plugins.update"), version: z.number().int().positive() }),
   z.object({ type: z.literal("plugins.version.activate") }),
   z.object({ type: z.literal("plugins.connection.set") }),
   z.object({ type: z.literal("plugins.remove") }),
@@ -1219,11 +1191,6 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("plugins.hosted.cancel") }),
   z.object({ type: z.literal("plugins.hosted.remove") }),
-  z.object({
-    type: z.literal("plugins.access.set"),
-    access: PluginAccessSchema,
-    accountAccess: PluginAccountAccessViewSchema.nullable().optional(),
-  }),
   z.object({ type: z.literal("plugins.account.create"), account: ConnectedAccountViewSchema }),
   z.object({ type: z.literal("plugins.account.update") }),
   z.object({ type: z.literal("plugins.account.remove") }),

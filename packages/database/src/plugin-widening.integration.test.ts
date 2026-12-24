@@ -1,3 +1,4 @@
+import { savePluginRule } from "./plugin-agent-store.test-support.js";
 import { randomUUID } from "node:crypto";
 import { type AgentGrant } from "@opensteer/core";
 import { sql } from "kysely";
@@ -6,6 +7,9 @@ import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
+import { admitCommand } from "./resource-access.js";
+import type { AccessChange } from "@opensteer/protocol";
+import { accessRuleChange } from "./access-rule-store.js";
 import { setPluginRule } from "./plugin-rule-store.js";
 import { PluginStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
@@ -37,7 +41,6 @@ async function seedPlugin(
     callerKey: originConnectionId ? `connection:${originConnectionId}` : "person",
     publishKey,
     originConnectionId,
-    source: { origin: "files" },
   });
   if (reserved.kind !== "reserved") throw new Error("Expected reserved plugin");
   await commitPersonalMutation(database, (tx) =>
@@ -86,7 +89,30 @@ const everything: AgentGrant = { scope: "everything" };
 const tasksOnly: AgentGrant = { scope: "selected", tasks: true, resources: [] };
 const nothing: AgentGrant = { scope: "selected", tasks: false, resources: [] };
 
-it("keeps newer rules on a legacy round trip and compares revisions and inherited accounts before widening", async () => {
+it("checks limits saved after admission, including a different connection's exception", async () => {
+  const pluginId = await seedPlugin(db);
+  const connections = new AgentConnectionStore(db);
+  const agent = await createConnectedAgent(connections, "Installer", everything);
+  const command = { type: "plugins.remove", pluginId, idempotencyKey: randomUUID() } as const;
+  const check = () =>
+    admitCommand(db, {
+      ownerUserId: owner,
+      subject: { kind: "connection", agentConnectionId: agent.id },
+      command,
+    });
+  await expect(check()).resolves.toMatchObject({ answer: "now" });
+  await savePluginRule(db, owner, pluginId, "refuse");
+  await expect(check()).resolves.toMatchObject({ answer: "ask" });
+  await savePluginRule(db, owner, pluginId, "allow");
+  await expect(check()).resolves.toMatchObject({ answer: "now" });
+  await createConnectedAgent(connections, "Reader", {
+    ...nothing,
+    resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
+  });
+  await expect(check()).resolves.toMatchObject({ answer: "ask" });
+});
+
+it("keeps named tools when editing another account and compares revisions before widening", async () => {
   const pluginId = await seedPlugin(db);
   const settings = new PluginAgentStore(db);
   const writer = { ownerUserId: owner };
@@ -123,18 +149,14 @@ it("keeps newer rules on a legacy round trip and compares revisions and inherite
   expect(await save("allow", "1")).toMatchObject({ outcome: "conflict" });
   const read = async () =>
     (await settings.settings(owner)).find((row) => row.pluginId === pluginId)!;
-  const old = await read();
-  await settings.setAccess(owner, pluginId, old.access, old.accountAccess);
+  expect(await save("ask", "2")).toMatchObject({ revision: "2" });
   expect(await read()).toMatchObject({
     decision: "ask",
     revision: 2,
     accountRules: [{ accountId, decision: "allow", tools }],
   });
   expect(await save("allow", "2")).toMatchObject({ decision: "allow", revision: "3" });
-  await settings.setAccess(owner, pluginId, "all", [
-    { accountId, access: "read" },
-    { accountId: "acc_other", access: "read" },
-  ]);
+  await savePluginRule(db, owner, pluginId, "allow", "acc_other", { kind: "readOnly" });
   expect((await read()).accountRules).toContainEqual({ accountId, decision: "allow", tools });
 });
 
@@ -143,8 +165,8 @@ it.each(["ask", "allow"] as const)(
   async (rule) => {
     const pluginId = await seedPlugin(db);
     const settings = new PluginAgentStore(db);
-    await settings.setAccess(owner, pluginId, "all", [{ accountId: "acc_stored", access: "read" }]);
-    await settings.setAccess(owner, pluginId, "off");
+    await savePluginRule(db, owner, pluginId, "allow", "acc_stored", { kind: "readOnly" });
+    await savePluginRule(db, owner, pluginId, "refuse");
     await setPluginRule(
       db,
       {
@@ -171,24 +193,92 @@ it.each(["ask", "allow"] as const)(
   },
 );
 
+it("tells what a change of a plugin's rule gives by the comparison that saves it", async () => {
+  const pluginId = await seedPlugin(db);
+  const work = { kind: "account", accountId: "acc_work" } as const;
+  const other = { kind: "account", accountId: "acc_other" } as const;
+  const every = { kind: "plugin" } as const;
+  const only = (name: string) => ({ kind: "selected" as const, names: [name] });
+  type Change = Extract<AccessChange, { kind: "plugin" }>;
+  const changes: [
+    Pick<Change, "source"> & Partial<Pick<Change, "rule" | "tools">>,
+    gives: boolean,
+    differs?: false,
+  ][] = [
+    [{ source: every, rule: "ask" }, false],
+    [{ source: work, rule: "allow" }, true],
+    [{ source: work, rule: "refuse" }, false],
+    [{ source: work, rule: "allow", tools: only("list") }, true],
+    // Another tool instead of the one before gives and takes.
+    [{ source: work, tools: only("read") }, true],
+    [{ source: work, tools: { kind: "readOnly" } }, true],
+    [{ source: every, rule: "refuse" }, false],
+    // It counts once the plugin is on again.
+    [{ source: work, tools: { kind: "all" } }, true, false],
+    [{ source: other, rule: "allow" }, true],
+  ];
+  for (const [sent, gives, differs = true] of changes) {
+    const change: AccessChange = { kind: "plugin", pluginId, ...sent };
+    const said = JSON.stringify(sent);
+    const found = await accessRuleChange(db, owner, change);
+    expect(found?.gives, said).toBe(gives);
+    expect(JSON.stringify(found?.before) !== JSON.stringify(found?.after), said).toBe(differs);
+    const faces: string[] = [];
+    await setPluginRule(
+      db,
+      { type: "access.set", idempotencyKey: randomUUID(), change },
+      { ownerUserId: owner, identity: { face: async (_, { face }) => void faces.push(face) } },
+    );
+    expect(faces, said).toEqual([gives ? "approve" : "narrow"]);
+  }
+  // A limit that goes while the plugin or an account is turned off is gone once it is on again. This
+  // plugin runs on no computer.
+  const bare = await seedPlugin(db, "Without a computer");
+  for (const source of [every, work]) {
+    await savePluginRule(db, owner, bare, "allow", undefined, { kind: "readOnly" });
+    const off = { kind: "plugin", pluginId: bare, source, rule: "refuse" } as const;
+    expect((await accessRuleChange(db, owner, off))?.gives).toBe(false);
+    expect(
+      (await accessRuleChange(db, owner, { ...off, tools: { kind: "all" } }))?.gives,
+      source.kind,
+    ).toBe(true);
+  }
+  // An account that chooses no tools itself gets the plugin's, and what is off stays off beside it.
+  const inherit = async (sent: Pick<Change, "source" | "rule">) =>
+    accessRuleChange(db, owner, { kind: "plugin", pluginId, ...sent });
+  await savePluginRule(db, owner, pluginId, "refuse", undefined, { kind: "readOnly" });
+  const later = { kind: "account", accountId: "acc_later" } as const;
+  const thing = (source: Change["source"]) => ({ kind: "plugin", pluginId, source }) as const;
+  const lifted = await inherit({ source: later, rule: "allow" });
+  for (const [source, decision, ...tools] of [
+    [later, "allow", { kind: "readOnly" }],
+    // So the plugin asks, where it did not even do that.
+    [every, "ask", { kind: "readOnly" }],
+    [work, "refuse"],
+    [other, "refuse"],
+  ] as const)
+    expect(lifted?.after).toContainEqual({ thing: thing(source), decision, tools });
+  const kept = await inherit({ source: later, rule: "refuse" });
+  expect(kept?.after).toEqual(kept?.before);
+});
+
 it("compares the reviewed plugin accounts under the same lock as the write", async () => {
+  const pluginId = await seedPlugin(db);
   const settings = new PluginAgentStore(db);
-  const personal = { accountId: "acc_personal", access: "read-write" as const };
-  const work = { accountId: "acc_work", access: "read-write" as const };
-  const initial = [personal, work];
-  const changed = [personal, { ...work, access: "read" as const }];
-  await settings.setAccess(owner, "mail", "all", initial, null);
-  await settings.setAccess(owner, "mail", "all", changed, initial);
-  await expect(settings.setAccess(owner, "mail", "all", [], initial)).rejects.toMatchObject({
-    code: "conflict",
-  });
+  const save = (rule: "allow" | "refuse", revision?: string) =>
+    savePluginRule(db, owner, pluginId, rule, "acc_work", { kind: "readOnly" }, revision);
+  const initial = await save("allow");
+  const changed = await save("refuse", initial.result.revision!);
+  expect(changed.result.outcome).toBe("saved");
+  expect((await save("allow", initial.result.revision!)).result.outcome).toBe("conflict");
   expect(await settings.settings(owner)).toContainEqual(
-    expect.objectContaining({ pluginId: "mail", accountAccess: changed }),
+    expect.objectContaining({
+      pluginId,
+      accountRules: [{ accountId: "acc_work", decision: "refuse", tools: { kind: "readOnly" } }],
+    }),
   );
-  await settings.setAccess(owner, "mail", "off");
-  await expect(settings.setAccess(owner, "mail", "all", [], changed)).rejects.toMatchObject({
-    code: "conflict",
-  });
+  await savePluginRule(db, owner, pluginId, "refuse");
+  expect((await save("allow", changed.result.revision!)).result.outcome).toBe("conflict");
 });
 
 it("creating or widening a plugin connection asks; narrowing, rebinding unchanged, and removing never do", async () => {
@@ -395,6 +485,84 @@ it("counts effective authority through the parent chain and losing a parent as w
   ).rejects.toMatchObject({ code: "forbidden" });
 });
 
+it("tells what an ask would change by the comparison that decides it", async () => {
+  const connections = new AgentConnectionStore(db);
+  const agent = await createConnectedAgent(connections, "Agent", everything);
+  const pluginId = await seedPlugin(db, "Compared binding", agent.id);
+  const connection = { grant: everything, accessMode: "full-access" } as const;
+  const change = (agentId?: string) =>
+    connections.pluginConnectionChange({ userId: owner, pluginId, connection, agentId });
+  const widens = () => connections.wouldPluginBindingWiden({ userId: owner, pluginId, connection });
+  expect(await change()).toMatchObject({ before: undefined, after: connection, freedFrom: null });
+
+  await connections.bindPlugin({
+    userId: owner,
+    pluginId,
+    subject: { kind: "connection", agentConnectionId: agent.id },
+    connection,
+    widening: "parent-delegation",
+  });
+  expect(await change(agent.id)).toMatchObject({
+    before: connection,
+    after: connection,
+    freedFrom: null,
+  });
+  // The same without its agent: only that agent's Disconnect is lost, and that asks.
+  expect(await change()).toMatchObject({
+    before: connection,
+    after: connection,
+    freedFrom: agent.id,
+  });
+  expect(await widens()).toBe(true);
+
+  // Its agent has less now: so has the plugin, and under that agent it gets no more.
+  await connections.update(owner, {
+    connectionId: agent.id,
+    expectedRevision: 1,
+    grant: tasksOnly,
+    accessMode: "auto",
+  });
+  const left = { grant: tasksOnly, accessMode: "auto" };
+  expect(await change(agent.id)).toMatchObject({ before: left, after: left, freedFrom: null });
+  expect(await change()).toMatchObject({ before: left, after: connection, freedFrom: agent.id });
+  expect(await widens()).toBe(true);
+
+  // Disconnected, nothing acts for the plugin any more: there is no agent to be freed from.
+  await connections.revoke(owner, agent.id);
+  expect(await change()).toMatchObject({ before: undefined, after: connection, freedFrom: null });
+  expect(await widens()).toBe(true);
+});
+
+it("brings back no connection the person took away since saying yes, nor for another version", async () => {
+  const pluginId = await seedPlugin(db, "Compared again");
+  const connections = new AgentConnectionStore(db);
+  const connection = { grant: everything, accessMode: "full-access" } as const;
+  const read = async () =>
+    (await connections.pluginConnectionChange({ userId: owner, pluginId, connection })).compared;
+  const bind = (to: typeof connection | null, compared?: string) =>
+    connections.bindPlugin({
+      userId: owner,
+      pluginId,
+      subject: { kind: "person" },
+      connection: to,
+      widening: "person",
+      compared,
+    });
+  await bind(connection);
+  const before = await read();
+  await bind(null);
+  const gone = { reason: "authority-changed" };
+  await expect(bind(connection, before)).rejects.toMatchObject(gone);
+  expect(await connections.pluginBinding(owner, pluginId, 1)).toBeUndefined();
+
+  const version = await read();
+  await sql`update plugins set activation_generation = activation_generation + 1
+    where id = ${pluginId}`.execute(db);
+  await expect(bind(connection, version)).rejects.toMatchObject(gone);
+  await bind(connection, await read());
+  expect(await connections.pluginBinding(owner, pluginId, 1)).toBeDefined();
+});
+
 it("fails closed when a create or widening commits without explicit authorization", async () => {
   const pluginId = await seedPlugin(db, "Fail closed binding");
   const connections = new AgentConnectionStore(db);
@@ -460,3 +628,48 @@ it("fails closed when a create or widening commits without explicit authorizatio
     .executeTakeFirstOrThrow();
   expect(live).toEqual({ grant: tasksOnly, accessMode: "approval-required" });
 });
+
+// The lock-order check of the integration run fails this when an agent is taken out of turn.
+it.each(["first", "last"] as const)(
+  "locks every agent in one order when the %s of them publishes",
+  async (place) => {
+    const connections = new AgentConnectionStore(db);
+    const agents: string[] = [];
+    for (const label of ["One", "Two", "Three"])
+      agents.push((await createConnectedAgent(connections, label, everything)).id);
+    agents.sort();
+    const publisher = agents[place === "first" ? 0 : 2]!;
+    const pluginId = await seedPlugin(db, "Published by an agent", publisher);
+    await sql`update agent_connections set "grant" = '{"scope":"selected","tasks":true,"resources":[]}'::jsonb
+      where id = ${agents[1]!}`.execute(db);
+    const command = {
+      type: "plugins.version.activate",
+      pluginId,
+      version: 1,
+      idempotencyKey: randomUUID(),
+    } as const;
+    const subject = { kind: "connection", agentConnectionId: publisher } as const;
+    const receipt = await commitPersonalMutation(db, (tx) =>
+      new PluginStore(db).activateVersion(tx, {
+        ownerId: owner,
+        pluginId,
+        version: 1,
+        expectedVersion: 1,
+        admit: async (inner) =>
+          void (await admitCommand(inner, { ownerUserId: owner, subject, command })),
+      }),
+    );
+    expect(receipt).toMatchObject({ pluginId, version: 1 });
+    // Removing it takes the same agents in the same order.
+    await new PluginStore(db).markDeleting(
+      owner,
+      pluginId,
+      async (inner) =>
+        void (await admitCommand(inner, {
+          ownerUserId: owner,
+          subject,
+          command: { type: "plugins.remove", pluginId, idempotencyKey: randomUUID() },
+        })),
+    );
+  },
+);

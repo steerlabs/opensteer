@@ -2,8 +2,8 @@ import {
   hiddenTarget,
   OpensteerError,
   agentGrantAllows,
+  type AgentGrant,
   isAllowedConnectionPageUrl,
-  isPhoneDisplayDefinitionId,
   type ResourceAccessLevel,
   type DeviceId,
   DeviceTabTargetSchema,
@@ -20,7 +20,9 @@ import {
   OpensteerStore,
   PluginStore,
   pluginListLimit,
-  integrationConnectionGrantTarget,
+  allowedLevel,
+  readDeviceRulebook,
+  type DeviceRulebook,
   resolveResourceAccess,
   admitExecution,
   authoritySubject,
@@ -38,10 +40,7 @@ import {
   type TabRecord,
   type TabWrite,
 } from "@opensteer/database";
-import {
-  computerAppIdentitiesEqual,
-  macAppIdentityOf,
-} from "@opensteer/integration-core/computer-app";
+import { macAppIdentityOf } from "@opensteer/integration-core/computer-app";
 import { requireDeviceAccess } from "../administration/device-access.js";
 import type { TabActor } from "./ports.js";
 
@@ -168,6 +167,36 @@ function isHumanGuest(target: TabWrite): boolean {
   return target.kind === "page" && target.openedBy === "person" && !target.profileId;
 }
 
+/**
+ * The apps a window may belong to: the one it was bound under, the one its bundle ID names, or,
+ * where only the window is named, any app there. The window found is checked again by its app.
+ */
+function windowApps(
+  book: DeviceRulebook,
+  computerId: DeviceId,
+  target: TabTarget | TabWrite,
+  grant: AgentGrant,
+) {
+  if ("windowApp" in target)
+    return target.windowApp ? [book.app(computerId, target.windowApp)] : [];
+  const bundleId = "bundleId" in target ? target.bundleId : null;
+  return [
+    ...book
+      .lent(grant)
+      .filter(
+        ({ app, deviceId }) =>
+          deviceId === computerId &&
+          app &&
+          (!bundleId || macAppIdentityOf(app)?.bundleId === bundleId),
+      ),
+    book.app(computerId, {
+      bundleId: bundleId ?? "*",
+      displayName: bundleId ?? "Any app",
+      teamId: null,
+    }),
+  ];
+}
+
 function tabTargetAuthority(
   actor: TabActor,
   database: TabDatabase,
@@ -201,13 +230,7 @@ function tabTargetAuthority(
   const computers = new Map<DeviceId, Promise<boolean>>();
   const resources = new Map<string, Promise<boolean>>();
   const devices = new Map<string, Promise<void>>();
-  const connectionRows = database
-    .selectFrom("integrationConnections")
-    .select(["id", "deviceId", "computerAccess", "computerApp", "integrationDefinitionId"])
-    .where("ownerUserId", "=", ownerId)
-    .where("connectionKind", "=", "computer")
-    .where("status", "=", "connected");
-  let native: ReturnType<typeof connectionRows.execute> | undefined;
+  let rules: Promise<DeviceRulebook> | undefined;
   const profileRows = database
     .selectFrom("browserProfiles")
     .select(["id", "homeRunnerId", "purpose"])
@@ -313,30 +336,27 @@ function tabTargetAuthority(
       await admission;
     }
     if (target.kind === "window" || target.kind === "phone") {
-      const connections = (await (native ??= connectionRows.execute())).filter(
-        (connection) => connection.deviceId === computerId,
-      );
-      for (const connection of connections) {
-        if (
-          target.kind === "phone"
-            ? !isPhoneDisplayDefinitionId(connection.integrationDefinitionId)
-            : connection.integrationDefinitionId !== "macos-app" ||
-              !connection.computerApp ||
-              ("windowApp" in target
-                ? !target.windowApp ||
-                  !computerAppIdentitiesEqual(connection.computerApp, target.windowApp)
-                : "bundleId" in target &&
-                  macAppIdentityOf(connection.computerApp)?.bundleId !== target.bundleId)
-        )
-          continue;
-        const access = await resolveResourceAccess(database, {
+      if (!computerId) return false;
+      const book = await (rules ??= readDeviceRulebook(database, ownerId));
+      const things =
+        target.kind === "phone"
+          ? [book.thing(computerId, "screen")]
+          : windowApps(book, computerId, target, lineage?.grant ?? { scope: "everything" });
+      for (const thing of things) {
+        if (!thing) continue;
+        const { access } = await resolveResourceAccess(database, {
           ownerUserId: ownerId,
           ...scope(actor),
           explicitAccess: "read-write",
-          connectionCeiling: connection.computerAccess,
-          grantTarget: integrationConnectionGrantTarget(connection),
+          connectionCeiling: allowedLevel(thing),
+          grantTarget: {
+            kind: "device-thing",
+            deviceId: thing.deviceId,
+            thing: thing.thing,
+            ...(thing.app ? { app: thing.app } : {}),
+          },
         });
-        if (access.access && (required === "read" || access.access === "read-write")) return true;
+        if (access && (required === "read" || access === "read-write")) return true;
       }
       return false;
     }

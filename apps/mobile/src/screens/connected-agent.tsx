@@ -1,11 +1,9 @@
-import { useAgentEditor } from "./agent-access-editor.js";
+import { useAgentEditor, type ChatRules } from "./agent-access-editor.js";
 import { useOpenAccess } from "./access-settings.js";
 import { whoLines } from "../thread/agent-who.js";
 import { failureWords } from "../ui/client-feedback.js";
 import {
   grantDevices,
-  agentBrowserOptions,
-  agentHomeName,
   agentSentence,
   agentWords,
   workSentence,
@@ -23,13 +21,14 @@ import {
   connectionsRead,
   connectedAgentDetail,
   chatScreenHost,
-  createDedicatedProfile,
+  makeDraftProfile,
   mutationIdempotencyKey,
   chatDraftRefusal,
   draftFromGrant,
   grantFromDraft,
   phoneSentence,
   sameGrant,
+  shownDraft,
   type AgentGrantDraft,
   type ConnectedAgentAction,
   type ConnectedAgentDetail,
@@ -38,41 +37,33 @@ import {
   type SentencePart,
 } from "@opensteer/client/host";
 import {
-  useAgentAppOptions,
-  useAgentPluginOptions,
   useConnectedAgentHistory,
   useConnectedAgents,
   useLiveTasks,
 } from "@opensteer/client/react";
 import { type ChatGrantShape, type ThreadAccessMode } from "@opensteer/core";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert } from "react-native";
-import {
-  agentGrantSections,
-  agentModeSection,
-  type AgentGrantContext,
-  type AgentGrantSheet,
-} from "./agent-grant-sections.js";
-import { AgentGrantSheetPage } from "./agent-grant-sheet.js";
 import { readGateSections } from "./read-gate-sections.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { RenameAgentDialog } from "./rename-agent-dialog.js";
-import { NativeSettingsPage } from "./native-settings-page.js";
+import { HostSettingsPage } from "./host-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { addressDetail } from "../ui/sentence-parts.js";
 
 type Props = StaticScreenProps<{
   readonly deploymentId: string;
   readonly connectionId: string;
-  readonly pluginId?: string;
 }>;
+
+/** What became of the last change: saved, which its own row says, or what of it was not. */
+type AgentNote = "saved" | "profile-failed" | "profile-kept";
 
 export function ConnectedAgentScreen({ route }: Props): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
   return host ? (
     <ConnectedAgentController
-      pluginId={route.params.pluginId}
       connectionId={route.params.connectionId}
       deploymentId={route.params.deploymentId}
       host={host}
@@ -83,11 +74,9 @@ export function ConnectedAgentScreen({ route }: Props): ReactNode {
 }
 
 /**
- * One connected agent. Each change saves as it is made, against the revision it was
- * made on; a list opened as a sheet saves when the sheet closes.
+ * One connected agent. Each change saves as it is made, against the revision it was made on.
  */
 export function ConnectedAgentController(props: {
-  readonly pluginId?: string | undefined;
   readonly connectionId: string;
   readonly deploymentId: string;
   readonly host: HostClient;
@@ -104,12 +93,9 @@ export function ConnectedAgentController(props: {
   const activity =
     history.page && !direct ? connectedAgentActivity({ ...history.page }) : undefined;
   const liveTasks = useLiveTasks(host);
-  const [sheet, setSheet] = useState<{
-    readonly which: AgentGrantSheet;
-    readonly draft: AgentGrantDraft;
-  } | null>(null);
-  const [note, setNote] = useState<"saved" | "profile-failed" | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [note, setNote] = useState<AgentNote | null>(null);
+  /** One change at a time, also for a second press before the first one shows. */
+  const saving = useRef(false);
   // A Run whose Stop was asked reads Stopping… until the Home says the task no longer runs (its
   // device answers), never Stop again beside Running, and no second Stop is sent meanwhile; a
   // Stop the Home refused says why. A later Run of the task is a new Run, with a Stop of its own.
@@ -128,7 +114,6 @@ export function ConnectedAgentController(props: {
       ? null
       : connectedAgentDetail(connection, names, {
           revoked: agents.revoked,
-          grantsAvailable: agents.grantsAvailable,
           ...(activity ? { activity } : {}),
         });
   const agent = detail?.row.identity.label ?? null;
@@ -144,25 +129,21 @@ export function ConnectedAgentController(props: {
   useEffect(() => {
     if (title !== null) navigation.setOptions({ title });
   }, [title, navigation]);
-  // A sheet open when a refresh fails closes without saving what it held.
-  useEffect(() => {
-    if (agents.readFailed) setSheet(null);
-  }, [agents.readFailed]);
-  // Choosing things lists each device's apps and data and the accounts: read once it is chosen.
-  const editor = useAgentEditor(host, direct && !!detail?.editable, props.pluginId);
+  const editor = useAgentEditor(host, agent ?? undefined);
   const openAccess = useOpenAccess(deploymentId);
+  /** The person's last choice, which keeps a list they emptied open (`shownDraft`). */
+  const [last, setLast] = useState<AgentGrantDraft | null>(null);
   const [preview, setPreview] = useState<{
     draft: AgentGrantDraft;
     mode: ThreadAccessMode;
     revision: number;
   } | null>(null);
-  const choosing = !editor && detail?.grant.scope === "selected";
-  const apps = useAgentAppOptions(host, choosing);
-  const plugins = useAgentPluginOptions(host, choosing);
-
   if (detail === null || connection === null || agent === null || name === null)
     return (
-      <NativeSettingsPage
+      <HostSettingsPage
+        deploymentId={deploymentId}
+        host={host}
+        read={connectionsRead(agents) === "read"}
         sections={[
           // Only a read answer may say it is gone: still reading, or a read that failed, says so.
           connectionsRead(agents) === "loading"
@@ -198,32 +179,27 @@ export function ConnectedAgentController(props: {
 
   const agentPart = agentNamePart({ name: agent, who: detail.row.identity.who });
   const pending = agents.pending === connection.id ? agents.pendingAction : null;
-  const busy = pending !== null || creating || preview !== null;
-  const browser = agentBrowserOptions(snapshot);
+  const busy = pending !== null || preview !== null;
   // What a chat's grant may hold, as the Home says; the editor offers only that.
   const chatShape = connection.bridge?.grantShape as ChatGrantShape | undefined;
-  const context = {
-    ...(chatShape ? { chat: chatShape } : {}),
-    agent: agentPart,
-    home: agentHomeName(snapshot),
-    browser,
-    machines: snapshot.machines,
-    apps,
-    plugins,
-    disabled: busy,
+  const chat: ChatRules | undefined = chatShape && {
+    shape: chatShape,
+    modes: detail.modeOptions.map((option) => ({
+      ...option,
+      note: drawnDescription(detail.modeDescriptions[option.mode]),
+    })),
   };
-  const current = draftFromGrant(detail.grant, chatShape);
+  const current = shownDraft(last, detail.grant, chatShape);
   const save = async (next: {
     readonly draft?: AgentGrantDraft;
     readonly mode?: ThreadAccessMode;
   }) => {
-    if (!agents.update || busy) return;
+    if (!agents.update || busy || saving.current) return;
     let draft = next.draft ?? current;
-    if (editor && !editor.valid(draft, next.mode ?? detail.accessMode)) {
-      Alert.alert("Couldn’t save access", "This selection is too large. Choose fewer items.");
+    if (!editor.valid(draft, next.mode ?? detail.accessMode, chat)) {
+      Alert.alert("Couldn’t save access", agentWords("agent.tooLarge"));
       return;
     }
-    let created: string | undefined;
     setNote(null);
     // Nothing is created for a grant the Home would refuse: asked of the Home's own rule first.
     const refusal = chatShape ? chatDraftRefusal(chatShape, draft) : null;
@@ -231,43 +207,44 @@ export function ConnectedAgentController(props: {
       Alert.alert(agentWords("chat.grant.refused"), refusal.message);
       return;
     }
-    if (draft.scope === "selected" && draft.newProfile) {
-      setCreating(true);
+    const mode = next.mode ?? detail.accessMode;
+    const show = (shown: AgentGrantDraft) =>
+      setPreview({ draft: shown, mode, revision: detail.revision });
+    saving.current = true;
+    show(draft);
+    try {
+      const making = draft.scope === "selected" && draft.newProfile !== null;
       try {
-        created = await createDedicatedProfile(chatHost, {
-          name: agent,
-          homeRunnerId: draft.newProfile.homeRunnerId,
-        });
+        draft = await makeDraftProfile(chatHost, agent, draft);
       } catch {
         setNote("profile-failed");
         return;
-      } finally {
-        setCreating(false);
       }
-      draft = { ...draft, newProfile: null };
-    }
-    const grant = grantFromDraft(draft, created);
-    const changes = {
-      ...(sameGrant(grant, detail.grant) ? {} : { grant }),
-      ...(next.mode === undefined || next.mode === detail.accessMode
-        ? {}
-        : { accessMode: next.mode }),
-    };
-    if (Object.keys(changes).length === 0) return;
-    if (editor)
-      setPreview({ draft, mode: next.mode ?? detail.accessMode, revision: detail.revision });
-    const result = await agents
-      .update(connection.id, {
+      setLast(draft);
+      show(draft);
+      const grant = grantFromDraft(draft);
+      const changes = {
+        ...(sameGrant(grant, detail.grant) ? {} : { grant }),
+        ...(mode === detail.accessMode ? {} : { accessMode: mode }),
+      };
+      if (Object.keys(changes).length === 0) return;
+      const result = await agents.update(connection.id, {
         expectedRevision: detail.revision,
         ...changes,
-      })
-      .finally(() => setPreview(null));
-    if (result.kind === "saved") setNote("saved");
+      });
+      if (result.kind === "saved") setNote("saved");
+      else if (making) setNote("profile-kept");
+    } finally {
+      saving.current = false;
+      setPreview(null);
+    }
   };
-  const changeScope = (scope: AgentGrantDraft["scope"]) => {
-    if (scope === current.scope) return;
-    if (scope === "everything") {
-      void save({ draft: { ...current, scope } });
+  const shown =
+    preview?.revision === detail.revision ? preview : { draft: current, mode: detail.accessMode };
+  // Taking most of what it may use away at once is asked first.
+  const changeAccess = (draft: AgentGrantDraft) => {
+    if (draft.scope === current.scope || draft.scope === "everything") {
+      void save({ draft });
       return;
     }
     Alert.alert(
@@ -296,7 +273,6 @@ export function ConnectedAgentController(props: {
           text: agentWords("agent.disconnect.confirm"),
           style: "destructive",
           onPress: () => {
-            setSheet(null);
             void agents.revoke?.(connection.id);
           },
         },
@@ -309,28 +285,26 @@ export function ConnectedAgentController(props: {
     });
   return (
     <>
-      <NativeSettingsPage
+      <HostSettingsPage
+        deploymentId={deploymentId}
+        host={host}
+        read={!editor.loading}
         // A refresh that failed after the page was read: only Try again works until it is read.
         sections={readGateSections(
           connectedAgentSections({
             busy,
             conflict: agents.conflict === connection.id,
-            context,
-            ...(editor
-              ? {
-                  editor: editor.sections({
-                    agent: agentPart,
-                    disabled: busy,
-                    open: openAccess,
-                    createProfile: true,
-                    draft: preview?.revision === detail.revision ? preview.draft : current,
-                    mode: preview?.revision === detail.revision ? preview.mode : detail.accessMode,
-                    onChange: (draft) => void save({ draft }),
-                    onMode: (mode) => void save({ mode }),
-                  }),
-                }
-              : {}),
-            current,
+            editor: editor.sections({
+              agent: agentPart,
+              chat,
+              disabled: busy,
+              open: openAccess,
+              draft: shown.draft,
+              mode: shown.mode,
+              saved: note === "saved",
+              onChange: (draft) => changeAccess(draft),
+              onMode: (mode) => void save({ mode }),
+            }),
             detail,
             ...(direct
               ? {
@@ -357,13 +331,10 @@ export function ConnectedAgentController(props: {
                 }
               : {}),
             error: agents.error,
-            note,
+            note: note === "saved" ? null : note,
             onDisconnect: disconnect,
-            onMode: (mode) => void save({ mode }),
-            onOpen: (which) => setSheet({ which, draft: current }),
             onRemove: remove,
             ...(agents.update ? { onRename: () => setRenaming(true) } : {}),
-            onScope: changeScope,
             onWatch: (threadId) => navigation.navigate("Thread", { deploymentId, threadId }),
             onStop: (task) => {
               if (stopping.has(task.runId)) return;
@@ -389,7 +360,6 @@ export function ConnectedAgentController(props: {
             },
             stopping,
             chatTasks: chatTasks.tasks,
-            onChange: (draft) => void save({ draft }),
             pending,
           }),
           {
@@ -408,49 +378,31 @@ export function ConnectedAgentController(props: {
           onClose={() => setRenaming(false)}
         />
       ) : null}
-      {/* No sheet over a page whose last read failed: it closes without acting. */}
-      {sheet === null || agents.readFailed ? null : (
-        <AgentGrantSheetPage
-          context={context}
-          draft={sheet.draft}
-          onChange={(draft) => setSheet({ ...sheet, draft })}
-          onClose={() => {
-            const edited = sheet.draft;
-            setSheet(null);
-            void save({ draft: edited });
-          }}
-          onOpenDevices={() => {
-            setSheet(null);
-            navigation.navigate("SettingsDevices", { deploymentId: props.deploymentId });
-          }}
-          sheet={sheet.which}
-        />
-      )}
     </>
   );
 }
 
+/** A mode's words as the phone draws them, a name from outside as a name. */
+function drawnDescription(
+  description: ConnectedAgentDetail["modeDescriptions"][ThreadAccessMode],
+): string {
+  return typeof description === "string" ? description : phoneSentence(description);
+}
+
 /** The agent's page as Settings sections: pure, so each state is checked without a screen. */
 export function connectedAgentSections(props: {
-  readonly editor?: readonly NativeSettingsSection[];
+  readonly editor: readonly NativeSettingsSection[];
   readonly busy: boolean;
   readonly conflict: boolean;
-  readonly context: AgentGrantContext;
   /** Why the last action didn't finish, if it didn't. */
   readonly error: string | null;
-  readonly current: AgentGrantDraft;
   readonly directWork?: readonly NativeSettingsSection[];
   readonly detail: ConnectedAgentDetail;
-  readonly note: "saved" | "profile-failed" | null;
+  readonly note: Exclude<AgentNote, "saved"> | null;
   readonly onDisconnect: () => void;
-  readonly onMode: (mode: ThreadAccessMode) => void;
-  readonly onOpen: (sheet: AgentGrantSheet) => void;
   readonly onRemove: () => void;
   /** Opens its name to be changed; left out where it can't be. */
   readonly onRename?: () => void;
-  readonly onScope: (scope: AgentGrantDraft["scope"]) => void;
-  /** A change made on the page itself, saved at once. */
-  readonly onChange: (draft: AgentGrantDraft) => void;
   /** Opens one of a chat's tasks. */
   readonly onWatch: (threadId: string) => void;
   /** Stops the Run a chat's task is doing; one it can't stop says why. */
@@ -657,44 +609,19 @@ export function connectedAgentSections(props: {
           : detail.uncertain.detail,
       },
     });
-  if (detail.legacy && detail.row.phase === "active")
-    sections.push({
-      key: "legacy",
-      title: "",
-      rows: [],
-      footer: { text: agentWords("agent.legacy") },
-    });
   if (detail.editable) {
-    if (props.editor) sections.push(...props.editor);
-    else {
-      const grant = agentGrantSections({
-        ...props.context,
-        draft: props.current,
-        mode: detail.accessMode,
-        onScope: props.onScope,
-        onOpen: props.onOpen,
-        onChange: props.onChange,
-      });
-      sections.push(
-        ...grant,
-        agentModeSection({
-          mode: detail.accessMode,
-          descriptions: detail.modeDescriptions,
-          options: detail.modeOptions,
-          disabled: props.busy,
-          onMode: props.onMode,
-        }),
-      );
-    }
+    sections.push(...props.editor);
     if (props.note !== null)
       sections.push({
         key: "note",
         title: "",
         rows: [],
-        footer:
-          props.note === "saved"
-            ? { text: phoneSentence(agentSentence("agent.saved", { agent: agentName })) }
-            : { text: agentWords("consent.error.newProfile"), tone: "danger" },
+        footer: {
+          text: agentWords(
+            props.note === "profile-kept" ? "agent.profileKept" : "consent.error.newProfile",
+          ),
+          tone: "danger",
+        },
       });
   }
   if (

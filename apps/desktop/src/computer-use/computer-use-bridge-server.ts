@@ -1,3 +1,5 @@
+import { PluginAppError } from "../plugin-apps/plugin-apps.js";
+import { servePluginAppSession, type PluginAppsPort } from "../plugin-apps/session.js";
 import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
 export type { ComputerUseWorkerDrain } from "./worker-drain.js";
 import type {
@@ -19,6 +21,7 @@ import { once } from "node:events";
 import { closeHttpServerNow, refuseConnection } from "@opensteer/shared/httpServer";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import type { z } from "zod";
 import {
   DisplayAckSchema,
   displayMaxEnvelopeBytes,
@@ -36,21 +39,19 @@ import {
   type ComputerViewNativeRequest,
   type DesktopUseComputerViewInput,
   ComputerUseBridgeFrameSchema,
-  AppleDataBridgeMethodSchema,
-  AppleDataHelperRequestSchema,
-  type AppleDataBridgeMethod,
+  PluginAppBridgeMethodSchema,
+  pluginAppBridgeParams,
+  pluginAppBridgePath,
   ComputerUseHelperRequestSchema,
   ComputerUseSessionIdSchema,
   computerUseBridgeMaxFrameBytes,
   computerUseBridgeDriverHeader,
   computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
-  computerUseBridgePluginsHeader,
   macSessionProblem,
   computerUseBridgeVideoProfileHeader,
   computerUseRequestMayHaveEffect,
   type ComputerUseBridgeDriver,
-  type ComputerUseDataGrants,
   type ComputerUseErrorCode,
   type MacSessionState,
   type ComputerUseHelperEvent,
@@ -131,38 +132,6 @@ export interface ComputerUseBridgeHelperPort {
     params: unknown,
     options?: ComputerUseHelperRequestOptions,
   ): Promise<ComputerUseHelperResult<Method>>;
-}
-
-/** One `plugins.mcp` call, which can be stopped before it starts a change. */
-export interface AppleDataPluginCall {
-  readonly answer: Promise<unknown>;
-  /**
-   * Makes sure the call starts no change from now on. True when nothing of it can still change
-   * anything: it never reached the helper, the helper stopped it before a change, or it ended.
-   * False when a change is under way, or when that cannot be known.
-   */
-  stop(): Promise<boolean>;
-}
-
-/** The Mac's app data, held by `Opensteer Apple Data` and reached beside computer use. */
-export interface AppleDataBridgePort {
-  /** The grants, read the same way as `readinessPermissions`. */
-  readinessDataGrants(options: {
-    readonly deadline: number;
-    readonly fresh?: boolean | undefined;
-  }): Promise<ComputerUseDataGrants>;
-  /** Whether `plugins.mcp` has a helper here to answer it; absent where there is none. */
-  servesPlugins?(): Promise<boolean>;
-  /** One `plugins.mcp` call that can be stopped; absent where there is no helper to stop it. */
-  pluginCall?(
-    params: unknown,
-    options: { readonly deadline: number; readonly signal?: AbortSignal },
-  ): AppleDataPluginCall;
-  request(
-    method: AppleDataBridgeMethod,
-    params: unknown,
-    options: { readonly deadline: number },
-  ): Promise<unknown>;
 }
 
 /**
@@ -688,8 +657,9 @@ export interface ComputerUseBridgeServerOptions {
   readonly passwords?: PasswordsAuthorityPort;
   /** How long past a deadline to wait; `computerUseBridgeGraceMs` unless a test shortens it. */
   readonly graceMs?: number;
-  readonly appleData: AppleDataBridgePort;
   readonly helper: ComputerUseBridgeHelperPort;
+  /** The plugins on this Mac that are apps of their own; absent on any other computer. */
+  readonly pluginApps?: PluginAppsPort | undefined;
   readonly log?: (event: string, fields?: Readonly<Record<string, string>>) => void;
   readonly now?: () => number;
   readonly ownership: ComputerUseSessionOwnership;
@@ -733,8 +703,6 @@ interface BridgeOwner {
   readonly videoProfile: 1 | undefined;
   /** The Runner opted in to the v12 driver description on `permissions.get`. */
   readonly reportDriver: boolean;
-  /** The Runner opted in to `pluginsMcp` on `data.status`. */
-  readonly reportPlugins: boolean;
   /** The newest in-flight open epoch for each public session ID. */
   readonly opening: Map<ComputerUseSessionId, number>;
   /** A non-user stop received before its repeat-open response. */
@@ -745,8 +713,6 @@ interface BridgeOwner {
   sessionEpoch: number;
   readonly pendingActs: Map<ComputerUseSessionId, Set<Promise<unknown>>>;
   readonly passwords: Set<string>;
-  /** This connection's `plugins.mcp` calls under way, by request id: what `plugins.cancel` stops. */
-  readonly pluginCalls: Map<number, AppleDataPluginCall>;
   iphone?: DesktopIphoneRunnerConnection | undefined;
 }
 
@@ -791,7 +757,9 @@ export class ComputerUseBridgeServer {
   readonly #helper: ComputerUseBridgeHelperPort;
   readonly #httpServer: HttpServer;
   readonly #log: NonNullable<ComputerUseBridgeServerOptions["log"]>;
-  readonly #appleData: AppleDataBridgePort;
+  readonly #pluginApps: PluginAppsPort | undefined;
+  /** This worker's sessions with plugins' apps, which end with it. */
+  readonly #pluginAppSockets = new Set<WebSocket>();
   #closing: Promise<void> | null = null;
   #listening: Promise<unknown> | null = null;
   readonly #now: () => number;
@@ -800,7 +768,8 @@ export class ComputerUseBridgeServer {
   readonly #lockedUse: ComputerUseBridgeServerOptions["lockedUse"];
   readonly #macSession: ComputerUseBridgeServerOptions["macSession"];
 
-  readonly #token: string;
+  /** One worker's: the next is given another, so what a worker left behind opens nothing. */
+  #token: string;
   readonly #websocketServer: WebSocketServer;
   #claim: ConnectionClaim | null = null;
   #url: URL | null = null;
@@ -1148,7 +1117,7 @@ export class ComputerUseBridgeServer {
     this.#graceMs = options.graceMs ?? computerUseBridgeGraceMs;
     this.#helper = options.helper;
     this.#log = options.log ?? (() => undefined);
-    this.#appleData = options.appleData;
+    this.#pluginApps = options.pluginApps;
     this.#now = options.now ?? Date.now;
     this.#leaseNow = options.now ?? (() => performance.now());
     this.#ownership = options.ownership;
@@ -1177,7 +1146,11 @@ export class ComputerUseBridgeServer {
       const mediaPath = new RegExp(`^${computerUseBridgePath}/display/([0-9a-f-]{36})$`, "i").exec(
         pathnameOf(request) ?? "",
       );
-      if (pathnameOf(request) !== computerUseBridgePath && !mediaPath) {
+      const pluginApps =
+        pathnameOf(request) === `${computerUseBridgePath}/${pluginAppBridgePath}`
+          ? this.#pluginApps
+          : undefined;
+      if (pathnameOf(request) !== computerUseBridgePath && !mediaPath && !pluginApps) {
         refuseConnection(socket, 404, "Not Found");
         return;
       }
@@ -1191,13 +1164,22 @@ export class ComputerUseBridgeServer {
         refuseConnection(socket, 409, "Conflict");
         return;
       }
-      if (mediaPath) {
+      /** Nothing is accepted for a worker that began to stop during its upgrade. */
+      const upgrade = (accept: (websocket: WebSocket) => void, refused?: () => void): void =>
         this.#websocketServer.handleUpgrade(request, socket, head, (websocket) => {
-          if (!this.#workerAccepting || this.#workerEpoch !== workerEpoch) {
-            websocket.close(1012, "Worker is stopping");
-            return;
-          }
-          void this.#acceptMedia(mediaPath[1]!, websocket);
+          if (this.#workerAccepting && this.#workerEpoch === workerEpoch) return accept(websocket);
+          refused?.();
+          websocket.close(1012, "Worker is stopping");
+        });
+      if (mediaPath) {
+        upgrade((websocket) => void this.#acceptMedia(mediaPath[1]!, websocket));
+        return;
+      }
+      if (pluginApps) {
+        upgrade((websocket) => {
+          this.#pluginAppSockets.add(websocket);
+          websocket.once("close", () => this.#pluginAppSockets.delete(websocket));
+          servePluginAppSession(websocket, pluginApps);
         });
         return;
       }
@@ -1223,12 +1205,7 @@ export class ComputerUseBridgeServer {
       socket.once("close", () => {
         if (!claim.accepted) release();
       });
-      this.#websocketServer.handleUpgrade(request, socket, head, (websocket) => {
-        if (!this.#workerAccepting || this.#workerEpoch !== workerEpoch) {
-          release();
-          websocket.close(1012, "Worker is stopping");
-          return;
-        }
+      upgrade((websocket) => {
         claim.accepted = true;
         this.#accept(
           websocket,
@@ -1239,9 +1216,8 @@ export class ComputerUseBridgeServer {
           request.headers[iphoneRunnerBridgeHeader] === "1",
           request.headers[computerUseBridgeMacSessionHeader] === "1",
           request.headers[computerUseBridgeDriverHeader] === "12",
-          request.headers[computerUseBridgePluginsHeader] === "1",
         );
-      });
+      }, release);
     });
   }
 
@@ -1313,7 +1289,6 @@ export class ComputerUseBridgeServer {
     iphoneScreen: boolean,
     reportMacSession: boolean,
     reportDriver = false,
-    reportPlugins = false,
   ): void {
     // The owner is the connection's identity for ownership and its liveness
     // fence in one object: `alive` is what tells an answer that arrived after
@@ -1328,13 +1303,11 @@ export class ComputerUseBridgeServer {
       ownerInputVersion,
       videoProfile,
       reportDriver,
-      reportPlugins,
       opening: new Map(),
       openingStops: new Map(),
       sessionEpoch: 0,
       pendingActs: new Map(),
       passwords: new Set(),
-      pluginCalls: new Map(),
     };
     if (iphoneScreen)
       owner.iphone = this.#iphone?.connect((event) => {
@@ -1588,6 +1561,7 @@ export class ComputerUseBridgeServer {
     // Synchronous and first: an upgrade callback already queued for this
     // epoch must observe the fence before it can create a connection.
     this.#workerAccepting = false;
+    for (const socket of this.#pluginAppSockets) socket.terminate();
     const claim = this.#claim?.epoch === this.#workerEpoch ? this.#claim : null;
     if (claim && !claim.accepted) claim.abort();
     const previousFailure = this.#workerCleanupFailed;
@@ -1612,6 +1586,7 @@ export class ComputerUseBridgeServer {
     this.#workerCleanupFailed = false;
     this.#workerDrain = null;
     this.#workerEpoch += 1;
+    this.#token = mintComputerUseBridgeToken();
     this.#workerAccepting = true;
   }
 
@@ -1755,24 +1730,16 @@ export class ComputerUseBridgeServer {
       }
       return;
     }
-    if (method === "permissions.request" || method === "data.request") {
+    if (method === "permissions.request") {
       refuse(
         "unsupported",
         "Asking for a macOS grant happens on the Mac itself, as the person there chooses to.",
       );
       return;
     }
-    const appleDataMethod = AppleDataBridgeMethodSchema.safeParse(method);
-    if (appleDataMethod.success) {
-      await this.#handleAppleData(
-        owner,
-        id,
-        appleDataMethod.data,
-        params,
-        deadline,
-        answer,
-        refuse,
-      );
+    const pluginAppMethod = PluginAppBridgeMethodSchema.safeParse(method);
+    if (pluginAppMethod.success) {
+      await this.#handlePluginApps(pluginAppMethod.data, params, deadline, answer, refuse);
       return;
     }
     if (this.#secureCleanupFences(method) && this.#ownership.hasSecureCleanup()) {
@@ -2371,54 +2338,23 @@ export class ComputerUseBridgeServer {
     }
   }
 
-  /** One request of `Opensteer Apple Data`, which no computer use session or epoch concerns. */
-  async #handleAppleData(
-    owner: BridgeOwner,
-    id: number,
-    method: AppleDataBridgeMethod,
+  /** What a Runner asks about the plugins' apps, beside any session with one. */
+  async #handlePluginApps(
+    method: z.infer<typeof PluginAppBridgeMethodSchema>,
     params: unknown,
     deadline: number,
     answer: (result: unknown) => void,
     refuse: (code: ComputerUseErrorCode, message: string) => void,
   ): Promise<void> {
-    const request = AppleDataHelperRequestSchema.safeParse({ id: 0, method, params });
-    if (!request.success) {
-      refuse("failed", "Opensteer could not read that request.");
-      return;
-    }
-    if (request.data.method === "plugins.cancel") {
-      // The id is this connection's, never the helper's: only a call this connection sent is
-      // stopped, and one no longer held here can no longer be vouched for.
-      const call = owner.pluginCalls.get(request.data.params.requestId);
-      answer({ stopped: call ? await call.stop() : false });
-      return;
-    }
     const work = async (): Promise<unknown> => {
-      this.#assertAdmitted(owner, method);
-      if (method === "plugins.mcp") {
-        // Held from the frame's arrival, so a `plugins.cancel` read after it always finds it.
-        // The connection going stops it too.
-        const call = this.#appleData.pluginCall?.(request.data.params, {
-          deadline,
-          signal: owner.lifetime.signal,
-        }) ?? {
-          answer: this.#appleData.request(method, request.data.params, { deadline }),
-          stop: async () => false,
-        };
-        owner.pluginCalls.set(id, call);
-        try {
-          return await call.answer;
-        } finally {
-          if (owner.pluginCalls.get(id) === call) owner.pluginCalls.delete(id);
-        }
+      const apps = this.#pluginApps;
+      if (!apps) throw new PluginAppError("Only a Mac runs these plugins.");
+      if (method === "plugin-apps.permissions") {
+        const { fresh = false } = pluginAppBridgeParams[method].parse(params);
+        return { plugins: await apps.state({ fresh }) };
       }
-      if (request.data.method !== "data.status")
-        return await this.#appleData.request(method, request.data.params, { deadline });
-      const [grants, plugins] = await Promise.all([
-        this.#appleData.readinessDataGrants({ deadline, fresh: request.data.params.fresh }),
-        owner.reportPlugins ? this.#appleData.servesPlugins?.() : false,
-      ]);
-      return { grants, ...(plugins ? { pluginsMcp: 1 } : {}) };
+      await apps.remove(pluginAppBridgeParams[method].parse(params).bundleId);
+      return {};
     };
     const outcome = await this.#within(work(), deadline);
     if (outcome.kind === "answer") {
@@ -2621,6 +2557,7 @@ function asFailure(error: unknown): {
   if (error instanceof ComputerUseHelperFailure) {
     return { code: error.code, message: error.message };
   }
+  if (error instanceof PluginAppError) return { code: "failed", message: error.message };
   return { code: "failed", message: "Computer use failed on this Mac." };
 }
 

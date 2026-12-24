@@ -1,30 +1,57 @@
 import {
   AccessDecisionSchema,
   AgentConnectionIdSchema,
-  AgentGrantPluginTargetViewSchema,
   ComputerAppIdentityViewSchema,
   DesktopAppIdentitySchema,
+  DeviceFeatureSchema,
   DeviceIdSchema,
+  DevicePermissionStateSchema,
   DeviceReachRuleSchema,
   PluginAccountIdSchema,
+  PluginIconRefSchema,
+  PluginIdSchema,
   PortableDesktopAppIdentityViewSchema,
   ToolScopeSchema,
   ToolScopeViewSchema,
   desktopAppKey,
+  type ThreadAccessMode,
 } from "@opensteer/core";
 import { z } from "zod";
 import { MachineAccessShareSchema, machineAccessMaxShares } from "./shell.js";
 
 /**
  * What the person lets agents use: one read (`access.get`) and one write (`access.set`), for
- * every device, app, folder and plugin. Settings, "Always allow" on a request, agents and older
- * clients' commands all end in the same change, so there is one answer to what is allowed.
+ * every plugin and every device with what belongs to it. Settings, "Always allow" on a request and
+ * agents all end in the same change, so there is one answer to what is allowed.
  */
 
-/** A plugin that comes with a device is named by its catalog ID, an installed one by its own. */
-const pluginId = z.string().min(1).max(200);
+/** What each choice is called, wherever the person makes it or is asked about it. */
+export const accessNames = {
+  device: { allow: "Full access", ask: "Ask first", none: "No access" },
+  rule: { allow: "Allow", ask: "Ask first", refuse: "Don’t allow" },
+  apps: {
+    allow: "Allow all apps",
+    ask: "Ask first",
+    selected: "Specific apps",
+    refuse: "Don’t allow",
+  },
+  files: {
+    allow: "All files and commands",
+    ask: "Ask first",
+    selected: "Specific folders",
+    refuse: "Don’t allow",
+  },
+} as const;
 
-/** Where a plugin works: on a device, through a linked account, or neither (the plugin itself). */
+/** How much a task may do without asking. */
+export const taskModeNames: Readonly<Record<ThreadAccessMode, string>> = {
+  "approval-required": "Supervised",
+  "auto-accept-edits": "Auto-accept edits",
+  auto: "Auto",
+  "full-access": "Full access",
+};
+
+/** Where a plugin works: on a computer, through a linked account, or neither (the plugin itself). */
 export const PluginSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("device"), deviceId: DeviceIdSchema }),
   z.strictObject({ kind: z.literal("account"), accountId: PluginAccountIdSchema }),
@@ -37,19 +64,20 @@ const PluginSourceViewSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("plugin") }),
 ]);
 
+const deviceId = DeviceIdSchema;
 /** The one thing a rule is about. */
 export const AccessTargetSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("device"), deviceId: DeviceIdSchema }),
-  z.strictObject({ kind: z.literal("apps"), deviceId: DeviceIdSchema }),
-  z.strictObject({ kind: z.literal("files"), deviceId: DeviceIdSchema }),
+  z.strictObject({ kind: z.literal("device"), deviceId }),
+  z.strictObject({ kind: z.literal("apps"), deviceId }),
+  z.strictObject({ kind: z.literal("files"), deviceId }),
+  z.strictObject({ kind: z.literal("app"), deviceId, app: DesktopAppIdentitySchema }),
+  /** What a phone has of its own: its screen and, on an iPhone, its photos, calendar and the rest. */
+  z.strictObject({ kind: DeviceFeatureSchema, deviceId }),
   z.strictObject({
-    kind: z.literal("app"),
-    deviceId: DeviceIdSchema,
-    app: DesktopAppIdentitySchema,
+    kind: z.literal("plugin"),
+    pluginId: PluginIdSchema,
+    source: PluginSourceSchema,
   }),
-  /** A phone's whole screen. */
-  z.strictObject({ kind: z.literal("screen"), deviceId: DeviceIdSchema }),
-  z.strictObject({ kind: z.literal("plugin"), pluginId, source: PluginSourceSchema }),
 ]);
 export type AccessTarget = z.infer<typeof AccessTargetSchema>;
 
@@ -73,10 +101,13 @@ export function accessTargetKey(target: AccessTarget): string {
   }
 }
 
-const deviceId = DeviceIdSchema;
+/** Omitted keeps the decision and changes only the tools. */
+const rule = AccessDecisionSchema.nullable().optional();
+/** Omitted keeps the saved tools. */
+const tools = ToolScopeSchema.optional();
 /**
- * What to save about it. `null` follows what is above: the device for an app, its files or a
- * plugin on it, and the plugin for one of its accounts.
+ * What to save about it. `null` follows what is above: the device for what belongs to it, and the
+ * plugin for one of its computers or accounts.
  */
 export const AccessChangeSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -103,15 +134,13 @@ export const AccessChangeSchema = z.discriminatedUnion("kind", [
     app: DesktopAppIdentitySchema,
     rule: AccessDecisionSchema.nullable(),
   }),
-  z.strictObject({ kind: z.literal("screen"), deviceId, rule: AccessDecisionSchema.nullable() }),
+  z.strictObject({ kind: DeviceFeatureSchema, deviceId, rule, tools }),
   z.strictObject({
     kind: z.literal("plugin"),
-    pluginId,
+    pluginId: PluginIdSchema,
     source: PluginSourceSchema,
-    /** Omitted keeps the decision and changes only the tools. */
-    rule: AccessDecisionSchema.nullable().optional(),
-    /** Omitted keeps the saved tools. */
-    tools: ToolScopeSchema.optional(),
+    rule,
+    tools,
   }),
 ]);
 export type AccessChange = z.infer<typeof AccessChangeSchema>;
@@ -133,8 +162,8 @@ export const AccessSetCommandSchema = z.strictObject({
   idempotencyKey: z.string().trim().min(1).max(255),
   change: AccessChangeSchema,
   /**
-   * The revision `access.get` gave the device or plugin. A change made since refuses this one
-   * instead of writing over it. A single decision may be sent without it.
+   * The revision a read gave the device or plugin. A change made since refuses this one instead of
+   * writing over it. A single decision may be sent without it.
    */
   expectedRevision: revision.optional(),
 });
@@ -155,24 +184,36 @@ const decisionView = z.object({
   /** The thing's own rule, or null while it follows what is above. */
   own: AccessDecisionSchema.nullable(),
 });
+/** Every tool a rule can name. */
+const toolsView = z
+  .array(z.object({ name: z.string(), title: z.string(), readOnly: z.boolean() }))
+  .max(1_000);
 
-/** Allowed, but the person has something to do first. */
-const needsView = z
-  .object({
-    title: z.string(),
-    detail: z.string().nullable(),
-    /** Only a released Home still sends it. */
-    kind: z.enum(["permission", "update"]).optional(),
-  })
-  .nullable();
+export const AccessDeviceFeatureViewSchema = decisionView.extend({
+  kind: DeviceFeatureSchema,
+  /** Which of `offers` the rule covers. */
+  tools: ToolScopeViewSchema,
+  /** What agents can do with it. */
+  offers: toolsView,
+  /**
+   * What the phone's own system allows, as the phone last said it. Null for the screen, which no
+   * system switch governs, and for what this phone has not said it can serve.
+   */
+  system: DevicePermissionStateSchema.nullable(),
+});
+export type AccessDeviceFeatureView = z.infer<typeof AccessDeviceFeatureViewSchema>;
+
+/** The person's one choice for a device: Full access, Ask first or No access. */
+export const DeviceChoiceSchema = z.enum(["allow", "ask", "none"]);
+export type DeviceChoice = z.infer<typeof DeviceChoiceSchema>;
 
 export const AccessDeviceViewSchema = z.object({
-  deviceId: DeviceIdSchema,
+  deviceId,
   name: z.string(),
   platform: z.string(),
   main: z.boolean(),
   revision,
-  access: z.enum(["allow", "ask", "none"]),
+  access: DeviceChoiceSchema,
   /** How many choices differ from `access`; what Reset clears. */
   changed: z.number().int().nonnegative(),
   /** Null where the device has no apps to control. */
@@ -193,7 +234,6 @@ export const AccessDeviceViewSchema = z.object({
         .max(1_000),
     })
     .nullable(),
-  screen: decisionView.nullable(),
   files: z
     .object({
       rule: DeviceReachRuleSchema,
@@ -204,49 +244,50 @@ export const AccessDeviceViewSchema = z.object({
       runTasks: z.boolean(),
     })
     .nullable(),
-  /** The plugins that come with it, by plugin ID. */
-  plugins: z.array(pluginId).max(100),
-  /** Null from this Home, and read only by released apps: a device's own facts say what it needs. */
-  needs: needsView,
+  /** What a phone has of its own, in the order it is shown. Empty on a computer. */
+  features: z.array(AccessDeviceFeatureViewSchema).max(32),
   agents: agentsView,
 });
 export type AccessDeviceView = z.infer<typeof AccessDeviceViewSchema>;
 
+/** The rule of a plugin at one place it works: each computer, each account, or the plugin itself. */
 export const AccessPluginSourceViewSchema = decisionView.extend({
   source: PluginSourceViewSchema,
   name: z.string(),
-  /** What a connected agent's grant names to be given it; null where it can't be given. */
-  grantTarget: AgentGrantPluginTargetViewSchema.nullable(),
+  /** The person's choice for the computer it is on: `none` refuses it. Null for an account. */
+  device: DeviceChoiceSchema.nullable(),
+  /** Which of `offers` the rule covers. */
   tools: ToolScopeViewSchema,
   /**
-   * Allowed, but the person has something to do first. What macOS keeps off isn't said here: it is
-   * one of the device's own facts.
+   * What agents can do with it there: a computer has the tools of the version it is on. Null while
+   * they can't be listed.
    */
-  needs: needsView,
+  offers: toolsView.nullable(),
   agents: agentsView,
 });
 export type AccessPluginSourceView = z.infer<typeof AccessPluginSourceViewSchema>;
 
 export const AccessPluginViewSchema = z.object({
-  pluginId,
+  pluginId: PluginIdSchema,
   name: z.string(),
-  icon: z.string().nullable(),
-  /** It came with a device, rather than being installed. */
-  fromDevice: z.boolean(),
+  iconRef: PluginIconRefSchema.nullable(),
+  /** The mark it wears where it has no image of its own (`pluginMark`). */
+  mark: z.string(),
   revision,
+  /** The tools chosen for the whole plugin: every computer it is on stays within them. */
+  limit: ToolScopeViewSchema,
   sources: z.array(AccessPluginSourceViewSchema).max(200),
-  /** Null while its tools can't be listed, as before an account is linked. */
-  tools: z
-    .array(z.object({ name: z.string(), title: z.string(), readOnly: z.boolean() }))
-    .max(1_000)
-    .nullable(),
+  /**
+   * What every place offers, by name. One only reads where it only reads at each. Null while its
+   * tools can't be listed, as before an account is linked.
+   */
+  tools: toolsView.nullable(),
 });
 export type AccessPluginView = z.infer<typeof AccessPluginViewSchema>;
 
 export const AccessViewSchema = z.object({
   devices: z.array(AccessDeviceViewSchema).max(200),
-  /** Up to 500 installed, and those that come with devices. */
-  plugins: z.array(AccessPluginViewSchema).max(600),
+  plugins: z.array(AccessPluginViewSchema).max(500),
 });
 export type AccessView = z.infer<typeof AccessViewSchema>;
 

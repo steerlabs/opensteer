@@ -49,7 +49,7 @@ it("sends plugin tools through the page RPC with the frame token and operation k
         call(
           name: string,
           input?: Record<string, unknown>,
-          options?: { idempotencyKey: string },
+          options?: { idempotencyKey?: string; deviceId?: string },
         ): Promise<unknown>;
       };
     };
@@ -75,6 +75,17 @@ it("sends plugin tools through the page RPC with the frame token and operation k
       idempotencyKey: "key",
     }),
   });
+  // On several computers it names the one that answers.
+  await window.opensteer.tools.call("greet", {}, { deviceId: "dev_studio" });
+  expect(fetch).toHaveBeenLastCalledWith(
+    "/__opensteer/api/rpc",
+    expect.objectContaining({
+      body: JSON.stringify({
+        method: "tools.call",
+        params: { name: "greet", input: {}, deviceId: "dev_studio" },
+      }),
+    }),
+  );
   await expect(window.opensteer.tools.call("greet")).resolves.toEqual(result);
   expect(fetch).toHaveBeenLastCalledWith(
     "/__opensteer/api/rpc",

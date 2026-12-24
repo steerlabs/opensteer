@@ -1,13 +1,11 @@
 import {
   Box,
   CircularProgressIndicator,
-  ListItem,
-  RadioButton,
   RNHostView,
   Text,
   TextButton,
 } from "@expo/ui/jetpack-compose";
-import { fillMaxWidth, padding, selectable } from "@expo/ui/jetpack-compose/modifiers";
+import { fillMaxWidth, padding } from "@expo/ui/jetpack-compose/modifiers";
 import type { ReactNode } from "react";
 import { color } from "../theme.js";
 import {
@@ -31,7 +29,7 @@ import { SettingsPageLayout } from "./settings-page-layout.android.js";
 
 export function AgentAuthorizationForm(props: AgentAuthorizationFormProps): ReactNode {
   return (
-    <SettingsPageLayout>
+    <SettingsPageLayout modal>
       <Body {...props} />
     </SettingsPageLayout>
   );
@@ -116,40 +114,7 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
           {props.sameAgent}
         </Text>
       )}
-      {props.sections === null ? (
-        <>
-          <Section title="What it can do without asking">
-            {props.modes.map((option) => {
-              const selected = option.mode === props.mode;
-              return (
-                <ListItem
-                  colors={{ containerColor: "#00000000" }}
-                  key={option.mode}
-                  modifiers={
-                    busy
-                      ? []
-                      : [selectable(selected, () => props.onMode(option.mode), "radioButton")]
-                  }
-                >
-                  <ListItem.LeadingContent>
-                    <RadioButton enabled={!busy} selected={selected} />
-                  </ListItem.LeadingContent>
-                  <ListItem.HeadlineContent>
-                    <Text color={color.text}>{option.label}</Text>
-                  </ListItem.HeadlineContent>
-                  {option.description === null ? null : (
-                    <ListItem.SupportingContent>
-                      <Text color={color.muted}>{option.description}</Text>
-                    </ListItem.SupportingContent>
-                  )}
-                </ListItem>
-              );
-            })}
-          </Section>
-        </>
-      ) : (
-        <NativeSettingsSections sections={props.sections} />
-      )}
+      <NativeSettingsSections sections={props.sections} />
       <Section footer={props.finePrint} title={agentWords("consent.name.title")}>
         <InputRow
           label={agentWords("consent.name.placeholder")}

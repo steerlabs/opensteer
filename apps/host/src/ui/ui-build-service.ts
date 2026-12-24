@@ -1128,11 +1128,13 @@ export class UiBuildService {
       throw refuse(
         result.status === "refused" && result.code === "plugin_off"
           ? `${sidebar.plugin} isn’t set to Allow, so its sidebar tool was not called. Change it in Plugins, then publish again.`
-          : result.status === "refused" && result.code === "not_read_only"
-            ? `${tool} is not a read tool, and the phone calls it only as a read. Mark it read-only (readOnly, or readOnlyHint for an MCP tool).`
-            : result.status === "failed"
-              ? `${tool} failed: ${reason}`
-              : `${tool} did not answer a value (${result.status}): ${reason}`,
+          : result.status === "refused" && result.code === "tool_off"
+            ? `${tool} isn’t one of the tools the person allows for that plugin, so it was not called. They can change it in Plugins, or you can name a tool they allow.`
+            : result.status === "refused" && result.code === "not_read_only"
+              ? `${tool} is not a read tool, and the phone calls it only as a read. Mark it read-only (readOnly, or readOnlyHint for an MCP tool).`
+              : result.status === "failed"
+                ? `${tool} failed: ${reason}`
+                : `${tool} did not answer a value (${result.status}): ${reason}`,
       );
     }
     const read = readPhoneTree(result.value);

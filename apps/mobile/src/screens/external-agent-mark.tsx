@@ -50,7 +50,12 @@ export function ExternalAgentMark(props: {
       {logo ? (
         <AgentLogoMark logo={logo} size={glyph} tint={color.text} />
       ) : props.providerId === null && props.initial !== undefined ? (
-        <AppText role="secondaryMedium" style={{ fontSize: Math.round(size * 0.47) }}>
+        // The tile keeps its size, so its letter does too: grown with the text, it was cut to a sliver.
+        <AppText
+          maxFontSizeMultiplier={1}
+          role="secondaryMedium"
+          style={{ fontSize: Math.round(size * 0.47) }}
+        >
           {props.initial}
         </AppText>
       ) : props.providerId === null ? (
@@ -70,7 +75,10 @@ export function ExternalAgentMark(props: {
         borderColor: props.working === true ? color.green : "transparent",
         borderRadius: corner + ringInset,
         borderWidth: ringWidth,
+        // Its own size, so a native list that measures it never draws less of it.
+        height: size + externalAgentMarkRing,
         padding: 1,
+        width: size + externalAgentMarkRing,
       }}
       testID={props.working === true ? "agent-mark-working" : undefined}
     >

@@ -4269,7 +4269,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     ).rejects.toMatchObject({ code: "conflict", reason: "wrong-browser-profile" });
 
     const afterMismatch = await service.listState({ ownerId });
-    expect(afterMismatch.supportsReplaceSource).toBe(true);
     expect(afterMismatch.sources.map((s) => s.id).sort()).toEqual(
       [personalChrome.sourceId, workChrome.sourceId].sort(),
     );
@@ -4339,9 +4338,6 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       });
       expect(asked.status).toBe("pending");
       if (asked.status !== "pending") return;
-
-      const inspected = await service.inspect({ ownerId, url: "https://example.test" });
-      expect(inspected.supportsSkip).toBe(true);
 
       // Owner removes the site grant (or never granted it); automatic retry with
       // decision "retry" must refuse without upserting a grant.

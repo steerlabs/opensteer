@@ -201,7 +201,7 @@ describeStore("command Requests in the store", (it) => {
     });
     expect(await storeFixture.store.requests.get(requestId)).toMatchObject({
       presentation: {
-        detail: expect.stringContaining("You approved this, but unsupported path /pets"),
+        detail: expect.stringContaining("You allowed this, but unsupported path /pets"),
       },
     });
   });

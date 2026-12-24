@@ -4,22 +4,113 @@ import {
   deviceAccessView,
   filesView,
   type AccessDeviceView,
+  type DeviceFeatureRow,
+  type PhoneRemedy,
   type appRow,
 } from "@opensteer/client/access";
+import type { DeviceFeature } from "@opensteer/core";
 import type {
   NativeSettingsRow as Row,
   NativeSettingsSection as Section,
 } from "./native-settings-page.types.js";
-import { choices, detail, note, type AccessEditor, type OpenAccess } from "./access-settings.js";
+import { confirmDestructive } from "./confirm.js";
+import {
+  accessLink,
+  choices,
+  detail,
+  toolRows,
+  type AccessEditor,
+  type ClearedTools,
+  type OpenAccess,
+} from "./access-settings.js";
+
+/** Which of a phone's features shows its tools, and what its person can do about iOS here. */
+export interface FeatureRowOptions {
+  readonly expanded: DeviceFeature | null;
+  readonly expand: (kind: DeviceFeature | null) => void;
+  readonly cleared: ClearedTools;
+  /** Absent on any other device: iOS asks only on the phone itself. */
+  readonly remedy?: (kind: DeviceFeature, remedy: PhoneRemedy) => void;
+}
+
+/** One thing a phone has of its own: what agents may do with it, chosen where it is listed. */
+export function featureRows(
+  feature: DeviceFeatureRow,
+  { disabled, save }: Pick<AccessEditor, "disabled" | "save">,
+  { cleared, expanded, expand, remedy }: FeatureRowOptions,
+): Row[] {
+  const { kind, icon, title, picker } = feature;
+  const open = expanded === kind;
+  const act = remedy ? feature.remedy : null;
+  const fix = act && remedy ? () => remedy(kind, act) : null;
+  // What agents may do is nothing until iOS allows it, so until then the row says only that.
+  if (act && fix && feature.blocked)
+    return [remedyRow(feature, act, fix, () => save(feature.change("refuse")))];
+  return [
+    {
+      key: kind,
+      kind: "chips",
+      label: title,
+      value: feature.decision,
+      // What iOS limits is changed from the same menu.
+      choices: [...feature.choices, ...(act ? [{ value: act.act, label: act.label }] : [])],
+      disabled,
+      onChange: (value) => {
+        const choice = feature.choices.find((option) => option.value === value);
+        if (!choice) fix?.();
+        else if (choice.value !== feature.decision) save(feature.change(choice.value));
+      },
+      thing: {
+        mark: { definitionId: icon, name: title },
+        detail: feature.detail,
+        quiet: feature.decision === "allow" && feature.detail !== words.screenChosen,
+        ...(picker ? { expanded: open, onOpen: () => expand(open ? null : kind) } : {}),
+      },
+    },
+    ...(open && picker
+      ? toolRows(
+          { key: kind, name: title },
+          picker,
+          disabled,
+          (tools) => save(feature.changeTools(tools)),
+          cleared,
+        )
+      : []),
+  ];
+}
+
+/** A feature iOS keeps from agents, and the one thing to do about it: "Photos … Turn on". */
+export function remedyRow(
+  { kind, icon, title, detail }: Pick<DeviceFeatureRow, "kind" | "icon" | "title" | "detail">,
+  { act, label }: PhoneRemedy,
+  onPress: () => void,
+  refuse?: () => void,
+): Row {
+  return {
+    key: kind,
+    kind: "button",
+    label: title,
+    mark: { definitionId: icon, name: title },
+    // "Turn on" says it is not on yet; what was refused in Settings is said beside its way there.
+    ...(act !== "ask" && detail ? { detail } : {}),
+    acts: label,
+    spoken:
+      act === "ask" ? `${label} ${title}` : act === "settings" ? `${label} for ${title}` : label,
+    onPress,
+    ...(refuse ? { actions: [{ label: words.rule.refuse, onPress: refuse }] } : {}),
+  };
+}
 
 export function deviceSections(
   editor: AccessEditor,
   device: AccessDeviceView,
   open: OpenAccess,
+  features: FeatureRowOptions,
   options: Parameters<typeof deviceAccessView>[2] = {},
 ): Section[] {
   const { view, disabled, save } = editor;
-  const { preset, rows, browser, who } = deviceAccessView(view, device, options);
+  const page = deviceAccessView(view, device, options);
+  const { preset, rows, browser, who } = page;
   const sections: Section[] = [];
   if (preset) {
     const reset = preset.reset;
@@ -35,7 +126,13 @@ export function deviceSections(
                 kind: "button" as const,
                 label: reset.label,
                 disabled,
-                onPress: () => save(reset.change),
+                onPress: () =>
+                  confirmDestructive({
+                    title: reset.title,
+                    message: reset.lines.join("\n"),
+                    confirm: reset.confirm,
+                    onConfirm: () => save(reset.change),
+                  }),
               },
             ]
           : []),
@@ -43,6 +140,14 @@ export function deviceSections(
       footer: { text: preset.note },
     });
   }
+  // With No access every one of them is off, which the choice above says once.
+  if (page.features.length && device.access !== "none")
+    sections.push({
+      key: "features",
+      title: "",
+      rows: page.features.flatMap((feature) => featureRows(feature, editor, features)),
+      ...(page.featuresNote ? { footer: { text: page.featuresNote } } : {}),
+    });
   if (rows.length || browser)
     sections.push({
       key: "access",
@@ -59,9 +164,7 @@ export function deviceSections(
               ? "puzzlepiece.extension"
               : id === "files"
                 ? "folder"
-                : device.screen
-                  ? "smartphone"
-                  : "laptopcomputer",
+                : "laptopcomputer",
           onPress: () => open(destination),
         };
       }),
@@ -111,24 +214,21 @@ export function appMenu(
   };
 }
 
+/** A page with nothing to choose while its device is set to No access, and the way to that. */
+function off(text: string, link: Parameters<typeof accessLink>[0], open: OpenAccess): Section {
+  return { key: "off", title: "", rows: [accessLink(link, open)], footer: { text } };
+}
+
 export function computerSections(
   editor: AccessEditor,
   device: AccessDeviceView,
+  open: OpenAccess,
   chooseApps: () => void,
 ): Section[] {
   const page = computerUseView(device);
   const { disabled, save } = editor;
-  if (page.disabled) return [note("off", words.disabled(device.name))];
+  if (page.link && page.note) return [off(page.note, page.link, open)];
   const sections: Section[] = [];
-  if (page.screen)
-    sections.push({
-      key: "screen",
-      title: page.screen.title,
-      rows: choices(page.screen.choices, page.screen.decision, disabled, (choice) =>
-        save(choice.change),
-      ),
-      footer: { text: words.screenNote },
-    });
   if (page.choices.length)
     sections.push({
       key: "apps",
@@ -160,11 +260,13 @@ export function computerSections(
 export function fileSections(
   editor: AccessEditor,
   device: AccessDeviceView,
+  open: OpenAccess,
   add: () => void,
 ): Section[] {
   const { disabled, save, view } = editor;
   const page = filesView(device, view.devices.find((d) => d.main)?.name);
   if (!page) return [];
+  if (page.link && page.note) return [off(page.note, page.link, open)];
   const { runTasks } = page;
   const sections: Section[] = [
     {

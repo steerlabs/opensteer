@@ -943,6 +943,7 @@ describe("a tree's actions", () => {
 describe("when the tree can't be drawn", () => {
   const answers: readonly (readonly [keyof typeof sidebarLines, () => Answer])[] = [
     ["off", () => ({ status: "refused", code: "plugin_off", reason: "Off." })],
+    ["toolOff", () => ({ status: "refused", code: "tool_off", reason: "Not allowed." })],
     ["notRead", () => ({ status: "refused", code: "not_read_only", reason: "Write." })],
     ["failed", () => ({ status: "failed", reason: "Broke." })],
     ["failed", () => ({ status: "unknown", reason: "Lost." })],
@@ -1042,9 +1043,13 @@ describe("reading the tree", () => {
     expect(has(container, /^Launch checklist,/u)).toBe(true);
     await act(async () => {
       await host.dispatch({
-        type: "plugins.access.set",
-        pluginId: mockElsewherePluginId,
-        access: "off",
+        type: "access.set",
+        change: {
+          kind: "plugin",
+          pluginId: mockElsewherePluginId,
+          source: { kind: "plugin" },
+          rule: "refuse",
+        },
         idempotencyKey: crypto.randomUUID(),
       });
     });
@@ -1052,9 +1057,13 @@ describe("reading the tree", () => {
     await standardDrawn(container, host);
     await act(async () => {
       await host.dispatch({
-        type: "plugins.access.set",
-        pluginId: mockElsewherePluginId,
-        access: "all",
+        type: "access.set",
+        change: {
+          kind: "plugin",
+          pluginId: mockElsewherePluginId,
+          source: { kind: "plugin" },
+          rule: "allow",
+        },
         idempotencyKey: crypto.randomUUID(),
       });
     });

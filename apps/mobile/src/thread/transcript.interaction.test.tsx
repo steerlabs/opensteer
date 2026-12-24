@@ -1838,7 +1838,10 @@ describe("a plugin page's card and its tab", () => {
     const rpc = client.rpc;
     const base = await rpc["plugins.get"]({ pluginId });
     if (!base.ok) throw new Error("Missing mock plugin");
-    let state: { hasPage: boolean; access: "all" | "off" } = { hasPage: false, access: "all" };
+    let state: Pick<typeof base.data.plugin, "decision" | "hasPage"> = {
+      hasPage: false,
+      decision: "allow",
+    };
     Object.defineProperty(client, "rpc", {
       value: new Proxy(rpc, {
         get: (target, name) =>
@@ -1890,7 +1893,7 @@ describe("a plugin page's card and its tab", () => {
       expect(pageless.textContent).toBe("");
       expect(frame(pageless)).toBeNull();
 
-      state = { hasPage: true, access: "off" };
+      state = { hasPage: true, decision: "refuse" };
       view.mockClear();
       const off = await renderCard("off");
       expect(off.textContent).toContain("Budget");

@@ -26,7 +26,7 @@ import {
   type AgentPhoneSetupStep,
 } from "@opensteer/agent-phone-setup";
 import { HttpHostClient } from "@opensteer/client/host";
-import { DeploymentIdSchema, type RunnerId } from "@opensteer/core";
+import { DeploymentIdSchema, DeviceIdSchema, type DeviceId, type RunnerId } from "@opensteer/core";
 import { computer_apps } from "@opensteer/agent-tools/tools";
 import {
   AgentPhoneArtifactManifestSchema,
@@ -1675,6 +1675,7 @@ export async function runAgentPhoneSetup(input: {
       }),
       onStep: (step) => input.onStep?.(step),
       runnerName: input.runnerName,
+      screen: { access: "read-write", target: { kind: "new" } },
       signal: AbortSignal.timeout(input.timeoutMs),
     });
     await assertNoPhoneApprovalActivity(input.device);
@@ -1686,6 +1687,62 @@ export async function runAgentPhoneSetup(input: {
         : `settings put global stay_on_while_plugged_in ${previousStayOn}`,
     );
   }
+}
+
+async function phoneDeviceId(owner: AgentPhoneOwner, runnerId: RunnerId): Promise<DeviceId> {
+  const { machines } = await testRpcData(
+    owner.origin,
+    "machines.list",
+    {},
+    { headers: owner.ownerHeaders },
+  );
+  const phone = machines.find(
+    ({ id, phoneDisplay }) => id === runnerId || phoneDisplay?.driver?.runnerId === runnerId,
+  );
+  if (!phone) throw new Error("The Home does not list this phone.");
+  return DeviceIdSchema.parse(phone.id);
+}
+/** What agents may do with this phone's screen, as its page shows it. */
+export async function phoneScreen(owner: AgentPhoneOwner, runnerId: RunnerId) {
+  const deviceId = await phoneDeviceId(owner, runnerId);
+  const { devices } = await testRpcData(
+    owner.origin,
+    "access.get",
+    {},
+    { headers: owner.ownerHeaders },
+  );
+  const screen = devices
+    .find((device) => device.deviceId === deviceId)
+    ?.features.find(({ kind }) => kind === "screen");
+  if (!screen) throw new Error("The phone shows no screen control.");
+  return {
+    own: screen.own,
+    decision: screen.decision,
+    access: screen.tools.kind === "readOnly" ? ("read" as const) : ("read-write" as const),
+  };
+}
+/** The person's choice for the phone's screen, on its page. */
+export async function setPhoneScreen(
+  owner: AgentPhoneOwner,
+  runnerId: RunnerId,
+  rule: "allow" | "ask" | "refuse",
+  access: "read" | "read-write" = "read-write",
+) {
+  await testRpcData(
+    owner.origin,
+    "commands.dispatch",
+    {
+      type: "access.set",
+      idempotencyKey: randomUUID(),
+      change: {
+        kind: "screen",
+        deviceId: await phoneDeviceId(owner, runnerId),
+        rule,
+        tools: { kind: access === "read" ? "readOnly" : "all" },
+      },
+    },
+    { headers: owner.ownerHeaders },
+  );
 }
 
 /** The removed activity must not even be installed, so it cannot appear between polls. */

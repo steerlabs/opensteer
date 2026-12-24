@@ -21,6 +21,8 @@ import {
   testHostIdentityProofAnswer,
   testHostAuthorityKeys,
 } from "../test-support/index.js";
+import { clientIssue } from "../feedback/client-issue.js";
+import { IntegrationAuthorizationCancelledError } from "../integrations/native-authorization.js";
 import { NativeOAuthManager } from "./native-oauth.js";
 import type { ProtectedAuthStore } from "./protected-auth-store.js";
 
@@ -62,6 +64,18 @@ describe("NativeOAuthManager", () => {
     await signingOut;
     expect(f.manager.hostCredentialState(f.connection).status).toBe("signed-in");
     expect(f.manager.isHostSignInSuppressed(f.connection)).toBe(false);
+    f.manager.dispose();
+  });
+
+  it("ends a Home's sign-in with what closed its browser, so a person who closed it is told nothing", async () => {
+    const closed = new IntegrationAuthorizationCancelledError();
+    const f = await managerFixture({ openExternal: () => Promise.reject(closed) });
+    await f.manager.initialize();
+    const failure: unknown = await f.manager
+      .signInHome(f.connection)
+      .catch((error: unknown) => error);
+    expect(failure).toBe(closed);
+    expect(clientIssue(failure, { operation: "action", label: "sign in" })).toBeNull();
     f.manager.dispose();
   });
 
@@ -1796,6 +1810,8 @@ async function managerFixture(
     readonly grantedScope?: string;
     readonly idTokenClaims?: { readonly authTime?: string; readonly expiresAt?: string };
     readonly networkTimeoutMs?: number;
+    /** What the system browser came to; it opened and nothing more, without it. */
+    readonly openExternal?: () => Promise<void>;
     readonly refreshGate?: Promise<void>;
     /** One scripted answer per refresh, in order; an empty queue answers with tokens. */
     readonly refreshStatuses?: (number | { readonly status: number; readonly body: unknown })[];
@@ -1937,6 +1953,7 @@ async function managerFixture(
       },
       openExternal: async (url) => {
         opened.push(url);
+        await options.openExternal?.();
       },
       randomBytes: (size) => new Uint8Array(size).fill(size === 32 ? ++randomSequence : 2),
       store,

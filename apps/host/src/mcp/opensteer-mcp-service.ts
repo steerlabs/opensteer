@@ -61,7 +61,7 @@ import {
   findAgentOperation,
   AgentStopped,
   liveAgentConnection,
-  grantedDeviceApprovals,
+  shownDeviceThings,
   readLiveAgentConnectionRow,
   lineageAllowsPersonalContext,
   coveredPluginServers,
@@ -1076,6 +1076,8 @@ export class OpensteerMcpService {
       readonly observeCommandEffect?: ObserveCommandEffect;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
+      /** Refuse a tool that does more than read, as within a surface that only reads. */
+      readonly readOnly?: true;
     },
   ) {
     return this.#callToolResult(
@@ -1127,6 +1129,8 @@ export class OpensteerMcpService {
       readonly operationKey: string;
       readonly signal?: AbortSignal;
       readonly hold?: false;
+      /** Refuse a tool that does more than read, as within a surface that only reads. */
+      readonly readOnly?: true;
     },
   ) {
     return this.#callToolResult(name, args, { ...identity, caller }, resolveCaller, true);
@@ -1141,7 +1145,7 @@ export class OpensteerMcpService {
   ) {
     let tool = toolNamed(name);
     const present =
-      name === "plugin_call" || name === "plugin_resume"
+      name === "plugin_call" || name === "plugin_execute" || name === "plugin_resume"
         ? presentPluginToolResult
         : agentToolRecordResult;
     const admittedAt = Date.now();
@@ -1186,6 +1190,7 @@ export class OpensteerMcpService {
               : {}),
             ...(pluginHome ? { resolveCaller } : {}),
             ...(identity.hold === false ? { hold: false as const } : {}),
+            ...(identity.readOnly ? { readOnly: true as const } : {}),
           },
           pluginHome,
           delivery,
@@ -1321,6 +1326,8 @@ export class OpensteerMcpService {
       readonly observeCommandEffect?: ObserveCommandEffect;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
+      /** Refuse a tool that does more than read, as within a surface that only reads. */
+      readonly readOnly?: true;
     },
   ): Promise<Record<string, unknown> | string> {
     return this.#callTool(
@@ -1363,6 +1370,14 @@ export class OpensteerMcpService {
       throw new OpensteerError({
         code: "not_found",
         message: "This tool is unavailable on this Host",
+      });
+    const toolReads =
+      tool.access === "read" || ("readsOnly" in tool && tool.readsOnly?.(input as never) === true);
+    if (identity.readOnly && !toolReads)
+      throw new OpensteerError({
+        code: "forbidden",
+        reason: "read-only-call",
+        message: `${tool.name} may change something, and this plugin call only reads.`,
       });
     let key = toolOperationKey(caller, input, identity.operationKey);
     identity.keyed?.(key);
@@ -1512,7 +1527,7 @@ export class OpensteerMcpService {
     const check = async () => {
       identity.signal?.throwIfAborted();
       if (caller.kind === "connection") await checkOffering();
-      const access = "readsOnly" in tool && tool.readsOnly?.(input as never) ? "read" : tool.access;
+      const access = toolReads ? "read" : tool.access;
       const queue =
         caller.kind === "connection" &&
         tool.name === "opensteer_task_send" &&
@@ -1666,7 +1681,7 @@ export class OpensteerMcpService {
     const database = this.options.store.database;
     if (database)
       return lentDevice(
-        await lentNow(caller, (owner, grant) => grantedDeviceApprovals(database, owner, grant)),
+        await lentNow(caller, (owner, grant) => shownDeviceThings(database, owner, grant)),
       );
     return callerLineage(caller)?.grant.scope === "selected" ? () => false : () => true;
   }

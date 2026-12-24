@@ -161,11 +161,6 @@ it("resolves absolute, home, file URL and relative paths; refuses network author
     pathToFileURL(path.join(root, "home/a.png")).href.replace("file:///", "file://localhost/"),
   ])
     expect(await mint(source)).toEqual(expected);
-  // Apps from before `source` name paths directly, and stay inside the API window.
-  expect(
-    (await service.urls({ threadId, assets: [{ path: "a.png", variant: "original" }] }, actor))
-      .assets[0],
-  ).toEqual(expected);
   for (const source of [
     "\\\\server\\a.png",
     "\\\\?\\UNC\\server\\a.png",
@@ -369,7 +364,10 @@ it("allows only the Home to frame a signed PDF", async () => {
   await writeFile(file, "%PDF-1.4");
   const {
     assets: [pdf],
-  } = await service.urls({ threadId, assets: [{ path: file, variant: "media" }] }, actor);
+  } = await service.urls(
+    { threadId, assets: [{ source: { kind: "path", path: file }, variant: "media" }] },
+    actor,
+  );
   if (pdf?.status !== "ok") throw Error("Expected PDF");
   const response = await app.inject(pdf.url);
   expect(response.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
@@ -389,8 +387,8 @@ it("streams only the requested media bytes and pins them to one revision", async
     {
       threadId,
       assets: [
-        { path: file, variant: "original" },
-        { path: file, variant: "media" },
+        { source: { kind: "path", path: file }, variant: "original" },
+        { source: { kind: "path", path: file }, variant: "media" },
       ],
     },
     actor,

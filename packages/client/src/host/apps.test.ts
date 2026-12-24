@@ -1,15 +1,14 @@
 import { createId, DeviceIdSchema } from "@opensteer/core";
 import {
   rpcSuccess,
-  type PluginEngineStateView,
-  type PluginLocalToolSummaryView,
-  type PluginServerSummaryView,
   type PluginSummaryView,
   type PluginsInstalledFilter,
+  type PluginsInstalledView,
 } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { conversationRows, groupTranscriptEntries } from "./agent-activity-model.js";
 import { appNoticeTitle, PluginsList, type PluginsSource } from "./apps.js";
+import type { PluginServerInstallationState } from "./app-presentation.js";
 import { HostClientRequestError } from "./client.js";
 import { transcriptCard } from "./transcript-item-view.js";
 
@@ -39,51 +38,51 @@ it("renders the scoped plugin publication in conversation mode", () => {
 });
 
 describe("PluginsList", () => {
-  const computerId = createId("runner");
   const plugin = (
     name: string,
-    state: NonNullable<PluginServerSummaryView["installations"]>[number]["state"] = "running",
+    state: PluginServerInstallationState = "running",
   ): PluginSummaryView => ({
     id: "app_22222222-2222-4222-8222-222222222222",
     name,
     slug: "budget",
-    icon: null,
+    description: null,
+    iconRef: null,
+    origin: { kind: "agent" },
     author: "agent",
-    access: "all",
-    activeVersion: "2",
-    status: "ready",
-    accounts: { required: 0, linked: 0 },
     version: 2,
-    hasPage: true,
-    taskId: null,
+    chosenVersion: 2,
+    decision: "allow",
+    accounts: [],
     server: {
-      computerId,
-      state,
+      kind: "start",
+      app: null,
+      platforms: null,
       multiple: false,
+      secretCount: 0,
       installations: [
         {
-          deviceId: DeviceIdSchema.parse(computerId),
+          deviceId: DeviceIdSchema.parse(createId("runner")),
+          name: "Mac mini",
+          version: 2,
           state,
           desiredState: state === "stopped" ? "stopped" : "running",
           lastError: null,
-          version: 2,
+          permissions: [],
+          channel: null,
+          refusal: null,
         },
       ],
     },
+    update: null,
+    hasPage: true,
+    shared: false,
+    taskId: null,
     updatedAt: "2026-11-15T12:00:00.000Z",
   });
-  const reply = (
-    plugins: PluginSummaryView[],
-  ): {
-    readonly engine: PluginEngineStateView;
-    readonly plugins: PluginSummaryView[];
-    readonly cursor: string | null;
-    readonly local: PluginLocalToolSummaryView[];
-  } => ({
+  const reply = (plugins: PluginSummaryView[]): PluginsInstalledView => ({
     engine: { status: "ready" },
     plugins,
     cursor: null,
-    local: [],
   });
   function harness(filter?: PluginsInstalledFilter) {
     let revision = 0;

@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { getDeviceDefinition } from "../packages/integration-catalog/src/devices.js";
 import {
@@ -7,9 +8,11 @@ import {
 } from "../packages/integration-core/src/computer-app.js";
 import { computerAppTools } from "../packages/integration-core/src/computer-app-tools.js";
 import { createIntegrationId } from "../packages/integration-core/src/ids.js";
-import { computerUseDataApps } from "../packages/protocol/src/computer-use.js";
 import { validateJsonSchema } from "../packages/shared/src/jsonSchemaValidation.js";
-import { generateAppleDataTools } from "../scripts/generate-apple-data-tools.js";
+import {
+  generateAppleDataTools,
+  macPluginToolsPath,
+} from "../scripts/generate-apple-data-tools.js";
 
 interface GeneratedTool {
   readonly name: string;
@@ -24,33 +27,30 @@ const sharedToolsUrl = new URL(
   "../packages/apple-data/Sources/OpensteerAppleData/Resources/tools.json",
   import.meta.url,
 );
-const macMessagesToolsUrl = new URL(
-  "../apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json",
-  import.meta.url,
-);
+const macPluginIds = [
+  "apple-calendar",
+  "apple-contacts",
+  "apple-messages",
+  "apple-reminders",
+] as const;
 const iphoneToolsUrl = new URL(
-  "../apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphonePluginTools.generated.swift",
-  import.meta.url,
-);
-
-const wireFixtureUrl = new URL(
-  "../apps/desktop/native/apple-data-helper/Tests/Fixtures/apple-data-wire.json",
+  "../apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphoneFeatureTools.generated.swift",
   import.meta.url,
 );
 
 const regenerateHint =
   "Regenerate the Apple data MCP tool lists with: pnpm exec tsx scripts/generate-apple-data-tools.ts";
+/** What each app answers every tool with, written from its own types by the Swift tests. */
+const answerFixtures = [
+  "../packages/apple-data/Tests/Fixtures/tool-answers.json",
+  "../plugins/apple-messages/Tests/Fixtures/messages-wire.json",
+];
 const regenerateFixtureHint =
-  "Regenerate apple-data-wire.json with: " +
-  "(cd apps/desktop && OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path native/apple-data-helper --filter HelperWireFixtureTests)";
+  "Regenerate the answers with OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path " +
+  "packages/apple-data --filter ToolAnswersTests, or plugins/apple-messages --filter MessagesWireTests";
 
-/** What Opensteer Apple Data wrote from its own types: each tool's effect and an answer, and its grants. */
-interface WireFixture {
-  readonly apps: Readonly<
-    Record<string, Readonly<Record<string, { readonly effect: string; readonly output: unknown }>>>
-  >;
-  readonly grants: unknown;
-}
+const operationsOf = (pluginId: string) =>
+  parseComputerAppConfig(getDeviceDefinition(pluginId)!).operations;
 
 function expectedTools(pluginId: string): readonly GeneratedTool[] {
   const definition = getDeviceDefinition(pluginId);
@@ -73,74 +73,86 @@ function expectedTools(pluginId: string): readonly GeneratedTool[] {
 
 function parseIphoneGeneratedTools(swiftSource: string): Record<string, readonly GeneratedTool[]> {
   const match = swiftSource.match(/(#+?)"""\n([\s\S]*?)\n"""\1\.utf8/u);
-  expect(match, "IphonePluginTools.generated.swift must embed a raw JSON string").not.toBeNull();
+  expect(match, "IphoneFeatureTools.generated.swift must embed a raw JSON string").not.toBeNull();
   return JSON.parse(match![2]!) as Record<string, readonly GeneratedTool[]>;
 }
 
 describe("generated Apple device plugin MCP tool lists", () => {
-  it("keeps checked-in resources current and matches computerAppTools for every built-in plugin key", async () => {
-    const checkedInShared = await readFile(sharedToolsUrl, "utf8");
-    const checkedInMessages = await readFile(macMessagesToolsUrl, "utf8");
-
+  it("keeps checked-in resources current and matches computerAppTools for every plugin", async () => {
+    const files = [
+      sharedToolsUrl,
+      iphoneToolsUrl,
+      ...macPluginIds.map((id) => pathToFileURL(macPluginToolsPath(id))),
+    ];
+    const read = async () => await Promise.all(files.map((file) => readFile(file, "utf8")));
+    const checkedIn = await read();
     await generateAppleDataTools();
+    const [shared, iphone, ...mac] = await read();
+    expect([shared, iphone, ...mac], regenerateHint).toEqual(checkedIn);
 
-    const regeneratedShared = await readFile(sharedToolsUrl, "utf8");
-    const regeneratedMessages = await readFile(macMessagesToolsUrl, "utf8");
-    expect(regeneratedShared, regenerateHint).toBe(checkedInShared);
-    expect(regeneratedMessages, regenerateHint).toBe(checkedInMessages);
-
-    const sharedTable = JSON.parse(regeneratedShared) as Record<string, readonly GeneratedTool[]>;
-    const messagesTable = JSON.parse(regeneratedMessages) as Record<
-      string,
-      readonly GeneratedTool[]
-    >;
-    const iphoneTable = parseIphoneGeneratedTools(await readFile(iphoneToolsUrl, "utf8"));
-
-    expect(Object.keys(sharedTable).sort()).toEqual([
+    const tables = {
+      ...(JSON.parse(shared!) as Record<string, readonly GeneratedTool[]>),
+      ...parseIphoneGeneratedTools(iphone!),
+    };
+    expect(Object.keys(tables).sort()).toEqual([
       "apple-calendar",
       "apple-contacts",
       "apple-reminders",
+      "calendar",
+      "contacts",
+      "location",
+      "photos",
+      "reminders",
     ]);
-    expect(Object.keys(messagesTable)).toEqual(["apple-messages"]);
-    expect(Object.keys(iphoneTable).sort()).toEqual(["iphone-location", "iphone-photos"]);
-
-    const combined: Record<string, readonly GeneratedTool[]> = {
-      ...sharedTable,
-      ...messagesTable,
-      ...iphoneTable,
-    };
-    for (const [pluginId, generated] of Object.entries(combined)) {
+    for (const [pluginId, generated] of Object.entries(tables))
       expect(generated, `${pluginId} (${regenerateHint})`).toEqual(expectedTools(pluginId));
+
+    // A Mac plugin's are its `tools/list`: the same tools, said as MCP says them.
+    for (const [index, pluginId] of macPluginIds.entries()) {
+      const operations = operationsOf(pluginId);
+      expect(JSON.parse(mac[index]!), pluginId).toEqual(
+        expectedTools(pluginId).map(({ readOnly, ...tool }) => {
+          const files = operations.find(({ name }) => name === tool.name)?.files;
+          return {
+            ...tool,
+            annotations: { readOnlyHint: readOnly },
+            ...(files
+              ? { _meta: { "opensteer/files": files === "export" ? "receive" : "send" } }
+              : {}),
+          };
+        }),
+      );
     }
   });
 
-  /**
-   * The helper and the catalog are different languages, so this reads what the helper itself
-   * wrote, `apple-data-wire.json`, and holds it to the catalog and to the protocol.
-   */
-  it("has Opensteer Apple Data serve every Mac tool as listed, in the promised shape, with the protocol's grants", async () => {
-    const fixture = JSON.parse(await readFile(wireFixtureUrl, "utf8")) as WireFixture;
-    expect(fixture.grants, regenerateFixtureHint).toEqual(computerUseDataApps);
-    expect(Object.keys(fixture.apps).sort(), regenerateFixtureHint).toEqual(
-      Object.keys(computerUseDataApps).sort(),
+  it("has each Mac app answer every tool it lists in the promised shape", async () => {
+    const [shared, messages] = await Promise.all(
+      answerFixtures.map(
+        async (file) =>
+          JSON.parse(await readFile(new URL(file, import.meta.url), "utf8")) as Record<
+            string,
+            Record<string, unknown>
+          >,
+      ),
     );
-    for (const pluginId of Object.keys(computerUseDataApps)) {
-      const definition = getDeviceDefinition(pluginId);
-      expect(definition?.adapter).toBe("computer");
-      expect(parseComputerAppConfig(definition!).platforms).toEqual(
-        pluginId === "apple-messages" ? ["darwin"] : ["darwin", "ios"],
+    const answers: Record<string, Record<string, unknown> | undefined> = {
+      ...shared,
+      "apple-messages": messages!.tools,
+    };
+    for (const pluginId of macPluginIds) {
+      const operations = operationsOf(pluginId);
+      // A file it hands over is the Runner's to describe to the agent (`run-files.ts`).
+      const tools = expectedTools(pluginId).filter(
+        (tool) => operations.find(({ name }) => name === tool.name)?.files !== "export",
       );
-      const tools = expectedTools(pluginId);
-      const served = fixture.apps[pluginId] ?? {};
+      const served = answers[pluginId] ?? {};
       expect(Object.keys(served).sort(), `${pluginId} (${regenerateFixtureHint})`).toEqual(
         tools.map(({ name }) => name).sort(),
       );
       for (const tool of tools) {
-        const answer = served[tool.name]!;
-        expect(answer.effect, `${pluginId}.${tool.name}`).toBe(tool.readOnly ? "read" : "write");
         expect(tool.outputSchema, `${pluginId}.${tool.name}`).toBeDefined();
         expect(
-          validateJsonSchema(tool.outputSchema!, answer.output),
+          validateJsonSchema(tool.outputSchema!, served[tool.name]),
           `${pluginId}.${tool.name}`,
         ).toEqual([]);
       }

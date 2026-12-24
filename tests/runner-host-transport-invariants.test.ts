@@ -262,6 +262,16 @@ describe("Runner <-> Host transport structural invariants", () => {
         path: "HostToIntegrationsModuleMessage[type=host.integrations.mcp.open].launch[type=streamable-http].url",
         reason: "field-name",
       },
+      // A plugin's Mac app: the desktop refuses any address but the catalog's own for the digest it
+      // is given with (`assertArchiveUrl`).
+      {
+        path: "HostToIntegrationsModuleMessage[type=host.integrations.mcp.open].launch[type=mac-app].url",
+        reason: "zod-url",
+      },
+      {
+        path: "HostToIntegrationsModuleMessage[type=host.integrations.mcp.open].launch[type=mac-app].url",
+        reason: "field-name",
+      },
     ];
 
     expect(actual).toEqual(expectedAllowlist);

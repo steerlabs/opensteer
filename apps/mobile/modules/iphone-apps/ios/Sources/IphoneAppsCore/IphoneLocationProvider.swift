@@ -51,11 +51,11 @@ public final class IphoneLocationProvider: DataProvider {
 
   public func invoke(operation: String, arguments: [String: JSONValue], budget: WorkBudget) async throws -> JSONValue {
     guard operation == "current_location" else { throw HelperError(.unsupported, "This Location operation isn't supported.") }
-    guard arguments.keys.allSatisfy({ $0 == "maxAgeSeconds" }) else { throw IphoneArgumentsError("Unknown Location argument.") }
+    guard arguments.keys.allSatisfy({ $0 == "maxAgeSeconds" }) else { throw PluginArgumentsError("Unknown Location argument.") }
     var maxAge: Double = 30
     if let value = arguments["maxAgeSeconds"] {
       guard case .number(let number) = value, number.isFinite, number.rounded() == number,
-        (0...300).contains(number) else { throw IphoneArgumentsError("maxAgeSeconds must be an integer from 0 to 300.") }
+        (0...300).contains(number) else { throw PluginArgumentsError("maxAgeSeconds must be an integer from 0 to 300.") }
       maxAge = number
     }
     try Task.checkCancellation()

@@ -125,7 +125,6 @@ describe("the Devices screen", () => {
       hereId: null,
       home: fact,
       deploymentName: "Opensteer",
-      devicesAvailable: true,
       now,
       ...extra,
     });
@@ -352,25 +351,25 @@ describe("the Devices screen", () => {
 });
 
 describe("a Device's row", () => {
-  const row = (target: MachineSummary) =>
-    deviceScreenRow(target, { thisDevice: false, devicesAvailable: true, now });
+  const row = (target: MachineSummary) => deviceScreenRow(target, { thisDevice: false, now });
 
-  it("is awake, then what agents can use there, from what the Home reported", () => {
-    const policy = (browser: boolean, reach: "owner" | "nobody", use = true) =>
-      ({
-        activeSessions: [],
-        ownerReachAvailable: true,
-        revision: 1,
-        policy: { use, apps: false, browser, reach, commands: true, forwarding: true, shares: [] },
-      }) as unknown as MachineSummary["access"];
-    expect(row(machine("MacBook Air", { access: policy(true, "owner") }))).toMatchObject({
-      detail: "Awake · Agents can use Browser, Files, Run commands",
+  it("is awake, then the person's one choice for it", () => {
+    const access = (preset: "allow" | "ask", use = true): MachineSummary["access"] => ({
+      activeSessions: [],
+      preset,
+      ownerReachAvailable: true,
+      revision: 1,
+      policy: { use, reach: "owner", commands: true, forwarding: true, shares: [] },
+    });
+    expect(row(machine("MacBook Air", { access: access("allow") }))).toMatchObject({
+      detail: "Awake · Full access",
       tone: "online",
     });
-    expect(row(machine("MacBook Air", { access: policy(true, "owner", false) })).detail).toBe(
-      "Awake · Agents can't use this computer",
+    expect(row(machine("MacBook Air", { access: access("ask") })).detail).toBe("Awake · Ask first");
+    expect(row(machine("MacBook Air", { access: access("ask", false) })).detail).toBe(
+      "Awake · No access",
     );
-    // Without a list from the Home it says only that it is awake.
+    // Where this person may not see the choice, it says only that it is awake.
     expect(
       row({ ...machine("MacBook Air", { access: null }), capabilities: undefined }).detail,
     ).toBe("Awake");
@@ -412,24 +411,27 @@ describe("a Device's row", () => {
 
   it("names the Mac an iPhone's screen goes through", () => {
     const phone = mockIphoneScreenDevice("ready");
-    expect(row(phone).detail).toBe(
+    expect(row(phone).status).toBe(
       `iPhone Screen · through ${phone.phoneDisplay?.setup.location === "driver-mac" ? phone.phoneDisplay.setup.driverRunnerName : ""}`,
     );
     expect(row(mockIphoneScreenDevice("driver-offline")).tone).toBe("offline");
+    // Its screen asks first whatever the phone's choice, so the row never says Full access.
+    expect(phone.access?.preset).toBe("allow");
+    expect(row(phone)).toMatchObject({ choice: null, detail: row(phone).status });
   });
 
-  it("reads a phone with the app as the phone, its screen among what agents can use", () => {
+  it("reads a phone with the app as the phone", () => {
     const [pixel, galaxy, lab, alex] = mockUnifiedPhones.map((phone) => row(mockPhone(phone)));
     for (const phone of [pixel, alex])
       expect(phone).toMatchObject({
-        detail: "Awake · Agents can use Browser, Screen",
-        online: { label: "Awake", uses: "Agents can use Browser, Screen" },
+        detail: "Awake · Full access",
+        status: "Awake",
+        choice: "Full access",
         tone: "online",
       });
-    expect(galaxy?.online?.uses).toBe("Agents can use Browser");
+    expect(galaxy?.choice).toBe("Full access");
     // A phone of only its screen is as its screen is.
     expect(lab).toMatchObject({ tone: "online" });
-    expect(lab?.online).toBeUndefined();
   });
 
   it("keeps the Mac's own words when agents were stopped on it", () => {
@@ -588,7 +590,6 @@ describe("a computer's Opensteer version", () => {
         serverHomeFacts({
           publicOrigin: null,
           homeMachine: { runtimeVersion },
-          personal: true,
         }).version,
       ).toBeNull();
     }
@@ -606,7 +607,7 @@ describe("a server Home's page", () => {
       serverHomeFacts({
         publicOrigin: "https://opensteer.example.com",
         homeMachine: { runtimeVersion: "1.42.0" },
-        personal: true,
+        role: "owner",
       }),
     ).toEqual({
       address: { label: "Address", value: "https://opensteer.example.com" },
@@ -617,7 +618,6 @@ describe("a server Home's page", () => {
       serverHomeFacts({
         publicOrigin: null,
         homeMachine: { runtimeVersion: null },
-        personal: false,
       }),
     ).toEqual({
       address: null,
@@ -626,13 +626,12 @@ describe("a server Home's page", () => {
     });
   });
 
-  it("says who is signed in from the Home's session role, not from the deployment kind", () => {
-    const facts = (role: "owner" | "member" | undefined, personal: boolean) =>
-      serverHomeFacts({ publicOrigin: null, homeMachine: null, personal, role }).owner;
-    expect(facts("owner", false)).toBe("Signed in as owner");
-    expect(facts("member", true)).toBeNull();
-    // An older Home says nothing: a personal Home has only an owner.
-    expect(facts(undefined, true)).toBe("Signed in as owner");
+  it("says who is signed in from the Home's session role, and nothing until it is read", () => {
+    const facts = (role: "owner" | "member" | undefined) =>
+      serverHomeFacts({ publicOrigin: null, homeMachine: null, role }).owner;
+    expect(facts("owner")).toBe("Signed in as owner");
+    expect(facts("member")).toBeNull();
+    expect(facts(undefined)).toBeNull();
   });
 });
 
@@ -788,7 +787,6 @@ describe("temporary computers on the Devices screen", () => {
       hereId: null,
       home: kindOf({}),
       deploymentName: "Opensteer",
-      devicesAvailable: true,
       now,
     });
     expect(
@@ -798,9 +796,7 @@ describe("temporary computers on the Devices screen", () => {
       { title: "Work Mac", main: false, temporary: false },
       { title: "Cloud box", main: false, temporary: true },
     ]);
-    expect(
-      deviceScreenRow(temp, { thisDevice: false, devicesAvailable: true, now }).temporary,
-    ).toBe(true);
+    expect(deviceScreenRow(temp, { thisDevice: false, now }).temporary).toBe(true);
   });
 });
 
@@ -812,7 +808,7 @@ describe("a device a restore keeps out", () => {
       signInRequired: true,
       status: "offline",
     });
-    expect(deviceScreenRow(refused, { thisDevice: false, devicesAvailable: true, now })).toEqual(
+    expect(deviceScreenRow(refused, { thisDevice: false, now })).toEqual(
       expect.objectContaining({ detail: "Needs to sign in again", tone: "attention" }),
     );
   });

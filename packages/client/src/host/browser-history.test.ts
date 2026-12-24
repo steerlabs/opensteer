@@ -709,20 +709,4 @@ describe("the person's history across every profile", () => {
     expect(refs).toEqual([iconRef]);
     history.dispose();
   });
-
-  it("reads an older Home's profile history, which names no profile, as that profile's", async () => {
-    const iconRef = "o".repeat(64);
-    const older = {
-      entries: [{ ...entry(shared), profileId: undefined }],
-      icons: [{ origin: "https://shared.example", iconRef }],
-    };
-    const { history } = setup(older);
-    await history.load("work");
-    expect(history.entries("work")).toEqual([work(shared)]);
-    expect(history.iconRef("work", shared)).toBe(iconRef);
-    // Across profiles nothing is implied: a row that names none is left out.
-    await history.load(everyProfile);
-    expect(history.entries(everyProfile)).toEqual([]);
-    history.dispose();
-  });
 });

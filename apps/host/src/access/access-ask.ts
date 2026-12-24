@@ -8,12 +8,14 @@ import {
   agentOperationHoldMs,
   allTools,
   decideAccess,
+  deviceThingKey,
   pluginGrantResource,
   readOnlyTools,
   refused,
   requestHoldLimitMs,
   shortRequestHoldMs,
   ToolBlockedError,
+  type AgentGrant,
   type Blocked,
   type RequestId,
   type RuledTool,
@@ -25,6 +27,9 @@ import {
   openAgentWork,
   refuseUnsentAgentOperation,
   accessSubject,
+  decideInstallation,
+  grantedInstallation,
+  grantedThing,
   reachesAccessTarget,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -56,6 +61,19 @@ export function accessUnavailable(_target: AccessTarget) {
   return hiddenTarget("That item is unavailable.", "not_found");
 }
 
+/**
+ * What asks first, to a Trigger's or a watch's own program: work nobody is watching needs Allow. It
+ * holds no question open, so one would wait with nobody it could go on for.
+ */
+const nobodyToAsk: Blocked = {
+  code: "access_denied",
+  message:
+    "This asks the person first, and nobody is there to ask while this program runs by itself.",
+  next: "Continue without it. No request was sent. The person can set it to Allow in Settings.",
+};
+
+const observationOnly = "This target allows observation only. Use readOnly: true.";
+
 /** The person's own setting refused it, which the app can say and link to. */
 export function accessRefused(access: AccessRefusal, reason?: Blocked) {
   // Keep the same reason that discovery showed for a tool this caller holds.
@@ -66,11 +84,45 @@ export function accessRefused(access: AccessRefusal, reason?: Blocked) {
       access.because === "tools" &&
       access.tool === "act" &&
       (access.target.kind === "app" || access.target.kind === "screen")
-        ? "This target allows observation only. Use readOnly: true."
+        ? observationOnly
         : "The person's access settings do not allow this operation.",
     next: "Continue without it. No request was sent.",
     access,
   });
+}
+
+/** What a connection's grant gives of one thing, or of one tool of it. */
+function givenOf(
+  grant: AgentGrant,
+  target: Thing,
+  subject: NonNullable<Awaited<ReturnType<typeof accessSubject>>>,
+  tool: RuledTool | undefined,
+): ToolScope | null {
+  if (target.kind === "files" || target.kind === "apps") return allTools;
+  if (target.kind !== "plugin") {
+    const { deviceId } = target;
+    return grantedThing(
+      grant,
+      target.kind === "app"
+        ? { deviceId, thing: deviceThingKey(target.app), app: target.app }
+        : { deviceId, thing: target.kind, app: null },
+      tool,
+    );
+  }
+  if (subject.installed)
+    return grantedInstallation(grant, subject.installed.installation.installationId, tool);
+  const { source } = target;
+  const resource = pluginGrantResource(grant, { kind: "installed", pluginId: target.pluginId });
+  const account =
+    source.kind === "account"
+      ? resource?.accounts?.find((row) => row.accountId === source.accountId)
+      : undefined;
+  if (
+    tool &&
+    [resource?.tools, account?.tools].some((names) => names && !names.includes(tool.name))
+  )
+    return null;
+  return resource?.access === "read" || account?.access === "read" ? readOnlyTools : allTools;
 }
 
 /** Only an Ask first decision becomes a proposal. The response is never authority to act. */
@@ -96,39 +148,19 @@ export class AccessAsk {
     const grant = callerLineage(caller)?.grant ?? null;
     if (!subject || !reachesAccessTarget(grant, target, subject.rows))
       return { answer: "refuse", because: "not-given" } as const;
-    let given: ToolScope = allTools;
-    if (grant && target.kind === "plugin") {
-      const resource = pluginGrantResource(
-        grant,
-        target.source.kind === "device" && subject.row
-          ? { kind: "device-account", integrationConnectionId: subject.row?.id ?? "" }
-          : { kind: "installed", pluginId: target.pluginId },
-      );
-      const source = target.source;
-      const account =
-        source.kind === "account"
-          ? resource?.accounts?.find((a) => a.accountId === source.accountId)
-          : undefined;
-      if (resource?.access === "read" || account?.access === "read") given = readOnlyTools;
-      if (
-        tool &&
-        [resource?.tools, account?.tools].some((names) => names && !names.includes(tool.name))
-      )
-        given = { kind: "selected", names: [] };
-    }
-    const result = decideAccess({ given, rule: subject.rule, ...(tool ? { tool } : {}) });
-    if (
-      result.answer === "refuse" &&
-      subject.off &&
-      (target.kind === "app" || target.kind === "screen")
-    ) {
+    const given = grant ? givenOf(grant, target, subject, tool) : allTools;
+    const asked = { given, ...(tool ? { tool } : {}) };
+    const result = subject.installed
+      ? decideInstallation(subject.installed.parent, subject.installed.installation, asked)
+      : decideAccess({ ...asked, rule: subject.rule });
+    if (result.answer === "refuse" && subject.off && target.kind !== "plugin") {
       return {
         ...result,
         blocked: deviceAccessBlocked(
           new DeviceAccessRefusal(
             "device-access-off",
             target.deviceId,
-            "apps",
+            target.kind === "files" ? "files" : "apps",
             subject.name,
             false,
           ),
@@ -136,6 +168,8 @@ export class AccessAsk {
         ),
       };
     }
+    if (result.answer === "ask" && caller.kind === "program")
+      return { answer: "refuse", because: "rule", blocked: nobodyToAsk } as const;
     return result;
   }
 
@@ -198,6 +232,13 @@ export class AccessAsk {
       const result = await this.decision(caller, target, options.tool);
       if (result.answer === "refuse") {
         const { because } = result;
+        // It was given this screen to look at, and knows it: only that it may act reads as absent.
+        if (
+          because === "agent-tools" &&
+          options.tool?.name === "act" &&
+          (target.kind === "app" || target.kind === "screen")
+        )
+          throw refused("forbidden", observationOnly);
         if (because !== "rule" && because !== "tools") throw accessUnavailable(target);
         throw accessRefused(
           { target, because, ...(options.tool ? { tool: options.tool.name } : {}) },

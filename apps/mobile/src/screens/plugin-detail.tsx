@@ -1,49 +1,39 @@
-import { accessCopy as words, type PluginSource } from "@opensteer/client/access";
-import { useConnectedAgents } from "@opensteer/client/react";
-import { missingAccess, note, useAccessSettings, useOpenAccess } from "./access-settings.js";
-import { pluginSections } from "./plugin-access-sections.js";
-import { usePhonePluginRows } from "../iphone-apps/phone-plugin-rows.js";
-import { useHereDeviceId } from "../computers/here-device.js";
+import type { AccessView } from "@opensteer/client/access";
 import {
-  pluginEmptyToolsText,
+  computersOff,
+  activatePluginVersion,
+  completePluginWebhookSetup,
   configurePluginSchedule,
+  confirmPluginWebhookRemoval,
   pluginAccountDetail,
-  type ConnectedAccountView,
-  pluginAccessChoices,
-  accountAccessRows,
-  linkedUserAccounts,
-  selectedAccountsNote,
-  allAccountsNote,
-  type AccountChoice,
   pluginAuthorText,
   pluginBackgroundNotice,
   pluginInputContent,
   pluginInputForm,
-  pluginRequirementIssue,
+  pluginRemoval,
+  pluginScheduledRunLabel,
   pluginScheduleSkipped,
   pluginScheduleText,
-  pluginScheduledRunLabel,
-  pluginStatusView,
+  pluginSkillsReader,
+  pluginVersionsReader,
+  pluginVersionView,
+  pluginView,
   pluginWebhookSetupCompletion,
   pluginWebhookSetupForm,
   pluginWebhookStatusText,
   pluginWorkflowRunLabel,
   pluginWorkflowRunLive,
-  pluginSkillsReader,
-  pluginToolsReader,
-  pluginVersionsReader,
   readPluginWebhookSetup,
   removePlugin,
   removePluginWebhook,
-  completePluginWebhookSetup,
-  confirmPluginWebhookRemoval,
-  setPluginAccess,
-  setPluginAccountAccess,
   startPluginWorkflow,
   stopPluginWorkflow,
   unlinkPluginAccount,
+  updatePlugin,
+  type ConnectedAccountView,
   type InstalledPluginView,
-  type PluginAccess,
+  type PluginNeed,
+  type PluginRequirementTarget,
 } from "@opensteer/client/plugins";
 import {
   useHostSelector,
@@ -54,23 +44,21 @@ import {
   usePluginWorkflowRuns,
 } from "@opensteer/client/react";
 import { presentClientIssue, type ClientIssue } from "@opensteer/client/feedback";
-import {
-  devicePermissionsOf,
-  mutationIdempotencyKey,
-  type HostClient,
-  type HostSnapshot,
-} from "@opensteer/client/host";
+import { mutationIdempotencyKey, type HostClient, type HostSnapshot } from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
-import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
-import { Alert } from "react-native";
+import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { useHereDeviceId } from "../computers/here-device.js";
 import { AppFrame } from "../thread/app-frame.js";
 import { ConversationLinksProvider } from "../thread/conversation-links.js";
 import { Sheet } from "../ui/sheet.js";
-import { confirmDestructive } from "./confirm.js";
+import { detail, useAccessSave, useClearedTools, useOpenAccess } from "./access-settings.js";
+import { confirm, confirmDestructive } from "./confirm.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { HostSettingsPage } from "./host-settings-page.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import { pluginRuleSections } from "./plugin-access-sections.js";
 import { pluginFormRows, type PluginFormAnswers } from "./plugin-form-rows.js";
 import { usePluginServerSections } from "./plugin-server-sections.js";
 import { usePluginShareSections } from "./plugin-share-sections.js";
@@ -80,112 +68,37 @@ import { usePluginRead } from "./use-plugin-read.js";
 import { addressDetail } from "../ui/sentence-parts.js";
 
 type Workflow = NonNullable<InstalledPluginView["workflows"]>[number];
+const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 const when = (value: string) =>
   new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
-
-/** One plugin, the same sections as on a computer, in the phone's settings rows. */
+/**
+ * One plugin, in the web's order: what it is and whether it works, what it needs, what agents may
+ * do with it, where it runs and what it does on its own, then how it goes away.
+ */
 export function PluginDetailScreen({
   route,
 }: StaticScreenProps<{
   readonly deploymentId: string;
   readonly pluginId: string;
   readonly webhookId?: string;
-  readonly source?: PluginSource;
 }>): ReactNode {
-  const host = useAttachedHost(route.params.deploymentId);
+  const { deploymentId, pluginId, webhookId } = route.params;
+  const host = useAttachedHost(deploymentId);
   return host ? (
-    <PluginPage
-      source={route.params.source}
-      deploymentId={route.params.deploymentId}
+    <PluginDetail
+      deploymentId={deploymentId}
       host={host}
-      key={JSON.stringify([route.params.pluginId, route.params.webhookId])}
-      initialWebhook={route.params.webhookId ?? null}
-      pluginId={route.params.pluginId}
+      initialWebhook={webhookId ?? null}
+      key={JSON.stringify([pluginId, webhookId])}
+      pluginId={pluginId}
     />
   ) : (
-    <DeploymentGate deploymentId={route.params.deploymentId} />
-  );
-}
-
-export function PluginPage(props: {
-  deploymentId: string;
-  host: HostClient;
-  pluginId: string;
-  initialWebhook: string | null;
-  source: PluginSource | undefined;
-}) {
-  const { host, pluginId, deploymentId } = props;
-  const { available, editor, status } = useAccessSettings(host, "plugin:" + pluginId);
-  const agents = useConnectedAgents(available ? host : null);
-  const [expanded, expand] = useState<string | null>();
-  const open = useOpenAccess(deploymentId);
-  const localRows = usePhonePluginRows(deploymentId, pluginId);
-  const here = useHereDeviceId(deploymentId);
-  const machines = useHostSelector(host, selectMachines);
-  const plugin = editor?.view.plugins.find((p) => p.pluginId === pluginId);
-  const navigation = useNavigation();
-  const name = plugin?.name;
-  useLayoutEffect(() => {
-    if (name) navigation.setOptions({ title: name });
-  }, [navigation, name]);
-  if (available && !editor && status.some((s) => s.key === "access-loading"))
-    return <NativeSettingsPage sections={status} />;
-  const sections = [...status];
-  if (editor && plugin) {
-    sections.push(
-      ...pluginSections(editor, plugin, open, {
-        source: props.source,
-        expanded,
-        expand,
-        connections: agents.connections ?? undefined,
-        localRows,
-        here,
-        permissionsOf: (deviceId) => {
-          const machine = machines?.find((entry) => entry.id === deviceId);
-          return machine ? devicePermissionsOf(machine) : null;
-        },
-      }),
-    );
-    if (agents.readFailed)
-      sections.push({
-        key: "who-error",
-        title: "",
-        rows: [],
-        footer: {
-          text: "Couldn’t refresh connected agents.",
-          tone: "danger",
-          link: { label: "Try again", onPress: () => void agents.refresh?.() },
-        },
-      });
-  } else if (editor) sections.push(missingAccess());
-  if (plugin?.fromDevice)
-    return (
-      <NativeSettingsPage
-        sections={[
-          {
-            key: "about",
-            title: "",
-            rows: [],
-            footer: { text: words.comesWith(plugin.sources.length) },
-          },
-          ...sections,
-        ]}
-      />
-    );
-  return (
-    <PluginDetail
-      {...props}
-      accessSections={available ? sections : null}
-      accessName={plugin?.name}
-    />
+    <DeploymentGate deploymentId={deploymentId} />
   );
 }
 
 function PluginDetail(props: {
-  accessSections: NativeSettingsSection[] | null;
-  accessName: string | undefined;
   deploymentId: string;
   host: HostClient;
   pluginId: string;
@@ -208,24 +121,39 @@ function PluginDetail(props: {
     : [];
   const engine = usePluginEngine(host, null);
   const action = usePluginAction(host, `detail:${pluginId}`);
-  const [access, setAccess] = useState<PluginAccess | null>(null);
+  const here = useHereDeviceId(deploymentId);
+  const machines = useHostSelector(host, selectMachines);
+  const open = useOpenAccess(deploymentId);
+  const [expanded, expand] = useState<string | null>(null);
+  const cleared = useClearedTools();
+  const access = useMemo<AccessView | null>(
+    () => data && { devices: [], plugins: [data.access] },
+    [data],
+  );
+  const rules = useAccessSave(host, `plugin:${pluginId}`, {
+    view: access,
+    failed: false,
+    refresh: retry,
+  });
+  const name = data?.plugin.name;
+  useLayoutEffect(() => {
+    if (name) navigation.setOptions({ title: name });
+  }, [navigation, name]);
   const [starting, setStarting] = useState<Workflow | null>(null);
   const [pageOpen, setPageOpen] = useState(false);
   const closePage = useCallback(() => setPageOpen(false), []);
   const [webhook, setWebhook] = useState(props.initialWebhook);
-  const [editing, setEditing] = useState<ConnectedAccountView | null>(null);
+  const [editing, setEditing] = useState<{
+    readonly account: ConnectedAccountView;
+    readonly target: PluginRequirementTarget;
+    /** It can have several, so another is added rather than put in its place. */
+    readonly many: boolean;
+  } | null>(null);
   const [naming, setNaming] = useState(false);
   const runs = usePluginScheduleRuns(host, pluginId);
   const workflowRuns = usePluginWorkflowRuns(host, pluginId);
   // The detail sends the first few of each; the rest page from the Host once asked for.
-  const version = data?.plugin.activeVersion;
-  const tools = usePluginSection(
-    data?.tools ?? [],
-    data?.toolCount ?? 0,
-    pluginToolsReader(host, pluginId),
-    `tools:${pluginId}:${version}`,
-    host,
-  );
+  const version = data?.plugin.version;
   const skills = usePluginSection(
     data?.skills ?? [],
     data?.skillCount ?? 0,
@@ -281,7 +209,7 @@ function PluginDetail(props: {
                 kind: "status",
                 tone: "attention",
                 label: `${run.schedule} is waiting for you${run.expiresAt ? ` until ${when(run.expiresAt)}` : ""}`,
-                detail: `${run.approval ? `It wants to run ${run.approval.tool} with exactly:\n${JSON.stringify(run.approval.arguments, null, 2)}\n` : ""}Answer it in Tasks.`,
+                detail: `${run.approval ? `It wants to run ${run.approval.tool} with exactly:\n${JSON.stringify(run.approval.arguments, null, 2)}\n` : ""}Answer it in its task.`,
               },
             ]),
             ...(runs.more
@@ -305,36 +233,27 @@ function PluginDetail(props: {
           ],
         }
       : null;
-  const server = usePluginServerSections({
-    host,
-    deploymentId,
-    pluginId,
-    name: data?.plugin.name ?? "this plugin",
-    server: data?.server ?? null,
-    version: data?.plugin.version ?? null,
-  });
+  const computers = usePluginServerSections({ host, deploymentId, plugin: data?.plugin ?? null });
   const sharing = usePluginShareSections({
     host,
     plugin: data ?? {
-      plugin: { id: pluginId, name: "", version: null },
+      plugin: { id: pluginId, name: "", version: null, server: null },
       share: null,
       hosted: null,
-      server: null,
     },
   });
   if (!data) {
     const notice = engineSection(engine);
     return (
-      <NativeSettingsPage
+      <HostSettingsPage
+        deploymentId={deploymentId}
+        host={host}
+        read={false}
         sections={[
-          ...(props.accessName ? [note("about", words.installed)] : []),
-          ...(props.accessSections ?? []),
           ...(notice ? [notice] : []),
           ...(scheduleSection ? [scheduleSection] : []),
           ...(error
-            ? props.accessName && error.reason === "not_found"
-              ? []
-              : readFailure
+            ? readFailure
             : [
                 {
                   key: "loading",
@@ -347,72 +266,56 @@ function PluginDetail(props: {
     );
   }
   const { plugin } = data;
-  const status = pluginStatusView(plugin);
-  const active = data.versions.find((version) => version.active);
-  const current = action.pending === "access" ? (access ?? plugin.access) : plugin.access;
-  const canEditAccounts = host.pluginAccountAccessAvailable?.();
-  const selected = canEditAccounts ? plugin.accountAccess : undefined;
-  const accountRows = canEditAccounts ? accountAccessRows(linkedUserAccounts(data), selected) : [];
-  const saveAccounts = (next: NonNullable<typeof selected> | null) =>
-    action.run("accounts", () => setPluginAccountAccess(host, data, next));
+  const view = pluginView(plugin, { hereId: here, off: computersOff(machines) });
+  const connect = (target: PluginRequirementTarget) =>
+    navigation.navigate("PluginConnect", { deploymentId, ...target });
+  /** What a need's one button does here; what only its own Mac can do is said, with no button. */
+  const answer = ({ action: need, key }: PluginNeed): (() => void) | null => {
+    switch (need?.kind) {
+      case "account":
+        return () => connect(need.target);
+      case "computer":
+        return computers.choose;
+      case "update":
+        return () =>
+          action.run(key, async () => {
+            // One that asks for its account again works only after that, so its sign-in opens next.
+            const signIn = await updatePlugin(host, plugin.id);
+            if (signIn) connect(signIn);
+          });
+      case "start":
+        return () =>
+          action.run(key, () =>
+            host.dispatch({
+              type: "plugins.server.start",
+              idempotencyKey: mutationIdempotencyKey(`${key}:${plugin.id}`),
+              pluginId: plugin.id,
+              deviceId: need.deviceId,
+            }),
+          );
+      case "permissions":
+      case undefined:
+        return null;
+    }
+  };
+  const background = pluginBackgroundNotice(data);
   const sections: NativeSettingsSection[] = [
     ...readFailure,
     {
       key: "about",
-      title: plugin.name,
+      title: "",
       rows: [
         {
-          key: "status",
+          key: "state",
           kind: "status",
-          tone:
-            plugin.status === "not-built"
-              ? "bad"
-              : status.tone === "attention"
-                ? "attention"
-                : pluginTone[status.tone],
-          label:
-            plugin.status === "not-built"
-              ? "This plugin has no working version. Ask your agent to fix it, or use an earlier version below."
-              : status.tone === "attention"
-                ? `Connect an account below before agents can use ${plugin.name}.`
-                : props.accessSections
-                  ? words.installed
-                  : status.label,
-          detail: [
-            pluginAuthorText(plugin.author),
-            active?.createdAt ? `version from ${when(active.createdAt)}` : null,
-          ]
-            .filter(Boolean)
-            .join(" · "),
+          tone: pluginTone[view.state.tone],
+          label: view.state.label,
+          detail: view.facts.join(" · "),
         },
-        ...(pluginBackgroundNotice(data)
-          ? [
-              {
-                key: "background",
-                kind: "status" as const,
-                tone: "attention" as const,
-                label: pluginBackgroundNotice(data)!,
-              },
-            ]
+        ...(view.note ? [{ key: "note", kind: "text" as const, label: view.note }] : []),
+        ...(view.description
+          ? [{ key: "what", kind: "text" as const, label: view.description }]
           : []),
-        ...(data.importWarnings?.length
-          ? data.importWarnings.map((warning, index) => ({
-              key: `import-warning:${index}`,
-              kind: "status" as const,
-              tone: "attention" as const,
-              label: "Operation left out of this import",
-              detail: warning,
-            }))
-          : []),
-        {
-          key: "rename",
-          kind: "button" as const,
-          label: "Rename",
-          detail: plugin.name,
-          opens: true,
-          disabled: action.pending !== null,
-          onPress: () => setNaming(true),
-        },
         ...(data.page
           ? [
               {
@@ -426,154 +329,131 @@ function PluginDetail(props: {
               },
             ]
           : []),
+        {
+          key: "rename",
+          kind: "button" as const,
+          label: "Rename",
+          disabled: action.pending !== null,
+          onPress: () => setNaming(true),
+        },
       ],
       ...(action.footer ? { footer: action.footer } : {}),
     },
-    ...(props.accessSections ?? [
-      {
-        key: "access",
-        title: "Agent access",
-        rows: [
+    ...(view.needs.length
+      ? [
           {
-            key: "access",
-            kind: "chips",
-            label: "Agents may use",
-            disabled: action.pending !== null,
-            value: current,
-            choices: pluginAccessChoices,
-            onChange: (value) => {
-              const next = value as PluginAccess;
-              setAccess(next);
-              action.run("access", () => setPluginAccess(host, plugin.id, next));
-            },
-          },
-          ...(current === "all"
-            ? accountRows.map((row): NativeSettingsRow => ({
-                key: "access-" + row.id,
-                kind: "chips",
-                label: row.label,
-                menu: true,
-                disabled: action.pending !== null,
-                value: row.value,
-                choices: row.choices,
-                onChange: (value) => saveAccounts(row.change(value as AccountChoice)),
-              }))
-            : []),
-          ...(current === "all" && selected
-            ? [
+            key: "needs",
+            title: "What it needs",
+            rows: view.needs.flatMap((need): NativeSettingsRow[] => {
+              const press = answer(need);
+              return [
                 {
-                  key: "all-accounts",
-                  kind: "button" as const,
-                  label: "Allow all current and future accounts",
-                  disabled: action.pending !== null,
-                  onPress: () => saveAccounts(null),
+                  key: need.key,
+                  kind: "status",
+                  tone: need.blocks ? "attention" : "neutral",
+                  label: need.title,
+                  ...(need.detail ? { detail: need.detail } : {}),
                 },
-              ]
-            : []),
-        ],
-        footer: {
-          text: [
-            pluginAccessChoices.find(({ value }) => value === current)!.detail,
-            current === "all" &&
-              (selected ? selectedAccountsNote : accountRows.length ? allAccountsNote : null),
-            current === "all" &&
-              data.requirements.some((r) => r.scope === "app") &&
-              "Accounts used by the plugin itself are shared with anyone who can run it.",
-          ]
-            .filter(Boolean)
-            .join(" "),
-        },
-      } satisfies NativeSettingsSection,
-    ]),
-    ...server.sections,
-    ...sharing.sections,
+                ...(press && need.action
+                  ? [
+                      {
+                        key: `${need.key}:do`,
+                        kind: "button" as const,
+                        label:
+                          need.action.kind === "update" && action.pending === need.key
+                            ? "Updating…"
+                            : need.action.label,
+                        disabled: action.pending !== null,
+                        onPress: press,
+                      },
+                    ]
+                  : []),
+              ];
+            }),
+          },
+        ]
+      : []),
+    ...(background || data.importWarnings?.length
+      ? [
+          {
+            key: "notices",
+            title: "",
+            rows: [
+              ...(background
+                ? [
+                    {
+                      key: "background",
+                      kind: "status" as const,
+                      tone: "attention" as const,
+                      label: background,
+                    },
+                  ]
+                : []),
+              ...(data.importWarnings ?? []).map((warning, index) => ({
+                key: `import-warning:${index}`,
+                kind: "status" as const,
+                tone: "attention" as const,
+                label: "Operation left out of this import",
+                detail: warning,
+              })),
+            ],
+          },
+        ]
+      : []),
+    ...rules.status,
+    ...(rules.editor
+      ? pluginRuleSections(rules.editor, rules.editor.view.plugins[0]!, open, {
+          expanded,
+          expand,
+          cleared,
+        })
+      : []),
   ];
-  if (data.requirements.length)
+  // One the plugin can't work without is what it needs, said above.
+  const accounts = data.requirements.filter(
+    ({ links, readiness }) => links.length > 0 || readiness === "usable",
+  );
+  if (accounts.length)
     sections.push({
       key: "accounts",
       title: "Connected accounts",
-      rows: data.requirements.flatMap((requirement): NativeSettingsRow[] => {
+      rows: accounts.flatMap((requirement): NativeSettingsRow[] => {
         const target = {
           pluginId: plugin.id,
           requirement: requirement.name,
           scope: requirement.scope,
         };
-        const issue = pluginRequirementIssue(requirement);
-        const connect = () => navigation.navigate("PluginConnect", { deploymentId, ...target });
+        const many = requirement.cardinality === "many";
         return [
-          {
-            key: `${requirement.scope}:${requirement.name}`,
-            kind: "button",
-            label: requirement.links.length
-              ? issue
-                ? `Review ${requirement.providerName}`
-                : requirement.cardinality === "many"
-                  ? `Add a ${requirement.providerName} account`
-                  : `Change ${requirement.providerName} account`
-              : `Connect ${requirement.providerName}`,
-            detail:
-              issue ??
-              (requirement.cardinality === "many" ? "Any number of accounts" : "One account"),
-            opens: true,
-            disabled: !requirement.consent,
-            onPress: connect,
-          },
-          ...requirement.links.map((link) => ({
-            key: `${requirement.name}:${link.account.id}`,
+          ...requirement.links.map(({ account }) => ({
+            key: `${requirement.name}:${account.id}`,
             kind: "button" as const,
-            label: link.account.label,
-            detail: link.current
-              ? pluginAccountDetail(link.account) || "Linked"
-              : "Needs review: the plugin changed what it asks for",
+            label: account.label,
+            detail: [requirement.providerName, pluginAccountDetail(account)]
+              .filter(Boolean)
+              .join(" · "),
+            opens: true,
             disabled: action.pending !== null,
-            onPress: connect,
-            actions: [
-              ...(canEditAccounts
-                ? [{ label: "Edit", onPress: () => setEditing(link.account) }]
-                : []),
-              {
-                label: "Unlink",
-                destructive: true,
-                onPress: () =>
-                  action.run(`unlink:${link.account.id}`, () =>
-                    unlinkPluginAccount(host, target, link.account.id),
-                  ),
-              },
-            ],
+            onPress: () => setEditing({ account, target, many }),
           })),
+          ...(many
+            ? [
+                {
+                  key: `${requirement.name}:add`,
+                  kind: "button" as const,
+                  label: requirement.links.length
+                    ? `Add another ${requirement.providerName} account`
+                    : `Connect ${requirement.providerName}`,
+                  disabled: !requirement.consent,
+                  symbol: "plus" as const,
+                  onPress: () => connect(target),
+                },
+              ]
+            : []),
         ];
       }),
     });
-  const emptyTools = pluginEmptyToolsText(data);
-  sections.push({
-    key: "tools",
-    title: data.toolCount ? `Tools · ${data.toolCount}` : "Tools",
-    rows: emptyTools
-      ? [{ key: "none", kind: "text", label: emptyTools }]
-      : [
-          ...tools.items.map((tool) => ({
-            key: tool.name,
-            kind: "text" as const,
-            label: `${tool.name} · ${tool.readOnly ? "Reads" : "Writes"}`,
-            ...(tool.description ? { detail: tool.description } : {}),
-          })),
-          ...sectionRows("tools", tools, `Show all ${data.toolCount} tools`),
-        ],
-  });
-  if (data.skills?.length)
-    sections.push({
-      key: "skills",
-      title: "Skills",
-      rows: [
-        ...skills.items.map((skill) => ({
-          key: skill.name,
-          kind: "text" as const,
-          label: skill.name,
-          ...(skill.description ? { detail: skill.description } : {}),
-        })),
-        ...sectionRows("skills", skills, `Show all ${data.skillCount} skills`),
-      ],
-    });
+  sections.push(...computers.sections);
   if (scheduleSection) sections.push(scheduleSection);
   if (data.workflows?.length || workflowRuns.visible.length || workflowRuns.error)
     sections.push({
@@ -639,7 +519,7 @@ function PluginDetail(props: {
         ? {
             footer: {
               text:
-                plugin.status === "ready"
+                plugin.version !== null
                   ? "This version's workflows couldn't be read, so none can be started. Runs already under way are listed."
                   : "Workflows can be started once its accounts are connected and a version builds. Runs already under way are listed.",
             },
@@ -665,46 +545,63 @@ function PluginDetail(props: {
       })),
       ...(data.webhookUnavailable ? { footer: { text: data.webhookUnavailable } } : {}),
     });
+  sections.push(...sharing.sections);
+  if (data.skills?.length)
+    sections.push({
+      key: "skills",
+      title: "Skills",
+      rows: [
+        ...skills.items.map((skill) => ({
+          key: skill.name,
+          kind: "text" as const,
+          label: skill.name,
+          ...(skill.description ? { detail: skill.description } : {}),
+        })),
+        ...sectionRows("skills", skills, `Show all ${data.skillCount} skills`),
+      ],
+    });
   if (data.versions.length)
     sections.push({
       key: "versions",
       title: "Versions",
       rows: [
-        ...versions.items.map((version): NativeSettingsRow => ({
-          key: version.id,
-          kind: "button" as const,
-          label: version.createdAt
+        ...versions.items.map((version): NativeSettingsRow => {
+          const label = version.createdAt
             ? `Version ${version.version} · ${when(version.createdAt)}`
-            : `Version ${version.version}`,
-          detail: version.active
-            ? `In use · ${pluginAuthorText(version.author)}`
-            : pluginAuthorText(version.author),
-          disabled: version.active || action.pending !== null,
-          onPress: () =>
-            Alert.alert(
-              "Use this version?",
-              `${plugin.name} will run this version's code from now on. Anything it has stored stays as it is: switching back changes code, not data.`,
-              [
-                { style: "cancel", text: "Cancel" },
-                {
-                  text: "Use this version",
-                  onPress: () =>
-                    action.run("activate", () =>
-                      host.dispatch({
-                        type: "plugins.version.activate",
-                        pluginId: plugin.id,
-                        version: version.version,
-                        idempotencyKey: mutationIdempotencyKey("plugins.version.activate"),
-                      }),
-                    ),
-                },
-              ],
-            ),
-        })),
+            : `Version ${version.version}`;
+          const { choice, note } = pluginVersionView(plugin, version);
+          const said = detail(
+            version.active ? "In use" : null,
+            note,
+            // One press does this one, so its row says what the press is.
+            choice && !choice.confirm ? choice.label : null,
+            pluginAuthorText(version.author),
+          );
+          if (!choice) return { key: version.id, kind: "text", label, detail: said };
+          const { confirm: message, label: chosen } = choice;
+          const activate = () =>
+            action.run("activate", () => activatePluginVersion(host, plugin.id, version.version));
+          return {
+            key: version.id,
+            kind: "button",
+            label,
+            detail: said,
+            disabled: action.pending !== null,
+            onPress: () =>
+              message
+                ? confirm({
+                    title: `${chosen}?`,
+                    message,
+                    confirm: chosen,
+                    onConfirm: activate,
+                  })
+                : activate(),
+          };
+        }),
         ...sectionRows("versions", versions, `Show all ${data.versionCount} versions`),
       ],
-      footer: { text: "Switching versions changes the plugin's code, not the data it has stored." },
     });
+  const removal = pluginRemoval(data);
   sections.push({
     key: "remove",
     title: "",
@@ -712,14 +609,14 @@ function PluginDetail(props: {
       {
         key: "remove",
         kind: "button",
-        label: `Remove ${plugin.name}`,
+        label: action.pending === "remove" ? "Removing…" : removal.label,
         destructive: true,
         disabled: action.pending !== null,
         onPress: () =>
           confirmDestructive({
-            title: `Remove ${plugin.name}?`,
-            message: "Its code, versions, schedules and stored data go with it.",
-            confirm: "Remove",
+            title: removal.title,
+            message: removal.lines.join(" "),
+            confirm: removal.confirm,
             onConfirm: () =>
               action.run("remove", async () => {
                 await removePlugin(host, plugin.id);
@@ -728,19 +625,39 @@ function PluginDetail(props: {
           }),
       },
     ],
-    footer: {
-      text: "Agents lose its tools. Connected accounts stay saved; remove them in Plugins → Connected accounts.",
-    },
   });
   return (
     <>
       <NativeSettingsPage sections={sections} />
-      {server.sheet}
+      {computers.sheet}
       {sharing.sheet}
       {editing ? (
         <EditPluginAccount
           host={host}
-          account={editing}
+          account={editing.account}
+          actions={[
+            ...(editing.many
+              ? []
+              : [
+                  {
+                    label: "Use another account",
+                    onPress: () => {
+                      setEditing(null);
+                      connect(editing.target);
+                    },
+                  },
+                ]),
+            {
+              label: "Unlink",
+              destructive: true,
+              onPress: () => {
+                setEditing(null);
+                action.run("unlink", () =>
+                  unlinkPluginAccount(host, editing.target, editing.account.id),
+                );
+              },
+            },
+          ]}
           onClose={() => setEditing(null)}
           onSaved={retry}
         />
@@ -1098,7 +1015,10 @@ function WebhookSetup(props: {
             },
           ]
         : []),
-      ...pluginFormRows(form.fields, answers, setAnswers),
+      // IDs and codes, typed as the service shows them.
+      ...pluginFormRows(form.fields, answers, setAnswers).map((row) =>
+        row.kind === "input" ? { ...row, verbatim: true } : row,
+      ),
     ];
     if (rows.length) sections.push({ key: "fields", title: "What the service gave you", rows });
   }

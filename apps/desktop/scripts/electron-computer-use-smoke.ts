@@ -125,7 +125,6 @@ function guideFixture(
   };
   const permissions = new DevicePermissions({
     announce: () => undefined,
-    appleData: { ask: notHeldHere, read: notHeldHere, request: notHeldHere },
     asksHowMuch,
     computerUse: {
       ask: async () => held,
@@ -138,6 +137,12 @@ function guideFixture(
     },
     fullDiskAccess: notHeldHere,
     platform: "darwin",
+    pluginApps: {
+      permissions: notHeldHere,
+      recheck: () => undefined,
+      request: notHeldHere,
+      state: notHeldHere,
+    },
   });
   const guideWindow = new PermissionGuideWindow({
     onClosed: () => guide.close(),
@@ -156,7 +161,7 @@ function guideFixture(
     },
   });
   const guide: PermissionGuide = new PermissionGuide({
-    app: () => ({ file: helperAppPath, name: "Opensteer Computer Use" }),
+    app: async () => ({ file: helperAppPath, name: "Opensteer Computer Use" }),
     asksHowMuch,
     finished: () => undefined,
     icon: async () => null,

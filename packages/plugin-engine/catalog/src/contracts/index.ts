@@ -1,27 +1,6 @@
 /** Import descriptions and generated files; no product HTTP or installation policy. */
-export {
-  CatalogAuth,
-  CatalogEntry,
-  CatalogFeedState,
-  CatalogListing,
-  catalogTurnedOff,
-  CatalogFeed,
-  CatalogFeedSource,
-  CatalogIcon,
-  CatalogImport,
-  CatalogImportFailed,
-  CatalogQuery,
-  CatalogRecovery,
-  CatalogUnavailable,
-  CatalogFeedUnavailable,
-  CatalogSourceUnverified,
-  filterCatalog,
-  PreparedApp,
-  officialCatalogUrl,
-  catalogFeedSetting,
-} from "./catalog.ts";
-export { customSetupRecovery, unknownEntryRecovery } from "./setup.ts";
-export type { Catalog, CatalogFeedEntry, CatalogHost, CatalogSource } from "./catalog.ts";
+export { CatalogImportFailed, CatalogRecovery, PreparedApp, type CatalogHost } from "./catalog.ts";
+export { customSetupRecovery } from "./setup.ts";
 export { CustomAppInput, ImportUrl } from "./imports.ts";
 export {
   McpAnswer,

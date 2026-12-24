@@ -1,11 +1,27 @@
 import { serverProvider } from "./server-provider.js";
 import { accessUnavailable, type AccessAsk } from "../access/access-ask.js";
-import { IntegrationConnectionIdSchema } from "@opensteer/integration-core";
-import { PluginAccountIdSchema, OpensteerError, type RuledTool } from "@opensteer/core";
+import {
+  DeviceFeatureSchema,
+  OpensteerError,
+  parseDeviceThingId,
+  pluginGrantResource,
+  type DeviceFeature,
+  type RuledTool,
+} from "@opensteer/core";
 import type { AccessTarget } from "@opensteer/protocol";
-import type { AgentCaller } from "../mcp/agent-caller.js";
+import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import { PluginStore } from "@opensteer/database";
-export { pluginAskMessage, pluginDecision, scopedAccountLinks } from "./plugin-decision.js";
+import { nameOneAccount } from "./plugin-decision.js";
+import { deviceFeatureProvider } from "./provider-names.js";
+export {
+  asksWhenCalled,
+  callAsksFirst,
+  pluginAskMessage,
+  pluginAsksFirst,
+  pluginDecision,
+  programAsksFirst,
+  scopedAccountLinks,
+} from "./plugin-decision.js";
 
 /** Match one resolved engine path to the device, plugin or linked account it uses. */
 export async function pluginAccessTarget(
@@ -15,23 +31,12 @@ export async function pluginAccessTarget(
   tool: RuledTool | undefined,
   input: unknown,
   linked?: readonly string[],
-): Promise<Extract<AccessTarget, { kind: "plugin" }> | null> {
-  if (plugin.startsWith("app_device_")) {
-    const id = IntegrationConnectionIdSchema.parse(plugin.slice("app_device_".length));
-    const row = await access.database
-      .selectFrom("integrationConnections")
-      .select(["deviceId", "integrationDefinitionId"])
-      .where("ownerUserId", "=", caller.userId)
-      .where("id", "=", id)
-      .where("status", "!=", "revoked")
-      .executeTakeFirst();
-    return row?.deviceId && row.integrationDefinitionId
-      ? {
-          kind: "plugin",
-          pluginId: row.integrationDefinitionId,
-          source: { kind: "device", deviceId: row.deviceId },
-        }
-      : null;
+): Promise<Extract<AccessTarget, { kind: "plugin" | DeviceFeature }> | null> {
+  const feature = deviceFeatureProvider(plugin);
+  if (feature) {
+    const { deviceId, thing } = parseDeviceThingId(feature)!;
+    const kind = DeviceFeatureSchema.safeParse(thing).data;
+    return kind ? { kind, deviceId } : null;
   }
   if (plugin.startsWith("app_server_")) {
     const id = plugin.slice("app_server_".length);
@@ -53,16 +58,33 @@ export async function pluginAccessTarget(
     ...whole,
     source: { kind: "account" as const, accountId },
   });
-  const named = PluginAccountIdSchema.safeParse(
-    input && typeof input === "object" && "accountId" in input ? input.accountId : null,
-  );
-  if (named.success && linked?.length) {
-    if (!linked.includes(named.data)) throw accessUnavailable(account(named.data));
-    return account(named.data);
+  // A call that names an account is about that one alone, whatever it gives as its ID.
+  const supplied =
+    input && typeof input === "object" && "accountId" in input ? input.accountId : undefined;
+  // Omitted, the person chose nothing for one account: what tells them apart is the agent's own list.
+  const grant = callerLineage(caller)?.grant;
+  const accounts =
+    linked ??
+    (grant &&
+      pluginGrantResource(grant, { kind: "installed", pluginId })?.accounts?.map(
+        ({ accountId }) => accountId,
+      ));
+  if (!accounts?.length) {
+    // The person is asked about no plugin for an account it doesn't have.
+    if (supplied !== undefined && (await access.decision(caller, whole, tool)).answer === "ask")
+      throw accessUnavailable(whole);
+    return whole;
   }
-  if (!linked?.length) return whole;
+  if (supplied !== undefined) {
+    const named = accounts.find((id) => id === supplied);
+    if (!named) throw accessUnavailable(whole);
+    return account(named);
+  }
   const choices = await Promise.all(
-    linked.map(async (id) => ({ id, decision: await access.decision(caller, account(id), tool) })),
+    accounts.map(async (id) => ({
+      id,
+      decision: await access.decision(caller, account(id), tool),
+    })),
   );
   if (choices.some((c) => c.decision.answer === "allow")) return null;
   const asks = choices.filter((c) => c.decision.answer === "ask");
@@ -70,10 +92,11 @@ export async function pluginAccessTarget(
   if (asks.length > 1)
     throw new OpensteerError({
       code: "bad_request",
-      message:
-        "Name one linked account with accountId. These accounts ask first. " +
-        asks.map((c) => c.id).join(", "),
+      message: nameOneAccount(asks.map(({ id }) => id)),
     });
+  // One that asks first where nobody can be asked says so.
+  const unasked = choices.find(({ decision }) => "blocked" in decision);
+  if (unasked) return account(unasked.id);
   // None can serve. The remaining app-bound target follows the plugin itself.
   // An unnamed, refused link must never appear in a caller's error.
   return whole;

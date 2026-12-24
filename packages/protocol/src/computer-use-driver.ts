@@ -555,9 +555,9 @@ export type DriverObservation = z.infer<typeof DriverObservationSchema>;
 // ---------------------------------------------------------------------------
 
 /**
- * The v12 methods. Apple-only ones (`point.pick`, locked use, and all of
- * `Opensteer Apple Data`'s) are not here: a driver that is not a Mac never
- * answers them, and a Mac answers them on its helpers' own protocols.
+ * The v12 methods. Apple-only ones (`point.pick` and locked use) are not here:
+ * a driver that is not a Mac never answers them, and a Mac answers them on its
+ * helper's own protocol.
  */
 export const DriverMethodSchema = z.enum([
   "hello",

@@ -1,3 +1,5 @@
+import { lockPluginChannels, endPluginChannels } from "./channel-deliveries.js";
+import { lockGrantHolders, endGrantResource } from "./grant-end.js";
 import { isDeepStrictEqual } from "node:util";
 import { commandNotFoundMessage, pluginUnavailable } from "./resource-access.js";
 import { lockPersonalSyncState, withPersonalReadTransaction } from "./personal-transaction.js";
@@ -17,6 +19,7 @@ import {
   type PluginPlacedServer,
   type PluginPlacement,
   type PluginInstallation,
+  endInstallationGrants,
   type PluginServerDescriptor,
   type PluginStagedServer,
 } from "./plugin-server-store.js";
@@ -42,13 +45,16 @@ import {
   appBundleMaxFiles,
   appMaxBytes,
   OpensteerError,
+  PluginSourceSchema,
+  type DeviceId,
+  type PluginSource,
   type UserId,
   type RunId,
   type RunnerId,
   type ThreadId,
 } from "@opensteer/core";
-import type { DatabaseSchema, DefaultPluginRecord, PluginStaticPages } from "./schema.js";
-import { idempotencyConflict, jsonValue } from "./store-primitives.js";
+import type { DatabaseSchema, PluginStaticPages } from "./schema.js";
+import { idempotencyConflict, jsonValue, lockCommandIdempotency } from "./store-primitives.js";
 
 async function renamePluginRecord(
   tx: Transaction<DatabaseSchema>,
@@ -95,6 +101,17 @@ export interface PluginRecord extends Selectable<DatabaseSchema["plugins"]> {
   readonly author: "catalog" | "agent";
 }
 
+export type PluginInventoryInstallation = PluginInstallation & {
+  /** The chat channel that runs through it, such as `imessage`. */
+  readonly channel: string | null;
+  /** Whether it answers there: at the active version, or a Mac's app at the version that Mac has. */
+  readonly answers: boolean;
+  /** The macOS permissions the version there asks for. */
+  readonly asks: readonly string[];
+  /** What its computer last said macOS allows the plugin's own app, by permission. */
+  readonly permissions: Readonly<Record<string, string>> | null;
+};
+
 export interface PluginInventoryItem {
   readonly id: string;
   readonly name: string;
@@ -111,13 +128,20 @@ export interface PluginInventoryItem {
   readonly decision?: import("@opensteer/core").AccessDecision | null;
   readonly pageSource: PluginPageSource;
   readonly placement: PluginPlacement | null;
-  readonly installations: readonly PluginInstallation[];
+  readonly installations: readonly PluginInventoryInstallation[];
+  /** What its server part is: the Mac app an `app` is, the systems it says it runs on, its secrets. */
+  readonly serverApp: { readonly bundleId: string; readonly name: string } | null;
+  readonly serverPlatforms: readonly ("macos" | "windows" | "linux")[] | null;
+  readonly serverSecrets: number;
   /** The computer the plugin's page is on: its server's, or the Home's own. */
   readonly pageComputerId: RunnerId | null;
   readonly hosted: Pick<PluginHostedRecord, "status" | "kind"> | null;
   readonly shared: boolean;
   readonly access: "all" | "off";
   readonly author: "catalog" | "agent";
+  readonly source: PluginSource;
+  /** What the Home last installed of it from the catalog; null for a plugin from anywhere else. */
+  readonly upstream: CatalogSource | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -128,6 +152,8 @@ export interface PluginInventoryCursor {
 }
 
 export interface PluginInventoryInput {
+  /** Only the plugins on this computer. */
+  readonly deviceId?: DeviceId;
   readonly hasPage?: boolean;
   readonly query?: string;
   readonly cursor?: PluginInventoryCursor;
@@ -161,7 +187,8 @@ export interface PluginReserveInput {
   readonly publishKey: string;
   /** A digest of the exact command the key was given to. */
   readonly command?: string;
-  readonly source: Readonly<Record<string, unknown>>;
+  /** Where a new plugin comes from; an agent or the person made one that does not say. */
+  readonly source?: PluginSource;
   readonly namespace?: string | null;
   readonly description?: string | null;
   readonly threadId?: ThreadId | null;
@@ -190,9 +217,10 @@ export interface PluginCommitInput extends PluginParts {
   readonly name: string;
   readonly namespace?: string | null;
   readonly description?: string | null;
-  readonly source?: Readonly<Record<string, unknown>>;
-  /** The default plugin this version installs or updates, which the commit records. */
-  readonly defaultPlugin?: { readonly key: string; readonly digest: string };
+  /** The catalog document this version is, which the commit records as what is installed. */
+  readonly upstream?: PluginUpstream;
+  /** The same content on another computer: a plugin at its installed version stays at it. */
+  readonly moved?: true;
   readonly threadId?: ThreadId | null;
   readonly runId?: RunId | null;
   readonly author?: "catalog" | "agent";
@@ -200,6 +228,16 @@ export interface PluginCommitInput extends PluginParts {
   readonly binding?: Omit<PluginBindingRequest, "userId" | "pluginId">;
   readonly identity?: CommandIdentity;
   readonly admit?: PluginAdmission;
+}
+
+export interface PluginUpstream {
+  readonly id: string;
+  /** The SHA-256 of the document, as the catalog lists it. */
+  readonly digest: string;
+  /** A plugin every Home gets: Personal settings remember that this one did. */
+  readonly default?: true;
+  /** The person asked for it over a version they or an agent made, or rolled back to. */
+  readonly asked?: true;
 }
 
 export interface PluginActivateInput {
@@ -587,59 +625,71 @@ type PublishKey = Pick<
 const draftKey = (input: Pick<PublishKey, "callerKey" | "publishKey" | "command">) =>
   JSON.stringify([input.callerKey, input.publishKey, ...(input.command ? [input.command] : [])]);
 
+export type CatalogSource = Extract<PluginSource, { origin: "catalog" }>;
+/** What the Home last installed of a plugin from the catalog; null for one from anywhere else. */
+export function installedUpstream(plugin: { readonly source: unknown }): CatalogSource | null {
+  const source = PluginSourceSchema.safeParse(plugin.source).data;
+  return source?.origin === "catalog" ? source : null;
+}
+
 /**
- * Records the default plugin a version installs or updates. A default goes onto a new plugin
- * when the Home never installed it or its plugin was removed, and onto its plugin only while the
- * active version is still the one the Home installed: one anybody else published stays theirs.
+ * The source a version from the catalog leaves its plugin with. It goes onto a plugin only while
+ * the active version is still the one the Home installed: one somebody made since, or went back
+ * to, stays theirs until the person asks.
  */
-async function recordDefaultPlugin(
-  tx: Transaction<DatabaseSchema>,
-  plugin: { readonly id: string; readonly ownerId: UserId; readonly activeVersion: number | null },
+function recordUpstream(
+  plugin: { readonly source: unknown; readonly activeVersion: number | null },
   version: number,
-  entry: NonNullable<PluginCommitInput["defaultPlugin"]>,
-) {
-  const settings = await tx
+  { id, digest, asked }: PluginUpstream,
+): PluginSource {
+  const installed = installedUpstream(plugin);
+  if (
+    installed?.id !== id ||
+    (plugin.activeVersion !== null &&
+      !asked &&
+      installed.installed.version !== plugin.activeVersion)
+  )
+    throw versionChanged();
+  return { origin: "catalog", id, installed: { version, digest } };
+}
+
+/** The plugin each default is, by catalog ID: null once the person removed it. */
+async function lockDefaults(tx: Transaction<DatabaseSchema>, owner: UserId) {
+  return tx
     .selectFrom("personalSettings")
     .select("defaultPlugins")
     .where("singletonKey", "=", "personal")
-    .where("ownerId", "=", plugin.ownerId)
+    .where("ownerId", "=", owner)
     .forNoKeyUpdate()
     .executeTakeFirst();
-  if (!settings) throw versionChanged();
-  const recorded = settings.defaultPlugins[entry.key];
-  const untouched = recorded?.pluginId === plugin.id && plugin.activeVersion === recorded.version;
-  const fresh =
-    plugin.activeVersion === null &&
-    (!recorded ||
-      !(await tx
-        .selectFrom("plugins")
-        .select("id")
-        .where("id", "=", recorded.pluginId)
-        .where("deleting", "=", false)
-        .executeTakeFirst()));
-  if (!untouched && !fresh) throw versionChanged();
-  const record: DefaultPluginRecord = { pluginId: plugin.id, version, digest: entry.digest };
+}
+
+/**
+ * What a change of a plugin locks before the agent that asked for it is admitted
+ * (`lockGrantHolders`): the command's key, which plugins are defaults, then every connection.
+ */
+async function lockBeforeAdmission(
+  tx: Transaction<DatabaseSchema>,
+  { ownerId, identity }: { readonly ownerId: UserId; readonly identity?: CommandIdentity },
+  defaults = false,
+) {
+  if (identity) await lockCommandIdempotency(tx, identity.requestedBy, identity.idempotencyKey);
+  const settings = defaults ? await lockDefaults(tx, ownerId) : undefined;
+  await lockGrantHolders(tx, ownerId);
+  return settings;
+}
+
+async function writeDefaults(
+  tx: Transaction<DatabaseSchema>,
+  defaultPlugins: Record<string, string | null>,
+) {
   await tx
     .updateTable("personalSettings")
-    .set({
-      defaultPlugins: sql`jsonb_set(default_plugins, array[${entry.key}]::text[], ${JSON.stringify(record)}::jsonb)`,
-    })
+    .set({ defaultPlugins: jsonValue(defaultPlugins) })
     .where("singletonKey", "=", "personal")
     .execute();
   // Clients find a default's plugin by the ID the Home recorded, in Personal settings.
   activePersonalMutation(tx)?.bumpResource("settings");
-}
-
-function catalogIdFromCopyReference(reference: unknown): string | undefined {
-  if (typeof reference !== "string") return undefined;
-  let pathname: string;
-  try {
-    pathname = new URL(reference, "https://catalog.invalid/").pathname;
-  } catch {
-    return undefined;
-  }
-  const match = /\/apps\/([^/]+?)(?:\/[0-9a-f]{64})?\.json$/u.exec(pathname);
-  return match?.[1];
 }
 
 export class PluginStore {
@@ -657,64 +707,39 @@ export class PluginStore {
       .executeTakeFirst();
   }
 
-  /** The keys of the defaults the Home installed whose plugin the person still has. */
-  async installedDefaults(owner: UserId): Promise<ReadonlySet<string>> {
-    const { rows } = await sql<{ key: string }>`
-      select entry.key from personal_settings settings
-      cross join lateral jsonb_each(settings.default_plugins) entry
-      join plugins plugin on plugin.id = entry.value->>'pluginId'
-        and plugin.owner_id = settings.owner_id and not plugin.deleting
-      where settings.singleton_key = 'personal' and settings.owner_id = ${owner}
-    `.execute(this.database);
-    return new Set(rows.map(({ key }) => key));
-  }
-
-  /** The catalog IDs in `catalogIds` that this owner currently has installed. */
-  async installedCatalogIds(
-    owner: UserId,
-    catalogIds: readonly string[],
-  ): Promise<ReadonlySet<string>> {
-    const wanted = new Set(catalogIds);
-    if (wanted.size === 0) return new Set();
-    const ids = [...wanted];
-    const rows = await this.database
+  /** Every plugin from the catalog the person has, by the catalog's ID. */
+  async fromCatalog(owner: UserId, database: Kysely<DatabaseSchema> = this.database) {
+    const rows = await database
       .selectFrom("plugins")
-      .select(["id", sql<string | null>`source->>'catalogId'`.as("catalogId")])
+      .select(["id", "source", "activeVersion"])
       .where("ownerId", "=", owner)
       .where("deleting", "=", false)
       .where("activeVersion", "is not", null)
       .where(sql<string>`source->>'origin'`, "=", "catalog")
-      .where((eb) =>
-        eb.or([
-          eb(sql<string>`source->>'catalogId'`, "in", ids),
-          eb(sql<string | null>`source->>'catalogId'`, "is", null),
-        ]),
-      )
+      .orderBy("id")
+      .$narrowType<{ activeVersion: NotNull }>()
       .execute();
-    const installed = new Set<string>();
-    const migratedPluginIds: string[] = [];
-    for (const row of rows) {
-      if (row.catalogId !== null) installed.add(row.catalogId);
-      else migratedPluginIds.push(row.id);
-    }
-    if (migratedPluginIds.length > 0) {
-      const { rows: present } = await sql<{ exists: boolean }>`
-        select to_regclass('plugin_engine.plugin_engine_apps') is not null as exists
-      `.execute(this.database);
-      if (present[0]?.exists) {
-        const { rows: origins } = await sql<{ reference: string | null }>`
-          select copied_from->>'reference' as reference
-          from plugin_engine.plugin_engine_apps
-          where id in (${sql.join(migratedPluginIds)})
-            and copied_from is not null
-        `.execute(this.database);
-        for (const { reference } of origins) {
-          const id = catalogIdFromCopyReference(reference);
-          if (id !== undefined && wanted.has(id)) installed.add(id);
-        }
-      }
-    }
-    return installed;
+    return rows.flatMap(({ id, activeVersion, ...row }) => {
+      const source = installedUpstream(row);
+      return source ? [{ id, activeVersion, source }] : [];
+    });
+  }
+
+  /**
+   * A Home has one copy of a catalog plugin: the catalog opens that one and offers no other. A Home
+   * with two from before keeps both, and each is updated by itself.
+   */
+  async #refuseCopy(
+    tx: Transaction<DatabaseSchema>,
+    { ownerId, name }: Pick<PluginReserveInput, "ownerId" | "name">,
+    catalogId: string,
+  ) {
+    const installed = await this.fromCatalog(ownerId, tx);
+    if (installed.some(({ source }) => source.id === catalogId))
+      throw new OpensteerError({
+        code: "conflict",
+        message: `${pluginName(name)} is already installed.`,
+      });
   }
 
   /** The receipt of the publish a caller made under a key, once it committed. It only reads. */
@@ -765,6 +790,7 @@ export class PluginStore {
         const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
         return { kind: "reserved", pluginId: plugin.id, nextVersion: plugin.latestVersion + 1 };
       }
+      if (input.source?.origin === "catalog") await this.#refuseCopy(tx, input, input.source.id);
       const creationKey = draftKey(input);
       // The caller's key up to its command: a draft another command reserved under it is found.
       const key = JSON.stringify([input.callerKey, input.publishKey]).slice(0, -1);
@@ -800,7 +826,7 @@ export class PluginStore {
           name: pluginName(input.name),
           namespace: input.namespace ?? null,
           description: input.description ?? null,
-          source: jsonValue(input.source),
+          source: jsonValue(input.source ?? { origin: "agent" }),
           threadId: input.threadId ?? null,
           runId: input.runId ?? null,
           originConnectionId: input.originConnectionId ?? null,
@@ -821,24 +847,40 @@ export class PluginStore {
     input: PluginCommitInput,
   ): Promise<PluginCommitReceipt> {
     await lockPersonalSyncState(tx);
+    const defaults = await lockBeforeAdmission(tx, input, input.upstream?.default);
     return administrationCommand(tx, input.identity, async () => {
       await input.admit?.(tx);
       const replay = await this.#replay(tx, input);
       if (replay) return replay;
       validateParts(input);
-      if (Boolean(input.server) !== Boolean(input.stagedServer))
+      const app = input.server?.kind === "app" ? input.server : undefined;
+      if (Boolean(input.server) !== Boolean(input.stagedServer) && !app)
         throw new OpensteerError({
           code: "conflict",
           message: "The plugin's server generation is not staged.",
         });
       const bind = await this.#prepareBinding(tx, input);
+      await lockPluginChannels(tx, input.pluginId);
       await lockCardThreads(tx, input.pluginId, input.threadId);
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
       if (plugin.latestVersion + 1 !== input.nextVersion) throw versionChanged();
       if (!plugin.activeVersion && plugin.creationKey !== draftKey(input)) throw versionChanged();
       const version = plugin.latestVersion + 1;
-      if (input.defaultPlugin) await recordDefaultPlugin(tx, plugin, version, input.defaultPlugin);
-      const name = pluginName(input.name);
+      const upstream = installedUpstream(plugin);
+      const source = input.upstream
+        ? recordUpstream(plugin, version, input.upstream)
+        : input.moved && upstream?.installed.version === plugin.activeVersion
+          ? { ...upstream, installed: { ...upstream.installed, version } }
+          : undefined;
+      if (input.upstream && plugin.activeVersion === null) {
+        // Another install of it may have landed while this one was built.
+        await this.#refuseCopy(tx, input, input.upstream.id);
+        if (defaults)
+          await writeDefaults(tx, { ...defaults.defaultPlugins, [input.upstream.id]: plugin.id });
+      }
+      // The catalog's name is only the first one: the person may have given it theirs.
+      const name =
+        input.upstream && plugin.activeVersion !== null ? plugin.name : pluginName(input.name);
       const priorPlacement = await new PluginServerStore(tx).get(
         input.ownerId,
         input.stagedServer?.installationId ?? input.pluginId,
@@ -864,7 +906,10 @@ export class PluginStore {
         )?.server;
       if (
         input.server &&
-        ((input.server.transportId ?? null) !== (previousServer?.transportId ?? null) ||
+        ((previousServer?.kind === "app" &&
+          (input.server.kind !== "app" ||
+            input.server.launch.bundleId !== previousServer.launch.bundleId)) ||
+          (input.server.transportId ?? null) !== (previousServer?.transportId ?? null) ||
           (input.server.dataKey ?? null) !== (previousServer?.dataKey ?? null))
       )
         throw new OpensteerError({
@@ -902,7 +947,7 @@ export class PluginStore {
           updatedAt: new Date(),
           ...(input.description === undefined ? {} : { description: input.description }),
           ...(input.namespace === undefined ? {} : { namespace: input.namespace }),
-          ...(input.source === undefined ? {} : { source: jsonValue(input.source) }),
+          ...(source ? { source: jsonValue(source) } : {}),
         })
         .where("id", "=", plugin.id)
         .execute();
@@ -916,9 +961,8 @@ export class PluginStore {
             input.stagedServer,
           )
         : null;
-      const [first, ...otherRetiredServers] = placement
-        ? []
-        : await servers.installations(input.ownerId, plugin.id);
+      const [first, ...otherRetiredServers] =
+        placement || app ? [] : await servers.installations(input.ownerId, plugin.id);
       const retiredServer = first ? await this.#retire(tx, plugin.id, first) : null;
       // A page nobody else can open any more ends the Home's own links. A cloud copy is a
       // version the person shipped: its links stay with it until they end them there.
@@ -962,9 +1006,11 @@ export class PluginStore {
     input: PluginActivateInput,
   ): Promise<PluginCommitReceipt> {
     await lockPersonalSyncState(tx);
+    await lockBeforeAdmission(tx, input);
     return administrationCommand(tx, input.identity, async () => {
       await input.admit?.(tx);
       const bind = await this.#prepareBinding(tx, input);
+      await lockPluginChannels(tx, input.pluginId);
       await lockCardThreads(tx, input.pluginId);
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
       if (plugin.activeVersion !== input.expectedVersion) throw versionChanged();
@@ -989,9 +1035,12 @@ export class PluginStore {
       );
       if (!placements.length) {
         const retired = await servers.get(input.ownerId, plugin.id);
-        if (retired) placements.push(retired);
+        // An app is on wherever it is placed: a rollback never puts it back on a Mac it left.
+        if (retired?.suspended && version.server?.kind !== "app") placements.push(retired);
       }
-      if (placements.some((row) => row.staged)) throw versionChanged();
+      const app = version.server?.kind === "app";
+      // One a Mac is taking over now fails at its own commit: this is the version by then.
+      if (!app && placements.some((row) => row.staged)) throw versionChanged();
       const activationGeneration = Number(plugin.activationGeneration) + 1;
       await tx
         .updateTable("plugins")
@@ -1013,13 +1062,15 @@ export class PluginStore {
         if (!version.server) {
           retiredServer ??= await this.#retire(tx, plugin.id, prior);
         } else if (prior && !sameServer) {
+          // Each Mac goes on with the app it has until it has this one.
+          if (app) continue;
           // Online servers were stopped before activation. A running MCP installation
           // that was offline keeps its generation and intent until reconnect reconciles it.
           if (
             !prior.retired &&
             prior.desiredState === "running" &&
             prior.descriptor?.kind !== "start" &&
-            version.server.kind !== "start"
+            (version.server.kind === "launch" || version.server.kind === "attach")
           )
             continue;
           await servers.activatePlacement(tx, prior, version.version, version.server);
@@ -1073,16 +1124,27 @@ export class PluginStore {
     prior?: PluginPlacedServer | null,
   ) {
     if (!prior || prior.retired) return null;
+    for (const placement of await tx
+      .selectFrom("pluginServers")
+      .selectAll()
+      .where("pluginId", "=", pluginId)
+      .where("retired", "=", false)
+      .orderBy("installationId")
+      .forNoKeyUpdate()
+      .execute())
+      await endInstallationGrants(tx, placement);
     await tx
       .updateTable("pluginServers")
       .set({
         retired: true,
+        suspended: true,
         desiredState: "stopped",
         launchPending: false,
         launchDigest: null,
         updatedAt: new Date(),
       })
       .where("pluginId", "=", pluginId)
+      .where("retired", "=", false)
       .execute();
     return prior;
   }
@@ -1122,6 +1184,7 @@ export class PluginStore {
         "plugin.description",
         "plugin.activeVersion as version",
         "plugin.activationGeneration",
+        "plugin.source",
         "plugin.createdAt",
         "plugin.updatedAt",
         "version.pageSource",
@@ -1133,6 +1196,16 @@ export class PluginStore {
         sql<boolean>`version.server is not null`.as("server"),
         sql<PluginInventoryItem["serverKind"]>`version.server->>'kind'`.as("serverKind"),
         sql<string | null>`version.server->>'transportId'`.as("transportId"),
+        sql<PluginInventoryItem["serverApp"]>`case when version.server->>'kind'='app' then
+          json_build_object('bundleId', version.server#>>'{launch,bundleId}', 'name', version.server#>>'{launch,name}') end`.as(
+          "serverApp",
+        ),
+        sql<PluginInventoryItem["serverPlatforms"]>`version.server->'platforms'`.as(
+          "serverPlatforms",
+        ),
+        sql<number>`coalesce(jsonb_array_length(version.server#>'{launch,secrets}'),0)`.as(
+          "serverSecrets",
+        ),
         sql<
           PluginInventoryItem["access"]
         >`case when ${pluginUnavailable} then 'off' else 'all' end`.as("access"),
@@ -1144,15 +1217,21 @@ export class PluginStore {
           'port', placement.port, 'generation', placement.generation, 'desiredState', placement.desired_state,
           'retired', placement.retired, 'lastError', placement.last_error, 'launchPending', placement.launch_pending,
           'launchDigest', placement.launch_digest) end`.as("placement"),
-        sql<PluginInstallation[]>`(select coalesce(json_agg(json_build_object(
+        sql<PluginInventoryInstallation[]>`(select coalesce(json_agg(json_build_object(
           'installationId', installed.installation_id, 'pluginId', installed.plugin_id, 'computerId', installed.computer_id, 'version', installed.version,
           'port', installed.port, 'generation', installed.generation, 'desiredState', installed.desired_state,
           'retired', installed.retired, 'lastError', installed.last_error, 'launchPending', installed.launch_pending,
           'deviceId', (select device_id from device_drivers where runner_id=installed.computer_id and role='self' and detached_at is null),
+          'deviceName',(select d.name from devices d join device_drivers driver on driver.device_id=d.id where driver.runner_id=installed.computer_id and driver.role='self' and driver.detached_at is null),
+          'accessPolicy',(select d.access_policy from devices d join device_drivers driver on driver.device_id=d.id where driver.runner_id=installed.computer_id and driver.role='self' and driver.detached_at is null and d.removed_at is null),
           'accessRule', installed.access_rule, 'accessLevel', installed.access_level, 'accessTools', installed.access_tools,
-          'launchDigest', installed.launch_digest) order by installed.installation_id=installed.plugin_id desc, installed.installation_id),'[]'::json) from plugin_servers installed where installed.plugin_id=plugin.id and not installed.retired)`.as(
-          "installations",
-        ),
+          'channel',(select channel.provider from channel_connections channel where channel.plugin_installation_id=installed.installation_id and channel.status<>'revoked' limit 1),
+          'answers', coalesce(installed.version = plugin.active_version or placed.server->>'kind' = 'app', false),
+          'asks', coalesce(placed.server->'permissions', '[]'::jsonb),
+          'permissions',(select d.facts->'plugins'->(placed.server#>>'{launch,bundleId}') from devices d join device_drivers driver on driver.device_id=d.id where driver.runner_id=installed.computer_id and driver.role='self' and driver.detached_at is null),
+          'launchDigest', installed.launch_digest) order by installed.installation_id=installed.plugin_id desc, installed.installation_id),'[]'::json) from plugin_servers installed
+          left join plugin_versions placed on (placed.plugin_id, placed.version) = (installed.plugin_id, installed.version)
+          where installed.plugin_id=plugin.id and not installed.retired)`.as("installations"),
         sql<RunnerId | null>`coalesce(placement.computer_id, (
           select agent_home_computer_id from personal_settings where singleton_key = 'personal'
         ))`.as("pageComputerId"),
@@ -1163,6 +1242,11 @@ export class PluginStore {
       .where("plugin.deleting", "=", false)
       .where("plugin.activeVersion", "is not", null)
       .$narrowType<{ version: NotNull }>();
+    if (input.deviceId !== undefined)
+      query = query.where(
+        sql<boolean>`exists(select 1 from plugin_servers i join device_drivers driver on driver.runner_id=i.computer_id
+          where i.plugin_id=plugin.id and not i.retired and driver.role='self' and driver.detached_at is null and driver.device_id=${input.deviceId})`,
+      );
     if (input.hasPage !== undefined)
       query = query.where("version.pageSource", input.hasPage ? "is not" : "is", null);
     if (input.query) {
@@ -1191,6 +1275,8 @@ export class PluginStore {
       .slice(0, limit)
       .map(({ sortName: _sortName, activationGeneration, ...row }) => ({
         ...row,
+        source: PluginSourceSchema.safeParse(row.source).data ?? { origin: "agent" as const },
+        upstream: installedUpstream(row),
         activationGeneration: Number(activationGeneration),
       }));
     return { items, nextCursor: last ? { name: last.sortName, id: last.id } : null };
@@ -1231,6 +1317,8 @@ export class PluginStore {
         installations: installations.map((row) => ({
           ...pluginPlacement(row),
           deviceId: row.deviceId,
+          deviceName: row.deviceName,
+          accessPolicy: row.accessPolicy,
           accessRule: row.accessRule,
           accessLevel: row.accessLevel,
           accessTools: row.accessTools,
@@ -1293,14 +1381,6 @@ export class PluginStore {
       .select(["plugin.id", "plugin.name", "version.packageDigest as digest"])
       .where("version.packageDigest", "is not", null)
       .where("version.packageManifest", "is not", null)
-      .where(
-        sql<boolean>`not exists (
-        select 1 from plugin_owner_settings setting
-        where setting.owner_user_id = plugin.owner_id and not setting.enabled
-          and setting.target->>'kind' = 'plugin'
-          and setting.target->>'pluginId' = plugin.id
-      )`,
-      )
       .orderBy("plugin.id")
       .$narrowType<{ digest: NotNull }>()
       .execute();
@@ -1366,6 +1446,7 @@ export class PluginStore {
 
   async markDeleting(owner: UserId, pluginId: string, admit?: PluginAdmission): Promise<void> {
     await commitPersonalMutation(this.database, async (tx, mutation) => {
+      const defaults = await lockBeforeAdmission(tx, { ownerId: owner }, true);
       await admit?.(tx);
       const owned = await tx
         .selectFrom("plugins")
@@ -1375,9 +1456,22 @@ export class PluginStore {
         .executeTakeFirst();
       if (!owned) throw pluginMissing();
       await new TabStore(tx).removeTabs(tx, pluginId);
+      await lockPluginChannels(tx, pluginId);
       await lockCardThreads(tx, pluginId);
       const plugin = await lockPlugin(tx, owner, pluginId, { deleting: true });
       if (plugin.deleting) return;
+      await endGrantResource(tx, owner, { kind: "plugin", pluginId });
+      await endPluginChannels(tx, pluginId);
+      if (defaults && Object.values(defaults.defaultPlugins).includes(pluginId))
+        await writeDefaults(
+          tx,
+          Object.fromEntries(
+            Object.entries(defaults.defaultPlugins).map(([key, id]) => [
+              key,
+              id === pluginId ? null : id,
+            ]),
+          ),
+        );
       await tx.updateTable("plugins").set({ deleting: true }).where("id", "=", pluginId).execute();
       // Its own connection has ended by what it now is: its Disconnect starts once this commits.
       pluginBindingChanged(tx, owner);

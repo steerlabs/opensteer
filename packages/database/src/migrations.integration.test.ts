@@ -1,5 +1,6 @@
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import {
+  beforePluginCutover,
   historicalPluginSchema,
   initializePluginHistory,
 } from "./migration-replay.test-support.js";
@@ -60,6 +61,7 @@ import {
   mainComputerStatusFeedMigrationName,
   runStartProofMigrationName,
   waitingCountContractMigrationName,
+  onePluginMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -1276,7 +1278,13 @@ describe("fresh personal/team lineage", () => {
       (await database.selectFrom("requests").select("id").execute()).map(({ id }) => id).sort(),
     ).toEqual(keptRequests.sort());
     expect(
-      (await database.selectFrom("integrationRequestDetails").select("requestId").execute())
+      (
+        await database
+          .withTables<import("./schema.js").PrePluginTables>()
+          .selectFrom("integrationRequestDetails")
+          .select("requestId")
+          .execute()
+      )
         .map(({ requestId }) => requestId)
         .sort(),
     ).toEqual(keptRequests.sort());
@@ -1352,6 +1360,13 @@ describe("fresh personal/team lineage", () => {
         )
       ).rows[0],
     ).toMatchObject({ program: { toolContractVersion: 4 } });
+    await migrateToLatest(database, beforePluginCutover);
+    await expect(
+      sql`insert into integration_connections
+        (id, owner_user_id, connection_kind, provider, connection_method, status, display_name, capabilities)
+        values ('late-account', ${userId}, 'provider-account', 'google', 'computer', 'connected',
+          'Late', '[]')`.execute(database),
+    ).rejects.toThrow("integration_connections_connection_kind_check");
     await migrateToLatest(database);
     const triggers = new TriggerStore(database);
     for (const saved of [savedSchedule, savedWatch]) {
@@ -1382,12 +1397,6 @@ describe("fresh personal/team lineage", () => {
         )
       ).rows,
     ).toEqual([]);
-    await expect(
-      sql`insert into integration_connections
-        (id, owner_user_id, connection_kind, provider, connection_method, status, display_name, capabilities)
-        values ('late-account', ${userId}, 'provider-account', 'google', 'computer', 'connected',
-          'Late', '[]')`.execute(database),
-    ).rejects.toThrow("integration_connections_connection_kind_check");
     expect(
       (await database.selectFrom("requests").select("id").execute()).map(({ id }) => id).sort(),
     ).toEqual(keptRequests.sort());
@@ -1819,9 +1828,7 @@ describe("fresh personal/team lineage", () => {
   });
   it.each([
     ["plugin_versions", "pages", "jsonb", "NO"],
-    ["computer_app_setup_requests", "app", "jsonb", "NO"],
-    ["computer_app_setup_requests", "server", "jsonb", "NO"],
-    ["integration_connections", "computer_app", "jsonb", "NO"],
+    ["device_rules", "app", "jsonb", "NO"],
     ["plugin_owner_settings", "revision", "integer", "NO"],
     ["delegations", "revision", "integer", "NO"],
     ["tab_layouts", "items", "jsonb", "NO"],
@@ -1838,7 +1845,7 @@ describe("fresh personal/team lineage", () => {
     await useSnapshot(atLatest);
     const generation = await sql<{ columnDefault: string }>`
       select column_default from information_schema.columns
-      where table_schema='public' and table_name='integration_connections' and column_name='credential_generation'
+      where table_schema='public' and table_name='channel_connections' and column_name='credential_generation'
     `.execute(database);
     expect(generation.rows).toEqual([{ columnDefault: "1" }]);
     const key = await sql<{ columns: string[] }>`
@@ -1850,11 +1857,12 @@ describe("fresh personal/team lineage", () => {
     expect(key.rows[0]?.columns).toEqual(["session_id", "agent_binding_id"]);
   });
   it("publishes one authority generation per owner at commit and rolls invalidations back", async () => {
-    await useSnapshot(atLatest);
+    await startBefore(onePluginMigrationName);
     const owner = await createOwner();
     await using other = createDatabase({ connectionString: clone!.url });
     const generation = () =>
       other
+        .withTables<import("./schema.js").PrePluginTables>()
         .selectFrom("integrationAuthorityGenerations")
         .select("generation")
         .where("ownerUserId", "=", owner)
@@ -1870,7 +1878,11 @@ describe("fresh personal/team lineage", () => {
       );
       expect(await generation()).toBeUndefined();
       expect(
-        await tx.selectFrom("integrationAuthorityPending").select("ownerUserId").execute(),
+        await tx
+          .withTables<import("./schema.js").PrePluginTables>()
+          .selectFrom("integrationAuthorityPending")
+          .select("ownerUserId")
+          .execute(),
       ).toEqual([{ ownerUserId: owner }]);
     });
     expect(await generation()).toEqual({ generation: 1 });
@@ -1884,9 +1896,13 @@ describe("fresh personal/team lineage", () => {
       }),
     ).rejects.toBe(rejection);
     expect(await generation()).toEqual({ generation: 1 });
-    expect(await database.selectFrom("integrationAuthorityPending").selectAll().execute()).toEqual(
-      [],
-    );
+    expect(
+      await database
+        .withTables<import("./schema.js").PrePluginTables>()
+        .selectFrom("integrationAuthorityPending")
+        .selectAll()
+        .execute(),
+    ).toEqual([]);
   });
   it("rejects a legacy ledger before changing its schema or data", async () => {
     await useSnapshot(emptySnapshot);

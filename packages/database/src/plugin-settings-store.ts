@@ -7,19 +7,15 @@ import {
   type AgentHomeSkillInventory,
 } from "./agent-home-skill-inventory-store.js";
 import { createId, OpensteerError, type UserId } from "@opensteer/core";
-import { pluginDeviceFromManifest } from "@opensteer/integration-core/models";
 import {
-  PluginTargetSchema,
-  PluginsOverviewViewSchema,
-  SettingsPluginEnableCommandSchema,
-  PluginPlacementSummarySchema,
-  type PluginTarget,
-  type PluginRow,
+  SkillEnabledSetCommandSchema,
+  SkillEnabledSetResultSchema,
+  type SkillEnabledSetCommand,
+  type SkillView,
 } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSchema } from "./schema.js";
-import { getSelfDeviceId } from "./device-inventory-store.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
@@ -30,20 +26,11 @@ import {
   jsonValue,
 } from "./store-primitives.js";
 
-export function pluginTargetKey(input: PluginTarget): string {
-  const target = PluginTargetSchema.parse(input);
-  switch (target.kind) {
-    case "device-app":
-      return JSON.stringify([target.kind, target.definitionId]);
-    case "plugin":
-      return JSON.stringify([target.kind, target.pluginId]);
-    case "skill":
-      return JSON.stringify([target.kind, target.fullName]);
-  }
-}
+const skillKey = (name: string) => JSON.stringify(["skill", name]);
 
 export type { AgentHomeSkillInventory } from "./agent-home-skill-inventory-store.js";
 
+/** The skills in the agent home folder, each with the person's switch. */
 export class PluginSettingsStore {
   private readonly database: Kysely<DatabaseSchema>;
   private readonly inventory: typeof agentHomeSkillInventory;
@@ -65,105 +52,43 @@ export class PluginSettingsStore {
   }
 
   async skillPolicy(owner: UserId) {
-    await requirePersonalOwner(this.database, owner);
-    const settings = await this.database
-      .selectFrom("pluginOwnerSettings")
-      .selectAll()
-      .where("ownerUserId", "=", owner)
-      .execute();
-    const skills = settings.filter((setting) => setting.target.kind === "skill");
-    if (!skills.length) return undefined;
+    const settings = await this.#switches(owner);
+    if (!settings.length) return undefined;
     return {
-      revision: skills.reduce((sum, setting) => sum + setting.revision, 0),
-      disabledFullNames: skills
-        .flatMap((setting) =>
-          setting.target.kind === "skill" && !setting.enabled ? [setting.target.fullName] : [],
-        )
+      revision: settings.reduce((sum, setting) => sum + setting.revision, 0),
+      disabledFullNames: settings
+        .flatMap(({ enabled, target }) => (enabled ? [] : [target.fullName]))
         .sort(),
     };
   }
 
-  private async rows(owner: UserId): Promise<PluginRow[]> {
-    await requirePersonalOwner(this.database, owner);
-    const [settings, packages, inventory] = await Promise.all([
-      this.database
-        .selectFrom("pluginOwnerSettings")
-        .selectAll()
-        .where("ownerUserId", "=", owner)
-        .execute(),
-      this.database
-        .selectFrom("plugins as plugin")
-        .innerJoin("pluginVersions as version", (join) =>
-          join
-            .onRef("version.pluginId", "=", "plugin.id")
-            .onRef("version.version", "=", "plugin.activeVersion"),
-        )
-        .select(["plugin.id", "plugin.name", "plugin.source"])
-        .select(sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest"))
-        .where("plugin.ownerId", "=", owner)
-        .where("plugin.deleting", "=", false)
-        .where("version.prunedAt", "is", null)
-        .where("version.packageManifest", "is not", null)
-        .where("version.server", "is", null)
-        .execute(),
+  async skills(owner: UserId): Promise<SkillView[]> {
+    const [settings, inventory] = await Promise.all([
+      this.#switches(owner),
       this.inventory(this.database, owner),
     ]);
-    const placement = (target: PluginTarget) => {
-      const setting = settings.find((row) => row.targetKey === pluginTargetKey(target));
-      return { enabled: setting?.enabled ?? true, revision: setting?.revision ?? 0 };
-    };
-    const rows: PluginRow[] = [];
-    for (const plugin of packages) {
-      const target: PluginTarget = { kind: "plugin", pluginId: plugin.id };
-      const skills = Array.isArray(plugin.manifest.skills) ? plugin.manifest.skills.length : 0;
-      const row: PluginRow = {
-        target,
-        title: plugin.name,
-        description:
-          typeof plugin.manifest.description === "string"
-            ? plugin.manifest.description.slice(0, 320)
-            : null,
-        source: {
-          kind: "plugin",
-          version: typeof plugin.manifest.version === "string" ? plugin.manifest.version : null,
-        },
-        tags: ["skills"],
-        placement: placement(target),
-        accountCount: 0,
-        issues: [],
-        contents: {
-          skills,
-          tools: 0,
-        },
-        permissions: {
-          canEnable: true,
-          canPlace: false,
-          canRemove: true,
-          canUpdate: typeof plugin.source.directory === "string",
-        },
-        device: pluginDeviceFromManifest(plugin.manifest),
-      };
-      rows.push(row);
-    }
-    rows.push(...projectLooseSkillRows(inventory, settings));
-    return rows;
+    return skillViews(inventory, settings);
+  }
+
+  async #switches(owner: UserId) {
+    await requirePersonalOwner(this.database, owner);
+    return this.database
+      .selectFrom("pluginOwnerSettings")
+      .selectAll()
+      .where("ownerUserId", "=", owner)
+      .execute();
   }
 
   async setEnabled(
     owner: UserId,
-    input: import("zod").infer<typeof SettingsPluginEnableCommandSchema>,
+    input: SkillEnabledSetCommand,
     administration?: AdministrationCommandIdentity,
   ) {
-    const command = SettingsPluginEnableCommandSchema.parse(input);
-    const { target } = command;
+    const command = SkillEnabledSetCommandSchema.parse(input);
+    const { name } = command;
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       mutation.bumpResource("plugin");
       await requirePersonalOwner(tx, owner);
-      if (target.kind === "device-app")
-        throw new OpensteerError({
-          code: "not_found",
-          message: "Manage data app access in Plugins",
-        });
       return administrationCommand(tx, administration, async () => {
         if (!administration) {
           await lockCommandIdempotency(tx, owner, command.idempotencyKey);
@@ -176,27 +101,27 @@ export class PluginSettingsStore {
               payload === null ||
               !("request" in payload) ||
               !isDeepStrictEqual(payload.request, command) ||
-              !("placement" in payload)
+              !("saved" in payload)
             )
               throw idempotencyConflict(command.idempotencyKey);
-            return {
-              type: command.type,
-              placement: PluginPlacementSummarySchema.parse(payload.placement),
-            };
+            return SkillEnabledSetResultSchema.parse(payload.saved);
           }
         }
-        const row = await new PluginSettingsStore(tx, this.inventory).row(owner, target);
-        if (row.placement.revision !== command.expectedRevision)
+        const skill = (await new PluginSettingsStore(tx, this.inventory).skills(owner)).find(
+          (row) => row.name === name,
+        );
+        if (!skill) throw new OpensteerError({ code: "not_found", message: "Skill not found" });
+        if (skill.revision !== command.expectedRevision)
           throw new OpensteerError({
             code: "conflict",
-            message: "Plugin setting changed; read it again",
+            message: "This skill's setting changed; read it again",
           });
-        const saved = await tx
+        const row = await tx
           .insertInto("pluginOwnerSettings")
           .values({
             ownerUserId: owner,
-            targetKey: pluginTargetKey(target),
-            target,
+            targetKey: skillKey(name),
+            target: { kind: "skill", fullName: name },
             enabled: command.enabled,
             revision: command.expectedRevision + 1,
           })
@@ -208,6 +133,7 @@ export class PluginSettingsStore {
           )
           .returning(["enabled", "revision"])
           .executeTakeFirstOrThrow();
+        const saved = { type: command.type, ...row };
         if (!administration)
           await tx
             .insertInto("commands")
@@ -218,7 +144,7 @@ export class PluginSettingsStore {
               requestedBy: owner,
               idempotencyKey: command.idempotencyKey,
               type: command.type,
-              payload: jsonValue({ request: command, placement: saved }),
+              payload: jsonValue({ request: command, saved }),
               status: "succeeded",
               environmentId: null,
               threadId: null,
@@ -227,126 +153,27 @@ export class PluginSettingsStore {
               lastError: null,
             })
             .execute();
-        return { type: command.type, placement: saved };
+        return saved;
       });
     });
   }
-
-  async overview(owner: UserId) {
-    return PluginsOverviewViewSchema.parse({ rows: await this.rows(owner) });
-  }
-
-  async row(owner: UserId, target: PluginTarget): Promise<PluginRow> {
-    const key = pluginTargetKey(target);
-    const row = (await this.rows(owner)).find((row) => pluginTargetKey(row.target) === key);
-    if (!row) throw new OpensteerError({ code: "not_found", message: "Plugin is unavailable" });
-    return row;
-  }
-
-  async otherDevices(
-    owner: UserId,
-    machines: readonly {
-      id: string;
-      name: string;
-      status: import("@opensteer/protocol").MachineSummary["status"];
-    }[],
-  ) {
-    await requirePersonalOwner(this.database, owner);
-    const packages = await this.database
-      .selectFrom("plugins as plugin")
-      .innerJoin("pluginVersions as version", (join) =>
-        join
-          .onRef("version.pluginId", "=", "plugin.id")
-          .onRef("version.version", "=", "plugin.activeVersion"),
-      )
-      .select(["plugin.id", "plugin.threadId as setupThreadId"])
-      .select([sql<Readonly<Record<string, unknown>>>`version.package_manifest`.as("manifest")])
-      .where("plugin.ownerId", "=", owner)
-      .where("plugin.deleting", "=", false)
-      .where("version.prunedAt", "is", null)
-      .where("version.packageManifest", "is not", null)
-      .execute();
-    const devices = packages.flatMap(({ id, manifest, setupThreadId }) => {
-      const device = pluginDeviceFromManifest(manifest);
-      return device ? [{ pluginId: id, device, setupThreadId }] : [];
-    });
-    if (!devices.length) return [];
-    const servers = await this.database
-      .selectFrom("pluginServers as placement")
-      .innerJoin("plugins as plugin", (join) =>
-        join
-          .onRef("plugin.id", "=", "placement.pluginId")
-          .onRef("plugin.activeVersion", "=", "placement.version"),
-      )
-      // This older device summary has room for one computer. Use the inventory's first.
-      .distinctOn("placement.pluginId")
-      .orderBy("placement.pluginId")
-      .orderBy(sql`placement.installation_id = placement.plugin_id desc`)
-      .orderBy("placement.installationId")
-      .select(["placement.pluginId", "placement.computerId as runnerId", "placement.lastError"])
-      .where("plugin.ownerId", "=", owner)
-      .where("plugin.deleting", "=", false)
-      .where("placement.retired", "=", false)
-      .where(
-        "placement.pluginId",
-        "in",
-        devices.map(({ pluginId }) => pluginId),
-      )
-      .execute();
-    const byPlugin = new Map(servers.map((server) => [server.pluginId, server]));
-    return Promise.all(
-      devices.map(async ({ pluginId, device, setupThreadId }) => {
-        const server = byPlugin.get(pluginId);
-        const runner = server?.runnerId ?? null;
-        const selfDevice = runner ? await getSelfDeviceId(this.database, runner) : null;
-        const machine = machines.find((row) => row.id === selfDevice);
-        return {
-          pluginId,
-          ...device,
-          computer:
-            machine && runner
-              ? {
-                  id: runner,
-                  name: machine.name.slice(0, 120),
-                  status: machine.status,
-                }
-              : null,
-          issue: server?.lastError?.slice(0, 1000) ?? null,
-          setupThreadId,
-        };
-      }),
-    );
-  }
 }
 
-export function projectLooseSkillRows(
+function skillViews(
   inventory: AgentHomeSkillInventory | null,
   settings: readonly {
-    readonly target: PluginTarget;
+    readonly targetKey: string;
     readonly enabled: boolean;
     readonly revision: number;
   }[],
-): PluginRow[] {
-  if (!inventory) return [];
-  return inventory.skills.map((skill) => {
-    const target: PluginTarget = { kind: "skill", fullName: skill.fullName };
-    const setting = settings.find((row) => pluginTargetKey(row.target) === pluginTargetKey(target));
+): SkillView[] {
+  return (inventory?.skills ?? []).map(({ fullName: name, description }) => {
+    const setting = settings.find((row) => row.targetKey === skillKey(name));
     return {
-      target,
-      title: skill.fullName,
-      description: skill.description || null,
-      source: { kind: "folder", version: null },
-      tags: ["skills"],
-      placement: { enabled: setting?.enabled ?? true, revision: setting?.revision ?? 0 },
-      accountCount: 0,
-      issues:
-        inventory.scanStatus === "failed"
-          ? ["waiting-setup"]
-          : inventory.stale
-            ? ["waiting-device"]
-            : [],
-      contents: { skills: 1, tools: 0 },
-      permissions: { canEnable: true, canPlace: false, canRemove: false, canUpdate: false },
+      name,
+      description: description.slice(0, 320) || null,
+      enabled: setting?.enabled ?? true,
+      revision: setting?.revision ?? 0,
     };
   });
 }

@@ -1,5 +1,5 @@
 import { mockDeviceMachine } from "./mock-device-machine.js";
-import { mockAgentPhoneRunnerId } from "./mock-integration-fixtures.js";
+import { mockAgentPhoneRunnerId } from "./mock-device-ids.js";
 import type {
   MockBrowserSource as HostSnapshot,
   MockBrowserSession as BrowserSessionSummary,
@@ -462,6 +462,7 @@ export function seedMockPlaces(
     access: {
       activeSessions: [],
       ownerReachAvailable: false,
+      preset: "allow",
       revision: 1,
       policy: {
         apps: true,

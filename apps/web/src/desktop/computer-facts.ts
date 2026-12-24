@@ -1,6 +1,5 @@
 import { DeploymentIdSchema } from "@opensteer/core";
 import { createHttpHostApiClient, unwrapRpcResult } from "@opensteer/client/host";
-import { includeDeviceAccessRequests } from "@opensteer/protocol";
 import type {
   DeploymentAccessDeployment,
   OpensteerDesktopBridge,
@@ -27,9 +26,7 @@ export async function readComputerFacts(
     ),
     onAuthenticationRequired: () => undefined,
   });
-  const { homeName } = await rpc["attention.get"](includeDeviceAccessRequests).then(
-    unwrapRpcResult,
-  );
+  const { homeName } = await rpc["attention.get"]({}).then(unwrapRpcResult);
   return { homeName: homeName ?? null };
 }
 

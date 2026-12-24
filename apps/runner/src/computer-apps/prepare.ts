@@ -10,7 +10,6 @@ import {
 } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
 import { IphoneScreenDriver } from "./iphone-screen-driver.js";
-import { macBuiltinPlugins, type BuiltinPlugins } from "./builtin-plugins.js";
 import { ComputerUseHandler } from "./computer-use-handler.js";
 import { LocalMcpServers } from "./local-mcp-servers.js";
 import type { ComputerAppProvider } from "./provider.js";
@@ -40,16 +39,13 @@ export interface PreparedIntegrationsModule {
    */
   readonly currentDescriptor?: () => RunnerIntegrationsModule;
   /**
-   * Called when `currentDescriptor` or `servesBuiltinPlugins` would say something new; the hello
-   * must be said again.
+   * Called when `currentDescriptor` would say something new; the hello must be said again.
    */
   readonly onDescriptorChanged?: (listener: () => void) => () => void;
   /** The MCP servers this computer runs, on every platform the module is prepared on. */
   readonly localMcp: LocalMcpServers;
-  /** Present where a desktop may serve plugins of its own: a Mac with its bridge. */
-  readonly builtinPlugins?: BuiltinPlugins;
-  /** Whether that desktop can serve them now, which is what the hello says. */
-  readonly servesBuiltinPlugins?: () => boolean;
+  /** Whether plugins that are Mac apps open here: a Mac beside its Opensteer app. */
+  readonly macApps?: true;
   readonly providers: readonly ComputerAppProvider[];
   /** Releases what preparation opened. Called when the Runner stops. */
   readonly close?: () => Promise<void> | void;
@@ -73,10 +69,9 @@ export async function prepareIntegrationsModule(options: {
   // aix, freebsd, a future one — is narrowed out before the registry is asked:
   // it could only answer with providers none of them declares anyway.
   const { platform } = options;
-  rmSync(path.join(options.dataDirectory, "private", "app-files"), {
-    recursive: true,
-    force: true,
-  });
+  // What a call that never finished left behind.
+  const filesDirectory = path.join(options.dataDirectory, "private", "app-files");
+  rmSync(filesDirectory, { recursive: true, force: true });
   // Only the Host's exact-launch consent remains authoritative after upgrade.
   try {
     rmSync(path.join(options.dataDirectory, "integrations", "mcp-approvals.json"), { force: true });
@@ -99,11 +94,6 @@ export async function prepareIntegrationsModule(options: {
   // The driver the descriptor states: the boot probe's answer, then each later description, so a
   // driver that was slow to start (or restarted) is never stated without its video for good.
   let driver = portable ? await probeDesktopDriver(computerUse) : undefined;
-  // The same for a Mac's own plugins, asked beside the iPhone below.
-  const pluginsAsked =
-    computerUse && !portable
-      ? computerUse.dataGrants({ deadline: Date.now() + 5_000 }).catch(() => undefined)
-      : undefined;
   let phoneScreens = platform === "darwin" ? options.phoneScreens : undefined;
   // The iPhone bridge is the Mac's; a Windows or Linux desktop is never asked for it.
   if (computerUse && !portable && !phoneScreens) {
@@ -120,15 +110,11 @@ export async function prepareIntegrationsModule(options: {
       // Older desktops do not offer iPhone control on this bridge.
     }
   }
-  await pluginsAsked;
-  // Only a Mac's desktop runs Opensteer Apple Data.
-  const builtinPlugins = computerUse && !portable ? macBuiltinPlugins(computerUse) : undefined;
   const providers = computerAppProviders(
     platform,
     computerUse
       ? {
           computerUsePermissions: async () => await computerUse.permissions(),
-          helperData: computerUse,
           desktopDriver: async () => {
             await computerUse.permissions();
             return computerUse.driver();
@@ -187,19 +173,12 @@ export async function prepareIntegrationsModule(options: {
             for (const listener of descriptorListeners) listener();
         })
       : undefined;
-  const stopWatchingPlugins =
-    computerUse && !portable
-      ? computerUse.onServesPluginsChanged(() => {
-          for (const listener of descriptorListeners) listener();
-        })
-      : undefined;
   return {
     ...(options.helperBinary
       ? { files: { dataDirectory: options.dataDirectory, helperBinary: options.helperBinary } }
       : {}),
     close: async () => {
       stopWatchingDriver?.();
-      stopWatchingPlugins?.();
       descriptorListeners.clear();
       await phoneScreens?.shutdown();
       computerUse?.close();
@@ -207,12 +186,17 @@ export async function prepareIntegrationsModule(options: {
     ...(phoneScreens ? { phoneScreens } : {}),
     ...(computerUse ? { computerUse } : {}),
     ...(computerUse && portable ? { windowVideo: () => computerUse.streamsWindowVideo() } : {}),
-    ...(builtinPlugins ? { builtinPlugins } : {}),
-    ...(computerUse && !portable
-      ? { servesBuiltinPlugins: () => computerUse.servesPlugins() }
-      : {}),
+    ...(computerUse && !portable ? { macApps: true as const } : {}),
     localMcp: new LocalMcpServers({
-      ...(builtinPlugins ? { builtin: builtinPlugins } : {}),
+      ...(computerUse && options.computerUseBridge && !portable
+        ? {
+            macApps: {
+              bridge: options.computerUseBridge,
+              remove: async (bundleId: string) => await computerUse.removePluginApp(bundleId),
+            },
+          }
+        : {}),
+      filesDirectory,
       ...(options.hostTransport ? { hostTransport: options.hostTransport } : {}),
       stateDirectory: path.join(options.dataDirectory, "private", "harness-state"),
     }),
@@ -232,13 +216,10 @@ export async function prepareIntegrationsModule(options: {
 
 /**
  * What a hello says of this computer's integrations, for "has it changed": the descriptor with
- * its keys in a stable order, and whether it offers plugins of its own.
+ * its keys in a stable order.
  */
-export function descriptorSignature(
-  descriptor: RunnerIntegrationsModule,
-  builtinPlugins = false,
-): string {
-  return JSON.stringify({ builtinPlugins, descriptor }, (_key, value: unknown) =>
+export function descriptorSignature(descriptor: RunnerIntegrationsModule): string {
+  return JSON.stringify(descriptor, (_key, value: unknown) =>
     typeof value === "object" && value !== null && !Array.isArray(value)
       ? Object.fromEntries(
           Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)),

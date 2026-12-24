@@ -209,7 +209,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     overrides: [String: any DataProvider] = [:]
   ) -> [String: any DataProvider] {
     var map: [String: any DataProvider] = Dictionary(
-      uniqueKeysWithValues: PluginRules.apps.map { ($0, StubProvider()) }
+      uniqueKeysWithValues: PhoneFeatures.all.map { ($0, StubProvider()) }
     )
     for (key, provider) in overrides {
       map[key] = provider
@@ -268,44 +268,42 @@ final class IphoneMcpSessionsTests: XCTestCase {
     ]) { _, new in new }
   }
 
-  func testDescriptorAdvertisesBuiltinPluginsCapabilityAndPreservesProtocolVersion() throws {
+  func testDescriptorSaysItServesItsFeaturesAndReportsWhatIosAllows() throws {
     let descriptor = IphoneProofs.descriptor(
       bootId: "rbt_11111111-1111-4111-8111-111111111111",
       runnerId: "rnr_22222222-2222-4222-8222-222222222222",
       name: "Test iPhone",
       runtimeVersion: "0.2.0"
     )
-    XCTAssertEqual(descriptor["capabilities"] as? [String], ["builtin-plugins-v1"])
+    XCTAssertEqual(descriptor["capabilities"] as? [String], ["builtin-plugins-v1", "runner-device-facts-v2"])
     let modules = try XCTUnwrap(descriptor["modules"] as? [String: Any])
     let integrations = try XCTUnwrap(modules["integrations"] as? [String: Any])
     XCTAssertEqual(integrations["platform"] as? String, "ios")
-    XCTAssertEqual(integrations["protocolVersion"] as? Int, 2)
+    XCTAssertEqual(integrations["protocolVersion"] as? Int, 3)
   }
 
-  func testBuiltinToolTablesAlignWithPluginRulesForAllFiveKeys() throws {
+  func testBuiltinToolTablesAlignWithPhoneFeaturesForAllFiveKeys() throws {
     XCTAssertEqual(
-      PluginRules.apps,
-      ["apple-calendar", "apple-contacts", "apple-reminders", "iphone-location", "iphone-photos"]
+      PhoneFeatures.all,
+      ["photos", "location", "calendar", "contacts", "reminders"]
     )
-    for app in PluginRules.apps {
-      let tools = try XCTUnwrap(PluginRules.tools(for: app), "Missing tools for \(app)")
-      let operations = PluginRules.operations(app)
+    for app in PhoneFeatures.all {
+      let tools = try XCTUnwrap(PhoneFeatures.tools(for: app), "Missing tools for \(app)")
       XCTAssertFalse(tools.isEmpty, app)
-      XCTAssertEqual(tools.map(\.name), operations.map(\.name), app)
       for tool in tools {
-        let effect = try XCTUnwrap(PluginRules.effect(app, tool.name), "\(app).\(tool.name)")
+        let effect = try XCTUnwrap(PhoneFeatures.effect(app, tool.name), "\(app).\(tool.name)")
         XCTAssertEqual(tool.readOnly, effect == .read, "\(app).\(tool.name)")
       }
     }
-    XCTAssertNil(PluginRules.tools(for: "apple-messages"))
-    XCTAssertNil(PluginRules.tools(for: "unknown-plugin"))
+    XCTAssertNil(PhoneFeatures.tools(for: "apple-messages"))
+    XCTAssertNil(PhoneFeatures.tools(for: "unknown-plugin"))
   }
 
   func testOpenAcceptedForAllFiveBuiltinKeysAndRefusedForNonBuiltinOrUnknown() throws {
     let harness = try makeHarness()
 
     // Every one of the five built-in keys opens cleanly.
-    for key in PluginRules.apps {
+    for key in PhoneFeatures.all {
       let sessionId = UUID().uuidString.lowercased()
       let reply = try harness.sessions.open(
         openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": key]),
@@ -325,8 +323,8 @@ final class IphoneMcpSessionsTests: XCTestCase {
       (["type": "streamable-http", "url": "http://127.0.0.1:8080/mcp", "headers": [:]], [:]),
       (["type": "builtin", "pluginId": "apple-messages"], [:]),
       (["type": "builtin", "pluginId": "unknown-plugin"], [:]),
-      (["type": "builtin", "pluginId": "apple-calendar", "extra": true], [:]),
-      (["type": "builtin", "pluginId": "apple-calendar"], ["packageSource": ["token": "abc"]]),
+      (["type": "builtin", "pluginId": "calendar", "extra": true], [:]),
+      (["type": "builtin", "pluginId": "calendar"], ["packageSource": ["token": "abc"]]),
     ]
     for (launch, extra) in refusedCases {
       let sessionId = UUID().uuidString.lowercased()
@@ -367,8 +365,8 @@ final class IphoneMcpSessionsTests: XCTestCase {
     }
     let harness = try makeHarness(
       providers: makeAllProviders(overrides: [
-        "apple-calendar": calendarProvider,
-        "iphone-location": locationProvider,
+        "calendar": calendarProvider,
+        "location": locationProvider,
       ]),
       serverVersion: "0.2.5"
     )
@@ -376,7 +374,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let calendarSession = UUID().uuidString.lowercased()
     let opened = try XCTUnwrap(
       harness.sessions.open(
-        openFrame(harness.fence, sessionId: calendarSession, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+        openFrame(harness.fence, sessionId: calendarSession, launch: ["type": "builtin", "pluginId": "calendar"]),
         fence: harness.fence,
         gateGeneration: harness.gate.generation
       )
@@ -403,7 +401,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let initResult = try XCTUnwrap(initPayload["result"] as? [String: Any])
     XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-06-18")
     let serverInfo = try XCTUnwrap(initResult["serverInfo"] as? [String: Any])
-    XCTAssertEqual(serverInfo["name"] as? String, "apple-calendar")
+    XCTAssertEqual(serverInfo["name"] as? String, "calendar")
     XCTAssertEqual(serverInfo["version"] as? String, "0.2.5")
 
     // notifications/initialized produces no reply
@@ -468,7 +466,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     // iPhone-only plugin round trip (iphone-location)
     let locationSession = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: locationSession, launch: ["type": "builtin", "pluginId": "iphone-location"]),
+      openFrame(harness.fence, sessionId: locationSession, launch: ["type": "builtin", "pluginId": "location"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -492,20 +490,20 @@ final class IphoneMcpSessionsTests: XCTestCase {
     XCTAssertEqual(harness.gate.inFlight, 0)
   }
 
-  func testPermissionMissingReturnsToolErrorMatchingInvokeWordingAndRemedy() async throws {
+  func testPermissionMissingReturnsAToolErrorWithoutRunningTheProvider() async throws {
     let calendarProvider = StubProvider()
     let locationProvider = StubProvider()
     let harness = try makeHarness(
       providers: makeAllProviders(overrides: [
-        "apple-calendar": calendarProvider,
-        "iphone-location": locationProvider,
+        "calendar": calendarProvider,
+        "location": locationProvider,
       ])
     )
 
-    // Calendar denied -> permission-required with remedy "calendars"
+    // Calendar open only for adding -> reading is permission-required
     let calendarSession = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: calendarSession, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: calendarSession, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -529,17 +527,15 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let calendarError = try XCTUnwrap(
       (calendarResult["structuredContent"] as? [String: Any])?["error"] as? [String: Any]
     )
-    let expectedCalendarStatus = PluginRules.permissionStatus(.writeOnly, app: "apple-calendar")
     XCTAssertEqual(calendarError["code"] as? String, "permission-required")
-    XCTAssertEqual(calendarError["message"] as? String, expectedCalendarStatus.detail)
-    XCTAssertEqual(calendarError["remedy"] as? String, expectedCalendarStatus.remedy)
+    XCTAssertEqual(calendarError["message"] as? String, "Opensteer can only add events")
     let calendarCalls = await calendarProvider.callCount()
     XCTAssertEqual(calendarCalls, 0, "Provider must not be invoked when permission is missing")
 
-    // Location not-determined -> permission-required without remedy key
+    // Location not-determined -> permission-required
     let locationSession = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: locationSession, launch: ["type": "builtin", "pluginId": "iphone-location"]),
+      openFrame(harness.fence, sessionId: locationSession, launch: ["type": "builtin", "pluginId": "location"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -559,10 +555,8 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let locationError = try XCTUnwrap(
       (((locationReply["message"] as? [String: Any])?["result"] as? [String: Any])?["structuredContent"] as? [String: Any])?["error"] as? [String: Any]
     )
-    let expectedLocationStatus = PluginRules.permissionStatus(.notDetermined, app: "iphone-location")
     XCTAssertEqual(locationError["code"] as? String, "permission-required")
-    XCTAssertEqual(locationError["message"] as? String, expectedLocationStatus.detail)
-    XCTAssertNil(locationError["remedy"])
+    XCTAssertEqual(locationError["message"] as? String, "Location isn't turned on for Opensteer")
     let locationCalls = await locationProvider.callCount()
     XCTAssertEqual(locationCalls, 0)
   }
@@ -572,7 +566,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let backgroundHarness = try makeHarness()
     let bgSession = UUID().uuidString.lowercased()
     _ = try backgroundHarness.sessions.open(
-      openFrame(backgroundHarness.fence, sessionId: bgSession, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(backgroundHarness.fence, sessionId: bgSession, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: backgroundHarness.fence,
       gateGeneration: backgroundHarness.gate.generation
     )
@@ -598,10 +592,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
 
     // Unexpected provider error maps read -> failed and write -> outcome-unknown
     let failingProvider = StubProvider { _, _, _ in throw FakeError() }
-    let errorHarness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": failingProvider]))
+    let errorHarness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": failingProvider]))
     let errSession = UUID().uuidString.lowercased()
     _ = try errorHarness.sessions.open(
-      openFrame(errorHarness.fence, sessionId: errSession, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(errorHarness.fence, sessionId: errSession, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: errorHarness.fence,
       gateGeneration: errorHarness.gate.generation
     )
@@ -639,10 +633,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let started = expectation(description: "4 calls admitted")
     started.expectedFulfillmentCount = 4
     let blocker = BlockingProvider(started: started)
-    let capHarness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": blocker]))
+    let capHarness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": blocker]))
     let capSession = UUID().uuidString.lowercased()
     _ = try capHarness.sessions.open(
-      openFrame(capHarness.fence, sessionId: capSession, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(capHarness.fence, sessionId: capSession, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: capHarness.fence,
       gateGeneration: capHarness.gate.generation
     )
@@ -705,7 +699,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     // Open then close an active session
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-reminders"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "reminders"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -735,10 +729,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let started = expectation(description: "read started")
     let cancelled = expectation(description: "read cancelled")
     let blocker = BlockingProvider(started: started, cancelled: cancelled)
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": blocker]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": blocker]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -772,7 +766,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
       sessionIds.append(id)
       let reply = try XCTUnwrap(
         harness.sessions.open(
-          openFrame(harness.fence, sessionId: id, launch: ["type": "builtin", "pluginId": "apple-contacts"]),
+          openFrame(harness.fence, sessionId: id, launch: ["type": "builtin", "pluginId": "contacts"]),
           fence: harness.fence,
           gateGeneration: harness.gate.generation
         )
@@ -783,7 +777,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
 
     // Duplicate open for an already-open sessionId is ignored
     let duplicate = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionIds[0], launch: ["type": "builtin", "pluginId": "apple-contacts"]),
+      openFrame(harness.fence, sessionId: sessionIds[0], launch: ["type": "builtin", "pluginId": "contacts"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -793,7 +787,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let extraId = UUID().uuidString.lowercased()
     let refused = try XCTUnwrap(
       harness.sessions.open(
-        openFrame(harness.fence, sessionId: extraId, launch: ["type": "builtin", "pluginId": "apple-contacts"]),
+        openFrame(harness.fence, sessionId: extraId, launch: ["type": "builtin", "pluginId": "contacts"]),
         fence: harness.fence,
         gateGeneration: harness.gate.generation
       )
@@ -808,7 +802,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     _ = try harness.sessions.close(closeFrame(harness.fence, sessionId: sessionIds[0]), fence: harness.fence)
     let reopened = try XCTUnwrap(
       harness.sessions.open(
-        openFrame(harness.fence, sessionId: extraId, launch: ["type": "builtin", "pluginId": "apple-contacts"]),
+        openFrame(harness.fence, sessionId: extraId, launch: ["type": "builtin", "pluginId": "contacts"]),
         fence: harness.fence,
         gateGeneration: harness.gate.generation
       )
@@ -822,10 +816,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
       // structuredContent alone carries this string, so it must exceed 1 MiB by itself.
       .object(["blob": .string(String(repeating: "a", count: 1_100_000))])
     }
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-contacts": hugeProvider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["contacts": hugeProvider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-contacts"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "contacts"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -868,10 +862,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let started = expectation(description: "MCP tool started")
     let cancelled = expectation(description: "MCP tool cancelled")
     let blocker = BlockingProvider(started: started, cancelled: cancelled)
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": blocker]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": blocker]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -919,25 +913,12 @@ final class IphoneMcpSessionsTests: XCTestCase {
     XCTAssertNil(staleMsg)
   }
 
-  func testInvokeFromAnOlderHomeIsToldToUpdate() throws {
-    let harness = try makeHarness()
-    let refused = IphoneWire.invokeRefused(harness.fence, requestId: "r-old")
-    XCTAssertEqual(refused["type"] as? String, "runner.integrations.result")
-    XCTAssertEqual(refused["requestId"] as? String, "r-old")
-    XCTAssertEqual(refused["auxiliaryStreamId"] as? String, harness.fence.fields["auxiliaryStreamId"] as? String)
-    let result = try XCTUnwrap(refused["result"] as? [String: Any])
-    XCTAssertEqual(result["kind"] as? String, "error")
-    XCTAssertEqual(result["code"] as? String, "unsupported")
-    XCTAssertEqual(result["message"] as? String, "Update Opensteer on your main computer.")
-    XCTAssertNoThrow(try FrameDecoder.encode(refused))
-  }
-
   func testCloseDuringPermissionResolutionPreventsWriteAndConfirmsClose() async throws {
     let provider = FencedWriteProvider()
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -988,10 +969,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
       cancelled: cancelled,
       pauseBeforeFence: true
     )
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -1023,7 +1004,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     // Even if the same sessionId is reopened on the same stream, the old request's
     // session token is dead and cannot cross its write fence.
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -1043,10 +1024,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
       writeFenceCrossed: fenceCrossed,
       pauseAfterFence: true
     )
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -1088,10 +1069,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
 
   func testStreamDropDuringPermissionResolutionPreventsWrite() async throws {
     let provider = FencedWriteProvider()
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -1142,10 +1123,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
       cancelled: cancelled,
       pauseBeforeFence: true
     )
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -1189,10 +1170,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
       writeFenceCrossed: fenceCrossed,
       pauseAfterFence: true
     )
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -1237,10 +1218,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
       cancelled: cancelled,
       pauseBeforeFence: true
     )
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -1286,10 +1267,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
 
     // 2. Cancel during permission resolution (before admission)
     let permProvider = FencedWriteProvider()
-    let permHarness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": permProvider]))
+    let permHarness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": permProvider]))
     let permSession = UUID().uuidString.lowercased()
     _ = try permHarness.sessions.open(
-      openFrame(permHarness.fence, sessionId: permSession, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(permHarness.fence, sessionId: permSession, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: permHarness.fence,
       gateGeneration: permHarness.gate.generation
     )
@@ -1375,10 +1356,10 @@ final class IphoneMcpSessionsTests: XCTestCase {
       writeFenceCrossed: fenceCrossed,
       pauseAfterFence: true
     )
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionId = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
@@ -1434,16 +1415,16 @@ final class IphoneMcpSessionsTests: XCTestCase {
       enteredProvider: entered,
       pauseBeforeFence: true
     )
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["calendar": provider]))
     let sessionA = UUID().uuidString.lowercased()
     let sessionB = UUID().uuidString.lowercased()
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionA, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionA, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )
     _ = try harness.sessions.open(
-      openFrame(harness.fence, sessionId: sessionB, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      openFrame(harness.fence, sessionId: sessionB, launch: ["type": "builtin", "pluginId": "calendar"]),
       fence: harness.fence,
       gateGeneration: harness.gate.generation
     )

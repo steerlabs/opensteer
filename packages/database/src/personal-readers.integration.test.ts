@@ -1,6 +1,5 @@
 import { personTaskReader } from "./task-reader.js";
 import { BrowserHistoryStore } from "./browser-history-store.js";
-import { IntegrationPlatformStore } from "./integration-platform-store.js";
 import { readAgentRequest } from "./request-agent-response.js";
 import { createId, ModelIdSchema } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
@@ -27,11 +26,6 @@ import { testReadyHarnessCatalog } from "./store.integration.test-support.js";
 
 type Fixture = Awaited<ReturnType<StoreFixture["startRunFixture"]>>;
 const readers: Record<string, (tx: Transaction<DatabaseSchema>, f: Fixture) => Promise<unknown>> = {
-  "computer policy": (tx, f) =>
-    new IntegrationPlatformStore(tx).getComputerUsePolicy({
-      runnerId: f.runnerId,
-      ownerUserId: f.userId,
-    }),
   "agent request": async (tx, f) => {
     await expect(
       readAgentRequest(

@@ -105,6 +105,8 @@ import { ComposerOutcome, ComposerNotice } from "./composer-notice.js";
  * down here is said beside the bar, and the draft stays.
  */
 export const Composer = memo(function Composer(props: {
+  /** How far the page's own bar reaches down over what is docked here. */
+  readonly header?: number;
   readonly menu: ComposerMenu;
   /** Whether its pane is in front; one stacked out of sight holds no subscription. */
   readonly observed?: boolean;
@@ -381,7 +383,7 @@ export const Composer = memo(function Composer(props: {
     staged,
   });
   const inUse = !readOnly && !textHidden && !answering && (focused || dictating || menuHeld);
-  const room = useComposerRoom(tabDock, props.observed !== false && inUse);
+  const room = useComposerRoom(tabDock, props.observed !== false && inUse, props.header);
   const voiceReady = useVoiceAvailable() && props.voice === true;
   const view = composerView({
     attachments: staged.items.length + places.chosen,
@@ -719,6 +721,7 @@ export const Composer = memo(function Composer(props: {
             highlighted={surface.request.id === props.highlightRequestId}
             hostClient={hostClient}
             request={surface.request}
+            room={room.card}
             view={commandCard}
           />
         ) : question !== null ? (

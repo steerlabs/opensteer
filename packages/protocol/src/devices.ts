@@ -43,7 +43,7 @@ export function deviceKind(input: {
 
 /**
  * A capability a device reports, by an open id ("browser", "apps", "files", "commands", "agents",
- * or an app's own id such as "apple-calendar"). Clients render whatever arrives.
+ * or a phone feature such as "calendar"). Clients render whatever arrives.
  */
 export const DeviceCapabilityIdSchema = z
   .string()
@@ -167,8 +167,6 @@ const deviceCapabilityEntryShape = {
   /** Held only by agents with full access (Files and Run commands on the main computer). */
   protected: z.boolean().optional(),
   revocable: z.boolean(),
-  /** The approval that allows an app, which Revoke disconnects. */
-  approvalId: z.string().min(1).max(255).optional(),
 };
 /** One capability a device reports, as the Home sees it now. */
 export const DeviceCapabilitySchema = DeviceAvailabilitySchema.safeExtend(

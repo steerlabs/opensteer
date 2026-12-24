@@ -24,7 +24,6 @@ import {
 import { TabService } from "../tabs/tab-service.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
 import { MemoryPassService } from "../agents/memory-pass-service.js";
-import { DefaultPluginSeeder } from "../plugins/default-plugins.js";
 import { ModelSelectionSchema, createId } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -32,14 +31,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import pg from "pg";
 import { expect, it, vi } from "vitest";
 import { startBrowserRuntime } from "../browser/browser-runtime.test-support.js";
-import {
-  connectComputerAppMachine,
-  integrationGateway,
-  pluginCall,
-  pluginPath,
-  requestComputerAppSetup,
-  setComputerApp,
-} from "./computer-apps.test-support.js";
+import { integrationGateway, pluginCall, pluginPath } from "./computer-apps.test-support.js";
+import { connectPluginMac } from "./plugin-mac.test-support.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { connectAgent } from "./connected-agent.test-support.js";
 import { traceQueries } from "./trace-queries.test-support.js";
@@ -352,6 +345,10 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * startup reads once when the next such lease ends ("home startup": 287 -> 288). No other path changes.
  * A start looks for tasks still waiting on a device's permission, which macOS announces no change of
  * ("home startup": 288 -> 289).
+ * Device rules replace the integration tables: Home startup no longer reads their connections,
+ * installations and setup asks, and reads its own computer's rules ("home startup": 288 -> 280).
+ * The owner's principal is looked up before it is made, and the Home's owner is read on its own, as a
+ * Home whose computer has never connected has them too ("home startup": 280 -> 282).
  * Startup reads the restore marker with the resource revisions in the same round trip.
  * Enrolling the main computer, once in a Home's life, reads whether it takes another one's place. A
  * start also looks once for tasks that follow the main computer ("home startup": 293 -> 295).
@@ -431,13 +428,6 @@ it.skipIf(Boolean(reportPath))(
         return own.exit(() => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>);
       });
     close.unshift(() => reconciling.mockRestore());
-    const reconcileDefaults = DefaultPluginSeeder.prototype.reconcile;
-    const seeding = vi
-      .spyOn(DefaultPluginSeeder.prototype, "reconcile")
-      .mockImplementation(function (this: DefaultPluginSeeder) {
-        return own.exit(() => reconcileDefaults.call(this));
-      });
-    close.unshift(() => seeding.mockRestore());
     // The execution coordinator's dispatch loop (`ExecutionCoordinator`, reading
     // `OpensteerStore.listPendingCommands` each pass) is work the start leaves running too: a
     // pass runs where it was woken, and its read is counted on no path of the start. The fixture once held
@@ -1404,48 +1394,28 @@ it.skipIf(!reportPath)(
         mode: "private",
         routeOrigin: "https://personal.hot-path.test",
       });
-      const computer = await connectComputerAppMachine(host, {
-        definitionId: "apple-messages",
-        platforms: ["darwin"],
-        async inspect() {
-          return [
-            { detail: null, operation: "query_messages", remedy: null, state: "ready" },
-            { detail: null, operation: "send_message", remedy: null, state: "ready" },
-          ];
-        },
-        async call(operation) {
-          expect(operation).toBe("query_messages");
-          return { columns: ["guid"], rows: [["fixture-result"]], truncated: false };
-        },
-      });
+      const computer = await connectPluginMac(host);
       close.unshift(() => computer.close());
-      const setup = await requestComputerAppSetup(host, computer.runnerId, "read", "hot-plugin");
-      const { connection } = await setComputerApp(host, computer, setup, setup.id);
-      const { id: installationId } = await host.store.database
-        .selectFrom("integrationInstallations")
-        .select("id")
-        .where("name", "=", "apple-messages")
-        .executeTakeFirstOrThrow();
+      const { pluginId } = await computer.install();
       await rpc(
         host.api["commands.dispatch"]({
-          type: "integration.grant.create",
-          idempotencyKey: "hot-plugin-grant",
-          input: {
-            access: "read",
-            alias: "Fixture Messages",
-            connectionId: connection.id,
-            installationId,
-            isDefault: true,
+          type: "access.set",
+          idempotencyKey: "hot-plugin-rule",
+          change: {
+            kind: "plugin",
+            pluginId,
+            source: { kind: "device", deviceId: computer.deviceId },
+            rule: "allow",
           },
         }),
       );
       const gateway = await integrationGateway(run.integrationTools);
       close.unshift(() => gateway.close());
-      const path = await pluginPath(gateway, "query_messages", "query_messages");
+      const path = await pluginPath(gateway, "list events", "list_events");
       await measure("Run plugin call to a device tool", iterations, async () => {
-        const result = await pluginCall(gateway, path, { sql: "SELECT 1" });
+        const result = await pluginCall(gateway, path, {});
         expect(result.failure).toBeUndefined();
-        expect(result.value).toMatchObject({ rows: [["fixture-result"]] });
+        expect(result.value).toEqual({ events: [] });
       });
     } catch (error) {
       failures.push(error);

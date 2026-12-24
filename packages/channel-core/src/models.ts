@@ -1,4 +1,9 @@
-import { MessageContentSchema, MessageIdSchema, UserIdSchema } from "@opensteer/core";
+import {
+  MessageContentSchema,
+  MessageIdSchema,
+  RunnerIdSchema,
+  UserIdSchema,
+} from "@opensteer/core";
 import { z } from "zod";
 import {
   IntegrationConnectionMethodSchema,
@@ -43,9 +48,9 @@ export const ChannelProviderManifestSchema = z
     actorDelivery: z.enum(["in-conversation", "direct-message-only"]),
     availability: z.enum(["available", "unavailable"]),
     /**
-     * For a computer transport, the computer app it is a use of — iMessage of
-     * the Mac's `apple-messages` — whose connection at read and write the
-     * channel needs and never outlives.
+     * For a computer transport, the plugin it runs through by its catalog ID —
+     * iMessage through the Mac's `apple-messages` — which it needs allowed to
+     * read and to send, and never outlives.
      */
     computerApp: z.string().min(1).max(64).optional(),
     // Providers can add independent connection alternatives; route only known ones.
@@ -339,8 +344,29 @@ export const ChannelAccountMeSchema = z.strictObject({
   displayName: z.string().trim().min(1).max(160),
   externalUserId: ExternalIdSchema,
 });
+/**
+ * A computer that has the plugin a computer transport runs through, and what still keeps the
+ * channel from being set up there: null where nothing does, and the Home takes exactly those. One
+ * without the plugin is not listed.
+ */
+export const ChannelComputerSchema = z.strictObject({
+  provider: ChannelProviderSchema,
+  runnerId: RunnerIdSchema,
+  /** The computer's own name. */
+  name: z.string().min(1).max(240),
+  /** The plugin, on whose page what is missing is put right. */
+  pluginId: z.string().min(1).max(200),
+  /**
+   * `off`: agents may not use the plugin there. `read-only`: they may not send with it.
+   * `permissions`: macOS keeps it from what a chat needs. `starting`: the computer is back, or has
+   * the plugin only now, and can't carry the channel yet.
+   */
+  missing: z.enum(["off", "read-only", "permissions", "offline", "starting"]).nullable(),
+});
+export type ChannelComputer = z.infer<typeof ChannelComputerSchema>;
 export const ChannelDashboardSchema = z.strictObject({
   accounts: z.array(ChannelAccountSchema).max(500),
+  computers: z.array(ChannelComputerSchema),
   connections: z.array(IntegrationConnectionSchema).max(500),
   deliveriesNeedingAttention: z.number().int().nonnegative(),
   /** Who "me" is on each account that has one linked. */
@@ -350,6 +376,7 @@ export const ChannelDashboardSchema = z.strictObject({
 export const ChannelDashboardViewSchema = z.object({
   ...ChannelDashboardSchema.shape,
   accounts: z.array(ChannelAccountViewSchema).max(500),
+  computers: z.array(z.object(ChannelComputerSchema.shape)),
   connections: z.array(IntegrationConnectionViewSchema).max(500),
   me: z.array(z.object(ChannelAccountMeSchema.shape)).max(500).optional(),
   providers: z.array(ChannelProviderManifestSchema),

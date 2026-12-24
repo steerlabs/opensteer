@@ -28,7 +28,7 @@ export const handleTurnOnPermissions =
   async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     const input = DesktopTurnOnPermissionsInputSchema.parse(envelope.input);
-    await context.options.permissions.turnOn(input.permissions);
+    await context.options.permissions.turnOn(input.permissions, input.plugin);
   };
 
 /** What the guide shows and does is its own page's, not any other page this app draws. */

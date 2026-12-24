@@ -44,13 +44,10 @@ import {
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
 import { assertCallerStanding, type CommandAuthority } from "../commands/dispatch.js";
 import type { CommandProposal } from "../commands/actor.js";
-import { defaultCatalogEntry, type DefaultPlugin } from "./default-plugins.js";
 import { hostError, installFailure } from "./parts/sandbox-part.js";
 import {
   accountReview,
-  catalogEntry,
-  catalogPage,
-  detailPage,
+  skillsPage,
   savedAccounts,
   scheduleRuns,
   webhookSetup,
@@ -59,13 +56,11 @@ import {
 import type { ServerPart } from "./parts/server-part.js";
 import {
   agentInventory,
-  deviceDataTool,
-  installedList,
-  installedPage,
   pluginScreen,
-  type LocalTool,
   type PluginCatalogue,
+  type PluginScreenSources,
 } from "./plugin-catalogue.js";
+import type { PluginCatalog } from "./plugin-catalog.js";
 import type { PluginHosting } from "./plugin-hosting.js";
 import type { PluginPageGateway, PluginPages } from "./plugin-page-gateway.js";
 import {
@@ -73,6 +68,7 @@ import {
   type PluginPublisher,
   type PublisherContext,
 } from "./plugin-publisher.js";
+import type { PluginUpdater } from "./plugin-updater.js";
 
 type ConnectionCommand = Extract<PluginCommand, { type: "plugins.connection.set" }>;
 /**
@@ -90,14 +86,11 @@ type Service = Pick<
   | "installedInventoryEmpty"
   | "installed"
   | "detail"
-  | "detailSection"
+  | "skillsPage"
   | "scheduleApprovals"
-  | "catalogList"
-  | "catalogDetail"
   | "icons"
   | "install"
   | "activate"
-  | "prepareTools"
   | "remove"
   | "accounts"
   | "createApiKeyAccount"
@@ -118,9 +111,12 @@ export interface PluginOwnerApiOptions {
   readonly publisher: Pick<PluginPublisher, "publish" | "install" | "activate" | "remove">;
   /** The inventory every plugin list, screen and version list reads. */
   readonly catalogue: Pick<PluginCatalogue, "list" | "row" | "detail" | "versions">;
-  readonly plugins: Pick<PluginStore, "get" | "rename" | "inventoryPage" | "installedCatalogIds">;
-  /** The defaults this Home ships that the person does not have, which the catalog lists first. */
-  readonly defaultCatalog?: (owner: UserId, search?: string) => Promise<readonly DefaultPlugin[]>;
+  readonly plugins: Pick<PluginStore, "get" | "rename" | "inventoryPage" | "fromCatalog">;
+  /** What the person can install, and what updates a plugin that came from there. */
+  readonly catalog: Pick<PluginCatalog, "list" | "get" | "icons">;
+  readonly updater: Pick<PluginUpdater, "update">;
+  /** Changes of one plugin wait for each other, the Home's own updates included. */
+  readonly changes?: KeyedMutationQueue;
   /** Who a page is shared with, and its cloud copy. */
   readonly hosting: Pick<
     PluginHosting,
@@ -135,7 +131,7 @@ export interface PluginOwnerApiOptions {
     service: Pick<PluginService, "webhook" | "readStream">;
     origin: () => Promise<string | undefined>;
   };
-  readonly settings: Pick<PluginAgentStore, "settings" | "versionAuthors" | "setAccess">;
+  readonly settings: Pick<PluginAgentStore, "settings" | "versionAuthors">;
   readonly connections?: Pick<AgentConnectionStore, "bindPlugin" | "preparePluginBinding">;
   readonly call?: import("./plugin-executions.js").PluginExecutions["callOwner"];
   /** Fulfils Requests waiting on this link; called after a person-reviewed link commits. */
@@ -148,8 +144,8 @@ export interface PluginOwnerApiOptions {
     settlementSessionId?: string;
   }) => Promise<void>;
   readonly assertOwner: (userId: UserId) => Promise<void>;
-  /** The owner's device data apps and local servers in the plugin namespace, read live. */
-  readonly localTools?: (owner: UserId, id?: string) => Promise<readonly LocalTool[]>;
+  /** One plugin's rules, where it works, and the tools they can name. */
+  readonly access: PluginScreenSources["access"];
   readonly cancelPlugin?: (
     owner: UserId,
     plugin: string,
@@ -202,9 +198,10 @@ export class PluginOwnerApi {
   }
   /** Retried commands from a weak connection resolve to the first attempt's result. */
   readonly #recent = new Map<string, Promise<PluginCommandResult>>();
-  readonly #versions = new KeyedMutationQueue();
+  readonly #versions: KeyedMutationQueue;
   constructor(options: PluginOwnerApiOptions) {
     this.#options = options;
+    this.#versions = options.changes ?? new KeyedMutationQueue();
     this.pages = options.pages;
     this.webhooks = options.webhooks;
   }
@@ -225,14 +222,6 @@ export class PluginOwnerApi {
     if (off || narrowed)
       await this.#options.cancelPlugin?.(userId, pluginId, off ? "off" : "account");
     this.#options.changed(userId, accessChanged ? pageChange(pluginId) : { pluginIds: [pluginId] });
-    // Agents may use other accounts now. Listing the tools runs the plugin, so nobody waits for it.
-    if (!off) void this.#prepareTools(userId, pluginId).catch(() => {});
-  }
-
-  async #prepareTools(userId: UserId, pluginId: string) {
-    const plugin = await this.#options.plugins.get(userId, pluginId);
-    if (plugin?.version?.sandbox)
-      await this.#options.service.prepareTools({ plugin: pluginId }, owner);
   }
 
   /** Every plugin an agent may see, as its list shows it: the inventory cut to `visible`. */
@@ -263,8 +252,11 @@ export class PluginOwnerApi {
     return accountReview(this.#options, input, userId, signal);
   }
 
-  async #defaultCatalog(owner: UserId, search?: string) {
-    return (await this.#options.defaultCatalog?.(owner, search)) ?? [];
+  async #installed(owner: UserId): Promise<(id: string) => string | null> {
+    const plugins = new Map(
+      (await this.#options.plugins.fromCatalog(owner)).map(({ id, source }) => [source.id, id]),
+    );
+    return (id) => plugins.get(id) ?? null;
   }
 
   async callTool(...args: Parameters<NonNullable<PluginOwnerApiOptions["call"]>>) {
@@ -304,18 +296,20 @@ export class PluginOwnerApi {
       },
       "plugins.installed.list": async (input, context) => {
         const session = await this.#owner(context);
-        const list = await installedList(this.#options, session.user.id, input, context.signal);
-        return rpcSuccess({ engine: this.engineState(), ...list });
+        const list = await catalogue.list(session.user.id, input);
+        return rpcSuccess({
+          engine: this.engineState(),
+          plugins: list.items.map(({ summary }) => summary),
+          cursor: list.cursor,
+        });
       },
       "plugins.installed.page": async ({ cursor, ...filter }, context) => {
         const session = await this.#owner(context);
-        return rpcSuccess(
-          await installedPage(this.#options, session.user.id, filter, cursor, context.signal),
-        );
-      },
-      "devices.data-tools.get": async (input, context) => {
-        const session = await this.#owner(context);
-        return rpcSuccess(await deviceDataTool(this.#options, session.user.id, input.id));
+        const page = await catalogue.list(session.user.id, filter, cursor);
+        return rpcSuccess({
+          plugins: page.items.map(({ summary }) => summary),
+          cursor: page.cursor,
+        });
       },
       "plugins.hosted.logs": async (input, context) => {
         const session = await this.#owner(context);
@@ -336,19 +330,9 @@ export class PluginOwnerApi {
         const session = await this.#owner(context);
         return rpcSuccess(await this.detail(session.user.id, input.pluginId));
       },
-      "plugins.tools.list": async (input, context) => {
-        await this.#owner(context);
-        const page = await detailPage(service, input.pluginId, "tools", input.cursor);
-        return rpcSuccess({
-          tools: z
-            .array(z.object({ name: z.string(), description: z.string(), readOnly: z.boolean() }))
-            .parse(page.items),
-          cursor: page.cursor,
-        });
-      },
       "plugins.skills.list": async (input, context) => {
         await this.#owner(context);
-        const page = await detailPage(service, input.pluginId, "skills", input.cursor);
+        const page = await skillsPage(service, input.pluginId, input.cursor);
         return rpcSuccess({
           skills: z
             .array(z.object({ name: z.string(), description: z.string() }))
@@ -367,42 +351,25 @@ export class PluginOwnerApi {
       },
       "plugins.catalog.list": async (input, context) => {
         const session = await this.#owner(context);
-        const shipped = input.cursor
-          ? []
-          : await this.#defaultCatalog(session.user.id, input.search);
-        const page = await catalogPage(service, input, shipped.map(defaultCatalogEntry));
-        const catalogIds = page.items
-          .filter((item) => item.installed === undefined)
-          .map(({ id }) => id);
-        const installedIds = await this.#options.plugins.installedCatalogIds(
-          session.user.id,
-          catalogIds,
-        );
+        const [page, installed] = await Promise.all([
+          this.#options.catalog.list(input),
+          this.#installed(session.user.id),
+        ]);
         return rpcSuccess({
           ...page,
-          items: page.items.map((item) => ({
-            ...item,
-            installed: item.installed ?? installedIds.has(item.id),
-          })),
+          items: page.items.map((entry) => ({ ...entry, pluginId: installed(entry.id) })),
         });
       },
       "plugins.catalog.get": async (input, context) => {
         const session = await this.#owner(context);
-        const shipped = (await this.#defaultCatalog(session.user.id)).find(
-          ({ catalogId }) => catalogId === input.catalogId,
-        );
-        if (shipped) return rpcSuccess(defaultCatalogEntry(shipped));
-        const entry = catalogEntry(
-          await this.#call(service.catalogDetail({ id: input.catalogId }, owner)),
-        );
-        const installedIds = await this.#options.plugins.installedCatalogIds(session.user.id, [
-          entry.id,
-        ]);
-        return rpcSuccess({ ...entry, installed: installedIds.has(entry.id) });
+        const entry = await this.#options.catalog.get(input.catalogId);
+        const pluginId = (await this.#installed(session.user.id))(entry.id);
+        return rpcSuccess({ ...entry, pluginId });
       },
-      "plugins.icons.get": async (input, context) => {
+      "plugins.icons.get": async ({ refs }, context) => {
         await this.#owner(context);
-        return rpcSuccess(await this.#call(service.icons({ refs: input.refs }, owner)));
+        const catalog = await this.#options.catalog.icons(refs);
+        return rpcSuccess(await this.#call(service.icons({ refs, catalog }, owner)));
       },
       "plugins.accounts.list": async (_input, context) => {
         await this.#owner(context);
@@ -490,6 +457,7 @@ export class PluginOwnerApi {
       owner: userId,
       ...(authority ? { authority } : {}),
       ...(proposal?.subject ? { subject: proposal.subject } : {}),
+      ...(proposal?.compared === undefined ? {} : { compared: proposal.compared }),
       ...(readmit ? { readmit } : {}),
     };
   }
@@ -500,6 +468,7 @@ export class PluginOwnerApi {
     subject: AuthoritySubject,
     identity: CommandIdentity,
     widening: PluginBindingWidening,
+    compared?: string,
   ) {
     if (!this.#options.connections) throw hiddenTarget("That item is unavailable.", "not_found");
     await this.#options.connections.bindPlugin({
@@ -509,6 +478,7 @@ export class PluginOwnerApi {
       connection: command.connection,
       identity,
       widening,
+      compared,
     });
     this.#options.changed(userId);
     return { type: command.type } as const;
@@ -606,6 +576,7 @@ export class PluginOwnerApi {
             ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
           },
           pluginBindingWidening(authority),
+          proposal?.compared,
         );
       }
       case "plugins.install": {
@@ -618,10 +589,17 @@ export class PluginOwnerApi {
               : {
                   status: "installed",
                   pluginId: result.pluginId,
-                  ...(result.warnings ? { warnings: [...result.warnings] } : {}),
+                  ...("warnings" in result && result.warnings
+                    ? { warnings: [...result.warnings] }
+                    : {}),
                 },
         };
       }
+      case "plugins.update":
+        return {
+          type: command.type,
+          ...(await this.#options.updater.update(context, command).catch(hostError)),
+        };
       case "plugins.version.activate":
         await publisher.activate(context, command).catch(hostError);
         return { type: command.type };
@@ -716,36 +694,6 @@ export class PluginOwnerApi {
         }
         this.#options.changed(userId, { pluginIds: [command.pluginId] });
         return result;
-      }
-      case "plugins.access.set": {
-        // A server's tools list under its provider name; access is the plugin's.
-        const pluginId = command.pluginId.startsWith("app_server_")
-          ? (
-              await this.#options.plugins.inventoryPage(userId, {
-                serverProviderId: command.pluginId.slice("app_server_".length),
-                limit: 1,
-              })
-            ).items[0]?.id
-          : command.pluginId;
-        if (!pluginId) throw notFound();
-        const { narrowed, accessChanged } = await settings.setAccess(
-          userId,
-          pluginId,
-          command.access,
-          command.accountAccess,
-          command.expectedAccountAccess,
-        );
-        await this.ruleChanged(userId, {
-          pluginId,
-          accessChanged,
-          narrowed,
-          off: command.access === "off",
-        });
-        return {
-          type: command.type,
-          access: command.access,
-          ...(command.accountAccess !== undefined ? { accountAccess: command.accountAccess } : {}),
-        };
       }
       case "plugins.account.create": {
         // A mistyped key is caught while it is still on screen, not by the first task to use it.
@@ -956,6 +904,7 @@ export class PluginOwnerApi {
 export const pluginCommandsAdmittedAtEffect: ReadonlySet<string> = new Set([
   "plugins.publish",
   "plugins.remove",
+  "plugins.update",
   "plugins.version.activate",
   "plugins.share.grant",
   "plugins.share.revoke",
@@ -998,6 +947,7 @@ export function isPluginCommand(command: { type: string }): command is PluginCom
 const queuedForPerson: ReadonlySet<string> = new Set([
   "plugins.publish",
   "plugins.connection.set",
+  "plugins.update",
   "plugins.version.activate",
   "plugins.server.start",
   "plugins.server.stop",
@@ -1029,6 +979,11 @@ function pluginAgentReceipt(
       case "plugins.publish":
         return {
           next: "Version published. Check the active version and server state in opensteer_plugin_list. Publication does not open the page.",
+        };
+      case "plugins.update":
+        return {
+          pluginId: command.pluginId,
+          next: "Updated from the catalog. Check its accounts and tools before calling it.",
         };
       case "plugins.version.activate":
         return {

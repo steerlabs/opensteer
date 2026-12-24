@@ -20,33 +20,11 @@ export const everyProfile = "every-profile";
  */
 export type BrowserHistoryScope = string | null;
 
-/** A page as the client holds it: naming its profile always, where an older Home left it implied. */
-export type BrowserHistoryPage = BrowserHistoryEntry & { readonly profileId: BrowserProfileId };
-type HeldIcon = BrowserHistory["icons"][number] & { readonly profileId: BrowserProfileId };
-/** A scope's history as held: every page and icon naming its profile. */
-interface HeldValue {
-  readonly entries: readonly BrowserHistoryPage[];
-  readonly icons: readonly HeldIcon[];
-}
-
-/**
- * The Host's answer for `scope`, each row naming its profile. An older Home reads one profile at a
- * time and names none: its rows are the profile asked for.
- */
-function heldValue(value: BrowserHistory, scope: string): HeldValue {
-  const implied = scope === everyProfile ? undefined : (scope as BrowserProfileId);
-  const named = <Row extends { readonly profileId?: BrowserProfileId | undefined }>(
-    rows: readonly Row[],
-  ) =>
-    rows.flatMap((row) => {
-      const profileId = row.profileId ?? implied;
-      return profileId ? [{ ...row, profileId }] : [];
-    });
-  return { entries: named(value.entries), icons: named(value.icons) };
-}
+/** A page the person loaded, naming its profile. */
+export type BrowserHistoryPage = BrowserHistoryEntry;
 
 interface HeldHistory {
-  value: HeldValue;
+  value: BrowserHistory;
   version: number;
   stale: boolean;
   /** The last read failed while connected; what is shown may not be the Host's history. */
@@ -56,7 +34,7 @@ interface HeldHistory {
   pending?: Promise<void>;
   mutations: Set<Promise<void>>;
 }
-const empty = (): HeldValue => ({ entries: [], icons: [] });
+const empty = (): BrowserHistory => ({ entries: [], icons: [] });
 const emptyEntries: readonly BrowserHistoryPage[] = [];
 const iconCacheLimit = 512;
 
@@ -70,8 +48,8 @@ interface IconIndex {
   readonly refs: ReadonlyMap<string, BrowserProfileId>;
 }
 /** A held history's icons, indexed once per value: tiles ask on every draw. */
-const iconIndexes = new WeakMap<HeldValue, IconIndex>();
-function iconIndex(value: HeldValue): IconIndex {
+const iconIndexes = new WeakMap<BrowserHistory, IconIndex>();
+function iconIndex(value: BrowserHistory): IconIndex {
   let index = iconIndexes.get(value);
   if (!index) {
     index = {
@@ -89,7 +67,10 @@ function siteKey(profileId: string, origin: string): string {
 }
 
 /** `value` without what `keep` leaves out, and without the icons of sites no page uses now. */
-function keeping(value: HeldValue, keep: (entry: BrowserHistoryPage) => boolean): HeldValue {
+function keeping(
+  value: BrowserHistory,
+  keep: (entry: BrowserHistoryPage) => boolean,
+): BrowserHistory {
   const entries = value.entries.filter(keep);
   const sites = new Set(
     entries.map((entry) => siteKey(entry.profileId, new URL(entry.url).origin)),
@@ -220,7 +201,7 @@ export class BrowserHistoryClient {
       )
       .then((value) => {
         if (!value || !current()) return;
-        state.value = heldValue(value, scope);
+        state.value = value;
         state.failed = false;
         state.loaded = true;
         for (const { iconRef } of state.value.icons)

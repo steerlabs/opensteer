@@ -69,25 +69,19 @@ export const startRuntimeCheck = (options: {
   });
 
 export async function catalogCheck() {
-  const { officialCatalogUrl: feed } = await import("@opensteer/plugin-engine-catalog");
-  const get = async (url: string) => {
-    const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-    if (!response.ok) throw new Error(`Catalog HTTP ${response.status}`);
-    return response.json() as Promise<unknown>;
-  };
+  const { CatalogFeed, officialCatalogUrl } = await import("@opensteer/plugin-engine-catalog/feed");
   const { Schema } = await import("effect");
-  const { CodeFiles } = await import("@opensteer/plugin-engine-sdk");
-  const { CatalogFeed, CatalogFeedSource } =
-    await import("@opensteer/plugin-engine-catalog/contracts");
-  const catalog = Schema.decodeUnknownSync(CatalogFeed)(await get(feed));
+  const { CodeFiles, SourceFiles } = await import("@opensteer/plugin-engine-sdk");
+  const feed = new CatalogFeed({ url: officialCatalogUrl });
+  const catalog = await feed.read();
   const entry =
     catalog.apps.find((app) => app.id === process.argv[2]) ??
     catalog.apps.find((app) => app.auth.length === 0) ??
     catalog.apps[0];
   if (!entry) throw new Error("Empty public catalog");
-  const source = Schema.decodeUnknownSync(CatalogFeedSource)(
-    await get(new URL(entry.source, feed).href),
-  );
+  const document = await feed.document(entry);
+  if (!("files" in document)) throw new Error(`${entry.id} has no source`);
+  const source = { files: Schema.decodeUnknownSync(SourceFiles)(document.files) };
   const codeFiles = Schema.decodeUnknownSync(CodeFiles)(source.files);
   const manifest = codeFiles.find((file) => file.path === "package.json");
   const metadata = Schema.decodeUnknownSync(
@@ -176,7 +170,7 @@ export async function catalogCheck() {
             JSON.stringify(
               {
                 catalogId: entry.id,
-                package: source.package,
+                package: document.package,
                 frameworkVersion: metadata.dependencies.apps,
                 buildMs,
                 binaryBytes,

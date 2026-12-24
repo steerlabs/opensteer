@@ -145,7 +145,7 @@ export interface WorkTrace {
 
 const placeIcons: Readonly<Record<AgentOperationTarget["grant"]["kind"], ActivityIcon>> = {
   "browser-profile": "browser",
-  "computer-app": "laptop",
+  "device-thing": "laptop",
   plugin: "puzzle",
   device: "list",
 };
@@ -320,7 +320,7 @@ function laterTime(left: string, right: string): string {
  * An agent's operations, oldest first, as its trace: consecutive steps in one place form a
  * stretch under that place, and consecutive identical steps that ended become one step with a
  * count, so a run of the same call reads once. Pass the targets as the person is shown them
- * (`shownOperations`), so a Mac app goes by the name they approved.
+ * (`shownTarget`), so a Mac app goes by the name they approved.
  */
 export function workTrace(
   operations: readonly AgentOperationView[],

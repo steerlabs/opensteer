@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import type { AgentGrant } from "@opensteer/core";
 import { createDatabase, PluginStore, pluginListLimit } from "@opensteer/database";
-import { MachineAccessPolicyViewSchema } from "@opensteer/protocol";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { sql } from "kysely";
@@ -18,9 +17,16 @@ import { ownChild } from "../../agents/owned-child.test-support.js";
 import { ComputerWakes } from "../../identity/computer-wakes.js";
 import { connectAgent } from "../../runtime/connected-agent.test-support.js";
 import { createHostRuntime } from "../../runtime/runtime.js";
+import { localToolGone } from "../target-blocked.js";
 import { ServerMcp } from "./server-mcp.js";
 import { ServerPart } from "./server-part.js";
-import { pluginFixture, runnerHome, startRunner, stdio } from "./server-runner.test-support.js";
+import {
+  allowPlugin,
+  pluginFixture,
+  runnerHome,
+  startRunner,
+  stdio,
+} from "./server-runner.test-support.js";
 
 it("reconciles launch, attach and start after a real Runner reconnects", async (test) => {
   const { host, work, device, source, db } = await runnerHome(test);
@@ -134,6 +140,7 @@ it("keeps a direct call across a server restart only while the same tool is offe
       },
     }),
   );
+  await allowPlugin(host, pluginId, device.id);
   const agent = await connectAgent(host, { scope: "everything" });
   test.onTestFinished(() => agent.close());
   const { items } = z
@@ -218,7 +225,7 @@ it("keeps a direct call across a server restart only while the same tool is offe
   const refused = await save();
   expect(wake).toHaveBeenCalledTimes(2);
   expect(refused.structuredContent).toMatchObject({
-    result: { execution: { value: { ok: false, error: { kind: "ToolFailure" } } } },
+    result: { execution: { value: { ok: false, error: localToolGone } } },
   });
   expect(await readFile(log, "utf8")).toBe("saved saved ");
   // The changed tool is available to a fresh call.
@@ -411,10 +418,16 @@ it("reconciles under the starter's connection row, so a Disconnect holding it la
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
         data: {
-          server: {
-            state: "failed",
-            lastError:
-              "The agent that started this server no longer has access to start it. Start it again.",
+          plugin: {
+            server: {
+              installations: [
+                {
+                  state: "failed",
+                  lastError:
+                    "The agent that started this server no longer has access to start it. Start it again.",
+                },
+              ],
+            },
           },
         },
       }),
@@ -476,7 +489,13 @@ it.for(["online", "offline"] as const)(
     const stopped = async () =>
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
-        data: { server: { state: "stopped", desiredState: "stopped", lastError: null } },
+        data: {
+          plugin: {
+            server: {
+              installations: [{ state: "stopped", desiredState: "stopped", lastError: null }],
+            },
+          },
+        },
       });
     if (runnerState === "online") {
       await stopped();
@@ -485,7 +504,13 @@ it.for(["online", "offline"] as const)(
     } else {
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
-        data: { server: { state: "offline", desiredState: "running", lastError: null } },
+        data: {
+          plugin: {
+            server: {
+              installations: [{ state: "offline", desiredState: "running", lastError: null }],
+            },
+          },
+        },
       });
     }
     const reconciled = observeReconcile(host, device.runnerId);
@@ -504,20 +529,13 @@ async function setRunnerTasks(
   deviceId: Awaited<ReturnType<typeof runnerHome>>["device"]["id"],
   agents: boolean,
 ) {
-  const policy = await host.store.database
-    .selectFrom("devices")
-    .select(["accessPolicy", "accessPolicyRevision"])
-    .where("id", "=", deviceId)
-    .executeTakeFirstOrThrow();
   expect(
     await host.api["commands.dispatch"]({
-      type: "machine.access.update",
-      deviceId,
-      expectedRevision: Number(policy.accessPolicyRevision),
-      policy: { ...MachineAccessPolicyViewSchema.parse(policy.accessPolicy), agents },
+      type: "access.set",
+      change: { kind: "files", deviceId, rule: "allow", runTasks: agents },
       idempotencyKey: randomUUID(),
     }),
-  ).toMatchObject({ ok: true, data: { outcome: "updated" } });
+  ).toMatchObject({ ok: true, data: { outcome: "saved" } });
 }
 
 const reconcile = ServerPart.prototype.reconcile;
@@ -570,10 +588,16 @@ it("fails reconciliation when the selected grant no longer reaches the server's 
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
         data: {
-          server: {
-            state: "failed",
-            lastError:
-              "The agent that started this server no longer has access to start it. Start it again.",
+          plugin: {
+            server: {
+              installations: [
+                {
+                  state: "failed",
+                  lastError:
+                    "The agent that started this server no longer has access to start it. Start it again.",
+                },
+              ],
+            },
           },
         },
       }),
@@ -602,22 +626,7 @@ it("waits for the Run tasks switch to turn back on without marking the server fa
     vi.waitFor(() =>
       expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
     );
-  const setTasks = async (agents: boolean) => {
-    const policy = await db
-      .selectFrom("devices")
-      .select(["accessPolicy", "accessPolicyRevision"])
-      .where("id", "=", device.id)
-      .executeTakeFirstOrThrow();
-    expect(
-      await host.api["commands.dispatch"]({
-        type: "machine.access.update",
-        deviceId: device.id,
-        expectedRevision: Number(policy.accessPolicyRevision),
-        policy: { ...MachineAccessPolicyViewSchema.parse(policy.accessPolicy), agents },
-        idempotencyKey: randomUUID(),
-      }),
-    ).toMatchObject({ ok: true, data: { outcome: "updated" } });
-  };
+  const setTasks = (agents: boolean) => setRunnerTasks(host, device.id, agents);
 
   await device.close();
   await offline();
@@ -627,7 +636,11 @@ it("waits for the Run tasks switch to turn back on without marking the server fa
   await vi.waitFor(() => expect(reconciled()).toBe(true), { timeout: 15_000 });
   expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
     ok: true,
-    data: { server: { state: "stopped", desiredState: "running", lastError: null } },
+    data: {
+      plugin: {
+        server: { installations: [{ state: "stopped", desiredState: "running", lastError: null }] },
+      },
+    },
   });
   expect(await attempts()).toEqual([]);
 
@@ -639,7 +652,7 @@ it("waits for the Run tasks switch to turn back on without marking the server fa
     async () => {
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
-        data: { server: { state: "running", lastError: null } },
+        data: { plugin: { server: { installations: [{ state: "running", lastError: null }] } } },
       });
       expect(await attempts()).toEqual([
         { connectionId: agent.id, generation: start!.generation + 1 },
@@ -669,22 +682,7 @@ it("does not restart, without asking, a Full-access server whose connection was 
     vi.waitFor(() =>
       expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
     );
-  const setTasks = async (agents: boolean) => {
-    const policy = await db
-      .selectFrom("devices")
-      .select(["accessPolicy", "accessPolicyRevision"])
-      .where("id", "=", device.id)
-      .executeTakeFirstOrThrow();
-    expect(
-      await host.api["commands.dispatch"]({
-        type: "machine.access.update",
-        deviceId: device.id,
-        expectedRevision: Number(policy.accessPolicyRevision),
-        policy: { ...MachineAccessPolicyViewSchema.parse(policy.accessPolicy), agents },
-        idempotencyKey: randomUUID(),
-      }),
-    ).toMatchObject({ ok: true, data: { outcome: "updated" } });
-  };
+  const setTasks = (agents: boolean) => setRunnerTasks(host, device.id, agents);
 
   // Reconciles of this computer that finished with its stream up.
   let reconciles = 0;
@@ -707,7 +705,11 @@ it("does not restart, without asking, a Full-access server whose connection was 
   await vi.waitFor(() => expect(reconciles).toBeGreaterThan(0), { timeout: 15_000 });
   expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
     ok: true,
-    data: { server: { state: "stopped", desiredState: "running", lastError: null } },
+    data: {
+      plugin: {
+        server: { installations: [{ state: "stopped", desiredState: "running", lastError: null }] },
+      },
+    },
   });
   expect(await open()).toEqual([]);
 
@@ -733,7 +735,11 @@ it("does not restart, without asking, a Full-access server whose connection was 
   expect(await open()).toEqual([]);
   expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
     ok: true,
-    data: { server: { state: "stopped", desiredState: "stopped", lastError: null } },
+    data: {
+      plugin: {
+        server: { installations: [{ state: "stopped", desiredState: "stopped", lastError: null }] },
+      },
+    },
   });
   expect(
     await db.selectFrom("requests").select("id").where("command", "is not", null).execute(),
@@ -800,7 +806,7 @@ it("restarts a server the person approved for an agent below Full access after t
     async () => {
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
-        data: { server: { state: "running", lastError: null } },
+        data: { plugin: { server: { installations: [{ state: "running", lastError: null }] } } },
       });
       expect(await ping()).toMatchObject({ ok: true });
       expect(
@@ -834,9 +840,13 @@ it("waits through Plugin Off and resumes after the person turns it back on", asy
   const setAccess = async (access: "off" | "all") =>
     expect(
       await host.api["commands.dispatch"]({
-        type: "plugins.access.set",
-        pluginId,
-        access,
+        type: "access.set",
+        change: {
+          kind: "plugin",
+          pluginId,
+          source: { kind: "plugin" },
+          rule: access === "off" ? "refuse" : "allow",
+        },
         idempotencyKey: randomUUID(),
       }),
     ).toMatchObject({ ok: true });
@@ -855,7 +865,11 @@ it("waits through Plugin Off and resumes after the person turns it back on", asy
   await vi.waitFor(() => expect(reconciled()).toBe(true), { timeout: 15_000 });
   expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
     ok: true,
-    data: { server: { state: "stopped", desiredState: "running", lastError: null } },
+    data: {
+      plugin: {
+        server: { installations: [{ state: "stopped", desiredState: "running", lastError: null }] },
+      },
+    },
   });
   expect(await active()).toEqual([]);
   await disconnect(waiting);
@@ -865,7 +879,7 @@ it("waits through Plugin Off and resumes after the person turns it back on", asy
     async () => {
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
-        data: { server: { state: "running", lastError: null } },
+        data: { plugin: { server: { installations: [{ state: "running", lastError: null }] } } },
       });
       expect(await active()).toEqual([
         {
@@ -1086,6 +1100,7 @@ it("publishes and disconnects all server variants and preserves data until remov
   // The HTTP reply can disappear while the same server generation stays available for replay.
   const held = publishedIds.get("start")!;
   const oldData = join(device.dataDirectory, "plugin-data", held);
+  await allowPlugin(host, held, device.id);
   const discovery = await agent.call("discover", { query: "Runner start" });
   const { items } = z
     .object({ items: z.array(z.object({ id: z.string() })) })
@@ -1307,9 +1322,9 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
   const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
   test.onTestFinished(() => registry.close());
   const { host, device, db, work } = await runnerHome(test, {
+    pluginCatalog: { url: `${registry.origin}/catalog` },
     pluginEngine: {
       npmRegistry: registry.origin,
-      catalogUrl: `${registry.origin}/catalog`,
       selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     },
   });
@@ -1339,6 +1354,7 @@ it("reads a server write whose answer was lost as unknown from a batch, a progra
   });
   if (!published.ok) throw new Error(published.error.message);
   const { pluginId } = z.object({ pluginId: z.string() }).parse(published.data);
+  await allowPlugin(host, pluginId, device.id);
   const log = join(device.dataDirectory, "plugin-data", pluginId, "writes.txt");
   const writes = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").length - 1;
   const executions = () =>

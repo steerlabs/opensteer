@@ -7,12 +7,17 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { delay } from "@opensteer/shared/delay";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
-import { setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
+import {
+  noFollowFlag,
+  setPrivateDirectoryMode,
+  setPrivateHandleMode,
+} from "@opensteer/shared/privateFiles";
 import { codesignRequirementOption, opensteerAppleTeamId } from "./developer-id.js";
 
 /**
  * The install, lock and launch primitives every separately signed helper app
- * shares: `Opensteer Computer Use.app` and `Opensteer Passwords.app`. Each
+ * shares: `Opensteer Computer Use.app` and `Opensteer Passwords.app`, and the
+ * apps of plugins (`plugin-apps`). Each
  * helper names itself with a `SignedHelperIdentity`; the sequence is the same.
  */
 
@@ -39,15 +44,20 @@ const darwinExclusiveLockFlag = 0x20;
  * The flags that open a lifecycle lock, or null where the OS has no
  * lock-on-open. `O_NONBLOCK` turns a held lock into `EAGAIN` rather than a
  * wait nobody could bound, and libuv adds `O_CLOEXEC`, so no program this app
- * starts — `ditto`, `open`, the helper — inherits the lock.
+ * starts — `ditto`, `open`, the helper — inherits the lock. A link in the
+ * lock's place is refused: two Opensteers could follow it to different files.
  */
 export const signedHelperLifecycleLockFlags: number | null =
   process.platform === "darwin"
-    ? constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | darwinExclusiveLockFlag
+    ? constants.O_RDWR |
+      constants.O_CREAT |
+      noFollowFlag() |
+      constants.O_NONBLOCK |
+      darwinExclusiveLockFlag
     : null;
 
 export interface SignedHelperProcess {
-  (file: string, arguments_: readonly string[]): Promise<string>;
+  (file: string, arguments_: readonly string[], signal?: AbortSignal): Promise<string>;
 }
 
 /**
@@ -606,7 +616,7 @@ export async function destroySignedHelperSocket(socket: Socket): Promise<void> {
 }
 
 /**
- * Runs `<executable> --verify-peer` with the connected socket as inherited
+ * Runs `<executable> --verify-peer`, or as `arguments_` says it, with the connected socket as inherited
  * descriptor 3, so the helper's native code checks the process on the other
  * end by its audit token. The executable must be the copy sealed inside this
  * app: the installed one lives where anything running as the user can write.
@@ -616,9 +626,10 @@ export async function runSignedHelperPeerVerifier(
   executable: string,
   socket: Socket,
   timeoutMs: number,
+  arguments_: readonly string[] = ["--verify-peer"],
 ): Promise<void> {
   return new Promise<void>((resolvePromise, rejectPromise) => {
-    const child = spawn(executable, ["--verify-peer"], {
+    const child = spawn(executable, [...arguments_], {
       stdio: ["ignore", "ignore", "pipe", socket],
     });
     let diagnostic = "";
@@ -659,9 +670,10 @@ export async function runSignedHelperPeerVerifier(
   });
 }
 
-export const defaultSignedHelperRun: SignedHelperProcess = async (file, arguments_) => {
+export const defaultSignedHelperRun: SignedHelperProcess = async (file, arguments_, signal) => {
   const { stderr, stdout } = await execFileAsync(file, [...arguments_], {
     maxBuffer: maximumProcessOutputBytes,
+    signal,
   });
   // `codesign` writes its description to stderr and its failures to stderr
   // too, so both streams are one answer here rather than two.
@@ -693,6 +705,7 @@ async function tryLifecycleLock(
   }
   try {
     const handle = await open(options.lockPath, signedHelperLifecycleLockFlags, 0o600);
+    await setPrivateHandleMode(handle, 0o600);
     return async () => await handle.close();
   } catch (error) {
     // darwin's EWOULDBLOCK is EAGAIN, and Node names it that.

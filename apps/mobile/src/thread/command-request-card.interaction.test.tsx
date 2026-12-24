@@ -2,13 +2,16 @@
 import { accessRead, accessCopy } from "@opensteer/client/access";
 import { mockAccessResults } from "@opensteer/client/test-support";
 import { MockHostClient } from "@opensteer/client/mock";
+import { HostTransportError } from "@opensteer/client/connections";
 import {
   commandRequestView,
+  HostClientRequestError,
   threadPlacementOptions,
   type RequestView,
 } from "@opensteer/client/host";
 import type { CommandRequestPart } from "@opensteer/core";
-import { act, type ReactNode } from "react";
+import { commandReviewFields } from "@opensteer/protocol/command-review";
+import { act, useEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -22,6 +25,8 @@ const scroller = vi.hoisted(() => ({
     onContentSizeChange?: (width: number, height: number) => void;
     onScroll?: (event: unknown) => void;
   },
+  /** The box and the content of the next one. */
+  size: { box: 0, content: 0 },
 }));
 const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => navigation }));
@@ -64,6 +69,12 @@ vi.mock("react-native", () => ({
     onScroll?: (event: unknown) => void;
   }) => {
     scroller.props = props;
+    // Each one measures itself as it appears, and then only what is of another size.
+    useEffect(() => {
+      const { box, content } = scroller.size;
+      props.onLayout?.({ nativeEvent: { layout: { height: box } } });
+      props.onContentSizeChange?.(390, content);
+    }, []);
     return <div data-testid={props.testID}>{props.children}</div>;
   },
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1, flatten: (s: unknown) => s },
@@ -104,6 +115,7 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
+  scroller.size = { box: 0, content: 0 };
   vi.useRealTimers();
   vi.restoreAllMocks();
   accessHost?.dispose();
@@ -164,6 +176,7 @@ async function render(host: MockHostClient, shown: RequestView) {
 
 /** The rows' box and content as the phone measures them, and where they are scrolled to. */
 async function measure(box: number, content: number, offset = 0) {
+  scroller.size = { box, content };
   await act(async () => {
     scroller.props?.onLayout?.({ nativeEvent: { layout: { height: box } } });
     scroller.props?.onContentSizeChange?.(390, content);
@@ -190,6 +203,9 @@ const press = async (node: HTMLElement, label: string) =>
   act(async () => {
     node.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
   });
+
+const answers = (node: HTMLElement) =>
+  [...node.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
 
 describe("a command an agent proposed, on the phone", () => {
   it("opens the sign-in sheet for the requested account on tap without approving any command", async () => {
@@ -285,6 +301,23 @@ describe("a command an agent proposed, on the phone", () => {
     );
   });
 
+  it("shows a change the Home said in words without its data", async () => {
+    const words = {
+      lines: ["It would lose your tasks.", "It keeps nothing else."],
+      paths: commandReviewFields(part.command).map(({ path }) => path),
+    };
+    const node = await mount(new MockHostClient(), {
+      ...request,
+      command: { ...part, gives: "It could also use “Mail”: all tools.", words },
+    } as RequestView);
+    // What the agent says comes first, where a long card starts.
+    expect(node.textContent).toMatch(
+      /The connected agent says.*It could also use “Mail”: all tools\..*It would lose your tasks\..*It keeps nothing else\./su,
+    );
+    expect(node.querySelectorAll('[data-testid^="command-row:"]')).toHaveLength(0);
+    expect(node.textContent).not.toMatch(/mcn_1|bpr_1|exactly as it would run/u);
+  });
+
   it("does nothing on Approve for a second after a card appears, or another takes its place, then approves exactly as proposed", async () => {
     vi.useFakeTimers();
     const host = new MockHostClient();
@@ -348,7 +381,7 @@ describe("a command an agent proposed, on the phone", () => {
     expect(rows.querySelector('button[aria-label="Allow"]')).toBeNull();
   });
 
-  it("arms a new revision of a short card after its wait, with no new measurement, and never before (C6)", async () => {
+  it("arms a new revision of a short card after its wait, and never before (C6)", async () => {
     vi.useFakeTimers();
     const host = new MockHostClient();
     const node = await mount(host);
@@ -395,6 +428,7 @@ describe("a command an agent proposed, on the phone", () => {
       } as unknown as RequestView);
       expect(node.querySelector('button[aria-label="Allow"]')).toBeNull();
       expect(node.querySelector('button[aria-label="I did it myself"]')).toBeNull();
+      expect(answers(node)).toEqual(["Not now", label]);
       await press(node, label);
       await vi.waitFor(() =>
         expect(navigation.navigate).toHaveBeenCalledWith(screen, {
@@ -503,8 +537,8 @@ describe("a command an agent proposed, on the phone", () => {
 });
 
 let accessHost: MockHostClient | undefined;
-async function showAccess() {
-  const host = (accessHost = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 }));
+async function showAccess(accessAsks: "seeded" | "files" | "plugin" = "seeded") {
+  const host = (accessHost = new MockHostClient({ accessAsks, latencyMs: 0 }));
   await host.load();
   await accessRead(host).refresh();
   const ask = host
@@ -525,9 +559,13 @@ it.each(["Always allow", "Not now"])(
     const send = vi
       .spyOn(host, "dispatch")
       .mockResolvedValue({ outcome: { status: "done" } } as never);
-    expect(node.textContent).toContain("Let this task use Keynote on MacBook Air?");
+    expect(node.textContent).toContain(
+      "Let this task use “Keynote” (com.example.keynote, no team ID) on “Alex's MacBook Pro”?",
+    );
     expect(node.textContent).toContain("The agent says");
-    expect(node.textContent).toContain("It also covers Codex.");
+    expect(node.textContent).toContain("It also covers “Codex”.");
+    // As on every card that asks: no first, and what allows it last.
+    expect(answers(node)).toEqual(["Not now", "Always allow"]);
     const action = node.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
     await act(async () => {
       action.click();
@@ -540,7 +578,7 @@ it.each(["Always allow", "Not now"])(
     expect(node.textContent).not.toContain("Always allow");
     if (label === "Not now") expect(node.textContent).toContain(accessCopy.declined);
     else {
-      expect(node.textContent).toContain("Keynote on MacBook Air is now set to Allow.");
+      expect(node.textContent).toContain("Keynote on Alex's MacBook Pro is now set to Allow.");
       await act(async () =>
         [...node.querySelectorAll("button")]
           .find((b) => b.textContent === "See the setting")!
@@ -556,6 +594,82 @@ it.each(["Always allow", "Not now"])(
     }
   },
 );
+it("shows what else would change between the question and its answers, each thing once", async () => {
+  const { node } = await showAccess("files");
+  expect(node.textContent).toMatch(
+    /Let this task use files and commands on “Alex's MacBook Pro”\?.*I need the slides.*This would change too.*• Running tasks on “Alex's MacBook Pro” would be allowed without asking.*It also covers “Codex”\./su,
+  );
+  for (const once of ["This would change too", "• Running tasks", "It also covers"])
+    expect(node.textContent!.split(once), once).toHaveLength(2);
+  expect(answers(node)).toEqual(["Not now", "Always allow"]);
+});
+it("asks for a whole plugin that has accounts as for any other thing", async () => {
+  const { host, node } = await showAccess("plugin");
+  expect(node.textContent).toContain("Let this task use “Gmail”?");
+  expect(answers(node)).toEqual(["Not now", "Always allow"]);
+  vi.spyOn(host, "dispatch").mockResolvedValue({ outcome: { status: "done" } } as never);
+  await press(node, "Always allow");
+  expect(node.textContent).toContain("Gmail is now set to Allow.");
+});
+const requestChanged = new HostClientRequestError({
+  code: "conflict",
+  reason: "request-changed",
+  status: 409,
+  message: "This changed since you read it.",
+});
+it("says on the card written anew why the last yes was refused, until the next press", async () => {
+  const { host, ask, node } = await showAccess();
+  const why = "This changed since you read it. Look at it again before allowing.";
+  const send = vi.spyOn(host, "dispatch").mockRejectedValueOnce(requestChanged);
+  await press(node, "Always allow");
+  expect(node.textContent).toContain(why);
+  // The same words under another revision: without the reason the press seems to have done nothing.
+  const anew = { ...ask, reviewedRevision: "anew" } as RequestView;
+  await render(host, anew);
+  expect(node.textContent!.split(why)).toHaveLength(2);
+  await arm();
+  expect(node.textContent).toContain(why);
+  // A question of its own never says it.
+  await render(host, {
+    ...anew,
+    id: "req_00000000-0000-4000-8000-0000000000aa",
+  } as RequestView);
+  expect(node.textContent).not.toContain(why);
+  await render(host, anew);
+  await arm();
+  const answer = Promise.withResolvers<never>();
+  send.mockReturnValueOnce(answer.promise);
+  await press(node, "Always allow");
+  expect(node.textContent).not.toContain(why);
+  await act(async () => answer.resolve({ outcome: { status: "done" } } as never));
+  expect(node.textContent).toContain("Keynote on Alex's MacBook Pro is now set to Allow.");
+});
+it("keeps Always allow back until the end of a card written anew was seen, where it got longer", async () => {
+  const { host, ask, node } = await showAccess();
+  const send = vi.spyOn(host, "dispatch").mockResolvedValue({} as never);
+  const allow = () => node.querySelector<HTMLButtonElement>('button[aria-label="Always allow"]')!;
+  expect(allow().disabled).toBe(false);
+  scroller.size = { box: 267, content: 559 };
+  await render(host, { ...ask, reviewedRevision: "anew" } as RequestView);
+  await arm();
+  expect(allow().disabled).toBe(true);
+  expect(node.textContent).toContain(accessCopy.requestMore);
+  await press(node, "Always allow");
+  expect(send).not.toHaveBeenCalled();
+  await measure(267, 559, 292);
+  expect(allow().disabled).toBe(false);
+  expect(node.textContent).not.toContain(accessCopy.requestMore);
+});
+it("keeps an answer that got lost to the revision it was for", async () => {
+  const { host, ask, node } = await showAccess();
+  vi.spyOn(host, "dispatch").mockRejectedValueOnce(
+    new HostTransportError("unreachable", { outcomeUnknown: true }),
+  );
+  await press(node, "Always allow");
+  expect(node.textContent).toContain("Couldn't confirm");
+  await render(host, { ...ask, reviewedRevision: "anew" } as RequestView);
+  expect(node.textContent).not.toMatch(/Couldn't confirm|changed since/u);
+});
 it("drops the answers when settled elsewhere and keeps a broader command in full review", async () => {
   const { host, ask, node } = await showAccess();
   const results = mockAccessResults(ask);
@@ -567,9 +681,15 @@ it("drops the answers when settled elsewhere and keeps a broader command in full
   }
   const updated = { ...ask, command: { ...ask.command!, secretPaths: ["/secret"] } } as RequestView;
   await render(host, updated);
-  expect(node.textContent).toContain("Proposed by the agent");
+  // The headline says what it would allow, whole.
+  expect(node.textContent).toContain(
+    "Let this task use “Keynote” (com.example.keynote, no team ID)",
+  );
+  expect(node.textContent).toContain("Asked by the agent");
+  expect(node.textContent).toContain("It needs something only you type");
+  expect(node.textContent).toContain('Needs: "/secret"');
+  expect(node.querySelector('button[aria-label="Always allow"]')).toBeNull();
   expect(node.textContent).toContain("Not now");
-  expect(node.textContent).toContain("/secret");
 });
 it("keeps the access request visible offline and never sends an approval", async () => {
   const { host, node } = await showAccess();

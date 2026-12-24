@@ -672,12 +672,10 @@ describe("a Windows or Linux driver behind the bridge", () => {
 
   it("refuses what only a Mac offers, and a driver of another protocol", async () => {
     const { driver } = await fakeDriver();
-    await expect(driver.request("point.pick", {})).rejects.toMatchObject({ code: "unsupported" });
-    for (const method of ["data.status", "imessage.account", "plugins.mcp"] as const)
-      await expect(driver.request(method, {})).rejects.toMatchObject({
-        code: "unsupported",
-        message: "This is only available on a Mac.",
-      });
+    await expect(driver.request("point.pick", {})).rejects.toMatchObject({
+      code: "unsupported",
+      message: "This is only available on a Mac.",
+    });
     const old = await fakeDriver({ ...v12WireResults.hello, protocolVersion: 11 });
     await expect(old.driver.request("permissions.get", {})).rejects.toMatchObject({
       code: "incompatible-version",

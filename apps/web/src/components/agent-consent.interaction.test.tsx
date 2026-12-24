@@ -31,7 +31,6 @@ const cloudRunner = "rnr_00000000-0000-4000-8000-0000000000c1";
 const macRunner = "rnr_00000000-0000-4000-8000-0000000000c2";
 const shopping = "bpr_00000000-0000-4000-8000-000000000003";
 const created = "bpr_00000000-0000-4000-8000-0000000000aa";
-const approval = "con_00000000-0000-4000-8000-0000000000ab";
 const macDevice = "dev_00000000-0000-4000-8000-0000000000d2";
 const cloudDevice = "dev_00000000-0000-4000-8000-0000000000d1";
 
@@ -68,14 +67,12 @@ function machine(input: {
 
 function consentHost(
   options: {
-    readonly homes?: readonly string[] | undefined;
+    readonly homes?: readonly string[];
     readonly macOnline?: boolean;
-    readonly grants?: boolean;
   } = {},
 ) {
   const client = new MockHostClient({
     latencyMs: 0,
-    grantsAvailable: options.grants ?? true,
     connectionConsent: {
       requestId,
       clientName: "Grok",
@@ -111,9 +108,7 @@ function consentHost(
         ...base,
         machines,
         browserProfiles: [{ id: shopping, name: "Shopping", homeRunnerId: macRunner }],
-        ...("homes" in options && options.homes === undefined
-          ? { browserProfileHomes: undefined }
-          : { browserProfileHomes: [...(options.homes ?? [cloudRunner, macRunner])] }),
+        browserProfileHomes: [...(options.homes ?? [cloudRunner, macRunner])],
       } as Snapshot;
       patched.set(base, next);
     }
@@ -138,7 +133,7 @@ async function mount(
   await act(async () =>
     root!.render(<McpAuthorization client={client} finish={finish} requestId={id} />),
   );
-  await vi.waitFor(() => expect(container.textContent).not.toContain("Loading connection request"));
+  await vi.waitFor(() => expect(container.textContent).not.toMatch(/Loading/u));
   const field = container.querySelector<HTMLInputElement>("#agent-consent-code");
   if (field && code !== null) await typeInto(field, code);
   return { container, finish };
@@ -158,22 +153,24 @@ function buttonNamed(container: HTMLElement, text: string) {
   if (!found) throw new Error(`No button ${text}`);
   return found;
 }
-function row(container: HTMLElement, title: string) {
-  const found = [...container.querySelectorAll(".card__row, .agent-grant__check")].find((element) =>
-    element.querySelector(".card__row-title")?.textContent?.startsWith(title),
-  );
-  if (!found) throw new Error(`No row ${title}`);
-  return found as HTMLElement;
-}
-function detail(container: HTMLElement, title: string) {
-  return row(container, title).querySelector(".card__row-detail")?.textContent;
-}
 const toggle = (scope: ParentNode, label: string) =>
   scope.querySelector<HTMLInputElement>(`input[role="switch"][aria-label="${label}"]`);
-const device = (container: HTMLElement, id: string) =>
-  container.querySelector<HTMLElement>(`#agent-grant-device-${id}`);
-const summary = (container: HTMLElement) =>
-  container.querySelector(".agent-grant__summary")?.textContent;
+const modes = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>(
+    '[role="radiogroup"][aria-label="Before it makes changes"]',
+  )!;
+const chosenMode = (container: HTMLElement) =>
+  modes(container).querySelector<HTMLElement>('[aria-checked="true"]')!.dataset.value;
+const pickMode = (container: HTMLElement, mode: string) =>
+  act(async () => modes(container).querySelector<HTMLElement>(`[data-value="${mode}"]`)!.click());
+/** Opens a plugin's row and turns it on, as given as its owner lets it be. */
+async function give(container: HTMLElement, plugin: string) {
+  const row = [...container.querySelectorAll<HTMLElement>(".rule-fold")].find((fold) =>
+    fold.querySelector("button")?.textContent?.includes(plugin),
+  )!;
+  await act(async () => row.querySelector("button")!.click());
+  await act(async () => row.querySelector<HTMLInputElement>('input[role="switch"]')!.click());
+}
 const authorizeCalls = (dispatch: {
   readonly mock: { readonly calls: readonly (readonly unknown[])[] };
 }) =>
@@ -181,7 +178,7 @@ const authorizeCalls = (dispatch: {
     .map((call) => call[0] as { readonly type: string })
     .filter(({ type }) => type === "connection.authorize");
 
-describe("agent consent with grants", () => {
+describe("agent consent", () => {
   it("opens on Choose what it can use, with a new dedicated profile on the Home and nothing else", async () => {
     host = consentHost();
     const { container } = await mount(host);
@@ -200,183 +197,31 @@ describe("agent consent with grants", () => {
     const checked = [
       ...container.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked'),
     ];
-    expect(checked.map((input) => input.value)).toEqual(["selected", "approval-required"]);
-    // Supervised, Auto or Full access: a connected agent is never offered Auto-accept edits.
-    expect(
-      [...container.querySelectorAll<HTMLInputElement>('input[name="agent-consent-mode"]')].map(
-        (input) => input.value,
-      ),
-    ).toEqual(["approval-required", "auto", "full-access"]);
-    expect(summary(container)).toBe("Shared: New dedicated profile");
-    // The Home's computer is open, its new dedicated profile on; the other device closed.
-    const cloud = device(container, cloudDevice)!;
-    expect(toggle(cloud, "New dedicated profile")?.checked).toBe(true);
-    expect(toggle(cloud, "Everything on this computer")?.checked).toBe(false);
-    expect(device(container, macDevice)).toBeNull();
-    expect(
-      container.querySelector<HTMLInputElement>('[aria-labelledby="agent-grant-tasks"]')!.checked,
-    ).toBe(false);
-    expect(container.textContent).toContain("Asks you before anything that changes something.");
-    expect(container.textContent).not.toContain("This is the most powerful choice");
+    expect(checked.map((input) => input.value)).toEqual(["selected"]);
+    expect(chosenMode(container)).toBe("approval-required");
+    const on = [...container.querySelectorAll<HTMLInputElement>('input[role="switch"]:checked')];
+    expect(on.map((input) => input.getAttribute("aria-label"))).toEqual(["New dedicated profile"]);
     expect(container.textContent).toContain(
       "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it.",
     );
   });
 
-  it("lists each profile under the device it lives on, and warns about shared sign-ins", async () => {
+  it("says when what it can use could not be read, and allows nothing until it is", async () => {
     host = consentHost();
-    const { container } = await mount(host);
-    expect(toggle(device(container, cloudDevice)!, "Shopping")).toBeNull();
-    await act(async () => buttonNamed(container, "Show what’s on MacBook Pro").click());
-    const mac = device(container, macDevice)!;
-    expect(toggle(mac, "Shopping")?.checked).toBe(false);
-    // A filled password is readable in the page, so the footer never says the agent "can't see" it.
-    expect(container.textContent).toContain(
-      "This connected agent gets full control of each profile you pick, including every site signed in there. It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in; once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.",
-    );
-    // The new profile is kept on one device: turned on here, it moves from the Home's computer.
-    await act(async () => toggle(mac, "New dedicated profile")!.click());
-    expect(toggle(device(container, cloudDevice)!, "New dedicated profile")?.checked).toBe(false);
-    expect(toggle(mac, "New dedicated profile")?.checked).toBe(true);
-    await act(async () => toggle(mac, "Shopping")!.click());
-    expect(summary(container)).toBe("Shared: New dedicated profile · Shopping profile");
-    expect(container.textContent).toContain(
-      "This connected agent can use every site you’re signed in to in Shopping, as you.",
-    );
-  });
-
-  it("reads approved apps once choosing, and says on each computer when none are approved", async () => {
-    host = consentHost();
-    const approved = vi.fn(async () => ({ ok: true as const, data: { apps: [] } }));
-    Object.defineProperty(host.rpc, "integration.computer.apps.approved", {
-      value: approved,
-      configurable: true,
-    });
-    const plugins = vi.fn(host.rpc["plugins.installed.list"]);
-    Object.defineProperty(host.rpc, "plugins.installed.list", {
-      value: plugins,
+    const get = host.rpc["access.get"];
+    Object.defineProperty(host.rpc, "access.get", {
+      value: vi.fn(get).mockRejectedValueOnce(new Error("offline")),
       configurable: true,
     });
     const { container } = await mount(host);
-    await vi.waitFor(() =>
-      expect(device(container, cloudDevice)!.textContent).toContain(
-        "No apps are approved for agents on this computer yet.",
-      ),
-    );
-    expect(approved).toHaveBeenCalledOnce();
-    expect(plugins).toHaveBeenCalledOnce();
-    expect(toggle(device(container, cloudDevice)!, "All apps")?.checked).toBe(false);
-    expect(container.querySelector('a[href="/settings/devices"]')?.textContent).toBe(
-      "Open Devices",
-    );
-    // Everything is read once: choosing everything and back reads nothing again.
-    await act(async () =>
-      container.querySelector<HTMLInputElement>('input[value="everything"]')!.click(),
-    );
-    await act(async () =>
-      container.querySelector<HTMLInputElement>('input[value="selected"]')!.click(),
-    );
-    expect(approved).toHaveBeenCalledOnce();
-  });
-
-  it("says under Accounts when no plugins are installed", async () => {
-    host = consentHost();
-    Object.defineProperty(host.rpc, "plugins.installed.list", {
-      value: vi.fn(async () => ({
-        ok: true as const,
-        data: { engine: { status: "ready" }, plugins: [], cursor: null, local: [] } as never,
-      })),
-      configurable: true,
-    });
-    const { container } = await mount(host);
-    const accounts = () =>
-      container.querySelector('section[aria-labelledby="agent-grant-accounts"]')?.textContent;
-    await vi.waitFor(() => expect(accounts()).toContain("No plugins installed."));
-    expect(accounts()).toContain(
-      "Services you’ve connected. It works with them directly, without opening an app or a browser.",
-    );
-  });
-
-  it("says when a list could not be read, and reads it again on Try again", async () => {
-    host = consentHost();
-    const approved = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValue({ ok: true, data: { apps: [] } });
-    Object.defineProperty(host.rpc, "integration.computer.apps.approved", {
-      value: approved,
-      configurable: true,
-    });
-    const { container } = await mount(host);
-    await vi.waitFor(() =>
-      expect(device(container, cloudDevice)!.textContent).toContain("Couldn’t load this list."),
-    );
+    await vi.waitFor(() => expect(buttonNamed(container, "Try again")).toBeTruthy());
+    expect(buttonNamed(container, "Allow").disabled).toBe(true);
     await act(async () => buttonNamed(container, "Try again").click());
-    await vi.waitFor(() =>
-      expect(device(container, cloudDevice)!.textContent).toContain(
-        "No apps are approved for agents on this computer yet.",
-      ),
-    );
-  });
-
-  it("turns Tasks on with its plain warning", async () => {
-    host = consentHost();
-    const { container } = await mount(host);
-    const tasks = container.querySelector<HTMLInputElement>(
-      '[aria-labelledby="agent-grant-tasks"]',
-    )!;
-    // Its safety modes say what its tasks can touch, and the safety check is the engine's own.
-    expect(container.textContent).toContain(
-      "Its tasks run under the engine’s own safety check. Its own direct actions ask you before anything that changes something.",
-    );
-    expect(container.textContent).toContain(
-      "Never asks. It can change anything in your Agent home, and anything else on that computer that your user account can.",
-    );
-    expect(container.textContent).not.toContain("Opensteer checks each action");
-    expect(detail(container, "Tasks")).toBe(
-      "Lets it run tasks on Cloud Computer: read and change files and run commands there. The tasks it starts work in your Agent home. In Auto and Full access, they can change files there without asking you, including your agent instructions and skills.",
-    );
-    await act(async () => tasks.click());
-    expect(container.textContent).toContain(
-      "This is the most powerful choice. Work it starts can change anything on Cloud Computer that Opensteer can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.",
-    );
+    await vi.waitFor(() => expect(buttonNamed(container, "Allow").disabled).toBe(false));
   });
 
   it("approves with exactly the chosen grant, creating the dedicated profile first", async () => {
     host = consentHost();
-    const approved = vi.fn(async () => ({
-      ok: true as const,
-      data: {
-        apps: [
-          {
-            connectionId: approval,
-            machineId: macDevice,
-            name: "Notes",
-            iconPng: null,
-            target: {
-              kind: "app",
-              app: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: "ABCDE12345" },
-            },
-          },
-        ],
-      },
-    }));
-    Object.defineProperty(host.rpc, "integration.computer.apps.approved", {
-      value: approved,
-      configurable: true,
-    });
-    Object.defineProperty(host.rpc, "plugins.installed.list", {
-      value: vi.fn(async () => ({
-        ok: true,
-        data: {
-          engine: { state: "ready" },
-          cursor: null,
-          plugins: [{ id: "calendar", slug: "calendar", name: "Calendar", access: "all" }],
-          local: [],
-        },
-      })),
-      configurable: true,
-    });
     const dispatch = vi.spyOn(host, "dispatch").mockImplementation(async (command) => {
       if (command.type === "browser.profile.create")
         return {
@@ -391,31 +236,13 @@ describe("agent consent with grants", () => {
       throw new Error(`unexpected ${command.type}`);
     });
     const { container, finish } = await mount(host);
-    await act(async () => buttonNamed(container, "Show what’s on MacBook Pro").click());
-    await vi.waitFor(() => expect(toggle(device(container, macDevice)!, "Notes")).not.toBeNull());
-    // The consent says what an app or a phone screen gives the agent, the clipboard included.
+    // A profile says what it opens up: every site signed in there.
     expect(container.textContent).toContain(
-      "sees and controls each one you turn on as you would, so it can paste what’s on that device’s clipboard.",
+      "Browser profile. It can use every site you’re signed in to there.",
     );
-    await act(async () => toggle(device(container, macDevice)!, "Notes")!.click());
-    await vi.waitFor(() => expect(toggle(container, "Calendar")).not.toBeNull());
-    // Shared at the widest level its owner allows, then narrowed to Read beside its switch.
-    await act(async () => toggle(container, "Calendar")!.click());
-    const level = container.querySelector<HTMLSelectElement>(
-      'select[aria-label="Access for Calendar"]',
-    )!;
-    expect([...level.options].map((option) => option.textContent)).toEqual([
-      "Read",
-      "Read and write",
-    ]);
-    expect(level.value).toBe("read-write");
-    await act(async () => {
-      level.value = "read";
-      level.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () =>
-      container.querySelector<HTMLInputElement>('input[value="auto"]')!.click(),
-    );
+    await act(async () => toggle(container, "Shopping")!.click());
+    await give(container, "Linear");
+    await pickMode(container, "full-access");
     await act(async () => buttonNamed(container, "Allow").click());
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual([
       "browser.profile.create",
@@ -429,27 +256,46 @@ describe("agent consent with grants", () => {
       decision: {
         kind: "approve",
         label: "Grok",
-        accessMode: "auto",
+        accessMode: "full-access",
         confirmationCode: "123456",
         grant: {
           scope: "selected",
           tasks: false,
-          resources: [
+          resources: expect.arrayContaining([
             { kind: "browser-profile", profileId: created },
-            {
-              kind: "computer-app",
-              approvalId: approval,
-              deviceId: macDevice,
-              app: { kind: "mac-app", bundleId: "com.apple.notes", teamId: "ABCDE12345" },
-            },
-            { kind: "plugin", access: "read", target: { kind: "installed", pluginId: "calendar" } },
-          ],
+            { kind: "browser-profile", profileId: shopping },
+            expect.objectContaining({
+              kind: "plugin",
+              target: { kind: "installed", pluginId: "plg_linear" },
+            }),
+          ]),
         },
       },
     });
     // Approved on another device: the page where it started finishes it, never this one.
     expect(finish).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Done. “Grok” finishes connecting where it started.");
+  });
+
+  it("gives nothing of a plugin whose tools were all unticked", async () => {
+    host = consentHost({ homes: [] });
+    const dispatch = vi.spyOn(host, "dispatch").mockResolvedValue({
+      type: "connection.authorize",
+      completionPath: `/oauth/mcp/complete?request=${requestId}`,
+    } as never);
+    const { container } = await mount(host);
+    await give(container, "Linear");
+    await act(async () => buttonNamed(container, "Specific tools").click());
+    await act(async () => buttonNamed(container, "Clear all").click());
+    const boxes = [...container.querySelectorAll<HTMLInputElement>(".rule-check input")];
+    expect(boxes.length).toBeGreaterThan(1);
+    expect(boxes.some(({ checked }) => checked)).toBe(false);
+    expect(toggle(container, "Use Linear")!.checked).toBe(false);
+    expect(container.textContent).toContain("No tools are picked, so the agent can’t use it.");
+    await act(async () => buttonNamed(container, "Allow").click());
+    expect(dispatch.mock.calls[0]![0]).toMatchObject({
+      decision: { kind: "approve", grant: { scope: "selected", tasks: false, resources: [] } },
+    });
   });
 
   it("reuses the created profile when an approval is retried", async () => {
@@ -487,17 +333,13 @@ describe("agent consent with grants", () => {
     await act(async () =>
       container.querySelector<HTMLInputElement>('input[value="everything"]')!.click(),
     );
-    expect(container.querySelector("#agent-grant-devices")).toBeNull();
-    expect(container.querySelector(".agent-grant__summary")).toBeNull();
-    expect(container.textContent).toContain("Changing your settings also needs Full access.");
+    expect(container.querySelector('input[role="switch"]')).toBeNull();
     // The fine print says what the choice allows: below Full access it asks first, at Full access
     // it and its tasks can change settings.
     expect(container.textContent).toContain(
       "This connected agent can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings.",
     );
-    await act(async () =>
-      container.querySelector<HTMLInputElement>('input[value="full-access"]')!.click(),
-    );
+    await pickMode(container, "full-access");
     expect(container.textContent).toContain(
       "With everything at Full access, it and the tasks it starts can change your settings.",
     );
@@ -519,44 +361,26 @@ describe("agent consent with grants", () => {
     ]);
   });
 
-  it("says when nothing is chosen, without blocking Allow", async () => {
+  it("lets it connect with nothing chosen", async () => {
     host = consentHost();
     const { container } = await mount(host);
-    await act(async () =>
-      toggle(device(container, cloudDevice)!, "New dedicated profile")!.click(),
-    );
-    expect(summary(container)).toBe("Nothing is shared yet.");
-    expect(container.textContent).toContain(
-      "This connected agent can connect, but can’t use anything until you choose something.",
-    );
+    await act(async () => toggle(container, "New dedicated profile")!.click());
+    expect(container.querySelector('input[role="switch"]:checked')).toBeNull();
     expect(buttonNamed(container, "Allow").disabled).toBe(false);
   });
 
-  it("asks for Browser on a Device first when no Device can keep a profile", async () => {
+  it("offers no new profile when no device can keep one", async () => {
     host = consentHost({ homes: [] });
     const { container } = await mount(host);
-    expect(summary(container)).toBe("Nothing is shared yet.");
     expect(toggle(container, "New dedicated profile")).toBeNull();
-    expect(container.querySelector("#agent-grant-devices")?.parentElement?.textContent).toContain(
-      "Turn on Browser on a device first",
-    );
+    expect(container.querySelector('input[role="switch"]:checked')).toBeNull();
   });
 
-  it("lets an older profile placement decide where the new profile lives", async () => {
-    host = consentHost({ homes: undefined });
-    const { container } = await mount(host);
-    // The Home places it: offered on its own computer, with no device named.
-    expect(summary(container)).toBe("Shared: New dedicated profile");
-    expect(toggle(device(container, cloudDevice)!, "New dedicated profile")?.checked).toBe(true);
-    expect(container.textContent).not.toContain("On Cloud Computer");
-  });
-
-  it("says the profile waits for its Device when that Device is offline", async () => {
+  it("says when the device a new profile would be kept on is offline", async () => {
     host = consentHost({ homes: [macRunner], macOnline: false });
     const { container } = await mount(host);
-    expect(container.textContent).toContain(
-      "None of your devices are online. This connected agent can use its profile once MacBook Pro is back.",
-    );
+    const keep = toggle(container, "New dedicated profile")!.closest(".card__row");
+    expect(keep?.textContent).toContain("MacBook Pro is offline.");
   });
 
   it("reads the consent again when its verification changed, keeping the person’s choices", async () => {
@@ -570,7 +394,6 @@ describe("agent consent with grants", () => {
       redirectUri: "https://claude.ai/api/mcp/auth_callback",
       resource: "https://home.example/internal/v1/mcp",
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      grantsAvailable: true as const,
     };
     const reads = [
       {
@@ -612,12 +435,8 @@ describe("agent consent with grants", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Mine");
       name.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () =>
-      container.querySelector<HTMLInputElement>('[aria-labelledby="agent-grant-tasks"]')!.click(),
-    );
-    await act(async () =>
-      container.querySelector<HTMLInputElement>('input[value="auto"]')!.click(),
-    );
+    await act(async () => toggle(container, "Tasks")!.click());
+    await pickMode(container, "full-access");
 
     await act(async () => buttonNamed(container, "Allow").click());
     // The screen is the agent as the Home now presents it, with one line beside Allow.
@@ -628,10 +447,8 @@ describe("agent consent with grants", () => {
     );
     expect(container.textContent).not.toContain("Already answered");
     expect(name.value).toBe("Mine");
-    expect(
-      container.querySelector<HTMLInputElement>('[aria-labelledby="agent-grant-tasks"]')!.checked,
-    ).toBe(true);
-    expect(container.querySelector<HTMLInputElement>('input[value="auto"]')!.checked).toBe(true);
+    expect(toggle(container, "Tasks")!.checked).toBe(true);
+    expect(chosenMode(container)).toBe("full-access");
 
     await act(async () => buttonNamed(container, "Allow").click());
     const [first, second] = authorizeCalls(dispatch) as unknown as {
@@ -641,7 +458,7 @@ describe("agent consent with grants", () => {
     expect(second!.decision).toEqual({
       kind: "approve",
       label: "Mine",
-      accessMode: "auto",
+      accessMode: "full-access",
       verificationSnapshot: "b".repeat(64),
       confirmationCode: "123456",
       grant: {
@@ -656,17 +473,6 @@ describe("agent consent with grants", () => {
       dispatch.mock.calls.filter(([command]) => command.type === "browser.profile.create"),
     ).toHaveLength(1);
     expect(finish).not.toHaveBeenCalled();
-  });
-
-  it("offers every choice, none of them ruled out", async () => {
-    host = consentHost();
-    const { container } = await mount(host);
-    expect(container.textContent).not.toContain("doesn’t allow");
-    expect(
-      [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')].some(
-        (input) => input.disabled,
-      ),
-    ).toBe(false);
   });
 
   it("says a request expired, or was already answered, and never offers Allow", async () => {

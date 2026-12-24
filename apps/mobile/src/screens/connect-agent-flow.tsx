@@ -71,7 +71,7 @@ export function useConnectAgentFlow(input: {
   const [picked, setPicked] = useState<ConnectPicked>(null);
   // The token being written: held here, so a tab switch neither loses it nor reopens it.
   const [tokenForm, setTokenForm] = useState<ConnectTokenForm>(emptyTokenForm);
-  const editor = useAgentEditor(host, connecting && tab === "token");
+  const editor = useAgentEditor(host);
   const tokenDraft = tokenForm.draft ?? draftFromGrant({ scope: "everything" });
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [openedAt, setOpenedAt] = useState(() => new Date());
@@ -195,7 +195,7 @@ export function useConnectAgentFlow(input: {
     const form = tokenForm;
     const url = tokenConnectAddress(reach);
     if (!host || url === null || !form.name.trim()) return;
-    if (editor && !editor.valid(tokenDraft, form.mode)) return;
+    if (!editor.valid(tokenDraft, form.mode)) return;
     const opening = sheet.current;
     creatingTokenRef.current = true;
     setCreatingToken(true);
@@ -205,9 +205,7 @@ export function useConnectAgentFlow(input: {
         idempotencyKey: (tokenKey.current ??= accessTokenIdempotencyKey()),
         label: form.name,
         accessMode: form.mode,
-        grant: editor
-          ? grantFromDraft(tokenDraft)
-          : { scope: "selected", tasks: false, resources: [] },
+        grant: grantFromDraft(tokenDraft),
       });
       // The sheet closed while the Home answered: nothing is left to show the token in. Nor
       // does a late answer replace a token already shown.
@@ -233,7 +231,7 @@ export function useConnectAgentFlow(input: {
   const madeConnected =
     madeConnection !== null && madeConnection.lastUsedAt !== null ? madeConnection.label : null;
   const connectSheet: ReactNode =
-    editor && !made ? (
+    connecting && tab === "token" && !made ? (
       <NativeSettingsPage
         sheet={{
           title: agentWords("agents.token.create"),
@@ -294,11 +292,9 @@ export function useConnectAgentFlow(input: {
     ) : (
       <ConnectAgentSheet
         address={
-          tab === "token"
-            ? tokenConnectAddress(reach)
-            : tab === "agent" && pickedAgent
-              ? connectAddress(pickedAgent, reach)
-              : genericConnectAddress(reach)
+          tab === "agent" && pickedAgent
+            ? connectAddress(pickedAgent, reach)
+            : genericConnectAddress(reach)
         }
         arrived={
           arrivedUnasked === null
@@ -310,11 +306,8 @@ export function useConnectAgentFlow(input: {
         }
         connected={arrived}
         onClose={close}
-        creatingToken={creatingToken}
         made={made}
         madeConnected={madeConnected}
-        onCreateToken={createToken}
-        onTokenForm={changeToken}
         onExpect={(agentId) => {
           setAsked(true);
           if (host && agentId && agentId !== "other")
@@ -332,8 +325,6 @@ export function useConnectAgentFlow(input: {
         quiet={quiet ? { name: attemptAgentName(quiet) } : null}
         reach={reach}
         tab={tab}
-        tokenError={tokenError}
-        tokenForm={tokenForm}
         waiting={asked}
       />
     );

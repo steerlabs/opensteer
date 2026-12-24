@@ -1412,7 +1412,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     ok: true,
   }));
   const dispatch = vi.fn(async (command: { readonly type: string; readonly sessionId?: string }) =>
-    command.type === "integration.computer.session.stop"
+    command.type === "computer.session.stop"
       ? (await stopComputerSession({ sessionId: command.sessionId! }), { type: command.type })
       : // A new task the Host makes is this fixture's own one.
         { type: command.type, message: { id: createId("message"), threadId: workId } },
@@ -1603,7 +1603,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     refresh: vi.fn(async () => undefined),
     resumeThreadInputQueue,
     rpc: {
-      "integration.computer.apps.installed": async () => ({ ok: true, data: { apps: [] } }),
+      "computer.apps.installed": async () => ({ ok: true, data: { apps: [] } }),
       "thread.message.revisions.list": revisions,
     },
     steerThreadInput: vi.fn(async () => undefined),

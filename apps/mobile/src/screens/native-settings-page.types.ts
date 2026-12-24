@@ -17,7 +17,10 @@ export interface NativeSettingsAction {
   readonly onPress: () => void;
 }
 
-export type NativeSettingsRow =
+export type NativeSettingsRow = {
+  /** The row is inside the opened one above it: it starts under that one's name, past its mark. */
+  readonly inside?: boolean;
+} & (
   | {
       readonly kind: "content";
       readonly key: string;
@@ -35,15 +38,17 @@ export type NativeSettingsRow =
       /** Open as a menu from a row naming the choice, so the label stays beside it. */
       readonly menu?: boolean;
       /**
-       * The row is about a thing with a page of its own: tapping it opens that page, and the choice
-       * is a menu beside its name.
+       * The row is about a thing, with the choice a menu beside its name. Tapping it opens the
+       * thing's page, or its other choices in place; nothing where there is no more to it.
        */
       readonly thing?: {
         readonly mark: RowMark;
         readonly detail: string | null;
         /** The choice is the usual answer, drawn quieter so the others stand out. */
         readonly quiet: boolean;
-        readonly onOpen: () => void;
+        readonly onOpen?: () => void;
+        /** Its other choices open in place, under the row. */
+        readonly expanded?: boolean;
       };
     }
   | {
@@ -53,6 +58,8 @@ export type NativeSettingsRow =
       readonly label: string;
       readonly detail?: string;
       readonly selected: boolean;
+      /** Its name read aloud, where the label alone doesn't say what it is a choice of. */
+      readonly spoken?: string;
       /** Several may be chosen at once: a checkbox where the platform draws one. */
       readonly multiple?: boolean;
       readonly disabled?: boolean;
@@ -73,6 +80,8 @@ export type NativeSettingsRow =
        * one, whole and wrapping only at its joints, and reads it aloud and copies it as it is.
        */
       readonly addressIn?: "label" | "detail";
+      /** Words about the rows beside them, never a row to tap: a small heading, or a note. */
+      readonly role?: "heading" | "note";
       /** A person's round initial, leading an identity row. */
       readonly initial?: string;
       /** A React Native view leading an identity row, such as a person's avatar picture. */
@@ -112,6 +121,14 @@ export type NativeSettingsRow =
        * one, whole and wrapping only at its joints, and reads it aloud and copies it as it is.
        */
       readonly addressIn?: "label" | "detail";
+      /** Its detail is an ID, never changed by a break: one line, cut off where it is too long. */
+      readonly oneLine?: boolean;
+      /** A word at the row's end, how the thing stands: "Off". */
+      readonly value?: string;
+      /** What a tap does, at the row's end as its button: "Turn on". `spoken` says of what. */
+      readonly acts?: string;
+      /** The whole row read aloud, where its words alone don't say what it does. */
+      readonly spoken?: string;
       /** The row opens a page about this thing rather than acting at once. */
       readonly opens?: boolean;
       /** Inline disclosure, with its state announced by both platforms. */
@@ -133,8 +150,14 @@ export type NativeSettingsRow =
       readonly key: string;
       readonly kind: "toggle";
       readonly label: string;
+      /** Its name read aloud, where the label alone doesn't say what it switches. */
+      readonly spoken?: string;
       readonly detail?: string;
       readonly disabled?: boolean;
+      /** The thing it switches: its mark leads the row. */
+      readonly mark?: RowMark;
+      /** Its other choices, which a tap beside the switch opens in place, under the row. */
+      readonly more?: { readonly expanded: boolean; readonly onOpen: () => void };
       /** Null while the value was never loaded: a track with no knob, never "off". */
       readonly value: boolean | null;
       readonly onChange: (value: boolean) => void;
@@ -151,12 +174,14 @@ export type NativeSettingsRow =
       readonly kind: "input";
       readonly label: string;
       readonly secure?: boolean;
+      /** An address, an ID or a code: never corrected, spell-checked or capitalized. */
       readonly verbatim?: boolean;
       readonly value: string;
       readonly onChange: (value: string) => void;
       /** Return on the keyboard, where the platform reports it. */
       readonly onSubmit?: () => void;
-    };
+    }
+);
 /** A section's last line: a note, or the answer to an action in it, with one link such as Check. */
 export interface NativeSettingsFooter {
   readonly text: string;
@@ -172,7 +197,12 @@ export interface NativeSettingsSection {
   readonly footer?: NativeSettingsFooter;
 }
 export interface NativeSettingsPageProps {
-  readonly sheet?: { readonly title: string; readonly onClose: () => void };
+  readonly sheet?: {
+    readonly title: string;
+    readonly onClose: () => void;
+    /** It goes, with what it holds still in it, and calls this once it is away. */
+    readonly onGone?: (() => void) | undefined;
+  };
   readonly sections: readonly NativeSettingsSection[];
   readonly search?: {
     readonly value: string;

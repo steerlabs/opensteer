@@ -288,7 +288,7 @@ it("accepts only opaque exact-window discovery and binding identities", () => {
   expect(
     ComputerUseTabBindingSchema.parse({
       kind: "window",
-      connectionId: "connection",
+      thingId: `rnr_${crypto.randomUUID()}/app:macos:com.example.Editor`,
       tabId,
       window: { windowId, title: "Editor", ref: "bound-ref" },
     }),

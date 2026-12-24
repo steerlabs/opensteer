@@ -2,16 +2,12 @@ import { useAgentEditor } from "./agent-access-editor.js";
 import { useOpenAccess } from "./access-settings.js";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
-  connectionAccessModeOptions,
-  connectionModeDescriptions,
   isPresenceCancelled,
   agentClaim,
   agentConsentHeading,
   agentWhoOriginParts,
   phoneSentence,
   workWords,
-  agentBrowserOptions,
-  agentHomeName,
   agentSignInFacts,
   agentWords,
   answerAgentConnection,
@@ -26,30 +22,16 @@ import {
   unwrapRpcResult,
   type AgentGrantDraft,
   type HostClient,
-  type HostSnapshot,
   type SentencePart,
   agentSentence,
   consentFinePrintId,
 } from "@opensteer/client/host";
-import {
-  useAgentAppOptions,
-  useAgentPluginOptions,
-  useAgentSignIns,
-  useConnectedAgents,
-  useHostSelector,
-} from "@opensteer/client/react";
+import { useAgentSignIns, useConnectedAgents } from "@opensteer/client/react";
 import type { ThreadAccessMode } from "@opensteer/core";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AgentAuthorizationForm } from "./agent-authorization-form.js";
-import { agentAuthorizationFinePrint } from "./agent-authorization-form.types.js";
-import { AgentGrantSheetPage } from "./agent-grant-sheet.js";
-import {
-  agentGrantSections,
-  agentModeSection,
-  type AgentGrantSheet,
-} from "./agent-grant-sections.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 type Props = StaticScreenProps<{ readonly deploymentId: string; readonly requestId: string }>;
@@ -83,11 +65,6 @@ type Load =
   | { readonly kind: "answered" }
   | { readonly kind: "failed" };
 
-const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
-const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
-const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
-const selectIdentity = (snapshot: HostSnapshot) => snapshot.identityConfig;
-
 function AgentAuthorization(props: {
   readonly deploymentId: string;
   readonly host: HostClient;
@@ -97,23 +74,11 @@ function AgentAuthorization(props: {
   const { deploymentId, host, requestId } = props;
   const signIns = useAgentSignIns(host);
   const agents = useConnectedAgents(host);
-  const profiles = useHostSelector(host, selectProfiles);
-  const homes = useHostSelector(host, selectHomes);
-  const machines = useHostSelector(host, selectMachines);
-  const identityConfig = useHostSelector(host, selectIdentity);
-  const browser = agentBrowserOptions({
-    browserProfiles: profiles,
-    ...(homes === undefined ? {} : { browserProfileHomes: homes }),
-    machines,
-  });
-  const home = agentHomeName({ machines, identityConfig });
   const [attempt, setAttempt] = useState(0);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
-  const grantsAvailable = load.kind === "ready" && load.consent.grantsAvailable === true;
   const [label, setLabel] = useState("");
   const [mode, setMode] = useState<ThreadAccessMode>("approval-required");
   const [draft, setDraft] = useState<AgentGrantDraft | null>(null);
-  const [sheet, setSheet] = useState<AgentGrantSheet | null>(null);
   const [busy, setBusy] = useState<"allow" | "deny" | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The Home refused an approval because who the agent is changed: it was read again.
@@ -133,11 +98,8 @@ function AgentAuthorization(props: {
   // A retried approval reuses the profile the first attempt created.
   const createdProfile = useRef<string | null>(null);
   const mounted = useRef(true);
-  // The device lists and accounts are read once this flow can choose things.
-  const editor = useAgentEditor(host, grantsAvailable);
+  const editor = useAgentEditor(host);
   const openAccess = useOpenAccess(deploymentId);
-  const apps = useAgentAppOptions(host, grantsAvailable && !editor);
-  const plugins = useAgentPluginOptions(host, grantsAvailable && !editor);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -165,12 +127,11 @@ function AgentAuthorization(props: {
     return () => controller.abort();
   }, [attempt, host, requestId]);
 
-  const canCreate = browser.homes === null || browser.homes.length > 0;
   const chosen: AgentGrantDraft = draft ?? {
-    scope: editor ? "everything" : "selected",
+    scope: "everything",
     tasks: false,
     resources: [],
-    newProfile: !editor && canCreate ? { homeRunnerId: browser.defaultHome } : null,
+    newProfile: null,
   };
   // Approved here: once the agent finishes signing in where it started, its page is next.
   const before = answered?.approved ? answered.before : null;
@@ -188,34 +149,26 @@ function AgentAuthorization(props: {
   }, [arrived, deploymentId, navigation]);
   const decide = async (approve: boolean) => {
     if (load.kind !== "ready" || busy !== null || (approve && !label.trim())) return;
-    if (approve && (code.length !== 6 || (editor && !editor.valid(chosen, mode)))) return;
+    if (approve && (code.length !== 6 || !editor.valid(chosen, mode))) return;
     const { consent } = load;
     setBusy(approve ? "allow" : "deny");
     setError(null);
     setChanged(false);
     setCodeWrong(false);
     try {
-      let grant;
-      if (approve && grantsAvailable) {
-        if (chosen.scope === "selected" && chosen.newProfile && !createdProfile.current) {
-          try {
-            createdProfile.current = await createDedicatedProfile(host, {
-              name: label,
-              homeRunnerId: chosen.newProfile.homeRunnerId,
-            });
-          } catch {
-            if (!mounted.current) return;
-            setBusy(null);
-            setError(agentWords("consent.error.newProfile"));
-            return;
-          }
+      const newProfile = chosen.scope === "selected" ? chosen.newProfile : null;
+      if (approve && newProfile && !createdProfile.current) {
+        try {
+          createdProfile.current = await createDedicatedProfile(host, {
+            name: label,
+            homeRunnerId: newProfile.homeRunnerId,
+          });
+        } catch {
+          if (!mounted.current) return;
+          setBusy(null);
+          setError(agentWords("consent.error.newProfile"));
+          return;
         }
-        grant = grantFromDraft(
-          chosen,
-          chosen.scope === "selected" && chosen.newProfile
-            ? (createdProfile.current ?? undefined)
-            : undefined,
-        );
       }
       const listed = agents.connections;
       // The completion is not opened here: it works only in the browser that started the
@@ -228,7 +181,10 @@ function AgentAuthorization(props: {
               kind: "approve",
               label,
               accessMode: mode,
-              ...(grant ? { grant } : {}),
+              grant: grantFromDraft(
+                chosen,
+                newProfile ? (createdProfile.current ?? undefined) : undefined,
+              ),
               confirmationCode: code,
             }
           : { kind: "deny" },
@@ -354,20 +310,11 @@ function AgentAuthorization(props: {
     );
   const facts = agentSignInFacts(signIns, consent.requestId);
   const disabled = busy !== null;
-  const context = {
-    agent,
-    home,
-    browser,
-    machines,
-    apps,
-    plugins,
-    disabled,
-  };
   return (
     <>
       <AgentAuthorizationForm
         kind="ready"
-        selectionInvalid={editor !== null && !editor.valid(chosen, mode)}
+        selectionInvalid={!editor.valid(chosen, mode)}
         busy={busy}
         code={{
           value: code,
@@ -396,59 +343,26 @@ function AgentAuthorization(props: {
             : null
         }
         error={error}
-        finePrint={
-          grantsAvailable
-            ? phoneSentence(agentSentence(consentFinePrintId(chosen.scope, mode), { agent }))
-            : agentAuthorizationFinePrint
-        }
+        finePrint={phoneSentence(agentSentence(consentFinePrintId(chosen.scope, mode), { agent }))}
         label={label}
         mark={
           heading.mark
             ? { providerId: identity.providerId, initial: Array.from(heading.title)[0] ?? "A" }
             : null
         }
-        mode={mode}
-        // A connected agent's work never runs with the person's engine settings,
-        // so each mode reads as it does for a connection.
-        modes={connectionAccessModeOptions("agent").map((option) => ({
-          ...option,
-          description: connectionModeDescriptions[option.mode],
-        }))}
         notice={changed ? agentWords("consent.error.verificationChanged") : null}
         onAllow={() => void decide(true)}
         onDeny={() => void decide(false)}
         onLabel={setLabel}
-        onMode={setMode}
-        sections={
-          editor
-            ? editor.sections({
-                draft: chosen,
-                mode,
-                disabled,
-                agent,
-                open: openAccess,
-                createProfile: true,
-                onChange: setDraft,
-                onMode: setMode,
-              })
-            : grantsAvailable
-              ? [
-                  ...agentGrantSections({
-                    ...context,
-                    draft: chosen,
-                    mode,
-                    onScope: (scope) => setDraft({ ...chosen, scope }),
-                    onOpen: setSheet,
-                    onChange: setDraft,
-                  }),
-                  agentModeSection({
-                    mode,
-                    disabled,
-                    onMode: setMode,
-                  }),
-                ]
-              : null
-        }
+        sections={editor.sections({
+          draft: chosen,
+          mode,
+          disabled,
+          agent,
+          open: openAccess,
+          onChange: setDraft,
+          onMode: setMode,
+        })}
         title={heading.title}
         who={{
           heading: heading.claimParts
@@ -464,17 +378,6 @@ function AgentAuthorization(props: {
             : who.warning,
         }}
       />
-      {sheet === null || !grantsAvailable ? null : (
-        <AgentGrantSheetPage
-          context={context}
-          draft={chosen}
-          onChange={setDraft}
-          onClose={() => setSheet(null)}
-          // A flow pushes no page: an empty list says what to change on a device instead.
-          onOpenDevices={null}
-          sheet={sheet}
-        />
-      )}
     </>
   );
 }

@@ -1,8 +1,8 @@
+import { storeDevicePolicy } from "../packages/database/src/device-policy.test-support.js";
 import { MachineAccessPolicyViewSchema } from "../packages/protocol/src/index.js";
 import { DeviceIdSchema } from "../packages/core/src/index.js";
 import { newTabTarget } from "../packages/client/src/host/link-places.js";
 import { startBrowserRuntime } from "../apps/host/src/browser/browser-runtime.test-support.js";
-import { callMcpTool } from "../apps/host/src/mcp/call-tool.test-support.js";
 import {
   connectCallerMachine,
   dispatchCallerRun,
@@ -29,7 +29,7 @@ import { resolveConnection } from "../packages/client/src/connections/connection
 import { ControlPlaneAccountIdSchema } from "../packages/control-plane-protocol/src/index.js";
 import { DeploymentCatalogSchema } from "../packages/client/src/connections/index.js";
 import { HostDescriptorSchema } from "../packages/deployment-authority/src/index.js";
-import { createId, RequestIdSchema, shippedHarnessKindRecord } from "../packages/core/src/index.js";
+import { createId, shippedHarnessKindRecord } from "../packages/core/src/index.js";
 import { createDeviceLeaveSignature } from "../packages/runner-auth/src/index.js";
 import { desktopDeploymentPaths } from "../apps/desktop/src/app/application-paths.js";
 import { readDesktopConfiguration } from "../apps/desktop/src/config.js";
@@ -68,7 +68,6 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     const descriptor = HostDescriptorSchema.parse(
       await (await fetch(new URL("/.well-known/opensteer", home.origin))).json(),
     );
-    expect(descriptor.capabilities).toContain("devices-v1");
     const now = new Date().toISOString();
     const fullCatalog = DeploymentCatalogSchema.parse({
       deployments: [
@@ -114,33 +113,24 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     let sessionHeaders = home.ownerHeaders;
     let lifecycleSession: HostSession | undefined;
     let membershipTime: number | null = null;
-    let legacySessionCleared = false;
-    const leaveFetch = vi.fn<typeof fetch>(fetch);
     const createService = () =>
       new LocalRunnerService(config, {
         computerName: async () => "Devices E2E Mac",
-        leaveFetch,
         now: () => membershipTime ?? Date.now(),
         fenceDeployment: (id) => lifecycleSession?.blockDeployment(id),
         allowDeployment: async (id) => {
           await lifecycleSession?.allowDeployment(id);
         },
-        clearDeploymentSession: async () => {
-          legacySessionCleared = true;
-        },
+        clearDeploymentSession: async () => undefined,
         // The production desktop Host client, so this file proves the wire calls main makes.
         hostApi: (_id, origin) =>
           createDesktopHostApi({
             origin,
-            fetch: async (input, init) => {
-              const body = typeof init.body === "string" ? init.body : "";
-              if (/"type":"(machine\.revoke|runner\.enrollment\.retire)"/u.test(body))
-                expect(legacySessionCleared).toBe(false);
-              return fetch(input, {
+            fetch: async (input, init) =>
+              fetch(input, {
                 ...init,
                 headers: { ...(init.headers as Record<string, string>), ...sessionHeaders },
-              });
-            },
+              }),
           }),
         homeDirectory: root,
         targets,
@@ -263,26 +253,19 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     console.info(
       "STEP 1: real Runner child enrolled; initial browser enabled, apps and files set to Ask first",
     );
+    const { accessPolicy } = await device();
+    await storeDevicePolicy(
+      home.store,
+      { runnerId },
+      MachineAccessPolicyViewSchema.parse({ ...accessPolicy, browser: false }),
+    );
     await command({
-      type: "machine.access.update",
-      runnerId,
-      expectedRevision: (await device()).accessPolicyRevision,
-      policy: MachineAccessPolicyViewSchema.parse({
-        ...(await device()).accessPolicy,
-        browser: false,
-      }),
-      idempotencyKey: "off",
-    });
-    const beforeLegacy = await device();
-    await command({
-      type: "machine.access.update",
-      runnerId,
-      expectedRevision: beforeLegacy.accessPolicyRevision,
-      policy: { reach: "owner", commands: true, forwarding: true, shares: [] },
-      idempotencyKey: "legacy",
+      type: "access.set",
+      change: { kind: "files", deviceId: DeviceIdSchema.parse(runnerId), rule: "allow" },
+      idempotencyKey: "files",
     });
     expect((await device()).accessPolicy.browser).toBe(false);
-    console.info("STEP 4: old full policy shape preserves Browser=false");
+    console.info("STEP 4: a browser that was off before stays off when its files are allowed");
     const identityPath = path.join(
       config.localExecution.dataDirectory,
       "deployments",
@@ -629,53 +612,36 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     };
     service = createService();
     sessionHeaders = otherHeaders;
-    await service.setUpDevice({ deploymentId, runnerName: "Legacy Mac" });
-    const legacyReceipt = await command({
-      type: "runner.enrollment.createLocal",
-      name: "Legacy Mac",
-      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
-      idempotencyKey: "legacy-mint",
-    });
-    if (legacyReceipt.type !== "runner.enrollment.createLocal")
-      throw new Error("Missing legacy receipt");
-    const legacy = await service.start({
+    const account = await service.setUpDevice({
       deploymentId,
-      enrollmentToken: legacyReceipt.token,
-      runnerName: "Legacy Mac",
+      enrollmentToken: await mint("account"),
+      runnerName: "Account Mac",
     });
-    legacySessionCleared = false;
-    leaveFetch.mockImplementation(async () => new Response(null, { status: 404 }));
     await service.leaveAccountMemberships();
-    expect(leaveFetch).not.toHaveBeenCalled();
+    // This loopback Home has no signed route for the desktop to deliver its leave over, so the
+    // leave waits, signed; the Home takes that exact proof.
     expect((await service.status(deploymentId)).membership).toMatchObject({
-      state: "removed",
-      leaveUnconfirmed: false,
+      state: "leaving",
+      leaveUnconfirmed: true,
+      enrolled: false,
     });
+    const { runners } = JSON.parse(await readFile(membershipFile, "utf8")) as {
+      runners: Record<string, { leaveProof: { runnerId: string } }>;
+    };
+    const { leaveProof } = runners[deploymentId]!;
+    expect(leaveProof.runnerId).toBe(account.runner.runnerId);
+    expect((await leave(leaveProof as typeof proof)).status).toBe(200);
     expect(
       (
         await home.store.database
           .selectFrom("runners")
           .select("revokedAt")
-          .where("id", "=", legacy.runner.runnerId!)
+          .where("id", "=", account.runner.runnerId!)
           .executeTakeFirstOrThrow()
       ).revokedAt,
     ).not.toBeNull();
-    await service.setUpDevice({ deploymentId, runnerName: "Legacy rejoin" });
-    const again = await command({
-      type: "runner.enrollment.createLocal",
-      name: "Legacy rejoin",
-      allowedModules: ["agents", "browser", "integrations", "messaging", "shell"],
-      idempotencyKey: "legacy-again",
-    });
-    if (again.type !== "runner.enrollment.createLocal") throw new Error("Missing rejoin receipt");
-    const rejoined = await service.start({
-      deploymentId,
-      enrollmentToken: again.token,
-      runnerName: "Legacy rejoin",
-    });
-    expect(rejoined.runner.runnerId).not.toBe(legacy.runner.runnerId);
     console.info(
-      "STEP 7: legacy setup → Account sign-out uses authenticated removal before discarding session → rejoin succeeds with no signed-leave endpoint",
+      "STEP 7: Account sign-out forgets this Mac's identity and leaves with a signed proof the Home takes",
     );
   } finally {
     await service?.shutdown();
@@ -745,7 +711,6 @@ it.each(["before", "after"] as const)(
               deploymentId,
               deploymentShape: { kind: "personal" },
               source: { kind: "manual" },
-              devicesAvailable: true,
               hostUrl: origin,
               key: "fixture",
             }),
@@ -1034,24 +999,12 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
       .select(["accessPolicy", "accessPolicyRevision"])
       .where("id", "=", DeviceIdSchema.parse(browser.runnerId))
       .executeTakeFirstOrThrow();
-    const {
-      apps: _apps,
-      browser: _browser,
-      ...shellPolicy
-    } = MachineAccessPolicyViewSchema.parse(beforeOff.accessPolicy);
-    const off = await testRpcData(
-      home.origin,
-      "commands.dispatch",
-      {
-        type: "machine.access.update",
-        runnerId: browser.runnerId,
-        expectedRevision: beforeOff.accessPolicyRevision,
-        policy: { ...shellPolicy, browser: false },
-        idempotencyKey: "browser-off",
-      },
-      { headers: home.ownerHeaders },
+    // No setting turns it off now: it is as an earlier app left it.
+    await storeDevicePolicy(
+      home.store,
+      { runnerId: browser.runnerId },
+      MachineAccessPolicyViewSchema.parse({ ...beforeOff.accessPolicy, browser: false }),
     );
-    expect(off).toMatchObject({ outcome: "updated" });
     const machines = await testRpcData(
       home.origin,
       "machines.list",
@@ -1112,51 +1065,21 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
     console.info(
       "STEP 3a: real signed browser stream stays up; agent open/attach refused device-access-off; person Guest opens on chosen here runner",
     );
-    const opened = Promise.withResolvers<string>();
-    const create = home.store.requests.createDeviceAccessRequest.bind(home.store.requests);
-    vi.spyOn(home.store.requests, "createDeviceAccessRequest").mockImplementation(
-      async (...args) => {
-        const result = await create(...args);
-        opened.resolve(result.request.id);
-        return result;
-      },
-    );
-    const stopSpy = vi.spyOn(home.store, "stopHeldRun");
-    const held = callMcpTool(home.origin, run.toolsToken, "access_request", {
-      ask: { kind: "computer", computerId: browser.runnerId, access: "browser" },
-      reason: "Use browser",
-    });
-    const requestId = await withTimeout(opened.promise, 5000, {
-      timeoutError: () => new Error("Browser access Request never created"),
-    });
-    const row = await home.store.database
-      .selectFrom("devices")
-      .select(["accessPolicy", "accessPolicyRevision"])
-      .where("id", "=", DeviceIdSchema.parse(browser.runnerId))
-      .executeTakeFirstOrThrow();
+    // The person sets the whole device again, which turns it on; the running task may use it at once.
     await testRpcData(
       home.origin,
       "commands.dispatch",
       {
-        type: "machine.access.update",
-        runnerId: browser.runnerId,
-        expectedRevision: row.accessPolicyRevision,
-        policy: MachineAccessPolicyViewSchema.parse({ ...row.accessPolicy, browser: true }),
+        type: "access.set",
+        change: {
+          kind: "device",
+          deviceId: DeviceIdSchema.parse(browser.runnerId),
+          access: "ask",
+          reset: true,
+        },
         idempotencyKey: "enable-browser",
       },
       { headers: home.ownerHeaders },
-    );
-    const fulfilledResult = await withTimeout(held, 5000, {
-      timeoutError: () => new Error("Browser access fulfillment never delivered to held call"),
-    });
-    expect(fulfilledResult.isError).toBeUndefined();
-    expect(fulfilledResult).toMatchObject({
-      structuredContent: { status: "fulfilled" },
-    });
-    // Browser access takes effect live on the existing Run without rebuilding mount routes.
-    expect(stopSpy).not.toHaveBeenCalled();
-    expect((await home.store.requests.get(RequestIdSchema.parse(requestId)))?.status).toBe(
-      "fulfilled",
     );
     const agentSession = await home.runtime.browser.openAgentSession({
       ...agentInput,
@@ -1164,9 +1087,7 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
     });
     expect(agentSession.session.id).toBe(person.session.id);
     await run.complete();
-    console.info(
-      "STEP 3b: HTTP Browser=true CAS fulfills durable device.access Request and delivers live to the active Run",
-    );
+    console.info("STEP 3b: setting the whole device again opens its browser to the active Run");
   } finally {
     await cleanup();
   }

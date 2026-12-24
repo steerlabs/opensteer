@@ -1,4 +1,4 @@
-import { CommandRequestStore, type OpensteerStore } from "@opensteer/database";
+import { CommandRequestStore, RequestStore, type OpensteerStore } from "@opensteer/database";
 import { AccessAsk } from "../access/access-ask.js";
 import { CommandRequestService } from "../commands/requests.js";
 import { minThreadAccessMode, type Thread } from "@opensteer/core";
@@ -17,13 +17,14 @@ type TriggerScope = TriggerCapabilityClaims<"opensteer-trigger-integration-tools
 
 /** The device tools over MCP, with the device services a test built behind them. */
 export function createIntegrationMcpFixture(options: {
-  readonly platform: Pick<DeviceServicesTestHarness, "access" | "devices">;
+  readonly platform: Pick<DeviceServicesTestHarness, "database" | "devices">;
   readonly publicUrl?: URL;
   readonly store?: OpensteerStore;
   readonly runTokens: { authenticate(token: string): Promise<RunCapabilityClaims<string>> };
   readonly triggerTokens: { authenticate(token: string): Promise<TriggerScope> };
 }) {
-  const { database, requests } = options.platform.devices.store;
+  const { database } = options.platform;
+  const requests = new RequestStore(database);
   const commands = new CommandRequestService({
     database,
     requests,

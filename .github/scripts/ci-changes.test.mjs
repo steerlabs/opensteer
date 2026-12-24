@@ -384,27 +384,15 @@ test("real native selection: PRs for their own sources, main for everything they
     // The helper build scripts import this release cache module.
     [
       "apps/desktop/scripts/native-build-cache.ts",
-      [
-        "computer-helper",
-        "passwords-helper",
-        "dictation-helper",
-        "apple-data-helper",
-        "release-native",
-      ],
-      [
-        "computer-helper",
-        "passwords-helper",
-        "dictation-helper",
-        "apple-data-helper",
-        "release-native",
-      ],
+      ["computer-helper", "passwords-helper", "dictation-helper", "release-native"],
+      ["computer-helper", "passwords-helper", "dictation-helper", "release-native"],
     ],
+    ["plugins/apple-calendar/app.json", ["mac-plugins"], ["mac-plugins"]],
     ["tests/kernel-lock.test.ts", ["iphone"], ["iphone"]],
     [
       "packages/protocol/src/browser.ts",
       [],
       [
-        "apple-data-helper",
         "computer-helper",
         "computer-tests",
         "dictation-helper",
@@ -801,18 +789,26 @@ test("Check needs every lane, and the changes job and action publish the plan", 
 });
 
 void test("plugin built-artifact tests select on resource and build inputs outside their imports", () => {
+  const builtArtifactTests = Object.keys(testExtraInputs).filter((file) =>
+    file.includes(".integration."),
+  );
   for (const input of [
     "scripts/plugin-engine/prepare-host.ts",
     "packages/plugin-engine/apps/src/index.ts",
     "apps/host/tsup.config.ts",
   ]) {
     const plan = real([input]);
-    for (const file of Object.keys(testExtraInputs))
+    for (const file of builtArtifactTests)
       assert.ok(plan.files.integration.includes(file), `${input} must select ${file}`);
   }
+  // The plugins' lock is a unit test of the plugins' folders, which it reads and never imports.
+  assert.ok(real(["scripts/plugins-lock.ts"]).files.tests.includes("tests/plugins-lock.test.ts"));
   const universe = laneUniverse(realFiles);
   for (const file of Object.keys(testExtraInputs))
-    assert.ok(universe.integration.includes(file), file);
+    assert.ok(
+      (file.includes(".integration.") ? universe.integration : universe.tests).includes(file),
+      file,
+    );
 });
 
 test("electron-contract runs on capture/stream/media/Electron changes and full runs, skipping unrelated PRs", () => {

@@ -560,7 +560,7 @@
 
   .sign-in-card__foot,
   .sign-in-card__foot .sign-in-card__answers {
-    flex-direction: column-reverse;
+    flex-direction: column;
     align-items: stretch;
   }
 

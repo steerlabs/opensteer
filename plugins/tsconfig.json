@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.package.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    // Plugin code runs in the plugin engine's Worker sandbox, never in the Host's Node process.
+    "lib": ["ES2024", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": []
+  },
+  "include": ["*/**/*.ts"]
+}

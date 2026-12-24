@@ -20,7 +20,7 @@ import { z } from "zod";
 import { sql } from "kysely";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import { RunFileRelay } from "../agents/run-file-relay.js";
-import { integrationGateway } from "../computer-apps/computer-apps.test-support.js";
+import { integrationGateway } from "../runtime/computer-apps.test-support.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
   connectCallerMachine,
@@ -94,9 +94,9 @@ integration("an installed plugin's write under a supervised connection", () => {
         expectedHostVersion: "1.0.0",
         manifestPath: join(stock, "opensteer-web.json"),
       },
+      pluginCatalog: { url: `${registry.origin}/catalog` },
       pluginEngine: {
         npmRegistry: registry.origin,
-        catalogUrl: `${registry.origin}/catalog`,
         selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
       },
     });

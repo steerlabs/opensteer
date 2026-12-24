@@ -14,7 +14,7 @@ import {
   type AgentPhoneUsbConnection,
   type AgentPhoneUsbDevice,
 } from "@opensteer/agent-phone-setup/webusb";
-import { MockHostClient, mockAgentPhoneRunnerId } from "@opensteer/client/mock";
+import { MockHostClient } from "@opensteer/client/mock";
 import { createId, DeviceIdSchema, type RunnerId } from "@opensteer/core";
 import type { DesktopUsbDeviceChoice, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { act } from "react";
@@ -64,7 +64,7 @@ describe("AddPhoneDialog setup lifecycle", () => {
     ],
   };
   const done: AgentPhoneSetupResult = {
-    deviceId: null,
+    deviceId: createId("device"),
     outcome: "done",
     runnerId: createId("runner"),
   };
@@ -157,6 +157,10 @@ describe("AddPhoneDialog setup lifecycle", () => {
     if (result.type !== "phone.screen.attach") throw new Error("Expected an attach");
     return { deviceId: result.deviceId, outcome: "done", runnerId };
   }
+
+  /** What agents may do with the finished phone's screen. */
+  const screenRule = (container: HTMLElement) =>
+    container.querySelector<HTMLSelectElement>('select[aria-label="Screen"]');
 
   /** The finished setup's title, as its live region reads it. */
   function finished(container: HTMLElement): string {
@@ -343,19 +347,14 @@ describe("AddPhoneDialog setup lifecycle", () => {
     });
     expect(page.refresh).toHaveBeenCalledOnce();
     await vi.waitFor(() =>
-      expect(finished(page.container)).toBe("Agents can use Android phone’s screen"),
+      expect(finished(page.container)).toBe("Android phone’s screen is set up"),
     );
     expect(status(page.container)).toContain("Opensteer Screen Control is installed on it.");
     // Setup already gave the access it shows; nothing asks for it a second time.
     expect(
       dispatch.mock.calls.filter(([command]) => command.type !== "phone.screen.attach"),
     ).toEqual([]);
-    await vi.waitFor(() =>
-      expect(
-        page.container.querySelector<HTMLInputElement>(".phone-screen-finish__access input:checked")
-          ?.value,
-      ).toBe("read-write"),
-    );
+    await vi.waitFor(() => expect(screenRule(page.container)?.value).toBe("allow"));
     // This window has no tabs, so Done is the way out.
     expect(buttonNames(page.container)).toEqual(["Close", "Done"]);
     const phone = page.client
@@ -367,24 +366,25 @@ describe("AddPhoneDialog setup lifecycle", () => {
     expect(pageLink?.getAttribute("href")).toBe(`/settings/devices/${phone.id}`);
   });
 
-  it("changes what agents may do from the finish, and its title follows the Home", async () => {
+  it("changes what agents may do from the finish", async () => {
     const page = await mount();
     vi.mocked(setupAgentPhone).mockImplementation(() => attached(page.client));
     await click(page.container, "Choose the phone");
-    const radio = (value: string) =>
-      page.container.querySelector<HTMLInputElement>(
-        `.phone-screen-finish__access input[value="${value}"]`,
-      )!;
-    await vi.waitFor(() => expect(radio("read").disabled).toBe(false));
-    await act(async () => radio("read").click());
-    await vi.waitFor(() =>
-      expect(finished(page.container)).toBe("Agents can see Android phone’s screen"),
+    await vi.waitFor(() => expect(screenRule(page.container)?.value).toBe("allow"));
+    const dispatch = vi.spyOn(page.client, "dispatch");
+    await act(async () => {
+      const select = screenRule(page.container)!;
+      select.value = "refuse";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "access.set",
+        change: expect.objectContaining({ kind: "screen", rule: "refuse" }),
+      }),
     );
-    await vi.waitFor(() => expect(radio("none").disabled).toBe(false));
-    await act(async () => radio("none").click());
-    await vi.waitFor(() =>
-      expect(finished(page.container)).toBe("Android phone’s screen control is set up"),
-    );
+    await vi.waitFor(() => expect(screenRule(page.container)?.disabled).toBe(false));
+    expect(screenRule(page.container)?.value).toBe("refuse");
   });
 
   it("sets up screen control for the phone it was opened for, and says when another is plugged in", async () => {
@@ -419,21 +419,8 @@ describe("AddPhoneDialog setup lifecycle", () => {
     );
     await click(page.container, "Try again");
     await vi.waitFor(() =>
-      expect(finished(page.container)).toBe("Agents can use Sam’s Galaxy’s screen"),
+      expect(finished(page.container)).toBe("Sam’s Galaxy’s screen is set up"),
     );
-  });
-
-  it("leaves an older Home's phone of its own as it was, and still ends on it", async () => {
-    const client = new MockHostClient({ latencyMs: 0, unifiedPhonesAvailable: false });
-    const page = await mount(null, { client });
-    vi.mocked(setupAgentPhone).mockResolvedValue({
-      deviceId: null,
-      outcome: "done",
-      runnerId: mockAgentPhoneRunnerId,
-    });
-    await click(page.container, "Choose the phone");
-    expect(vi.mocked(setupAgentPhone).mock.calls[0]![0]).not.toHaveProperty("screen");
-    await vi.waitFor(() => expect(finished(page.container)).toContain("Pixel 7"));
   });
 
   it("an open dialog resumes the selected phone after unplugging and replugging", async () => {
@@ -500,7 +487,7 @@ describe("AddPhoneDialog setup lifecycle", () => {
 
     await act(async () => setup.resolve(await attached(page.client)));
     await vi.waitFor(() =>
-      expect(finished(page.container)).toBe("Agents can use Android phone’s screen"),
+      expect(finished(page.container)).toBe("Android phone’s screen is set up"),
     );
     expect(status(page.container)).toContain("after a restart, unlock it once yourself");
   });

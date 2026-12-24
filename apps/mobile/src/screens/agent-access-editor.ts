@@ -1,33 +1,35 @@
 import {
   accessCopy as words,
+  agentAccessOptions,
   agentAccessView,
-  readAgentAccessOptions,
-  watchAccess,
   type AgentGrantDraft,
 } from "@opensteer/client/access";
 import {
   agentBrowserOptions,
-  agentHomeName,
   agentWords,
   agentSentence,
   phoneSentence,
   draftSharedProfiles,
+  type AccessModeOption,
   type HostClient,
+  type HostSnapshot,
   type SentencePart,
 } from "@opensteer/client/host";
-import type { ThreadAccessMode } from "@opensteer/core";
-import { useState } from "react";
-import { readLine, settingsFooter, useScreenRead } from "../ui/client-feedback.js";
+import type { ChatGrantShape, ThreadAccessMode } from "@opensteer/core";
+import { useMemo, useState } from "react";
+import { useHostValue } from "../ui/mobile-client-context.js";
 import {
   accessLink,
+  aside,
   choices,
   detail,
-  loadingAccess,
   note,
-  toolSections,
+  toolRows,
   useAccessRead,
+  useClearedTools,
   type OpenAccess,
 } from "./access-settings.js";
+import { deviceSymbol } from "./devices-model.js";
 import type {
   NativeSettingsRow as Row,
   NativeSettingsSection as Section,
@@ -36,23 +38,36 @@ import type {
 type Model = ReturnType<typeof agentAccessView>;
 type Toggle = Model["devices"][number]["rows"][number];
 
-export function useAgentEditor(host: HostClient | null, enabled: boolean, pluginId?: string) {
-  const access = useAccessRead(host, enabled);
-  const [expanded, expand] = useState<string | null>(pluginId ? "plugin:" + pluginId : null);
-  const options = useScreenRead(host, {
-    key: "agent-access-options",
-    label: "apps and browser profiles",
-    read:
-      host && enabled && access.available ? (signal) => readAgentAccessOptions(host, signal) : null,
-    subscribeInvalidation: (invalidate) => (host ? watchAccess(host, invalidate) : () => {}),
-  });
-  if (!host || !enabled || !access.available) return null;
-  const footer = settingsFooter(readLine(options, options.refresh));
-  const status = [...access.status];
-  if (footer) status.push({ key: "options", title: "", rows: [], footer });
-  else if (!options.data && access.view) status.push(loadingAccess());
-  const ready = !!access.view && !!options.data && !access.failed && !options.issue;
-  const snapshot = host.getSnapshot();
+const none: never[] = [];
+const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
+const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
+const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
+
+/** A chat holds only what its Home says it may, and has its own modes and words for them. */
+export interface ChatRules {
+  readonly shape: ChatGrantShape;
+  readonly modes: readonly (AccessModeOption & { readonly note: string })[];
+}
+
+/**
+ * What a connected agent or a chat may use, chosen from what the person allows. `madeFor` is the
+ * name of one already connected: a profile made for it is shown, not made again.
+ */
+export function useAgentEditor(host: HostClient | null, madeFor?: string) {
+  const access = useAccessRead(host);
+  const [expanded, expand] = useState<string | null>(null);
+  const cleared = useClearedTools();
+  /** The row whose change went last: it says that it was saved, where the person is looking. */
+  const [touched, touch] = useState<string | null>(null);
+  const browserProfiles = useHostValue(host, selectProfiles, none);
+  const browserProfileHomes = useHostValue(host, selectHomes, undefined);
+  const machines = useHostValue(host, selectMachines, none);
+  const snapshot = useMemo(
+    () => ({ browserProfiles, browserProfileHomes, machines }),
+    [browserProfiles, browserProfileHomes, machines],
+  );
+  const options = useMemo(() => agentAccessOptions(snapshot, madeFor), [snapshot, madeFor]);
+  const { view, status, failed } = access;
   const browser = agentBrowserOptions(snapshot);
   function sections(input: {
     draft: AgentGrantDraft;
@@ -62,12 +77,14 @@ export function useAgentEditor(host: HostClient | null, enabled: boolean, plugin
     onMode: (mode: ThreadAccessMode) => void;
     agent: SentencePart;
     open?: OpenAccess;
-    createProfile?: boolean;
-  }): Section[] {
-    if (!access.view || !options.data) return status;
-    const { draft, mode, onChange, onMode, agent, open } = input;
-    const disabled = input.disabled || !ready;
-    const model = agentAccessView(access.view, draft, mode, options.data);
+    chat?: ChatRules | undefined;
+    /** The last change is saved, for a page that saves each as it is made. */
+    saved?: boolean;
+  }): readonly Section[] {
+    if (!view) return status;
+    const { draft, mode, onChange, onMode, agent, open, chat } = input;
+    const disabled = input.disabled || failed;
+    const model = agentAccessView(view, draft, mode, options, chat?.shape);
     function toggle(row: Toggle): Row {
       return {
         kind: "toggle",
@@ -79,13 +96,39 @@ export function useAgentEditor(host: HostClient | null, enabled: boolean, plugin
         onChange: (on) => onChange(row.set(on)),
       };
     }
-    const fold = (key: string, label: string, summary: string): Row => ({
-      key,
-      kind: "button",
-      label,
-      detail: summary,
-      expanded: expanded === key,
-      onPress: () => expand(expanded === key ? null : key),
+    const flip = (key: string) => () => expand(expanded === key ? null : key);
+    const answering = (section: Section): Section => ({
+      ...section,
+      rows: section.rows.map((row): Row => {
+        if (row.kind !== "toggle" && row.kind !== "choice" && row.kind !== "button") return row;
+        const id = `${section.key}/${row.key}`;
+        const answered = {
+          ...row,
+          ...(input.saved && touched === id
+            ? { detail: detail(row.detail, words.changeSaved) }
+            : {}),
+        };
+        switch (answered.kind) {
+          case "toggle":
+            return {
+              ...answered,
+              onChange: (on: boolean) => {
+                touch(id);
+                answered.onChange(on);
+              },
+            };
+          case "choice":
+            return {
+              ...answered,
+              onPress: () => {
+                touch(id);
+                answered.onPress();
+              },
+            };
+          case "button":
+            return answered;
+        }
+      }),
     });
     const result: Section[] = [
       ...status,
@@ -97,39 +140,62 @@ export function useAgentEditor(host: HostClient | null, enabled: boolean, plugin
       },
     ];
     if (model.scope === "selected") {
-      model.devices.forEach((device, index) => {
+      const devices = model.devices.flatMap((device): Row[] => {
         const key = "device:" + device.deviceId;
-        const rows = [fold(key, device.title, device.summary)];
-        if (expanded === key) {
-          if (device.note) rows.push({ kind: "text", key: "note", label: device.note });
-          if (open && device.link) rows.push(accessLink(device.link, open));
-          for (const row of device.rows) {
-            rows.push(toggle(row));
-            if (open && row.link) rows.push(accessLink(row.link, open));
-          }
-          const machine = snapshot.machines.find((m) => m.id === device.deviceId);
-          const runner = machine?.selfRunnerId ?? machine?.id;
-          if (
-            input.createProfile &&
-            runner &&
-            (browser.homes === null
-              ? machine?.kind === "home"
-              : browser.homes.some((h) => h.runnerId === runner))
-          ) {
-            const homeRunnerId = browser.homes === null ? null : runner;
-            rows.push({
-              kind: "toggle",
-              key: "new",
-              label: agentWords("consent.browser.newProfile"),
-              detail: agentWords("consent.browser.newProfile.detail"),
-              value: draft.newProfile?.homeRunnerId === homeRunnerId,
-              disabled,
-              onChange: (on) => onChange({ ...draft, newProfile: on ? { homeRunnerId } : null }),
-            });
-          }
+        const machine = snapshot.machines.find((m) => m.id === device.deviceId);
+        const row: Row = {
+          key,
+          kind: "button",
+          label: device.title,
+          ...(machine ? { symbol: deviceSymbol(machine) } : {}),
+          ...(device.rows.some(({ on }) => on)
+            ? { detail: device.summary }
+            : { value: device.summary }),
+          expanded: expanded === key,
+          onPress: flip(key),
+        };
+        if (expanded !== key) return [row];
+        const rows: Row[] = [];
+        if (device.note) rows.push(aside("note", device.note));
+        if (open && device.link) rows.push(accessLink(device.link, open));
+        for (const thing of device.rows) {
+          const { picker, setTools } = thing;
+          rows.push(toggle(thing));
+          if (picker && setTools)
+            rows.push(
+              ...toolRows(
+                { key: thing.key, name: `${thing.title}, ${device.title}` },
+                picker,
+                disabled,
+                (tools) => onChange(setTools(tools)),
+                cleared,
+              ),
+            );
+          if (open && thing.link) rows.push(accessLink(thing.link, open));
         }
-        result.push({ key, title: index === 0 ? words.devices : "", rows });
+        const runner = machine?.selfRunnerId ?? machine?.id;
+        if (
+          model.newProfile &&
+          runner &&
+          (browser.homes === null
+            ? machine?.kind === "home"
+            : browser.homes.some((h) => h.runnerId === runner))
+        ) {
+          const homeRunnerId = browser.homes === null ? null : runner;
+          rows.push({
+            kind: "toggle",
+            key: "new",
+            label: agentWords("consent.browser.newProfile"),
+            detail: agentWords("consent.browser.newProfile.detail"),
+            value: draft.newProfile?.homeRunnerId === homeRunnerId,
+            disabled,
+            onChange: (on) => onChange({ ...draft, newProfile: on ? { homeRunnerId } : null }),
+          });
+        }
+        // Every device is in one card, so what is inside each is told apart by its device.
+        return [row, ...rows.map((each) => ({ ...each, inside: true, key: `${key}/${each.key}` }))];
       });
+      if (devices.length) result.push({ key: "devices", title: words.devices, rows: devices });
       if (model.profiles.length)
         result.push({ key: "profiles", title: words.profiles, rows: model.profiles.map(toggle) });
       const shared = draftSharedProfiles(draft, { profiles: snapshot.browserProfiles });
@@ -146,97 +212,176 @@ export function useAgentEditor(host: HostClient | null, enabled: boolean, plugin
             ),
           ),
         );
-      model.plugins.forEach((plugin, index) => {
+      const plugins = model.plugins.flatMap((plugin): Row[] => {
         const key = "plugin:" + plugin.pluginId;
-        const rows = [fold(key, plugin.title, detail(plugin.summary, plugin.detail))];
-        result.push({ key, title: index === 0 ? words.plugins : "", rows });
-        if (expanded !== key) return;
-        if (plugin.note) rows.push({ key: "note", kind: "text", label: plugin.note });
-        if (open && plugin.link) rows.push(accessLink(plugin.link, open));
-        rows.push({
-          key: "use",
-          kind: "toggle",
-          label: plugin.label,
-          value: plugin.on,
-          disabled: disabled || plugin.disabled,
-          onChange: (on) => onChange(plugin.set(on)),
+        const rows: Row[] = [];
+        if (plugin.note) rows.push(aside(key + ":note", plugin.note));
+        /** Its accounts, then their tools: two lists, each under its own heading. */
+        const heading = (at: string, label: string): Row => ({
+          key: at,
+          kind: "text",
+          role: "heading",
+          label,
         });
-        if (!plugin.on) return;
-        plugin.sources.forEach((source, i) => {
-          const sourceKey = key + ":" + i;
-          const row: Row = {
-            key: sourceKey,
-            kind: "choice",
-            label: source.title,
-            detail: source.summary,
-            selected: source.on,
-            multiple: true,
-            disabled: disabled || source.disabled,
-            onPress: () => onChange(source.set(!source.on)),
-          };
-          if (plugin.sources.length > 1 || source.disabled) rows.push(row);
-          if (open && source.link && !plugin.link)
-            rows.push({ ...accessLink(source.link, open), key: sourceKey + ":open" });
-          if (!plugin.picker && source.picker) {
-            result.push(
-              { key: sourceKey, title: source.title, rows: [] },
-              ...toolSections(sourceKey, source.picker, disabled, (scope) =>
-                onChange(source.setTools(scope)),
+        if (plugin.choose) rows.push(heading(key + ":choose", plugin.choose));
+        if (open && plugin.link)
+          rows.push({ ...accessLink(plugin.link, open), key: key + ":open" });
+        if (plugin.choose)
+          plugin.sources.forEach((source, i) => {
+            const sourceKey = key + ":" + i;
+            rows.push({
+              key: sourceKey,
+              kind: "toggle",
+              label: source.title,
+              spoken: `${source.title}, ${plugin.title}`,
+              // Off is what its switch says.
+              ...(source.summary === words.off ? {} : { detail: source.summary }),
+              value: source.on,
+              disabled,
+              onChange: (on) => onChange(source.set(on)),
+            });
+            if (open && source.link && !plugin.link)
+              rows.push({ ...accessLink(source.link, open), key: sourceKey + ":open" });
+          });
+        const { all } = plugin;
+        // Under all of them, so nothing moves when one is chosen. It changes the plugin, whose own
+        // row says that it was saved.
+        if (all)
+          rows.push({
+            key: key + ":everywhere",
+            kind: "button",
+            label: all.spoken,
+            disabled,
+            onPress: () => {
+              touch(`plugins/${key}`);
+              onChange(all.set());
+            },
+          });
+        if (!plugin.picker)
+          plugin.sources.forEach((source, i) => {
+            const { picker } = source;
+            if (!picker) return;
+            const sourceKey = key + ":" + i;
+            if (plugin.choose) rows.push(heading(sourceKey + ":tools", picker.title));
+            rows.push(
+              ...toolRows(
+                { key: sourceKey, name: `${plugin.title}, ${source.title}` },
+                picker,
+                disabled,
+                (scope) => onChange(source.setTools(scope)),
+                cleared,
               ),
             );
-          }
-        });
-        if (plugin.picker)
-          result.push(
-            ...toolSections(key, plugin.picker, disabled, (scope) =>
-              onChange(plugin.setTools(scope)),
+          });
+        if (plugin.choose && plugin.picker) rows.push(heading(key + ":tools", plugin.picker.title));
+        if (plugin.open && plugin.picker)
+          rows.push(
+            ...toolRows(
+              { key, name: plugin.title },
+              plugin.picker,
+              disabled,
+              (scope) => onChange(plugin.setTools(scope)),
+              cleared,
             ),
           );
+        const shown = expanded === key;
+        const opened = shown ? rows.map((each) => ({ ...each, inside: true })) : [];
+        const mark = {
+          definitionId: plugin.mark,
+          name: plugin.title,
+          ...(host ? { plugin: { hostClient: host, iconRef: plugin.iconRef } } : {}),
+        };
+        // Which of its accounts or computers a switch would mean, nobody could tell: it opens them,
+        // whether or not one is chosen.
+        if (plugin.choose)
+          return [
+            {
+              key,
+              kind: "button",
+              label: plugin.title,
+              mark,
+              value: plugin.summary,
+              // Open, its accounts or computers say which.
+              ...(plugin.detail && !shown ? { detail: plugin.detail } : {}),
+              expanded: shown,
+              onPress: flip(key),
+            },
+            ...opened,
+          ];
+        return [
+          {
+            key,
+            kind: "toggle",
+            label: plugin.title,
+            mark,
+            // Off is what its switch says.
+            ...(plugin.summary === words.off
+              ? {}
+              : { detail: detail(plugin.summary, plugin.detail) }),
+            value: plugin.on,
+            disabled,
+            onChange: (on) => onChange(plugin.set(on)),
+            ...(rows.length ? { more: { expanded: shown, onOpen: flip(key) } } : {}),
+          },
+          ...opened,
+        ];
       });
+      if (plugins.length) result.push({ key: "plugins", title: words.plugins, rows: plugins });
       if (model.other.length)
         result.push({ key: "other", title: words.savedChoices, rows: model.other.map(toggle) });
-      const home = agentHomeName(snapshot);
+      const { tasks } = model;
+      if (tasks)
+        result.push({
+          key: "tasks",
+          title: "",
+          rows: [
+            {
+              kind: "toggle",
+              key: "tasks",
+              label: tasks.title,
+              detail: tasks.detail,
+              disabled,
+              value: tasks.on,
+              onChange: (on) => onChange(tasks.set(on)),
+            },
+          ],
+        });
+    }
+    if (chat)
       result.push({
-        key: "tasks",
-        title: "",
+        key: "mode",
+        title: agentWords("consent.safety.title"),
+        rows: chat.modes.map((option): Row => ({
+          key: option.mode,
+          kind: "choice",
+          label: option.label,
+          detail: option.note,
+          selected: mode === option.mode,
+          disabled,
+          onPress: () => onMode(option.mode),
+        })),
+      });
+    else {
+      // One set elsewhere to a mode this page doesn't offer still says what it is.
+      const other = !model.mode.choices.some((choice) => choice.value === mode);
+      result.push({
+        key: "mode",
+        title: words.beforeChanges,
         rows: [
-          {
-            kind: "toggle",
-            key: "tasks",
-            label: agentWords("consent.tasks.title"),
-            detail: `Lets it run tasks on ${home}, including reading and changing files and running commands.`,
-            disabled,
-            value: model.tasks.on,
-            onChange: (on) => onChange(model.tasks.set(on)),
-          },
+          ...(other ? [{ kind: "text" as const, key: "current", label: model.mode.label }] : []),
+          ...choices(model.mode.choices, mode, disabled, (choice) => onMode(choice.value)),
         ],
-        ...(model.tasks.on
-          ? { footer: { text: agentWords("consent.tasks.warning", { home }), tone: "danger" } }
-          : {}),
+        footer: { text: model.mode.note },
       });
     }
-    const legacy = !model.mode.choices.some((c) => c.value === mode);
-    result.push({
-      key: "mode",
-      title: words.beforeChanges,
-      rows: [
-        ...(legacy ? [{ kind: "text" as const, key: "current", label: model.mode.label }] : []),
-        ...choices(model.mode.choices, mode, disabled, (c) => onMode(c.value)),
-      ],
-      footer: { text: model.mode.note },
-    });
-    if (!model.valid)
-      result.push(note("invalid", "This selection is too large. Choose fewer items.", true));
-    return result;
+    if (!model.valid) result.push(note("invalid", agentWords("agent.tooLarge"), true));
+    return result.map(answering);
   }
   return {
     sections,
-    valid: (draft: AgentGrantDraft, mode: ThreadAccessMode) =>
-      !!(
-        ready &&
-        access.view &&
-        options.data &&
-        agentAccessView(access.view, draft, mode, options.data).valid
-      ),
+    /** Nothing of what it may use was read yet, nor why not. */
+    loading: !view && !failed,
+    valid: (draft: AgentGrantDraft, mode: ThreadAccessMode, chat?: ChatRules) =>
+      !failed && !!view && agentAccessView(view, draft, mode, options, chat?.shape).valid,
   };
 }

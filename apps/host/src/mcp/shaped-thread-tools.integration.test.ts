@@ -1,5 +1,5 @@
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
-import { ThreadAccessModeSchema } from "@opensteer/core";
+import { everythingAgentGrant, ThreadAccessModeSchema } from "@opensteer/core";
 import { onTestFinished } from "vitest";
 import { DeviceIdSchema } from "@opensteer/core";
 import { WindowIdSchema, OpensteerError } from "@opensteer/core";
@@ -174,7 +174,6 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
     assertAccessMode: () => {},
     browserSources: {} as never,
     savedLogins: {} as never,
-    deviceAccess: {} as never,
     needAsk: {} as never,
     execution: personalTestExecution(store, f),
   });
@@ -570,31 +569,9 @@ describeStore("agents answering task questions", (it) => {
         permissionVersion: 6,
         site: "https://example.com",
       },
-      "integration.access": {
-        kind: "integration.access",
-        reason,
-        access: "read",
-        installationId: "installation",
-        manifest: null,
-        requestedConnectionId: null,
-        requestedServerId: null,
-      },
-      "device.access": {
-        kind: "device.access",
-        reason,
-        machineId: DeviceIdSchema.parse(s.f.runnerId),
-        machineName: "Mac",
-        access: "files",
-      },
-      "computer.app.access": {
-        kind: "computer.app.access",
-        reason,
-        access: "read",
-        app: null,
-        definitionId: "android-phone",
-        deviceId: DeviceIdSchema.parse(s.f.runnerId),
-        setupRequestId: randomUUID(),
-      },
+      "integration.access": { kind: "integration.access" },
+      "device.access": { kind: "device.access" },
+      "computer.app.access": { kind: "computer.app.access" },
       "plugin.account": {
         kind: "plugin.account",
         plugin: "fixture",
@@ -1643,6 +1620,7 @@ describeStore("shaped agent task tools", (it) => {
       clientName: "Reader",
       resource: "https://host.test/mcp",
       accessMode: "full-access",
+      grant: everythingAgentGrant,
       expiresAt: new Date(Date.now() + 60_000),
     });
     await connections.connect(connection.id, { accessHash: "1".repeat(64) });
@@ -2739,6 +2717,7 @@ describeStore("shaped agent task tools", (it) => {
       clientName: "Reader",
       resource: "https://host.test/mcp",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       expiresAt: new Date(Date.now() + 60_000),
     });
     await connections.connect(record.id, { accessHash: "2".repeat(64) });

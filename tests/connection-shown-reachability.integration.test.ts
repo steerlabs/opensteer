@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { hiddenTargetMessage, type AgentGrant } from "../packages/core/src/index.js";
+import {
+  agentOperationHoldMs,
+  hiddenTargetMessage,
+  type AgentGrant,
+} from "../packages/core/src/index.js";
 
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
 import { integrationGateway } from "../apps/host/src/runtime/computer-apps.test-support.js";
@@ -55,10 +58,12 @@ integration("what a connection is shown", () => {
     closers.unshift(() => value.close());
     return value;
   };
-  const { world, grantOf, reply, resolve } = createConnectionShownHarness(
+  const { world, calendarGrant, notesOn, grantOf, reply, resolve } = createConnectionShownHarness(
     () => database!.url,
     keep,
   );
+  const only = (resource: ReturnType<typeof notesOn> | ReturnType<typeof calendarGrant>) =>
+    ({ scope: "selected", tasks: false, resources: [resource] }) as AgentGrant;
 
   /** What the Home says keeps a call from running, as a connected agent or a Run reads it. */
   const callError = (raw: unknown) => {
@@ -67,39 +72,17 @@ integration("what a connection is shown", () => {
       ?.execution;
     return execution?.value?.error ?? result?.error;
   };
-  /** The person's own setting for an app in Plugins: On (all) or Off. */
-  const setPluginAccess = (w: World, access: "all" | "off") =>
-    testRpcData(
-      w.host.origin,
-      "commands.dispatch",
-      {
-        type: "plugins.access.set",
-        idempotencyKey: randomUUID(),
-        pluginId: `app_device_${w.calendar}`,
-        access,
-      },
-      { headers: w.host.ownerHeaders },
-    );
-  const states: readonly [string, (world: World) => Promise<void>][] = [
+  /** What keeps a thing that is lent from being reached. */
+  const states: readonly [string, (world: World) => Promise<unknown>][] = [
     [
       "agents can't use the device",
-      async (w) => {
-        await w.host.store.database
-          .updateTable("devices")
-          .set({
-            accessPolicy: sql`jsonb_set(access_policy, '{use}', 'false')`,
-            accessPolicyRevision: sql`access_policy_revision + 1`,
-          } as never)
-          .where("id", "=", w.mac as never)
-          .execute();
-      },
+      (w) => w.choose({ kind: "device", deviceId: w.mac, access: "none" }),
     ],
     ["the device is offline", (w) => w.computer.close()],
-    ["the helper is not running", (w) => w.computer.disconnectModule()],
   ];
 
   it.each(states)(
-    "lists a data app that is lent but cannot be reached (%s) with its call's reason, to a connected agent and a Run, asking no one",
+    "lists a plugin that is lent but cannot be reached (%s) with its call's reason, to a connected agent and a Run, asking no one",
     async (state, change) => {
       const w = await world();
       // A supervised connected agent holding Calendar, and a supervised Run of the person's own
@@ -127,153 +110,85 @@ integration("what a connection is shown", () => {
       const gateway = keep(await integrationGateway(run.integrationTools));
       const namespace = `tools[${JSON.stringify(namespaceOf(w.calendar))}]`;
       const path = (tool: string) => pathForms(namespaceOf(w.calendar), tool)[0]!;
-      /** Each tool's reason, as the listing says it and as its call says it. */
-      const reasons = async () => {
-        const page = (await agent.call("discover", { id: namespace })).structuredContent as {
-          items?: { id: string; blocked?: unknown }[];
-        };
-        const search = (await gateway.call("plugin_search", { query: "calendar" })) as {
-          items: { path: string; blocked?: unknown }[];
-          namespaces: { blocked?: unknown }[];
-        };
+      /** Each tool's reason as both listings say it. */
+      const listings = async () => {
+        const [page, search] = (await Promise.all([
+          agent.call("discover", { id: namespace }).then((reply) => reply.structuredContent),
+          gateway.call("plugin_search", { query: "calendar" }),
+        ])) as [
+          { items?: { id: string; blocked?: unknown }[] },
+          {
+            items: { path: string; blocked?: unknown }[];
+            namespaces: { blocked?: unknown }[];
+          },
+        ];
         const appBlocked = search.namespaces.find(({ blocked }) => blocked)?.blocked;
-        return Promise.all(
-          calendarTools.map(async (tool) => ({
-            tool,
-            connection: {
-              listed: page.items?.find(({ id }) => id === path(tool))?.blocked,
-              called: callError(
-                await agent.call("plugin_call", {
-                  calls: { path: path(tool), input: inputOf(tool) },
-                }),
-              ),
-            },
-            run: {
-              listed: search.items.find((item) => item.path === path(tool))?.blocked ?? appBlocked,
-              called: callError(
-                await gateway.callRaw("plugin_call", {
-                  calls: { path: path(tool), input: inputOf(tool) },
-                }),
-              ),
-            },
-          })),
-        );
+        return calendarTools.map((tool) => ({
+          tool,
+          connection: page.items?.find(({ id }) => id === path(tool))?.blocked,
+          run: search.items.find((item) => item.path === path(tool))?.blocked ?? appBlocked,
+        }));
       };
       await change(w);
-      let last: unknown;
+      let listed: Awaited<ReturnType<typeof listings>> = [];
       await waitForCondition(async () => {
-        const seen = await reasons();
-        last = seen;
-        return seen.every(({ connection, run }) => connection.listed && run.listed);
+        listed = await listings();
+        return listed.every(({ connection, run }) => connection && run);
       }).catch((error: unknown) => {
-        throw new Error(`${String(error)}: ${JSON.stringify(last)}`);
+        throw new Error(`${String(error)}: ${JSON.stringify(listed)}`);
       });
-      for (const { tool, connection, run } of await reasons()) {
-        for (const { listed, called } of [connection, run]) {
-          const denial =
-            state === "agents can't use the device"
-              ? {
-                  ...(listed as object),
-                  access: {
-                    because: "rule",
-                    tool,
-                    target: {
-                      kind: "plugin",
-                      pluginId: "apple-calendar",
-                      source: { kind: "device", deviceId: w.mac },
+      let slowest = 0;
+      const timed = async (call: Promise<unknown>) => {
+        const from = Date.now();
+        const answer = callError(await call);
+        slowest = Math.max(slowest, Date.now() - from);
+        return answer;
+      };
+      await Promise.all(
+        listed.map(async ({ tool, connection, run }) => {
+          const args = { calls: { path: path(tool), input: inputOf(tool) } };
+          for (const [said, called] of [
+            [connection, await timed(agent.call("plugin_call", args))],
+            [run, await timed(gateway.callRaw("plugin_call", args))],
+          ]) {
+            const denial =
+              state === "agents can't use the device"
+                ? {
+                    ...(said as object),
+                    access: {
+                      because: "rule",
+                      tool,
+                      target: {
+                        kind: "plugin",
+                        pluginId: w.calendar,
+                        source: { kind: "device", deviceId: w.mac },
+                      },
                     },
-                  },
-                }
-              : listed;
-          expect(called, `${tool}: ${JSON.stringify({ listed, called })}`).toEqual(denial);
-        }
-      }
-      expect(w.helper.invocations).toEqual([]);
+                  }
+                : said;
+            expect(called, `${tool}: ${JSON.stringify({ said, called })}`).toEqual(denial);
+          }
+        }),
+      );
+      // Nothing waits for the Mac or a person, so an agent reads the reason at once.
+      console.info(`The slowest refused call took ${slowest} ms (${state}).`);
+      expect(slowest).toBeLessThan(agentOperationHoldMs / 2);
+      expect(w.computer.calls).toEqual([]);
       expect(await w.waitingRequests()).toEqual([]);
     },
   );
 
-  it("gives a connected agent the page that turns on a macOS permission, and asks for it in the task of a Run that calls", async () => {
-    const w = await world();
-    const agent = keep(
-      await connectAgent(w.host, grantOf(w.profileId, { calendar: w.calendar }), "full-access"),
-    );
-    const run = await dispatchCallerRun(w.host, w.caller, { key: "calendar-off", title: "Plan" });
-    closers.unshift(() => run.complete());
-    const gateway = keep(await integrationGateway(run.integrationTools));
-    const path = pathForms(namespaceOf(w.calendar), "list_events")[0]!;
-    const calls = { path, input: inputOf("list_events") };
-    const listed = async () => {
-      const page = (await agent.call("discover", {
-        id: `tools[${JSON.stringify(namespaceOf(w.calendar))}]`,
-      })) as { structuredContent: { items?: { id: string; blocked?: unknown }[] } };
-      const search = (await gateway.call("plugin_search", { query: "calendar" })) as {
-        items: { path: string; blocked?: unknown }[];
-        namespaces: { blocked?: unknown }[];
-      };
-      return {
-        connection: page.structuredContent.items?.find(({ id }) => id === path)?.blocked,
-        run:
-          search.items.find((item) => item.path === path)?.blocked ??
-          search.namespaces.find(({ blocked }) => blocked)?.blocked,
-      };
-    };
-    w.helper.grants.calendars = "requestable";
-    await waitForCondition(async () => {
-      const { connection, run: seen } = await listed();
-      return connection !== undefined && seen !== undefined;
-    });
-
-    const { connection, run: seen } = await listed();
-    const off = { code: "permission_required", message: "Calendar is off on Studio Mac." };
-    expect(connection).toEqual({
-      ...off,
-      next: expect.stringContaining(`/settings/devices/${w.mac}`),
-    });
-    expect(seen).toEqual({ ...off, next: expect.stringContaining("Use plugin_call.") });
-    expect(callError(await agent.call("plugin_call", { calls }))).toEqual(connection);
-    expect(await w.waitingRequests()).toEqual([]);
-
-    const called = gateway.callRaw("plugin_call", { calls });
-    await waitForCondition(async () => (await w.waitingRequests()).length === 1);
-    const requestId = (await w.waitingRequests())[0]!.id;
-    expect(await w.host.store.requests.get(requestId)).toMatchObject({
-      originatingThreadId: run.threadId,
-      presentation: { title: "Calendar is off on Studio Mac" },
-      settlement: {
-        deviceId: w.mac,
-        needs: [{ kind: "os-permission", permission: "calendars" }],
-      },
-    });
-    await testRpcData(
-      w.host.origin,
-      "commands.dispatch",
-      {
-        type: "request.respond",
-        idempotencyKey: randomUUID(),
-        requestId,
-        expectedRevision: (await w.host.store.requests.revision(requestId))!,
-        response: { kind: "external", value: { decision: "declined" } },
-      },
-      { headers: w.host.ownerHeaders },
-    );
-    expect((await called).structuredContent).toMatchObject({ status: "declined", requestId });
-    expect(w.helper.invocations).toEqual([]);
-  });
-
-  const statements = statementsSent;
-
-  it("lists a Run's data apps with no read of each device on the healthy path (rule 7)", async () => {
+  it("lists a Run's plugins with no read of each device on the healthy path (rule 7)", async () => {
     const w = await world();
     const run = await dispatchCallerRun(w.host, w.caller, { key: "cost", title: "Plan" });
     closers.unshift(() => run.complete());
     const gateway = keep(await integrationGateway(run.integrationTools));
     // Warm, as a Run's first listing is.
     await gateway.call("plugin_search", { query: "calendar" });
-    const sent = await statements(() => gateway.call("plugin_search", { query: "calendar" }));
+    const sent = await statementsSent(() => gateway.call("plugin_search", { query: "calendar" }));
     console.info(`A Run's plugin_search sends ${sent.length} statements.`);
-    // The device's switch and name come with the approval's row the listing reads anyway; its
-    // state is the Home's own. No statement reads a device by itself.
+    // The device's rule and name come with the row the listing reads anyway; its state is the
+    // Home's own. No statement reads a device by itself.
     expect(
       sent.filter((sql) => /^select [^;]*from "devices" where "id" = \$1/su.test(sql)),
     ).toEqual([]);
@@ -281,7 +196,7 @@ integration("what a connection is shown", () => {
 
   /** What is lent is read once per listing: never across a wait for the person, never kept
    * from one call of a program to the next. */
-  const removedOrChanged = "This local tool was removed or changed; search again.";
+  const removedOrChanged = "This local tool was removed or changed.";
   const removeMac = (w: World) =>
     w.host.store.database
       .updateTable("devices")
@@ -289,7 +204,7 @@ integration("what a connection is shown", () => {
       .where("id", "=", w.mac as never)
       .execute();
 
-  it("reads a call held for the person whose app went away meanwhile exactly like a call to an app that never existed", async () => {
+  it("reads a call held for the person whose plugin went away meanwhile exactly like a call to one that never existed", async () => {
     const w = await world();
     const agent = keep(
       await connectAgent(
@@ -316,11 +231,11 @@ integration("what a connection is shown", () => {
       { headers: w.host.ownerHeaders },
     );
     const reply = await held;
-    // After the wait what is lent is read again: the app is not lent, and reads as one that
+    // After the wait what is lent is read again: the plugin is not lent, and reads as one that
     // never existed (rule 5), never with a device's raw error.
-    const invented = `con_${randomUUID()}`;
+    const invented = `app_${randomUUID()}`;
     const absentPath = pathForms(namespaceOf(invented), "create_event")[0]!;
-    // An app that never existed is refused before anyone is asked.
+    // A plugin that never existed is refused before anyone is asked.
     const absent = await agent.call("plugin_call", { calls: { path: absentPath, input: dentist } });
     expect(reply).toEqual(absent);
     expect(reply).toMatchObject({
@@ -330,57 +245,58 @@ integration("what a connection is shown", () => {
     for (const key of ["status", "operationId", "receipt"])
       expect(reply).not.toHaveProperty("structuredContent." + key);
     expect(JSON.stringify(reply)).not.toContain("Active self Runner");
-    expect(w.helper.invocations).toEqual([]);
+    expect(w.computer.calls).toEqual([]);
   });
 
-  it("tells a program's later call whose app went away after its first call that it was removed or changed", async () => {
+  it("tells a program's later call whose plugin went away after its first call that it was removed or changed", async () => {
     const w = await world();
     const agent = keep(await connectAgent(w.host, grantOf(w.profileId, { calendar: w.calendar })));
     const namespace = `tools[${JSON.stringify(namespaceOf(w.calendar))}]`;
     const path = pathForms(namespaceOf(w.calendar), "list_calendars")[0]!;
     // The first call reaches the Mac, which is removed while it answers.
-    w.helper.answer = () => removeMac(w).then(() => ({ calendars: [] }));
+    w.computer.script.call = () => removeMac(w).then(() => ({ calendars: [] }));
     const reply = await agent.call("plugin_execute", {
       namespace,
       code: `const first = await ${path}({}); let second; try { second = await ${path}({}); } catch (error) { second = String(error.message ?? error); } return { first, second };`,
     });
     expect(JSON.stringify(reply), JSON.stringify(reply)).toContain(removedOrChanged);
-    expect(w.helper.invocations).toHaveLength(1);
+    expect(w.computer.calls).toHaveLength(1);
   });
 
-  it("says the person's Off setting for every tool, in the listing and the call, to a connected agent and a Run", async () => {
+  it("lists nothing of a plugin the person refused, and says so to a call that names it, asking no one", async () => {
     const w = await world();
     const agent = keep(await connectAgent(w.host, grantOf(w.profileId, { calendar: w.calendar })));
-    const run = await dispatchCallerRun(w.host, w.caller, { key: "setting", title: "Plan" });
+    const run = await dispatchCallerRun(w.host, w.caller, { key: "refused", title: "Plan" });
     closers.unshift(() => run.complete());
     const gateway = keep(await integrationGateway(run.integrationTools));
-    await setPluginAccess(w, "off");
-    const path = pathForms(namespaceOf(w.calendar), "create_event")[0]!;
-    const off = {
-      code: "access_denied",
-      message: "This plugin is Off for agents.",
-      next: "The person can change this plugin’s access in Plugins.",
-    };
-    // The plugin list leaves an Off plugin out, so a connection's discover, built on it, reads it
-    // as not there; its call says Off.
-    const page = (
-      await agent.call("discover", { id: `tools[${JSON.stringify(namespaceOf(w.calendar))}]` })
-    ).structuredContent as { error?: { code?: string } };
-    expect(page.error?.code).toBe("not_found");
-    expect(callError(await agent.call("plugin_call", { calls: { path, input: dentist } }))).toEqual(
-      off,
-    );
-    // Off keeps the whole app, so the Run's search says so once, on its namespace.
+    await w.setCalendar(w.calendar, "refuse");
+    const refused = pathForms(namespaceOf(w.calendar), "create_event")[0]!;
+    const page = await agent.call("discover", {
+      id: `tools[${JSON.stringify(namespaceOf(w.calendar))}]`,
+    });
+    expect(page.structuredContent).toMatchObject({ error: { code: "not_found" } });
     const search = (await gateway.call("plugin_search", { query: "create_event" })) as {
-      items: { path: string; blocked?: unknown }[];
-      namespaces: { blocked?: unknown }[];
+      items: { path: string }[];
     };
-    expect(search.items.map((item) => item.path)).toContain(path);
-    expect(search.namespaces.find(({ blocked }) => blocked)?.blocked).toEqual(off);
-    expect(
-      callError(await gateway.callRaw("plugin_call", { calls: { path, input: dentist } })),
-    ).toEqual(off);
-    expect(w.helper.invocations).toEqual([]);
+    expect(search.items.map((item) => item.path)).not.toContain(refused);
+    const args = { calls: { path: refused, input: dentist } };
+    for (const reply of [
+      await agent.call("plugin_call", args),
+      await gateway.callRaw("plugin_call", args),
+    ])
+      expect(callError(reply)).toMatchObject({
+        code: "access_denied",
+        access: {
+          because: "rule",
+          tool: "create_event",
+          target: {
+            kind: "plugin",
+            pluginId: w.calendar,
+            source: { kind: "device", deviceId: w.mac },
+          },
+        },
+      });
+    expect(w.computer.calls).toEqual([]);
     expect(await w.waitingRequests()).toEqual([]);
   });
 
@@ -391,11 +307,7 @@ integration("what a connection is shown", () => {
    * of a device's record that are about what it does not hold. A forbidden string the call itself
    * sent (an id it named) is its echo, not a leak.
    */
-  const reminders = [
-    "apple-reminders",
-    "list_reminder_lists",
-    "Reminders needs macOS full access to reminders",
-  ];
+  const reminders = (w: World) => [w.reminders, namespaceOf(w.reminders), "list_reminder_lists"];
   /** The parts of a device's record no single held thing needs. */
   const deviceRecord = [
     '"drivers"',
@@ -416,53 +328,29 @@ integration("what a connection is shown", () => {
     [
       "one Mac app",
       (w) => ({
-        grant: {
-          scope: "selected",
-          tasks: false,
-          resources: [
-            {
-              kind: "computer-app",
-              approvalId: w.notes,
-              deviceId: w.mac,
-              app: { kind: "mac-app", bundleId: notesBundle, teamId: null },
-            },
-          ],
-        } as AgentGrant,
+        grant: only(notesOn(w.mac)),
         forbidden: [
           w.calendar,
           namespaceOf(w.calendar),
-          "apple-calendar",
-          "Calendar on Studio Mac",
           "list_calendars",
           w.profileId,
           w.callerDevice,
-          ...reminders,
+          ...reminders(w),
           ...deviceRecord,
         ],
       }),
     ],
     [
-      "one data app, for reading",
+      "one plugin, for reading",
       (w) => ({
-        grant: {
-          scope: "selected",
-          tasks: false,
-          resources: [
-            {
-              kind: "plugin",
-              target: { kind: "device-account", integrationConnectionId: w.calendar },
-              access: "read",
-            },
-          ],
-        } as AgentGrant,
+        grant: only(calendarGrant(w.calendar, "read")),
         forbidden: [
-          w.notes,
           notesBundle,
           appId(w.mac, notesBundle),
           "macos-app",
           w.profileId,
           w.callerDevice,
-          ...reminders,
+          ...reminders(w),
           ...deviceRecord,
         ],
       }),
@@ -478,16 +366,13 @@ integration("what a connection is shown", () => {
         forbidden: [
           w.calendar,
           namespaceOf(w.calendar),
-          "apple-calendar",
-          "Calendar on Studio Mac",
-          w.notes,
           notesBundle,
           appId(w.mac, notesBundle),
           "macos-app",
           w.mac,
           "Studio Mac",
           w.callerDevice,
-          ...reminders,
+          ...reminders(w),
           ...deviceRecord,
         ],
       }),
@@ -507,24 +392,12 @@ integration("what a connection is shown", () => {
     "shows a grant of %s nothing of anything else on the person's devices, in any reply of any tool",
     async (_, holding) => {
       const w = await world();
-      w.helper.answer = () => ({ calendars: [], events: [] });
-      // Reminders reports its permission missing before the sweep reads anything.
-      await waitForCondition(async () =>
-        JSON.stringify(
-          (
-            await (
-              await connectAgent(w.host, { scope: "everything" })
-            ).call("opensteer_state", {
-              area: "devices",
-            })
-          ).structuredContent,
-        ).includes("Reminders needs macOS full access"),
-      );
+      w.computer.script.call = () => ({ calendars: [], events: [] });
       const { grant, forbidden } = holding(w);
       const everything = keep(await connectAgent(w.host, { scope: "everything" }));
       const agent = keep(await connectAgent(w.host, grant));
       // Every id the fixtures know, as an Everything connection is shown them.
-      const ids = new Set<string>([w.calendar, w.notes, w.mac, w.callerDevice, w.profileId]);
+      const ids = new Set<string>([w.calendar, w.mac, w.callerDevice, w.profileId]);
       const root = (await everything.call("discover", {})).structuredContent as {
         items: { id: string }[];
       };
@@ -599,7 +472,7 @@ integration("what a connection is shown", () => {
       // whether computer use is ready there.
       if (
         grant.scope === "selected" &&
-        grant.resources.some(({ kind }) => kind === "computer-app")
+        grant.resources.some(({ kind }) => kind === "device-thing")
       ) {
         const devices = (await agent.call("opensteer_state", { area: "devices" }))
           .structuredContent as { view: { machines: Record<string, unknown>[] } };
@@ -626,45 +499,11 @@ integration("what a connection is shown", () => {
   );
 
   /** Mac apps too: what the device refuses is listed as a call to the app says it. */
-  const macStates: readonly [string, (world: World) => Promise<void>][] = [
-    [
-      "agents can't use the device",
-      async (w) => {
-        await w.host.store.database
-          .updateTable("devices")
-          .set({
-            accessPolicy: sql`jsonb_set(access_policy, '{use}', 'false')`,
-            accessPolicyRevision: sql`access_policy_revision + 1`,
-          } as never)
-          .where("id", "=", w.mac as never)
-          .execute();
-      },
-    ],
-    ["the device is offline", (w) => w.computer.close()],
-  ];
-
-  it.each(macStates)(
+  it.each(states)(
     "lists a Mac app that is lent but cannot be reached (%s) with its call's reason, asking no one",
     async (_, change) => {
       const w = await world();
-      const agent = keep(
-        await connectAgent(
-          w.host,
-          {
-            scope: "selected",
-            tasks: false,
-            resources: [
-              {
-                kind: "computer-app",
-                approvalId: w.notes,
-                deviceId: w.mac,
-                app: { kind: "mac-app", bundleId: notesBundle, teamId: null },
-              },
-            ],
-          } as AgentGrant,
-          "approval-required",
-        ),
-      );
+      const agent = keep(await connectAgent(w.host, only(notesOn(w.mac)), "approval-required"));
       await change(w);
       const listed = async () => {
         const root = (await agent.call("discover", {})).structuredContent as {
@@ -690,28 +529,11 @@ integration("what a connection is shown", () => {
     },
   );
 
-  it.each(macStates)(
+  it.each(states)(
     "refuses a Supervised write to a Mac app the device refuses (%s) with the device's reason, opening no Request",
     async (_, change) => {
       const w = await world();
-      const agent = keep(
-        await connectAgent(
-          w.host,
-          {
-            scope: "selected",
-            tasks: false,
-            resources: [
-              {
-                kind: "computer-app",
-                approvalId: w.notes,
-                deviceId: w.mac,
-                app: { kind: "mac-app", bundleId: notesBundle, teamId: null },
-              },
-            ],
-          } as AgentGrant,
-          "approval-required",
-        ),
-      );
+      const agent = keep(await connectAgent(w.host, only(notesOn(w.mac)), "approval-required"));
       await change(w);
       const call = (readOnly: boolean) =>
         agent.call("computer_use", {
@@ -734,25 +556,25 @@ integration("what a connection is shown", () => {
 
   it("refuses wrong tool shapes with invalid_input before looking up the grant, identically whether or not the caller holds the target", async () => {
     const w = await world();
-    w.helper.answer = () => ({ calendars: [], events: [] });
+    w.computer.script.call = () => ({ calendars: [], events: [] });
     const holder = keep(
       await connectAgent(
         w.host,
-        grantOf(w.profileId, { calendar: w.calendar, notes: { id: w.notes, device: w.mac } }),
+        grantOf(w.profileId, { calendar: w.calendar, notes: { device: w.mac } }),
       ),
     );
     const other = keep(
       await connectAgent(
         w.host,
         grantOf(w.profileId, {
-          calendar: `con_${randomUUID()}`,
-          notes: { id: `con_${randomUUID()}`, device: w.mac },
+          calendar: `app_${randomUUID()}`,
+          notes: { device: `rnr_${randomUUID()}` },
         }),
       ),
     );
     const p1 = pathForms(namespaceOf(w.calendar), "list_calendars")[0]!;
     const p2 = pathForms(namespaceOf(w.calendar), "list_events")[0]!;
-    const otherPlugin = pathForms(namespaceOf(`con_${randomUUID()}`), "list_calendars")[0]!;
+    const otherPlugin = pathForms(namespaceOf(`app_${randomUUID()}`), "list_calendars")[0]!;
     const ns = `tools[${JSON.stringify(namespaceOf(w.calendar))}]`;
     const big = "a".repeat(25_000);
 
@@ -774,7 +596,7 @@ integration("what a connection is shown", () => {
       });
     }
 
-    const invocationsBefore = w.helper.invocations.length;
+    const invocationsBefore = w.computer.calls.length;
     const wrongShapes: readonly [string, string, Args][] = [
       ["plugin_call empty array", "plugin_call", { calls: [] }],
       ["plugin_call array missing input", "plugin_call", { calls: [{ path: p1 }] }],
@@ -821,7 +643,7 @@ integration("what a connection is shown", () => {
       expect(held, label).toMatchObject({ error: { code: "invalid_input" } });
       expect(unheld, label).toEqual(held);
     }
-    expect(w.helper.invocations).toHaveLength(invocationsBefore);
+    expect(w.computer.calls).toHaveLength(invocationsBefore);
     expect(await w.waitingRequests()).toEqual([]);
   });
 });

@@ -9,6 +9,7 @@ import {
   guidePosition,
   macAsksHowMuch,
   macPermissionSettingsUrl,
+  onSystemSettingsShown,
   settingsQuestion,
   watchSystemSettings,
   type SystemSettingsView,
@@ -33,7 +34,6 @@ describe("macPermissionSettingsUrl", () => {
             ["screen-recording", "Privacy_ScreenCapture"],
             ["accessibility", "Privacy_Accessibility"],
             ["full-disk-access", "Privacy_AllFiles"],
-            ["messages", "Privacy_AllFiles"],
             ["contacts", "Privacy_Contacts"],
             ["calendars", "Privacy_Calendars"],
             ["reminders", "Privacy_Reminders"],
@@ -45,6 +45,28 @@ describe("macPermissionSettingsUrl", () => {
         ]),
       ),
     );
+  });
+});
+
+describe("onSystemSettingsShown", () => {
+  it("hears System Settings come to the front, and no other app", () => {
+    const shown = vi.fn();
+    const subscribe = vi.fn((_event: string | null, _listener: unknown) => 1);
+    onSystemSettingsShown({ subscribeWorkspaceNotification: subscribe }, shown);
+    const [event, listener] = subscribe.mock.calls[0]!;
+    expect(event).toBe("NSWorkspaceDidActivateApplicationNotification");
+    const activate = (info?: Record<string, unknown>) =>
+      (listener as (event: string, info?: Record<string, unknown>) => void)(event!, info);
+    const app = (bundleId: string) => ({
+      NSWorkspaceApplicationKey: `<NSRunningApplication: 0x11400e91950 (${bundleId} - 412) LSASN:{hi=0x0;lo=0x56056}>`,
+    });
+    activate(app("com.opensteer.opensteer"));
+    activate(app("com.apple.systempreferences.other"));
+    activate({});
+    activate();
+    expect(shown).not.toHaveBeenCalled();
+    activate(app("com.apple.systempreferences"));
+    expect(shown).toHaveBeenCalledOnce();
   });
 });
 

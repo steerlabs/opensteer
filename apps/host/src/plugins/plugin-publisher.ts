@@ -6,6 +6,7 @@ import {
   raisedBeforeEffect,
   type ComputerFolder,
   type DeviceId,
+  type PluginSource,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
@@ -22,8 +23,10 @@ import {
   type PluginPlacedServer,
   type PluginPublisherStanding,
   type PluginStore,
+  type PluginUpstream,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import type { CatalogDocument } from "@opensteer/plugin-engine-catalog/feed";
 import type { PluginChange, PluginCommand } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
@@ -31,24 +34,36 @@ import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
-import type { DefaultPlugin } from "./default-plugins.js";
-import type { SandboxCommit, SandboxFiles } from "./engine-protocol.js";
+import type { SandboxCommit } from "./engine-protocol.js";
 import type { PagesPart } from "./parts/pages-part.js";
 import {
   buildErrorMessage,
   invalidPublication,
-  sandboxSourceFiles,
   type SandboxInstall,
   type SandboxPart,
   type SandboxSource,
 } from "./parts/sandbox-part.js";
-import type { ServerGeneration, ServerPart, StagedServer } from "./parts/server-part.js";
+import type {
+  ServerGeneration,
+  ServerPart,
+  ServerPublishInput,
+  StagedServer,
+} from "./parts/server-part.js";
+import type { CatalogRelease, PluginCatalog } from "./plugin-catalog.js";
+import type { PluginComputer } from "./plugin-computers.js";
 import type { PluginHosting } from "./plugin-hosting.js";
 
 type Publish = Extract<PluginCommand, { type: "plugins.publish" }>;
 type Install = Extract<PluginCommand, { type: "plugins.install" }>;
 type Activate = Extract<PluginCommand, { type: "plugins.version.activate" }>;
 type Remove = Extract<PluginCommand, { type: "plugins.remove" }>;
+type Update = Extract<PluginCommand, { type: "plugins.update" }>;
+/** A signed Mac app from the catalog: `ServerPart` places it without starting anything. */
+type AppServer = Extract<CatalogDocument, { server: unknown }>["server"] & {
+  readonly targetDeviceId: DeviceId;
+  readonly tools: Extract<CatalogDocument, { server: unknown }>["tools"];
+  readonly permissions: readonly string[];
+};
 
 /** Who asked for a change to a plugin, as the door or the person's session admitted it. */
 export interface PublisherContext {
@@ -57,6 +72,8 @@ export interface PublisherContext {
   readonly authority?: CommandAuthority;
   /** The agent whose ask the person approved, and its admission where the change is written. */
   readonly subject?: AuthoritySubject;
+  /** What the person said yes to of the plugin's connection (`PluginBindingRequest`). */
+  readonly compared?: string;
   /**
    * The asker read again in each transaction that writes: an approved ask's admission, or an
    * admitted agent's own standing (a Run's tool grant, a program's binding).
@@ -76,13 +93,6 @@ export function pluginBindingWidening(
     : "none";
 }
 
-/** A sandbox the Home holds itself rather than reads out of Agent home: a default's source. */
-export interface HomeSandbox {
-  readonly files: SandboxFiles["files"];
-  /** The default plugin it installs or updates, which its commit records. */
-  readonly defaultPlugin?: NonNullable<SandboxCommit["defaultPlugin"]>;
-}
-
 export interface PluginPublisherOptions {
   readonly database: Kysely<DatabaseSchema>;
   readonly plugins: PluginStore;
@@ -90,16 +100,25 @@ export interface PluginPublisherOptions {
   readonly sandbox: Pick<SandboxPart, "source" | "install" | "activate" | "remove">;
   readonly server: Pick<
     ServerPart,
-    "stage" | "halt" | "start" | "stop" | "remove" | "deliverDataRemovals"
+    "install" | "halt" | "start" | "stop" | "remove" | "deliverDataRemovals"
   > &
-    Partial<Pick<ServerPart, "assertServerSupported" | "converge" | "online">>;
+    Partial<Pick<ServerPart, "assertServerSupported" | "choose" | "converge" | "online">> & {
+      stage(
+        input: Omit<Parameters<ServerPart["stage"]>[0], "server"> & {
+          readonly server: ServerPublishInput | AppServer;
+        },
+      ): Promise<StagedServer>;
+    };
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
-  /** The plugins this Home ships, which install by their catalog ID once removed. */
-  readonly defaultPlugins?: readonly DefaultPlugin[];
+  readonly catalog: Pick<PluginCatalog, "release">;
+  /** The computers a plugin for these platforms can go on. */
+  readonly computers: (owner: UserId, platforms: readonly string[]) => Promise<PluginComputer[]>;
   /** The hosting computer's Agent home, which a part's source folder is read from. */
   readonly agentHome: () => Promise<ComputerFolder>;
   readonly deviceRunner: (deviceId: DeviceId) => Promise<RunnerId | undefined>;
+  /** A restored Home waits for its owner: a removal it had begun goes on after that. */
+  readonly restorePending?: () => boolean;
   readonly runnerActivity?: (runnerId: RunnerId) => { asleep: boolean; stopped: boolean };
   /** A plugin's version changed or it was removed: its page tickets and bridge streams end. */
   readonly revoked: (pluginId: string) => void;
@@ -122,6 +141,21 @@ const beforeEffect = <T>(work: Promise<T>): Promise<T> =>
   work.catch((error: unknown) => {
     throw error instanceof Error ? raisedBeforeEffect(error) : error;
   });
+
+/** A staged server as its commit takes it. */
+const stagedCommit = ({
+  runnerId,
+  installationId,
+  generation,
+  tools,
+  desiredState,
+}: StagedServer) => ({
+  computerId: runnerId,
+  installationId,
+  generation,
+  tools,
+  ...(desiredState ? { desiredState } : {}),
+});
 
 function selectPageSource(
   requested: Publish["pageSource"],
@@ -159,7 +193,6 @@ export class PluginPublisher {
   async publish(
     context: PublisherContext,
     command: Publish,
-    home?: HomeSandbox,
   ): Promise<{ pluginId: string; version: number }> {
     const { sandbox, pages, server } = command.parts;
     if (server?.kind === "start" && !server.page && !server.mcpPath)
@@ -171,8 +204,7 @@ export class PluginPublisher {
     const { execution, binding, widening, reservation } = await beforeEffect(
       (async () => {
         const execution = await admit(this.#options.database);
-        if (!sandbox && !home && command.pluginId)
-          await this.#keepsSandbox(owner, command.pluginId);
+        if (!sandbox && command.pluginId) await this.#keepsSandbox(owner, command.pluginId);
         // Kept for 0.1.808: refuse an unsupported server target before reserving a draft row or
         // preparing any part.
         if (server) {
@@ -191,9 +223,6 @@ export class PluginPublisher {
           ...(command.pluginId ? { pluginId: command.pluginId } : {}),
           name: command.name,
           ...key,
-          source: home?.defaultPlugin
-            ? { origin: "default", key: home.defaultPlugin.key }
-            : { origin: "files" },
           threadId: execution.threadId,
           runId: execution.runId,
           originConnectionId:
@@ -211,9 +240,7 @@ export class PluginPublisher {
     let staged: StagedServer | undefined;
     let receipt: PluginCommitReceipt;
     try {
-      const source = home
-        ? sandboxSourceFiles(home.files)
-        : sandbox && (await beforeEffect(this.#options.sandbox.source(sandbox.path)));
+      const source = sandbox && (await beforeEffect(this.#options.sandbox.source(sandbox.path)));
       const pageSource = selectPageSource(command.pageSource, [
         ...(source?.page ? (["sandbox"] as const) : []),
         ...(pages ? (["pages"] as const) : []),
@@ -239,22 +266,13 @@ export class PluginPublisher {
         runId: execution.runId,
         pages: stored ?? null,
         server: staged?.descriptor ?? null,
-        ...(staged
-          ? {
-              stagedServer: {
-                computerId: staged.runnerId,
-                installationId: staged.installationId,
-                generation: staged.generation,
-                tools: staged.tools,
-                ...(staged.desiredState ? { desiredState: staged.desiredState } : {}),
-              },
-            }
-          : {}),
+        ...(staged ? { stagedServer: stagedCommit(staged) } : {}),
         binding: binding
           ? {
               originConnectionId: binding.originConnectionId,
               subject: subjectOf(context),
               connection: binding.connection,
+              compared: context.compared,
               widening,
             }
           : {
@@ -263,18 +281,17 @@ export class PluginPublisher {
               widening: "none",
             },
         pageSource,
-        ...(home?.defaultPlugin ? { defaultPlugin: home.defaultPlugin } : {}),
       };
       if (source) {
         const installed = await this.#install(context, command, {
           source: { kind: "files", files: source.files },
-          homeSource: !home,
+          homeSource: true,
           name: command.name,
           commit,
           ...(staged ? { serverTools: staged.tools.map((tool) => tool.name) } : {}),
           readmit: async () => void (await admit(this.#options.database)),
         });
-        if (installed.status !== "installed")
+        if (installed.status === "build-error")
           throw invalidPublication(
             buildErrorMessage(installed.error, "The sandbox did not build.").slice(0, 1_800),
           );
@@ -307,85 +324,231 @@ export class PluginPublisher {
     return this.#published(context, receipt);
   }
 
-  /** A catalog entry, or a sandbox the Home generates around an MCP, OpenAPI or GraphQL address. */
+  /**
+   * A catalog plugin, or a sandbox the Home generates around an MCP, OpenAPI or GraphQL address.
+   * One the Home has goes on another computer from the version it keeps, without the catalog.
+   * `release` is the one to install otherwise, when the caller already has it.
+   */
   async install(
     context: PublisherContext,
     command: Install,
+    release?: CatalogRelease,
   ): Promise<{ pluginId: string } & SandboxInstall> {
-    const { owner } = context;
-    const key = publishKey(context, command);
     const { source } = command;
-    // A default the Home ships installs again by its catalog ID, from the Home's own source.
-    const shipped =
-      source.kind === "catalog"
-        ? this.#options.defaultPlugins?.find((plugin) => plugin.catalogId === source.catalogId)
+    if (source.kind !== "catalog")
+      return this.#add(context, command, {
+        name: source.name,
+        upstream: { origin: source.kind, url: source.url },
+        document: { source: { kind: source.kind, url: source.url, name: source.name } },
+      });
+    const { owner } = context;
+    await beforeEffect(this.#admission(context, command, false)(this.#options.database));
+    const has = (await this.#plugins.fromCatalog(owner)).find(
+      (plugin) => plugin.source.id === source.catalogId,
+    );
+    const placed = has && (await this.#plugins.get(owner, has.id));
+    const platforms = placed?.version?.server?.platforms;
+    if (placed && platforms) {
+      const { id: pluginId } = placed;
+      const deviceId = await this.#computer(owner, placed.name, platforms, command);
+      const { idempotencyKey } = command;
+      await this.#options.server.install({
+        ...serverContext(context, {
+          type: "plugins.server.install",
+          pluginId,
+          deviceId,
+          idempotencyKey,
+        }),
+        pluginId,
+        deviceId,
+      });
+      return { pluginId, status: "installed" };
+    }
+    const listed = release ?? (await this.#options.catalog.release(source.catalogId));
+    const { name } = listed;
+    const deviceId =
+      listed.platforms && (await this.#computer(owner, name, listed.platforms, command));
+    return this.#add(context, command, {
+      name,
+      release: listed,
+      document: await listed.document(),
+      ...(deviceId ? { deviceId } : {}),
+    });
+  }
+
+  /**
+   * The catalog's document as a plugin's next version, on the engine app and the computers it has.
+   * `automatic` leaves alone a version somebody made or went back to, and an account the new
+   * version would need linked again.
+   */
+  async update(
+    context: PublisherContext,
+    command: Update,
+    release: CatalogRelease,
+    automatic: boolean,
+  ): Promise<{ version: number } | Exclude<SandboxInstall, { status: "installed" }>> {
+    const document = await release.document();
+    const [placement] =
+      (await this.#plugins.get(context.owner, command.pluginId))?.installations ?? [];
+    const result = await this.#add(context, command, {
+      name: release.name,
+      release,
+      document,
+      ...(automatic ? { automatic: true } : {}),
+      ...(placement?.deviceId ? { deviceId: placement.deviceId } : {}),
+    });
+    return result.status === "installed" ? { version: result.version } : result;
+  }
+
+  /** Where a plugin that runs on a computer goes: the one asked for, or the only one it can. */
+  async #computer(
+    owner: UserId,
+    name: string,
+    platforms: readonly string[],
+    { deviceId }: Install,
+  ): Promise<DeviceId> {
+    const computers = await this.#options.computers(owner, platforms);
+    const chosen = deviceId
+      ? computers.find((computer) => computer.deviceId === deviceId)
+      : computers.length === 1
+        ? computers[0]
         : undefined;
-    // The engine names a catalog plugin when it reads the entry; the commit writes that name.
-    const name = shipped?.name ?? (source.kind === "catalog" ? source.catalogId : source.name);
+    if (chosen) return chosen.deviceId;
+    throw invalidPublication(
+      computers.length === 0
+        ? `${name} runs on a Mac, and no Mac is connected to this Home.`
+        : `Choose the Mac ${name} goes on (deviceId): ${computers
+            .map((computer) => `${computer.name} is ${computer.deviceId}`)
+            .join(", ")}.`,
+    );
+  }
+
+  /** One document that needs nothing from Agent home, onto a new plugin or as the next version. */
+  async #add(
+    context: PublisherContext,
+    command: Install | Update,
+    input: {
+      readonly name: string;
+      readonly document:
+        | { readonly source: SandboxSource }
+        | Pick<Extract<CatalogDocument, { files: unknown }>, "files">
+        | Omit<Extract<CatalogDocument, { server: unknown }>, "package">;
+      readonly release?: CatalogRelease;
+      /** Where a document that is not the catalog's comes from. */
+      readonly upstream?: Exclude<PluginSource, { origin: "catalog" }>;
+      readonly deviceId?: DeviceId;
+      readonly automatic?: true;
+    },
+  ): Promise<
+    | { pluginId: string; version: number; status: "installed"; warnings?: readonly string[] }
+    | ({ pluginId: string } & Exclude<SandboxInstall, { status: "installed" }>)
+  > {
+    const { owner } = context;
+    const { release, document, automatic } = input;
+    const key = publishKey(context, command);
     const admit = this.#admission(context, command, false);
     const execution = await beforeEffect(admit(this.#options.database));
+    const upstream: PluginUpstream | undefined = release && {
+      id: release.id,
+      digest: release.digest,
+      ...(release.default ? { default: true } : {}),
+      ...(automatic ? {} : { asked: true }),
+    };
     const reservation = await beforeEffect(
-      (async () => {
-        if (shipped && (await this.#plugins.installedDefaults(owner)).has(shipped.key))
-          throw new OpensteerError({
-            code: "conflict",
-            message: `${shipped.name} is already installed.`,
-          });
-        return this.#plugins.reserve({
-          ownerId: owner,
-          name,
-          ...key,
-          originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
-          source: shipped
-            ? { origin: "default", key: shipped.key }
-            : source.kind === "catalog"
-              ? { origin: "catalog", catalogId: source.catalogId }
-              : { origin: source.kind, url: source.url },
-          admit: async (tx) => void (await admit(tx)),
-        });
-      })(),
+      this.#plugins.reserve({
+        ownerId: owner,
+        ...(command.type === "plugins.update" ? { pluginId: command.pluginId } : {}),
+        name: input.name,
+        ...key,
+        originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
+        ...(release
+          ? {
+              source: {
+                origin: "catalog" as const,
+                id: release.id,
+                installed: { version: 1, digest: release.digest },
+              },
+            }
+          : input.upstream
+            ? { source: input.upstream }
+            : {}),
+        admit: async (tx) => void (await admit(tx)),
+      }),
     );
-    if (reservation.kind === "replay")
-      return { pluginId: reservation.receipt.pluginId, status: "installed" };
+    const settled = async (receipt: PluginCommitReceipt) => ({
+      ...(await this.#published(context, receipt)),
+      status: "installed" as const,
+    });
+    if (reservation.kind === "replay") return settled(reservation.receipt);
     const { pluginId, nextVersion } = reservation;
+    // Its author is recorded with the version: catalog code is reviewed upstream, and a wrapper
+    // around an address is generated code nobody reviewed.
+    const commit = {
+      ownerId: owner,
+      pluginId,
+      nextVersion,
+      ...key,
+      name: input.name,
+      ...(release ? { description: release.description } : {}),
+      ...(upstream ? { upstream } : {}),
+      binding: {
+        originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
+        subject: subjectOf(context),
+        widening: "none" as const,
+      },
+    };
+    let staged: StagedServer | undefined;
     try {
-      const installed = await this.#install(context, command, {
-        source: shipped
-          ? { kind: "files", files: shipped.files }
-          : source.kind === "catalog"
-            ? { kind: "catalog", id: source.catalogId }
-            : { kind: source.kind, url: source.url, name: source.name },
-        homeSource: false,
-        ...(shipped ? { name } : {}),
-        // Its author is recorded with the version: catalog code is reviewed upstream, and a
-        // wrapper around an address is generated code nobody reviewed.
-        commit: {
-          ownerId: owner,
+      if ("server" in document) {
+        if (!input.deviceId)
+          throw invalidPublication(`${input.name} is on no computer. Install it on one first.`);
+        staged = await this.#options.server.stage({
+          ...serverContext(context, command),
           pluginId,
-          nextVersion,
-          ...key,
-          name,
-          binding: {
-            originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
-            subject: subjectOf(context),
-            widening: "none",
+          version: nextVersion,
+          server: {
+            ...document.server,
+            targetDeviceId: input.deviceId,
+            tools: document.tools,
+            permissions: release?.permissions ?? [],
           },
-          ...(shipped ? { defaultPlugin: { key: shipped.key, digest: shipped.digest } } : {}),
-        },
+        });
+        const placed = staged;
+        return await settled(
+          await commitPersonalMutation(this.#options.database, (tx) =>
+            this.#plugins.commitVersion(tx, {
+              ...commit,
+              author: "catalog",
+              sandbox: null,
+              pageSource: null,
+              server: placed.descriptor,
+              stagedServer: stagedCommit(placed),
+              admit: async (inner) => void (await admit(inner)),
+            }),
+          ),
+        );
+      }
+      const installed = await this.#install(context, command, {
+        source: "source" in document ? document.source : { kind: "files", files: document.files },
+        homeSource: false,
+        name: input.name,
+        commit,
+        ...(release ? { author: "catalog" } : {}),
+        ...(automatic ? { keepsAccounts: true } : {}),
         readmit: async () => void (await admit(this.#options.database)),
       });
       if (installed.status !== "installed") {
         await this.#abandon(owner, pluginId);
         return { pluginId, ...installed };
       }
-      this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-      return { pluginId, ...installed };
+      return { ...installed, ...(await settled(await this.#committed(owner, key))) };
     } catch (error) {
-      if (await this.#landed(owner, key)) {
-        this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
-        return { pluginId, status: "installed" };
+      let landed = await this.#landed(owner, key);
+      if (!landed) {
+        await this.#abandon(owner, pluginId, staged);
+        if (staged) landed = await this.#landed(owner, key);
       }
-      await this.#abandon(owner, pluginId);
+      if (landed) return settled(landed);
       throw error;
     }
   }
@@ -410,7 +573,15 @@ export class PluginPublisher {
         return { current, target: target.version };
       })(),
     );
-    if (target.version === current.version!.version) return;
+    const app = target.server?.kind === "app";
+    const onMacs = () => {
+      if (app)
+        void this.#options.server
+          .choose?.(owner, pluginId, target.version)
+          .catch(this.#options.onError);
+    };
+    // Chosen already, it is tried again on a Mac that could not take it.
+    if (target.version === current.version!.version) return onMacs();
     if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
     // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
     // before stopping a waiting server or committing the version switch.
@@ -430,10 +601,11 @@ export class PluginPublisher {
           throw error instanceof Error ? raisedBeforeEffect(error) : error;
         }
       }
+    // Each Mac goes on with the app it has until it has the target's.
     const running = current.installations.filter(
       (i) => i.desiredState === "running" && this.#options.server.online?.(i.computerId) !== false,
     );
-    const sameServer = isDeepStrictEqual(current.version!.server, target.server);
+    const sameServer = app || isDeepStrictEqual(current.version!.server, target.server);
     // The running program is not the target version's: it stops, with evidence, before the switch.
     const stopped: string[] = [];
     const start = async () => {
@@ -459,6 +631,7 @@ export class PluginPublisher {
           pluginId,
           deploymentId: target.sandbox.deploymentId,
           expectedVersion: current.version!.version,
+          publisher: standing(context, command, false),
           readmit: async () => void (await admit(this.#options.database)),
         });
       else
@@ -483,6 +656,7 @@ export class PluginPublisher {
     this.#options.revoked(pluginId);
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
     if (target.server) await start();
+    onMacs();
   }
 
   /**
@@ -533,6 +707,19 @@ export class PluginPublisher {
   }
 
   /**
+   * Finishes the removals a stopped Host left. A server not confirmed stopped, or a cloud copy not
+   * confirmed gone, keeps its plugin hidden for the next sweep, and says why.
+   */
+  async finishRemovals(owner: UserId): Promise<void> {
+    for (const pluginId of await this.#plugins.deleting(owner))
+      await this.#removeHidden({
+        owner,
+        pluginId,
+        command: { type: "plugins.remove", pluginId, idempotencyKey: `sweep:${pluginId}` },
+      }).catch(this.#options.onError);
+  }
+
+  /**
    * Finishes what a stopped Host left: a new plugin whose publish never committed (skipped while
    * an attempt of its server is open), and a removal whose row was still waiting, by the steps a
    * removal takes. Then deletes page files no version references.
@@ -543,14 +730,7 @@ export class PluginPublisher {
       await this.#plugins.reconcileCards(owner).catch(this.#options.onError);
       for (const pluginId of await this.#plugins.drafts(owner))
         await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
-      // A server not confirmed stopped, or a cloud copy not confirmed gone, keeps its plugin
-      // hidden for the next sweep, and says why.
-      for (const pluginId of await this.#plugins.deleting(owner))
-        await this.#removeHidden({
-          owner,
-          pluginId,
-          command: { type: "plugins.remove", pluginId, idempotencyKey: `sweep:${pluginId}` },
-        }).catch(this.#options.onError);
+      if (!this.#options.restorePending?.()) await this.finishRemovals(owner);
     }
     const referenced = () => this.#plugins.referencedDigests();
     await this.#options.pages.collectGarbage(
@@ -573,7 +753,7 @@ export class PluginPublisher {
   /** The engine builds the source and commits `commit` in its deploy transaction. */
   #install(
     context: PublisherContext,
-    command: Publish | Install,
+    command: Publish | Install | Update,
     input: {
       readonly source: SandboxSource;
       /** Whether the source was read out of Agent home. */
@@ -581,6 +761,8 @@ export class PluginPublisher {
       readonly name?: string;
       readonly commit: SandboxCommit;
       readonly serverTools?: readonly string[];
+      readonly author?: "catalog";
+      readonly keepsAccounts?: true;
       readonly readmit: () => Promise<void>;
     },
   ) {
@@ -693,7 +875,7 @@ function subjectOf(context: PublisherContext): AuthoritySubject {
  * to that exact command: another under it is an idempotency conflict, never answered as this one.
  */
 type PublishKey = ReturnType<typeof publishKey>;
-function publishKey(context: PublisherContext, command: Publish | Install) {
+function publishKey(context: PublisherContext, command: Publish | Install | Update) {
   return {
     callerKey: context.authority?.caller.key ?? `person:${context.owner}`,
     publishKey: command.idempotencyKey,

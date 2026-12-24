@@ -1,9 +1,9 @@
 import { DeviceIdSchema } from "@opensteer/core";
 import { createId, TabIdSchema, WindowIdSchema, type Tab } from "@opensteer/core";
-import type { IntegrationConnectionSummary } from "@opensteer/integration-core/models";
 import { describe, expect, it, vi } from "vitest";
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
 import type { NativeTargetAcquiredHandler, TabServicePort } from "../../tabs/ports.js";
+import { rulebook, thingSubject } from "../../mcp/device-things.test-support.js";
 import { bindNativeTab, type NativeTabBindingOptions } from "./native-tab-binding.js";
 import { NativeTabTargets } from "../native-tab-targets.js";
 
@@ -40,11 +40,8 @@ const tab: Tab = {
   createdAt: "2026-11-15T00:00:00Z",
   updatedAt: "2026-11-15T00:00:00Z",
 };
-const connection = {
-  id: "connection",
-  definitionId: "macos-app",
-  computer: { runnerId: computerId, app, blockedAt: null },
-} as unknown as IntegrationConnectionSummary;
+const notesOn = (deviceId: string) => thingSubject({ deviceId, thing: app, rule: "allow" });
+const notes = notesOn(computerId);
 
 describe("native tab binding", () => {
   it("returns a visible target's blocker before binding and keeps authorization masking", async () => {
@@ -54,13 +51,12 @@ describe("native tab binding", () => {
       next: 'Use access_request {"ask":{"kind":"phone","computerId":"rnr_pixel","access":"read-write"},"reason":"Check calendar"}.',
     };
     const options: NativeTabBindingOptions = {
-      selfDeviceId: async (id) => DeviceIdSchema.parse(id),
       tabs: {
         get: async () => ({ ...tab, kind: "phone" }) as Tab,
         authorizeBind: async () => undefined,
       },
       lookup: async () => ({ kind: "phone", computerId, tabGeneration: 1 }),
-      connections: async () => [],
+      thing: async () => null,
       blocked: async () => blocked,
       bind: vi.fn(),
     };
@@ -97,22 +93,21 @@ describe("native tab binding", () => {
       },
     );
     const options = {
-      selfDeviceId: async (id: unknown) => DeviceIdSchema.parse(id),
       tabs,
       lookup: async () => ({ kind: "window" as const, computerId, windowId, app, tabGeneration }),
-      connections: async () => [connection],
+      thing: async (): Promise<typeof notes | null> => notes,
       bind,
     };
     expect((await bindNativeTab(options, claims, tabId)).value).toEqual({
       kind: "window",
-      connectionId: "connection",
+      thingId: notes.id,
       tabId,
       window: { windowId, title: "Note", ref: "ref" },
     });
     expect(bind).toHaveBeenCalledOnce();
-    options.connections = async () => {
+    options.thing = async () => {
       tabGeneration++;
-      return [connection];
+      return notes;
     };
     await expect(bindNativeTab(options, claims, tabId)).rejects.toThrow("changed while binding");
     expect(bind).toHaveBeenCalledOnce();
@@ -138,7 +133,7 @@ describe("native tab binding", () => {
     const onWindowStateChanged = vi.fn();
     const targets = new NativeTabTargets({
       views,
-      connections: async () => [connection],
+      rules: async () => rulebook([notes]),
       owns: async () => true,
       connected: () => true,
       queryWindow,
@@ -241,7 +236,7 @@ describe("native tab binding", () => {
         openForTab: vi.fn(),
         closeTabViews: async () => undefined,
       },
-      connections: async () => (approved ? [connection] : []),
+      rules: async () => rulebook(approved ? [notes] : []),
       owns: async () => true,
       connected: () => true,
       queryWindow,
@@ -321,7 +316,7 @@ describe("native tab binding", () => {
         openForTab: vi.fn(),
         closeTabViews: async () => undefined,
       },
-      connections: async () => [connection],
+      rules: async () => rulebook([notes]),
       owns: async () => true,
       connected: () => true,
       queryWindow,
@@ -373,7 +368,12 @@ describe("native tab binding", () => {
 it.each(["paused", "protected"] as const)(
   "projects a phone's %s view refusal until a live view is ready",
   async (reason) => {
-    const phoneConnection = { ...connection, definitionId: "android-phone" };
+    const screen = thingSubject({
+      deviceId: computerId,
+      platform: "android",
+      thing: "screen",
+      rule: "allow",
+    });
     let ready = false;
     const view = {
       target: { kind: "phone", display: "main" },
@@ -387,7 +387,7 @@ it.each(["paused", "protected"] as const)(
         openForTab: vi.fn(),
         closeTabViews: async () => {},
       },
-      connections: async () => [phoneConnection],
+      rules: async () => rulebook([screen]),
       owns: async () => true,
       connected: () => true,
       queryWindow: vi.fn(),
@@ -404,7 +404,7 @@ it.each(["paused", "protected"] as const)(
 );
 
 describe("NativeTabTargets.windowStates batching and observed cache bounding", () => {
-  it("batches owns, connections, and views.list once per computer across multiple window tabs", async () => {
+  it("batches owns, rules, and views.list once per computer across multiple window tabs", async () => {
     const computerA = createId("runner");
     const computerB = createId("runner");
     const winA1 = WindowIdSchema.parse("win_00000000-0000-4000-8000-000000000011");
@@ -413,18 +413,8 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
     const tabA1 = TabIdSchema.parse("tab_batch_a1");
     const tabA2 = TabIdSchema.parse("tab_batch_a2");
     const tabB1 = TabIdSchema.parse("tab_batch_b1");
-    const connA = {
-      id: "conn-a",
-      definitionId: "macos-app",
-      computer: { runnerId: computerA, app, blockedAt: null },
-    } as unknown as IntegrationConnectionSummary;
-    const connB = {
-      id: "conn-b",
-      definitionId: "macos-app",
-      computer: { runnerId: computerB, app, blockedAt: null },
-    } as unknown as IntegrationConnectionSummary;
     const owns = vi.fn(async () => true);
-    const connections = vi.fn(async () => [connA, connB]);
+    const rules = vi.fn(async () => rulebook([notesOn(computerA), notesOn(computerB)]));
     const listViews = vi.fn(async (_owner: unknown, targetComputer: unknown) =>
       targetComputer === computerA
         ? [
@@ -450,7 +440,7 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
         openForTab: vi.fn(),
         closeTabViews: vi.fn(async () => undefined),
       },
-      connections,
+      rules,
       owns,
       connected: (id) => id === computerA,
       queryWindow,
@@ -465,7 +455,7 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
     ]);
 
     expect(owns).toHaveBeenCalledTimes(2);
-    expect(connections).toHaveBeenCalledTimes(1);
+    expect(rules).toHaveBeenCalledTimes(1);
     expect(listViews).toHaveBeenCalledTimes(1);
     expect(listViews).toHaveBeenCalledWith(ownerId, computerA);
     expect(states.get(tabA1)).toEqual({ state: "open", usedBy: [] });
@@ -489,7 +479,7 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
         openForTab: vi.fn(),
         closeTabViews: async () => undefined,
       },
-      connections: async () => [connection],
+      rules: async () => rulebook([notes]),
       owns: async () => true,
       connected: () => true,
       queryWindow,
@@ -560,7 +550,7 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
         openForTab: vi.fn(),
         closeTabViews: async () => undefined,
       },
-      connections: async () => [connection],
+      rules: async () => rulebook([notes]),
       owns: async () => true,
       connected: () => true,
       queryWindow,
@@ -657,7 +647,7 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
         openForTab: vi.fn(),
         closeTabViews: async () => undefined,
       },
-      connections: async () => [connection],
+      rules: async () => rulebook([notes]),
       owns: async () => true,
       connected: () => true,
       queryWindow,
@@ -708,7 +698,7 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
         openForTab: vi.fn(),
         closeTabViews: async () => undefined,
       },
-      connections: async () => [connection],
+      rules: async () => rulebook([notes]),
       owns: async () => true,
       connected: () => true,
       queryWindow,
@@ -752,16 +742,6 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
     const churnB = Array.from({ length: 6 }, (_, i) =>
       WindowIdSchema.parse(`win_00000000-0000-4000-8000-00000000061${i}`),
     );
-    const connA = {
-      id: "conn-a",
-      definitionId: "macos-app",
-      computer: { runnerId: computerA, app, blockedAt: null },
-    } as unknown as IntegrationConnectionSummary;
-    const connB = {
-      id: "conn-b",
-      definitionId: "macos-app",
-      computer: { runnerId: computerB, app, blockedAt: null },
-    } as unknown as IntegrationConnectionSummary;
     const staleProbe = Promise.withResolvers<{
       windowId: string | null;
       app: typeof app | null;
@@ -781,7 +761,7 @@ describe("NativeTabTargets.windowStates batching and observed cache bounding", (
         openForTab: vi.fn(),
         closeTabViews: async () => undefined,
       },
-      connections: async () => [connA, connB],
+      rules: async () => rulebook([notesOn(computerA), notesOn(computerB)]),
       owns: async () => true,
       connected: () => true,
       queryWindow,

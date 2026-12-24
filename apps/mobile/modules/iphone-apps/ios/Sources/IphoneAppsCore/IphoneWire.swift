@@ -210,30 +210,9 @@ public enum IphoneWire {
     fence.fields.merging(["type": "runner.auxiliary.heartbeat", "sentAt": sentAt]) { _, new in new }
   }
 
-  public static func status(_ fence: AuxiliaryFence, permissions: [String: IphonePermission], locationAccuracy: String? = nil) -> [String: Any] {
-    let apps: [[String: Any]] = PluginRules.apps.map { app in
-      let state = PluginRules.permissionStatus(permissions[app] ?? .notDetermined, app: app)
-      let detail = app == "iphone-location" && state.ready && locationAccuracy == "approximate"
-        ? "Approximate location only (Precise Location is off in iPhone Settings)." : state.detail
-      let partial = PluginRules.partialAccess(permissions[app] ?? .notDetermined, app: app)
-      let operations: [[String: Any]] = PluginRules.operations(app).map(\.name).sorted().map { operation in
-        var entry: [String: Any] = ["operation": operation, "state": state.ready ? "ready" : "permission-required",
-         "detail": detail ?? NSNull(), "remedy": state.remedy ?? NSNull()]
-        // Sent only when iOS shares less than all of the app, so the Home can say so truthfully.
-        if let partial { entry["access"] = partial }
-        return entry
-      }
-      return ["definitionId": app, "operations": operations]
-    }
-    return fence.fields.merging(["type": "runner.integrations.status", "apps": apps]) { _, new in new }
-  }
-
-  /// What a Home from before `builtin-plugins-v1` gets for `host.integrations.invoke`: these
-  /// plugins are reached only through MCP, which that Home does not speak.
-  public static func invokeRefused(_ fence: AuxiliaryFence, requestId: String) -> [String: Any] {
-    fence.fields.merging(["type": "runner.integrations.result", "requestId": requestId,
-      "result": ["kind": "error", "code": "unsupported",
-        "message": "Update Opensteer on your main computer."]]) { _, new in new }
+  /// What iOS lets Opensteer use here now, for the Home to keep as this device's facts.
+  public static func deviceFacts(_ fence: PrimaryFence, permissions: [String: String]) -> [String: Any] {
+    fence.fields.merging(["type": "runner.device.facts", "facts": ["permissions": permissions]]) { _, new in new }
   }
 
   public static func mcpOpen(_ frame: [String: Any], expected: AuxiliaryFence) throws -> IphoneMcpOpen {

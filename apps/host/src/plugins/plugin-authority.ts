@@ -1,5 +1,11 @@
+import {
+  deviceFeatureProvider,
+  deviceFeatureProviderId,
+  isLocalProviderId,
+} from "./provider-names.js";
+import type { HostProviders } from "./host-providers.js";
 import { serverProvider } from "./server-provider.js";
-import type { AccessAsk } from "../access/access-ask.js";
+import { accessRefused, type AccessAsk } from "../access/access-ask.js";
 // Check current authority at admission and again at handover after a long wait.
 // Setting changes never wait on plugin work. Work already handed over may finish.
 
@@ -12,13 +18,20 @@ import {
   OpensteerError,
   AppIdSchema,
   agentGrantAccess,
+  givenResources,
+  deviceThingId,
   allTools,
   decideAccess,
+  parseDeviceThingId,
+  toolScopeOf,
+  type BlockedCall,
+  type RuledTool,
+  type ToolScope,
   type PluginAccountAccess,
   type AccessRule,
   intersectAccountAccess,
   type AgentGrant,
-  type AgentGrantPluginTarget,
+  type AgentGrantTarget,
   type UserId,
   type ThreadId,
   type ThreadAccessMode,
@@ -28,7 +41,9 @@ import {
 import {
   executionDate,
   effectivePluginRule,
-  installationRule,
+  decideInstallation,
+  defaultPluginRules,
+  grantedInstallation,
   type PluginInstallation,
   coveredPluginServers,
   runnerTransportGrantAccess,
@@ -57,6 +72,7 @@ import {
   pluginComputerStoppedReason,
   pluginTargetUnavailableReason,
   type PluginAuthorization,
+  type PluginAuthorizationResult,
   type PluginCaller,
 } from "./engine-protocol.js";
 
@@ -89,22 +105,30 @@ export function pluginAccountLimits(
     limits.set(id, allowed);
     if (ask.length) askAccounts.set(id, ask);
   }
+  // The plugin's scope and the installation's stay apart: a name chosen in one may be a write the
+  // other refuses, and only the tool itself says which.
+  const installedTools = new Map<string, ToolScope>();
   for (const { id, alias, installation } of aliases) {
-    const rule = rules.get(id);
-    if (installation)
-      rules.set(
+    const rule = rules.get(id) ?? { decision: "allow" as const, tools: allTools };
+    if (installation) {
+      const { answer: decision } = decideInstallation(rule, installation, { given: allTools });
+      rules.set(alias, { decision, tools: rule.tools });
+      installedTools.set(
         alias,
-        installationRule(rule ?? { decision: "allow", tools: allTools }, installation),
+        toolScopeOf(installation.accessLevel ?? "read-write", installation.accessTools),
       );
-    else if (rule && !rules.has(alias)) rules.set(alias, rule);
+    } else if (rules.has(id) && !rules.has(alias)) rules.set(alias, rule);
   }
   if (grant?.scope === "selected") {
     for (const resource of grant.resources) {
+      if (resource.kind === "device-thing" && !resource.app && resource.tools)
+        given.set(
+          deviceFeatureProviderId(deviceThingId(resource.deviceId, resource.thing)),
+          resource.tools,
+        );
       if (resource.kind !== "plugin") continue;
-      const id =
-        resource.target.kind === "installed"
-          ? resource.target.pluginId
-          : `app_device_${resource.target.integrationConnectionId}`;
+      if (resource.target.deviceId) continue;
+      const id = resource.target.pluginId;
       if (resource.tools) given.set(id, resource.tools);
       if (resource.accounts) {
         limits.set(id, intersectAccountAccess(limits.get(id), resource.accounts)!);
@@ -115,10 +139,23 @@ export function pluginAccountLimits(
     for (const server of coveredPluginServers(grant))
       if (server.tools) given.set(`app_server_${server.transportId}`, server.tools);
   }
+  // What asks first is listed too, and listing it runs the plugin's code with that account. The
+  // catalog's code is reviewed. An agent can publish or activate its own version without the person
+  // having said yes to that account, so a version an agent wrote is listed without it.
+  const listed = new Map<string, PluginAccountAccess>();
+  for (const { pluginId: id, author } of settings) {
+    const allowed = limits.get(id) ?? [];
+    const ask = askAccounts.get(id) ?? [];
+    const usable = allowed.some(({ tools }) => tools?.length !== 0);
+    const asks = ask.length > 0 || (rules.get(id)?.decision === "ask" && !usable);
+    if (asks && author === "catalog") listed.set(id, [...allowed, ...ask]);
+  }
   return {
     ...(limits.size ? { accountAccess: Object.fromEntries(limits) } : {}),
     ...(askAccounts.size ? { askAccounts: Object.fromEntries(askAccounts) } : {}),
+    ...(listed.size ? { listedAccounts: Object.fromEntries(listed) } : {}),
     ...(rules.size ? { rules: Object.fromEntries(rules) } : {}),
+    ...(installedTools.size ? { installedTools: Object.fromEntries(installedTools) } : {}),
     ...(given.size ? { givenTools: Object.fromEntries(given) } : {}),
   };
 }
@@ -129,9 +166,14 @@ function missingAuthority(error: unknown) {
   throw error;
 }
 
+/** An account the caller named that is not its to use has no setting to tell it of. */
+function missingAccount(error: unknown) {
+  if (error instanceof OpensteerError && ["bad_request", "not_found"].includes(error.code))
+    return null;
+  throw error;
+}
+
 const discovery = new Set([
-  "catalogList",
-  "catalogDetail",
   "resourcesRead",
   "list",
   "search",
@@ -197,6 +239,8 @@ export interface PluginDirectScope {
   signal?: AbortSignal;
   readonly plugin: string;
   readonly version: string;
+  /** Of a local plugin, which may be updated meanwhile: each tool it was admitted with. */
+  readonly tools?: Readonly<Record<string, string>> | undefined;
   readonly write: boolean;
   /** A program's calls, each its own listing: what is lent is read again for each. */
   readonly program?: boolean;
@@ -227,6 +271,13 @@ export interface PluginInvocationAuthority {
   readonly accessMode: ThreadAccessMode;
   readonly write: boolean;
 }
+/** How an owner's call was made, which every call its code makes in turn keeps. */
+export interface OwnCall {
+  /** By a schedule, a webhook, a workflow or a surface that reads by itself: nobody acts. */
+  readonly unattended: boolean;
+  /** For a surface that only reads, so nothing under it may change anything. */
+  readonly readOnly: boolean;
+}
 const invocationMissing = () => hiddenTarget(commandNotFoundMessage, "not_found");
 
 export class PluginAuthority {
@@ -241,6 +292,7 @@ export class PluginAuthority {
       version: string;
       toolDepth: number;
       principal?: PluginInvocationAuthority;
+      own: OwnCall;
     }
   >();
   readonly options: {
@@ -249,6 +301,8 @@ export class PluginAuthority {
     owner: () => Promise<UserId>;
     beforeAuthorize?: () => Promise<void>;
     access?: () => AccessAsk;
+    /** The installed tool a path names, whatever the person's setting says of it. */
+    named?: HostProviders["named"];
     computerStopped?: () => boolean;
   };
   constructor(options: PluginAuthority["options"]) {
@@ -319,13 +373,15 @@ export class PluginAuthority {
     owner: UserId,
     pluginId: string,
     version: string,
-    principal?: PluginInvocationAuthority,
+    principal: PluginInvocationAuthority | undefined,
+    own: OwnCall,
   ) {
     this.#ownerCalls.set(id, {
       owner,
       pluginId,
       version,
       toolDepth: this.#toolDepth.getStore() ?? 0,
+      own,
       ...(principal ? { principal } : {}),
     });
   }
@@ -346,6 +402,21 @@ export class PluginAuthority {
         message: "This plugin's tool calls are nested too deeply.",
       });
     return this.#toolDepth.run(depth + 1, run);
+  }
+
+  /**
+   * How the owner's call an invocation serves was made. One that serves none is a webhook's, a
+   * schedule's or a workflow's: only the person's own call is attended.
+   */
+  ownCall(source: {
+    readonly execution?: Pick<PluginExecutionRecord, "id">;
+    readonly executionId?: string;
+  }): OwnCall {
+    const id = source.execution?.id ?? source.executionId;
+    const call = id === undefined ? undefined : this.#ownerCalls.get(id);
+    // An owner's call that is over says no more how it was made, so nothing more runs under it.
+    if (!call && id?.startsWith("owner:")) throw invocationMissing();
+    return call?.own ?? { unattended: true, readOnly: false };
   }
 
   /** The caller a sandbox invocation already runs under. An own call inherits its parent's cut. */
@@ -413,6 +484,8 @@ export class PluginAuthority {
     database: Db = this.options.store.database,
     signal?: AbortSignal,
     tool?: string,
+    /** The server part's installation whose tool this is; without it, the sandbox's own. */
+    installation?: PluginInstallation,
   ): Promise<AgentGrant | undefined> {
     if ((write && !principal.write) || this.options.computerStopped?.()) throw invocationMissing();
     if (database.isTransaction && principal.connectionId) {
@@ -423,7 +496,7 @@ export class PluginAuthority {
         .forShare()
         .executeTakeFirst();
     }
-    if (!(await pluginOn(database, owner, plugin))) throw invocationMissing();
+    if (!installation && !(await pluginOn(database, owner, plugin))) throw invocationMissing();
     const { origin } = principal;
     if (origin.kind !== "workflow") {
       const running = await database
@@ -445,7 +518,14 @@ export class PluginAuthority {
           );
     const access =
       current &&
-      authorizeTarget(current, { kind: "plugin", target: { kind: "installed", pluginId: plugin } });
+      authorizeTarget(current, {
+        kind: "plugin",
+        target: {
+          kind: "installed",
+          pluginId: plugin,
+          ...(installation?.deviceId ? { deviceId: installation.deviceId } : {}),
+        },
+      });
     if (
       !current ||
       !access ||
@@ -460,19 +540,26 @@ export class PluginAuthority {
         throw invocationMissing();
     }
     if (tool) {
-      const limits = pluginAccountLimits(
-        await new PluginAgentStore(database).settings(owner),
+      const { answer } = await this.unattendedTool(
+        owner,
+        plugin,
+        { name: tool, readOnly: !write },
+        installation,
         current.agentConnection?.grant,
+        database,
       );
-      if (
-        pluginDecision({ allowed: true, ...limits }, plugin, { name: tool, readOnly: !write })
-          .answer !== "allow"
-      )
-        throw invocationMissing();
+      if (answer !== "allow") throw invocationMissing();
     }
     if (origin.kind === "execution") {
       const permission = await this.authorize(
-        { ...principal.context, operation: "call", plugin, execution: origin.id, write, tool },
+        {
+          ...principal.context,
+          operation: "call",
+          plugin,
+          execution: origin.id,
+          write,
+          ...(installation ? {} : { tool }),
+        },
         signal,
         database.isTransaction ? (database as Transaction<DatabaseSchema>) : undefined,
       );
@@ -480,6 +567,39 @@ export class PluginAuthority {
     }
     signal?.throwIfAborted();
     return current.agentConnection?.grant;
+  }
+  /**
+   * May work nobody is watching (a schedule, a webhook, a workflow, a surface that reads by itself)
+   * use this tool of a plugin? Only Allow lets it: nobody is there to be asked. A server's tool is
+   * decided where it is installed, and a sandbox's accounts are checked again at dispatch.
+   */
+  async unattendedTool(
+    owner: UserId,
+    plugin: string,
+    tool: RuledTool,
+    installation?: PluginInstallation,
+    grant?: AgentGrant,
+    database: Db = this.options.store.database,
+  ): Promise<ReturnType<typeof pluginDecision>> {
+    const settings = await new PluginAgentStore(database).settings(owner, plugin);
+    if (!installation)
+      return pluginDecision(
+        { allowed: true, ...pluginAccountLimits(settings, grant) },
+        plugin,
+        tool,
+      );
+    return decideInstallation(
+      settings.find((row) => row.pluginId === plugin) ?? defaultPluginRules,
+      installation,
+      {
+        given: grantedInstallation(grant, installation.installationId, tool),
+        tool,
+        unattended: true,
+      },
+    );
+  }
+  ownerCallLive(id: string) {
+    return this.#ownerCalls.has(id);
   }
   endOwnerCall(id: string) {
     this.#ownerCalls.delete(id);
@@ -539,15 +659,15 @@ export class PluginAuthority {
     if (grant.scope === "everything") return null;
     return {
       grant,
-      // It may read the grant itself: it only narrows which apps the engine may list. A device
-      // app is shown only as a provider, and providers are what the one rule lends (lentNow).
+      // It may read the grant itself: it only narrows which apps the engine may list. A phone's
+      // feature is shown only as a provider, and providers are what the one rule lends.
       visible: [
-        ...grant.resources.flatMap((resource) => {
-          if (resource.kind !== "plugin") return [];
-          if (resource.target.kind === "installed") return [resource.target.pluginId];
-          if (resource.target.kind === "device-account")
-            return [`app_device_${resource.target.integrationConnectionId}`];
-          return [];
+        ...givenResources(grant).flatMap((resource) => {
+          if (resource.kind === "plugin")
+            return resource.target.deviceId ? [] : [resource.target.pluginId];
+          return resource.kind === "device-thing" && !resource.app && resource.thing !== "screen"
+            ? [deviceFeatureProviderId(deviceThingId(resource.deviceId, resource.thing))]
+            : [];
         }),
         ...coveredPluginServers(grant).map(({ transportId }) => `app_server_${transportId}`),
       ],
@@ -555,20 +675,20 @@ export class PluginAuthority {
         return pluginAccess(grant, plugin);
       },
       /** The person's switch (Off or All) on each plugin, cut to what the grant holds. */
-      async grants(settings: Readonly<Record<string, "all" | "off">>) {
-        const installed = await store.database
-          .selectFrom("plugins")
-          .select("id")
-          .where("ownerId", "=", caller.userId)
-          .execute();
+      async grants(settings: Readonly<Record<string, "all" | "off">>, plugin?: string) {
+        const ids = new Set(Object.keys(settings));
+        if (plugin) ids.add(plugin);
+        else {
+          for (const id of this.visible) ids.add(id);
+          for (const { id } of await store.database
+            .selectFrom("plugins")
+            .select("id")
+            .where("ownerId", "=", caller.userId)
+            .execute())
+            ids.add(id);
+        }
         return Object.fromEntries(
-          [
-            ...new Set([
-              ...installed.map(({ id }) => id),
-              ...this.visible,
-              ...Object.keys(settings),
-            ]),
-          ].map((id) => {
+          [...ids].map((id) => {
             const access = this.access(id);
             const held = settings[id] ?? "all";
             return [
@@ -586,11 +706,97 @@ export class PluginAuthority {
     if (ceiling === undefined) throw invocationMissing();
     return ceiling?.grant;
   }
+  /**
+   * The person's own setting that refuses a call, asked once nothing answers it: what they refused
+   * is in no listing, so only the rule itself can say why. Nothing for what is outside the agent's
+   * own grant, or was never installed: both read as something that is not there.
+   */
+  async refusal(
+    { caller: key }: Pick<PluginCaller, "caller">,
+    plugin: string,
+    tool?: RuledTool,
+    accountId?: string,
+    /** Asks about the plugin itself, whichever account a call would use. */
+    whole = false,
+  ): Promise<BlockedCall | undefined> {
+    const caller = this.caller(key);
+    const access = this.options.access?.();
+    if (!caller || !access) return undefined;
+    // A grant that ended or changed learns nothing more of the Home. Only that is asked: a plugin
+    // refused under a running call is denied to it too, which is what this is here to explain.
+    const live = await this.#grantCeiling(this.options.store, caller, this.direct(key));
+    if (live === undefined) return undefined;
+    const links = whole
+      ? []
+      : isLocalProviderId(plugin)
+        ? undefined
+        : (await this.options.settings.settings(caller.userId, plugin))[0]?.linkedAccounts;
+    const target = await pluginAccessTarget(
+      access,
+      caller,
+      plugin,
+      tool,
+      { accountId },
+      links,
+    ).catch(missingAccount);
+    if (!target) return undefined;
+    const decision = await access.decision(caller, target, tool);
+    const { answer, because } = decision;
+    if (answer !== "refuse" || (because !== "rule" && because !== "tools")) return undefined;
+    return accessRefused(
+      { target, because, ...(tool ? { tool: tool.name } : {}) },
+      "blocked" in decision ? decision.blocked : undefined,
+    ).blocked;
+  }
+  /** `refusal` for a path no tool answered at. */
+  async refusedTool(
+    context: PluginCaller,
+    path: string,
+  ): Promise<PluginAuthorizationResult["refused"]> {
+    const caller = this.caller(context.caller);
+    const named = caller && (await this.options.named?.(caller, path));
+    if (!named) return undefined;
+    const { plugin, name, version, tool, unread } = named;
+    // Whether it has such a tool matters only where the plugin itself may be used.
+    const blocked = await this.refusal(context, plugin, tool, undefined, unread);
+    if (unread && blocked?.access?.because !== "rule") return undefined;
+    return (
+      blocked && {
+        plugin,
+        name,
+        version,
+        ...(tool ? { tool: tool.name } : {}),
+        readOnly: tool?.readOnly === true,
+        blocked,
+      }
+    );
+  }
   async authorize(
     input: PluginAuthorization,
     signal?: AbortSignal,
     handoff?: Transaction<DatabaseSchema>,
-  ): Promise<import("./engine-protocol.js").PluginAuthorizationResult> {
+  ): Promise<PluginAuthorizationResult> {
+    if (input.operation === "refusedTool") {
+      const refused = input.path && (await this.refusedTool(input, input.path));
+      return { allowed: false, ...(refused ? { refused } : {}) };
+    }
+    const result = await this.#authorize(input, signal, handoff);
+    const { plugin, tool, write } = input;
+    if (result.allowed || input.operation !== "callTool" || !plugin || !tool || write === undefined)
+      return result;
+    const refusal = await this.refusal(
+      input,
+      plugin,
+      { name: tool, readOnly: !write },
+      input.requestedAccountId,
+    );
+    return refusal ? { ...result, refusal } : result;
+  }
+  async #authorize(
+    input: PluginAuthorization,
+    signal?: AbortSignal,
+    handoff?: Transaction<DatabaseSchema>,
+  ): Promise<PluginAuthorizationResult> {
     let decision = await this.#decide(input, signal, handoff);
     // Ask first reads as Off to the engine. A program's own tool call still asks, below.
     const asking = !decision.allowed && decision.reason === "plugin-ask";
@@ -598,6 +804,7 @@ export class PluginAuthority {
       !input.plugin ||
       (!decision.allowed && !asking) ||
       input.operation === "cancel" ||
+      input.operation === "prepareTools" ||
       discovery.has(input.operation) ||
       input.operation === "resourcesStop"
     )
@@ -629,7 +836,7 @@ export class PluginAuthority {
       input.userAccounts === undefined &&
       this.options.access &&
       (asking ||
-        input.plugin.startsWith("app_device_") ||
+        deviceFeatureProvider(input.plugin) ||
         // An account nobody named is asked about only once the engine finds the tool needs it.
         decision.askAccounts?.[input.plugin]?.some(
           (row) => row.accountId === input.requestedAccountId,
@@ -638,14 +845,14 @@ export class PluginAuthority {
     ) {
       const access = this.options.access();
       const plugin = input.plugin;
-      const links = asking
-        ? ((await this.options.settings.settings(scope.caller.userId)).find(
-            (row) => row.pluginId === plugin,
-          )?.linkedAccounts ?? [])
-        : [
-            ...(decision.accountAccess?.[plugin] ?? []),
-            ...(decision.askAccounts?.[plugin] ?? []),
-          ].map((r) => r.accountId);
+      const links =
+        asking && !isLocalProviderId(plugin)
+          ? ((await this.options.settings.settings(scope.caller.userId, plugin))[0]
+              ?.linkedAccounts ?? [])
+          : [
+              ...(decision.accountAccess?.[plugin] ?? []),
+              ...(decision.askAccounts?.[plugin] ?? []),
+            ].map((r) => r.accountId);
       let target: Awaited<ReturnType<typeof pluginAccessTarget>>;
       try {
         target = await pluginAccessTarget(
@@ -673,7 +880,16 @@ export class PluginAuthority {
       }
     }
     if (!decision.allowed) return decision;
-    const { answer } = pluginDecision(decision, input.plugin, tool, input.userAccounts);
+    // A connected agent's program has nobody to ask in the middle: its call says it asks first.
+    const named = decision.askAccounts?.[input.plugin]?.flatMap(({ accountId }) =>
+      accountId === input.requestedAccountId ? [accountId] : [],
+    );
+    const { answer } = pluginDecision(
+      decision,
+      input.plugin,
+      tool,
+      input.userAccounts ?? (named?.length ? named : undefined),
+    );
     if (answer === "refuse")
       return { ...decision, allowed: false, reason: pluginTargetUnavailableReason };
     if (answer === "ask") return { ...decision, allowed: false, reason: "plugin-ask" };
@@ -683,7 +899,7 @@ export class PluginAuthority {
     input: PluginAuthorization,
     signal?: AbortSignal,
     handoff?: Transaction<DatabaseSchema>,
-  ): Promise<import("./engine-protocol.js").PluginAuthorizationResult> {
+  ): Promise<PluginAuthorizationResult> {
     const scope = this.#callers.get(input.caller);
     if (
       scope &&
@@ -727,7 +943,7 @@ export class PluginAuthority {
           allowed: true,
           visible: [pluginId],
           pinnedVersion: version,
-          ...pluginAccountLimits(await settingsStore.settings(owner), grant),
+          ...pluginAccountLimits(await settingsStore.settings(owner, pluginId), grant),
           grants: { [pluginId]: principal.write ? "all" : "read-only" },
           ...(principal.connectionId ? { connected: true as const } : {}),
         };
@@ -745,23 +961,34 @@ export class PluginAuthority {
     signal?.throwIfAborted();
     // A server's tools are granted and called under its provider name beside the plugin's own.
     const plugins = new PluginStore(settingsStore.database);
-    const named = input.plugin?.startsWith("app_server_") ? undefined : input.plugin;
-    const [settings, inventory] = await Promise.all([
-      settingsStore.settings(owner),
+    const serverProviderId = input.plugin?.startsWith("app_server_")
+      ? input.plugin.slice("app_server_".length)
+      : undefined;
+    const [rules, inventory] = await Promise.all([
+      serverProviderId === undefined ? settingsStore.settings(owner, input.plugin) : undefined,
       plugins.inventoryPage(owner, {
-        limit: pluginListLimit,
-        ...(named ? { pluginIds: [named] } : {}),
+        limit: input.plugin ? 1 : pluginListLimit,
+        ...(serverProviderId !== undefined
+          ? { serverProviderId }
+          : input.plugin
+            ? { pluginIds: [input.plugin] }
+            : {}),
       }),
     ]);
     const aliases = inventory.items.flatMap((row) => {
       return row.installations.flatMap((installation) => {
         const { installationId } = installation;
         const alias = serverProvider(row, installationId);
-        return row.server && (!input.plugin || named || alias === input.plugin)
+        return row.server && (serverProviderId === undefined || alias === input.plugin)
           ? [{ id: row.id, alias, sandbox: row.sandbox, installation }]
           : [];
       });
     });
+    // Turning a plugin off ends the programs that called its server part too.
+    const installed = aliases.find((part) => part.alias === input.plugin);
+    const settings = installed ? await settingsStore.settings(owner, installed.id) : rules;
+    if (!settings) return { allowed: false };
+    if (installed && scope?.plugins.has(installed.alias)) scope.plugins.add(installed.id);
     const deployment = async (pluginId: string) =>
       (await plugins.activeSandbox(owner, pluginId))?.deploymentId;
     // The person's switch on each plugin; a read-only entry comes only from a grant or an agent's direct work.
@@ -775,23 +1002,31 @@ export class PluginAuthority {
           : [[s.pluginId, s.access]],
       ),
     );
-    for (const { alias, id, installation } of aliases) {
-      const rule = installationRule(
-        settings.find((row) => row.pluginId === id) ?? { decision: "allow", tools: allTools },
-        installation,
-      );
-      const access =
-        rule.decision === "refuse" ? "off" : rule.decision === "allow" ? "all" : grants[id];
-      if (access) grants[alias] = access;
-    }
+    const local = new Map(
+      aliases.map(({ alias, id, installation }) => [
+        alias,
+        decideInstallation(
+          settings.find((row) => row.pluginId === id) ?? defaultPluginRules,
+          installation,
+          { given: allTools },
+        ).answer,
+      ]),
+    );
+    for (const { alias, installation } of aliases)
+      // A device the person turned off for agents says so itself, wherever its plugin is listed.
+      grants[alias] =
+        local.get(alias) === "allow" || installation.accessPolicy?.use === false ? "all" : "off";
     const part = aliases.find((entry) => entry.id === input.plugin && entry.sandbox);
     const partDeployment = part && (await deployment(part.id));
     const serverComponent = part &&
       partDeployment && { id: part.alias, deployment: partDeployment };
-    const settingId = aliases.find((part) => part.alias === input.plugin)?.id ?? input.plugin;
-    const ask = settings.some(
-      (row) => row.pluginId === settingId && row.decision === "ask" && row.access === "off",
-    );
+    const ask =
+      input.plugin && local.has(input.plugin)
+        ? local.get(input.plugin) === "ask"
+        : settings.some(
+            (row) =>
+              row.pluginId === input.plugin && row.decision === "ask" && row.access === "off",
+          );
     const denied = { allowed: false, grants, ...(ask ? { reason: "plugin-ask" as const } : {}) };
 
     if (input.caller === pluginOwnerId) {
@@ -807,6 +1042,18 @@ export class PluginAuthority {
         if (current?.version?.sandbox?.deploymentId !== pinned.version) return { allowed: false };
       }
       const access = input.plugin ? (grants[input.plugin] ?? "all") : "all";
+      // Nobody is watching this one: the plugin's tools and accounts limit it as they do an agent.
+      if (pinned?.own.unattended)
+        return {
+          allowed: access === "all" && !(input.write && pinned.own.readOnly),
+          grants:
+            pinned.own.readOnly && access === "all"
+              ? { ...grants, [pinned.pluginId]: "read-only" as const }
+              : grants,
+          visible: [pinned.pluginId],
+          pinnedVersion: pinned.version,
+          ...pluginAccountLimits(settings, undefined, aliases),
+        };
       if (
         (input.operation === "background" || input.operation === "webhook") &&
         this.options.computerStopped?.()
@@ -879,10 +1126,17 @@ export class PluginAuthority {
         ...(ask ? { reason: "plugin-ask" as const } : {}),
         ...(agent ||
         input.operation === "background" ||
+        input.operation === "prepareTools" ||
         input.operation === "webhook" ||
         input.operation === "personWorkflow" ||
         input.schedule
-          ? pluginAccountLimits(settings, grant, aliases)
+          ? pluginAccountLimits(
+              input.operation === "prepareTools"
+                ? await this.#listedVersion(settingsStore, owner, settings, input)
+                : settings,
+              grant,
+              aliases,
+            )
           : {}),
       };
     }
@@ -906,6 +1160,8 @@ export class PluginAuthority {
         (part) => part.alias === input.plugin && part.id === direct.plugin && part.sandbox,
       );
     const boundComponent = bound && (await deployment(bound.id)) === direct.version;
+    const pinnedTool = direct?.tools &&
+      input.tool && { pinnedTool: direct.tools[input.tool] ?? "none" };
     if (
       direct &&
       (direct.signal?.aborted ||
@@ -914,7 +1170,7 @@ export class PluginAuthority {
         (input.write && !direct.write) ||
         (input.version && input.version !== direct.version && !boundComponent))
     )
-      return { allowed: false };
+      return { allowed: false, ...pinnedTool };
     if (input.operation === "resourcesUpdate" && callerLineage(caller)) return { allowed: false };
     const ceiling = await this.#grantCeiling(store, caller, direct);
     if (ceiling === undefined) return { allowed: false };
@@ -926,7 +1182,7 @@ export class PluginAuthority {
         if (input.write && access !== "read-write")
           return { allowed: false, reason: pluginTargetUnavailableReason };
       }
-      grants = await ceiling.grants(grants as Record<string, "all" | "off">);
+      grants = await ceiling.grants(grants as Record<string, "all" | "off">, input.plugin);
     }
     // The apps a connection's grant holds for reading only: a write there is outside the grant,
     // and reads exactly as absent, never as the person's Read-only setting.
@@ -1024,15 +1280,30 @@ export class PluginAuthority {
       ...(readOnlyGrant.length ? { readOnlyGrant } : {}),
       ...(serverComponent ? { serverComponent } : {}),
       ...(caller.kind === "connection" ? { connected: true } : {}),
+      ...(ceiling ? { selected: true } : {}),
       ...(direct
         ? {
             visible: bound && boundComponent ? [direct.plugin, bound.alias] : [direct.plugin],
-            ...(!boundComponent ? { pinnedVersion: direct.version } : {}),
+            ...(boundComponent || direct.tools ? pinnedTool : { pinnedVersion: direct.version }),
           }
         : ceiling
           ? { visible: ceiling.visible }
           : {}),
     };
+  }
+  /** The settings by who wrote the version about to be listed, whichever is active by now. */
+  async #listedVersion(
+    store: PluginAgentStore,
+    owner: UserId,
+    settings: Awaited<ReturnType<PluginAgentStore["settings"]>>,
+    { plugin: pluginId, version }: PluginAuthorization,
+  ) {
+    const authors =
+      pluginId && version ? await store.versionAuthors(owner, [{ pluginId, version }]) : undefined;
+    return settings.map((row) => ({
+      ...row,
+      author: authors?.get(`${row.pluginId}\u0000${version}`) ?? ("agent" as const),
+    }));
   }
   async canReadResult(context: PluginCaller, mode: ThreadAccessMode) {
     const caller = this.caller(context.caller);
@@ -1088,7 +1359,6 @@ function stoppedComputer(): OpensteerError {
   });
 }
 
-/** The grant identity of an engine app id: a local server, a device account, or a plugin. */
 /**
  * Whether a connection's grant holds an app for this use (a read, or a write): the one check
  * plugin_call admits a call by and every listing leaves out what it does not hold by.
@@ -1101,11 +1371,16 @@ export function grantHolds(grant: AgentGrant, plugin: string, write: boolean): b
 function pluginAccess(grant: AgentGrant, plugin: string) {
   if (plugin.startsWith("app_server_"))
     return runnerTransportGrantAccess(grant, plugin.slice("app_server_".length));
-  return agentGrantAccess(grant, { kind: "plugin", target: pluginGrantTarget(plugin) });
+  return agentGrantAccess(grant, pluginGrantTarget(plugin));
 }
 
-export function pluginGrantTarget(plugin: string): AgentGrantPluginTarget {
-  if (plugin.startsWith("app_device_"))
-    return { kind: "device-account", integrationConnectionId: plugin.slice("app_device_".length) };
-  return { kind: "installed", pluginId: plugin };
+/** The grant identity of an engine app ID: an iPhone's feature, or a plugin. */
+export function pluginGrantTarget(
+  plugin: string,
+): Extract<AgentGrantTarget, { kind: "plugin" | "device-thing" }> {
+  const feature = deviceFeatureProvider(plugin);
+  const thing = feature && parseDeviceThingId(feature);
+  return thing
+    ? { kind: "device-thing", ...thing }
+    : { kind: "plugin", target: { kind: "installed", pluginId: plugin } };
 }

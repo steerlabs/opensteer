@@ -114,7 +114,6 @@ import { color } from "./theme.js";
 import { IphoneAppsProvider, useIphoneAppsState } from "./iphone-apps/context.js";
 import { IphoneAppsController } from "./iphone-apps/controller.js";
 import { createPhoneSetupFile } from "./phone-setup/setup-file.js";
-import { createRemovedFile } from "./iphone-apps/removed-file.js";
 import { networkLeaveDelivery } from "./platform/phone-leave.js";
 import {
   attachPhoneBrowserHost,
@@ -124,8 +123,7 @@ import {
 import { createIphoneBrowserPlatform } from "./phone-browser/iphone-platform.js";
 import { createAndroidBrowserPlatform } from "./phone-browser/android-platform.js";
 import { androidPhoneBridge, enrollAndroidPhone } from "./platform/phone-connection.js";
-import { iphoneNotTold, opensteerOn } from "./iphone-apps/model.js";
-import { createShownApprovalsFile } from "./iphone-apps/shown-approvals-file.js";
+import { iphoneNotTold } from "./iphone-apps/model.js";
 import { iphoneApps } from "./platform/iphone-apps.js";
 import { phonePresenceProver } from "./platform/device-presence.js";
 import { AppLinksProvider, type AppLinks } from "./ui/app-links-context.js";
@@ -251,17 +249,9 @@ function mobileClient(): MobileRoot {
       filePath: `${root}${storeName}/phone-setup.json`,
       privateFiles,
     }),
-    removedFile: createRemovedFile({
-      filePath: `${root}${storeName}/device-removed.json`,
-      privateFiles,
-    }),
     ...(Platform.OS === "android" && !configuration.mock && androidPhoneBridge !== null
       ? { enrollNative: enrollAndroidPhone }
       : {}),
-    shownApprovals: createShownApprovalsFile({
-      filePath: `${root}${storeName}/iphone-approvals-shown.json`,
-      privateFiles,
-    }),
   });
   const phoneBrowserPlatform = configuration.mock
     ? null
@@ -442,6 +432,7 @@ function mobileClient(): MobileRoot {
     signInHintFilePath: `${root}${storeName}/sign-in-hint.json`,
     signedOutFilePath: `${root}${storeName}/signed-out.json`,
   });
+  mockRuntime?.begin(client);
   const checkpointSession = client.guardCheckpointSession(
     personalSessionLabel(client, () => new Date()),
   );
@@ -882,7 +873,6 @@ export function App(): ReactNode {
                               <NavigationContainerRefContext value={navigationRef}>
                                 <VoiceOverlay />
                               </NavigationContainerRefContext>
-                              <IphoneAppsPrompt controller={iphone} />
                             </AppPopUps>
                           </AndroidOverlayLayer>
                         </NativeLayoutProvider>
@@ -926,30 +916,6 @@ function loadOpenComputer(): ComponentType {
     .OpenComputer;
 }
 
-/** A request waiting on this iPhone, over whatever is open. */
-function IphoneAppsPrompt(props: { readonly controller: IphoneAppsController }): ReactNode {
-  const state = useIphoneAppsState(props.controller);
-  const [mounted, setMounted] = useState(state.prompt !== null);
-  useEffect(() => {
-    if (state.prompt !== null && !mounted) setMounted(true);
-  }, [mounted, state.prompt]);
-  const enrollment = state.snapshot.enrollment;
-  const name = useDeploymentName(enrollment?.deploymentId ?? null);
-  const opensteerFor = useCallback(
-    (deploymentId: string) =>
-      opensteerOn(
-        enrollment?.deploymentId === deploymentId
-          ? (name ?? enrollment.deploymentName ?? "Opensteer")
-          : "Opensteer",
-      ),
-    [name, enrollment],
-  );
-  if (!mounted && state.prompt === null) return null;
-  const { IphoneApprovalPrompt } =
-    require("./iphone-apps/approval-prompt.js") as typeof import("./iphone-apps/approval-prompt.js");
-  return <IphoneApprovalPrompt controller={props.controller} opensteerFor={opensteerFor} />;
-}
-
 const watchNavigation = (listener: () => void) => navigationRef.addListener("state", listener);
 const sheetOver = (): boolean => {
   const state = navigationRef.isReady() ? navigationRef.getRootState() : undefined;
@@ -961,13 +927,18 @@ function AppPopUps(props: { readonly children: ReactNode }): ReactNode {
   return <PopUpProvider covered={covered}>{props.children}</PopUpProvider>;
 }
 
-/** The iPhone stopped sharing, but the Host it was added to could not be told. */
+/**
+ * The iPhone stopped sharing, but the Host it was added to could not be told. Said everywhere but
+ * in that Opensteer, which hears it by being open.
+ */
 function IphoneAppsNotice(props: { readonly controller: IphoneAppsController }): ReactNode {
-  const notice = useIphoneAppsState(props.controller).notice;
+  const { notice } = useIphoneAppsState(props.controller);
   const name = useDeploymentName(notice?.deploymentId ?? null);
+  const selected = useMobileSelector(selectSelectedDeploymentId);
+  const open = useSelectedHostClient() === null ? null : selected;
   useStandingPopUp(
     "iphone-not-told",
-    notice === null
+    notice === null || notice.deploymentId === open
       ? null
       : {
           ...iphoneNotTold(notice, name ?? notice.deploymentName ?? "your computer"),

@@ -38,6 +38,7 @@ import type { IphoneAppsController } from "../iphone-apps/controller.js";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { removedCopy } from "../phone-setup/removed-copy.js";
 import { RemovedView } from "../phone-setup/removed-view.js";
+import { setUpPhoneAgain } from "../phone-setup/use-phone-setup.js";
 
 /**
  * The Host a Deployment-bound screen may use, or null.
@@ -152,7 +153,8 @@ export function DeploymentGate(props: {
     ...(props.sheet === true ? { backgroundColor: color.surfaceElevated } : {}),
   };
   const iphone = useOptionalIphoneApps();
-  const removedFrom = useRemovedFrom(iphone);
+  const phone = usePhone(iphone);
+  const removedFrom = phone?.removedFrom ?? null;
   // Every branch below explains this computer, so the pill would only repeat it.
   useShellGate(true);
 
@@ -168,9 +170,7 @@ export function DeploymentGate(props: {
         <RemovedView
           {...copy}
           onOk={resetToDeployments}
-          onSetUpAgain={() =>
-            act(() => iphone.clearRemoved().then(() => client.signIn(deploymentId)), "sign in")
-          }
+          onSetUpAgain={() => act(() => setUpPhoneAgain(iphone, client, deploymentId), "sign in")}
         />
       </View>
     );
@@ -259,7 +259,10 @@ export function DeploymentGate(props: {
                 name: row.name,
                 ...(row.sessionFailure === "account-required"
                   ? { reason: "account-required" }
-                  : row.signedOut !== true && (row.sessionFailure ?? null) === null
+                  : // Removed, this phone's session can end before it hears that it was: while it
+                    // is a device there as far as it knows, why it is signed out stays unsaid.
+                    phone?.snapshot.enrollment?.deploymentId === deploymentId ||
+                      (row.signedOut !== true && (row.sessionFailure ?? null) === null)
                     ? { reason: "first-sign-in" }
                     : {}),
               }
@@ -290,13 +293,10 @@ function DeploymentUpdate(props: {
   return update === null ? null : <RowGroup>{deploymentUpdateRows(update)}</RowGroup>;
 }
 
-/** Whether this phone's Host removed it from a Deployment, until Set up again. */
-function useRemovedFrom(controller: IphoneAppsController | null) {
-  return useSyncExternalStore(
-    controller?.subscribe ?? noSubscription,
-    () => controller?.getState().removedFrom ?? null,
-    () => controller?.getState().removedFrom ?? null,
-  );
+/** This phone as a device: where it is one, and the Deployment whose Host removed it. */
+function usePhone(controller: IphoneAppsController | null) {
+  const read = () => controller?.getState() ?? null;
+  return useSyncExternalStore(controller?.subscribe ?? noSubscription, read, read);
 }
 const noSubscription = () => () => undefined;
 

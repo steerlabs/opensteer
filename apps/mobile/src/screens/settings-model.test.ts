@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { PushRegistrationState } from "../notifications/push-registration.js";
-import type { OtherDevice } from "@opensteer/protocol";
 import {
   accountSettingsModel,
   notificationSettingsModel,
-  otherDevicesSettingsRows,
   passwordsSettingsModel,
 } from "./settings-model.js";
 
@@ -44,34 +42,6 @@ describe("settings presentation", () => {
       action: null,
       detail: null,
       preferences,
-    });
-  });
-});
-
-describe("other devices in settings", () => {
-  const macMini = "rnr_11111111-1111-4111-8111-111111111111";
-
-  it("sends a device to its setup task only while that task waits on the person", () => {
-    const device = {
-      computer: { id: macMini, name: "Mac mini", status: "online" },
-      issue: null,
-      kind: "tv",
-      name: "Living room TV",
-      pluginId: "living-room-tv",
-      setupThreadId: "thr_setup",
-    } as OtherDevice;
-    expect(otherDevicesSettingsRows([device], new Set(["thr_setup"]))).toEqual([
-      {
-        detail: "Asking",
-        key: "living-room-tv",
-        name: "Living room TV",
-        opens: { kind: "task", threadId: "thr_setup" },
-        symbol: "tv",
-      },
-    ]);
-    expect(otherDevicesSettingsRows([device], new Set(["thr_other"]))[0]).toMatchObject({
-      detail: "via Mac mini",
-      opens: { kind: "plugin", pluginId: "living-room-tv" },
     });
   });
 });

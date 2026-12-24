@@ -1,5 +1,4 @@
 import { createHostRuntime } from "./runtime.js";
-import { hostApiVersion, hostApiVersionHeader } from "@opensteer/deployment-authority";
 import { RequestIdSchema } from "@opensteer/core";
 import { expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -202,7 +201,7 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
   }
 }, 60000);
 
-it("keeps an Ask first command across a Home restart and answers it through the current API", async ({
+it("keeps an Ask first command across a Home restart and answers it afterwards", async ({
   onTestFinished,
 }) => {
   const database = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
@@ -249,14 +248,12 @@ it("keeps an Ask first command across a Home restart and answers it through the 
   if (restarted.kind !== "personal") throw new Error("Expected a personal Home");
   onTestFinished(() => restarted.close());
   await restarted.listen();
-  const currentApi = {
-    headers: { ...host.ownerHeaders, [hostApiVersionHeader]: String(hostApiVersion) },
-  };
+  const owner = { headers: host.ownerHeaders };
   const task = await testRpcData(
     host.origin,
     "thread.snapshot.get",
     { threadId: run.threadId },
-    currentApi,
+    owner,
   );
   const review = task.pendingRequests.map(({ id, revision }) => ({ id, revision }));
   expect(review).toEqual([{ id, revision: expect.anything() }]);
@@ -264,7 +261,7 @@ it("keeps an Ask first command across a Home restart and answers it through the 
     host.origin,
     "thread.requests.list",
     { threadId: run.threadId, review },
-    currentApi,
+    owner,
   );
   expect(listed.requests).toMatchObject([
     {
@@ -285,7 +282,55 @@ it("keeps an Ask first command across a Home restart and answers it through the 
       expectedRevision: review[0]!.revision,
       idempotencyKey: "allow-workshop",
     },
-    currentApi,
+    owner,
   );
   expect((await restarted.store.requests.get(id))?.status).toBe("fulfilled");
 }, 60000);
+
+it("refuses every ask for a computer at No access, asks no one, and links to its setting", async ({
+  onTestFinished,
+}) => {
+  const database = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
+  onTestFinished(() => database.drop());
+  const host = await startMachineAccessWireHost(database.url, {
+    remoteAccess: true,
+    manualRunner: true,
+  });
+  onTestFinished(() => host.close());
+  const caller = await connectCallerMachine(host, {
+    name: "Home",
+    token: host.hostingRunnerEnrollmentToken,
+  });
+  onTestFinished(() => caller.close());
+  const target = await connectTargetMachine(host, {
+    name: "Workshop",
+    token: await enrollmentToken(host, {
+      allowedModules: ["shell"],
+      idempotencyKey: "no-access-workshop",
+      name: "Workshop",
+      access: { ...filesAskFirst, use: false },
+    }),
+  });
+  onTestFinished(() => target.close());
+  const run = await dispatchCallerRun(host, caller, { key: "no-access", title: "Read project" });
+  for (const access of ["apps", "files", "full_disk_access"]) {
+    const answer = await callMcpTool(host.origin, run.toolsToken, "access_request", {
+      ask: { kind: "computer", computerId: target.runnerId, access },
+      reason: "Read project",
+    });
+    expect(answer, access).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          message: "Agents can't use Workshop. Do not request access.",
+          next: expect.stringMatching(
+            new RegExp(
+              `they can change this at https?://\\S+/settings/devices/${target.runnerId}\\.$`,
+            ),
+          ),
+        },
+      },
+    });
+  }
+  expect(await host.store.database.selectFrom("requests").select("id").execute()).toEqual([]);
+});

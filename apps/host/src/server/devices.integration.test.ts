@@ -1,6 +1,4 @@
 import { createId, DeviceIdSchema } from "@opensteer/core";
-import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
-import { withDeviceSwitch } from "@opensteer/client/computers";
 import { cloneTestDatabase, type TestDatabase } from "@opensteer/database/test-support/database";
 import { testRunnerDescriptor } from "@opensteer/database/test-support/store";
 import {
@@ -10,8 +8,7 @@ import {
   runnerPublicKeyFingerprint,
 } from "@opensteer/runner-auth";
 import { generateKeyPairSync } from "node:crypto";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import WebSocket from "ws";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   startPrivateMachineHost,
   type MachineAccessHost,
@@ -94,93 +91,19 @@ it("allows the signed-in owner to turn apps on and off without signing in again"
     if (!read.ok || read.data.data.kind !== "machine") throw new Error("Missing devices");
     return read.data.data.machines.find(({ id }) => id === runnerId)!.access!;
   };
-  const set = async (key: string, apps: boolean) => {
-    const current = await access();
-    return host.api["commands.dispatch"]({
-      type: "machine.access.update",
+  const set = async (key: string, apps: boolean) =>
+    host.api["commands.dispatch"]({
+      type: "access.set",
       idempotencyKey: key,
-      deviceId,
-      expectedRevision: current.revision,
-      policy: withDeviceSwitch(current.policy, "apps", apps),
+      expectedRevision: String((await access()).revision),
+      change: { kind: "apps", deviceId, rule: apps ? "ask" : "refuse" },
     });
-  };
   await set("apps-initially-off", false);
   // A sign-in from long ago, on a session no device can prompt for.
   await signedIn(new Date(Date.now() - 60 * 60_000));
   expect(await set("apps-on", true)).toMatchObject({ ok: true });
-  expect(await set("apps-off", false)).toMatchObject({ ok: true, data: { outcome: "updated" } });
+  expect(await set("apps-off", false)).toMatchObject({ ok: true, data: { outcome: "saved" } });
   expect((await access()).policy.apps).toBe(false);
-});
-
-it("applies the Home's Apps receipt before a delayed machine read arrives", async () => {
-  const { runnerId } = await enrolled();
-  const read = () => host.api["resources.detail.get"]({ kind: "machine" });
-  const before = await read();
-  if (!before.ok || before.data.data.kind !== "machine") throw new Error("Missing devices");
-  const device = before.data.data.machines.find(({ id }) => id === runnerId)!;
-  const turnOn = await host.api["commands.dispatch"]({
-    type: "machine.access.update",
-    idempotencyKey: "enable-apps-for-test",
-    deviceId: DeviceIdSchema.parse(runnerId),
-    expectedRevision: device.access!.revision,
-    policy: withDeviceSwitch(device.access!.policy, "apps", true),
-  });
-  expect(turnOn).toMatchObject({ ok: true, data: { outcome: "updated" } });
-
-  const releaseList = Promise.withResolvers<void>();
-  const listRequested = Promise.withResolvers<void>();
-  let holdReads = false;
-  const person = new HttpHostClient({
-    baseUrl: host.origin,
-    capabilities: ["devices-v1"],
-    fetch: async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (
-        holdReads &&
-        url.pathname.endsWith("/resources.detail.get") &&
-        JSON.parse(url.searchParams.get("input")!).kind === "machine"
-      ) {
-        listRequested.resolve();
-        await releaseList.promise;
-      }
-      return fetch(input, {
-        ...init,
-        headers: { ...Object.fromEntries(new Headers(init?.headers)), ...host.ownerHeaders },
-      });
-    },
-    webSocketFactory: (url) =>
-      new WebSocket(url, { headers: host.ownerHeaders }) as unknown as WebSocketClient,
-  });
-  try {
-    await person.load();
-    const stop = person.watchPersonalResource("machine", () => undefined);
-    const shown = () => person.getSnapshot().machines.find(({ id }) => id === runnerId)?.access;
-    await vi.waitFor(() => expect(shown()?.policy.apps).toBe(true));
-    const starting = shown()!;
-    holdReads = true;
-    const receipt = await person.updateMachineAccess({
-      deviceId: runnerId,
-      expectedRevision: starting.revision,
-      policy: withDeviceSwitch(starting.policy, "apps", false),
-    });
-    expect(receipt).toEqual({ outcome: "updated", revision: starting.revision + 1 });
-    const current = await read();
-    if (!current.ok || current.data.data.kind !== "machine") throw new Error("Missing devices");
-    expect(current.data.data.machines.find(({ id }) => id === runnerId)?.access).toMatchObject({
-      revision: starting.revision + 1,
-      policy: { apps: false },
-    });
-    expect(shown()).toMatchObject({ revision: starting.revision + 1, policy: { apps: false } });
-    const patched = person.getSnapshot().machineRevision;
-    await listRequested.promise;
-    releaseList.resolve();
-    await vi.waitFor(() => expect(person.getSnapshot().machineRevision).toBeGreaterThan(patched));
-    expect(shown()).toMatchObject({ revision: starting.revision + 1, policy: { apps: false } });
-    stop();
-  } finally {
-    releaseList.resolve();
-    person.dispose();
-  }
 });
 
 it("binds the current session and signs out by removing its non-Home device after the response", async () => {
@@ -281,30 +204,6 @@ it("reads the saved rule and admits each access change once under the current se
   };
   const original = await read();
   expect(original.access).toBe("none");
-  const view = await host.api["access.get"]({});
-  if (!view.ok) throw new Error(view.error.message);
-  const source = view.data.plugins
-    .find((p) => p.pluginId === "apple-calendar")
-    ?.sources.find((s) => s.source.kind === "device" && s.source.deviceId === deviceId);
-  expect(source).toMatchObject({
-    decision: "refuse",
-    own: null,
-    grantTarget: { kind: "device-account" },
-  });
-  const apps = await host.store.database
-    .selectFrom("integrationConnections as c")
-    .innerJoin("integrationGrants as g", "g.connectionId", "c.id")
-    .select(["c.id", "c.status", "g.status as granted"])
-    .where("c.deviceId", "=", deviceId)
-    .execute();
-  expect(apps).toContainEqual({
-    id:
-      source?.grantTarget?.kind === "device-account"
-        ? source.grantTarget.integrationConnectionId
-        : null,
-    status: "paused",
-    granted: "paused",
-  });
   const command = {
     type: "access.set",
     change: { kind: "device", deviceId, access: "ask" },

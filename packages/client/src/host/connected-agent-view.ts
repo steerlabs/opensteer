@@ -2,19 +2,20 @@ import { workSentence, workWords } from "./agent-work-copy.js";
 import { activityRows, connectedAgentNamePart, namedAgent } from "./agent-work.js";
 import {
   BrowserProfileIdSchema,
-  agentGrantPluginTargetKey,
   accountAccessCovers,
-  scopedPluginGrant,
-  type PluginAccountAccess,
   chatGrantRefusal,
   type ChatGrantShape,
   agentGrantResourceKey,
+  grantedResource,
+  intersectToolNames,
   isAgentGrantCoveringResource,
+  scopedPluginGrant,
   type AgentGrant,
   type AgentGrantResource,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type { AgentConnection } from "@opensteer/protocol";
+import { accessCopy } from "../access/copy.js";
 import {
   accessModeOptions,
   connectionAccessModeOptions,
@@ -133,8 +134,6 @@ export interface ConnectedAgentDetail {
     readonly detail: string;
     readonly detailParts?: readonly SentencePart[];
   } | null;
-  /** The Home stores no grant for it: an older Home, where it can do everything. */
-  readonly legacy: boolean;
   readonly editable: boolean;
   readonly grant: AgentGrant;
   readonly revision: number;
@@ -187,12 +186,12 @@ export function connectedAgentPhase(
   now = new Date(),
 ): ConnectedAgentPhase {
   // Read as a plain string: a Home newer than this client may say what it does not know.
-  const state: string | undefined = connection.state;
+  const state: string = connection.state;
   if (state === "stopping" || state === "stopped" || state === "expired") return state;
   if (state === "revoked" || revoked.has(connection.id)) return "revoked";
   if (connection.revokedAt) return "revoked";
   if (state === "paused") return "paused";
-  if (state !== undefined && state !== "active") return "unknown";
+  if (state !== "active") return "unknown";
   return connection.expiresAt !== null && Date.parse(connection.expiresAt) <= now.getTime()
     ? "expired"
     : "active";
@@ -231,18 +230,19 @@ export function taskOriginLabels(
   return labels;
 }
 
-/** A connection listed without a grant reads as holding nothing (this Home always sends one). */
-export function connectionGrant(connection: Pick<AgentConnection, "grant">): AgentGrant {
-  return connection.grant ?? { scope: "selected", tasks: false, resources: [] };
-}
-
 /** What a grant reaches, in a few words: names where this client knows them, counts elsewhere. */
 export function grantSummaryParts(grant: AgentGrant, names: GrantNames): readonly string[] {
   if (grant.scope === "everything") return [agentWords("agents.row.everything")];
-  const parts: string[] = grant.resources
+  // What only gives less than something broader is no thing more.
+  const given = grant.resources.filter(
+    (resource) =>
+      (resource.kind !== "plugin" && resource.kind !== "device-thing") ||
+      !broaderGrant(grant.resources, resource),
+  );
+  const parts: string[] = given
     .filter(isAgentGrantCoveringResource)
     .map((covering) => coveringResourceLabel(covering, names.devices ?? null));
-  const profiles = grant.resources.filter((resource) => resource.kind === "browser-profile");
+  const profiles = given.filter((resource) => resource.kind === "browser-profile");
   for (const resource of profiles) {
     const name = names.profiles.find(({ id }) => id === resource.profileId)?.name;
     parts.push(
@@ -251,12 +251,15 @@ export function grantSummaryParts(grant: AgentGrant, names: GrantNames): readonl
         : agentWords("agents.row.someProfile"),
     );
   }
-  const apps = grant.resources.filter((resource) => resource.kind === "computer-app").length;
+  const apps = given.filter((resource) => resource.kind === "device-thing").length;
   if (apps)
     parts.push(
       apps === 1 ? agentWords("agents.row.app") : agentWords("agents.row.apps", { count: apps }),
     );
-  const plugins = grant.resources.filter((resource) => resource.kind === "plugin").length;
+  // One plugin on two computers is one plugin.
+  const plugins = new Set(
+    given.flatMap((resource) => (resource.kind === "plugin" ? [resource.target.pluginId] : [])),
+  ).size;
   if (plugins)
     parts.push(
       plugins === 1
@@ -290,8 +293,11 @@ function rowLine(
   if (phase === "active" || phase === "revoked") {
     if (phase === "revoked") return { line: agentWords("agents.row.stopping"), tone: "neutral" };
     const summary = agentWords("agents.row.summary", {
-      summary: grantSummary(connectionGrant(connection), names),
-      mode: modeLabel(connection.accessMode),
+      summary: grantSummary(connection.grant, names),
+      // An agent asks before it acts or not, as its page says; a chat's modes are its tasks' own.
+      mode: connection.bridge
+        ? modeLabel(connection.accessMode)
+        : accessCopy.mode[connection.accessMode][2],
     });
     // A chat says where it listens first, beside what it can use like any connected agent.
     const where = connection.bridge ? chatFacts(connection, phase)?.whereParts : undefined;
@@ -547,7 +553,6 @@ export function connectedAgentDetail(
   names: GrantNames,
   options: {
     readonly revoked?: ReadonlySet<string>;
-    readonly grantsAvailable: boolean;
     readonly activity?: ConnectedAgentActivity;
     readonly now?: Date;
     /** When the Home withdrew this connection's verified identity, if it did. */
@@ -556,7 +561,6 @@ export function connectedAgentDetail(
 ): ConnectedAgentDetail {
   const now = options.now ?? new Date();
   const row = connectedAgentRow(connection, names, options.revoked, now, options.withdrawnAt);
-  const legacy = !options.grantsAvailable || connection.grant === undefined;
   const identity = row.identity;
   // The cause the Home kept for that action; lost contact only when that is what happened.
   const ending = connection.lastActionUncertainDetail?.ending;
@@ -581,13 +585,9 @@ export function connectedAgentDetail(
           detailParts: uncertainDetailParts,
         }
       : null,
-    legacy,
-    editable:
-      !legacy &&
-      (row.phase === "active" || row.phase === "paused") &&
-      connection.grantRevision !== undefined,
-    grant: connectionGrant(connection),
-    revision: connection.grantRevision ?? 1,
+    editable: row.phase === "active" || row.phase === "paused",
+    grant: connection.grant,
+    revision: connection.grantRevision,
     accessMode: connection.accessMode,
     modeOptions: connectionAccessModeOptions(connection.bridge ? "chat" : "agent"),
     modeDescriptions:
@@ -637,9 +637,14 @@ export interface AgentGrantDraft {
   readonly resources: readonly AgentGrantResource[];
   /**
    * A new dedicated profile to create before approving. `homeRunnerId` null lets the Home
-   * place it (an older Home, or one with a single place for profiles).
+   * place it, while where profiles can live is not read yet.
    */
   readonly newProfile: { readonly homeRunnerId: string | null } | null;
+  /**
+   * What a switch turned off while this draft is edited: the entries there were, which On brings
+   * back as they were (`turnOff`). Never part of the grant, and gone with the page.
+   */
+  readonly turnedOff?: Readonly<Record<string, readonly AgentGrantResource[]>>;
 }
 
 /**
@@ -676,18 +681,58 @@ export function chatDraftRefusal(chat: ChatGrantShape, draft: AgentGrantDraft) {
   );
 }
 
+/**
+ * What a draft gives of something with tools: null once none of them is picked. The editor keeps
+ * its open list in the draft until one is, and nothing ticked is nothing given.
+ */
+function givenResource(resource: AgentGrantResource): AgentGrantResource | null {
+  if (resource.kind !== "plugin" && resource.kind !== "device-thing") return resource;
+  if (resource.tools?.length === 0) return null;
+  if (resource.kind !== "plugin" || !resource.accounts?.length) return resource;
+  const accounts = resource.accounts.filter(
+    ({ tools }) => intersectToolNames(resource.tools, tools)?.length !== 0,
+  );
+  if (accounts.length === resource.accounts.length) return resource;
+  return accounts.length
+    ? scopedPluginGrant(resource.target, resource.access, accounts, resource.tools)
+    : null;
+}
+
+/** Something an agent is given with a choice of its tools. */
+export type TooledGrant = Extract<AgentGrantResource, { kind: "plugin" | "device-thing" }>;
+
+/** What gives a thing where its own entry does not: its whole device, or the plugin everywhere. */
+export function broaderGrant(resources: readonly AgentGrantResource[], resource: TooledGrant) {
+  const key = agentGrantResourceKey(resource);
+  const rest = resources.filter((held) => agentGrantResourceKey(held) !== key);
+  return grantedResource({ scope: "selected", tasks: false, resources: rest }, resource);
+}
+
+/** A thing's entry that gives none of it, for one that something broader would give. */
+export const grantedNothing = (resource: TooledGrant): TooledGrant =>
+  resource.kind === "plugin"
+    ? scopedPluginGrant(resource.target, "read", undefined, [])
+    : { ...resource, access: "read", tools: [] };
+
 /** The grant a draft stands for, once any new profile exists. */
 export function grantFromDraft(draft: AgentGrantDraft, createdProfileId?: string): AgentGrant {
   if (draft.scope === "everything") return { scope: "everything" };
+  const given = draft.resources.flatMap((resource) => {
+    const held = givenResource(resource);
+    if (held) return [held];
+    // Left out, a thing something broader gives would be given in full.
+    const tooled = resource as TooledGrant;
+    return broaderGrant(draft.resources, tooled) ? [grantedNothing(tooled)] : [];
+  });
   const resources = createdProfileId
     ? [
-        ...draft.resources,
+        ...given,
         {
           kind: "browser-profile" as const,
           profileId: BrowserProfileIdSchema.parse(createdProfileId),
         },
       ]
-    : draft.resources;
+    : given;
   return {
     scope: "selected",
     tasks: draft.tasks,
@@ -720,53 +765,33 @@ export function toggleDraftResource(
   return { ...draft, resources: on ? [...rest, resource] : rest };
 }
 
-export type PluginChoice = "off" | "read" | "read-write";
-
-export function draftPluginAccess(
-  draft: AgentGrantDraft,
-  target: Extract<AgentGrantResource, { kind: "plugin" }>["target"],
-): PluginChoice {
-  const key = agentGrantPluginTargetKey(target);
-  const held = draft.resources.find(
-    (resource) => resource.kind === "plugin" && agentGrantPluginTargetKey(resource.target) === key,
-  );
-  return held?.kind === "plugin" ? held.access : "off";
-}
-
-export function setDraftPluginAccess(
-  draft: AgentGrantDraft,
-  target: Extract<AgentGrantResource, { kind: "plugin" }>["target"],
-  access: PluginChoice,
-  accounts?: PluginAccountAccess | null,
-): AgentGrantDraft {
-  const selection =
-    accounts === undefined ? draftPluginAccounts(draft, target) : (accounts ?? undefined);
-  const resource = scopedPluginGrant(target, access === "off" ? "read" : access, selection);
-  return toggleDraftResource(draft, resource, access !== "off" && selection?.length !== 0);
-}
-
-export function draftPluginAccounts(
-  draft: AgentGrantDraft,
-  target: Extract<AgentGrantResource, { kind: "plugin" }>["target"],
-) {
-  const held = draft.resources.find(
-    (r) =>
-      r.kind === "plugin" &&
-      agentGrantPluginTargetKey(r.target) === agentGrantPluginTargetKey(target),
-  );
-  return held?.kind === "plugin" ? held.accounts : undefined;
-}
-
 /** Whether the draft lets the agent use anything at all. */
 export function draftChoosesSomething(draft: AgentGrantDraft): boolean {
   return (
     draft.scope === "everything" ||
     draft.tasks ||
     (draft.files?.length ?? 0) > 0 ||
-    draft.resources.length > 0 ||
+    draft.resources.some((resource) => givenResource(resource) !== null) ||
     draft.newProfile !== null
   );
 }
+
+/**
+ * The draft a page that saves at once goes on showing: the person's last one while it stands for
+ * what is saved, so a list they emptied stays open for the next tool; else what is saved.
+ */
+export function shownDraft(
+  last: AgentGrantDraft | null,
+  grant: AgentGrant,
+  chat?: ChatGrantShape,
+): AgentGrantDraft {
+  return last && sameGrant(grantFromDraft(last), grant)
+    ? { ...last, newProfile: null }
+    : draftFromGrant(grant, chat);
+}
+
+const sameToolNames = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
+  a === b || (!!a && !!b && a.length === b.length && a.every((name) => b.includes(name)));
 
 /** The profiles a draft shares that already hold sign-ins: each earns the honest warning. */
 export function draftSharedProfiles(draft: AgentGrantDraft, names: GrantNames): readonly string[] {
@@ -797,13 +822,15 @@ export function sameGrant(left: AgentGrant, right: AgentGrant): boolean {
     a.every((resource, i) => {
       const other = b[i]!;
       if (agentGrantResourceKey(resource) !== agentGrantResourceKey(other)) return false;
+      if (resource.kind !== "plugin" && resource.kind !== "device-thing") return true;
+      if (other.kind !== resource.kind) return false;
+      if (resource.access !== other.access || !sameToolNames(resource.tools, other.tools))
+        return false;
       // An account can change while the plugin's overall level stays the same.
       return (
         resource.kind !== "plugin" ||
-        (other.kind === "plugin" &&
-          resource.access === other.access &&
-          JSON.stringify(resource.tools) === JSON.stringify(other.tools) &&
-          accountAccessCovers(resource.accounts, other.accounts) &&
+        other.kind !== "plugin" ||
+        (accountAccessCovers(resource.accounts, other.accounts) &&
           accountAccessCovers(other.accounts, resource.accounts))
       );
     })

@@ -1,19 +1,16 @@
 import { isAgentGrantCoveringResource, type AgentGrant, type UserId } from "@opensteer/core";
-import {
-  deviceSwitchAdmits,
-  type GrantedDeviceApproval,
-  type IntegrationRequesterLent,
-} from "@opensteer/database";
+import { deviceSwitchAdmits, type DeviceThingSubject } from "@opensteer/database";
 import { callerLineage, type AgentCaller } from "./agent-caller.js";
 
 /**
- * What a connection's lineage (the connection, or a Run or automation under its grant) is lent
- * now of the person's device approvals: the one rule's answer (`grantedDeviceApprovals`), with the
- * grant it was read for. Everything that shows or names a device, an app, an approval or a tool to
- * a connection takes it from here, never from the grant's own resources.
+ * What a connection's lineage (the connection, or a Run or automation under its grant) is shown
+ * now of the person's devices: what the one rule lends it or asks about (`shownDeviceThings`), with
+ * the grant it was read for. Everything that shows or names a device, an app or a screen to a connection takes it
+ * from here, never from the grant's own resources.
  */
-export interface LentNow extends IntegrationRequesterLent {
-  readonly approvalIds: ReadonlySet<string>;
+export interface LentNow {
+  readonly grant: AgentGrant;
+  readonly things: readonly DeviceThingSubject[];
   readonly deviceIds: ReadonlySet<string>;
 }
 
@@ -21,7 +18,7 @@ export interface LentNow extends IntegrationRequesterLent {
 export type LendingReader = (
   ownerUserId: UserId,
   grant: AgentGrant,
-) => Promise<readonly GrantedDeviceApproval[]>;
+) => Promise<readonly DeviceThingSubject[]>;
 
 const read = new WeakMap<AgentCaller, Promise<LentNow | null>>();
 
@@ -34,11 +31,10 @@ export function lentNow(caller: AgentCaller, reader: LendingReader): Promise<Len
   if (!lineage) return Promise.resolve(null);
   let lent = read.get(caller);
   if (!lent) {
-    lent = reader(caller.userId, lineage.grant).then((approvals) => ({
+    lent = reader(caller.userId, lineage.grant).then((things) => ({
       grant: lineage.grant,
-      approvals,
-      approvalIds: new Set(approvals.map(({ id }) => id.toLowerCase())),
-      deviceIds: lentDeviceIds({ grant: lineage.grant, approvals }),
+      things,
+      deviceIds: lentDeviceIds(lineage.grant, things),
     }));
     // A failed read is not kept: the next asks again.
     lent.catch(() => read.delete(caller));
@@ -48,18 +44,23 @@ export function lentNow(caller: AgentCaller, reader: LendingReader): Promise<Len
 }
 
 /**
- * The devices a lineage is lent: those of the approvals the one rule lends it, and those a covering
+ * The devices a lineage is lent: those of the things the one rule lends it, and those a covering
  * resource names (the grant, as the Home holds it, keeps one only while it is one of the person's
  * devices, `grantAsHeld`).
  */
-export function lentDeviceIds(lent: IntegrationRequesterLent): ReadonlySet<string> {
+function lentDeviceIds(
+  grant: AgentGrant,
+  things: readonly DeviceThingSubject[],
+): ReadonlySet<string> {
   return new Set([
-    ...lent.approvals.map(({ deviceId }) => deviceId),
-    ...(lent.grant.scope === "selected" ? (lent.grant.files ?? []) : []),
-    ...(lent.grant.scope === "selected"
-      ? lent.grant.resources.flatMap((resource) =>
-          isAgentGrantCoveringResource(resource) ? [resource.deviceId] : [],
-        )
+    ...things.map(({ deviceId }) => deviceId),
+    ...(grant.scope === "selected"
+      ? [
+          ...(grant.files ?? []),
+          ...grant.resources.flatMap((resource) =>
+            isAgentGrantCoveringResource(resource) ? [resource.deviceId] : [],
+          ),
+        ]
       : []),
   ]);
 }
@@ -111,13 +112,8 @@ export function lentDevice(lent: LentNow | null): (deviceId: string) => boolean 
   return (deviceId) => lent.deviceIds.has(deviceId);
 }
 
-/** The requester fields that hand a store read what the caller was lent, so it reads no more. */
-export function lentRequester(lent: LentNow | null): { readonly lent?: IntegrationRequesterLent } {
-  return lent ? { lent: { grant: lent.grant, approvals: lent.approvals } } : {};
-}
-
 /**
- * A device as a selected grant reads it: what the approvals it holds there need, and nothing of
+ * A device as a selected grant reads it: what the things it holds there need, and nothing of
  * the apps, data stores, permissions or capabilities it does not hold (rule 5). Its name, whether
  * it is online, its Apps switch, and the state of each app it holds; for a Mac app, whether
  * computer use is ready there; for a phone screen, the screen's own state; for a device it holds
@@ -127,7 +123,7 @@ export function lentRequester(lent: LentNow | null): { readonly lent?: Integrati
  */
 export function lentMachineView(
   machine: { readonly id: string } & Record<string, unknown>,
-  held: readonly Pick<GrantedDeviceApproval, "definitionId" | "target">[],
+  held: readonly Pick<DeviceThingSubject, "definitionId" | "thing" | "app">[],
   options: {
     readonly holdsDevice?: boolean;
     readonly canRunTasks?: boolean;
@@ -135,9 +131,9 @@ export function lentMachineView(
     readonly lentRunner: (runnerId: string) => boolean;
   },
 ): Record<string, unknown> {
-  const definitions = new Set(held.flatMap(({ definitionId }) => definitionId ?? []));
-  const app = (kind: "mac-app" | "phone-screen") =>
-    held.some(({ target }) => target.kind === "computer-app" && target.app.kind === kind);
+  const definitions = new Set(held.map(({ definitionId }) => definitionId));
+  const holdsApp = held.some(({ app }) => app && "bundleId" in app);
+  const holdsScreen = held.some(({ thing }) => thing === "screen");
   const access = machine.access as { readonly policy?: { readonly apps?: unknown } } | undefined;
   if (!deviceSwitchAdmits(access?.policy, "use"))
     return {
@@ -164,10 +160,10 @@ export function lentMachineView(
     ...(options.holdsDevice && machine.live !== undefined ? { live: machine.live } : {}),
     // Whether `computerId` may name it for a new task: said only of a device held whole.
     ...(options.holdsDevice ? { canRunTasks: options.canRunTasks === true } : {}),
-    ...(app("mac-app") && computerUse
+    ...(holdsApp && computerUse
       ? { computerUse: { state: computerUse.state ?? null, detail: computerUse.detail ?? null } }
       : {}),
-    ...(app("phone-screen")
+    ...(holdsScreen
       ? {
           phoneDisplay: machine.phoneDisplay
             ? lentPhoneDisplay(

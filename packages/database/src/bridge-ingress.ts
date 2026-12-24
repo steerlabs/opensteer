@@ -73,14 +73,10 @@ export async function startBridgeOwnerLink(
     await requirePersonalOwner(tx, input.userId);
     const account = await tx
       .selectFrom("channelAccounts")
-      .innerJoin(
-        "integrationConnections",
-        "integrationConnections.id",
-        "channelAccounts.connectionId",
-      )
+      .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
       .select("channelAccounts.id")
       .where("channelAccounts.id", "=", accountId)
-      .where("integrationConnections.ownerUserId", "=", input.userId)
+      .where("channelConnections.ownerUserId", "=", input.userId)
       .where("channelAccounts.status", "!=", "revoked")
       .executeTakeFirst();
     if (!account)
@@ -562,7 +558,7 @@ async function lockChatAccount(
     .executeTakeFirst();
   if (!account) return;
   await tx
-    .selectFrom("integrationConnections")
+    .selectFrom("channelConnections")
     .select("id")
     .where("id", "=", account.connectionId)
     .forShare()

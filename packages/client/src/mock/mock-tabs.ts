@@ -489,10 +489,10 @@ export class MockTabCatalog {
     if (native.kind === "plugin") {
       const plugin = this.#plugins?.().find((value) => value.id === native.pluginId);
       const serverState = plugin?.server
-        ? (plugin.server.installations?.[0]?.state ?? "stopped")
+        ? (plugin.server.installations[0]?.state ?? "stopped")
         : undefined;
       state =
-        plugin?.access === "off"
+        plugin?.decision === "refuse"
           ? unavailable("plugin-off", "Set this plugin to Allow to open its page.")
           : serverState === "stopped"
             ? unavailable("plugin-stopped", "This plugin's server is stopped.")

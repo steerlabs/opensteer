@@ -1,43 +1,56 @@
+import { appPermissions } from "./app-permissions.js";
 import { serverProvider } from "./server-provider.js";
 import { createHash } from "node:crypto";
-import { hiddenTarget, OpensteerError, type UserId } from "@opensteer/core";
-import type {
-  PluginAgentStore,
-  PluginInventoryItem,
-  PluginPlacement,
-  PluginRecord,
-  PluginStore,
+import {
+  allTools,
+  hiddenTarget,
+  OpensteerError,
+  type AccessDecision,
+  type UserId,
+} from "@opensteer/core";
+import {
+  decideInstallation,
+  defaultPluginRules,
+  effectivePluginRule,
+  type PluginAgentStore,
+  type PluginInventoryItem,
+  type PluginPlacement,
+  type PluginRecord,
+  type PluginStore,
 } from "@opensteer/database";
-import { localMcpLaunchSecrets } from "@opensteer/integration-core";
 import {
   pluginDetailPreview,
-  pluginLocalToolsMax,
   pluginReads,
-  pluginToolsMax,
   pluginsInstalledPageMax,
+  type AccessPluginView,
   type InstalledPluginView,
-  type PluginLocalToolView,
-  type PluginServerSummaryView,
+  type PluginInstallationView,
   type PluginServerView,
   type PluginSummaryView,
   type PluginVersionView,
   type PluginsInstalledFilter,
 } from "@opensteer/protocol";
 import { z } from "zod";
-import { PluginServiceError, type PluginCaller } from "./engine-protocol.js";
+import type { pluginAccountRecords } from "./engine-storage.js";
 import { keysetPage } from "./keyset-page.js";
-import { hostError } from "./parts/sandbox-part.js";
-import { pluginSettings, sandboxScreen, sandboxSummary } from "./parts/sandbox-screens.js";
+import { sandboxScreen } from "./parts/sandbox-screens.js";
 import type { ServerPart } from "./parts/server-part.js";
 import type { PluginHosting } from "./plugin-hosting.js";
 import type { PluginService } from "./plugin-service.js";
+import type { CatalogStanding, PluginUpdater } from "./plugin-updater.js";
 
 export interface PluginCatalogueOptions {
   readonly plugins: Pick<PluginStore, "inventoryPage" | "get" | "versions">;
   /** What each computer last said about its servers; memory only, no query per row. */
-  readonly server: Pick<ServerPart, "online" | "observed">;
+  readonly server: Pick<ServerPart, "online" | "observed" | "refusal">;
   readonly hosting: Pick<PluginHosting, "detail">;
+  /** How each plugin from the catalog stands there, from what the Home last read of it. */
+  readonly catalog?: Pick<PluginUpdater, "standing">;
+  /** The person's rules, and what each plugin asks for, both read from the Home's own record. */
+  readonly settings: Pick<PluginAgentStore, "settings">;
+  readonly accounts: (pluginIds: string[]) => ReturnType<typeof pluginAccountRecords>;
 }
+type Settings = Awaited<ReturnType<PluginAgentStore["settings"]>>;
 
 /** One plugin as every list shows it, with the parts its active version has. */
 export interface CatalogueRow {
@@ -61,7 +74,7 @@ export interface PluginPage {
   readonly generation: number;
   /** `screens`: not a plugin's, the active phone interface's own screens (`UiBuildService`). */
   readonly source: NonNullable<PluginInventoryItem["pageSource"]> | "screens";
-  readonly state: PluginServerSummaryView["state"];
+  readonly state: PluginInstallationView["state"];
 }
 
 const cursorSchema = z.object({ scope: z.string(), name: z.string(), id: z.string() });
@@ -71,8 +84,8 @@ const versionKey = (version: PluginVersionView) => String(version.version).padSt
  * What the Home knows about a person's plugins, for every reader: the person's lists and screens,
  * an agent's plugin list, and a page's list of the apps beside it. One query reads a page of the
  * inventory with each plugin's parts, placement, access and cloud copy; a server's live state is
- * what its computer last reported. The engine's account status is not read here: a list never
- * waits for the engine and never wakes it. The person's screens lay it over a page below.
+ * what its computer last reported. The accounts a plugin asks for come from the Home's record of
+ * them: a list never waits for the engine and never wakes it.
  */
 export class PluginCatalogue {
   readonly #options: PluginCatalogueOptions;
@@ -93,6 +106,7 @@ export class PluginCatalogue {
           filter.hasPage ?? null,
           filter.query?.toLocaleLowerCase() ?? null,
           filter.pluginId ?? null,
+          filter.deviceId ?? null,
         ]),
       )
       .digest("base64url")
@@ -102,11 +116,12 @@ export class PluginCatalogue {
       ...(filter.hasPage === undefined ? {} : { hasPage: filter.hasPage }),
       ...(filter.query ? { query: filter.query } : {}),
       ...(filter.pluginId === undefined ? {} : { pluginIds: [filter.pluginId] }),
+      ...(filter.deviceId === undefined ? {} : { deviceId: filter.deviceId }),
       ...(after ? { cursor: after } : {}),
       limit,
     });
     return {
-      items: page.items.map((item) => this.#row(item)),
+      items: await this.#rows(owner, page.items),
       cursor: page.nextCursor
         ? Buffer.from(JSON.stringify({ scope, ...page.nextCursor })).toString("base64url")
         : null,
@@ -118,7 +133,24 @@ export class PluginCatalogue {
       pluginIds: [pluginId],
       limit: 1,
     });
-    return items[0] ? this.#row(items[0]) : null;
+    return (await this.#rows(owner, items))[0] ?? null;
+  }
+
+  async #rows(owner: UserId, items: readonly PluginInventoryItem[]): Promise<CatalogueRow[]> {
+    if (!items.length) return [];
+    const [standing, settings, accounts] = await Promise.all([
+      this.#options.catalog?.standing(),
+      this.#options.settings.settings(owner),
+      this.#options.accounts(items.flatMap(({ id, sandbox }) => (sandbox ? [id] : []))),
+    ]);
+    return items.map((item) =>
+      this.#row(
+        item,
+        settings.find(({ pluginId }) => pluginId === item.id),
+        accounts.get(item.id),
+        standing?.(item),
+      ),
+    );
   }
 
   /**
@@ -150,7 +182,8 @@ export class PluginCatalogue {
         generation: item.activationGeneration,
         source: item.pageSource,
         // Static pages and a sandbox's page are always open; a server's page follows the server.
-        state: item.pageSource === "server" ? this.#state(item.placement) : "running",
+        state:
+          item.pageSource === "server" ? this.#state(item.placement, item.serverKind) : "running",
       },
     };
   }
@@ -193,7 +226,7 @@ export class PluginCatalogue {
   ): Promise<
     | ({ readonly row: CatalogueRow; readonly plugin: PluginRecord } & Pick<
         InstalledPluginView,
-        "versions" | "versionCount" | "server" | "share" | "hosted"
+        "versions" | "versionCount" | "share" | "hosted"
       >)
     | null
   > {
@@ -215,7 +248,6 @@ export class PluginCatalogue {
       plugin,
       versions: versions.items,
       versionCount: versions.count,
-      server: this.#serverView(plugin),
       ...hosting,
     };
   }
@@ -230,13 +262,16 @@ export class PluginCatalogue {
       this.#options.plugins.get(owner, pluginId),
       this.#options.plugins.versions(owner, pluginId),
     ]);
+    const working =
+      plugin?.activeVersion &&
+      workingVersion(plugin.activeVersion, plugin.version?.server?.kind, plugin.installations);
     const versions = rows
       .filter((row) => row.prunedAt === null)
       .map((row): PluginVersionView => ({
         version: row.version,
         id: row.sandbox?.deploymentId ?? String(row.version),
         createdAt: row.createdAt.toISOString(),
-        active: row.version === plugin?.activeVersion,
+        active: row.version === working,
         author: row.author,
       }));
     const result = keysetPage(versions, versionKey, {
@@ -248,31 +283,32 @@ export class PluginCatalogue {
     return { ...result, count: versions.length };
   }
 
-  #row(item: PluginInventoryItem): CatalogueRow {
+  #row(
+    item: PluginInventoryItem,
+    settings: Settings[number] | undefined,
+    declared: { accounts: PluginSummaryView["accounts"]; iconRef: string | null } | undefined,
+    catalog: CatalogStanding | undefined,
+  ): CatalogueRow {
     const { placement } = item;
     return {
       summary: {
         id: item.id,
         name: item.name.slice(0, 240),
-        slug: (item.namespace ?? item.name).slice(0, 240),
-        icon: null,
-        iconRef: null,
+        slug: pluginSlug(item),
+        description: item.description?.slice(0, 1_000) || null,
+        // A sandbox declares its own.
+        iconRef: item.sandbox ? (declared?.iconRef ?? null) : (catalog?.iconRef ?? null),
+        origin: originView(item.source),
         author: item.author,
-        access: item.access,
-        activeVersion: String(item.version),
-        status: "ready",
-        accounts: { required: 0, linked: 0 },
-        version: item.version,
+        version: workingVersion(item.version, item.serverKind, item.installations),
+        chosenVersion: item.version,
+        decision: oneDecision(item, settings),
+        accounts: declared?.accounts ?? [],
+        server: this.#server(item),
+        update: catalog?.update ?? null,
         hasPage: item.pageSource !== null,
-        taskId: item.threadId,
-        server: item.server
-          ? this.#summary(
-              placement,
-              item.installations,
-              !item.sandbox && item.serverKind !== "start",
-            )
-          : null,
         shared: item.shared,
+        taskId: item.threadId,
         updatedAt: item.updatedAt.toISOString(),
       },
       namespace: item.namespace,
@@ -286,35 +322,53 @@ export class PluginCatalogue {
     };
   }
 
-  #summary(
-    placement: PluginPlacement | null,
-    installations: PluginRecord["installations"],
-    multiple: boolean,
-  ): PluginServerSummaryView {
+  #server(item: PluginInventoryItem): PluginServerView | null {
+    const { serverKind: kind } = item;
+    if (!kind) return null;
     return {
-      multiple,
-      installations: installations.flatMap((row) =>
-        row.deviceId && row.version !== null
+      kind,
+      app: item.serverApp && {
+        bundleId: item.serverApp.bundleId,
+        name: item.serverApp.name.slice(0, 120),
+      },
+      platforms: item.serverPlatforms && [...item.serverPlatforms],
+      multiple: kind === "app" || (!item.sandbox && kind !== "start"),
+      installations: item.installations.flatMap((row) =>
+        row.deviceId && row.deviceName && row.version !== null
           ? [
               {
                 deviceId: row.deviceId,
+                name: row.deviceName.slice(0, 240),
                 version: row.version,
+                state: this.#state(row, kind),
                 desiredState: row.desiredState,
-                lastError: row.lastError?.slice(0, 2000) ?? null,
-                state: this.#state(row),
+                lastError: row.lastError?.slice(0, 2_000) ?? null,
+                refusal: this.#refusal(item, row),
+                permissions: appPermissions(row, this.#options.server.online(row.computerId)),
+                channel: row.channel,
               },
             ]
           : [],
       ),
-      computerId: placement?.computerId ?? null,
-      state: this.#state(placement),
+      secretCount: item.serverSecrets,
     };
   }
 
+  /** What this computer said of the version chosen now; what it said of another one is over. */
+  #refusal({ version }: PluginInventoryItem, { installationId }: PluginPlacement) {
+    const refusal = this.#options.server.refusal(installationId);
+    return refusal?.version === version ? refusal : null;
+  }
+
   /** A withdrawn running intent reads stopped. Otherwise use the computer's last word. */
-  #state(placement: PluginPlacement | null): PluginServerSummaryView["state"] {
+  #state(
+    placement: PluginPlacement | null,
+    kind: PluginInventoryItem["serverKind"],
+  ): PluginInstallationView["state"] {
     if (!placement || placement.desiredState === "stopped") return "stopped";
     if (!this.#options.server.online(placement.computerId)) return "offline";
+    // On wherever it is installed, whether or not a call has its app open now.
+    if (kind === "app") return placement.lastError ? "failed" : "running";
     const observed = this.#options.server.observed(
       placement.installationId,
       Number(placement.generation),
@@ -322,23 +376,55 @@ export class PluginCatalogue {
     if (observed) return observed === "starting" ? "stopped" : observed;
     return placement.lastError ? "failed" : "stopped";
   }
+}
 
-  #serverView(plugin: PluginRecord): PluginServerView | null {
-    const server = plugin.version?.server;
-    if (!server) return null;
-    const { placement } = plugin;
-    return {
-      ...this.#summary(
-        placement,
-        plugin.installations,
-        !plugin.version?.sandbox && server.kind !== "start",
-      ),
-      kind: server.kind,
-      desiredState: placement?.desiredState ?? "stopped",
-      lastError: placement?.lastError?.slice(0, 2_000) ?? null,
-      secretCount: server.kind === "launch" ? localMcpLaunchSecrets(server.launch).length : 0,
-    };
+/**
+ * The version that works. Each Mac takes a version of an app over once it has it, so until one did,
+ * and where all refused it, that is still the one before.
+ */
+function workingVersion(
+  active: number,
+  kind: PluginInventoryItem["serverKind"] | undefined,
+  installations: readonly Pick<PluginPlacement, "version">[],
+): number {
+  const placed = installations.flatMap(({ version }) => version ?? []);
+  return kind !== "app" || !placed.length || placed.includes(active) ? active : Math.max(...placed);
+}
+
+/** What agents type after `tools.`, or its name while nothing of it has built. */
+export function pluginSlug({ name, namespace }: Pick<PluginInventoryItem, "name" | "namespace">) {
+  return (namespace ?? name).slice(0, 240);
+}
+
+export function originView(source: PluginInventoryItem["source"]): PluginSummaryView["origin"] {
+  switch (source.origin) {
+    case "catalog":
+      return { kind: "catalog", catalogId: source.id.slice(0, 240) };
+    case "agent":
+      return { kind: "agent" };
+    default: {
+      const url = "url" in source && typeof source.url === "string" ? source.url : null;
+      return { kind: source.origin, url: url?.slice(0, 2_048) ?? null };
+    }
   }
+}
+
+/** What agents may do with it now, where every computer or account it works through agrees. */
+function oneDecision(
+  item: PluginInventoryItem,
+  settings: Settings[number] | undefined,
+): AccessDecision | null {
+  const rules = settings ?? defaultPluginRules;
+  const decisions = new Set<AccessDecision>([
+    ...item.installations.map(
+      (installation) => decideInstallation(rules, installation, { given: allTools }).answer,
+    ),
+    ...(settings?.linkedAccounts ?? []).map(
+      (account) => effectivePluginRule(rules, account).decision,
+    ),
+  ]);
+  if (!decisions.size) return rules.decision;
+  return decisions.size === 1 ? [...decisions][0]! : null;
 }
 
 function readCursor(cursor: string, scope: string) {
@@ -360,120 +446,19 @@ function readCursor(cursor: string, scope: string) {
   return { name: parsed.data.name, id: parsed.data.id };
 }
 
-/** A device data app or a server's tools as the device stack lists them, before the switch. */
-export type LocalTool = Omit<PluginLocalToolView, "access" | "toolCount" | "readOnlyToolCount">;
-
-/** What the person's screens read beside the inventory: the engine, their switches, their devices. */
+/** What a plugin's own screen reads beside the inventory. */
 export interface PluginScreenSources {
-  readonly service: Pick<PluginService, "state" | "installed" | "detail" | "accounts">;
-  readonly catalogue: Pick<PluginCatalogue, "list" | "detail">;
+  readonly service: Pick<PluginService, "detail" | "accounts">;
+  readonly catalogue: Pick<PluginCatalogue, "detail">;
   readonly settings: Pick<PluginAgentStore, "settings" | "versionAuthors">;
-  /** The owner's device data apps and servers in the plugin namespace, read live. */
-  readonly localTools?: (owner: UserId, id?: string) => Promise<readonly LocalTool[]>;
+  /** The plugin's rules, where it works, and the tools they can name. */
+  readonly access: (owner: UserId, pluginId: string) => Promise<AccessPluginView | undefined>;
   readonly webhooks?: { readonly origin: () => Promise<string | undefined> };
   /** Present when this Host serves plugin pages. */
   readonly pages?: object;
 }
 
-const personal: PluginCaller = { caller: "personal", mode: "automatic" };
 const notFound = () => hiddenTarget("That item is unavailable.", "not_found");
-
-/** One page of installed plugins, with the engine's account status for this page's rows. */
-export async function installedPage(
-  sources: PluginScreenSources,
-  userId: UserId,
-  filter: PluginsInstalledFilter,
-  cursor?: string,
-  signal?: AbortSignal,
-): Promise<{ plugins: PluginSummaryView[]; cursor: string | null }> {
-  const page = await sources.catalogue.list(userId, filter, cursor);
-  const sandboxed = page.items.filter((row) => row.sandbox).map((row) => row.summary.id);
-  const engine =
-    sandboxed.length && (filter.includeAccounts || sources.service.state().status === "ready")
-      ? await sources.service
-          .installed({ plugins: sandboxed }, personal, signal)
-          .catch((error: unknown) => {
-            if (error instanceof PluginServiceError && error.code === "unavailable") return [];
-            return hostError(error);
-          })
-      : [];
-  const settings = engine.length
-    ? await pluginSettings(
-        sources.settings,
-        userId,
-        engine.map(({ plugin }) => ({ pluginId: plugin.id, version: plugin.activeVersion })),
-      )
-    : [];
-  return {
-    plugins: page.items.map((row) => {
-      const installed = engine.find(({ plugin }) => plugin.id === row.summary.id);
-      return installed
-        ? {
-            ...row.summary,
-            ...sandboxSummary(
-              installed.plugin,
-              installed,
-              settings.find((entry) => entry.pluginId === row.summary.id),
-            ),
-          }
-        : row.summary;
-    }),
-    cursor: page.cursor,
-  };
-}
-
-/**
- * The first screen of Plugins, or of Apps with `hasPage`: one page of the inventory by name.
- * A sandbox plugin's account status comes from the engine when the engine is running; a list
- * only starts it when the caller explicitly requests accounts. Local tools come from the device stack.
- */
-export async function installedList(
-  sources: PluginScreenSources,
-  userId: UserId,
-  filter: PluginsInstalledFilter = {},
-  signal?: AbortSignal,
-) {
-  const [page, settings, local] = await Promise.all([
-    installedPage(sources, userId, filter, undefined, signal),
-    pluginSettings(sources.settings, userId),
-    sources.localTools?.(userId) ?? [],
-  ]);
-  const access = (id: string) => settings.find((row) => row.pluginId === id)?.access ?? "all";
-  return {
-    plugins: page.plugins,
-    cursor: page.cursor,
-    local: local
-      .slice(0, pluginLocalToolsMax)
-      .map(({ tools, ...tool }) => ({
-        ...tool,
-        toolCount: tools.length,
-        readOnlyToolCount: tools.filter(({ readOnly }) => readOnly).length,
-        access: access(tool.pluginId ?? tool.id),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
-  };
-}
-
-/** One device data app with its tools and the person's switch, as its screen shows it. */
-export async function deviceDataTool(sources: PluginScreenSources, userId: UserId, id: string) {
-  const [local, settings] = await Promise.all([
-    id.startsWith("app_device_") ? (sources.localTools?.(userId, id) ?? []) : [],
-    pluginSettings(sources.settings, userId),
-  ]);
-  const tool = local.find((entry) => entry.id === id && entry.kind === "device-app");
-  if (!tool)
-    throw new OpensteerError({
-      code: "not_found",
-      message: "This isn't available to agents anymore. It may have been removed on its device.",
-    });
-  return {
-    ...tool,
-    tools: tool.tools.slice(0, pluginToolsMax),
-    toolCount: tool.tools.length,
-    readOnlyToolCount: tool.tools.filter(({ readOnly }) => readOnly).length,
-    access: settings.find((row) => row.pluginId === tool.id)?.access ?? "all",
-  };
-}
 
 /**
  * Every plugin an agent may see, as its list shows it: the inventory cut to what `visible`
@@ -499,6 +484,7 @@ export async function agentInventory(
         sandbox: row.sandbox,
         version: plugin.version,
         hasPage: plugin.hasPage,
+        ...(plugin.update ? { update: plugin.update } : {}),
         provider,
         providers,
         server: plugin.server && {
@@ -516,9 +502,9 @@ export async function agentInventory(
 }
 
 /**
- * One plugin with everything its screen shows: its accounts, tools and background work when it
- * has a sandbox, its server part, who it is shared with and its cloud copy. Outside the owner's
- * plugins it reads as not found.
+ * One plugin with everything its screen shows: its rules, its accounts and background work when it
+ * has a sandbox, where its server part runs, who it is shared with and its cloud copy. Outside the
+ * owner's plugins it reads as not found.
  */
 export async function pluginScreen(
   sources: PluginScreenSources,
@@ -526,50 +512,24 @@ export async function pluginScreen(
   pluginId: string,
   signal?: AbortSignal,
 ) {
-  const detail = await sources.catalogue.detail(userId, pluginId, { refreshCloud: true });
-  if (!detail) throw notFound();
-  const { row, plugin: _plugin, ...parts } = detail;
-  const page = (access: "all" | "off") =>
-    row.summary.hasPage
-      ? {
-          reference: { kind: "plugin" as const, pluginId },
-          unavailable:
-            access === "off"
-              ? "Set this plugin to Allow to open its page."
-              : sources.pages
-                ? null
-                : "Plugin pages are unavailable on this Host.",
-        }
-      : null;
-  if (row.sandbox) {
-    const sandbox = await sandboxScreen(
-      { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },
-      userId,
-      pluginId,
-      signal,
-    );
-    return pluginReads["plugins.get"].output.parse({
-      plugin: { ...row.summary, ...sandbox.summary },
-      checksAccountAccess: true,
-      ...sandbox.view,
-      ...parts,
-      page: page(sandbox.access),
-    } satisfies InstalledPluginView);
-  }
-  const [settings, local] = await Promise.all([
-    pluginSettings(sources.settings, userId),
-    row.provider ? sources.localTools?.(userId, row.provider) : undefined,
+  const [detail, access] = await Promise.all([
+    sources.catalogue.detail(userId, pluginId, { refreshCloud: true }),
+    sources.access(userId, pluginId),
   ]);
-  const tools = local?.[0]?.tools;
+  if (!detail || !access) throw notFound();
+  const { row, plugin, ...parts } = detail;
+  const sandbox = row.sandbox
+    ? await sandboxScreen(
+        { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },
+        userId,
+        pluginId,
+        signal,
+      )
+    : undefined;
   return pluginReads["plugins.get"].output.parse({
     plugin: row.summary,
-    checksAccountAccess: true,
+    access,
     requirements: [],
-    tools:
-      tools
-        ?.slice(0, pluginDetailPreview.tools)
-        .map(({ name, readOnly }) => ({ name, description: "", readOnly })) ?? null,
-    toolCount: tools?.length ?? 0,
     skills: null,
     skillCount: 0,
     schedules: [],
@@ -577,7 +537,18 @@ export async function pluginScreen(
     webhooks: [],
     webhookUnavailable: null,
     backgroundUnavailable: null,
-    page: page(settings.find((entry) => entry.pluginId === pluginId)?.access ?? "all"),
+    ...sandbox,
     ...parts,
+    page: row.summary.hasPage
+      ? {
+          reference: { kind: "plugin" as const, pluginId },
+          unavailable:
+            plugin.access === "off"
+              ? "Set this plugin to Allow to open its page."
+              : sources.pages
+                ? null
+                : "Plugin pages are unavailable on this Host.",
+        }
+      : null,
   } satisfies InstalledPluginView);
 }

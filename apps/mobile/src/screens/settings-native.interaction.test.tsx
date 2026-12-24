@@ -5,13 +5,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { DeviceIdSchema } from "@opensteer/core";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
-import { hostApi } from "@opensteer/protocol";
+import { hostApi, type PluginSummaryView } from "@opensteer/protocol";
 import { HostClientRequestError, type HostClient } from "@opensteer/client/host";
+import { homeOff } from "./home-off.test-support.js";
 import type { NativeSettingsPageProps } from "./native-settings-page.types.js";
 const state = vi.hoisted(() => ({
   os: "ios",
   navigate: vi.fn(),
   host: null as HostClient | null,
+  /** The gate stands in the page's place. */
+  gate: false,
   page: null as NativeSettingsPageProps | null,
   pages: new Map<string, NativeSettingsPageProps>(),
   /** The pages as given, before `readAsDrawn` takes out the marks the phone does not draw. */
@@ -28,10 +31,10 @@ vi.mock("react-native", () => ({
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: state.navigate }),
 }));
+vi.mock("../navigation-header.js", () => ({ headerActions: () => ({}) }));
 vi.mock("../ui/sheet.js", () => ({
   Sheet: ({ children, open }: { children: ReactNode; open: boolean }) => (open ? children : null),
 }));
-vi.mock("./device-app-setup-sheet.js", () => ({ DeviceAppSetupSheet: () => null }));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     const id = useId();
@@ -50,7 +53,10 @@ vi.mock("./native-settings-page.js", () => ({
 }));
 vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => state.host,
-  DeploymentGate: () => null,
+  DeploymentGate: () => {
+    state.gate = true;
+    return null;
+  },
 }));
 vi.mock("../ui/mobile-client-context.js", () => {
   const mobile = { getSnapshot: () => ({ selection: { hostClient: state.host } }) };
@@ -67,6 +73,7 @@ afterEach(() => {
   host?.dispose();
   state.host = null;
   state.page = null;
+  state.gate = false;
   state.pages.clear();
   vi.restoreAllMocks();
 });
@@ -364,6 +371,21 @@ function footers() {
     page.sections.flatMap((section) => (section.footer ? [section.footer] : [])),
   );
 }
+
+it("leaves Messaging to the gate while its Home is off, and loads once it is back", async () => {
+  host = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("chats") });
+  await host.load();
+  const { back } = homeOff(host, "channels.get");
+  state.host = host;
+  root = createRoot(document.createElement("div"));
+  await act(async () =>
+    root!.render(<SettingsMessagingScreen route={{ params: { deploymentId: "deployment" } }} />),
+  );
+  expect(state.gate).toBe(true);
+  expect(state.pages.size).toBe(0);
+  await act(back);
+  await vi.waitFor(() => expect(rows().some((r) => r.label === "Use another account")).toBe(true));
+});
 
 it.each(["ios", "android"])(
   "says a failed read of Messaging in the web's words, with Try again, on %s",
@@ -694,26 +716,31 @@ it.each(["ios", "android"])(
       const server = usePluginServerSections({
         host,
         deploymentId: "deployment",
-        pluginId,
-        name: "Camera",
-        server: {
-          computerId: null,
-          state: "running",
-          kind: "launch",
-          multiple: true,
-          desiredState: "running",
-          lastError: null,
-          secretCount: secrets.length,
-          installations: [
-            {
-              deviceId,
-              state: "running",
-              desiredState: "running",
-              lastError: null,
-              version: 1,
-            },
-          ],
-        },
+        plugin: {
+          id: pluginId,
+          name: "Camera",
+          chosenVersion: 1,
+          server: {
+            kind: "launch",
+            app: null,
+            platforms: null,
+            multiple: true,
+            secretCount: secrets.length,
+            installations: [
+              {
+                deviceId,
+                name: "Mac mini",
+                state: "running",
+                desiredState: "running",
+                lastError: null,
+                version: 1,
+                permissions: [],
+                channel: null,
+                refusal: null,
+              },
+            ],
+          },
+        } as unknown as PluginSummaryView,
       });
       return (
         <>
@@ -726,7 +753,7 @@ it.each(["ios", "android"])(
     const dispatch = vi
       .spyOn(host, "dispatch")
       .mockResolvedValue({ type: "plugins.server.secrets.set" } as never);
-    await press("Change secrets");
+    await press("Edit secrets");
     const save = row("Save");
     if (save.kind !== "primary") throw new Error("Missing save action");
     await act(async () => save.onPress());
@@ -750,11 +777,6 @@ it.each(["ios", "android"])(
         secrets: { PASSWORD: "new-secret" },
       }),
     );
-    expect(
-      [...state.pages.values()].some((page) =>
-        page.sections.some((section) => section.footer?.text === "Secrets changed"),
-      ),
-    ).toBe(true);
     expect(rows().some((row) => row.kind === "input" && row.secure)).toBe(false);
   },
 );

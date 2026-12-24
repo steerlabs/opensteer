@@ -1,5 +1,6 @@
 import { createChannelId, type ChannelConversationId } from "@opensteer/channel-core";
 import {
+  everythingAgentGrant,
   BrowserSessionIdSchema,
   createId,
   type DeviceId,
@@ -187,7 +188,7 @@ describeStore("answers leave the Home only through a bridge's Disconnect set", (
     // Resumed and connected again, it leaves.
     await channels.setConnectionStatus(configured.connection.id, fixture.userId, "connected");
     await database
-      .updateTable("integrationConnections")
+      .updateTable("channelConnections")
       .set({ status: "connected" })
       .where("id", "=", configured.connection.id)
       .execute();
@@ -323,6 +324,7 @@ describeStore("locks are taken in their stable order when many rows move at once
       label: "Hidden Agent",
       clientName: "Hidden Agent",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() + 86_400_000),
     });
@@ -397,6 +399,7 @@ describeStore("locks are taken in their stable order when many rows move at once
       label: "Ended Agent",
       clientName: "Ended Agent",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() + 86_400_000),
     });
@@ -501,6 +504,7 @@ describeStore("locks are taken in their stable order when many rows move at once
       label: "Ended Live Agent",
       clientName: "Ended Live Agent",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() + 86_400_000),
     });
@@ -769,6 +773,7 @@ describeStore("locks are taken in their stable order when many rows move at once
       label: "Expired Before Cleanup",
       clientName: "Expired Before Cleanup",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() - 60_000),
     });

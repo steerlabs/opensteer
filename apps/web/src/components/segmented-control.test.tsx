@@ -27,6 +27,18 @@ describe("SegmentedControl", () => {
     expect(onChange).toHaveBeenLastCalledWith("read-write");
   });
 
+  it("can be reached and moved through while nothing is chosen", async () => {
+    const onChange = vi.fn();
+    const { container } = await mount({ onChange, value: null });
+    const options = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(options.map((option) => option.tabIndex)).toEqual([0, -1]);
+    const group = container.querySelector('[role="radiogroup"]')!;
+    await press(group, "ArrowRight");
+    expect(onChange).toHaveBeenLastCalledWith("read");
+    await press(group, "ArrowLeft");
+    expect(onChange).toHaveBeenLastCalledWith("read-write");
+  });
+
   /**
    * A control that goes busy the moment it is used must not take the keyboard
    * focus away with it, so it is aria-disabled rather than disabled.
@@ -52,7 +64,7 @@ async function press(element: Element, key: string): Promise<void> {
 async function mount(input: {
   readonly disabled?: boolean;
   readonly onChange?: (value: "read" | "read-write") => void;
-  readonly value: "read" | "read-write";
+  readonly value: "read" | "read-write" | null;
 }) {
   const container = document.createElement("div");
   document.body.append(container);

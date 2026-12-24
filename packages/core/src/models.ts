@@ -138,9 +138,8 @@ const UserSchema = z.object({
 });
 export type User = z.infer<typeof UserSchema>;
 
-export function builtinPluginUpdate(platform: string | null) {
-  return platform === "ios" ? "Update Opensteer on this iPhone" : "Update Opensteer on this Mac";
-}
+/** Opens plugins that are signed Mac apps of their own. */
+export const macPluginAppsCapability = "mac-plugin-apps-v1" as const;
 
 // The wire contract stays limited to the capabilities every Runner actually advertises.
 export const RunnerCapabilitySchema = z.enum([
@@ -163,7 +162,10 @@ export const RunnerCapabilitySchema = z.enum([
   "attempt-stop-state-v1",
   // Tells the Home when the person stopped agents on its computer, and when they resume.
   "runner-agent-stop-v1",
-  // Serves the plugins that come with it (Calendar, Messages and the like) as MCP servers: it
+  // A Mac beside its Opensteer app: it opens an MCP session whose launch is `mac-app`, and removes
+  // that app when its plugin leaves.
+  macPluginAppsCapability,
+  // Serves the plugins that come with it (Calendar, Photos and the like) as MCP servers: it
   // accepts an MCP session whose launch is `builtin`, and reports their tools itself. A phone
   // without it drops its connection on any MCP frame, so the Home opens none there.
   "builtin-plugins-v1",

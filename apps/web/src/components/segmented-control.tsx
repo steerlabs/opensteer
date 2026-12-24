@@ -28,7 +28,8 @@ export function SegmentedControl<Value extends string>({
   readonly disabled?: boolean;
   readonly onChange: (value: Value) => void;
   readonly options: readonly SegmentedOption<Value>[];
-  readonly value: Value;
+  /** Null where nothing is chosen, as when what it covers differs. */
+  readonly value: Value | null;
 }) {
   const group = useRef<HTMLDivElement>(null);
 
@@ -47,7 +48,9 @@ export function SegmentedControl<Value extends string>({
     if (step === 0 || disabled) return;
     event.preventDefault();
     const index = options.findIndex((option) => option.value === value);
-    const next = options[(index + step + options.length) % options.length];
+    // With nothing chosen, forwards starts at the first and backwards at the last.
+    const from = index < 0 && step < 0 ? 0 : index;
+    const next = options[(from + step + options.length) % options.length];
     if (!next) return;
     onChange(next.value);
     group.current?.querySelector<HTMLButtonElement>(`[data-value="${next.value}"]`)?.focus();
@@ -61,7 +64,7 @@ export function SegmentedControl<Value extends string>({
       ref={group}
       role="radiogroup"
     >
-      {options.map((option) => (
+      {options.map((option, index) => (
         <button
           aria-checked={option.value === value}
           // `aria-disabled`, not `disabled`: a control that goes busy for the
@@ -75,7 +78,7 @@ export function SegmentedControl<Value extends string>({
             if (!disabled) onChange(option.value);
           }}
           role="radio"
-          tabIndex={option.value === value ? 0 : -1}
+          tabIndex={(value === null ? index === 0 : option.value === value) ? 0 : -1}
           type="button"
         >
           {option.label}

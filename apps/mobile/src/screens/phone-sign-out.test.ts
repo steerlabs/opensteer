@@ -248,10 +248,7 @@ describe("this phone among an Opensteer's devices", () => {
   const screen = { role: "screen", runnerId: "rnr_mac", attached: true };
   const phone = (drivers: readonly object[]) =>
     ({ id: "dev_phone", selfRunnerId: "rnr_phone", drivers }) as unknown as MachineSummary;
-  const home = (machines: readonly MachineSummary[], unified = true) => ({
-    machines,
-    unifiedPhonesAvailable: unified,
-  });
+  const home = (machines: readonly MachineSummary[]) => ({ machines });
   const enrolled = { state: "enrolled", deploymentId: "dep_work", runnerId: "rnr_phone" };
 
   it("says what its leave does there, by the rule the leave follows, and nothing before it's read", () => {
@@ -259,10 +256,6 @@ describe("this phone among an Opensteer's devices", () => {
       screen: true,
     });
     expect(thisPhoneThere(enrolled, "dep_work", home([phone([self])]))).toEqual({ screen: false });
-    // A Home that doesn't keep phones for their screen control removes it either way.
-    expect(thisPhoneThere(enrolled, "dep_work", home([phone([self, screen])], false))).toEqual({
-      screen: false,
-    });
     // Not listed yet, listed without its drivers, or that Opensteer not read here: it stays,
     // and nothing is claimed about its screen control.
     expect(thisPhoneThere(enrolled, "dep_work", home([]))).toEqual({});
@@ -270,9 +263,6 @@ describe("this phone among an Opensteer's devices", () => {
       thisPhoneThere(enrolled, "dep_work", home([{ ...phone([]), drivers: undefined }])),
     ).toEqual({});
     expect(thisPhoneThere(enrolled, "dep_work", undefined)).toEqual({});
-    // Attached, but before its capabilities say whether it keeps phones: not known either.
-    const unread = { machines: [phone([self])] };
-    expect(thisPhoneThere(enrolled, "dep_work", unread)).toEqual({});
     expect(phoneLeavesWords({ name: "Work", phone: {}, agents: null }, "iPhone").detail).toBe(
       phoneLeaves("iPhone", "Work"),
     );

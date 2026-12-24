@@ -73,7 +73,9 @@ import { disposeMessageOutbox } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
 import { AppUpdateGate, AppUpdateProvider } from "../components/app-update.js";
 import { DesktopUpdateFeedback } from "../components/desktop-update-button.js";
+import { ConnectionGate } from "../components/connection-gate.js";
 import { ConnectionGateView } from "../components/connection-shell.js";
+import { PlaceUpdate } from "../components/places/place-update.js";
 import { clientDisplayName, isClientTooOldReason } from "@opensteer/client/feedback";
 import {
   CloudComputerSessionProvider,
@@ -788,6 +790,24 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           />
         );
       }
+      if (selected && selectedConnection.failure.code === "host-too-old")
+        return (
+          <ConnectionGate
+            aside={<PlaceUpdate row={selected} />}
+            detail={`${selected.name} runs an older Opensteer than this app. Update it to open it from here.`}
+            scope="app"
+            secondary={
+              placeCount(snapshot) > 1
+                ? {
+                    label: "Choose another computer",
+                    onPress: () => runBridgeOperation(bridge.cancel()),
+                  }
+                : wayOut
+            }
+            stateKey="blocked:update-home"
+            title="Update Opensteer"
+          />
+        );
       const recovery = blockedConnectionRecovery(selectedConnection);
       return (
         <StartupFailure

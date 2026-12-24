@@ -150,14 +150,70 @@
   background: var(--fill-quiet);
   color: var(--text-soft);
 }
+/* Whether a plugin works, or the first thing it needs: a dot and a few words, the same in the list
+   and on its page. */
+.mac-apps-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+.mac-apps-note p {
+  margin: 0;
+}
+.plugins-status {
+  --status: var(--green);
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+}
+.plugins-status__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  align-self: flex-start;
+  margin-top: calc((1lh - 7px) / 2);
+  border-radius: var(--radius-full);
+  background: var(--status);
+}
 .plugins-status--attention {
+  --status: var(--amber-text);
   color: var(--amber-text);
 }
 .plugins-status--error {
+  --status: var(--red);
   color: var(--red-text);
 }
 .plugins-status--muted {
+  --status: var(--muted);
   color: var(--muted);
+}
+.plugins-row > .plugins-status {
+  flex: none;
+  max-width: 40%;
+}
+@media (max-width: 600px) {
+  .plugins-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: var(--space-4);
+  }
+  .plugins-row > .plugins-status {
+    grid-row: 2;
+    grid-column: 2;
+    max-width: none;
+  }
+  .plugins-row > .icon {
+    grid-row: 1 / span 2;
+    grid-column: 3;
+  }
+}
+.plugins-row__description {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
 }
 .plugins-empty {
   display: flex;
@@ -192,11 +248,12 @@
   flex: 1;
   min-width: 0;
 }
-.plugins-catalog__description {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
+.plugins-catalog__row .plugins-row__description {
   -webkit-line-clamp: 2;
+}
+.plugins-catalog__needs {
+  margin-inline-start: var(--space-8);
+  vertical-align: middle;
 }
 .plugins-more {
   align-self: center;
@@ -230,30 +287,60 @@
   align-items: center;
   gap: var(--space-10);
 }
-.plugin-page__access {
+.plugin-page .settings-add-hero .settings-section__title-row {
+  justify-content: flex-start;
+  gap: var(--space-4);
+}
+.plugin-page__facts {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding: var(--space-12);
-}
-.plugin-page__access .settings-footnote {
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-16);
   margin: 0;
-}
-.plugin-page__count {
-  margin-inline-start: var(--space-8);
   color: var(--muted);
-  font-weight: var(--weight-normal);
+  font-size: var(--text-md);
 }
-.plugin-page__tool {
-  font-family: var(--font-mono);
+.plugin-page__rules .rule-fold-body {
+  padding-block: var(--space-16);
+}
+/* Every tool, folded away: a list to look through, not one to act on. */
+.plugin-tools {
+  border-top: 1px solid var(--rim-plate);
+}
+.plugin-tools > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.plugin-tools > summary::-webkit-details-marker {
+  display: none;
+}
+.plugin-tools > summary > .icon {
+  margin-inline-start: auto;
+  color: var(--muted);
+  transition: rotate var(--duration-fast) var(--ease-out);
+}
+.plugin-tools[open] > summary > .icon {
+  rotate: 90deg;
+}
+.plugin-tools ul {
+  max-height: 340px;
+  margin: 0;
+  padding: 0 var(--space-16) var(--space-12);
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.plugin-tools li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding-block: var(--space-6);
   font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
-.plugin-requirement + .plugin-requirement {
-  border-top: 1px solid var(--line);
-}
-.plugin-requirement__link {
-  padding-inline-start: var(--space-28);
+.plugin-tools small {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
 }
 .plugin-approval {
   display: flex;
@@ -689,7 +776,8 @@
 .own-apps__add {
   align-self: flex-start;
 }
-.own-apps__id {
+/* One line, whatever a settings row's detail does. */
+.own-apps .card__row-detail.own-apps__id {
   overflow: hidden;
   font-family: var(--font-mono);
   text-overflow: ellipsis;
@@ -729,15 +817,9 @@
   margin-block-start: var(--space-8);
 }
 @media (max-width: 600px) {
-  .plugin-requirement__link {
-    padding-inline-start: var(--space-14);
-  }
   .plugins-catalog__row .btn {
     flex: none;
   }
-}
-.plugins-row .card__row-detail .plugins-author {
-  color: var(--muted);
 }
 .plugins-area > .btn {
   align-self: flex-start;

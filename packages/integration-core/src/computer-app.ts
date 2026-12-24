@@ -143,14 +143,13 @@ export function canonicalComputerAppSlot(slot: {
 }
 
 /**
- * The uniqueness key of one approved app, as it is stored.
+ * The key one app goes by while it is used.
  *
- * macOS resolves bundle identifiers case-insensitively, so two spellings must
- * never become two approvals, two connections and two grants for one app. The
- * team and the display name are recorded facts about the app, never part of
- * the key: an app that is re-signed or renamed stays the same connection.
+ * macOS resolves bundle identifiers case-insensitively, so two spellings are
+ * one app. The team and the display name are recorded facts about the app,
+ * never part of the key.
  *
- * A Mac app's key is its lowercased bundle identifier, exactly as before; a
+ * A Mac app's key is its lowercased bundle identifier; a
  * Windows or Linux app's is its `windows:` / `linux:` app key, so neither ever
  * borrows `bundleId` (see `desktopAppStorageKey`).
  */

@@ -143,9 +143,7 @@ it("keeps public catalogs, direct refusals and state consistent across MCP sessi
       for (const type of [
         "constructor",
         "connection.authorize",
-        ...(selected
-          ? ["integration.computer.setup.respond", "ui.activate", "ui.publish", "thread.start"]
-          : []),
+        ...(selected ? ["ui.activate", "ui.publish", "thread.start"] : []),
       ]) {
         const refusal = await lookup({ type });
         expect
@@ -160,7 +158,6 @@ it("keeps public catalogs, direct refusals and state consistent across MCP sessi
       const answers = [
         "browser.sign-in.respond",
         "browser.password-sign-in.respond",
-        ...(!selected ? ["integration.computer.setup.respond" as const] : []),
         ...(connection ? ["request.respond" as const] : []),
       ] as const;
       for (const type of answers) {

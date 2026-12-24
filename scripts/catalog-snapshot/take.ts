@@ -5,11 +5,21 @@
  */
 import { lstat, mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { buildSnapshot, iconPath, legacySourcePath, servableId, sha256 } from "./core.ts";
 import {
+  buildSnapshot,
+  iconPath,
+  legacySourcePath,
+  servableId,
+  sha256,
+  snapshotPathKind,
+  type LocalPlugin,
+} from "./core.ts";
+import {
+  fileRecord,
   holdLock,
   lockOf,
   readFirstParty,
+  readPluginIcon,
   readSnapshot,
   realTarget,
   recoverBeside,
@@ -18,8 +28,8 @@ import {
   reservedBeside,
   separatePlaces,
   stagingBeside,
+  treeWriter,
   writeFileAtomic,
-  writeTree,
 } from "./disk.ts";
 import { parseRules } from "./rewrite.ts";
 
@@ -34,6 +44,12 @@ export interface SnapshotOptions {
   readonly rules?: string | undefined;
   /** A first-party catalog overlay file's path. */
   readonly firstParty?: string | undefined;
+  /** A plugin lock whose plugins for a computer the snapshot lists. */
+  readonly local?: string | undefined;
+  /** Where those plugins' built apps are: `<id>/app.zip` for each. */
+  readonly artifacts?: string | undefined;
+  /** The live release's snapshot, whose apps this one holds too. */
+  readonly previous?: string | undefined;
   readonly concurrency?: string | undefined;
   readonly offline?: boolean | undefined;
 }
@@ -83,6 +99,8 @@ export async function takeSnapshot(
     ...(values.firstParty === undefined
       ? {}
       : { "first-party": await realTarget(values.firstParty) }),
+    ...(values.artifacts === undefined ? {} : { artifacts: await realTarget(values.artifacts) }),
+    ...(values.previous === undefined ? {} : { previous: await realTarget(values.previous) }),
   };
   for (const [key, path] of Object.entries(externalInputs)) {
     const reserved = reservedBeside(places.out, path, [
@@ -129,6 +147,14 @@ async function build(
     values.firstParty === undefined
       ? undefined
       : await readFirstParty(values.firstParty, repository);
+  const local =
+    values.local === undefined ? undefined : await readLocalPlugins(values.local, repository);
+  const previous = values.previous === undefined ? undefined : await realTarget(values.previous);
+  const shipped = previous
+    ? [...(await readSnapshot(previous)).records.keys()].filter(
+        (path) => snapshotPathKind(path) === "blob",
+      )
+    : [];
 
   const exists = (path: string) =>
     stat(path).then(
@@ -235,82 +261,117 @@ async function build(
   if ((await exists(out)) && !(await exists(join(out, "manifest.json"))))
     throw new Error(`${out} exists and is not a snapshot`);
   const read = (path: string) => readFile(join(cache, path)).catch(() => undefined);
-  const result = await buildSnapshot({
-    feed: await readFile(join(cache, "index.json"), "utf8"),
-    readSource: async (id) => (await read(legacySourcePath(id)))?.toString("utf8"),
-    readIcon: async (path) => {
-      const bytes = await read(path);
-      return bytes === undefined ? undefined : new Uint8Array(bytes);
-    },
-    ...(rules ? { rules } : {}),
-    ...(firstParty ? { firstParty } : {}),
-  });
-  const { manifest, failures } = result;
-  const manifestSha256 = sha256(result.files.get("manifest.json")!);
-  // The detailed report names what was rewritten and kept; it stays private, beside the snapshot,
-  // and names the manifest it describes.
-  const report = { manifestSha256, ...result.report };
-  const reportBytes = Buffer.from(JSON.stringify(report, null, 2) + "\n");
-
-  const largest = Object.entries(manifest.files)
-    .filter(([path]) => /^apps\/[^/]+\/[^/]+$/u.test(path))
-    .sort(([, a], [, b]) => b.bytes - a.bytes)
-    .slice(0, 5);
-  const reasons = new Map<string, number>();
-  for (const occurrence of report.remaining)
-    reasons.set(
-      occurrence.reason ?? "unaccounted",
-      (reasons.get(occurrence.reason ?? "unaccounted") ?? 0) + 1,
-    );
-  log(
-    JSON.stringify(
-      {
-        entries: manifest.entries,
-        documents: manifest.documents,
-        icons: manifest.icons,
-        files: result.files.size,
-        totalBytes: manifest.totalBytes,
-        feedSha256: manifest.feed.sha256,
-        manifestSha256,
-        duplicateIds: manifest.duplicateIds,
-        ...(result.firstParty === undefined ? {} : { firstParty: result.firstParty }),
-        largest: largest.map(([path, file]) => ({ path, bytes: file.bytes })),
-        shared: report.shared,
-        ruleFiles: report.ruleFiles,
-        rules: report.rules,
-        remaining: Object.fromEntries(reasons),
-        failures: failures.slice(0, 50),
-        failureCount: failures.length,
-        seconds: Math.round((performance.now() - started) / 100) / 10,
-      },
-      null,
-      2,
-    ),
-  );
-  if (failures.length > 0) {
-    // Kept apart from the report of the snapshot at `<out>`, which this build does not replace.
-    if (rules) await writeFileAtomic(places.failedReport, reportBytes);
-    throw new Error(
-      `Not usable: ${failures.length} problems. Nothing was written to ${out}.${rules ? ` Rewrite report in ${places.failedReport}.` : ""}`,
-    );
-  }
-
   const staging = await stagingBeside(out);
   try {
     await separatePlaces({ out, cache, staging }, repository);
-    await writeTree(staging, result.files);
+    const write = treeWriter(staging);
+    let manifestSha256 = "";
+    const result = await buildSnapshot({
+      // Later than any index published before it, from whichever cache it is built.
+      epoch: Math.floor(Date.now() / 1000),
+      write: async (path, bytes) => {
+        if (path === "manifest.json") manifestSha256 = sha256(bytes);
+        await write(path, bytes);
+      },
+      copyApp: (id, path) => {
+        if (values.artifacts === undefined)
+          throw new Error("--artifacts <dir> is required: the snapshot lists plugins with an app");
+        return fileRecord(join(resolve(values.artifacts), id, "app.zip"), join(staging, path));
+      },
+      shipped: shipped.map((path) => [
+        path,
+        () => fileRecord(join(previous!, path), join(staging, path)),
+      ]),
+      ...(local ? { local } : {}),
+      feed: await readFile(join(cache, "index.json"), "utf8"),
+      readSource: async (id) => (await read(legacySourcePath(id)))?.toString("utf8"),
+      readIcon: async (path) => {
+        const bytes = await read(path);
+        return bytes === undefined ? undefined : new Uint8Array(bytes);
+      },
+      ...(rules ? { rules } : {}),
+      ...(firstParty ? { firstParty } : {}),
+    });
+    const { manifest, failures } = result;
+    // The detailed report names what was rewritten and kept; it stays private, beside the snapshot,
+    // and names the manifest it describes.
+    const report = { manifestSha256, ...result.report };
+    const reportBytes = Buffer.from(JSON.stringify(report, null, 2) + "\n");
+
+    const largest = Object.entries(manifest.files)
+      .filter(([path]) => /^apps\/[^/]+\/[^/]+$/u.test(path))
+      .sort(([, a], [, b]) => b.bytes - a.bytes)
+      .slice(0, 5);
+    const reasons = new Map<string, number>();
+    for (const occurrence of report.remaining)
+      reasons.set(
+        occurrence.reason ?? "unaccounted",
+        (reasons.get(occurrence.reason ?? "unaccounted") ?? 0) + 1,
+      );
+    log(
+      JSON.stringify(
+        {
+          entries: manifest.entries,
+          documents: manifest.documents,
+          icons: manifest.icons,
+          files: Object.keys(manifest.files).length + 1,
+          totalBytes: manifest.totalBytes,
+          feedSha256: manifest.feed.sha256,
+          manifestSha256,
+          duplicateIds: manifest.duplicateIds,
+          ...(result.firstParty === undefined ? {} : { firstParty: result.firstParty }),
+          largest: largest.map(([path, file]) => ({ path, bytes: file.bytes })),
+          shared: report.shared,
+          ruleFiles: report.ruleFiles,
+          rules: report.rules,
+          remaining: Object.fromEntries(reasons),
+          failures: failures.slice(0, 50),
+          failureCount: failures.length,
+          seconds: Math.round((performance.now() - started) / 100) / 10,
+        },
+        null,
+        2,
+      ),
+    );
+    if (failures.length > 0) {
+      // Kept apart from the report of the snapshot at `<out>`, which this build does not replace.
+      if (rules) await writeFileAtomic(places.failedReport, reportBytes);
+      throw new Error(
+        `Not usable: ${failures.length} problems. Nothing was written to ${out}.${rules ? ` Rewrite report in ${places.failedReport}.` : ""}`,
+      );
+    }
+
     // Check what is on disk, as the publisher will.
     await readSnapshot(staging);
     // The report waits beside the swap, so the swap commits both (see the start of the run).
     if (rules) await writeFileAtomic(places.nextReport, reportBytes);
-    await replaceDirectory(out, staging);
+    try {
+      await replaceDirectory(out, staging);
+    } catch (error) {
+      await rm(places.nextReport, { force: true });
+      throw error;
+    }
+    if (rules) await rename(places.nextReport, places.report);
+    else await rm(places.report, { force: true });
+    await rm(places.failedReport, { force: true });
+    log(`Snapshot written to ${out}${rules ? `; rewrite report in ${places.report}` : ""}`);
   } catch (error) {
     await rm(staging, { recursive: true, force: true });
-    await rm(places.nextReport, { force: true });
     throw error;
   }
-  if (rules) await rename(places.nextReport, places.report);
-  else await rm(places.report, { force: true });
-  await rm(places.failedReport, { force: true });
-  log(`Snapshot written to ${out}${rules ? `; rewrite report in ${places.report}` : ""}`);
+}
+
+/** The lock's plugins that run on a computer, with the icon each one's folder holds. */
+async function readLocalPlugins(lock: string, repository: string): Promise<LocalPlugin[]> {
+  const { DefaultPluginLockSchema } = await import("@opensteer/plugin-engine-catalog/defaults");
+  const { plugins } = DefaultPluginLockSchema.parse(JSON.parse(await readFile(lock, "utf8")));
+  const local = plugins.filter(
+    (plugin): plugin is LocalPlugin["plugin"] => "platforms" in plugin.entry,
+  );
+  return Promise.all(
+    local.map(async (plugin) => ({
+      plugin,
+      icon: await readPluginIcon(repository, plugin.entry.id),
+    })),
+  );
 }

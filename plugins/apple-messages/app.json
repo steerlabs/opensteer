@@ -1,0 +1,7 @@
+{
+  "build": 1,
+  "asks": {
+    "contacts": "Opensteer shows agents who a message is from.",
+    "automation": "Opensteer sends messages in Messages when you let agents use it."
+  }
+}

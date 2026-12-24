@@ -1,6 +1,6 @@
 # Apple Messages
 
-`query_messages` runs your SQL against the Mac's Messages database, `export_attachment` hands you an original file, and `send_message` sends text and files.
+`query_messages` runs your SQL against the Messages database on the Mac it is installed on, `export_attachment` hands you an original file, and `send_message` sends text and files.
 
 Apple owns this schema and it changes between macOS versions. If a column is missing, read the real one with `SELECT sql FROM sqlite_master WHERE name = 'message'` or `SELECT * FROM pragma_table_info('message')`.
 
@@ -54,7 +54,7 @@ Search text inside a conversation or a date range. `message_text` decodes every 
 
 `truncated: true` means more rows matched than one answer holds. Select fewer columns, or page on `ROWID`.
 
-Only reads run. The helper refuses writes, `ATTACH` and functions outside ordinary SQL; its error says what to change.
+Only reads run. The plugin refuses writes, `ATTACH` and functions outside ordinary SQL; its error says what to change.
 
 ## Attachments
 

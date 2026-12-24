@@ -11,7 +11,7 @@ it("tells what a Mac turns on from what only a phone has", () => {
 });
 
 it("sends the person to the page of System Settings their macOS keeps a permission on", () => {
-  expect(macPermissionPage("messages", false)).toBe("Full Disk Access");
+  expect(macPermissionPage("full-disk-access", false)).toBe("Full Disk Access");
   expect(macPermissionPage("accessibility", false)).toBe("Accessibility");
   expect(macPermissionPage("accessibility", true)).toBe("System & App Protection Override");
   expect(macPermissionPage("screen-recording", true)).toBe("Screen Recording");

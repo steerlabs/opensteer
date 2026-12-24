@@ -55,6 +55,8 @@ export class PluginHomeTools {
       readonly signal?: AbortSignal;
       /** `false` (sandbox code): a call that asks returns `pending` at once. Pages wait. */
       readonly hold?: false;
+      /** The call serves a surface that only reads, so no tool that may change anything runs. */
+      readonly readOnly?: true;
     },
   ) {
     const caller = await this.caller(binding);

@@ -2,21 +2,20 @@ import { answerPhonePlugins } from "./swift-plugin-responder.test-support.js";
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createId, DeviceIdSchema, hiddenTargetMessage, type DeviceId } from "@opensteer/core";
-import { IntegrationPlatformStore } from "@opensteer/database";
 import {
-  computerAppIntegrations,
-  getDeviceDefinition,
-} from "@opensteer/integration-catalog/devices";
-import { createIntegrationId, integrationDefinitionSummary } from "@opensteer/integration-core";
-import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
-import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
+  createId,
+  DeviceIdSchema,
+  deviceThingId,
+  hiddenTargetMessage,
+  type DeviceId,
+} from "@opensteer/core";
 import {
-  MachineAccessPolicyViewSchema,
+  iphoneIntegrationsProtocolVersion,
   RunnerBootIdSchema,
   RunnerDescriptorSchema,
-  machineAccessPolicyDefault,
+  runnerDeviceFactsCapability,
   runnerIntegrationsProtocolVersion,
+  type AccessChange,
   type DeviceScreenDriverAssignment,
   type IphoneScreenObservation,
   type RunnerIntegrationsDeviceStatus,
@@ -26,13 +25,9 @@ import {
   type PhoneScreenContext,
   type PhoneScreenDriver,
 } from "@opensteer/runner";
-import { localNamespace } from "../plugins/provider-names.js";
+import { deviceFeatureProviderId, localNamespace } from "../plugins/provider-names.js";
 import { testRpcData } from "../server/test-host-api-request.js";
-import {
-  openAuxiliaryStream,
-  requestComputerAppSetup,
-  waitForMessage,
-} from "./computer-apps.test-support.js";
+import { openAuxiliaryStream, waitForMessage } from "./computer-apps.test-support.js";
 import { connectAgent } from "./connected-agent.test-support.js";
 import {
   closed,
@@ -238,40 +233,15 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
       await closed(macAux.socket);
     });
 
-    // 2) Install the iphone-screen definition and attach a screen-only row BEFORE the iPhone app signs in.
-    const platform = new IntegrationPlatformStore(host.store.database);
-    const screenDef = getDeviceDefinition("iphone-screen")!;
-    await platform.install({
-      actorUserId: host.ownerId,
-      requestId: randomUUID(),
-      installation: {
-        id: createIntegrationId("installation"),
-        name: screenDef.id,
-        title: screenDef.name,
-        description: screenDef.description,
-        manifest: { definition: integrationDefinitionSummary(screenDef) },
-        provenance: {
-          definitionId: screenDef.id,
-          definitionDigest: integrationDefinitionDigest(screenDef),
-          maintainedBy: "opensteer",
-        },
-        sourceKind: "built-in",
-        trust: "built-in",
-        status: "active",
-        version: "integration",
-      },
-      servers: [
-        {
-          id: createIntegrationId("server"),
-          name: "default",
-          status: "active",
-          statusDetail: null,
-          connectionRequirement: { kind: "computer", definitionId: screenDef.id },
-          transport: { type: "computer", definitionId: screenDef.id },
-          catalog: { definitions: {}, tools: [] },
-        },
-      ],
-    });
+    const set = (change: AccessChange) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        { type: "access.set", idempotencyKey: randomUUID(), change },
+        { headers: host.ownerHeaders },
+      );
+
+    // 2) Attach a screen-only row BEFORE the iPhone app signs in.
     const udidHash = "a".repeat(64);
     const screenOnly = await testRpcData(
       host.origin,
@@ -286,34 +256,8 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
       { headers: host.ownerHeaders },
     );
     if (screenOnly.type !== "iphone.screen.attach") throw new Error("Expected attach");
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "machine.access.update",
-        deviceId: screenOnly.deviceId,
-        expectedRevision: 1,
-        policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: true },
-        idempotencyKey: randomUUID(),
-      },
-      { headers: host.ownerHeaders },
-    );
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "integration.computer.setup.set",
-        idempotencyKey: randomUUID(),
-        input: {
-          kind: "app",
-          deviceId: screenOnly.deviceId,
-          definitionId: "iphone-screen",
-          access: "read-write",
-          app: null,
-        },
-      },
-      { headers: host.ownerHeaders },
-    );
+    await set({ kind: "device", deviceId: screenOnly.deviceId, access: "ask" });
+    await set({ kind: "screen", deviceId: screenOnly.deviceId, rule: "allow" });
 
     // 3) Now enroll and connect the Opensteer iPhone app itself (reporting Calendar).
     const minted = await testRpcData(
@@ -335,9 +279,11 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
       host.hostPort,
       RunnerDescriptorSchema.parse({
         bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-        capabilities: ["builtin-plugins-v1"],
+        capabilities: ["builtin-plugins-v1", runnerDeviceFactsCapability],
         device: { form: "phone", platform: "ios" },
-        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+        modules: {
+          integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+        },
         name: "Tim's iPhone",
         runnerId: phoneRunnerId,
         runnerKind: "local",
@@ -353,34 +299,21 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
         await closed(phonePrimary.socket);
       }
     });
-    const calendarDef = computerAppIntegrations.find(({ id }) => id === "apple-calendar");
-    if (!calendarDef || !isComputerAppDefinition(calendarDef))
-      throw new Error("Missing apple-calendar definition");
-    const phoneInvocations: { definitionId: string; operation: string }[] = [];
+    phonePrimary.socket.send(
+      JSON.stringify({
+        ...phonePrimary.fence,
+        type: "runner.device.facts",
+        facts: { permissions: { calendars: "granted" } },
+      }),
+    );
+    const phoneInvocations: { feature: string; operation: string }[] = [];
     let phoneStream!: Awaited<ReturnType<typeof openAuxiliaryStream>>;
     const attachPhoneStream = async () => {
       phoneStream = await openAuxiliaryStream(host.hostPort, phonePrimary, "integrations");
       answerPhonePlugins(phoneStream, ({ pluginId, tool }) => {
-        phoneInvocations.push({ definitionId: pluginId, operation: tool });
+        phoneInvocations.push({ feature: pluginId, operation: tool });
         return { calendars: [{ id: "cal-1", title: "Personal" }] };
       });
-      phoneStream.socket.send(
-        JSON.stringify({
-          ...phoneStream.fence,
-          type: "runner.integrations.status",
-          apps: [
-            {
-              definitionId: "apple-calendar",
-              operations: calendarDef.config.operations.map(({ name }) => ({
-                operation: name,
-                state: "ready",
-                detail: null,
-                remedy: null,
-              })),
-            },
-          ],
-        }),
-      );
       const renewed = waitForMessage(
         phoneStream.socket,
         (frame) => frame.type === "host.auxiliary.lease-renewed",
@@ -404,49 +337,9 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     const phoneId = DeviceIdSchema.parse(await host.store.requireSelfDeviceId(phoneRunnerId));
     expect(await host.store.getDevice(phoneId)).toMatchObject({ kind: "phone", platform: "ios" });
 
-    // Enable the iPhone row and approve Calendar on it.
-    const phoneBefore = (await host.store.getDevice(phoneId))!;
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "machine.access.update",
-        deviceId: phoneId,
-        expectedRevision: phoneBefore.accessPolicyRevision,
-        policy: {
-          ...MachineAccessPolicyViewSchema.parse(phoneBefore.accessPolicy),
-          use: true,
-          apps: true,
-        },
-        idempotencyKey: randomUUID(),
-      },
-      { headers: host.ownerHeaders },
-    );
-    const calSetup = await requestComputerAppSetup(
-      host,
-      phoneRunnerId,
-      "read",
-      randomUUID(),
-      "apple-calendar",
-    );
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "integration.computer.setup.respond",
-        idempotencyKey: randomUUID(),
-        setupRequestId: calSetup.id,
-        decision: "allow",
-      },
-      { headers: host.ownerHeaders },
-    );
-    const calendarConn = await host.store.database
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("deviceId", "=", phoneId)
-      .where("integrationDefinitionId", "=", "apple-calendar")
-      .where("status", "=", "connected")
-      .executeTakeFirstOrThrow();
+    // Let agents use the iPhone, and its Calendar.
+    await set({ kind: "device", deviceId: phoneId, access: "ask" });
+    await set({ kind: "calendar", deviceId: phoneId, rule: "allow" });
 
     // 4) Start screen setup from the iPhone's own page: merges the earlier screen-only row into phoneId.
     const merged = await testRpcData(
@@ -486,10 +379,7 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
       id: "apps",
       detail: "Through Driver Mac, with a cable",
     });
-    expect(projectedPhone.capabilities?.find(({ name }) => name === "Calendar")).toMatchObject({
-      id: "apple-calendar",
-      allowed: true,
-    });
+    expect(projectedPhone.facts?.permissions).toEqual({ calendars: "granted" });
 
     // 5) Connected agent sees one phone with both Calendar and Screen, and merged-away id reads as not_found.
     const agent = await connectAgent(host, { scope: "everything" });
@@ -534,14 +424,14 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     expect(mergedUse.structuredContent).toEqual(unknownUse.structuredContent);
 
     // 6) Calling Calendar routes to the iPhone app runner; calling computer_use routes to the Mac screen driver.
-    const calendarPath = `tools[${JSON.stringify(localNamespace("calendar-tim-s-iphone", `app_device_${calendarConn.id}`))}].list_calendars`;
+    const calendarPath = `tools[${JSON.stringify(localNamespace("calendar-tim-s-iphone", deviceFeatureProviderId(deviceThingId(phoneId, "calendar"))))}].list_calendars`;
     const calCall = await agent.call("plugin_call", {
       calls: { path: calendarPath, input: {} },
     });
     expect(calCall.isError, JSON.stringify(calCall)).not.toBe(true);
     expect(phoneInvocations, JSON.stringify(calCall)).toHaveLength(1);
     expect(phoneInvocations[0]).toMatchObject({
-      definitionId: "apple-calendar",
+      feature: "calendar",
       operation: "list_calendars",
     });
     expect(macPort.observes).toHaveLength(0);
@@ -569,19 +459,7 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     await attachPhoneStream();
 
     // 7) Turning off "Let agents use this iPhone" stops BOTH Calendar and Screen.
-    const phoneEnabled = (await host.store.getDevice(phoneId))!;
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "machine.access.update",
-        deviceId: phoneId,
-        expectedRevision: phoneEnabled.accessPolicyRevision,
-        policy: { ...MachineAccessPolicyViewSchema.parse(phoneEnabled.accessPolicy), use: false },
-        idempotencyKey: randomUUID(),
-      },
-      { headers: host.ownerHeaders },
-    );
+    await set({ kind: "device", deviceId: phoneId, access: "none" });
     const calWhileOff = await agent.call("plugin_call", {
       calls: { path: calendarPath, input: {} },
     });
@@ -603,12 +481,13 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     // 8) Removing the iPhone ends BOTH its app connection and its screen slot while keeping the Mac alive.
     await revokeMachine(host, { key: randomUUID(), runnerId: phoneRunnerId });
     expect(await host.store.listDeviceDrivers({ deviceId: phoneId })).toEqual([]);
-    const connectionsAfter = await host.store.database
-      .selectFrom("integrationConnections")
-      .select(["integrationDefinitionId", "status"])
-      .where("deviceId", "=", phoneId)
-      .execute();
-    expect(connectionsAfter.every(({ status }) => status === "revoked")).toBe(true);
+    expect(
+      await host.store.database
+        .selectFrom("deviceRules")
+        .select("thing")
+        .where("deviceId", "=", phoneId)
+        .execute(),
+    ).toEqual([]);
     expect(await host.store.runnerForAuthentication(phoneRunnerId)).toMatchObject({
       revokedAt: expect.any(Date),
     });

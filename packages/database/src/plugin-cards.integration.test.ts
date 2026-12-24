@@ -643,7 +643,6 @@ it("hides a newly created card staged earlier in the same Personal mutation", as
       name: "Ephemeral Page",
       callerKey: publisher.runId,
       publishKey: "ephemeral-v2",
-      source: { origin: "files" },
       threadId: publisher.threadId,
       runId: publisher.runId,
     });

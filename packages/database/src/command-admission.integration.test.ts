@@ -25,15 +25,14 @@ import {
 } from "./administration-command.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { openAgentWork } from "./agent-work-store.js";
-import { PluginAgentStore } from "./plugin-agent-store.js";
+import { PluginStore, type PluginParts } from "./plugin-store.js";
+import { PluginServerStore } from "./plugin-server-store.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { savePluginRule } from "./plugin-agent-store.test-support.js";
 import { publishTestPlugin, seedRetainedPackage } from "./plugin-publication.test-support.js";
 import { admitCommand, commandSubject } from "./resource-access.js";
 import { jsonValue } from "./store-primitives.js";
-import {
-  commandResourceKey,
-  commandTable,
-  type CommandResource,
-} from "@opensteer/protocol/command-table";
+import { commandTable } from "@opensteer/protocol/command-table";
 import {
   describeStore,
   testModelSelection,
@@ -65,8 +64,6 @@ const administrationTypes = [
   "browser.history.clear",
   "browser.site.remove",
   "channel.connection.status.set",
-  "integration.disconnect",
-  "integration.grant.revoke",
 ] as const satisfies readonly CommandType[];
 const connectScreen = new Set<CommandType>([
   "plugins.account.create",
@@ -517,7 +514,7 @@ describeStore("one admission for Home commands", (it) => {
       expect(await admit(self, on(createId("trigger"))), type).toBe("not_found");
       expect(await admit(`run:${f.run.id}`, on(triggerId))).not.toBe("not_found");
     }
-    // Tabs, browsers, delegations and setups no selected grant names: not there.
+    // Tabs, browsers and delegations no selected grant names: not there.
     const withInput = (type: Parameters<typeof sample>[0], input: object): Command =>
       Object.assign(sample(type), input);
     const ungranted: readonly Command[] = [
@@ -525,7 +522,6 @@ describeStore("one admission for Home commands", (it) => {
       withInput("tab.group.update", { groupId: "group_missing" }),
       withInput("browser.session.close", { sessionId: `bsn_${randomUUID()}` }),
       withInput("assignment.cancel", { assignmentId: `asg_${randomUUID()}` }),
-      withInput("integration.computer.setup.respond", { setupRequestId: randomUUID() }),
       withInput("request.respond", { requestId: createId("request") }),
     ];
     for (const command of ungranted)
@@ -668,38 +664,7 @@ describeStore("one admission for Home commands", (it) => {
           .execute();
       return id;
     };
-    const setup = async (threadId: string | null) => {
-      const deployment = await database
-        .selectFrom("deployments")
-        .select("id")
-        .where("singletonKey", "=", "primary")
-        .executeTakeFirstOrThrow();
-      const id = randomUUID();
-      await database
-        .insertInto("computerAppSetupRequests")
-        .values({
-          id,
-          kind: "app",
-          policyAppApproval: null,
-          reason: null,
-          server: null,
-          threadId,
-          threadTitle: null,
-          access: "read",
-          app: null,
-          appKey: null,
-          createdAt: new Date(),
-          definitionDigest: "digest",
-          definitionId: "phone-screen",
-          deploymentId: deployment.id,
-          expiresAt: new Date(Date.now() + 60 * 60_000),
-          ownerUserId: f.userId,
-          runnerId: deviceId,
-        } as never)
-        .execute();
-      return id;
-    };
-    return { profile, newProfile, tab, browserSession, setup };
+    return { profile, newProfile, tab, browserSession };
   }
 
   it("reaches a tab group only when every tab in it is reached: tab.group.close (K)", async ({
@@ -791,12 +756,7 @@ describeStore("one admission for Home commands", (it) => {
     storeFixture,
   }) => {
     const { f, database, setMode, connect } = await setup(storeFixture);
-    const {
-      profile,
-      tab,
-      browserSession,
-      setup: deviceSetup,
-    } = await browserFixtures(storeFixture, f);
+    const { profile, tab, browserSession } = await browserFixtures(storeFixture, f);
     const admit = async (callerKey: string, command: Record<string, unknown>) =>
       (
         await admitCommand(database, {
@@ -847,37 +807,6 @@ describeStore("one admission for Home commands", (it) => {
     expect(
       await admit(run, { type: "tab.group.update", groupId: "tgr_missing", name: "Bank" }),
     ).toBe("not_found");
-    expect(
-      await admit(run, {
-        type: "integration.computer.setup.respond",
-        setupRequestId: randomUUID(),
-        decision: "deny",
-      }),
-    ).toBe("not_found");
-    expect(
-      await admit(run, {
-        type: "integration.computer.setup.respond",
-        setupRequestId: await deviceSetup(other.id),
-        decision: "deny",
-      }),
-    ).toBe("ask");
-    // D4: cancelling a setup reaches it where it is stored, under the same key as answering it.
-    // Its own task's setup, at Full access: cancelling it only narrows, so it runs now.
-    await setMode("full-access");
-    const setupId = await deviceSetup(f.threadId);
-    expect(
-      await admit(run, { type: "integration.computer.setup.cancel", requestId: setupId }),
-    ).toBe("now");
-    expect(
-      await admit(run, { type: "integration.computer.setup.cancel", requestId: randomUUID() }),
-    ).toBe("not_found");
-    const key_ = (type: CommandType, input: Record<string, unknown>) =>
-      commandResourceKey(
-        (commandTable[type].governs as (c: unknown) => CommandResource)({ type, ...input }),
-      );
-    expect(key_("integration.computer.setup.cancel", { requestId: setupId })).toBe(
-      key_("integration.computer.setup.respond", { setupRequestId: setupId }),
-    );
   });
 
   it("reads an existing thing out of reach exactly like a missing one", async ({
@@ -1162,7 +1091,6 @@ describeStore("one admission for Home commands", (it) => {
         .execute();
     await recordEnabler(pluginId, publisher.id);
     const alwaysAsk = new Set<CommandType>([
-      "plugins.access.set",
       "plugins.share.grant",
       "plugins.server.secrets.set",
       "plugins.account.link",
@@ -1205,8 +1133,16 @@ describeStore("one admission for Home commands", (it) => {
         },
         answer: "now",
       },
-      { command: { type: "plugins.access.set", pluginId, access: "all", ...key() }, answer: "ask" },
-      { command: { type: "plugins.access.set", pluginId, access: "off", ...key() }, answer: "ask" },
+      {
+        command: {
+          type: "skill.enabled.set",
+          name: "notes",
+          enabled: true,
+          expectedRevision: 0,
+          ...key(),
+        },
+        answer: "ask",
+      },
       {
         command: { type: "plugins.connection.set", pluginId, connection: null, ...key() },
         answer: "now",
@@ -1354,6 +1290,271 @@ describeStore("one admission for Home commands", (it) => {
     expect(await admit(`connection:${other.id}`, runSchedule)).toMatchObject({ answer: "now" });
   });
 
+  for (const part of ["pages", "sandbox", "server"] as const)
+    it(`checks the connection again at the maker's ${part} commit after the person takes over`, async ({
+      storeFixture,
+    }) => {
+      const { f, database, connections, connect } = await setup(storeFixture);
+      const maker = await connect({ scope: "everything" });
+      const ownerId = f.userId;
+      const subject = commandSubject(`connection:${maker.id}`);
+      const name = "Calendar";
+      const pages = { sha256: "a".repeat(64), sizeBytes: 10 };
+      const { pluginId } = await publishTestPlugin(database, {
+        ownerId,
+        name,
+        publishKey: randomUUID(),
+        originConnectionId: maker.id,
+        pages,
+        pageSource: "pages",
+      });
+      const connection = { grant: { scope: "everything" }, accessMode: "full-access" } as const;
+      const target = { userId: ownerId, pluginId, connection };
+      await connections.bindPlugin({ ...target, subject, widening: "parent-delegation" });
+
+      const plugins = new PluginStore(database);
+      const publishKey = randomUUID();
+      const launch = { command: "node", args: ["server.js"], cwd: "/plugin", env: {}, secrets: [] };
+      const command: Command = {
+        type: "plugins.publish",
+        pluginId,
+        name,
+        idempotencyKey: publishKey,
+        parts:
+          part === "server"
+            ? {
+                server: {
+                  kind: "launch",
+                  targetDeviceId: await storeFixture.store.requireSelfDeviceId(f.runnerId),
+                  launch,
+                },
+              }
+            : part === "pages"
+              ? { pages: { path: "site" } }
+              : { sandbox: { path: "app" } },
+      };
+      const request = { ownerUserId: ownerId, subject, command };
+      await expect(admitCommand(database, request)).resolves.toMatchObject({ answer: "now" });
+      const selection = {
+        ownerId,
+        pluginId,
+        name,
+        publishKey,
+        callerKey: `connection:${maker.id}`,
+        originConnectionId: maker.id,
+      };
+      const reserved = await plugins.reserve(selection);
+      if (reserved.kind === "replay") throw new Error("Unexpected replay");
+      const { nextVersion } = reserved;
+      const parts: PluginParts =
+        part === "server"
+          ? { pageSource: null, server: { kind: "launch", launch: { ...launch, type: "stdio" } } }
+          : part === "sandbox"
+            ? {
+                pageSource: "sandbox",
+                sandbox: {
+                  deploymentId: randomUUID(),
+                  buildId: randomUUID(),
+                  sourceRef: "files",
+                  sourceCommit: null,
+                  hasPage: true,
+                },
+              }
+            : { pages, pageSource: "pages" };
+      const staged =
+        parts.server &&
+        (await new PluginServerStore(database).stage({
+          ownerId,
+          pluginId,
+          computerId: f.runnerId,
+          descriptor: parts.server,
+          version: nextVersion,
+        }));
+      // Same grant, different authority. Disconnecting the maker no longer ends this connection.
+      await connections.bindPlugin({ ...target, subject: { kind: "person" }, widening: "person" });
+      const commit = () =>
+        commitPersonalMutation(database, (tx) =>
+          plugins.commitVersion(tx, {
+            ...selection,
+            ...parts,
+            nextVersion,
+            admit: commandAdmission(request).admit,
+            ...(staged
+              ? {
+                  stagedServer: {
+                    computerId: staged.computerId,
+                    generation: staged.generation,
+                    tools: [],
+                  },
+                }
+              : {}),
+          }),
+        );
+      await expect(commit()).rejects.toMatchObject({
+        code: "forbidden",
+        reason: "authority-changed",
+      });
+      expect((await plugins.get(ownerId, pluginId))?.activeVersion).toBe(1);
+      expect(await connections.pluginBinding(ownerId, pluginId, 1)).toBeTruthy();
+
+      // The same publish may proceed after the person removes their connection.
+      await connections.bindPlugin({
+        ...target,
+        subject: { kind: "person" },
+        connection: null,
+        widening: "person",
+      });
+      await expect(commit()).resolves.toMatchObject({ version: nextVersion });
+    });
+
+  it("refuses a reserved publish when its maker disconnects before commit", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connections, connect } = await setup(storeFixture);
+    // Leave the higher ID connected, so locking the disconnected maker last is observable.
+    const first = await connect({ scope: "everything" });
+    const second = await connect({ scope: "everything" });
+    const maker = first.id < second.id ? first : second;
+    const ownerId = f.userId;
+    const name = "Calendar";
+    const pages = { sha256: "a".repeat(64), sizeBytes: 10 };
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId,
+      name,
+      publishKey: randomUUID(),
+      originConnectionId: maker.id,
+      pages,
+      pageSource: "pages",
+    });
+    const plugins = new PluginStore(database);
+    const selection = {
+      pluginId,
+      ownerId,
+      name,
+      publishKey: randomUUID(),
+      originConnectionId: maker.id,
+      callerKey: `connection:${maker.id}`,
+    };
+    const request = {
+      ownerUserId: ownerId,
+      subject: commandSubject(selection.callerKey),
+      command: {
+        type: "plugins.publish",
+        pluginId,
+        name,
+        parts: { pages: { path: "site" } },
+        idempotencyKey: selection.publishKey,
+      },
+    } as const;
+    await expect(admitCommand(database, request)).resolves.toMatchObject({ answer: "now" });
+    const version = await plugins.reserve(selection);
+    if (version.kind === "replay") throw new Error("Unexpected replay");
+    await connections.revoke(ownerId, maker.id);
+    await expect(
+      commitPersonalMutation(database, (tx) =>
+        plugins.commitVersion(tx, {
+          ...selection,
+          nextVersion: version.nextVersion,
+          pages,
+          pageSource: "pages",
+          admit: commandAdmission(request).admit,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect((await plugins.get(ownerId, pluginId))?.activeVersion).toBe(1);
+  });
+
+  it("asks before a maker changes a plugin that acts with access it did not give, and leaves that to who did", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connections, connect } = await setup(storeFixture);
+    const maker = await connect({ scope: "everything" });
+    const other = await connect({ scope: "everything" });
+    const { pluginId } = await publishTestPlugin(database, {
+      ownerId: f.userId,
+      name: "Made plugin",
+      publishKey: randomUUID(),
+      originConnectionId: maker.id,
+      pages: { sha256: "a".repeat(64), sizeBytes: 10 },
+      pageSource: "pages",
+    });
+    const connection = { grant: { scope: "everything" }, accessMode: "full-access" } as const;
+    const publish = {
+      type: "plugins.publish",
+      pluginId,
+      name: "Made plugin",
+      parts: { pages: { path: "site" } },
+      idempotencyKey: randomUUID(),
+    } as const;
+    const activate = {
+      type: "plugins.version.activate",
+      pluginId,
+      version: 1,
+      idempotencyKey: randomUUID(),
+    } as const;
+    const deploy = {
+      type: "plugins.hosted.deploy",
+      pluginId,
+      idempotencyKey: randomUUID(),
+    } as const;
+    const set = {
+      type: "plugins.connection.set",
+      pluginId,
+      connection,
+      idempotencyKey: randomUUID(),
+    } as const;
+    const refused = { code: "forbidden", reason: "caller-kind" };
+    const admit = (command: Command, key = `connection:${maker.id}`) =>
+      admitCommand(database, { ownerUserId: f.userId, subject: commandSubject(key), command });
+    const now = { answer: "now" };
+    const asks = { answer: "ask", reason: "lineage" };
+    const bind = (subject: ReturnType<typeof commandSubject>, widening: "person" | "none") =>
+      connections.bindPlugin({ userId: f.userId, pluginId, subject, connection, widening });
+
+    // No connection, or one under the maker: its Disconnect ends whatever the new code may do.
+    await expect(admit(publish)).resolves.toMatchObject(now);
+    await connections.bindPlugin({
+      userId: f.userId,
+      pluginId,
+      subject: commandSubject(`connection:${maker.id}`),
+      connection,
+      widening: "parent-delegation",
+    });
+    for (const command of [publish, activate, deploy, set])
+      await expect(admit(command)).resolves.toMatchObject(now);
+
+    // The person's own agent may set the connection too, once the person said yes.
+    const run = commandSubject(`run:${f.run.id}`);
+    await expect(bind(run, "none")).rejects.toMatchObject({
+      code: "forbidden",
+      reason: "authority-changed",
+    });
+    await bind(run, "person");
+    await expect(
+      database
+        .selectFrom("agentConnections")
+        .select("parentConnectionId")
+        .where("pluginId", "=", pluginId)
+        .where("revokedAt", "is", null)
+        .execute(),
+    ).resolves.toEqual([{ parentConnectionId: null }]);
+
+    // Now what it does is the person's to give: whatever runs its code anew asks, for its maker as
+    // for another agent, and neither sets the connection. No one is asked for a yes to that.
+    const otherKey = `connection:${other.id}`;
+    for (const key of [`connection:${maker.id}`, otherKey]) {
+      for (const command of [publish, activate, deploy])
+        await expect(admit(command, key)).resolves.toMatchObject(asks);
+      await expect(admit(set, key)).resolves.toMatchObject({ answer: "not_found" });
+      for (const its of [connection, null])
+        await expect(admit({ ...publish, connection: its }, key)).rejects.toMatchObject(refused);
+    }
+    await expect(admit(publish, `run:${f.run.id}`)).resolves.toMatchObject(now);
+    await expect(bind(commandSubject(otherKey), "person")).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
   it("limits read grants to reads and stops of their own plugin work", async ({ storeFixture }) => {
     const { f, database, connect } = await setup(storeFixture);
     await seedRetainedPackage(database, {
@@ -1429,7 +1630,6 @@ describeStore("one admission for Home commands", (it) => {
         command,
       });
     const sharedNarrowing = [
-      { type: "plugins.access.set", access: "off" },
       { type: "plugins.connection.set", connection: null },
       { type: "plugins.schedule.configure", schedule: "daily", enabled: false },
     ] as const;
@@ -1552,7 +1752,12 @@ describeStore("one admission for Home commands", (it) => {
     }
 
     for (const pluginAccess of ["all", "off"] as const) {
-      await new PluginAgentStore(database).setAccess(f.userId, "board", pluginAccess);
+      await savePluginRule(
+        database,
+        f.userId,
+        "board",
+        pluginAccess === "all" ? "allow" : "refuse",
+      );
       for (const accessMode of ["approval-required", "auto", "full-access"] as const) {
         await database
           .updateTable("agentConnections")

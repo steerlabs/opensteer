@@ -21,11 +21,7 @@ import {
   AccountCloudComputerClient,
   type CloudComputerAccount,
 } from "@opensteer/client/connections";
-import {
-  includeDeviceAccessRequests,
-  type HostApiCommandInput,
-  type HostApiCommandOutput,
-} from "@opensteer/protocol";
+import { type HostApiCommandInput, type HostApiCommandOutput } from "@opensteer/protocol";
 import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { homeDraftId } from "../home/home-draft.js";
@@ -122,7 +118,6 @@ import { createThreadDraftStore, type ThreadDraftStore } from "./thread-drafts.j
 import type { SecureRecordStore } from "../platform/secure-record-store.js";
 import { createSecureAuthStore } from "../platform/secure-auth-store.js";
 import type {
-  IphoneAppsLeaving,
   IphoneAppsOwner,
   IphoneAppsStopped,
   IphoneLeaveOutcome,
@@ -605,11 +600,8 @@ export class MobileClient {
       // not when a sign-in flow starts: a cancelled flow keeps the live login.
       beforeAccountIdentityChange: (next) => this.#leaveAccountIphoneApps(next),
       // A sign-in, sign-out or expiry detaches the account's Opensteers here, before the account
-      // changes: whether its Home keeps this phone is decided first, while it can still say.
-      beforeAccountChange: () => {
-        this.#decideAccountLeave();
-        return this.#clearAccountPrivateState();
-      },
+      // changes.
+      beforeAccountChange: () => this.#clearAccountPrivateState(),
       beforeHostChange: (connection) =>
         this.#clearPrivateState(connection.authority.document.deploymentId),
       accountOrigin: options.accountOrigin,
@@ -1087,7 +1079,7 @@ export class MobileClient {
       id,
       () => this.#stopIphoneApps(id),
       async ({ stopped }) => {
-        const leave = stopped === null ? null : await this.#tellHostIphoneStopped(id, stopped);
+        const leave = await this.#tellHostIphoneStopped(stopped);
         await this.#signOutNow(id, {
           revoke: leave === "removed" || stopped?.sessionBound !== true,
           removed: leave === "removed",
@@ -1491,25 +1483,6 @@ export class MobileClient {
   }
 
   readonly #accountPhoneLeaves: IphoneAppsStopped[] = [];
-  /** This iPhone's leave if the account changes, decided before the change detached its Home. */
-  #accountLeave: IphoneAppsLeaving | null = null;
-
-  /**
-   * Decides what this iPhone's leave would be if the account changes, by the rule its stop and
-   * the words follow (`owner.leaving()`), while the account's Opensteer is still attached. A
-   * decision taken attached stands while that Opensteer stays detached: an account that expired,
-   * then a sign-in to another one, leaves as the Home last said.
-   */
-  #decideAccountLeave(): void {
-    const id = this.#accountIphoneHome(null)?.authority.document.deploymentId ?? null;
-    const attached =
-      id !== null &&
-      this.#state.selection.deploymentId === id &&
-      this.#state.selection.hostClient !== null;
-    if (attached || this.#accountLeave?.deploymentId !== id)
-      this.#accountLeave = id === null ? null : (this.#iphoneApps?.leaving?.() ?? null);
-  }
-
   #queueAccountIphoneLeave(next: DeploymentConnection["source"] | null = null): void {
     const stopped = this.#stopAccountIphoneApps(next);
     if (stopped) this.#accountPhoneLeaves.push(stopped);
@@ -1518,8 +1491,7 @@ export class MobileClient {
   async #leaveAccountIphoneApps(next: DeploymentConnection["source"] | null = null): Promise<void> {
     this.#queueAccountIphoneLeave(next);
     const leaving = this.#accountPhoneLeaves.splice(0);
-    for (const stopped of leaving)
-      await this.#tellHostIphoneStopped(DeploymentIdSchema.parse(stopped.deploymentId), stopped);
+    for (const stopped of leaving) await this.#iphoneApps?.tellHost(stopped);
   }
 
   /** The Opensteer the Account lists that this phone shares with, which it leaves with the Account. */
@@ -1538,15 +1510,7 @@ export class MobileClient {
 
   #stopAccountIphoneApps(next: DeploymentConnection["source"] | null): IphoneAppsStopped | null {
     const account = this.#accountIphoneHome(next);
-    if (account === null) return null;
-    // The decision is used up only by a stop that happened: a leave that failed to save keeps it
-    // for the retry, while its Home stays detached.
-    const stopped = this.#stopIphoneApps(
-      account.authority.document.deploymentId,
-      this.#accountLeave,
-    );
-    this.#accountLeave = null;
-    return stopped;
+    return account === null ? null : this.#stopIphoneApps(account.authority.document.deploymentId);
   }
 
   /**
@@ -1644,7 +1608,7 @@ export class MobileClient {
       id,
       () => this.#stopIphoneApps(id),
       async ({ stopped }) => {
-        const leave = stopped === null ? null : await this.#tellHostIphoneStopped(id, stopped);
+        const leave = await this.#tellHostIphoneStopped(stopped);
         await this.#removeNow(id, {
           revoke: leave === "removed" || stopped?.sessionBound !== true,
           removed: leave === "removed",
@@ -1656,9 +1620,7 @@ export class MobileClient {
   /**
    * The one order a sign-out or removal follows, so the three can't drift apart:
    *
-   * 1. This iPhone stops sharing (`stop`) before anything detaches. Whether the Home it leaves
-   *    keeps the phone is decided then, with that Home still attached, by the rule the words
-   *    that asked were read with (`owner.leaving()`), and the decision goes with the stop.
+   * 1. This phone stops sharing (`stop`) before anything detaches.
    * 2. What belongs to the login detaches before anything awaits: its integration attempts,
    *    notification previews, cached tasks and transcripts, and the live attachment.
    *    `scope` is one Opensteer's login, or (null) the account's.
@@ -2975,32 +2937,18 @@ export class MobileClient {
     }
   }
 
-  /** Stops this iPhone's apps when `id` holds them; synchronous, so nothing awaits first. */
-  /** `decided`: what the leave was decided to be before its Home detached (`#endLogin`). */
-  #stopIphoneApps(id: DeploymentId, decided?: IphoneAppsLeaving | null): IphoneAppsStopped | null {
+  /** Takes this phone from `id` when it is a device there; synchronous, so nothing awaits first. */
+  #stopIphoneApps(id: DeploymentId): IphoneAppsStopped | null {
     const owner = this.#iphoneApps;
-    return owner !== null && owner.enrolledDeploymentId() === id ? owner.stop(decided) : null;
+    return owner !== null && owner.enrolledDeploymentId() === id ? owner.stop() : null;
   }
 
   async #tellHostIphoneStopped(
-    id: DeploymentId,
-    stopped: IphoneAppsStopped,
+    stopped: IphoneAppsStopped | null,
   ): Promise<IphoneLeaveOutcome | null> {
-    const owner = this.#iphoneApps;
-    if (owner === null) return null;
-    const connection = this.#state.catalog.deployments.find(
-      ({ authority }) => authority.document.deploymentId === id,
-    );
-    if (!connection) return owner.tellHost(stopped, null);
-    const attached =
-      this.#attachedDeploymentId === id && this.#route?.evidence ? this.#hostClient : null;
-    const client = attached ?? (await this.#verifiedCommandClient(connection).catch(() => null));
-    if (!client) return owner.tellHost(stopped, null);
-    try {
-      return await owner.tellHost(stopped, (command) => client.dispatch(command));
-    } finally {
-      if (client !== attached) client.dispose();
-    }
+    return stopped === null || this.#iphoneApps === null
+      ? null
+      : this.#iphoneApps.tellHost(stopped);
   }
 
   /**
@@ -3023,13 +2971,9 @@ export class MobileClient {
     const client = await this.#verifiedCommandClient(connection, deadlineMs).catch(() => null);
     if (!client) return null;
     try {
-      const result = await withTimeout(
-        client.rpc["attention.get"](includeDeviceAccessRequests),
-        deadlineMs,
-        {
-          timeoutError: () => new Error("The computer did not answer in time."),
-        },
-      );
+      const result = await withTimeout(client.rpc["attention.get"]({}), deadlineMs, {
+        timeoutError: () => new Error("The computer did not answer in time."),
+      });
       return result.ok ? (result.data.homeName ?? null) : null;
     } catch {
       return null;

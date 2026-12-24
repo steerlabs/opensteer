@@ -325,7 +325,7 @@ describe("a plugin tab", () => {
     getPlugin.mockClear();
 
     for (const command of [
-      ...(plugin.server ? [{ type: "plugins.hosted.deploy" as const }] : []),
+      ...(plugin.plugin.server ? [{ type: "plugins.hosted.deploy" as const }] : []),
       { type: "plugins.share.grant", kind: "link" } as const,
       { type: "plugins.share.revoke" } as const,
       { type: "plugins.rename", name: "Renamed Plugin" } as const,
@@ -345,7 +345,7 @@ describe("a plugin tab", () => {
 
     await act(async () => {
       await client.dispatch({
-        ...(plugin.server
+        ...(plugin.plugin.server
           ? { type: "plugins.server.start" as const }
           : { type: "plugins.version.activate" as const, version: plugin.plugin.version! - 1 }),
         pluginId,

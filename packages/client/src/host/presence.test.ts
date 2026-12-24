@@ -201,21 +201,6 @@ describe("the prompt's words for a phone's screen", () => {
     presenceReason({ type, input }, deviceName);
 
   it("says agents may use the phone's screen when its access is raised", () => {
-    const setup = (input: Readonly<Record<string, unknown>>) =>
-      words("integration.computer.setup.set", {
-        input: { kind: "app", app: null, access: "read-write", ...input },
-      });
-    expect(setup({ definitionId: "android-phone", deviceId: phone })).toBe(
-      "let agents use Alex's Pixel's screen",
-    );
-    expect(setup({ definitionId: "iphone-screen", deviceId: phone })).toBe(
-      "let agents use Alex's Pixel's screen",
-    );
-    expect(setup({ definitionId: "android-phone", runnerId: helper })).toBe(
-      "let agents use a phone's screen",
-    );
-    // Any other app on a computer is still an app.
-    expect(setup({ definitionId: "macos-app", deviceId: phone })).toBe("let agents use an app");
     expect(
       words("access.set", { change: { kind: "screen", deviceId: phone, rule: "allow" } }),
     ).toBe("let agents use Alex's Pixel's screen");

@@ -1,4 +1,4 @@
-import { agentWords, type AccessModeOption } from "@opensteer/client/host";
+import { agentWords } from "@opensteer/client/host";
 
 /** How the code field reads, on both platforms. */
 export const agentAuthorizationCode = {
@@ -6,11 +6,8 @@ export const agentAuthorizationCode = {
   placeholder: agentWords("consent.code.placeholder"),
   warning: agentWords("consent.code.warning"),
 } as const;
-import type { ThreadAccessMode } from "@opensteer/core";
 import type { NativeSettingsSection } from "./native-settings-page.types.js";
 
-/** An older Home's consent, which takes no grant: the agent may do everything. */
-export const agentAuthorizationFinePrint = agentWords("consent.legacyFinePrint");
 export const agentAuthorizationLabelLimit = 120;
 
 export type AgentAuthorizationFormProps =
@@ -35,7 +32,7 @@ export type AgentAuthorizationFormProps =
       readonly kind: "ready";
       readonly selectionInvalid?: boolean;
       readonly title: string;
-      /** Its provider's mark when the Home proved its origin, its initial otherwise; null on an older Home. */
+      /** Its provider's mark, or its initial; null for one the Home did not verify. */
       readonly mark: { readonly providerId: string | null; readonly initial: string } | null;
       /** Where access goes, for an agent the Home didn't verify; a verified one's origins say it. */
       readonly destination: string | null;
@@ -66,14 +63,8 @@ export type AgentAuthorizationFormProps =
         readonly error: string | null;
         readonly onChange: (value: string) => void;
       };
-      /**
-       * What it can use and its safety mode, as Settings rows. Null on an older Home,
-       * which shows the four modes alone.
-       */
-      readonly sections: readonly NativeSettingsSection[] | null;
-      readonly modes: readonly AccessModeOption[];
-      readonly mode: ThreadAccessMode;
-      readonly onMode: (mode: ThreadAccessMode) => void;
+      /** What it can use and its safety mode, as Settings rows. */
+      readonly sections: readonly NativeSettingsSection[];
       readonly label: string;
       readonly onLabel: (label: string) => void;
       readonly finePrint: string;

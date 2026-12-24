@@ -1,61 +1,31 @@
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { Kysely } from "kysely";
+import type { DatabaseSchema } from "@opensteer/database";
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
-import type { UserId } from "@opensteer/core";
-import type { CallableIntegrationTool, IntegrationPlatformStore } from "@opensteer/database";
-import type { ToolCaller } from "../agents/tool-caller.js";
-import { AccessRequests } from "./access-requests.js";
 import { DeviceService } from "./device-service.js";
 
 type DeviceOptions = ConstructorParameters<typeof DeviceService>[0];
 
 /** Everything the device service takes, as a test builds it. */
-export type DeviceServicesTestOptions = Omit<DeviceOptions, "definitions" | "servers" | "store"> & {
+export type DeviceServicesTestOptions = Omit<DeviceOptions, "definitions" | "servers"> & {
   readonly definitions?: DeviceOptions["definitions"];
-  readonly store: IntegrationPlatformStore;
+  readonly database: Kysely<DatabaseSchema>;
 };
 
-/** The device service as the Host wires it, with one call path for tests. */
+/** The device service as the Host wires it, for tests. */
 export interface DeviceServicesTestHarness {
-  readonly listDiscoveryInventory: DeviceService["listDiscoveryInventory"];
-  readonly computerAccess: DeviceService["computerAccess"];
-  readonly listCallableTools: DeviceService["listCallableTools"];
-  readonly installCatalogDefinition: DeviceService["installDefinition"];
-  readonly access: AccessRequests;
   readonly devices: DeviceService;
-  readonly store: IntegrationPlatformStore;
-  callTool(
-    callable: CallableIntegrationTool,
-    args: Readonly<Record<string, unknown>>,
-    caller: ToolCaller,
-    signal?: AbortSignal,
-  ): Promise<Awaited<ReturnType<Client["callTool"]>>>;
+  readonly database: Kysely<DatabaseSchema>;
   close(): Promise<void>;
 }
 
 export function createDeviceServices(
   options: DeviceServicesTestOptions,
 ): DeviceServicesTestHarness {
-  const definitions = options.definitions ?? deviceDefinitions;
-  const onSettingsChanged =
-    options.onSettingsChanged ??
-    (async (_input: { installationId?: string; ownerUserId?: UserId }) => undefined);
   const devices = new DeviceService({
     ...options,
-    definitions,
+    definitions: options.definitions ?? deviceDefinitions,
     // No plugin server runs in these tests: a Run's end has no session of one to close.
     servers: { endRun: () => undefined },
-    onSettingsChanged,
   });
-  const access = new AccessRequests({ definitions, devices, store: options.store });
-  return {
-    access,
-    devices,
-    store: options.store,
-    listDiscoveryInventory: (input) => devices.listDiscoveryInventory(input),
-    computerAccess: (input, run, tools) => devices.computerAccess(input, run, tools),
-    listCallableTools: (input) => devices.listCallableTools(input),
-    installCatalogDefinition: (input) => devices.installDefinition(input),
-    callTool: (callable, args, caller, signal) => devices.callTool(callable, args, caller, signal),
-    close: () => devices.close(),
-  };
+  return { devices, database: options.database, close: () => devices.close() };
 }

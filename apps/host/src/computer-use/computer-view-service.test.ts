@@ -1,13 +1,13 @@
 import { DeviceIdSchema } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { RunnerIdSchema, UserIdSchema, WindowIdSchema } from "@opensteer/core";
-import type { IntegrationConnectionSummary } from "@opensteer/integration-core/models";
 import { ComputerViewRemovedSchema } from "@opensteer/protocol";
 import type {
   ComputerViewNativeResult,
   ComputerViewTarget,
   ComputerAppIdentity,
 } from "@opensteer/protocol";
+import { rulebook, thingSubject } from "../mcp/device-things.test-support.js";
 import { ComputerViewService } from "./computer-view-service.js";
 
 const machine = RunnerIdSchema.parse("rnr_00000000-0000-4000-8000-000000000001");
@@ -38,17 +38,16 @@ function harness(phone = false) {
   const service = new ComputerViewService({
     selfDeviceId: async (id: unknown) => DeviceIdSchema.parse(id),
     log: (event, details) => logs.push({ event, details }),
-    connections: async () =>
-      approved
-        ? [
-            {
-              id: "notes",
-              definitionId: phone ? "android-phone" : "macos-app",
-              status: "connected",
-              computer: { runnerId: machine, app: phone ? null : app, blockedAt: null, access },
-            } as unknown as IntegrationConnectionSummary,
-          ]
-        : [],
+    rules: async () =>
+      rulebook([
+        thingSubject({
+          deviceId: machine,
+          platform: phone ? "android" : "macos",
+          thing: phone ? "screen" : app,
+          rule: approved ? "allow" : "refuse",
+          access,
+        }),
+      ]),
     owners: async () => new Map([[machine, { effectiveOwner: owner }]]),
     changed: (_owner, notice) => notices.push(notice),
     hub: {
@@ -198,7 +197,7 @@ describe("owner windows", () => {
     const h = harness();
     h.onAdmission(h.revoke);
     try {
-      await expect(h.service.windows(owner, machine, app)).rejects.toThrow(/approval/);
+      await expect(h.service.windows(owner, machine, app)).rejects.toThrow(/not set to Allow/);
       expect(h.windowRequests()).toBe(0);
     } finally {
       h.service.shutdown();
@@ -218,7 +217,7 @@ describe("owner windows", () => {
       expect(h.inAdmission()).toBe(false);
       h.revoke();
       finish();
-      await expect(result).rejects.toThrow(/approval/);
+      await expect(result).rejects.toThrow(/not set to Allow/);
     } finally {
       finish();
       await result.catch(() => undefined);
@@ -231,7 +230,7 @@ describe("owner windows", () => {
       expect(await h.service.windows(owner, machine, app)).toHaveLength(2);
       expect(h.logs).toEqual([]);
       h.revoke();
-      await expect(h.service.windows(owner, machine, app)).rejects.toThrow(/approval/);
+      await expect(h.service.windows(owner, machine, app)).rejects.toThrow(/not set to Allow/);
       expect(h.logs).toEqual([
         {
           event: "computer.app.windows",
@@ -259,9 +258,9 @@ describe("owner windows", () => {
       ).rejects.toThrow(/owner/);
       await expect(
         h.service.windows(owner, machine, { ...app, teamId: "replacement" }),
-      ).rejects.toThrow(/approval/);
+      ).rejects.toThrow(/not set to Allow/);
       h.revoke();
-      await expect(h.service.windows(owner, machine, app)).rejects.toThrow(/approval/);
+      await expect(h.service.windows(owner, machine, app)).rejects.toThrow(/not set to Allow/);
     } finally {
       h.service.shutdown();
     }
@@ -456,14 +455,19 @@ it("keeps owner views on separate Devices and refuses a replaced driver generati
   let generation = 1;
   const service = new ComputerViewService({
     owners: async (ids) => new Map(ids.map((id) => [id, { effectiveOwner: owner }])),
-    connections: async () =>
-      [first, second].map((deviceId) => ({
-        id: `connection:${deviceId}`,
-        definitionId: "iphone-screen",
-        status: "connected",
-        displayName: "iPhone",
-        computer: { deviceId, app: null, blockedAt: null, access: "read" },
-      })) as unknown as import("@opensteer/integration-core").DeviceIntegrationConnectionSummary[],
+    rules: async () =>
+      rulebook(
+        [first, second].map((deviceId) =>
+          thingSubject({
+            deviceId,
+            deviceName: "iPhone",
+            platform: "ios",
+            thing: "screen",
+            rule: "allow",
+            access: "read",
+          }),
+        ),
+      ),
     changed: () => undefined,
     hub: {
       attached: () => true,

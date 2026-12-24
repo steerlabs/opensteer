@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import type { MockHostClient } from "@opensteer/client/mock";
-import type { Locator } from "playwright-core";
 import { openMockWeb, journeyChecks, finishJourney } from "./mock-web-journey.js";
 
 const directory =
@@ -55,6 +54,26 @@ try {
               .map((el) => el.className + " " + el.textContent?.slice(0, 50)),
           );
 
+          // Words with no width left stand a few letters to a line, which no overflow shows.
+          const squeezed = await page.evaluate(() => {
+            const found: string[] = [];
+            const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+              const words = node.textContent?.trim() ?? "";
+              if (words.length < 12 || node.parentElement?.closest("select,option,script,style"))
+                continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const lines = new Set(
+                [...range.getClientRects()]
+                  .filter(({ height, width }) => height > 1 && width > 1)
+                  .map(({ top }) => Math.round(top)),
+              );
+              if (lines.size > 2 && words.length / lines.size < 6) found.push(words.slice(0, 50));
+            }
+            return found;
+          });
+
           await page.screenshot({
             path: path.join(
               directory,
@@ -63,12 +82,17 @@ try {
             animations: "disabled",
           });
           assert.deepEqual(overflow, []);
+          assert.deepEqual(squeezed, []);
         }
         try {
           const task = "tasks/thr_00000000-0000-4000-8000-000000000008?mock-access";
           const agent = "?mock-access&ask=req_00000000-0000-4000-8000-000000000082";
           await open(task + "&requestId=req_00000000-0000-4000-8000-000000000081");
-          await text("Let this task use Keynote on MacBook Air?").first().waitFor();
+          await text(
+            "Let this task use “Keynote” (com.example.keynote, no team ID) on “Alex's MacBook Pro”?",
+          )
+            .first()
+            .waitFor();
           await page.getByRole("link", { name: "Open Messages" }).waitFor();
           const allow = button("Always allow");
           await allow.click({ trial: true });
@@ -78,7 +102,7 @@ try {
           await setting.waitFor();
           assert.match(
             await page.locator("body").innerText(),
-            /Keynote on MacBook Air is now set to Allow/,
+            /Keynote on Alex's MacBook Pro is now set to Allow/,
           );
           await shot("task-saved");
           // A fresh reference to this same Request is read-only.
@@ -96,9 +120,17 @@ try {
           await setting.click();
           await text("Which apps can agents use?").first().waitFor();
           await shot("allowed-setting");
+          // Allowing files lets tasks run there too, which stands under the question.
+          await open(task.replace("mock-access", "mock-access=files"));
+          await text("Let this task use files and commands on “Alex's MacBook Pro”?")
+            .first()
+            .waitFor();
+          await text("This would change too").waitFor();
+          await allow.click({ trial: true });
+          await shot("files-ask");
           await open(agent);
           await text(
-            "Always allow saves this for next time. It also covers your tasks and Codex.",
+            "Always allow saves this for next time. It also covers your tasks and “Codex”.",
           ).waitFor();
           await allow.click({ trial: true });
           await shot("agent-ask");
@@ -107,31 +139,37 @@ try {
           await shot("agent-declined");
           await open(task);
           await page.getByRole("link", { name: "Open Messages" }).click();
-          await root.getByText("Don’t allow", { exact: true }).first().waitFor();
-          assert.match(page.url(), /apple-messages\?device=/);
+          await page.getByRole("heading", { name: "Messages", exact: true }).waitFor();
+          assert.match(page.url(), /plg_apple_messages\?device=/);
           await shot("refused-setting");
+          await root.getByRole("button", { name: /^Every computer/ }).click();
+          await radio("All tools").waitFor();
+          await shot("every-computer");
+          await radio("Read-only tools").click();
+          await root.getByRole("button", { name: /^Mac mini/ }).click();
+          await page.getByText(/^Every computer is limited to read-only tools/).waitFor();
+          await shot("limited-computer");
           await open("settings/devices?mock-access");
           await root.getByText("Full access", { exact: true }).first().waitFor();
           await shot("devices");
-          await root.getByText("Studio Mac", { exact: true }).first().click();
-          await button("Reset 4 changed").waitFor();
+          await root.getByText("Mac mini", { exact: true }).first().click();
+          await radio("Full access").waitFor();
           assert.equal(await radio("No access").count(), 0);
           await shot("main");
-          await button("Reset 4 changed").click();
-          await button("Reset 4 changed").waitFor({ state: "detached" });
-          await shot("reset");
           await open("settings/devices?mock-access");
-          await root.getByText("Tim’s iPhone", { exact: true }).click();
+          await root.getByText("Alex's iPhone", { exact: true }).click();
           await radio("No access").waitFor();
+          // What the phone has of its own is chosen in place.
+          await page.getByRole("combobox", { name: "Photos", exact: true }).waitFor();
           await shot("phone");
           await radio("No access").click();
           await shot("no-access");
           await open("settings/devices?mock-access");
-          await root.getByText("MacBook Air", { exact: true }).click();
+          await root.getByText("Alex's MacBook Pro", { exact: true }).click();
           await radio("Ask first").waitFor();
           await shot("device");
           await radio("Ask first").click();
-          await text("Your changes below still apply.").waitFor();
+          await text("What’s set below still applies.").waitFor();
           await shot("preset");
           await root.getByText("Computer Use", { exact: true }).click();
           await text("Specific apps").waitFor();
@@ -176,40 +214,71 @@ try {
           await shot("overlap");
           await page.keyboard.press("Escape");
           await root.locator(".plugins-back").click();
-          await root.getByText("Plugins", { exact: true }).click();
-          await text("See all plugins").waitFor();
+          // Its plugins are the one list of plugins, narrowed to this Mac.
+          await root.getByText("Plugins on this Mac", { exact: true }).click();
+          await root.getByRole("link", { name: /^Calendar/ }).waitFor();
+          assert.equal(await root.getByRole("link", { name: /^Gmail/ }).count(), 0);
           await shot("device-plugins");
-          await root.getByText("Calendar", { exact: true }).click();
-          await text("Specific tools").waitFor();
+          await root.getByRole("link", { name: /^Calendar/ }).click();
+          await text("What agents can do").waitFor();
           await shot("calendar");
-          await root.locator(".plugins-back").click();
-          await text("See all plugins").click();
-          await root.getByText("Gmail", { exact: true }).waitFor();
+          await radio("Don’t allow").click();
+          await page.goBack();
+          await page.goBack();
+          const reset = page.getByRole("button", { name: /^Reset \d+ settings?$/ });
+          await reset.click();
+          await page.getByText("Plugins: Calendar and Messages", { exact: true }).waitFor();
+          await shot("reset");
+          await page
+            .getByRole("dialog")
+            .getByRole("button", { name: "Reset", exact: true })
+            .click();
+          await reset.waitFor({ state: "detached" });
+          await open("settings/plugins?mock-access");
+          await root.getByRole("link", { name: /^Gmail/ }).waitFor();
           await shot("plugins");
-          await root.getByText("Gmail", { exact: true }).click();
-          await root.locator(".rule-row").getByText("tim@work.example", { exact: true }).click();
+          await root.getByRole("link", { name: /^Gmail/ }).click();
+          await root.getByRole("button", { name: /^alex@work\.example/ }).click();
           await radio("Read-only tools").waitFor();
           await shot("account");
           await radio("Specific tools").click();
           await page.getByRole("checkbox", { name: /Write draft/ }).check();
           await shot("tools");
+          await button("Remove Gmail").click();
+          await page
+            .getByRole("dialog")
+            .getByRole("button", { name: "Remove", exact: true })
+            .waitFor();
+          await shot("remove");
+          await page.keyboard.press("Escape");
+          await open("settings/external-agents?mock-access");
           await root.getByText("Codex", { exact: true }).click();
           await text("Selected access").waitFor();
           await shot("agent");
+          // Each change saves as it is made; taking most of its access away is asked first.
+          const saved = () =>
+            page.waitForFunction(
+              () => !document.querySelector('.agent-grant__part[aria-busy="true"]'),
+            );
           await text("Selected access").click();
-          await page.getByRole("switch", { name: "Use Gmail" }).check();
-          await page.getByRole("checkbox", { name: /tim@example/ }).uncheck();
-          await radio("Read-only tools").click();
-          await shot("agent-plugin");
-          await root.getByText("MacBook Air", { exact: true }).click();
-          await page.getByRole("switch", { name: "Computer Use" }).check();
-          await shot("agent-device");
-          await radio("Ask me").click();
-          await button("Save").click();
           await button("Limit").waitFor();
           await shot("limit");
           await button("Limit").click();
-          await page.getByText(/uses this from its next action/).waitFor();
+          await root.locator(".rule-row", { hasText: "Gmail" }).waitFor();
+          await saved();
+          await root.locator(".rule-row", { hasText: "Gmail" }).click();
+          await text("Choose which accounts it can use.").waitFor();
+          await shot("agent-plugin-accounts");
+          await page.getByRole("checkbox", { name: /alex@work/ }).check();
+          await saved();
+          await shot("agent-plugin");
+          // The same name is also in the menu of where a new profile is kept.
+          await root.locator(".rule-row", { hasText: "Alex's MacBook Pro" }).click();
+          await page.getByRole("switch", { name: "Computer Use" }).check();
+          await saved();
+          await shot("agent-device");
+          await radio("Ask me").click();
+          await saved();
           await root.locator(".connected-agent__back").click();
           await button("Connect an agent").waitFor();
           await shot("agents");
@@ -292,43 +361,6 @@ try {
           await shot("first-macos");
           await button("Skip for now").click();
           await text("Allow Computer Use").waitFor({ state: "detached" });
-          // However many plugins a device has, its page gives them one line; their own page finds one.
-          await open("settings/devices?mock-access=many");
-          await root.getByText("MacBook Air", { exact: true }).click();
-          const pluginsRow = root.locator(".rule-row", { hasText: "Plugins" });
-          await pluginsRow.getByText("All 25 allowed").waitFor();
-          await shot("many-plugins-device");
-          const height = async (row: Locator) => (await row.boundingBox())!.height;
-          const usual = await height(root.locator(".rule-row", { hasText: "Computer Use" }));
-          // A row under another has the line between them too.
-          assert.ok(Math.abs((await height(pluginsRow)) - usual) <= 1);
-          await pluginsRow.hover();
-          assert.equal(
-            await pluginsRow.evaluate((row) => getComputedStyle(row).textDecorationLine),
-            "none",
-          );
-          await pluginsRow.click();
-          await page.getByRole("heading", { name: "Installed by you 21" }).waitFor();
-          await page.getByRole("combobox", { name: "Messages" }).selectOption("ask");
-          await page.getByRole("combobox", { name: "Budget 2026" }).selectOption("refuse");
-          await shot("many-plugins");
-          const find = page.getByRole("searchbox", { name: "Search 25 plugins" });
-          await find.fill("northwind");
-          await page.getByRole("combobox", { name: /^Northwind/ }).waitFor();
-          assert.equal(await page.getByRole("combobox").count(), 1);
-          await shot("many-plugins-search");
-          await find.fill("no such plugin");
-          await text("No plugins match your search.").waitFor();
-          await find.fill("");
-          // Anywhere in the row but its choice opens the plugin: its link lies over its arrow too.
-          const recipe = root.locator(".rule-row", { hasText: "Recipe Box" });
-          await recipe.locator("svg").last().click({ force: true });
-          await page.waitForURL(/plg_recipe_box\?device=/);
-          await root.locator(".plugins-back").click();
-          await root.locator(".plugins-back").click();
-          await pluginsRow.getByText("23 of 25 allowed").waitFor();
-          await pluginsRow.getByText("1 asks first, 1 not allowed").waitFor();
-          await shot("many-plugins-changed");
           assert.deepEqual(errors, []);
           return { screens: count };
         } catch (e) {

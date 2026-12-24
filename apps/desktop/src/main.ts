@@ -90,12 +90,10 @@ import { configureElectronBrowserCommandLine } from "./browser/browser-session-p
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { homedir, release } from "node:os";
-import { AppleDataHelper, appleDataShutdownStep } from "./apple-data/apple-data-helper.js";
-import {
-  askEarlierHelperGrants,
-  upgradeEarlierComputerUseHelper,
-} from "./apple-data/earlier-helper.js";
-import { appleDataHelperAppPath, bundledAppleDataHelperPath } from "./apple-data/paths.js";
+import { sealedPluginAppGuard } from "./plugin-apps/guard.js";
+import { PluginApps } from "./plugin-apps/plugin-apps.js";
+import { takeOverEarlierHelpers } from "./plugin-apps/takeover.js";
+import { systemHomeDirectory } from "@opensteer/shared/macPluginApps";
 import { DictationService } from "./dictation/dictation-service.js";
 import { NativeDictationHelperClient } from "./dictation/helper-client.js";
 import { LocalWhisperDictationClient } from "./dictation/local-whisper-provider.js";
@@ -290,6 +288,7 @@ import { PermissionGuideWindow } from "./permissions/permission-guide-window.js"
 import {
   macAsksHowMuch,
   macPermissionSettingsUrl,
+  onSystemSettingsShown,
   watchSystemSettings,
 } from "./permissions/system-settings.js";
 import {
@@ -942,49 +941,63 @@ async function runDesktop(
       packaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
     });
-  // Once per Mac, whichever Opensteer updates first, and before either helper below starts:
-  // the Opensteer Computer Use from before Opensteer Apple Data is asked which data grants
-  // it held, every older copy still running is quit, and the screen-only one replaces it.
-  const upgradesEarlierHelper =
-    nativeHelpers && process.platform === "darwin" && loaded.config.mode !== "test";
-  const earlierHelperUpgrade = upgradeEarlierComputerUseHelper({
-    askGrants: (installed) =>
-      askEarlierHelperGrants({
-        bundledAppPath: bundledComputerUseHelper(),
-        clientVersion: app.getVersion(),
-        installed,
-        teamId: desktopComputerUseTeamId(app.isPackaged),
-      }),
-    enabled: upgradesEarlierHelper,
-    install: () =>
-      ensureHelperInstalled({
-        bundledAppPath: bundledComputerUseHelper(),
-        deadline: { at: Date.now() + 30_000 },
-        log: (event, fields) => reportEvent(event, fields),
-        teamId: desktopComputerUseTeamId(app.isPackaged),
-      }),
-    log: (event, fields) => reportEvent(event, fields),
+  const pluginAppGuard = sealedPluginAppGuard({
+    developmentRoot: path.resolve(import.meta.dirname, "..", "..", ".."),
+    packaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
   });
-  // The Mac's own apps: Messages, Calendar, Contacts and Reminders.
-  const appleData = new AppleDataHelper({
-    beforeInstall: () => earlierHelperUpgrade,
-    bundledAppPath: () =>
-      bundledAppleDataHelperPath({
-        developmentRoot: path.resolve(import.meta.dirname, "..", "..", ".."),
-        packaged: app.isPackaged,
-        resourcesPath: process.resourcesPath,
-      }),
+  // One Apple helper served every plugin before each was an app of its own. Its work passes on
+  // once per Mac, whichever Opensteer updates first; a part that failed is tried again when it is
+  // needed next.
+  let earlierHelpers: Promise<void> | undefined;
+  const takeOver = (): Promise<void> => {
+    if (!nativeHelpers || !app.isPackaged || process.platform !== "darwin")
+      return Promise.resolve();
+    earlierHelpers ??= takeOverEarlierHelpers({
+      guard: pluginAppGuard,
+      log: (event, fields) => reportEvent(event, fields),
+      replaceComputerUse: () =>
+        ensureHelperInstalled({
+          bundledAppPath: bundledComputerUseHelper(),
+          deadline: { at: Date.now() + 30_000 },
+          homeDirectory: systemHomeDirectory(),
+          log: (event, fields) => reportEvent(event, fields),
+          teamId: desktopComputerUseTeamId(app.isPackaged),
+        }),
+    }).catch((error: unknown) => {
+      earlierHelpers = undefined;
+      reportNonFatal("desktop.plugin-app.take-over-failed", error);
+      throw error;
+    });
+    return earlierHelpers;
+  };
+  void takeOver().catch(() => undefined);
+  const pluginApps = new PluginApps({
     development: !app.isPackaged,
     enabled: nativeHelpers && process.platform === "darwin",
+    fetch: serviceNetwork.fetchAnonymous.bind(serviceNetwork),
+    guard: pluginAppGuard,
+    instance: loaded.config.dataDirectory,
     log: (event, fields) => reportEvent(event, fields),
+    permissionsChanged: () => void devicePermissions.pluginsChanged(),
+    systemVersion: process.getSystemVersion(),
+    takeOver,
+    teamId: desktopComputerUseTeamId(app.isPackaged),
   });
-  shutdown.add(appleDataShutdownStep(appleData));
+  shutdown.add({
+    component: "plugin-apps",
+    step: "stop",
+    order: 50,
+    timeoutMs: 1_000,
+    stop: () => pluginApps.stop(),
+  });
   const computerUse = new ComputerUseService({
-    ...(process.platform === "darwin" ? { appleData } : {}),
-    ...(process.platform === "darwin" ? { macSession: localVisibility.macSession } : {}),
+    ...(process.platform === "darwin"
+      ? { macSession: localVisibility.macSession, pluginApps }
+      : {}),
     appBundleId: loaded.config.release.id,
     appVersion: app.getVersion(),
-    beforeInstall: () => earlierHelperUpgrade,
+    beforeInstall: () => takeOver().catch(() => undefined),
     bundledHelperPath: bundledComputerUseHelper,
     // Windows and Linux launch the bundled `opensteer-computer-use` driver when none is
     // listening; a build without it reports computer use as unavailable, never a failed start.
@@ -2450,11 +2463,6 @@ async function runDesktop(
   const asksHowMuch = process.platform === "darwin" && macAsksHowMuch(process.getSystemVersion());
   const devicePermissions = new DevicePermissions({
     announce: () => computerUse.announceGrantsChanged(),
-    appleData: {
-      ask: () => appleData.dataGrants(),
-      read: () => appleData.readinessDataGrants({ deadline: Date.now() + 10_000 }),
-      request: (grant) => appleData.requestDataGrant(grant),
-    },
     computerUse: {
       ask: () => computerUse.permissions(),
       off: () => computerUse.offReason(),
@@ -2464,7 +2472,10 @@ async function runDesktop(
     asksHowMuch,
     fullDiskAccess: ownFullDiskAccess,
     platform: process.platform,
+    pluginApps,
   });
+  if (process.platform === "darwin")
+    onSystemSettingsShown(systemPreferences, () => devicePermissions.inSystemSettings());
   const permissionGuideWindow = new PermissionGuideWindow({
     onClosed: () => permissionGuide.close(),
     returnToSettings: () => void shell.openPath("/System/Applications/System Settings.app"),
@@ -2475,16 +2486,15 @@ async function runDesktop(
   });
   const helperApp = (file: string) => ({ file, name: path.basename(file, ".app") });
   const permissionGuide: PermissionGuide = new PermissionGuide({
-    app: (permission) => {
-      switch (permission) {
-        case "accessibility":
-        case "screen-recording":
-          return helperApp(computerUseHelperAppPath());
-        case "full-disk-access":
-          return { file: path.resolve(process.execPath, "..", "..", ".."), name: app.getName() };
-        default:
-          return helperApp(appleDataHelperAppPath(!app.isPackaged));
+    app: async (permission, plugin) => {
+      if (plugin !== null) {
+        const file = await pluginApps.bundlePath(plugin);
+        if (!file) throw new Error("The plugin's app is not on this Mac.");
+        return helperApp(file);
       }
+      return permission === "full-disk-access"
+        ? { file: path.resolve(process.execPath, "..", "..", ".."), name: app.getName() }
+        : helperApp(computerUseHelperAppPath());
     },
     asksHowMuch,
     finished: () => {
@@ -2734,9 +2744,9 @@ async function runDesktop(
     permissions: {
       read: () => devicePermissions.read(),
       subscribe: (listener) => devicePermissions.subscribe(listener),
-      turnOn: async (permissions) => {
+      turnOn: async (permissions, plugin) => {
         if (process.platform === "darwin") {
-          await permissionGuide.turnOn(permissions);
+          await permissionGuide.turnOn(permissions, plugin ?? null);
           return;
         }
         // Linux asks through the desktop's own portal; Windows has nothing to turn on.
@@ -3189,12 +3199,7 @@ async function runDesktop(
     deviceHomes,
     selected: () => {
       const selected = selectedHome();
-      return selected
-        ? {
-            deploymentId: selected.id,
-            devicesAvailable: selected.capabilities?.includes("devices-v1") === true,
-          }
-        : null;
+      return selected ? { deploymentId: selected.id } : null;
     },
     host: ownerHost,
     local: () => ({

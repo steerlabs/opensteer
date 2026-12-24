@@ -1,26 +1,14 @@
-import { editComputerGrant } from "./access-rule-store.js";
-import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
-import { withPersonalTransaction } from "./personal-transaction.js";
 import {
   OpensteerError,
   type BrowserProfileId,
   type BrowserSessionId,
   type RunnerId,
 } from "@opensteer/core";
-import {
-  IntegrationConnectionIdSchema,
-  IntegrationInstallationIdSchema,
-} from "@opensteer/integration-core/ids";
 import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { listEligibleBrowserRunners } from "./browser-home-store.js";
 import { assertPersonalOwner } from "./private-resource-owner.js";
-import type {
-  PrivateResourceActor,
-  PrivateResourceStorePort,
-  PrivateIntegrationGrant,
-} from "./private-resources-port.js";
-import { writeIntegrationGrantInTransaction } from "./integration-grant-write.js";
+import type { PrivateResourceActor, PrivateResourceStorePort } from "./private-resources-port.js";
 
 export interface PrivatePasswordsGrants {
   get(
@@ -63,76 +51,6 @@ export class PrivateResourceStore implements PrivateResourceStorePort {
         .executeTakeFirst();
       if (!run || !actor.threadId || run.threadId !== actor.threadId) throw unavailable();
     }
-  }
-  async integrationGrants(actor: PrivateResourceActor) {
-    await this.assertOwner(actor);
-    const rows = await this.database
-      .selectFrom("integrationGrants")
-      .select(["connectionId", "installationId", "isDefault", "access", "alias"])
-      .where("ownerUserId", "=", actor.ownerId)
-      .where("status", "=", "active")
-      .where("revokedAt", "is", null)
-      .execute();
-    return rows;
-  }
-  async setIntegrationGrant(
-    actor: PrivateResourceActor,
-    grant: PrivateIntegrationGrant,
-  ): Promise<void> {
-    await this.assertOwner(actor);
-    const connectionId =
-      grant.connectionId === null ? null : IntegrationConnectionIdSchema.parse(grant.connectionId);
-    await withPersonalTransaction(this.database, async (tx) => {
-      await this.#assertOwner(tx, actor);
-      await (connectionId ? editComputerGrant : writeIntegrationGrantInTransaction)(tx, {
-        access: grant.access,
-        alias: grant.alias ?? "Default",
-        connectionId,
-        createdBy: actor.ownerId,
-        ownerUserId: actor.ownerId,
-        installationId: IntegrationInstallationIdSchema.parse(grant.installationId),
-        isDefault: grant.isDefault,
-      });
-    });
-  }
-  async revokeIntegrationGrant(
-    actor: PrivateResourceActor,
-    grant: Pick<PrivateIntegrationGrant, "installationId" | "connectionId">,
-  ): Promise<void> {
-    await this.assertOwner(actor);
-    await withPersonalTransaction(this.database, async (tx) => {
-      if (grant.connectionId) {
-        await this.#assertOwner(tx, actor);
-        const id = IntegrationConnectionIdSchema.parse(grant.connectionId);
-        const exists = await tx
-          .selectFrom("integrationGrants")
-          .select("id")
-          .where("ownerUserId", "=", actor.ownerId)
-          .where("connectionId", "=", id)
-          .where("installationId", "=", IntegrationInstallationIdSchema.parse(grant.installationId))
-          .where("status", "=", "active")
-          .executeTakeFirst();
-        if (exists)
-          await revokeComputerConnectionsInTransaction(tx, {
-            connectionId: id,
-            ownerUserId: actor.ownerId,
-          });
-        return;
-      }
-      await tx
-        .updateTable("integrationGrants")
-        .set({ status: "revoked", revokedAt: new Date(), updatedAt: new Date() })
-        .where("ownerUserId", "=", actor.ownerId)
-        .where("installationId", "=", IntegrationInstallationIdSchema.parse(grant.installationId))
-        .where(
-          "connectionId",
-          grant.connectionId === null ? "is" : "=",
-          grant.connectionId === null
-            ? null
-            : IntegrationConnectionIdSchema.parse(grant.connectionId),
-        )
-        .execute();
-    });
   }
   async browserProfiles(actor: PrivateResourceActor) {
     await this.assertOwner(actor);

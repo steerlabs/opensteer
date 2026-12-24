@@ -1,7 +1,7 @@
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { initialDevicePolicy, policyView, compileDeviceAccess } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { computerConnectionDeviceId } from "./integration-connections.js";
+
 import { directDriverSlot } from "./device-driver-routing.js";
 import {
   administrationCommand,
@@ -372,14 +372,7 @@ export async function getDeviceLegacyRunnerId(
     .executeTakeFirst();
   return row?.id ?? null;
 }
-export async function requireDeviceLegacyRunnerId(
-  database: Kysely<DatabaseSchema>,
-  deviceId: DeviceId,
-): Promise<RunnerId> {
-  const id = await getDeviceLegacyRunnerId(database, deviceId);
-  if (!id) throw new OpensteerError({ code: "not_found", message: "Active self Runner not found" });
-  return id;
-}
+
 export async function listDeviceDrivers(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -588,20 +581,7 @@ export async function renameDevice(
         .where("id", "=", deviceId)
         .where("removedAt", "is", null)
         .execute();
-      await transaction
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where(computerConnectionDeviceId, "=", deviceId)
-        .where("status", "!=", "revoked")
-        .orderBy("id")
-        .forNoKeyUpdate()
-        .execute();
-      await transaction
-        .updateTable("integrationConnections")
-        .set({ displayName: name, updatedAt: new Date() })
-        .where(computerConnectionDeviceId, "=", deviceId)
-        .where("status", "!=", "revoked")
-        .execute();
+
       mutation.bumpResource("machine");
     }),
   );

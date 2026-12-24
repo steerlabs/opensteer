@@ -40,6 +40,7 @@ import {
   type AutomationRowLook,
   type AutomationRowModel,
 } from "./automation-row.js";
+import { PillRoom } from "./settings-form-primitives.ios.js";
 
 // A Button tints its label, so a row names its colours rather than taking hierarchical ones.
 const secondary = foregroundStyle(color.muted);
@@ -93,6 +94,7 @@ export function AutomationList(props: AutomationListProps): ReactNode {
       {props.banner}
       <Host style={{ flex: 1 }} useViewportSizeMeasurement>
         <List modifiers={[listStyle("insetGrouped"), refreshable(props.onRefresh)]}>
+          <PillRoom />
           {/* Inside the List, so an empty answer can still be pulled to refresh. */}
           {props.sections.length === 0 ? (
             <ContentUnavailableView

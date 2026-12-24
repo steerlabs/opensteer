@@ -363,19 +363,20 @@ describe("Host descriptor", () => {
     expect(negotiatedHostApiVersion(apiVersionHeaders(app), { minimum, current })).toBe(version);
   });
 
-  it("connects in both update orders with the API 80 releases", () => {
-    // 0.1.910 sends an exact version. Keep the actual header names and numbers
-    // independent of this build so a change on both ends cannot mask a break.
-    expect(
-      negotiatedHostApiVersion({
-        "x-opensteer-api-version": "80",
-        "x-opensteer-api-current": "80",
-      }),
-    ).toBe(80);
-    const stableHome = { kind: "personal", apiVersion: 80, currentApiVersion: 80 };
-    expect(hostApiCompatibility(stableHome)).toBe("compatible");
-    expect(apiVersionForHost(stableHome.currentApiVersion)).toBe(80);
-    expect(apiVersionHeaders()["x-opensteer-api-version"]).toBe("80");
+  it("tells an API 80 release which side has to update, in both update orders", () => {
+    // Keep the actual header names and numbers independent of this build, so a change on both
+    // ends cannot mask a break.
+    const released = { "x-opensteer-api-version": "80", "x-opensteer-api-current": "80" };
+    expect(negotiatedHostApiVersion(released)).toBeNull();
+    const releasedHome = { kind: "personal", apiVersion: 80, currentApiVersion: 80 };
+    expect(hostApiCompatibility(releasedHome)).toBe("host-too-old");
+    const thisHome = { kind: "personal", apiVersion: 81, currentApiVersion: 81 };
+    expect(hostApiCompatibility(thisHome, { minimum: 80, current: 80 })).toBe("client-too-old");
+    expect(hostApiCompatibility(thisHome)).toBe("compatible");
+    expect(apiVersionHeaders()).toEqual({
+      "x-opensteer-api-version": "81",
+      "x-opensteer-api-current": "81",
+    });
   });
 
   it("pins attach to the lower current version and defaults to this build without a descriptor", () => {

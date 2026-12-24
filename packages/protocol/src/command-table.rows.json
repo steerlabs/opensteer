@@ -1520,7 +1520,7 @@
     {
       "type": "access.set",
       "family": "devices",
-      "governs": "one rule for what agents may use ← `change` (a device, its apps, its files, one app, a phone's screen, or a plugin on a device or account) vs stored",
+      "governs": "one rule for what agents may use ← `change` (a device, its apps, its files, one app, a phone's screen, photos, location, calendar, contacts or reminders, or a plugin on a computer or account) vs stored",
       "faces": [
         {
           "when": "neither the saved nor the effective rule lets an agent do or ask for more",
@@ -1546,40 +1546,30 @@
       "note": "the store compares both under the row lock",
       "effect": {
         "where": "outside",
-        "why": "access-rule-store.ts:126: the rules and what is compiled from them commit in one transaction; sessions it takes away end after it",
+        "why": "access-rule-store.ts:126: the rules commit in one transaction; sessions it takes away end after it",
         "ongoing": false
       }
     },
     {
-      "type": "machine.access.update",
+      "type": "machine.keepAwake.set",
       "family": "devices",
-      "governs": "device switches ← `deviceId`|`runnerId`, `policy` vs stored; all down/equal narrow / any up approve",
+      "governs": "whether a Mac stays awake while plugged in ← `deviceId`,`on`",
       "faces": [
         {
-          "when": "no switch goes up against the stored policy",
-          "class": "narrow",
+          "when": null,
+          "class": "preference",
           "answers": {
-            "a": "ask",
+            "a": "now",
             "b": "ask",
-            "c": "ask",
-            "d": "not_found"
-          }
-        },
-        {
-          "when": "any switch goes up",
-          "class": "approve",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
+            "c": "now",
             "d": "not_found"
           }
         }
       ],
-      "note": "`server.ts:2339`; store already computes `changed` (`packages/database/src/machine-store.ts:396-400`)",
+      "note": "gives agents nothing they could not use while it is awake",
       "effect": {
         "where": "outside",
-        "why": "server.ts:2350: not shown to be one transaction; the policy reaches the device",
+        "why": "machine-store.ts:377: one store write; the Mac applies it when it next reads its policy",
         "ongoing": false
       }
     },
@@ -1906,110 +1896,8 @@
       }
     },
     {
-      "type": "integration.computer.setup.request",
-      "family": "device-apps",
-      "governs": "an app approval to set up ← `input.runnerId`, app",
-      "faces": [
-        {
-          "when": null,
-          "class": "approve",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        }
-      ],
-      "note": "today's `access_request` (kind `app`) is this ask (`h/devices.ts:180`)",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:246: the device's app approvals",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.computer.setup.respond",
-      "family": "device-apps",
-      "governs": "a setup Request ← `setupRequestId`; allow approve (+secrets) / decline narrow",
-      "faces": [
-        {
-          "when": "decision: allow (points at that Request; may carry secrets)",
-          "class": "approve",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        },
-        {
-          "when": "decision: decline",
-          "class": "narrow",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        }
-      ],
-      "note": "allow face points at the same Request; re-authenticates the session (`dev-routes:274-283`)",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:266: the device's app approvals",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.computer.setup.set",
-      "family": "device-apps",
-      "governs": "an approval's settings ← `input.connectionId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "approve",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        }
-      ],
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:294: the device's app approvals",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.computer.setup.cancel",
-      "family": "device-apps",
-      "governs": "a pending setup ← `requestId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "now"
-          }
-        }
-      ],
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:259: the device's app approvals",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.computer.session.stop",
-      "family": "device-apps",
+      "type": "computer.session.stop",
+      "family": "devices",
       "governs": "a computer-use session ← `sessionId`",
       "faces": [
         {
@@ -2023,158 +1911,10 @@
           }
         }
       ],
-      "note": "the person's app ends a session from its live view (AD10: was the RPC `integration.computer.session.stop`); `computerUse.stop` unchanged",
+      "note": "the person's app ends a session from its live view (AD10: was the RPC `computer.session.stop`); `computerUse.stop` unchanged",
       "effect": {
         "where": "outside",
         "why": "device-routes.ts:253: computerUse.stop ends the session on its computer",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.computer.policy.set",
-      "family": "device-apps",
-      "governs": "a device's computer-use approval policy (`appApproval:\"ask\"` only)",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:231: the device's app approvals",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.computer.app.block",
-      "family": "device-apps",
-      "governs": "a Mac app approval ← `connectionId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "now"
-          }
-        }
-      ],
-      "note": "store takes an identity already",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:239: the device's app approvals",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.grant.create",
-      "family": "device-apps",
-      "governs": "which installation may use a device-data account ← `input.connectionId`,`installationId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "approve",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        }
-      ],
-      "note": "today's `access_request` (kind `data-app`)",
-      "effect": {
-        "where": "outside",
-        "why": "device-routes.ts:312: a device grant",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.grant.revoke",
-      "family": "device-apps",
-      "governs": "same ← `grantId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "now"
-          }
-        }
-      ],
-      "note": "`dev-admin:42` takes an identity; only the tool whitelist (`h/administration.ts:43-53`) blocks it",
-      "effect": {
-        "where": "outside",
-        "why": "device-administration.ts:43: a device grant",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "integration.disconnect",
-      "family": "device-apps",
-      "governs": "a device-app connection ← `connectionId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "now"
-          }
-        }
-      ],
-      "note": "`dev-admin:50`",
-      "effect": {
-        "where": "outside",
-        "why": "device-administration.ts:60: the device's connection",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "settings.plugin.enabled.set",
-      "family": "device-apps",
-      "governs": "a plugin target ← `target`; `false` narrow / `true` approve",
-      "faces": [
-        {
-          "when": "enabled: false",
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "now"
-          }
-        },
-        {
-          "when": "enabled: true",
-          "class": "approve",
-          "answers": {
-            "a": "ask",
-            "b": "ask",
-            "c": "ask",
-            "d": "ask"
-          }
-        }
-      ],
-      "note": "store takes an identity; handler does not pass it (`server.ts:1746`)",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:1750: not shown to be one transaction",
         "ongoing": false
       }
     },
@@ -3119,6 +2859,29 @@
       }
     },
     {
+      "type": "plugins.update",
+      "family": "plugins",
+      "governs": "a plugin from the catalog ← `pluginId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Takes the catalog's newest release over a changed version or one held for a sign-in. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11).",
+      "effect": {
+        "where": "outside",
+        "why": "plugin-updater.ts:131: the publisher builds and promotes the release, as an install does",
+        "ongoing": true
+      }
+    },
+    {
       "type": "plugins.version.activate",
       "family": "plugins",
       "governs": "a plugin version ← `pluginId`,`version`",
@@ -3165,22 +2928,22 @@
       }
     },
     {
-      "type": "plugins.access.set",
+      "type": "skill.enabled.set",
       "family": "plugins",
-      "governs": "agents' access to a plugin ← `pluginId`,`access`; only Home-wide callers can replace the reviewed account selection",
+      "governs": "a skill in Agent home ← `name`; `false` narrow / `true` approve",
       "faces": [
         {
-          "when": "access lower than stored",
+          "when": "enabled: false",
           "class": "narrow",
           "answers": {
-            "a": "ask",
+            "a": "now",
             "b": "ask",
-            "c": "ask",
-            "d": "ask"
+            "c": "now",
+            "d": "now"
           }
         },
         {
-          "when": "access higher than stored",
+          "when": "enabled: true",
           "class": "approve",
           "answers": {
             "a": "ask",
@@ -3193,7 +2956,7 @@
       "note": "",
       "effect": {
         "where": "outside",
-        "why": "plugin-owner-api.ts:1091: the plugin engine's own work",
+        "why": "plugin-settings-store.ts:152: a running engine then drops or gains the skill",
         "ongoing": false
       }
     },
@@ -4687,21 +4450,19 @@
     "connection.token.create grant.files": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.resources.[].accounts.[].tools": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.resources.[].tools": "person-view: only the person creates a token connection; agents get not_found",
-    "connection.update grant.files": "stored face: a grant inside the stored one narrows, else widens; omitted on a resource that stored a list: the list is kept",
-    "connection.update grant.resources.[].accounts.[].tools": "stored face: a grant inside the stored one narrows, else widens; omitted on a resource that stored a list: the list is kept",
-    "connection.update grant.resources.[].tools": "stored face: a grant inside the stored one narrows, else widens; omitted on a resource that stored a list: the list is kept",
-    "plugins.connection.set connection.grant.files": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
+    "connection.update grant.files": "stored face: a grant inside the stored one narrows, else widens; omitted: none",
+    "connection.update grant.resources.[].accounts.[].tools": "stored face: a grant inside the stored one narrows, else widens; omitted: every tool, which widens a stored list",
+    "connection.update grant.resources.[].tools": "stored face: a grant inside the stored one narrows, else widens; omitted: every tool, which widens a stored list",
+    "plugins.connection.set connection.grant.files": "Affects the grant. Compare with the current grant: a longer list gives more; omitted: none.",
     "plugins.connection.set connection.grant.resources.[].accounts.[].tools": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
     "plugins.connection.set connection.grant.resources.[].tools": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
-    "plugins.publish connection.grant.files": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
+    "plugins.publish connection.grant.files": "Affects the grant. Compare with the current grant: a longer list gives more; omitted: none.",
     "plugins.publish connection.grant.resources.[].accounts.[].tools": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
     "plugins.publish connection.grant.resources.[].tools": "Affects the grant. Compare with the current grant: a longer list, or none, gives more.",
-    "plugins.access.set accountAccess.[].tools": "Affects the rule. Compare with the saved one: a longer list, or none, gives more.",
-    "plugins.access.set expectedAccountAccess.[].tools": "A precondition only. Does not grant account access.",
     "access.set change.kind": "names what the rule is about; same stored comparison for each",
     "access.set change.access": "stored face: compared with the saved and the effective rule of the device and everything that follows it",
     "access.set change.reset": "stored face: clearing a refusal under it can give more",
-    "access.set change.rule": "stored face: compared with the saved and the effective rule; null is judged by what it then follows; omitted (plugins only): keeps the decision",
+    "access.set change.rule": "stored face: compared with the saved and the effective rule; null is judged by what it then follows; omitted (a plugin or a phone feature only): keeps the decision",
     "access.set change.folders": "stored face: a folder no saved one covers gives more; omitted: keeps the saved folders",
     "access.set change.folders.[].mode": "stored face: read-write over a folder saved as read gives more",
     "access.set change.runTasks": "stored face: on gives more; omitted: keeps the saved choice",
@@ -4711,15 +4472,6 @@
     "access.set change.tools": "stored face: tools the saved ones do not cover, now or later, give more; omitted: keeps them",
     "access.set change.tools.kind": "stored face: see change.tools",
     "access.set expectedRevision": "a precondition only: changed rules refuse the edit; omitted: judged against what is saved at commit",
-    "machine.access.update policy.browser": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
-    "machine.access.update policy.apps": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403); omitted: keeps the stored value (machine-store.ts:360-363)",
-    "machine.access.update policy.agents": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",
-    "machine.access.update policy.keepAwakeWhilePluggedIn": "same class (preference/power setting on the device, never widens agent switches); omitted: keeps the stored value (machine-store.ts:371-376)",
-    "machine.access.update policy.reach": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
-    "machine.access.update policy.commands": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
-    "machine.access.update policy.forwarding": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
-    "machine.access.update policy.shares.[].mode": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed`, packages/database/src/machine-store.ts:399-403)",
-    "machine.access.update requestReview": "same class; omitted: no device Request is settled with it (machine-store.ts:364-380)",
     "tab.open target.kind": "same class (widen-self): which surface opens; what it governs follows the target (command-table.ts tab.open)",
     "tab.open target.viewport": "same class; omitted: the browser's default size",
     "tab.open target.guest": "same class: a Guest page has no profile, outside any selected grant (resource-access.ts commandReach browser-profile/tabs)",
@@ -4756,11 +4508,8 @@
     "tab.syncLocal tabs.[].pendingUrl": "same class (person-view); omitted: no in-flight navigation target (tab-service.ts #syncLocal)",
     "tab.syncLocal tabs.[].progress": "same class (person-view); omitted: no load progress reported (tab-service.ts #syncLocal)",
     "tab.syncLocal tabs.[].residency": "same class (person-view); omitted: default page residency state (tab-service.ts #syncLocal)",
-    "settings.plugin.enabled.set target.kind": "same class: which kind of thing is turned on or off",
-    "settings.plugin.enabled.set enabled": "face: false narrow, true approve",
     "plugins.connection.set connection.accessMode": "Sets the highest mode the plugin may use.",
     "plugins.connection.set connection.grant.resources.[].access": "Sets the access level of a named plugin.",
-    "plugins.connection.set connection.grant.resources.[].app.definitionId": "Identifies the approved computer app.",
     "plugins.connection.set connection.grant.resources.[].app.kind": "Selects the kind of approved computer app.",
     "plugins.connection.set connection.grant.resources.[].kind": "Selects a resource in the plugin grant.",
     "plugins.connection.set connection.grant.resources.[].target.kind": "Selects the kind of plugin tool provider.",
@@ -4768,7 +4517,6 @@
     "plugins.connection.set connection.grant.tasks": "Lends the plugin task authority.",
     "plugins.publish connection.accessMode": "Sets the highest mode the plugin may use.",
     "plugins.publish connection.grant.resources.[].access": "Sets the access level of a named plugin.",
-    "plugins.publish connection.grant.resources.[].app.definitionId": "Identifies the approved computer app.",
     "plugins.publish connection.grant.resources.[].app.kind": "Selects the kind of approved computer app.",
     "plugins.publish connection.grant.resources.[].kind": "Selects a resource in the plugin grant.",
     "plugins.publish connection.grant.resources.[].target.kind": "Selects the kind of plugin tool provider.",
@@ -4805,20 +4553,12 @@
     "connection.authorize decision.grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
     "connection.token.create grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
     "connection.token.create grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
-    "connection.update resetPluginAccounts": "Restores all accounts on the named plugins after the normal widening check. Omission preserves existing selections.",
-    "plugins.connection.set connection.resetPluginAccounts": "Restores all accounts on the named plugins after the normal widening check. Omission preserves existing selections.",
-    "plugins.publish connection.resetPluginAccounts": "Restores all accounts on the named plugins after the normal widening check. Omission preserves existing selections.",
-    "connection.update grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "connection.update grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant; omitted: every account, which widens a stored list.",
     "connection.update grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
-    "plugins.access.set expectedAccountAccess": "A precondition on the saved selection. Changed access refuses the edit.",
-    "plugins.access.set expectedAccountAccess.[].access": "A precondition only. Does not grant account access.",
-    "plugins.access.set accountAccess.[].access": "Affects the grant. Compare each account and level with the current grant.",
-    "plugins.connection.set connection.grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.connection.set connection.grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant; omitted: every account, which widens a stored list.",
     "plugins.connection.set connection.grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
-    "plugins.publish connection.grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant.",
+    "plugins.publish connection.grant.resources.[].accounts": "Affects the grant. Compare each account and level with the current grant; omitted: every account, which widens a stored list.",
     "plugins.publish connection.grant.resources.[].accounts.[].access": "Affects the grant. Compare each account and level with the current grant.",
-    "plugins.access.set accountAccess": "Omit to keep the current selection. The store checks for newly accessible accounts or writes.",
-    "plugins.access.set access": "Off alone narrows. The store checks changes to account limits even while off.",
     "plugins.account.create label": "same class (secret); omitted: the provider's name (schema only)",
     "plugins.account.create link": "same class (secret); omitted: the account is created unlinked (plugin-owner-api.ts account create)",
     "plugins.account.create link.scope": "same class (secret); omitted: the account is created unlinked (plugin-owner-api.ts account create)",
@@ -4905,12 +4645,10 @@
     "connection.authorize decision.kind": "face: approve widen-other (points at the consent), deny narrow",
     "connection.authorize decision.accessMode": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.verificationSnapshot": "same class as the approve face (widen-other); the person's screen; omitted: no verification shown (schema only)",
-    "connection.authorize decision.grant": "same class as the approve face (widen-other); the person's screen; omitted: the grant the agent asked for (connection-oauth.ts:374-408)",
     "connection.authorize decision.grant.scope": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.grant.tasks": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.grant.resources.[].kind": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.grant.resources.[].app.kind": "same class as the approve face (widen-other); the person's screen",
-    "connection.authorize decision.grant.resources.[].app.definitionId": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.grant.resources.[].target.kind": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.grant.resources.[].access": "same class as the approve face (widen-other); the person's screen",
     "connection.authorize decision.confirmationCode": "secret path, the person's to type (or the page that started the sign-in reads it); omitted: an approval is refused until it is given (connection-oauth.ts decide)",
@@ -4920,7 +4658,6 @@
     "connection.token.create grant.resources.[].kind": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.resources.[].access": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.resources.[].app.kind": "person-view: only the person creates a token connection; agents get not_found",
-    "connection.token.create grant.resources.[].app.definitionId": "person-view: only the person creates a token connection; agents get not_found",
     "connection.token.create grant.resources.[].target.kind": "person-view: only the person creates a token connection; agents get not_found",
     "connection.update label": "stored face; omitted: unchanged",
     "connection.update accessMode": "stored face: at or below the stored mode with a grant no larger narrow, else widen-other; omitted: unchanged",
@@ -4929,7 +4666,6 @@
     "connection.update grant.tasks": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389)",
     "connection.update grant.resources.[].kind": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389)",
     "connection.update grant.resources.[].app.kind": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389)",
-    "connection.update grant.resources.[].app.definitionId": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389)",
     "connection.update grant.resources.[].target.kind": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389)",
     "connection.update grant.resources.[].access": "stored face: a grant inside the stored one narrow, else widen-other (store's `narrowed`, connection-routes.ts:382-389)",
     "runner.enrollment.createLocal allowedModules.[]": "same class (widen-other + secret)",
@@ -4958,22 +4694,6 @@
     "plugin.authorization.begin input.appReturnPort": "same class (secret): the person's sign-in on their device",
     "plugin.oauthApp.save input.issuer": "same class (secret)",
     "plugin.oauthApp.save input.clientSecret": "secret path, the person's to type; omitted: a public client",
-    "integration.computer.setup.set input.kind": "same class",
-    "integration.computer.setup.set input.access": "same class",
-    "integration.computer.setup.request input.kind": "same class (approve)",
-    "integration.computer.setup.request input.access": "same class (approve)",
-    "integration.computer.setup.request input.appApproval": "same class (approve): automatic app approval is asked of the person like any setup",
-    "integration.computer.setup.set input.desktopApp": "same class: a Windows or Linux app names the subject exactly as app does for a Mac; omitted: a Mac app or none",
-    "integration.computer.setup.set input.desktopApp.kind": "same class: part of the Windows or Linux app's identity the person approves on that computer",
-    "integration.computer.setup.set input.desktopApp.platform": "same class: part of the Windows or Linux app's identity the person approves on that computer",
-    "integration.computer.setup.request input.desktopApp": "same class (approve): a Windows or Linux app names the subject exactly as app does for a Mac; omitted: a Mac app or none",
-    "integration.computer.setup.request input.desktopApp.kind": "same class (approve): part of the Windows or Linux app's identity the person approves on that computer",
-    "integration.computer.setup.request input.desktopApp.platform": "same class (approve): part of the Windows or Linux app's identity the person approves on that computer",
-    "integration.computer.policy.set input.appApproval": "same class (narrow): only `ask` can be set",
-    "integration.computer.setup.respond decision": "face: allow approve (points at the setup), deny narrow",
-    "integration.computer.setup.respond secrets": "secret path, the person's to type; omitted: the server needs none",
-    "integration.grant.create input.access": "same class (approve)",
-    "integration.grant.create input.isDefault": "same class (approve); omitted: not the default",
     "channel.connection.create routingMode": "same class (widen-other + secret)",
     "channel.chat.create senders": "same class (widen-other): who may speak is fixed when the chat is made",
     "channel.chat.create accessMode": "same class (widen-other): what the chat's work may reach",
@@ -4981,7 +4701,6 @@
     "channel.chat.create grant.tasks": "same class (widen-other): what the chat's work may reach",
     "channel.chat.create grant.resources.[].kind": "same class (widen-other): what the chat's work may reach",
     "channel.chat.create grant.resources.[].app.kind": "same class (widen-other): what the chat's work may reach",
-    "channel.chat.create grant.resources.[].app.definitionId": "same class (widen-other): what the chat's work may reach",
     "channel.chat.create grant.resources.[].target.kind": "same class (widen-other): what the chat's work may reach",
     "channel.chat.create grant.resources.[].access": "same class (widen-other): what the chat's work may reach",
     "channel.connection.status.set status": "face: paused or revoked narrow, connected widen-other",
@@ -5037,7 +4756,6 @@
     "plugins.hosted.deploy persistentData": "same class (widen-self, Full access); omitted: uses the version's persistentData declaration or keeps the existing persistent volume setting",
     "plugins.hosted.deploy env": "same class (widen-self, Full access, `secretFields` + `agentMaySet`); stripped from stored Requests; omitted: keeps the existing hosted runtime env",
     "plugins.hosted.cancel removeIfNeverLive": "same class (narrow); when true and nothing ever went live, also cleans up the draft cloud record on cancel",
-    "machine.access.update policy.use": "stored face: narrow when no switch rises against the stored policy, else approve (store computes `changed` from what is usable, use included, packages/database/src/machine-store.ts); omitted: keeps the stored value; refused off on the Home's own computer",
     "runner.enrollment.createLocal access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
     "runner.enrollment.createLocal access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
     "runner.enrollment.createPhone access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
@@ -5058,6 +4776,33 @@
     "browser.exit.set applyNow": "same class (always asks the person). Only explicit approval of a restart permits losing unsaved page changes.",
     "browser.exit.set setting.kind": "same class (asks for every exit)",
     "browser.exit.set setting.source": "same class (asks for every exit)",
+    "machine.keepAwake.set on": "same class: a power setting, never what agents may use",
+    "skill.enabled.set enabled": "face: false narrow, true approve",
+    "plugins.install deviceId": "same class (widen-self): the computer a catalog plugin goes on; omitted: the only one it can",
+    "channel.chat.create grant.resources.[].app": "Pins the exact build of a named app, signer included. Omitted for what a phone has of its own.",
+    "channel.chat.create grant.resources.[].app.platform": "part of the app's identity, never a level",
+    "channel.chat.create grant.resources.[].target.deviceId": "Limits a named plugin to one computer. Compare with the current grant: omitted covers every computer it is on.",
+    "channel.chat.create grant.resources.[].thing": "Names one app, or a phone's screen, photos, location, calendar, contacts or reminders.",
+    "connection.authorize decision.grant.resources.[].app": "Pins the exact build of a named app, signer included. Omitted for what a phone has of its own.",
+    "connection.authorize decision.grant.resources.[].app.platform": "part of the app's identity, never a level",
+    "connection.authorize decision.grant.resources.[].target.deviceId": "Limits a named plugin to one computer. Compare with the current grant: omitted covers every computer it is on.",
+    "connection.authorize decision.grant.resources.[].thing": "Names one app, or a phone's screen, photos, location, calendar, contacts or reminders.",
+    "connection.token.create grant.resources.[].app": "Pins the exact build of a named app, signer included. Omitted for what a phone has of its own.",
+    "connection.token.create grant.resources.[].app.platform": "part of the app's identity, never a level",
+    "connection.token.create grant.resources.[].target.deviceId": "Limits a named plugin to one computer. Compare with the current grant: omitted covers every computer it is on.",
+    "connection.token.create grant.resources.[].thing": "Names one app, or a phone's screen, photos, location, calendar, contacts or reminders.",
+    "connection.update grant.resources.[].app": "Pins the exact build of a named app, signer included. Omitted for what a phone has of its own.",
+    "connection.update grant.resources.[].app.platform": "part of the app's identity, never a level",
+    "connection.update grant.resources.[].target.deviceId": "Limits a named plugin to one computer. Compare with the current grant: omitted covers every computer it is on.",
+    "connection.update grant.resources.[].thing": "Names one app, or a phone's screen, photos, location, calendar, contacts or reminders.",
+    "plugins.connection.set connection.grant.resources.[].app": "Pins the exact build of a named app, signer included. Omitted for what a phone has of its own.",
+    "plugins.connection.set connection.grant.resources.[].app.platform": "part of the app's identity, never a level",
+    "plugins.connection.set connection.grant.resources.[].target.deviceId": "Limits a named plugin to one computer. Compare with the current grant: omitted covers every computer it is on.",
+    "plugins.connection.set connection.grant.resources.[].thing": "Names one app, or a phone's screen, photos, location, calendar, contacts or reminders.",
+    "plugins.publish connection.grant.resources.[].app": "Pins the exact build of a named app, signer included. Omitted for what a phone has of its own.",
+    "plugins.publish connection.grant.resources.[].app.platform": "part of the app's identity, never a level",
+    "plugins.publish connection.grant.resources.[].target.deviceId": "Limits a named plugin to one computer. Compare with the current grant: omitted covers every computer it is on.",
+    "plugins.publish connection.grant.resources.[].thing": "Names one app, or a phone's screen, photos, location, calendar, contacts or reminders.",
     "thread.sendMessage execution": "same class; omitted: keep the task choice (thread-inbox.ts)",
     "thread.sendMessage execution.accessMode": "same class; omitted: keep the task choice (thread-inbox.ts)",
     "thread.sendMessage execution.modelSelection.nativeModelId": "same class; omitted: keep the task choice (thread-inbox.ts)",

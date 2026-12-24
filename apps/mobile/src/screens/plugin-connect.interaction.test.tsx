@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useEffect, type ReactElement, type ReactNode } from "react";
+import { act, useEffect, type ReactElement, type ReactNode, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -36,9 +36,12 @@ const state = vi.hoisted(() => ({
   felt: vi.fn(),
   platform: { OS: "ios" },
   backs: new Set<() => boolean>(),
+  grown: undefined as (() => void) | undefined,
+  scrollToEnd: vi.fn(),
 }));
 vi.mock("react-native", async () => {
   const base = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  const { useImperativeHandle } = await import("react");
   return {
     ...base,
     AccessibilityInfo: { ...base.AccessibilityInfo, announceForAccessibility: state.announce },
@@ -54,6 +57,19 @@ vi.mock("react-native", async () => {
         return state.platform.OS;
       },
       select: base.Platform.select,
+    },
+    ScrollView: ({
+      children,
+      onContentSizeChange,
+      ref,
+    }: {
+      children?: ReactNode;
+      onContentSizeChange?: () => void;
+      ref?: Ref<unknown>;
+    }) => {
+      state.grown = onContentSizeChange;
+      useImperativeHandle(ref, () => ({ scrollTo: () => {}, scrollToEnd: state.scrollToEnd }));
+      return <div>{children}</div>;
     },
     TextInput: (props: Record<string, unknown>) => (
       <input
@@ -148,6 +164,8 @@ vi.mock("./confirm.js", () => ({
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     state.pages.push(props);
+    // The sheet went, as the native one says once it is away.
+    useEffect(() => props.sheet?.onGone?.(), [props.sheet?.onGone]);
     return null;
   },
 }));
@@ -381,6 +399,20 @@ it("offers saved accounts first, and another by key or by signing in", async () 
   control("Sign in");
 });
 
+it("brings what an account picked asks for into view, where the phone ends above it", async () => {
+  await connect("linear", "app");
+  await until(() => control("Use Side projects"));
+  // Read, and grown to it: nothing was picked.
+  await act(async () => state.grown!());
+  expect(state.scrollToEnd).not.toHaveBeenCalled();
+  await tap("Another account");
+  await act(async () => state.grown!());
+  expect(state.scrollToEnd).toHaveBeenCalledOnce();
+  // Growing for another reason leaves the person where they are.
+  await act(async () => state.grown!());
+  expect(state.scrollToEnd).toHaveBeenCalledOnce();
+});
+
 it("asks which region from a menu", async () => {
   await connect("zoho");
   await until(() => control("Set up Zoho"));
@@ -398,6 +430,7 @@ it("asks which region from a menu", async () => {
 it("asks for the account a plugin needs right after installing it", async () => {
   await render(<PluginCatalogScreen route={{ params: { deploymentId: "dep" } } as never} />);
   await press("button", "Notion");
+  await press("primary", "Install", "Install Notion?");
   await until(() => expect(state.navigate).toHaveBeenCalledTimes(2));
   const pluginId = client.enginePlugins.plugins.at(-1)!.id;
   expect(state.navigate.mock.calls).toEqual([
@@ -409,11 +442,45 @@ it("asks for the account a plugin needs right after installing it", async () => 
   ]);
 });
 
+it("goes on to the installed plugin where its sheet was closed meanwhile, and opens the next one", async () => {
+  await render(<PluginCatalogScreen route={{ params: { deploymentId: "dep" } } as never} />);
+  await press("button", "Add by address");
+  const sheet = "Add by address";
+  const page = () => state.pages.findLast((each) => each.sheet?.title === sheet)!;
+  // An address is no word to correct, or to draw red dots under.
+  expect(row("input", "Address", sheet)).toMatchObject({ verbatim: true });
+  await act(async () => row("input", "Address", sheet).onChange("https://tools.example/mcp"));
+  await act(async () => row("input", "What your agents will call it", sheet).onChange("Tools"));
+  const real = client.dispatch.bind(client);
+  const held = Promise.withResolvers<void>();
+  vi.spyOn(client, "dispatch").mockImplementation((async (command: never) => {
+    await held.promise;
+    return real(command);
+  }) as never);
+  await press("primary", "Install", sheet);
+  await act(async () => page().sheet!.onClose());
+  expect(state.navigate).not.toHaveBeenCalled();
+  await act(async () => held.resolve());
+  await until(() => expect(state.navigate).toHaveBeenCalledWith("PluginDetail", expect.anything()));
+  // Nothing of it is left to take the next sheet away as it opens.
+  await press("button", "Add by address");
+  expect(page().sheet!.onGone).toBeUndefined();
+});
+
 it("adds and removes the person's own apps from Connected accounts", async () => {
   await render(<PluginAccountsScreen route={{ params: { deploymentId: "dep" } } as never} />);
   await press("button", "Add an app");
   const sheet = "Which service?";
-  expect(row("button", "Google", sheet).detail).toBe("Google BigQuery and Google Sheets");
+  const search = (value: string) => act(async () => row("input", "Search", sheet).onChange(value));
+  const said = () =>
+    state.pages
+      .findLast((each) => each.sheet?.title === sheet)!
+      .sections.flatMap(({ footer }) => (footer ? [footer.text] : []));
+  await search("zzz");
+  await until(() => expect(said()).toEqual(["Nothing matches “zzz”."]));
+  await search("");
+  expect(said()).toEqual([]);
+  expect(row("button", "Google", sheet).detail).toBe("Google BigQuery, Google Sheets and Gmail");
   await press("button", "Spotify", sheet);
   expect(state.navigate).toHaveBeenCalledWith("PluginConnect", {
     deploymentId: "dep",
@@ -423,15 +490,27 @@ it("adds and removes the person's own apps from Connected accounts", async () =>
     scope: "user",
   });
   await act(async () => {
-    await client.dispatch({
+    const saved = client.dispatch({
       type: "plugin.oauthApp.save",
       idempotencyKey: "own-app-fixture",
       input: { issuer: "https://spotify.example/oauth", clientId: "mine", clientSecret: "s" },
     });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await saved;
   });
-  await until(() => expect(row("button", "Spotify").detail).toBe("mine"));
-  const [replace, remove] = row("button", "Spotify").actions!;
-  expect(replace!.label).toBe("Replace codes");
-  await act(async () => remove!.onPress());
+  // An ID is whole or cut off, never broken over two lines with a hyphen that isn't in it.
+  await until(() =>
+    expect(row("button", "Spotify")).toMatchObject({ detail: "mine", oneLine: true, opens: true }),
+  );
+  // What can be done with it is in the sheet it opens, as a saved account's is.
+  await press("button", "Spotify");
+  state.navigate.mockClear();
+  await press("button", "Replace codes", "Spotify");
+  expect(state.navigate).toHaveBeenCalledExactlyOnceWith(
+    "PluginConnect",
+    expect.objectContaining({ pluginId: "plg_spotify", purpose: "own-app" }),
+  );
+  await press("button", "Spotify");
+  await press("button", "Remove", "Spotify");
   await until(() => expect(labels()).not.toContain("Spotify"));
 });

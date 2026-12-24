@@ -97,11 +97,14 @@ export function computerReadiness(input: {
   // it says what it can do; until then its other fields are guesses. (Apps this
   // viewer may not see are null, never empty.)
   if (machine.apps?.length === 0) return "connecting";
+  // Before what the Mac supports: one that was never given these has no helper yet to say that.
+  if (!input.phone) {
+    const permissions = machine.computerUse?.permissions;
+    if (permissions?.screenRecording === "denied") return "screen-recording-required";
+    if (permissions?.accessibility === "denied") return "accessibility-required";
+  }
   if (!input.supported) return "unsupported";
   if (input.phone) return null;
-  if (machine.computerUse?.permissions?.screenRecording === "denied")
-    return "screen-recording-required";
-  if (machine.computerUse?.permissions?.accessibility === "denied") return "accessibility-required";
   if (machine.computerUse?.state === "permission-required") return "permission-required";
   if (machine.computerUse?.macSession === "locked") return "locked";
   if (machine.computerUse?.macSession === "inactive") return "paused";

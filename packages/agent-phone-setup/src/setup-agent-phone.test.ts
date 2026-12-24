@@ -99,7 +99,6 @@
  * - A slot minted for one phone or access is redeemed for another; a lost mint answer
  *   is asked again with a new proof, a request its key was never sent with.
  * - Identity work runs before the Host is known to have a route for a phone.
- * - An older Home is sent a screen, or no longer gets its access set.
  */
 import {
   DeploymentIdSchema,
@@ -871,8 +870,6 @@ class FakeHost {
   /** Refuses the next mint it would make, as for a phone removed since it was chosen. */
   refusesNextMint: Error | null = null;
   readonly enrollments = new Map<string, MintedEnrollment>();
-  readonly accessSets: string[] = [];
-  readonly connected = new Set<string>();
   phone: FakePhone;
   remoteAccessOff = false;
   /** Makes the enrollment and then loses its answer, as a dropped connection would. */
@@ -945,11 +942,6 @@ class FakeHost {
         this.targetReads += 1;
         if (this.remoteAccessOff) return { kind: "remote-access-off" };
         return { kind: "target", target: this.target };
-      },
-      phoneConnected: async ({ runnerId }) => this.connected.has(runnerId),
-      setInitialAccess: async ({ runnerId }) => {
-        this.accessSets.push(runnerId);
-        this.connected.add(runnerId);
       },
       retireEnrollment: async ({ enrollmentId }) => this.#retire(enrollmentId),
     };
@@ -1071,7 +1063,7 @@ async function run(
       host: host.port(),
       onStep: (step) => steps.push(step),
       runnerName: setup.runnerName ?? "Pixel 7",
-      ...(setup.screen ? { screen: setup.screen } : {}),
+      screen: setup.screen ?? { access: "read-write", target: { kind: "new" } },
       signal: setup.signal ?? new AbortController().signal,
     }),
   );
@@ -1150,7 +1142,7 @@ describe("setupAgentPhone", () => {
       enabledServices: otherService,
     });
 
-    expect(result).toEqual({ deviceId: null, outcome: "done", runnerId: phoneRunnerId });
+    expect(result).toEqual({ deviceId: newPhoneId, outcome: "done", runnerId: phoneRunnerId });
     expect(steps.map(({ step }) => step)).toEqual([
       "inspect",
       "inspect",
@@ -1188,9 +1180,8 @@ describe("setupAgentPhone", () => {
         version: 1,
       },
     ]);
-    expect(host.mints).toEqual([{ idempotencyKey: "dialog:0", name: "Pixel 7" }]);
-    expect(host.accessSets).toEqual([phoneRunnerId]);
-    expect(host.connected.has(phoneRunnerId)).toBe(true);
+    expect(host.mints).toMatchObject([{ idempotencyKey: "dialog:0", name: "Pixel 7" }]);
+    expect(host.attaches.map(({ runnerId }) => runnerId)).toEqual([phoneRunnerId]);
   });
 
   it("checks the installed signer before enabling accessibility or sending a token", async () => {
@@ -1537,7 +1528,7 @@ describe("setupAgentPhone", () => {
     expect(result.outcome).toBe("done");
     expect(host.mints).toEqual([]);
     expect(phone.broadcasts(agentPhoneSetupActions.pair)).toBe(0);
-    expect(host.accessSets).toEqual([phoneRunnerId]);
+    expect(host.attaches).toHaveLength(1);
   });
 
   it("waits on a pairing that may have succeeded rather than replacing it", async () => {
@@ -1575,7 +1566,7 @@ describe("setupAgentPhone", () => {
         },
       },
     );
-    expect(result).toEqual({ deviceId: null, outcome: "done", runnerId: phoneRunnerId });
+    expect(result).toEqual({ deviceId: newPhoneId, outcome: "done", runnerId: phoneRunnerId });
     expect(phone.retargets).toEqual([
       { deploymentId, deploymentName, hostInstanceId, hostUrl: moved },
     ]);
@@ -1625,11 +1616,10 @@ describe("setupAgentPhone", () => {
     const moved = "https://mac.private.example";
     const { host, phone, result } = await run(completePhone(), {
       configureHost: (configured) => {
-        configured.connected.add(phoneRunnerId);
         configured.target = { ...configured.target, hostUrl: moved };
       },
     });
-    expect(result).toEqual({ deviceId: null, outcome: "done", runnerId: phoneRunnerId });
+    expect(result).toEqual({ deviceId: newPhoneId, outcome: "done", runnerId: phoneRunnerId });
     expect(phone.retargets).toEqual([
       { deploymentId, deploymentName, hostInstanceId, hostUrl: moved },
     ]);
@@ -1650,13 +1640,9 @@ describe("setupAgentPhone", () => {
     const before = completePhone();
     const { host, phone, result } = await run(
       { ...before, pairing: { ...before.pairing!, deploymentName: "Alex's old Mac" } },
-      {
-        configureHost: (configured) => {
-          configured.connected.add(phoneRunnerId);
-        },
-      },
+      {},
     );
-    expect(result).toEqual({ deviceId: null, outcome: "done", runnerId: phoneRunnerId });
+    expect(result).toEqual({ deviceId: newPhoneId, outcome: "done", runnerId: phoneRunnerId });
     expect(phone.retargets).toEqual([{ deploymentId, deploymentName, hostInstanceId, hostUrl }]);
     expect(phone.state.pairing).toEqual({ ...before.pairing, deploymentName });
     expect(phone.broadcasts(agentPhoneSetupActions.pair)).toBe(0);
@@ -1671,11 +1657,7 @@ describe("setupAgentPhone", () => {
         onRetarget: () => -1,
         pairing: { ...before.pairing!, deploymentName: "Alex's old Mac" },
       },
-      {
-        configureHost: (configured) => {
-          configured.connected.add(phoneRunnerId);
-        },
-      },
+      {},
     );
     expect(result).toMatchObject({
       issue: { code: "pairing-timed-out" },
@@ -1691,13 +1673,9 @@ describe("setupAgentPhone", () => {
         connection: "offline",
         issue: { code: "host-mismatch", detail: "Something else answered there." },
       },
-      {
-        configureHost: (configured) => {
-          configured.connected.add(phoneRunnerId);
-        },
-      },
+      {},
     );
-    expect(result).toEqual({ deviceId: null, outcome: "done", runnerId: phoneRunnerId });
+    expect(result).toEqual({ deviceId: newPhoneId, outcome: "done", runnerId: phoneRunnerId });
     expect(phone.retargets).toEqual([{ deploymentId, deploymentName, hostInstanceId, hostUrl }]);
     expect(host.mints).toEqual([]);
   });
@@ -1769,7 +1747,6 @@ describe("setupAgentPhone", () => {
       runnerId: phoneRunnerId,
     });
     expect(host.mints).toEqual([]);
-    expect(host.accessSets).toEqual([]);
   });
 
   it("does not count another runner online at the new address as the phone it moved", async () => {
@@ -1812,14 +1789,7 @@ describe("setupAgentPhone", () => {
   });
 
   it("does nothing to a phone that is already set up, even one that refuses changes", async () => {
-    const { host, phone, result } = await run(
-      { ...completePhone(), refusesShellWrites: true },
-      {
-        configureHost: (configured) => {
-          configured.connected.add(phoneRunnerId);
-        },
-      },
-    );
+    const { host, phone, result } = await run({ ...completePhone(), refusesShellWrites: true }, {});
     expect(result.outcome).toBe("done");
     expect(phone.installs).toBe(0);
     expect(
@@ -1834,7 +1804,6 @@ describe("setupAgentPhone", () => {
     expect(host.targetReads).toBe(1);
     expect(phone.retargets).toEqual([]);
     expect(host.mints).toEqual([]);
-    expect(host.accessSets).toEqual([]);
   });
 
   it("reports a phone app that never answers its status", async () => {
@@ -1911,7 +1880,7 @@ describe("one dialog's enrollments", () => {
     network.dropsOnPair = false;
     const last = await run({}, { dialog, existing });
 
-    expect(last.result).toEqual({ deviceId: null, outcome: "done", runnerId: phoneRunnerId });
+    expect(last.result).toEqual({ deviceId: newPhoneId, outcome: "done", runnerId: phoneRunnerId });
     expect(host.calls).toEqual([
       "mint dialog:0 Pixel 7",
       "retire ren_0: expired",
@@ -1966,7 +1935,7 @@ describe("one dialog's enrollments", () => {
     const retried = await run({}, { dialog, existing: { host, phone } });
 
     expect(retried.result.outcome).toBe("done");
-    expect(host.mints).toEqual([
+    expect(host.mints).toMatchObject([
       { idempotencyKey: "dialog:0", name: "Pixel 7" },
       { idempotencyKey: "dialog:0", name: "Pixel 7" },
     ]);
@@ -1987,10 +1956,13 @@ describe("one dialog's enrollments", () => {
     phone.state.pairing = null;
     phone.state.connection = "removed";
     phone.state.issue = { code: "removed", detail: "This phone's identity and keys were erased." };
-    host.connected.clear();
     const again = await run({}, { dialog, existing: { host, phone } });
 
-    expect(again.result).toEqual({ deviceId: null, outcome: "done", runnerId: phoneRunnerId });
+    expect(again.result).toEqual({
+      deviceId: newPhoneId,
+      outcome: "done",
+      runnerId: phoneRunnerId,
+    });
     expect(host.calls).toEqual([
       "mint dialog:0 Pixel 7",
       "retire ren_0: consumed",
@@ -2078,11 +2050,6 @@ describe("screen control for a phone", () => {
   };
   const differentPhone = "This is Alex's Pixel 8. Plug in Pixel 7 to set up its screen.";
 
-  /** A phone this Deployment already enrolled, online at its Host now. */
-  function enrolledHere(configured: FakeHost): void {
-    configured.connected.add(phoneRunnerId);
-  }
-
   it("mints the phone's screen with its identity and the app's proof, then attaches the same ask with a fresh proof", async () => {
     const { host, phone, result, steps } = await run(
       { opensteerApp: opensteerApp() },
@@ -2138,7 +2105,6 @@ describe("screen control for a phone", () => {
         target: { deviceId: appPhoneId, kind: "phone" },
       },
     ]);
-    expect(host.accessSets).toEqual([]);
   });
 
   it("asks each proof with a nonce of its own run", async () => {
@@ -2154,7 +2120,6 @@ describe("screen control for a phone", () => {
     expect(host.attaches).toEqual([
       expect.objectContaining({ access: "read-write", target: { kind: "new" } }),
     ]);
-    expect(host.accessSets).toEqual([]);
   });
 
   it("leaves a proof's age to the Host, which counts a stale one as none", async () => {
@@ -2272,7 +2237,7 @@ describe("screen control for a phone", () => {
   it("attaches a helper enrolled before to the phone asked for, minting nothing", async () => {
     const { host, phone, result } = await run(
       { ...completePhone(), opensteerApp: opensteerApp(), refusesShellWrites: true },
-      { configureHost: enrolledHere, screen: forAppPhone },
+      { screen: forAppPhone },
     );
     expect(result).toEqual({ deviceId: appPhoneId, outcome: "done", runnerId: phoneRunnerId });
     expect(host.attaches).toStrictEqual([
@@ -2290,14 +2255,12 @@ describe("screen control for a phone", () => {
       },
     ]);
     expect(host.mints).toEqual([]);
-    expect(host.accessSets).toEqual([]);
     expect(phone.retargets).toEqual([]);
     expect(phone.broadcasts(agentPhoneSetupActions.pair)).toBe(0);
   });
 
   it("attaches a helper enrolled before as its own phone to a new one", async () => {
     const { host, result } = await run(completePhone(), {
-      configureHost: enrolledHere,
       screen: forNewPhone,
     });
     expect(result).toEqual({ deviceId: newPhoneId, outcome: "done", runnerId: phoneRunnerId });
@@ -2310,7 +2273,6 @@ describe("screen control for a phone", () => {
     const moved = "https://mac.private.example";
     const { host, phone, result } = await run(completePhone(), {
       configureHost: (configured) => {
-        enrolledHere(configured);
         configured.target = { ...configured.target, hostUrl: moved };
       },
       screen: forAppPhone,
@@ -2336,7 +2298,6 @@ describe("screen control for a phone", () => {
     expect(result).toEqual({ deviceId: appPhoneId, outcome: "done", runnerId: phoneRunnerId });
     expect(host.mints).toEqual([]);
     expect(host.attaches).toEqual([expect.objectContaining({ runnerId: phoneRunnerId })]);
-    expect(host.accessSets).toEqual([]);
   });
 
   it("attaches a resumed run's helper with the ask its enrollment carried, minting nothing more", async () => {
@@ -2410,7 +2371,6 @@ describe("screen control for a phone", () => {
   it("stops with the Host's words when the attach names a different phone", async () => {
     const { host, result } = await run(completePhone(), {
       configureHost: (configured) => {
-        enrolledHere(configured);
         configured.differentPhone = differentPhone;
       },
       screen: forAppPhone,
@@ -2563,16 +2523,5 @@ describe("screen control for a phone", () => {
       "mint dialog:1 Pixel 7",
     ]);
     expect(host.mints[1]?.screen?.proof?.runnerId).toBe(appRunnerId);
-  });
-
-  it("leaves an older Home's path as it was: no identity, no screen, access set after", async () => {
-    const { host, phone, result } = await run({ opensteerApp: opensteerApp() });
-    expect(result).toEqual({ deviceId: null, outcome: "done", runnerId: phoneRunnerId });
-    expect(phone.proofAsks).toEqual([]);
-    expect(phone.commands).not.toContainEqual(["getprop", "ro.serialno"]);
-    expect(phone.commands).not.toContainEqual(["pm", "path", opensteerAppPackage]);
-    expect(host.mints).toStrictEqual([{ idempotencyKey: "dialog:0", name: "Pixel 7" }]);
-    expect(host.accessSets).toEqual([phoneRunnerId]);
-    expect(host.attaches).toEqual([]);
   });
 });

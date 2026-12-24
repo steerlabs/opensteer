@@ -211,21 +211,15 @@ describe("schedules", () => {
     expect(f.list).toHaveBeenCalledTimes(3);
     stop();
   });
-  it("distinguishes an unsupported Host and errors from an honest empty list", async () => {
+  it("tells a failed read from an honest empty list", async () => {
     const f = fixture();
-    f.list.mockRejectedValue(
-      new HostClientRequestError({ code: "not_found", status: 404, message: "Unknown RPC" }),
-    );
+    f.list.mockRejectedValue(new Error("Unable to reach Host"));
     const store = schedulesClient(f.client);
     const stop = store.list.subscribe(() => {});
-    await vi.waitFor(
-      () => expect(store.list.getSnapshot().status, "old Host refusal missing").toBe("failed"),
-      { timeout: 1000 },
-    );
+    await vi.waitFor(() => expect(store.list.getSnapshot().status).toBe("failed"), {
+      timeout: 1000,
+    });
     expect(store.list.getSnapshot().data).toBeNull();
-    f.list.mockRejectedValue(new Error("Unable to reach Host"));
-    await store.list.refresh();
-    expect(store.list.getSnapshot().status).toBe("failed");
     f.list.mockResolvedValue({ ok: true, data: { triggers: [] } });
     await store.list.refresh();
     expect(store.list.getSnapshot()).toMatchObject({

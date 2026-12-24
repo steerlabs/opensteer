@@ -1,11 +1,10 @@
 import {
+  accessDeviceId,
   accessSubject,
-  devicePlugins,
-  materializeAllowedApp,
+  grantedThing,
   reachesAccessTarget,
 } from "@opensteer/database";
 import type { AccessTarget } from "@opensteer/protocol";
-import { dataAppName } from "../../devices/access-requests.js";
 import { accessRefused, accessUnavailable, type AccessAsk } from "../../access/access-ask.js";
 import type { ComputerLookup } from "../../computer-use/computer-repl/computer-repl-service.js";
 import { computerAppIdentityKey, macAppIdentityOf } from "@opensteer/integration-core/computer-app";
@@ -14,10 +13,11 @@ import { createHash } from "node:crypto";
 import { immediateRequestResult, requestResult as domainRequestResult } from "../request-result.js";
 import { connectionComputerKinds } from "@opensteer/agent-tools";
 import type { AccessAskOf } from "@opensteer/agent-tools/tools";
-import type { IntegrationRequester } from "@opensteer/database";
 import {
+  givenResources,
   hiddenTarget,
   isPhoneDisplayDefinitionId,
+  sameGrantedApp,
   type PhoneDisplayDefinitionId,
 } from "@opensteer/core";
 import {
@@ -26,7 +26,6 @@ import {
   requestOperationCallsMaxLength,
   ToolBlockedError,
   type DeviceId,
-  type RuledTool,
   type RunId,
 } from "@opensteer/core";
 import type { DeviceNeedAsk } from "../../devices/device-need-ask.js";
@@ -40,6 +39,7 @@ import { callerLineage, type ConnectionCaller } from "../agent-caller.js";
 import { directResult, endedScriptOutput, requireDirectWork, scriptFailure } from "./direct.js";
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
 import type { ComputerInventoryAuthority } from "../../computer-use/computer-use-service.js";
+import type { DeviceRequester } from "../../devices/computer-access.js";
 import type { DeviceService } from "../../devices/device-service.js";
 import {
   noComputerUseMac,
@@ -48,23 +48,22 @@ import {
   noPhone,
 } from "../../devices/computer-use-discovery.js";
 import type { ToolCall } from "./types.js";
-import { lentNow, lentRequester } from "../lent-now.js";
 import { requireRun } from "../operations.js";
 
 type DeviceToolDevices = Pick<
   DeviceService,
   | "computerAccess"
-  | "computerAppApprovals"
+  | "appResolver"
   | "computerToolEnabled"
+  | "deviceLink"
   | "computerUseVersion"
-  | "listCallableTools"
   | "runComputerCode"
   | "runProgramComputerCode"
   | "runAgentComputerCode"
   | "agentComputerTarget"
   | "runAgentInventory"
   | "runInventoryAuthority"
-  | "store"
+  | "selfDeviceId"
 >;
 
 /**
@@ -317,7 +316,7 @@ export class DeviceToolHandlers {
               ownerUserId: context.ownerUserId,
               connectionId: context.connectionId,
               bindingId: context.bindingId,
-              target: named.connectionId,
+              target: named.id,
               deviceId: named.deviceId,
               ...(named.driver ? { driver: named.driver } : {}),
               generation: named.generation,
@@ -344,22 +343,11 @@ export class DeviceToolHandlers {
 
   async computer_apps(call: ToolCall<"computer_apps">) {
     const caller = call.caller;
-    if (caller.kind === "connection")
-      await this.#devices.store.connectionDiscoveryScope(caller.userId, caller.connectionId);
-    // What the one rule lends the caller's connection lineage now, read once for the call.
-    const lent = await lentNow(caller, (owner, grant) =>
-      this.#devices.store.grantedDeviceApprovals(owner, grant),
-    );
-    const requester: IntegrationRequester & { readonly direct?: true } =
+    const requester: DeviceRequester & { readonly direct?: true } =
       caller.kind === "connection"
         ? // A connected agent drives what it holds itself, through computer_use.
-          {
-            ownerUserId: caller.userId,
-            connectionId: caller.connectionId,
-            direct: true,
-            ...lentRequester(lent),
-          }
-        : { ownerUserId: caller.userId, agentBindingId: caller.key, ...lentRequester(lent) };
+          { ownerUserId: caller.userId, connectionId: caller.connectionId, direct: true }
+        : { ownerUserId: caller.userId, agentBindingId: caller.key };
     const run = caller.kind === "run" ? caller.claims : null;
     const { computerId, query = "", limit = 20 } = call.input;
     const offset = call.input.cursor ?? 0;
@@ -373,28 +361,18 @@ export class DeviceToolHandlers {
     lookup: ComputerLookup,
     deviceId?: DeviceId,
   ) {
-    const { machines, phones } = await this.#devices.computerAppApprovals.computerUseInventory(
+    const { machines, phones } = await this.#devices.appResolver.computerUseInventory(
       caller.userId,
     );
     const needle = lookup.query.toLowerCase();
     const grant = callerLineage(caller)?.grant ?? null;
     if (lookup.kind === "screen") {
       const matches = phones
-        .filter(
-          (p) =>
-            !grant ||
-            grant.scope === "everything" ||
-            grant.resources.some(
-              (r) =>
-                (r.kind === "device" ||
-                  (r.kind === "computer-app" && r.app.kind === "phone-screen")) &&
-                r.deviceId === p.deviceId,
-            ),
-        )
+        .filter(({ screen }) => grantedThing(grant, screen) !== null)
         .filter((p) =>
           deviceId
             ? p.deviceId === deviceId
-            : [p.name, p.deviceId, p.connectionId].some((v) => v?.toLowerCase() === needle),
+            : [p.name, p.deviceId, p.id].some((v) => v.toLowerCase() === needle),
         );
       if (matches.length !== 1) {
         if (grant?.scope === "selected" && deviceId)
@@ -417,7 +395,9 @@ export class DeviceToolHandlers {
         (!lookup.computer || m.name === lookup.computer) &&
         (reachesAccessTarget(grant, { kind: "apps", deviceId: m.deviceId }, []) ||
           (grant?.scope === "selected" &&
-            grant.resources.some((r) => r.kind === "computer-app" && r.deviceId === m.deviceId))),
+            givenResources(grant).some(
+              (r) => r.kind === "device-thing" && r.deviceId === m.deviceId,
+            ))),
     );
     if (deviceId && !visible.length && grant?.scope === "selected")
       throw accessUnavailable({ kind: "apps", deviceId });
@@ -428,9 +408,7 @@ export class DeviceToolHandlers {
           ? caller.program.runnerId
           : undefined;
     const local =
-      runner && visible.length > 1
-        ? await this.#devices.store.requireSelfDeviceId(runner)
-        : undefined;
+      runner && visible.length > 1 ? await this.#devices.selfDeviceId(runner) : undefined;
     const machine = visible.length === 1 ? visible[0] : visible.find((m) => m.deviceId === local);
     if (!machine && grant?.scope === "selected")
       throw hiddenTarget("That item is unavailable.", "not_found");
@@ -441,30 +419,16 @@ export class DeviceToolHandlers {
         visible.length ? "Name one computer for this app." : noComputerUseMac,
       );
     const apps = { kind: "apps", deviceId: machine.deviceId } as const;
-    // Paused rows are not in the callable inventory. Match the identity that was granted,
-    // including its signer, before asking the device to resolve a new app.
-    const rows = await this.#access.database
-      .selectFrom("integrationConnections")
-      .selectAll()
-      .where("ownerUserId", "=", caller.userId)
-      .where("deviceId", "=", machine.deviceId)
-      .where("integrationDefinitionId", "=", "macos-app")
-      .where("status", "!=", "revoked")
-      .execute();
-    const known = rows.filter(
-      (r) =>
-        r.computerApp &&
-        [r.id, r.computerApp.displayName, r.computerAppKey].some(
-          (v) => v?.toLowerCase() === needle,
-        ) &&
-        reachesAccessTarget(
-          grant,
-          { kind: "app", deviceId: machine.deviceId, app: r.computerApp },
-          [r],
-        ),
-    );
+    // Match the identity that was granted or chosen, including its signer, before asking the
+    // device to resolve a new app.
+    const resolver = this.#devices.appResolver;
+    const known = resolver
+      .grantedApps(machine, grant)
+      .filter(({ id, name, bundleId }) =>
+        [id, name, bundleId].some((value) => value.toLowerCase() === needle),
+      );
     if (known.length > 1) throw refused("bad_request", "Name one app by its identifier.");
-    const saved = known[0]?.computerApp;
+    const saved = known[0]?.subject.app;
     if (!saved) {
       if (!reachesAccessTarget(grant, apps, [])) throw accessUnavailable(apps);
       const device = await accessSubject(this.#access.database, caller.userId, apps);
@@ -472,9 +436,12 @@ export class DeviceToolHandlers {
         throw accessRefused({ target: apps, because: "rule" });
       if (machine.state === "offline") throw refused("conflict", machine.name + " is offline.");
     }
+    // What the app calls itself now is kept, for the person's review beside the name they chose.
+    if (saved && !sameGrantedApp(resolver.namedApp(known[0]!.id), saved))
+      resolver.nameApp(machine.deviceId, saved);
     const app =
       saved ??
-      (await this.#devices.computerAppApprovals.resolveComputerApp({
+      (await resolver.resolveComputerApp({
         app: lookup.query,
         deviceId: machine.deviceId,
         ...(caller.kind === "run" ? { originatingRunId: caller.claims.runId } : {}),
@@ -485,7 +452,6 @@ export class DeviceToolHandlers {
   async #admit(
     call: ToolCall<"computer_use"> | ToolCall<"access_request">,
     target: Exclude<AccessTarget, { kind: "device" }>,
-    operation?: RuledTool,
   ) {
     const input = call.input;
     const level =
@@ -498,115 +464,69 @@ export class DeviceToolHandlers {
             ? "read"
             : "read-write"
           : undefined;
-    const tool =
-      operation ??
-      (level
-        ? { name: level === "read" ? "observe" : "act", readOnly: level === "read" }
-        : undefined);
-    const result = await this.#access.ask(call.caller, target, {
+    const tool = level
+      ? { name: level === "read" ? "observe" : "act", readOnly: level === "read" }
+      : undefined;
+    return this.#access.ask(call.caller, target, {
       tool,
       callKey: call.operationKey,
       reason: call.input.reason,
       signal: call.signal,
       hold: "code" in call.input && call.hold !== false,
     });
-    if (!result && target.kind === "app")
-      await materializeAllowedApp(this.#access.database, call.caller.userId, {
-        ...target,
-        rule: null,
+  }
+
+  /**
+   * One ask of `access_request`. What the person's own setting refuses is asked of no one, a
+   * computer at No access above all, so the agent is told where they change it.
+   */
+  async asking<Result>(
+    { caller, input: { ask } }: ToolCall<"access_request">,
+    work: () => Promise<Result>,
+  ): Promise<Result> {
+    try {
+      if (ask.kind === "computer") {
+        const target = {
+          kind: ask.access === "apps" ? "apps" : "files",
+          deviceId: ask.computerId,
+        } as const;
+        // Read before the ask looks the computer up, where one at No access is not found.
+        const found = await this.#access.decision(caller, target);
+        if ("blocked" in found) throw accessRefused({ target, because: "rule" }, found.blocked);
+      }
+      return await work();
+    } catch (error) {
+      if (!(error instanceof ToolBlockedError) || !error.blocked.access) throw error;
+      const deviceId = accessDeviceId(error.blocked.access.target as AccessTarget);
+      const link = deviceId && this.#devices.deviceLink(deviceId);
+      if (!link) throw error;
+      throw new ToolBlockedError({
+        ...error.blocked,
+        next: `Do not ask again. Tell the person they can change this at ${link}.`,
       });
-    return result;
+    }
   }
 
   /** Asking ahead uses the same target and proposal as an ordinary call. */
   async requestAppAccess(
     call: ToolCall<"access_request">,
-    ask: AccessAskOf<"app" | "phone" | "data-app" | "computer">,
+    ask: AccessAskOf<"app" | "phone" | "computer">,
   ) {
     const { caller } = call;
-    let target: Exclude<AccessTarget, { kind: "device" }>;
-    let operation: RuledTool | undefined;
-    switch (ask.kind) {
-      case "computer":
-        target = { kind: ask.access === "apps" ? "apps" : "files", deviceId: ask.computerId };
-        break;
-      case "phone":
-        target = await this.#computerTarget(
-          caller,
-          { kind: "screen", query: ask.computerId },
-          ask.computerId,
-        );
-        break;
-      case "app":
-        target = await this.#computerTarget(
-          caller,
-          { kind: "app", query: ask.app },
-          ask.computerId,
-        );
-        break;
-      case "data-app": {
-        const devices = await this.#access.database
-          .selectFrom("devices")
-          .select(["id", "platform"])
-          .where("removedAt", "is", null)
-          .where((eb) => eb.or([eb("ownerUserId", "=", caller.userId), eb("kind", "=", "home")]))
-          .execute();
-        const grant = callerLineage(caller)?.grant ?? null;
-        const candidates = devices.flatMap((d) =>
-          devicePlugins(d.platform)
-            .filter(
-              (p) =>
-                dataAppName(p) === ask.dataApp.toLowerCase() &&
-                (!ask.computerId || d.id === ask.computerId),
-            )
-            .map((p) => ({
-              target: {
-                kind: "plugin" as const,
-                pluginId: p.id,
-                source: { kind: "device" as const, deviceId: d.id },
-              },
-            })),
-        );
-        const choices = [];
-        for (const candidate of candidates) {
-          if (grant?.scope === "selected") {
-            const subject = await accessSubject(
-              this.#access.database,
-              caller.userId,
-              candidate.target,
-            );
-            if (!subject || !reachesAccessTarget(grant, candidate.target, subject.rows)) continue;
-          }
-          choices.push(candidate);
-        }
-        if (!choices.length) throw hiddenTarget("That device plugin is unavailable.", "not_found");
-        if (choices.length !== 1)
-          throw refused("bad_request", "Name one device that offers this plugin with computerId.");
-        const choice = choices[0]!;
-        target = choice.target;
-        const discovered = await this.#access.database
-          .selectFrom("integrationConnections")
-          .select("builtinOperations")
-          .where("deviceId", "=", choice.target.source.deviceId)
-          .where("ownerUserId", "=", caller.userId)
-          .where("integrationDefinitionId", "=", choice.target.pluginId)
-          .where("connectionKind", "=", "computer")
-          .where("status", "!=", "revoked")
-          .executeTakeFirst();
-        // This older input names a level, not an operation. Any tool of that level
-        // suffices, but a read-only grant must never advertise a writable plugin.
-        for (const item of discovered?.builtinOperations ?? []) {
-          const readOnly = item.effect === "read";
-          if (readOnly !== (ask.access === "read")) continue;
-          operation = { name: item.name, readOnly };
-          if ((await this.#access.decision(caller, target, operation)).answer !== "refuse") break;
-        }
-        if (!operation)
-          throw refused("bad_request", "This plugin has no operations at that access level.");
-        break;
-      }
-    }
-    const result = await this.#admit(call, target, operation);
+    const target =
+      ask.kind === "computer"
+        ? ({
+            kind: ask.access === "apps" ? "apps" : "files",
+            deviceId: ask.computerId,
+          } as const)
+        : await this.#computerTarget(
+            caller,
+            ask.kind === "phone"
+              ? { kind: "screen", query: ask.computerId }
+              : { kind: "app", query: ask.app },
+            ask.computerId,
+          );
+    const result = await this.#admit(call, target);
     const receipt = result
       ? domainRequestResult(
           { id: result.requestId, kind: "person.question", status: result.status },
@@ -616,26 +536,19 @@ export class DeviceToolHandlers {
       : immediateRequestResult(
           "person.question",
           "fulfilled",
-          target.kind === "plugin"
-            ? "Device plugin access is allowed. Check tool readiness in plugin_search."
-            : target.kind === "app" || target.kind === "screen"
-              ? "Access is allowed. Check app or phone readiness in computer_apps."
-              : "Access is allowed. Check device availability in computer_list.",
+          target.kind === "app" || target.kind === "screen"
+            ? "Access is allowed. Check app or phone readiness in computer_apps."
+            : "Access is allowed. Check device availability in computer_list.",
         );
     return {
       ...receipt,
-      ...(target.kind === "plugin"
-        ? {
-            pluginId: target.pluginId,
-            ...(target.source.kind === "device" ? { computerId: target.source.deviceId } : {}),
-          }
-        : { computerId: target.deviceId }),
+      computerId: target.deviceId,
       ...(target.kind === "app" && "bundleId" in target.app ? { app: target.app } : {}),
     };
   }
 
   async #installedApps(
-    requester: IntegrationRequester,
+    requester: DeviceRequester,
     run: RunToolScope | null,
     deviceId: DeviceId,
     query: string,
@@ -643,7 +556,7 @@ export class DeviceToolHandlers {
     offset: number,
     call: ToolCall<"computer_apps">,
   ) {
-    const approvals = this.#devices.computerAppApprovals;
+    const resolver = this.#devices.appResolver;
     const access = await this.#devices.computerAccess(requester, run ?? undefined);
     const nextCursor = (total: number, count: number) =>
       offset + count < total ? String(offset + limit) : null;
@@ -651,7 +564,7 @@ export class DeviceToolHandlers {
     if (phone && isPhoneDisplayDefinitionId(phone.definitionId)) {
       const definitionId = phone.definitionId;
       return this.#liveInventory(call, deviceId, phone.name, definitionId, async (authority) => {
-        const installed = await approvals.installedComputerApps(
+        const installed = await resolver.installedComputerApps(
           {
             actorUserId: requester.ownerUserId,
             deviceId,
@@ -698,7 +611,7 @@ export class DeviceToolHandlers {
       };
     }
     return this.#liveInventory(call, deviceId, machine.name, undefined, async (authority) => {
-      const installed = await approvals.installedComputerApps(
+      const installed = await resolver.installedComputerApps(
         { actorUserId: requester.ownerUserId, deviceId, query, limit, offset, icons: false },
         access.machines,
         authority,
@@ -706,11 +619,7 @@ export class DeviceToolHandlers {
       const apps = installed.apps.map(({ identity }) => {
         // A Windows or Linux app is named by its storage key where a Mac app's bundle id goes.
         const key = macAppIdentityOf(identity)?.bundleId ?? computerAppIdentityKey(identity);
-        return {
-          name: identity.displayName,
-          bundleId: key,
-          ...access.app(machine, { displayName: identity.displayName, bundleId: key }),
-        };
+        return { name: identity.displayName, bundleId: key, ...access.app(machine, identity) };
       });
       return {
         computer: { computerId: deviceId, name: machine.name, ...access.machine(machine), apps },
@@ -766,7 +675,7 @@ export class DeviceToolHandlers {
             named
               ? {
                   ...context,
-                  target: named.connectionId,
+                  target: named.id,
                   deviceId,
                   generation: named.generation,
                   readOnly: true,
@@ -784,7 +693,7 @@ export class DeviceToolHandlers {
   }
 
   // Cached discovery only; no device receives a lookup.
-  async #overview(requester: IntegrationRequester, run: RunToolScope | null) {
+  async #overview(requester: DeviceRequester, run: RunToolScope | null) {
     const access = await this.#devices.computerAccess(requester, run ?? undefined);
     return {
       ...(access.machines.length && access.phones.length

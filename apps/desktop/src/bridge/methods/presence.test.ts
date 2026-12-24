@@ -101,10 +101,10 @@ it("answers a key that fails to sign after Touch ID as unavailable, never a thro
 describe("given the whole command", () => {
   const phone = createId("device");
   const otherPhone = createId("device");
-  const screen = (deviceId: string, access: "read" | "read-write" = "read-write") => ({
-    type: "integration.computer.setup.set",
+  const screen = (deviceId: string, rule: "allow" | "ask" = "allow") => ({
+    type: "access.set",
     idempotencyKey: createId("request"),
-    input: { kind: "app", access, app: null, definitionId: "android-phone", deviceId },
+    change: { kind: "screen", deviceId, rule },
   });
   const asking = (
     command: Readonly<Record<string, unknown>> & { readonly type: string },
@@ -131,7 +131,7 @@ describe("given the whole command", () => {
       expect.objectContaining({ reason: "let agents use Alex's Pixel's screen" }),
     );
     expect(sign).toHaveBeenCalledWith({
-      command: "integration.computer.setup.set",
+      command: "access.set",
       inputDigest: presenceInputDigest(change),
     });
     // A name the window did not give is not made up.
@@ -159,8 +159,8 @@ describe("given the whole command", () => {
   it("lets one Touch ID cover the next changes to the same phone, each signed on its own", async () => {
     const window = new PresenceWindow();
     const { prove, presencePrompt, sign } = setup({ window });
-    const first = screen(phone, "read");
-    const next = screen(phone, "read-write");
+    const first = screen(phone, "ask");
+    const next = screen(phone, "allow");
     expect(await prove(asking(first))).toEqual({ status: "proven", proof });
     expect(await prove(asking(next))).toEqual({ status: "proven", proof });
     expect(presencePrompt).toHaveBeenCalledOnce();
@@ -196,7 +196,7 @@ describe("given the whole command", () => {
     await prove(asking(screen(phone), { approving: true }));
     expect(presencePrompt).toHaveBeenCalledTimes(3);
     // Neither moved the window: the phone's next change is still covered.
-    await prove(asking(screen(phone, "read")));
+    await prove(asking(screen(phone, "ask")));
     expect(presencePrompt).toHaveBeenCalledTimes(3);
   });
 
@@ -206,7 +206,7 @@ describe("given the whole command", () => {
     const { prove, presencePrompt } = setup({ window });
     await prove(asking(screen(phone)));
     vi.advanceTimersByTime(presenceWindowIdleMs);
-    await prove(asking(screen(phone, "read")));
+    await prove(asking(screen(phone, "ask")));
     expect(presencePrompt).toHaveBeenCalledTimes(2);
   });
 
@@ -220,7 +220,7 @@ describe("given the whole command", () => {
       const first = setup({ ...options, window });
       await first.prove(asking(screen(phone)));
       const again = setup({ window });
-      await again.prove(asking(screen(phone, "read")));
+      await again.prove(asking(screen(phone, "ask")));
       expect(again.presencePrompt, JSON.stringify(options)).toHaveBeenCalledOnce();
     }
   });

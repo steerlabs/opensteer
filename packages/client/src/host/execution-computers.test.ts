@@ -52,6 +52,7 @@ function makeMachine(
   return MachineSummarySchema.parse({
     access: {
       activeSessions: [],
+      preset: "allow",
       ownerReachAvailable: true,
       policy: { ...machineAccessPolicyDefault, use: true },
       revision: 1,
@@ -114,6 +115,7 @@ describe("executionComputers", () => {
       makeMachine("rnr_off", "Studio iMac", {
         access: {
           activeSessions: [],
+          preset: "allow",
           ownerReachAvailable: true,
           policy: { ...machineAccessPolicyDefault, use: true, agents: false },
           revision: 1,
@@ -1286,6 +1288,7 @@ it("matches devices whose own id differs from their selfRunnerId", () => {
       ...makeMachine("dev_off", "MacBook Pro 2", {
         access: {
           activeSessions: [],
+          preset: "allow",
           ownerReachAvailable: true,
           policy: { ...machineAccessPolicyDefault, use: true, agents: false },
           revision: 1,

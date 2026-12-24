@@ -6,7 +6,12 @@
  */
 import { lookup as systemLookup, type LookupAddress, type LookupAllOptions } from "node:dns";
 import type { LookupFunction } from "node:net";
-import { isLoopbackAddress, isPublicAddress, type UrlPolicy } from "./url-policy.ts";
+import {
+  isLoopbackAddress,
+  isLoopbackHostname,
+  isPublicAddress,
+  type UrlPolicy,
+} from "./url-policy.ts";
 
 /** The one resolver capability this module needs. `node:dns`'s `lookup` supplies it. */
 export type AddressLookup = (
@@ -31,9 +36,13 @@ export class DestinationRefused extends Error {
 const exempt = (hostname: string, policy: UrlPolicy) =>
   policy.allowedHttpOrigins.some((origin) => URL.parse(origin)?.hostname === hostname);
 
-/** Loopback is reachable only where the deployment opted in, the same rule the URL check uses. */
-const permitted = (address: string, policy: UrlPolicy) =>
-  isPublicAddress(address) || (policy.allowLoopbackHttp && isLoopbackAddress(address));
+/**
+ * Loopback is reachable only where the deployment opted in, and only by a name reserved for it, the
+ * same rule the URL check uses: any other name that resolves there is somebody else's.
+ */
+const permitted = (address: string, host: string, policy: UrlPolicy) =>
+  isPublicAddress(address) ||
+  (policy.allowLoopbackHttp && isLoopbackHostname(host) && isLoopbackAddress(address));
 
 /** Refuse the connection when any resolved address is outside the addresses the host may reach. */
 export const safeLookup =
@@ -42,7 +51,10 @@ export const safeLookup =
     const host = hostname.toLowerCase().replace(/\.$/, "");
     resolve(hostname, { ...options, all: true as const }, (error, addresses) => {
       if (error !== null) return callback(error, []);
-      if (!exempt(host, policy) && !addresses.every((entry) => permitted(entry.address, policy)))
+      if (
+        !exempt(host, policy) &&
+        !addresses.every(({ address }) => permitted(address, host, policy))
+      )
         return callback(new DestinationRefused(host), []);
       const [first] = addresses;
       if (first === undefined) return callback(new DestinationRefused(host), []);

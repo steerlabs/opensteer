@@ -211,7 +211,7 @@ export class AgentLiveWork {
     if (!agent || agent.generation !== work.generation) return;
     const before = agent.place?.kind === "computer" ? agent.place : undefined;
     const approval = (place: AgentOperationTarget | undefined) =>
-      place?.grant.kind === "computer-app" ? place.grant.approvalId : undefined;
+      place?.grant.kind === "device-thing" ? JSON.stringify(place.grant) : undefined;
     if (
       before?.computerId === computerId &&
       approval(before.target) === approval(target) &&

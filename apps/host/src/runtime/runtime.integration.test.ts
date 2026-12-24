@@ -22,6 +22,7 @@ import {
   personalHostAccessRouteEnvelopeSha256,
 } from "@opensteer/control-plane-protocol";
 import {
+  everythingAgentGrant,
   EnvironmentIdSchema,
   HarnessIdSchema,
   ModelSelectionSchema,
@@ -621,6 +622,7 @@ integration("Host vertical slice", () => {
         label: "Agent",
         clientName: "Agent",
         accessMode: "full-access",
+        grant: everythingAgentGrant,
         resource: `${origin}/mcp`,
         expiresAt: new Date(Date.now() + 60_000),
       });
@@ -2581,10 +2583,6 @@ integration("Host vertical slice", () => {
         expect(await response.text()).not.toContain("tunnelToken");
       }
     }
-    // Session delivery is still reported independently of owner authority.
-    await expect(
-      testRpcData(origin, "integrations.get", {}, { headers: nativeHeaders }),
-    ).resolves.toMatchObject({ authorizationSurface: "personal-remote" });
 
     // A header credential presented as a cookie is not that session, and an
     // authorization header the Host cannot read never reaches the cookie arm.

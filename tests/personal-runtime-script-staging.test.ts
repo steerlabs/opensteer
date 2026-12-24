@@ -36,10 +36,6 @@ import { buildSyntheticPe } from "../apps/desktop/scripts/test-support/synthetic
 import { PE_MACHINE_AMD64, type PeImports } from "../apps/desktop/scripts/windows-pe-imports.cjs";
 import edb187Imports from "../apps/desktop/scripts/test-support/edb-postgres-18.7-imports.json" with { type: "json" };
 import type { ComputerReplResult } from "../apps/host/src/computer-use/computer-repl/computer-repl-service.js";
-import {
-  readDefaultPluginSources,
-  type DefaultPluginSources,
-} from "../apps/host/src/plugins/default-plugin-source.js";
 import { readVisualFont } from "../apps/host/src/visuals/font.js";
 import { hostProcessEntries } from "../apps/host/src/process-entries.js";
 
@@ -77,7 +73,6 @@ describe("the desktop runtime's Host bundle", () => {
   let bundled: {
     readonly computer: (code: string) => Promise<ComputerReplResult>;
     readonly browser: (code: string) => Promise<ComputerReplResult>;
-    readonly defaultPluginSources: DefaultPluginSources;
     readonly visualFont: string;
   };
   beforeAll(async () => {
@@ -91,7 +86,6 @@ describe("the desktop runtime's Host bundle", () => {
       main,
       `import { ComputerReplService } from ${source("computer-use/computer-repl/computer-repl-service.ts")};
 import { BrowserReplService } from ${source("browser-use/browser-repl-service.ts")};
-export { defaultPluginSources } from ${source("plugins/default-plugin-source.ts")};
 export { visualFont } from ${source("visuals/font.ts")};
 const target = { tabId: "tab", targetId: "target", sessionId: "session" };
 async function run(service, execute) {
@@ -138,7 +132,6 @@ export const browser = (code) =>
       .object({
         computer: z.function(),
         browser: z.function(),
-        defaultPluginSources: z.record(z.string(), z.unknown()),
         visualFont: z.string(),
       })
       .parse(await import(pathToFileURL(script).href)) as typeof bundled;
@@ -165,16 +158,6 @@ export const browser = (code) =>
       { timeoutError: () => new Error("The bundled Host's browser call never finished") },
     );
     expect(result).toEqual({ content: [{ type: "text", text: JSON.stringify("Bundled") }] });
-  });
-
-  it("carries the default plugins' source as the checkout has it", () => {
-    const sources = readDefaultPluginSources();
-    expect(sources.suggestions?.map(({ path }) => path)).toEqual([
-      "index.ts",
-      "migrations/0001_suggestions.sql",
-      "package.json",
-    ]);
-    expect(bundled.defaultPluginSources).toEqual(sources);
   });
 
   it("carries the typeface visuals are set in", () => {
@@ -204,33 +187,6 @@ it("refuses to load a Host bundled without its guest modules", async () => {
     });
     await expect(import(pathToFileURL(path.join(root, "host.mjs")).href)).rejects.toThrow(
       /carries no browser guest modules/u,
-    );
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-it("refuses to load a Host bundled without its default plugin sources", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "runtime-host-no-defaults-"));
-  try {
-    const main = path.join(root, "main.ts");
-    await writeFile(
-      main,
-      `export { defaultPluginSources } from ${JSON.stringify(
-        path.join(import.meta.dirname, "../apps/host/src/plugins/default-plugin-source.ts"),
-      )};`,
-    );
-    await build({
-      config: false,
-      entry: { host: main },
-      format: ["esm"],
-      outDir: root,
-      outExtension: () => ({ js: ".mjs" }),
-      platform: "node",
-      silent: true,
-    });
-    await expect(import(pathToFileURL(path.join(root, "host.mjs")).href)).rejects.toThrow(
-      /carries no default plugin sources/u,
     );
   } finally {
     await rm(root, { recursive: true, force: true });

@@ -117,9 +117,7 @@ export class AssetService {
     const sources = await Promise.all(
       input.assets.map(async (item) => {
         try {
-          return await this.options.access.normalizeImageSource(
-            item.source ?? { kind: "path", path: item.path! },
-          );
+          return await this.options.access.normalizeImageSource(item.source);
         } catch {
           return null;
         }

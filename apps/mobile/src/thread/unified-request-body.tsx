@@ -1,13 +1,14 @@
 import {
+  deviceFeaturePermission,
+  deviceFeatures,
   DeviceIdSchema,
   isDeviceNeedMet,
-  type DeviceCapabilitySwitch,
   type DeviceNeed,
   type DeviceNeedEvaluationState,
   type Request,
   type RequestSettlement,
 } from "@opensteer/core";
-import { deviceCapabilityName } from "@opensteer/client/computers";
+import { phoneRemedy } from "@opensteer/client/access";
 import {
   agentAskAnswers,
   finishOn,
@@ -20,54 +21,35 @@ import {
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import { useHostSelector, useThreadRow } from "@opensteer/client/react";
-import { deviceAccess, type MachineSummary, type RemovedDeviceSummary } from "@opensteer/protocol";
+import type { MachineSummary, RemovedDeviceSummary } from "@opensteer/protocol";
 import { useMemo, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { color, radius, space } from "../theme.js";
-import { AppText, StatusDot } from "../ui/primitives.js";
+import { useIphoneApps, useIphoneAppsState } from "../iphone-apps/context.js";
+import { usePhoneRemedy } from "../iphone-apps/phone-features.js";
+import { space } from "../theme.js";
+import { AppText } from "../ui/primitives.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 
 function evaluationStateForMachine(machine: MachineSummary): DeviceNeedEvaluationState {
-  const policy = machine.access?.policy;
   return {
     deviceId: DeviceIdSchema.parse(machine.id),
     online: machine.status === "online",
     asleep: machine.asleepSince !== null && machine.asleepSince !== undefined,
-    switches: policy ? deviceAccess(policy) : { browser: false, apps: false, files: false },
     facts: machine.facts ?? null,
-    appApprovalMode: machine.computerUse?.appApproval ?? null,
     runtimeVersion: machine.facts?.runtimeVersion ?? null,
     updateRequired: machine.status === "needs-update",
   };
 }
 
-/** The needs a person answers one by one. The rest are the ask itself, which its title says. */
-type ListedNeed = Extract<DeviceNeed, { kind: "switch" | "app-approval" | "update" }>;
-
-function isListed(need: DeviceNeed): need is ListedNeed {
-  return need.kind === "switch" || need.kind === "app-approval" || need.kind === "update";
-}
-
-function needLabel(need: ListedNeed): string {
-  switch (need.kind) {
-    case "switch":
-      return `Turn on ${deviceCapabilityName(need.capability)}`;
-    case "app-approval":
-      return `Allow ${need.appName}`;
-    case "update":
-      return `Update Opensteer on ${need.deviceName}`;
-  }
-}
-
 export interface UnifiedRequestBodyProps {
-  readonly canRespond: boolean;
   readonly machines: readonly MachineSummary[];
   readonly removedDevices?: readonly RemovedDeviceSummary[];
   readonly pendingId: string | null;
   readonly request: Request;
   readonly settlement: RequestSettlement;
   readonly onDecline: () => void;
-  readonly onTurnOnSwitch?: (deviceId: string, capability: DeviceCapabilitySwitch) => void;
+  /** The device this phone is there, or null: only on it can iOS be asked. */
+  readonly hereId: string | null;
 }
 
 /**
@@ -116,14 +98,13 @@ export function PausedTaskBody(props: {
         </AppText>
       )}
       <AnswerRow>
-        {view.signIn && props.onSignIn ? (
-          <AnswerPill
-            disabled={blocked}
-            label={view.signIn.buttonLabel}
-            onPress={props.onSignIn}
-            tone="primary"
-          />
-        ) : null}
+        <AnswerPill
+          busy={pendingId === "unified-decline"}
+          disabled={pendingId !== null}
+          label={view.declineLabel}
+          onPress={props.onDecline}
+          tone="secondary"
+        />
         {checkAgain ? (
           <AnswerPill
             busy={pendingId === "paused-check"}
@@ -137,13 +118,14 @@ export function PausedTaskBody(props: {
             tone="secondary"
           />
         ) : null}
-        <AnswerPill
-          busy={pendingId === "unified-decline"}
-          disabled={pendingId !== null}
-          label={view.declineLabel}
-          onPress={props.onDecline}
-          tone="secondary"
-        />
+        {view.signIn && props.onSignIn ? (
+          <AnswerPill
+            disabled={blocked}
+            label={view.signIn.buttonLabel}
+            onPress={props.onSignIn}
+            tone="primary"
+          />
+        ) : null}
       </AnswerRow>
     </View>
   );
@@ -154,7 +136,7 @@ export function PausedTaskBody(props: {
  * The task goes on by itself once everything is.
  */
 export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
-  const { canRespond, machines, pendingId, settlement } = props;
+  const { machines, pendingId, settlement } = props;
 
   const deviceId = settlement.deviceId ?? null;
   const machine = deviceId ? machines.find((entry) => entry.id === deviceId) : undefined;
@@ -166,36 +148,19 @@ export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
   const evalState = machine ? evaluationStateForMachine(machine) : null;
   const needs = settlement.needs ?? [];
 
-  const unmetSwitch = needs.find(
-    (need): need is Extract<DeviceNeed, { kind: "switch" }> =>
-      need.kind === "switch" && (!evalState || !isDeviceNeedMet(need, evalState)),
-  );
   const unmet = needs.filter((need) => !evalState || !isDeviceNeedMet(need, evalState));
-  const listed = needs.filter(isListed);
+  const update = unmet.find((need) => need.kind === "update");
+  const here = deviceId !== null && deviceId === props.hereId;
   const note = unmet.some((need) => need.kind === "awake")
     ? goesOnWhenAwake
-    : unmet.some((need) => need.settledOn === "device")
-      ? finishOn(deviceName)
-      : null;
+    : update
+      ? `Update Opensteer on ${update.deviceName}.`
+      : unmet.length > 0 && !here
+        ? finishOn(deviceName)
+        : null;
 
   return (
     <View style={styles.container}>
-      {listed.length > 0 ? (
-        <View style={styles.list}>
-          {listed.map((need, index) => {
-            const met = !unmet.includes(need);
-            return (
-              <View key={`${need.kind}:${index}`} style={styles.row}>
-                <StatusDot tone={met ? "green" : "amber"} />
-                <AppText style={[styles.rowText, met && styles.rowTextMet]} role="body">
-                  {needLabel(need)}
-                </AppText>
-              </View>
-            );
-          })}
-        </View>
-      ) : null}
-
       {note ? (
         <AppText role="secondary" tone="soft">
           {note}
@@ -203,15 +168,6 @@ export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
       ) : null}
 
       <AnswerRow>
-        {unmetSwitch && deviceId && props.onTurnOnSwitch ? (
-          <AnswerPill
-            busy={pendingId === `switch:${unmetSwitch.capability}`}
-            disabled={!canRespond || pendingId !== null}
-            label={`Turn on ${deviceCapabilityName(unmetSwitch.capability)}`}
-            onPress={() => props.onTurnOnSwitch?.(deviceId, unmetSwitch.capability)}
-            tone="primary"
-          />
-        ) : null}
         <AnswerPill
           busy={pendingId === "unified-decline"}
           disabled={pendingId !== null}
@@ -219,37 +175,37 @@ export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
           onPress={props.onDecline}
           tone="secondary"
         />
+        {here ? unmet.map((need, index) => <TurnOnHere key={index} need={need} />) : null}
       </AnswerRow>
     </View>
+  );
+}
+
+/** iOS asked, or opened at its Settings, about what this phone keeps from the task. */
+function TurnOnHere({ need }: { readonly need: DeviceNeed }): ReactNode {
+  const { snapshot } = useIphoneAppsState(useIphoneApps());
+  const { failure, remedy } = usePhoneRemedy();
+  const permission = need.kind === "os-permission" ? need.permission : null;
+  const feature = deviceFeatures.find(
+    (kind) => permission !== null && deviceFeaturePermission[kind] === permission,
+  );
+  const act =
+    feature && permission ? phoneRemedy(feature, snapshot.permissions[permission] ?? null) : null;
+  if (!feature || !act) return null;
+  return (
+    <>
+      <AnswerPill label={act.label} onPress={() => remedy(feature, act)} tone="primary" />
+      {failure ? (
+        <AppText role="secondary" tone="danger">
+          {failure}
+        </AppText>
+      ) : null}
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     gap: space[12],
-  },
-  list: {
-    backgroundColor: color.surfaceElevated,
-    borderColor: color.line,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: "hidden",
-  },
-  row: {
-    alignItems: "center",
-    borderBottomColor: color.line,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    gap: space[8],
-    paddingHorizontal: space[12],
-    paddingVertical: space[8],
-  },
-  rowText: {
-    color: color.text,
-    flex: 1,
-  },
-  rowTextMet: {
-    color: color.muted,
-    textDecorationLine: "line-through",
   },
 });

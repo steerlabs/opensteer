@@ -1,4 +1,3 @@
-import type { PluginAccountAccess } from "@opensteer/core";
 import type {
   ConnectedAccountView,
   PluginAccountView,
@@ -12,7 +11,7 @@ export type { PluginAccountView, PluginOwnAppView, PluginSignInView } from "@ope
 
 /**
  * Every saved account with the plugins it is linked to, and the person's own sign-in apps with
- * the services that take one: one read. An older Host says nothing of the apps.
+ * the services that take one: one read.
  */
 export function readPluginAccounts(client: Pick<HostClient, "rpc">) {
   return client.rpc["plugins.accounts.list"]({}).then(unwrapRpcResult);
@@ -87,46 +86,4 @@ export function pluginAccountRemoval(account: PluginAccountView) {
 function listText(items: readonly string[]) {
   if (items.length <= 2) return items.join(" and ");
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-}
-
-export const accountChoices = [
-  { value: "off", label: "Off" },
-  { value: "read", label: "Read only" },
-  { value: "read-write", label: "Read and write" },
-] as const;
-export type AccountChoice = (typeof accountChoices)[number]["value"];
-export type AccountOption = Pick<ConnectedAccountView, "id" | "label" | "identity">;
-export const selectedAccountsNote =
-  "Only these saved accounts are allowed. New accounts are off by default.";
-export const allAccountsNote = "Includes future accounts. Change an account below to limit access.";
-
-/** Moving from all accounts to a selection snapshots today's IDs. Names never grant access. */
-export function accountAccessRows(
-  users: readonly AccountOption[],
-  selected: PluginAccountAccess | undefined,
-  fallback: "read" | "read-write" = "read-write",
-) {
-  const initial = selected ?? users.map(({ id }) => ({ accountId: id, access: fallback }));
-  return users.map(({ id, label, identity }) => ({
-    id,
-    label: identity && identity !== label ? `${label} · ${identity}` : label,
-    value: initial.find((a) => a.accountId === id)?.access ?? ("off" as AccountChoice),
-    choices: accountChoices,
-    change(value: AccountChoice): PluginAccountAccess {
-      const rest = initial.filter((a) => a.accountId !== id);
-      return value === "off" ? rest : [...rest, { accountId: id, access: value }];
-    },
-  }));
-}
-
-export function linkedUserAccounts(data: import("@opensteer/protocol").InstalledPluginView) {
-  return [
-    ...new Map(
-      data.requirements
-        .filter((r) => r.scope === "user")
-        .flatMap((r) =>
-          r.links.filter((l) => l.current).map((l) => [l.account.id, l.account] as const),
-        ),
-    ).values(),
-  ];
 }

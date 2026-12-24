@@ -1,18 +1,8 @@
-import { refreshAccessAudience } from "./access-target.js";
 import { operationAllow, operationDecisionFieldId } from "./agent-work-store.js";
 import { expiredPersonalSignInRequests, nextPersonalRequestDeadline } from "./request-deadlines.js";
 import { liveConnection } from "./connection-liveness.js";
 import { assertRequestOriginMayContinue } from "./resource-access.js";
-import { computerConnectionDeviceId } from "./integration-connections.js";
-import type {
-  IntegrationConnectionSummary as LegacyIntegrationConnectionSummary,
-  ComputerAppSetupRequest as LegacyComputerAppSetupRequest,
-} from "@opensteer/integration-core";
-import { legacySelfConnection, legacySelfSetupRequest } from "./device-legacy-store.js";
-import { requireRunnerHomeDeviceId } from "./device-inventory-store.js";
-import { DeviceIdSchema, isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
-import { deviceOwnershipIn } from "./machine-ownership.js";
-import { getDeviceSelfRunnerId } from "./device-inventory-store.js";
+import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { getBrowserSessionForOwner } from "./browser-session-store.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
@@ -31,7 +21,6 @@ import {
   OpensteerError,
   PendingRequestSchema,
   RequestIdSchema,
-  RequestJsonObjectSchema,
   RequestPresentationSchema,
   RequestResponseSchema,
   RequestSettlementSchema,
@@ -73,31 +62,6 @@ import {
   nonTerminalRunStatuses,
 } from "@opensteer/core";
 import {
-  DesktopAppIdentitySchema,
-  IntegrationAccessSchema,
-  IntegrationConnectionRequirementSchema,
-  IntegrationInstallManifestSchema,
-  canonicalDesktopAppIdentity,
-  computerAppIdentitiesEqual,
-  desktopAppKey,
-  integrationAccessCovers,
-  macAppIdentityOf,
-  parseStoredDesktopAppIdentity,
-  splitDesktopAppIdentity,
-  type DesktopAppIdentity,
-  type DeviceComputerAppSetupRequest as ComputerAppSetupRequest,
-  type IntegrationAccess,
-  type IntegrationConnectionId,
-  type DeviceIntegrationConnectionSummary as IntegrationConnectionSummary,
-  type IntegrationInstallManifest,
-  type IntegrationInstallationId,
-  type IntegrationServerId,
-  type IntegrationToolMaterial,
-} from "@opensteer/integration-core";
-import {
-  deviceAccess,
-  isDevicePolicyCapability,
-  type MachineAccessPolicy,
   BrowserSessionIdSchema,
   PasswordSignInRequestResponseSchema,
   type DurableWindow,
@@ -110,21 +74,7 @@ import {
 } from "@opensteer/protocol/browser-sources";
 import { sql, type ExpressionBuilder, type Kysely, type Transaction } from "kysely";
 import { assignmentClosedToRequestsMessage, runAssignmentAcceptsWork } from "./assignment-store.js";
-import {
-  askForComputerAppApprovalInTransaction,
-  computerUsePolicyInTransaction,
-  lockComputerApprovalScopeInTransaction,
-} from "./computer-app-approvals.js";
-import {
-  computerAppAccessPresentation,
-  computerAppScopeOf,
-  computerAppSetupRequestFromRow,
-} from "./computer-app-setup.js";
 import "./connection.js";
-import { lockIntegrationCatalogDefinitionInTransaction } from "./integration-platform-stores.js";
-import { approveComputerAppAutomaticallyInTransaction } from "./computer-connection-writes.js";
-import { deviceAccessStates } from "./device-store.js";
-import { machineIsManagedBy } from "./machine-ownership.js";
 import { cancelPending } from "./request-cancellation.js";
 import { queryConnectionRequestPage } from "./request-agent-response.js";
 import {
@@ -146,13 +96,6 @@ import {
 import { commitPersonalMutation } from "./personal-mutation.js";
 export { cancelPending } from "./request-cancellation.js";
 export { requestFromRow, requestInsert } from "./request-persistence.js";
-export interface IntegrationRequestDetailInput {
-  readonly access: IntegrationAccess | null;
-  readonly installationId: IntegrationInstallationId | null;
-  readonly manifest: IntegrationInstallManifest | null;
-  readonly requestedConnectionId: IntegrationConnectionId | null;
-  readonly requestedServerId: IntegrationServerId | null;
-}
 
 interface NoRequestOrigin {
   readonly originatingRunId?: never;
@@ -211,38 +154,10 @@ interface CreateRequestFields {
   readonly requestedBy: UserId;
   readonly requiredActor: RequestRequiredActor;
   readonly settlement?: RequestSettlement;
-  readonly integrationDetail?: IntegrationRequestDetailInput;
 }
 /** One object type per origin: a connected agent's ask with a task does not compile. */
 export type CreateRequestInput = CreateRequestFields & RequestOriginInput;
 
-/** What one task's ask for an app on a Mac came to. */
-export type DeviceComputerAppAccessDecision =
-  | {
-      readonly connection: IntegrationConnectionSummary;
-      readonly kind: "approved";
-    }
-  | {
-      readonly kind: "personal-grant";
-      readonly replayed: boolean;
-      readonly request: Request;
-    }
-  | {
-      /** The ask waits on the computer itself: the Mac's panel, or the phone in its owner's hand. */
-      readonly kind: "computer";
-      readonly replayed: boolean;
-      readonly request: Request;
-      readonly setupRequest: ComputerAppSetupRequest;
-    };
-
-export type ComputerAppAccessDecision =
-  | (Omit<Extract<DeviceComputerAppAccessDecision, { kind: "approved" }>, "connection"> & {
-      readonly connection: LegacyIntegrationConnectionSummary;
-    })
-  | (Omit<Extract<DeviceComputerAppAccessDecision, { kind: "computer" }>, "setupRequest"> & {
-      readonly setupRequest: LegacyComputerAppSetupRequest;
-    })
-  | Extract<DeviceComputerAppAccessDecision, { kind: "personal-grant" }>;
 export interface RequestMutation {
   readonly replayed: boolean;
   readonly request: Request;
@@ -406,128 +321,6 @@ export class RequestStore {
       : this.#homeAuthAccounts.size > 0;
   }
 
-  /**
-   * A Trigger fires again on its own schedule and every Occurrence carries a
-   * fresh call identity, so the same unanswered ask would open one Request per
-   * tick until somebody answers it. Folding it into the equivalent pending
-   * Request is scoped to Occurrence origins on purpose: a Run-originated
-   * Request's continuation is delivered to the Run that opened it, so handing a
-   * second Run the first Run's Request would strand the second Run's reply.
-   *
-   * Two Occurrences can pass this check concurrently and both insert. That race
-   * is accepted — this is dedup, not an invariant, and its cost is one extra
-   * card to approve rather than a broken guarantee.
-   */
-  async createDeviceAccessRequest(
-    input: {
-      readonly callId: string;
-      readonly machineId: DeviceId;
-      readonly access: string;
-      readonly reason: string;
-      readonly requestedBy: UserId;
-    } & RequestOriginInput,
-    isOnline: () => boolean,
-  ): Promise<RequestMutation> {
-    return commitPersonalMutation(this.#database, async (transaction) => {
-      const machine = await transaction
-        .selectFrom("devices")
-        .select("name")
-        .where("id", "=", input.machineId)
-        .executeTakeFirst();
-      if (!machine)
-        throw new OpensteerError({ code: "forbidden", message: "Owned computer not found" });
-      const label = { browser: "Browser", apps: "Apps", files: "Files and commands" }[input.access];
-      const origin = requestOriginOf(input);
-      return createRequestInTransaction(
-        this.#links,
-        transaction,
-        {
-          callId: input.callId,
-          kind: "device.access",
-          mode: "durable",
-          requiredActor: "owner",
-          ...origin,
-          requestedBy: input.requestedBy,
-          payload: {
-            kind: "device.access",
-            machineId: input.machineId,
-            machineName: machine.name,
-            access: input.access,
-            reason: input.reason,
-          },
-          presentation: {
-            kind: "external",
-            subject: { kind: "machine", id: input.machineId },
-            title: `Let your agent use ${label} on ${machine.name}?`,
-            detail: input.reason,
-          },
-        },
-        isOnline,
-      );
-    });
-  }
-  async declineDeviceAccessRequest(input: {
-    readonly requestId: RequestId;
-    readonly expectedRevision: string;
-    readonly resolvedBy: UserId;
-    readonly settlementSessionId?: string;
-    readonly response: RequestResponse;
-  }): Promise<{ request: Request }> {
-    const value = input.response.kind === "external" ? input.response.value : undefined;
-    if (!value || Object.keys(value).length !== 1 || value.decision !== "declined")
-      throw new OpensteerError({
-        code: "bad_request",
-        message:
-          "Turn device access on through machine.access.update; this response can only decline.",
-      });
-    return commitPersonalMutation(this.#database, async (transaction) => {
-      const row = await transaction
-        .selectFrom("requests")
-        .selectAll()
-        .where("id", "=", input.requestId)
-        .executeTakeFirst();
-      if (!row || row.kind !== "device.access" || row.payload.kind !== "device.access")
-        throw new OpensteerError({
-          code: "not_found",
-          message: "Computer access Request not found",
-        });
-      const ownership = await deviceOwnershipIn(transaction, row.payload.machineId);
-      if (!ownership || !machineIsManagedBy(ownership, input.resolvedBy))
-        throw new OpensteerError({
-          code: "forbidden",
-          message: "Only this computer's owner can answer its access Request.",
-        });
-      if (row.status !== "pending")
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Computer access Request is no longer pending",
-        });
-      assertRequestRevision(row, input.expectedRevision);
-      await lockActiveDurableRequestAuthority(transaction, requestFromRow(row));
-      await lockRequestThreads(transaction, [row.originatingThreadId]);
-      const now = new Date();
-      const resolved = await transaction
-        .updateTable("requests")
-        .set({
-          status: "declined",
-          resolvedAt: now,
-          resolvedBy: input.resolvedBy,
-          response: jsonValue(input.response),
-          settlementProvenance: await readRequestSettlementProvenance(
-            transaction,
-            input.resolvedBy,
-            input.settlementSessionId,
-          ),
-        })
-        .where("id", "=", row.id)
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      const request = requestFromRow(resolved);
-      await enqueueContinuation(transaction, request, now);
-      await requestSettlementActor(transaction, input.resolvedBy, input.settlementSessionId);
-      return { request: await refreshRequestState(transaction, request.id) };
-    });
-  }
   /**
    * The person answers or dismisses a question an agent asked with
    * `ask_person`. Only the person it asked may answer, and the answer must fit
@@ -859,9 +652,7 @@ export class RequestStore {
       .where("id", "=", id)
       .executeTakeFirst();
     if (!row) return null;
-    const request = requestFromRow(row);
-    await refreshAccessAudience(this.#database, [request]);
-    return request;
+    return requestFromRow(row);
   }
   async revision(id: RequestId): Promise<string | null> {
     const row = await this.#database
@@ -949,9 +740,7 @@ export class RequestStore {
       if (input.threadId) query = query.where("requests.originatingThreadId", "=", input.threadId);
       const row = await query.executeTakeFirst();
       if (!row) return null;
-      const request = requestFromRow(row);
-      await refreshAccessAudience(transaction, [request]);
-      return { request, revision: row.revision };
+      return { request: requestFromRow(row), revision: row.revision };
     });
   }
 
@@ -995,9 +784,7 @@ export class RequestStore {
         .where("status", "=", "pending")
         .executeTakeFirstOrThrow(),
     ]);
-    const page = reviewedRequestPage(rows, Number(count.count), limit, scope);
-    await refreshAccessAudience(this.#database, page.requests);
-    return page;
+    return reviewedRequestPage(rows, Number(count.count), limit, scope);
   }
 
   async waitingOnUserPage(input: {
@@ -1076,7 +863,6 @@ export class RequestStore {
             },
           ]),
         );
-        await refreshAccessAudience(transaction, requests);
         const presented = await waitingRequestPresentations(transaction, requests, held);
         return {
           requests: requests.map((request) => ({
@@ -1228,380 +1014,6 @@ export class RequestStore {
     );
   }
 
-  async requestComputerAppAccess(
-    input: Omit<Parameters<RequestStore["requestDeviceComputerAppAccess"]>[0], "deviceId"> & {
-      readonly runnerId: RunnerId;
-    },
-  ): Promise<ComputerAppAccessDecision> {
-    const result = await this.requestDeviceComputerAppAccess({
-      ...input,
-      deviceId: await requireRunnerHomeDeviceId(this.#database, input.runnerId),
-    });
-    if (result.kind === "computer")
-      return {
-        ...result,
-        setupRequest: await legacySelfSetupRequest(this.#database, result.setupRequest),
-      };
-    if (result.kind === "approved")
-      return {
-        ...result,
-        connection: await legacySelfConnection(this.#database, result.connection),
-      };
-    return result;
-  }
-
-  async requestDeviceComputerAppAccess(input: {
-    readonly reason: string;
-    readonly threadTitle: string | null;
-    readonly access: IntegrationAccess;
-    /**
-     * The desktop app the ask names — a Mac app, or a Windows or Linux app — or null for a
-     * phone, whose connection is its display.
-     */
-    readonly app: DesktopAppIdentity | null;
-    /** Audit correlation for a connection written inline. */
-    readonly auditRequestId: string;
-    readonly definitionDigest: string;
-    readonly definitionId: "android-phone" | "iphone-screen" | "macos-app";
-    readonly idempotencyKey?: string;
-    readonly originatingOccurrenceId?: TriggerOccurrenceId | null;
-    readonly originatingWatchActivationId?: TriggerWatchActivationId | null;
-    readonly originatingRunId: RunId | null;
-    readonly ownerUserId: UserId;
-    readonly deviceId: DeviceId;
-    readonly threadId: ThreadId;
-    /** The tool rows of a connection this ask creates inline. */
-    readonly tools: (connectionId: IntegrationConnectionId) => readonly IntegrationToolMaterial[];
-  }): Promise<DeviceComputerAppAccessDecision> {
-    if ((input.app === null) !== isPhoneDisplayDefinitionId(input.definitionId)) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "A Mac app access ask names its app; a phone access ask names none",
-      });
-    }
-    const app =
-      input.app === null
-        ? null
-        : canonicalDesktopAppIdentity(DesktopAppIdentitySchema.parse(input.app));
-    const access = IntegrationAccessSchema.parse(input.access);
-    const origins = [
-      input.originatingRunId
-        ? ({
-            originatingRunId: input.originatingRunId,
-            originatingThreadId: input.threadId,
-          } as const)
-        : null,
-      input.originatingOccurrenceId
-        ? ({
-            originatingOccurrenceId: input.originatingOccurrenceId,
-            originatingThreadId: input.threadId,
-          } as const)
-        : null,
-      input.originatingWatchActivationId
-        ? ({
-            originatingWatchActivationId: input.originatingWatchActivationId,
-            originatingThreadId: input.threadId,
-          } as const)
-        : null,
-    ].filter((entry) => entry !== null);
-    const origin = origins.length === 1 ? origins[0]! : null;
-    if (!origin) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message:
-          "A computer app access Request originates from exactly one Run, Occurrence, or Watch",
-      });
-    }
-    return commitPersonalMutation(this.#database, async (personalTransaction) => {
-      await ((transaction) => lockRequestOrigin(transaction, origin))(personalTransaction);
-      return (async (transaction) => {
-        const runner = await lockComputerApprovalScopeInTransaction(transaction, {
-          deviceId: input.deviceId,
-        });
-        const ownership =
-          runner.removedAt === null ? await deviceOwnershipIn(transaction, runner.id) : null;
-        if (runner.removedAt !== null) {
-          throw new OpensteerError({
-            code: "not_found",
-            message: "Computer not found",
-          });
-        }
-        // Only the computer's owner can answer its access Requests.
-        if (ownership?.effectiveOwner !== input.ownerUserId) {
-          throw new OpensteerError({
-            code: "forbidden",
-            message: `Only the person who added ${runner.name} can approve ${app === null ? "access to it" : "an app on it"}.`,
-          });
-        }
-        const now = new Date();
-        const scope = computerAppScopeOf({
-          app,
-          definitionId: input.definitionId,
-          deviceId: input.deviceId,
-        });
-        // This observation chooses the approval path under the Mac's fence.
-        // Each accepting path revalidates it after taking installation/server
-        // fences; locking the Connection here would reverse that resource order.
-        const current = await transaction
-          .selectFrom("integrationConnections")
-          .innerJoin(
-            "integrationServers",
-            "integrationServers.id",
-            "integrationConnections.integrationServerId",
-          )
-          .select([
-            "integrationConnections.computerAccess",
-            "integrationConnections.computerApp",
-            "integrationConnections.computerRule",
-            "integrationConnections.status",
-            "integrationConnections.id",
-            "integrationConnections.integrationServerId",
-            "integrationServers.installationId",
-          ])
-          .where("integrationConnections.connectionKind", "=", "computer")
-          .where(computerConnectionDeviceId, "=", input.deviceId)
-          .where("integrationConnections.integrationDefinitionId", "=", input.definitionId)
-          // `= null` matches nothing, so a phone's app-less connection is found with `is`.
-          .where(
-            "integrationConnections.computerAppKey",
-            scope.appKey === null ? "is" : "=",
-            scope.appKey,
-          )
-          .where("integrationConnections.status", "!=", "revoked")
-          .executeTakeFirst();
-        if (current?.computerRule === "refuse")
-          throw new OpensteerError({
-            code: "forbidden",
-            message: `${app?.displayName ?? runner.name} is blocked on ${runner.name}. The owner can unblock it from any Opensteer app.`,
-          });
-        const covered =
-          current?.status === "connected" &&
-          !!current.computerAccess &&
-          computerAppIdentitiesEqual(current.computerApp, app) &&
-          integrationAccessCovers(current.computerAccess, access);
-        const policy = await computerUsePolicyInTransaction(
-          transaction,
-          input.deviceId,
-          input.ownerUserId,
-        );
-        // Automatic approval never widens or re-identifies a connection, so an
-        // ask it cannot answer is the prompt the ask policy would have shown.
-        // It is a Mac's "any app" and never reaches an ask that names no app. A Windows or
-        // Linux app is never approved by policy: operating it shares the person's own mouse and
-        // keyboard (the physical input seat), which only an explicit answer may hand over.
-        if (
-          app !== null &&
-          macAppIdentityOf(app) !== null &&
-          policy.appApproval === "automatic" &&
-          (!current || current.status === "connected") &&
-          (!current || covered)
-        ) {
-          const approved = await approveComputerAppAutomaticallyInTransaction(transaction, {
-            access,
-            actorUserId: input.ownerUserId,
-            app,
-            definitionDigest: input.definitionDigest,
-            definitionId: input.definitionId,
-            requestId: input.auditRequestId,
-            runner,
-            deviceId: input.deviceId,
-            tools: input.tools,
-          });
-          return {
-            connection: approved.connection,
-            kind: "approved",
-          };
-        }
-        if (current && covered) {
-          const mutation = await createRequestInTransaction(
-            this.#links,
-            transaction,
-            await integrationAccessRequestInput(transaction, {
-              ...origin,
-              access,
-              callId:
-                input.idempotencyKey ??
-                `computer.app.grant:${input.definitionId}:${input.deviceId}:${scope.appKey ?? ""}:${access}`,
-              installationId: current.installationId,
-              originatingThreadId: input.threadId,
-              reason: input.reason,
-              requestedBy: input.ownerUserId,
-              requestedConnectionId: current.id,
-              requestedServerId: current.integrationServerId,
-            }),
-          );
-          return {
-            kind: "personal-grant",
-            replayed: mutation.replayed,
-            request: mutation.request,
-          };
-        }
-        const { row } = await askForComputerAppApprovalInTransaction(transaction, {
-          access,
-          app,
-          definitionDigest: input.definitionDigest,
-          definitionId: input.definitionId,
-          now,
-          ownerUserId: input.ownerUserId,
-          deviceId: input.deviceId,
-          task: {
-            reason: input.reason,
-            threadId: input.threadId,
-            threadTitle: input.threadTitle,
-          },
-        });
-        const setupRequest = computerAppSetupRequestFromRow(row);
-        const mutation = await createRequestInTransaction(this.#links, transaction, {
-          ...origin,
-          callId:
-            input.idempotencyKey ??
-            `computer.app.access:${input.definitionId}:${input.deviceId}:${scope.appKey ?? ""}:${access}`,
-          kind: "computer.app.access",
-          mode: "durable",
-          originatingThreadId: input.threadId,
-          payload: {
-            access,
-            ...splitDesktopAppIdentity(app),
-            definitionId: input.definitionId,
-            kind: "computer.app.access",
-            reason: input.reason,
-            deviceId: input.deviceId,
-            setupRequestId: setupRequest.id,
-          },
-          presentation: computerAppAccessPresentation({
-            access,
-            app,
-            reason: input.reason,
-            runnerName: runner.name,
-            setupRequestId: setupRequest.id,
-          }),
-          requestedBy: input.ownerUserId,
-          // Only the requester owns this computer. Phones are allowed from any
-          // Opensteer app; Mac apps are approved on the Mac.
-          requiredActor: "requester",
-        });
-        return {
-          kind: "computer",
-          replayed: mutation.replayed,
-          request: mutation.request,
-          setupRequest,
-        };
-      })(personalTransaction);
-    });
-  }
-
-  async declineComputerAppAccessRequest(input: {
-    readonly actorUserId: UserId;
-    readonly settlementSessionId?: string;
-    readonly requestId: RequestId;
-    readonly expectedRevision: string;
-    readonly response?: RequestResponse;
-  }): Promise<{
-    request: Request;
-  }> {
-    const response = RequestResponseSchema.parse(
-      input.response ?? {
-        kind: "external",
-        value: {
-          decision: "declined",
-        },
-      },
-    );
-    const value = response.kind === "external" ? response.value : undefined;
-    if (!value || Object.keys(value).length !== 1 || value.decision !== "declined") {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Computer app access is approved on that Mac; from here it can only be declined.",
-      });
-    }
-    return commitPersonalMutation(this.#database, async (transaction) => {
-      const noLongerPending = () =>
-        new OpensteerError({
-          code: "conflict",
-          message: "Computer app access Request is no longer pending for this requester",
-        });
-      const named = await transaction
-        .selectFrom("requests")
-        .select(sql<string>`coalesce(payload->>'deviceId',payload->>'runnerId')`.as("runnerId"))
-        .where("id", "=", input.requestId)
-        .where("kind", "=", "computer.app.access")
-        .executeTakeFirst();
-      if (!named) throw noLongerPending();
-      await lockComputerApprovalScopeInTransaction(transaction, {
-        deviceId: DeviceIdSchema.parse(named.runnerId),
-      });
-      const observed = await transaction
-        .selectFrom("requests")
-        .selectAll()
-        .where("id", "=", input.requestId)
-        .executeTakeFirst();
-      if (
-        !observed ||
-        observed.status !== "pending" ||
-        observed.kind !== "computer.app.access" ||
-        observed.requestedBy !== input.actorUserId
-      ) {
-        throw noLongerPending();
-      }
-      const observedRequest = requestFromRow(observed);
-      if (observedRequest.payload.kind !== "computer.app.access") {
-        throw new Error("Computer app access Request payload does not match its kind");
-      }
-      await lockActiveDurableRequestAuthority(transaction, observedRequest);
-      await lockRequestThreads(transaction, [observed.originatingThreadId]);
-      assertRequestRevision(observed, input.expectedRevision);
-      const setupRequestId = observedRequest.payload.setupRequestId;
-      // Another Thread may still be waiting on this same approval, and its
-      // card is authority to keep the row. Only the last decline takes it.
-      const alsoWaiting = await transaction
-        .selectFrom("requests")
-        .select("id")
-        .where("kind", "=", "computer.app.access")
-        .where("status", "=", "pending")
-        .where("id", "!=", observedRequest.id)
-        .where(sql<string>`payload->>'setupRequestId'`, "=", setupRequestId)
-        .limit(1)
-        .executeTakeFirst();
-      const now = new Date();
-      if (!alsoWaiting) {
-        await transaction
-          .deleteFrom("computerAppSetupRequests")
-          .where("id", "=", setupRequestId)
-          .execute();
-      }
-      const row = await transaction
-        .updateTable("requests")
-        .set({
-          resolvedAt: now,
-          resolvedBy: input.actorUserId,
-          settlementProvenance: await readRequestSettlementProvenance(
-            transaction,
-            input.actorUserId,
-            input.settlementSessionId,
-          ),
-          response: jsonValue(response),
-          responseCommandId: null,
-          status: "declined",
-        })
-        .where("id", "=", input.requestId)
-        .where("status", "=", "pending")
-        .returningAll()
-        .executeTakeFirst();
-      if (!row) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Computer app access Request is no longer pending",
-        });
-      }
-      const request = requestFromRow(row);
-      await enqueueContinuation(transaction, request, now);
-      await requestSettlementActor(transaction, input.actorUserId, input.settlementSessionId);
-      await refreshRequestState(transaction, request.id);
-      return {
-        request,
-      };
-    });
-  }
   /**
    * Opens or coalesces a unified device-needs Request covering one or more unmet
    * requirements on a device (switch off, app approval, live OS permission, waking
@@ -3247,246 +2659,11 @@ export class RequestStore {
   }
 }
 
-/** An ordinary `integration.access` Request, which the person can approve from anywhere. */
-export async function integrationAccessRequestInput(
-  database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
-  input: IntegrationAccessRequestInput,
-): Promise<CreateRequestInput> {
-  const access = IntegrationAccessSchema.parse(input.access);
-  const manifest = input.manifest ? IntegrationInstallManifestSchema.parse(input.manifest) : null;
-  if ((input.installationId === null) === (manifest === null)) {
-    throw new OpensteerError({
-      code: "bad_request",
-      message: "Integration access must target an installation or install manifest",
-    });
-  }
-  // The approval card must name the integration the agent is asking for. The
-  // binding itself is still validated transactionally when the Request is
-  // created; this read only supplies the display title.
-  const installation = input.installationId
-    ? await database
-        .selectFrom("integrationInstallations")
-        .select(["sourceKind", "title"])
-        .where("id", "=", input.installationId)
-        .executeTakeFirst()
-    : null;
-  if (input.installationId && !installation) {
-    throw new OpensteerError({
-      code: "conflict",
-      message: "Integration installation is no longer available",
-    });
-  }
-  const title = installation?.title ?? manifest!.definition.name;
-  const summary = manifest ? RequestJsonObjectSchema.parse(manifest) : null;
-  return {
-    ...requestOriginOf(input),
-    callId: input.callId,
-    integrationDetail: {
-      access,
-      installationId: input.installationId,
-      manifest,
-      requestedConnectionId: input.requestedConnectionId ?? null,
-      requestedServerId: input.requestedServerId,
-    },
-    kind: "integration.access",
-    mode: "durable",
-    payload: {
-      access,
-      installationId: input.installationId,
-      kind: "integration.access",
-      manifest: summary,
-      reason: input.reason,
-      requestedConnectionId: input.requestedConnectionId ?? null,
-      requestedServerId: input.requestedServerId,
-    },
-    presentation: {
-      detail: input.reason,
-      kind: "external",
-      subject: {
-        id: input.installationId ?? installManifestSubject(manifest!),
-        kind: input.installationId ? "integration-installation" : "integration-install-manifest",
-      },
-      title: `${title} access`,
-    },
-    requestedBy: input.requestedBy,
-    requiredActor: "requester",
-  };
-}
-
-export function installManifestSubject(manifest: IntegrationInstallManifest): string {
-  return `catalog:${manifest.definition.id}:${manifest.digest}`;
-}
-export async function validateIntegrationRequestDetail(
-  transaction: Transaction<DatabaseSchema>,
-  input: CreateRequestInput,
-): Promise<void> {
-  const detail = input.integrationDetail;
-  if (!detail) {
-    throw new OpensteerError({
-      code: "bad_request",
-      message: "Integration Request detail is required",
-    });
-  }
-  if (
-    input.kind !== "integration.access" ||
-    !detail.access ||
-    (detail.installationId === null) === (detail.manifest === null)
-  ) {
-    throw new OpensteerError({
-      code: "bad_request",
-      message: "Access Request detail is invalid",
-    });
-  }
-  if (detail.installationId) {
-    await lockAndValidateIntegrationAccessResources(transaction, {
-      installationId: detail.installationId,
-      ownerUserId: input.requestedBy,
-      requestedConnectionId: detail.requestedConnectionId,
-      requestedServerId: detail.requestedServerId,
-    });
-  } else {
-    if (detail.requestedConnectionId || detail.requestedServerId) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Pre-install access cannot bind an account or server",
-      });
-    }
-    const manifest = IntegrationInstallManifestSchema.parse(detail.manifest);
-    if (manifest.kind === "catalog") {
-      await lockIntegrationCatalogDefinitionInTransaction(transaction, manifest.definition.id);
-    }
-  }
-}
-export async function assertCatalogDefinitionAvailable(
-  transaction: Transaction<DatabaseSchema>,
-  definitionId: string,
-): Promise<void> {
-  // Installation takes the same exact-definition lock. The active check and
-  // Request insert therefore share one linearized transaction boundary.
-  await lockIntegrationCatalogDefinitionInTransaction(transaction, definitionId);
-  const installed = await transaction
-    .selectFrom("integrationInstallations")
-    .select("id")
-    .where("sourceKind", "=", "built-in")
-    .where("status", "=", "active")
-    .where(sql<boolean>`integration_installations.provenance ->> 'definitionId' = ${definitionId}`)
-    .executeTakeFirst();
-  if (installed) {
-    throw new OpensteerError({
-      code: "conflict",
-      message:
-        "Catalog integration is already installed; search current integration inventory before requesting setup",
-    });
-  }
-}
-export async function lockAndValidateIntegrationAccessResources(
-  transaction: Transaction<DatabaseSchema>,
-  detail: {
-    readonly installationId: IntegrationInstallationId;
-    readonly ownerUserId: UserId;
-    readonly requestedConnectionId: IntegrationConnectionId | null;
-    readonly requestedServerId: IntegrationServerId | null;
-  },
-): Promise<void> {
-  const installation = await transaction
-    .selectFrom("integrationInstallations")
-    .select("id")
-    .where("id", "=", detail.installationId)
-    .where("status", "=", "active")
-    .forNoKeyUpdate()
-    .executeTakeFirst();
-  if (!installation) {
-    throw new OpensteerError({
-      code: "conflict",
-      message: "Integration is inactive",
-    });
-  }
-  if (detail.requestedServerId) {
-    const server = await transaction
-      .selectFrom("integrationServers")
-      .select("id")
-      .where("id", "=", detail.requestedServerId)
-      .where("installationId", "=", detail.installationId)
-      .where("status", "!=", "disabled")
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    if (!server) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Integration server is inactive",
-      });
-    }
-  }
-  if (detail.requestedConnectionId) {
-    const connection = await transaction
-      .selectFrom("integrationConnections")
-      .select([
-        "connectionKind",
-        "id",
-        "integrationDefinitionId",
-        "integrationServerId",
-        "provider",
-      ])
-      .where("id", "=", detail.requestedConnectionId)
-      .where("ownerUserId", "=", detail.ownerUserId)
-      .where("status", "!=", "revoked")
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    const servers = connection
-      ? await transaction
-          .selectFrom("integrationServers")
-          .select(["connectionRequirement", "id"])
-          .where("installationId", "=", detail.installationId)
-          .where("status", "=", "active")
-          .$if(detail.requestedServerId !== null, (query) =>
-            query.where("id", "=", detail.requestedServerId!),
-          )
-          .execute()
-      : [];
-    const compatible = connection
-      ? servers.some((server) => {
-          const requirement = IntegrationConnectionRequirementSchema.parse(
-            server.connectionRequirement,
-          );
-          return (
-            requirement.kind === "computer" &&
-            connection.connectionKind === "computer" &&
-            connection.integrationServerId === server.id &&
-            connection.integrationDefinitionId === requirement.definitionId
-          );
-        })
-      : false;
-    if (!compatible) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Requested integration account is unavailable",
-      });
-    }
-  }
-}
-
-export type IntegrationAccessRequestInput = {
-  readonly access: IntegrationAccess;
-  readonly callId: string;
-  readonly installationId: IntegrationInstallationId | null;
-  readonly manifest?: IntegrationInstallManifest | null;
-  readonly reason: string;
-  readonly requestedConnectionId?: IntegrationConnectionId | null;
-  readonly requestedBy: UserId;
-  readonly requestedServerId: IntegrationServerId | null;
-} & RequestOriginInput;
-
-/**
- * The one Request-creation path, exposed to the transaction so a caller that
- * must write a Request together with the authority row it names — a computer
- * app's setup request, for instance — commits both or neither.
- */
-
+/** The one Request-creation path, in the caller's transaction. */
 async function createRequestInTransaction(
   links: ChannelLinks,
   transaction: Transaction<DatabaseSchema>,
   input: CreateRequestInput,
-  deviceOnline?: () => boolean,
 ): Promise<RequestMutation> {
   if (input.callId.length < 1 || input.callId.length > 512 || input.callId.includes("\0")) {
     throw new OpensteerError({
@@ -3542,95 +2719,6 @@ async function createRequestInTransaction(
   }
   await requirePersonalOwner(transaction, input.requestedBy);
 
-  if (input.kind === "device.access") {
-    if (
-      input.payload.kind !== "device.access" ||
-      !deviceOnline ||
-      input.mode !== "durable" ||
-      input.requiredActor !== "owner" ||
-      !input.originatingRunId
-    )
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "Use access_request for device access.",
-      });
-    const payload = input.payload;
-    const deviceId = payload.machineId;
-    const device = await transaction
-      .selectFrom("devices")
-      .select(["accessPolicy", "name"])
-      .where("id", "=", deviceId)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    const selfRunnerId = await getDeviceSelfRunnerId(transaction, payload.machineId);
-    const runner = selfRunnerId
-      ? await transaction
-          .selectFrom("runners")
-          .select(["allowedModules", "moduleDescriptors", "revokedAt", "kind"])
-          .where("id", "=", selfRunnerId)
-          .executeTakeFirst()
-      : undefined;
-    const ownership = await deviceOwnershipIn(transaction, payload.machineId);
-    if (
-      !device ||
-      (runner?.revokedAt !== null && runner !== undefined) ||
-      !ownership ||
-      !machineIsManagedBy(ownership, input.requestedBy)
-    )
-      throw new OpensteerError({
-        code: "forbidden",
-        message: "Only an owned active computer can receive an access Request.",
-      });
-    if (!deviceOnline())
-      throw new OpensteerError({
-        code: "runner_offline",
-        reason: "device-offline",
-        message: "That computer is offline. Do not request access while it is offline.",
-        details: { machineId: payload.machineId, capability: payload.access },
-      });
-    // A device the person does not let agents use takes no asks: refused, never queued.
-    if (!deviceAccess(device.accessPolicy).use)
-      throw new OpensteerError({
-        code: "forbidden",
-        reason: "device-access-off",
-        message: `Agents can't use ${device.name}. Do not request access.`,
-        details: { machineId: payload.machineId, capability: payload.access },
-      });
-    if (!isDevicePolicyCapability(payload.access))
-      throw new OpensteerError({
-        code: "conflict",
-        reason: "device-access-unsupported",
-        message: "That device does not support this capability.",
-      });
-    const duplicate = await transaction
-      .selectFrom("requests")
-      .selectAll()
-      .where("kind", "=", "device.access")
-      .where("originatingThreadId", "=", input.originatingThreadId)
-      .where("requestedBy", "=", input.requestedBy)
-      .where("status", "in", ["pending", "declined"])
-      .where(sql<string>`payload->>'machineId'`, "=", payload.machineId)
-      .where(sql<string>`payload->>'access'`, "=", payload.access)
-      .orderBy("createdAt")
-      .orderBy("id")
-      .executeTakeFirst();
-    if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
-    const state = deviceAccessStates(
-      device.accessPolicy,
-      runner?.allowedModules ?? ["integrations"],
-      runner?.moduleDescriptors ?? { integrations: { platform: "ios" } },
-      runner?.kind === "main" && ownership.ownerKind === "deployment",
-    )[payload.access];
-    if (state !== "disabled")
-      throw new OpensteerError({
-        code: "conflict",
-        reason: state === "enabled" ? "device-access-on" : "device-access-unsupported",
-        message:
-          state === "enabled"
-            ? "That device's access is already on."
-            : "That device does not support this capability.",
-      });
-  }
   if (input.kind === "browser.sign-in") {
     if (input.payload.kind !== "browser.sign-in") {
       throw new OpensteerError({
@@ -3652,9 +2740,6 @@ async function createRequestInTransaction(
       });
     }
   }
-  if (input.kind === "integration.access") {
-    await validateIntegrationRequestDetail(transaction, input);
-  }
   await lockRequestThreads(transaction, [input.originatingThreadId]);
   // Occurrence is re-validated against its Trigger's live authority instead.
 
@@ -3666,59 +2751,6 @@ async function createRequestInTransaction(
       code: "conflict",
       message: assignmentClosedToRequestsMessage,
     });
-  }
-  const integrationDetail = input.integrationDetail;
-  if (input.kind === "integration.access" && integrationDetail?.access) {
-    // Resource validation locks the installation or catalog-definition
-    // identity before this lookup. The multi-column subject cannot be
-    // protected by one SQL index because pre-install asks have no
-    // installation id yet.
-    let duplicateQuery = transaction
-      .selectFrom("requests")
-      .innerJoin("integrationRequestDetails", "integrationRequestDetails.requestId", "requests.id")
-      .selectAll("requests")
-      .where("requests.kind", "=", "integration.access")
-      .where("requests.status", "=", "pending")
-      .where("requests.requestedBy", "=", input.requestedBy)
-      .where("integrationRequestDetails.access", "=", integrationDetail.access);
-    duplicateQuery =
-      integrationDetail.requestedConnectionId === null
-        ? duplicateQuery.where("integrationRequestDetails.requestedConnectionId", "is", null)
-        : duplicateQuery.where(
-            "integrationRequestDetails.requestedConnectionId",
-            "=",
-            integrationDetail.requestedConnectionId,
-          );
-    duplicateQuery =
-      integrationDetail.requestedServerId === null
-        ? duplicateQuery.where("integrationRequestDetails.requestedServerId", "is", null)
-        : duplicateQuery.where(
-            "integrationRequestDetails.requestedServerId",
-            "=",
-            integrationDetail.requestedServerId,
-          );
-    duplicateQuery = integrationDetail.installationId
-      ? duplicateQuery.where(
-          "integrationRequestDetails.installationId",
-          "=",
-          integrationDetail.installationId,
-        )
-      : duplicateQuery
-          .where("integrationRequestDetails.installationId", "is", null)
-          .where(
-            sql<boolean>`integration_request_details.manifest = ${JSON.stringify(integrationDetail.manifest)}::jsonb`,
-          );
-    const duplicate = await duplicateQuery
-      .orderBy("requests.createdAt", "asc")
-      .orderBy("requests.id", "asc")
-      .limit(1)
-      .executeTakeFirst();
-    if (duplicate) {
-      return {
-        replayed: true,
-        request: requestFromRow(duplicate),
-      };
-    }
   }
   if (input.kind === "person.question" && !input.scriptReview) {
     // Coalesce equivalent open device-needs or home-auth asks on the same task so
@@ -3794,54 +2826,7 @@ async function createRequestInTransaction(
       if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
     }
   }
-  if (input.payload.kind === "computer.app.access") {
-    // The same ask for the same app is the same card, whatever call identity
-    // the Run gave it: the app, the computer and the access are the whole
-    // subject, and the setup request they all name is unique per app already.
-    // A phone's ask names no app, so its subject is the phone itself.
-    const { app, desktopApp } = input.payload;
-    const candidates = await transaction
-      .selectFrom("requests")
-      .selectAll()
-      .where("kind", "=", "computer.app.access")
-      .where("status", "=", "pending")
-      .where("requestedBy", "=", input.requestedBy)
-      .where("originatingThreadId", "=", input.originatingThreadId)
-      .where(sql<string>`payload->>'definitionId'`, "=", input.payload.definitionId)
-      .where(
-        sql<string>`coalesce(payload->>'deviceId',payload->>'runnerId')`,
-        "=",
-        input.payload.deviceId,
-      )
-      .where(
-        app !== null
-          ? sql<boolean>`lower(payload->'app'->>'bundleId') = ${app.bundleId.toLowerCase()}`
-          : desktopApp === undefined
-            ? sql<boolean>`payload->'app' = 'null'::jsonb and payload->'desktopApp' is null`
-            : sql<boolean>`payload->'app' = 'null'::jsonb and payload->'desktopApp'->>'platform' = ${desktopApp.platform}`,
-      )
-      .where(sql<string>`payload->>'access'`, "=", input.payload.access)
-      .orderBy("createdAt", "asc")
-      .orderBy("id", "asc")
-      .limit(desktopApp === undefined ? 1 : 64)
-      .execute();
-    // A Windows or Linux app is the same subject when its opaque app key is.
-    const duplicate =
-      desktopApp === undefined
-        ? candidates[0]
-        : candidates.find((candidate) => {
-            const payload = (candidate.payload ?? {}) as { readonly desktopApp?: unknown };
-            const stored = parseStoredDesktopAppIdentity(payload.desktopApp);
-            return stored !== null && desktopAppKey(stored) === desktopAppKey(desktopApp);
-          });
-    if (duplicate) {
-      return {
-        replayed: true,
-        request: requestFromRow(duplicate),
-      };
-    }
-  }
-  const { integrationDetail: _integrationDetail, scriptReview, ...requestInput } = input;
+  const { scriptReview, ...requestInput } = input;
   const request = PendingRequestSchema.parse({
     ...requestInput,
     cancellationReason: null,
@@ -3904,9 +2889,6 @@ async function createRequestInTransaction(
       request: requestFromRow(replay),
     };
   }
-  if (input.integrationDetail) {
-    await insertIntegrationDetail(transaction, inserted.id, input.integrationDetail);
-  }
   const canonical = requestFromRow(inserted);
   if (canonical.mode === "durable" && canonical.originatingRunId) {
     const run = await transaction
@@ -3935,23 +2917,6 @@ async function createRequestInTransaction(
   return { replayed: false, request: await refreshRequestState(transaction, canonical.id) };
 }
 
-export async function insertIntegrationDetail(
-  transaction: Transaction<DatabaseSchema>,
-  requestId: RequestId,
-  detail: IntegrationRequestDetailInput,
-): Promise<void> {
-  await transaction
-    .insertInto("integrationRequestDetails")
-    .values({
-      access: detail.access,
-      installationId: detail.installationId,
-      manifest: detail.manifest ? jsonValue(detail.manifest) : null,
-      requestId,
-      requestedConnectionId: detail.requestedConnectionId,
-      requestedServerId: detail.requestedServerId,
-    })
-    .executeTakeFirstOrThrow();
-}
 type BrowserSignInRequestScope = {
   readonly settlementSessionId?: string;
   readonly requestId: RequestId;
@@ -4704,68 +3669,4 @@ function reviewedRequestPage(
       rows.slice(0, limit).map(({ id, revision }) => [id, revision]),
     ),
   };
-}
-
-export async function fulfillDeviceAccessRequestsInTransaction(
-  transaction: Transaction<DatabaseSchema>,
-  machineId: DeviceId,
-  policy: MachineAccessPolicy,
-): Promise<readonly RequestId[]> {
-  const access = deviceAccess(policy);
-  const ownership = await deviceOwnershipIn(transaction, machineId);
-  const rows = await transaction
-    .selectFrom("requests")
-    .selectAll()
-    .where("kind", "=", "device.access")
-    .where("status", "=", "pending")
-    .where(sql<string>`payload->>'machineId'`, "=", machineId)
-    .orderBy("id")
-    .execute();
-  await lockRequestThreads(
-    transaction,
-    rows.map(({ originatingThreadId }) => originatingThreadId),
-  );
-  const settled: RequestId[] = [];
-  for (const row of rows) {
-    const request = requestFromRow(row);
-    if (request.payload.kind !== "device.access") throw new Error("Device access payload mismatch");
-    let authorized = ownership !== null && machineIsManagedBy(ownership, request.requestedBy);
-    try {
-      await lockActiveDurableRequestAuthority(transaction, request);
-    } catch (error) {
-      if (!(error instanceof OpensteerError)) throw error;
-      authorized = false;
-    }
-    if (!authorized) {
-      settled.push(
-        ...(await cancelPending(transaction, {
-          requestIds: [request.id],
-          reason: "authority-revoked",
-          resolvedAt: new Date(),
-        })),
-      );
-      continue;
-    }
-    if (!isDevicePolicyCapability(request.payload.access) || !access[request.payload.access])
-      continue;
-    const now = new Date();
-    const resolved = await transaction
-      .updateTable("requests")
-      .set({
-        status: "fulfilled",
-        resolvedAt: now,
-        resolvedBy: request.requestedBy,
-        response: jsonValue({ kind: "external", value: { decision: "fulfilled" } }),
-      })
-      .where("id", "=", request.id)
-      .where("status", "=", "pending")
-      .returningAll()
-      .executeTakeFirst();
-    if (!resolved) continue;
-    const fulfilled = requestFromRow(resolved);
-    await enqueueContinuation(transaction, fulfilled, now);
-    await refreshRequestState(transaction, fulfilled.id);
-    settled.push(fulfilled.id);
-  }
-  return settled;
 }

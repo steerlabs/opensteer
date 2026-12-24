@@ -6,11 +6,11 @@ import type { HostClient } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { Icon } from "../icon.js";
 import {
-  machineAccessAuditLabel,
-  machineAccessEndReasonLabel,
-  machineAccessSessionBytes,
-  machineAccessSessionLabel,
-} from "./machine-access-editor.js";
+  machineAuditLabel,
+  machineSessionEndReason,
+  machineSessionBytes,
+  machineSessionLabel,
+} from "./machine-activity-words.js";
 import { InlineFailure } from "../notice.js";
 
 const historyPageSize = 20;
@@ -157,9 +157,7 @@ function HistorySession({
           name="chevron-right"
         />
         <span className="machine-access__history-body">
-          <span className="machine-access__history-title">
-            {machineAccessSessionLabel(session)}
-          </span>
+          <span className="machine-access__history-title">{machineSessionLabel(session)}</span>
           <span className="machine-access__history-detail">
             Started{" "}
             <time dateTime={session.startedAt}>{formatRelativeTime(session.startedAt)}</time>
@@ -169,11 +167,11 @@ function HistorySession({
               <>
                 {" · ended "}
                 <time dateTime={session.endedAt}>{formatRelativeTime(session.endedAt)}</time>
-                {session.endReason ? `, ${machineAccessEndReasonLabel(session.endReason)}` : ""}
+                {session.endReason ? `, ${machineSessionEndReason(session.endReason)}` : ""}
               </>
             )}
             {" · "}
-            {formatBytes(machineAccessSessionBytes(session))}
+            {formatBytes(machineSessionBytes(session))}
           </span>
         </span>
       </button>
@@ -182,9 +180,7 @@ function HistorySession({
           {session.events.length === 0 ? (
             <li className="machine-access__empty">No requests were recorded.</li>
           ) : (
-            session.events.map((event, index) => (
-              <li key={index}>{machineAccessAuditLabel(event)}</li>
-            ))
+            session.events.map((event, index) => <li key={index}>{machineAuditLabel(event)}</li>)
           )}
         </ul>
       ) : null}

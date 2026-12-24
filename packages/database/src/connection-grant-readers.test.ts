@@ -18,9 +18,24 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
       "The owner's list, the row an edit rewrites, token creation replay, and the row used to authenticate a token. Plugin publication reads the active binding to check whether a proposed plugin grant needs approval, copies a prior binding's stored grant, and compares the locked previous rows for version handover. It admits the publisher through the standing read before writing.",
   },
   "packages/database/src/device-driver-store.ts": {
-    count: 2,
+    count: 1,
     reason:
-      "Folding an iPhone screen into its phone: the connections whose grants name the screen are locked, then each grant is rewritten to name the phone's row. A rewrite of what the person already allowed, never an admission.",
+      "Folding an iPhone screen into its phone rewrites each grant that names the screen to name the phone's. A rewrite of what the person already allowed, never an admission.",
+  },
+  "packages/database/src/grant-end.ts": {
+    count: 1,
+    reason:
+      "A plugin, device or folder that ends is taken out of every grant that names it. It only narrows.",
+  },
+  "packages/database/src/one-plugin-migration.ts": {
+    count: 1,
+    reason:
+      "The upgrade renames what each grant already gave to plugins and device things, before any connection is served.",
+  },
+  "apps/host/src/plugins/plugin-listings.ts": {
+    count: 1,
+    reason:
+      "The Home prepares the tool lists each connected agent may find, also for one that has not finished signing in. It admits nobody: what an agent is shown and may call goes through the standing read.",
   },
 };
 

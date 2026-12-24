@@ -6,7 +6,7 @@ import {
   requestTitleText,
   type Request,
 } from "@opensteer/core";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -27,7 +27,6 @@ import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import { NativeMenu } from "./composer-menu.js";
 import { requestTitle } from "./docked-requests.js";
-import { IntegrationConnectCard } from "./integration-connect-sheet.js";
 import {
   approvalMenuOptions,
   confirmHighRisk,
@@ -96,54 +95,6 @@ export interface RequestCardProps {
  * read the rest.
  */
 export function RequestCard(props: RequestCardProps): ReactNode {
-  if (props.surface.request.payload.kind === "integration.access") {
-    return <ConnectCard {...props} />;
-  }
-  return <AnswerCard {...props} />;
-}
-
-function ConnectCard(props: RequestCardProps): ReactNode {
-  const { request } = props.surface;
-  const open = useRef(false);
-  const settle = useRef(props.onSettle);
-  settle.current = props.onSettle;
-  // Keyed by Request, so this unmounts when it is answered with its sheet up.
-  useEffect(
-    () => () => {
-      if (open.current) settle.current();
-    },
-    [],
-  );
-  return (
-    <RequestTray
-      docked={props.docked === true}
-      highlighted={props.highlighted}
-      style={styles.connect}
-    >
-      <IntegrationConnectCard
-        hostClient={props.hostClient}
-        request={request}
-        disabled={props.surface.denied !== null || request.status !== "pending"}
-        disabledReason={props.disabledReason ?? props.surface.denied}
-        canStartResponse={props.canStartResponse}
-        mutationGate={props.mutationGate}
-        onPresent={() => {
-          props.onPresent();
-          open.current = true;
-        }}
-        onClose={() => {
-          if (open.current) {
-            open.current = false;
-            settle.current();
-          }
-        }}
-        onResponded={() => {}}
-      />
-    </RequestTray>
-  );
-}
-
-function AnswerCard(props: RequestCardProps): ReactNode {
   const { deploymentId, surface } = props;
   const { request } = surface;
   const { presentation } = request;
@@ -550,7 +501,6 @@ const styles = StyleSheet.create({
   },
   body: { gap: space[4], paddingHorizontal: trayInset },
   clip: { overflow: "hidden" },
-  connect: { paddingHorizontal: space[12] },
   detail: { color: color.textSoft },
   dimmed: { opacity: 0.45 },
   fade: { bottom: 0, height: 28, left: 0, position: "absolute", right: 0 },

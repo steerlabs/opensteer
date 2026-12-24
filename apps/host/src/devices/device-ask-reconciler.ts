@@ -3,7 +3,6 @@ import {
   DeviceIdSchema,
   deviceDriverRouting,
   harnessUsageLimitFailureCode,
-  parseDesktopAppKey,
   type DeviceId,
   type DeviceNeedEvaluationState,
   type Request,
@@ -11,7 +10,6 @@ import {
 } from "@opensteer/core";
 import type { DatabaseSchema, OpensteerStore } from "@opensteer/database";
 import type { RunnerRegistry } from "@opensteer/orchestration";
-import { deviceAccess } from "@opensteer/protocol";
 import { sql, type Kysely } from "kysely";
 
 /** How often a device is read again while a person may be at it, and once they likely are not. */
@@ -70,45 +68,8 @@ export class DeviceAskReconciler {
       (id) => id !== null && this.#options.runners.isRunnerConnected(id),
     );
     const asleep = runnerId ? this.#options.runners.isRunnerAsleep(runnerId) : false;
-    const switches = deviceAccess(device.accessPolicy);
     const parsedFacts = DeviceFactsSchema.safeParse(device.facts);
     const facts = parsedFacts.success ? parsedFacts.data : null;
-
-    const rules = device.accessPolicy.rules;
-    const automatic =
-      switches.apps && device.platform === "macos" && (rules?.apps ?? rules?.preset) === "allow";
-    const connections = await this.#options.database
-      .selectFrom("integrationConnections")
-      .select(["computerAppKey", "integrationDefinitionId", "status"])
-      .where("connectionKind", "=", "computer")
-      .where("status", "in", ["connected", "paused"])
-      .where((eb) =>
-        runnerId
-          ? eb.or([eb("deviceId", "=", deviceId), eb("runnerId", "=", runnerId)])
-          : eb("deviceId", "=", deviceId),
-      )
-      .execute();
-
-    const approvedBundleIds = new Set<string>();
-    const pausedBundleIds = new Set<string>();
-    const approvedAppKeys = new Set<string>();
-    const approvedDefinitionIds = new Set<string>();
-    for (const connection of connections) {
-      if (connection.status === "paused") {
-        if (connection.computerAppKey) pausedBundleIds.add(connection.computerAppKey.toLowerCase());
-        continue;
-      }
-      if (connection.computerAppKey) {
-        approvedBundleIds.add(connection.computerAppKey.toLowerCase());
-        // A Windows or Linux app is stored by its opaque `desktopAppKey`, which an ask for it
-        // names exactly (`appKey`); a Mac app by its lowercased bundle id, as before.
-        const parsed = parseDesktopAppKey(connection.computerAppKey);
-        if (parsed && parsed.platform !== "macos") approvedAppKeys.add(connection.computerAppKey);
-      }
-      if (connection.integrationDefinitionId && !connection.computerAppKey) {
-        approvedDefinitionIds.add(connection.integrationDefinitionId);
-      }
-    }
 
     return {
       runnerId,
@@ -116,13 +77,7 @@ export class DeviceAskReconciler {
         deviceId,
         online,
         asleep,
-        switches,
         facts,
-        appApprovalMode: automatic ? "automatic" : "ask",
-        pausedBundleIds,
-        approvedBundleIds,
-        approvedAppKeys,
-        approvedDefinitionIds,
         runtimeVersion: facts?.runtimeVersion ?? null,
         updateRequired:
           online && runnerId && this.#options.isUpdateRequired

@@ -1,12 +1,8 @@
 import { withoutUnofferedTools } from "@opensteer/agent-tools";
-import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
-import { dataAppName } from "../devices/access-requests.js";
-import { localTargetBlocked } from "../devices/target-blocked.js";
 import {
   commandAgentStatus,
   commandStartedWork,
   formatAnswerAttachments,
-  isPhoneDisplayDefinitionId,
   requestFormAttachmentParts,
   type ArtifactContentPart,
 } from "@opensteer/core";
@@ -19,11 +15,6 @@ import {
   type ThreadId,
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
-import {
-  integrationAccountLabel,
-  IntegrationConnectionIdSchema,
-  type IntegrationReadiness,
-} from "@opensteer/integration-core";
 import type { CommandService } from "@opensteer/orchestration";
 import {
   PasswordSignInRequestResponseSchema,
@@ -31,10 +22,7 @@ import {
 } from "@opensteer/protocol";
 import { BrowserSignInRequestResponseSchema } from "@opensteer/protocol/browser-sources";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
-import { z } from "zod";
 import type { PasswordSignInContinuationState } from "../browser/password-sign-in-service.js";
-import type { ComputerAppApprovalService } from "../devices/computer-app-approval-service.js";
-import type { DeviceService } from "../devices/device-service.js";
 const retryMs = 5_000;
 const cancelledContinuationReason = "Continuation delivery was cancelled by Thread input admission";
 const triggerOriginatedContinuationReason =
@@ -49,23 +37,9 @@ type ThreadInputDisposition = Awaited<
   ReturnType<CommandService["enqueueThreadInput"]>
 >["disposition"];
 
-/**
- * A continuation may only report what the inventory actually holds, so the
- * outbox reads the installed state rather than assuming the approval worked.
- */
-export type IntegrationInventorySource = Pick<
-  DeviceService,
-  "listDiscoveryInventory" | "listCallableTools" | "computerAccess"
-> &
-  Pick<ComputerAppApprovalService, "computerUseMachines" | "computerUsePhones">;
-type IntegrationInventoryEntry = Awaited<
-  ReturnType<IntegrationInventorySource["listDiscoveryInventory"]>
->[number];
-
 /** Drains the one durable continuation outbox shared by every Request kind. */
 export class ContinuationService {
   readonly #commands: Pick<CommandService, "enqueueThreadInput">;
-  readonly #integrations: IntegrationInventorySource;
   readonly #onError: (error: unknown) => void;
   readonly #requests: RequestContinuationStore;
   readonly #passwordSignIn: (operationId: string) => PasswordSignInContinuationState;
@@ -73,13 +47,11 @@ export class ContinuationService {
   readonly #drains: DeadlineDrain;
   constructor(options: {
     readonly commands: Pick<CommandService, "enqueueThreadInput">;
-    readonly integrations: IntegrationInventorySource;
     readonly onError: (error: unknown) => void;
     readonly requests: RequestContinuationStore;
     readonly passwordSignIn?: (operationId: string) => PasswordSignInContinuationState;
   }) {
     this.#commands = options.commands;
-    this.#integrations = options.integrations;
     this.#onError = options.onError;
     this.#requests = options.requests;
     this.#passwordSignIn =
@@ -143,7 +115,7 @@ export class ContinuationService {
         request.cancellationReason !== "plugin-expired" &&
         request.cancellationReason !== "authority-revoked")
         ? `Request ${request.id} ended as ${request.status}.`
-        : await continuationMessage(request, this.#integrations, loginRef);
+        : continuationMessage(request, loginRef);
     // The person's answers are content, never instructions authored by Opensteer.
     const authored =
       request.kind !== "person.question" || request.presentation.kind !== "form" || request.command;
@@ -351,19 +323,7 @@ export function continuationBatches(
   return [first, ...rest].filter((batch) => batch.length > 0);
 }
 
-const IntegrationAccessAccountSchema = z.strictObject({
-  accountIdentifier: z.string().trim().min(1).nullable(),
-  displayName: z.string().trim().min(1),
-});
-
-const CatalogProvenanceSchema = z.object({
-  definitionId: z.string().min(1),
-});
-export async function continuationMessage(
-  request: Request,
-  integrations: IntegrationInventorySource,
-  loginRef?: string,
-): Promise<string> {
+export function continuationMessage(request: Request, loginRef?: string): string {
   if (request.payload.kind === "plugin.approval" || request.payload.kind === "plugin.input") {
     const execution = request.payload.executionId;
     if (request.status === "cancelled")
@@ -380,13 +340,6 @@ export async function continuationMessage(
   ) {
     throw new Error("The Request continuation outbox contains an ineligible Request");
   }
-  let computerFacts: ReturnType<IntegrationInventorySource["computerAccess"]> | undefined;
-  const computerAccess = () =>
-    (computerFacts ??= integrations.computerAccess({
-      ownerUserId: request.requestedBy,
-      ...(request.originatingThreadId ? { threadId: request.originatingThreadId } : {}),
-      ...(request.originatingRunId ? { runId: request.originatingRunId } : {}),
-    }));
   switch (request.kind) {
     case "plugin.account":
       return request.status === "fulfilled"
@@ -397,14 +350,6 @@ export async function continuationMessage(
       throw new Error("Plugin execution continuation needs its execution payload");
     case "machine.full-disk-access":
       throw new Error("This Home keeps Full Disk Access Requests as device needs");
-    case "device.access": {
-      if (request.payload.kind !== "device.access")
-        throw new Error("Device access Request payload is invalid");
-      const { machineId, machineName, access } = request.payload;
-      return request.status === "fulfilled"
-        ? `Request ${request.id} was fulfilled. ${access} access is now on for ${machineName} (${machineId}). This continuation Run rebuilds computer routes. Per-app, profile or OS authorization may still be needed. Continue the task using this Run's inventory.`
-        : `Request ${request.id} was declined (Not now). Continue without ${access} on ${machineName} (${machineId}); do not request it again in this task.`;
-    }
     case "person.question":
       return personQuestionContinuation(request);
     case "browser.access": {
@@ -464,263 +409,15 @@ export async function continuationMessage(
       }
       return `Request ${request.id} ended. ${passwordSignInContinuation({ site, computerName }, response)}`;
     }
-    case "integration.access": {
-      if (request.status === "declined") {
-        return `Request ${request.id} was declined by the user. Continue the task without this integration access and do not request it again unless the user asks.`;
-      }
-      if (request.payload.kind !== "integration.access")
-        throw new Error("Integration access Request payload is invalid");
-      const { access, installationId, requestedServerId } = request.payload;
-      const target = z
-        .object({
-          connectionId: IntegrationConnectionIdSchema.nullable(),
-        })
-        .safeParse(request.response.kind === "external" ? request.response.value : undefined);
-      const entry = installationId
-        ? (
-            await inventoryFor(
-              request,
-              integrations,
-              target.success
-                ? {
-                    access,
-                    connectionId: target.data.connectionId,
-                  }
-                : undefined,
-            )
-          ).find(({ installation }) => installation.id === installationId)
-        : undefined;
-      const account = IntegrationAccessAccountSchema.safeParse(
-        request.response.kind === "external" ? request.response.value?.account : undefined,
-      );
-      const grantedAccount = account.success
-        ? ` Granted account: ${integrationAccountLabel(account.data)}.`
-        : "";
-      const subject = target.success
-        ? target.data.connectionId === null
-          ? "connectionless operations"
-          : `connection ${target.data.connectionId}`
-        : "an unrecorded connection";
-      const integration =
-        entry?.installation.title ?? installationId ?? "The requested integration";
-      const receipt = `Request ${request.id} was fulfilled. ${integration} ${access} access was granted for ${subject}.${grantedAccount}`;
-      if (!entry) {
-        return `${receipt} The integration is no longer in the inventory this Run can see.`;
-      }
-      if (
-        entry.installation.sourceKind === "built-in" &&
-        CatalogProvenanceSchema.safeParse(entry.installation.provenance).data?.definitionId ===
-          "macos-app"
-      ) {
-        const connectionId =
-          request.response.kind === "external" ? request.response.value?.connectionId : undefined;
-        const machines = (await computerAccess()).machines;
-        for (const machine of machines) {
-          const app = machine.apps.find(({ connectionId: id }) => id === connectionId);
-          if (app)
-            return computerAppContinuation(
-              request,
-              await computerAccess(),
-              machine.name,
-              app.name,
-              app,
-            );
-        }
-      }
-      if (
-        entry.installation.sourceKind === "built-in" &&
-        isPhoneDisplayDefinitionId(
-          CatalogProvenanceSchema.safeParse(entry.installation.provenance).data?.definitionId,
-        )
-      ) {
-        const connectionId =
-          request.response.kind === "external" ? request.response.value?.connectionId : undefined;
-        const phone = (await computerAccess()).phones.find(
-          ({ connection }) => connection !== null && connection.connectionId === connectionId,
-        );
-        if (phone) return phoneContinuation(request, await computerAccess(), phone);
-      }
-      if (!target.success) {
-        return `${receipt} The fulfilled connection was not recorded; its current state is unverified.`;
-      }
-      const state = integrationState(entry, {
-        connectionId: target.data.connectionId,
-        serverId: requestedServerId,
-      });
-      switch (state.disposition) {
-        case "ready":
-          return `${receipt} Its ${access} access is active.`;
-        case "needs-grant":
-        case "needs-account":
-        case "blocked":
-          return `${receipt} ${state.detail} ${state.remedy}`;
-      }
-    }
-    case "computer.app.access": {
-      if (request.payload.kind !== "computer.app.access")
-        throw new Error("Computer app access Request payload is invalid");
-      const payload = request.payload;
-      if (payload.app === null) {
-        // A phone is asked for whole, so its continuation names the phone.
-        const phone = (await computerAccess()).phones.find(
-          ({ deviceId }) => deviceId === payload.deviceId,
-        );
-        if (request.status === "declined")
-          return `Request ${request.id} was declined by the user. Continue the task without ${phone?.name ?? "that phone"} and do not request it again unless the user asks.`;
-        return phone
-          ? phoneContinuation(request, await computerAccess(), phone)
-          : `Request ${request.id} was fulfilled, but that phone is no longer available to this task. Continue without it.`;
-      }
-      const asked = payload.app;
-      const { displayName } = asked;
-      const machines = (await computerAccess()).machines;
-      const machine = machines.find(({ deviceId }) => deviceId === payload.deviceId);
-      const mac = machine?.name ?? "that Mac";
-      if (request.status === "declined")
-        return `Request ${request.id} was declined by the user. Continue the task without ${displayName} on ${mac} and do not request it again unless the user asks.`;
-      const app = machine?.apps.find(
-        ({ bundleId }) => bundleId.toLowerCase() === asked.bundleId.toLowerCase(),
-      );
-      return computerAppContinuation(request, await computerAccess(), mac, displayName, app);
-    }
+    // Kinds an earlier Opensteer asked with; only their history remains.
+    case "integration.access":
+    case "device.access":
+    case "computer.app.access":
+      return `Request ${request.id} was ${request.status === "fulfilled" ? "allowed" : "declined"}. Check what you can use now before continuing.`;
     case "harness.approval":
     case "harness.input":
       throw new Error("A live harness Request cannot have a durable continuation");
   }
-}
-async function computerAppContinuation(
-  request: Request,
-  access: Awaited<ReturnType<IntegrationInventorySource["computerAccess"]>>,
-  mac: string,
-  displayName: string,
-  app:
-    | Awaited<ReturnType<IntegrationInventorySource["computerUseMachines"]>>[number]["apps"][number]
-    | undefined,
-): Promise<string> {
-  const machine = access.machines.find(
-    (machine) =>
-      machine.name === mac &&
-      machine.apps.some((entry) => entry.connectionId === app?.connectionId),
-  );
-  if (!machine || !app)
-    return `Request ${request.id} was fulfilled, but ${displayName} on ${mac} is unavailable. Use computer_apps to find current targets.`;
-  const result = access.app(machine, { displayName: app.name, bundleId: app.bundleId });
-  return `Request ${request.id} was fulfilled. ${
-    result.blocked
-      ? `${result.blocked.message} ${result.blocked.next}`
-      : `${displayName} on ${mac} is ready. Use app(${JSON.stringify(displayName)}, {computer:${JSON.stringify(mac)}}) in computer_use.`
-  }`;
-}
-async function phoneContinuation(
-  request: Request,
-  access: Awaited<ReturnType<IntegrationInventorySource["computerAccess"]>>,
-  phone: Awaited<ReturnType<IntegrationInventorySource["computerUsePhones"]>>[number],
-): Promise<string> {
-  const current = access.phones.find((entry) => entry.deviceId === phone.deviceId);
-  const result = current ? access.phone(current) : null;
-  return `Request ${request.id} was fulfilled. ${
-    !result
-      ? `${phone.name} is unavailable. Use computer_apps to find current targets.`
-      : result.blocked
-        ? `${result.blocked.message} ${result.blocked.next}`
-        : `${phone.name} is ready. Use phone(${JSON.stringify(phone.deviceId)}) in computer_use.`
-  }`;
-}
-
-function inventoryFor(
-  request: Request,
-  integrations: IntegrationInventorySource,
-  target?: Parameters<IntegrationInventorySource["listDiscoveryInventory"]>[0]["target"],
-): Promise<readonly IntegrationInventoryEntry[]> {
-  return integrations.listDiscoveryInventory({
-    ...(target
-      ? {
-          target,
-        }
-      : {}),
-    ownerUserId: request.requestedBy,
-    ...(request.originatingThreadId ? { threadId: request.originatingThreadId } : {}),
-  });
-}
-type IntegrationState = {
-  readonly detail: string | null;
-  readonly disposition: "needs-account" | "needs-grant" | "ready" | "blocked";
-  readonly remedy: string;
-};
-
-/**
- * Access continuations scope inventory to the fulfilled connection and access,
- * and consider only its requested server or matching connection requirements.
- * Installation continuations use the best state any server reaches: one usable server is
- * enough for the agent to proceed, and otherwise the nearest obstacle is the
- * one worth reporting — a missing personal grant is nearer than a missing
- * account, because the account already exists.
- */
-function integrationState(
-  entry: IntegrationInventoryEntry,
-  target?: {
-    readonly connectionId: string | null;
-    readonly serverId: string | null;
-  },
-): IntegrationState {
-  const states = entry.readiness.servers
-    .filter((readiness) => {
-      if (!target) return true;
-      if (target.serverId && readiness.serverId !== target.serverId) return false;
-      const server = entry.servers.find(({ id }) => id === readiness.serverId);
-      return (
-        !server || (server.connectionRequirement.kind === "none") === (target.connectionId === null)
-      );
-    })
-    .map((readiness) => {
-      const transport = entry.servers.find((server) => server.id === readiness.serverId)?.transport;
-      const definition =
-        transport?.type === "computer"
-          ? deviceDefinitions.find((definition) => definition.id === transport.definitionId)
-          : undefined;
-      return readinessState(
-        readiness,
-        entry.installation.name,
-        definition
-          ? { dataApp: dataAppName(definition) }
-          : {
-              server:
-                typeof entry.installation.manifest.name === "string"
-                  ? entry.installation.manifest.name
-                  : entry.installation.name,
-            },
-      );
-    });
-  return (
-    states.find(({ disposition }) => disposition === "ready") ??
-    states.find(({ disposition }) => disposition === "needs-grant") ??
-    states.find(({ disposition }) => disposition === "needs-account") ??
-    states[0] ?? {
-      detail: `${entry.installation.name} ${target ? "has no matching server for the fulfilled target" : "exposes no servers"}.`,
-      disposition: "blocked",
-      remedy:
-        "An administrator must repair the installation. Continue without it and tell the user.",
-    }
-  );
-}
-function readinessState(
-  readiness: IntegrationReadiness,
-  integration: string,
-  target: Parameters<typeof localTargetBlocked>[2],
-): IntegrationState {
-  const blocked = localTargetBlocked(readiness, integration, target);
-  return blocked
-    ? {
-        disposition:
-          blocked.code === "access_required"
-            ? "needs-grant"
-            : blocked.code === "sign_in_required" || blocked.code === "reauthorization_required"
-              ? "needs-account"
-              : "blocked",
-        detail: blocked.message,
-        remedy: blocked.next,
-      }
-    : { disposition: "ready", detail: null, remedy: "" };
 }
 function isPermanentContinuationFailure(error: unknown): boolean {
   return error instanceof OpensteerError && !error.retryable;
@@ -762,7 +459,7 @@ export function commandContinuation(request: Request): string {
   const command = request.command!;
   // What the proposer reads back: what it sent (the type, the Request) and a value-free status,
   // never the Home's sentence or anything the Home looked up (rule 5).
-  if (command.alsoCovers) {
+  if (command.fromCall) {
     const state = commandAgentStatus(request);
     if (state === "declined")
       return `The person declined access (Request ${request.id}). Continue without it.`;
@@ -820,12 +517,7 @@ export function personQuestionContinuation(request: Request): string {
     if (request.status === "declined") {
       return `The person declined access on ${device} (Request ${request.id}). Continue without it; do not ask again unless something changed.`;
     }
-    const includesFiles = settlement.needs?.some(
-      (need) => need.kind === "switch" && need.capability === "files",
-    );
-    return includesFiles
-      ? `${device} is ready (Request ${request.id}). This continuation Run rebuilds computer routes. Continue the task.`
-      : `${device} is ready (Request ${request.id}). Continue with what you were doing.`;
+    return `${device} is ready (Request ${request.id}). Continue with what you were doing.`;
   }
   if (settlement?.subjectKind === "home-auth") {
     if (request.status === "declined") {

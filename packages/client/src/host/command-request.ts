@@ -19,13 +19,16 @@ import {
   type Request,
 } from "@opensteer/core";
 import {
+  alsoCoversWords,
   commandFieldLabel,
   commandReviewRows,
-  outsideName,
+  homeWords,
   outsideProse,
+  quotedName,
   type CommandReviewRow,
 } from "@opensteer/protocol/command-review";
 import { accessModeOptions } from "./access-modes.js";
+import { conversationTimeLabel } from "./conversation-presentation.js";
 import { HostClientRequestError, requestDecision, type RequestView } from "./client.js";
 
 /**
@@ -187,9 +190,13 @@ export interface CommandRequestView {
   readonly gives: string | null;
   /** The agent's own reason, labelled as its words and never as the Home's. */
   readonly agentWords: { readonly label: string; readonly text: string } | null;
-  /** Over the rows: they are the agent's proposal, shown exactly. */
-  readonly rowsHeading: string;
-  /** Every argument of the command, in order; a heading has no value. */
+  /** The rest of the change in the Home's own words, a line each. */
+  readonly lines: readonly string[];
+  /** Whom else a change of access is for. */
+  readonly covers: string | null;
+  /** Over the rows: they are the agent's proposal, shown exactly. Null without any. */
+  readonly rowsHeading: string | null;
+  /** Every argument the words don't already say, in order; a heading has no value. */
   readonly rows: readonly CommandRequestRow[];
   /**
    * A command that carries a value only the person types is never approved here: they do it on
@@ -256,9 +263,11 @@ const approvalRefusals: Readonly<Record<string, string>> = {
     "This needs something only you type. Do it on its own screen in Opensteer.",
 };
 
-export function commandApprovalRefusal(
-  error: unknown,
-): { readonly reason: string; readonly words: string } | null {
+export interface CommandApprovalRefusal {
+  readonly reason: string;
+  readonly words: string;
+}
+export function commandApprovalRefusal(error: unknown): CommandApprovalRefusal | null {
   if (!(error instanceof HostClientRequestError) || !error.reason) return null;
   const words = Object.hasOwn(approvalRefusals, error.reason)
     ? approvalRefusals[error.reason]
@@ -303,6 +312,40 @@ function meaningOf(path: string, value: string | null): string | null {
   return null;
 }
 
+/** "connected today 3:29 PM": how a person tells two things of one name apart. */
+function sinceWords(since: NonNullable<CommandReviewRow["since"]>, now: number): string {
+  const at = conversationTimeLabel(Date.parse(since.at), now);
+  return `${since.did} ${at.replace(/^(?:Today|Yesterday)/u, (day) => day.toLowerCase())}`;
+}
+
+/** A line of the Home's words: over a list, in one, under an entry of one, or by itself. */
+export interface CommandCardLine {
+  readonly text: string;
+  readonly look: "heading" | "item" | "under" | "plain";
+}
+
+/**
+ * The Home's words as a card draws them, in order. A list's entries are marked in the text itself,
+ * so that any app can show the lines as they are; one beside a list is its heading, or closes it.
+ */
+export function commandCardLines(
+  view: Pick<CommandRequestView, "lines"> & Partial<Pick<CommandRequestView, "covers" | "gives">>,
+): readonly CommandCardLine[] {
+  const lines = view.gives ? [view.gives, ...view.lines] : view.lines;
+  const listed = (line: string | undefined) => /^[•–] /u.test(line ?? "");
+  const drawn = lines.map((text, index): CommandCardLine => ({
+    text,
+    look: text.startsWith("• ")
+      ? "item"
+      : text.startsWith("– ")
+        ? "under"
+        : listed(lines[index - 1]) || listed(lines[index + 1])
+          ? "heading"
+          : "plain",
+  }));
+  return view.covers ? [...drawn, { text: view.covers, look: "plain" }] : drawn;
+}
+
 function who(proposer: CommandRequestPart["proposer"]): string {
   return proposer.kind === "connection" ? "the connected agent" : "the agent";
 }
@@ -310,13 +353,13 @@ function who(proposer: CommandRequestPart["proposer"]): string {
 function askedBy(proposer: CommandRequestPart["proposer"]): string {
   // As the Home names it on the card's own title; a Run or automation working for a connected
   // agent says which, by the name the person gave it (outside text, quoted and cleaned).
-  const name = `${who(proposer)} “${outsideName(proposer.name)}”`;
+  const name = `${who(proposer)} ${quotedName(proposer.name)}`;
   const working =
     proposer.kind !== "connection" && proposer.connectionId
-      ? `, working for the connected agent “${outsideName(proposer.connectionName ?? "A connected agent")}”`
+      ? `, working for the connected agent ${quotedName(proposer.connectionName ?? "A connected agent")}`
       : "";
   return proposer.taskTitle
-    ? `Asked by ${name}${working}, in its task “${outsideName(proposer.taskTitle)}”`
+    ? `Asked by ${name}${working}, in its task ${quotedName(proposer.taskTitle)}`
     : `Asked by ${name}${working}`;
 }
 
@@ -384,6 +427,12 @@ export function commandRequestView(
           ? commandStartedWork(part.type)
           : undefined;
   const personal = personalAction(part);
+  // Each value the Home said in words is not shown again as data; any other always is.
+  const rows = commandReviewRows(part.command, part.notes, part.words?.paths).map((row) => ({
+    ...row,
+    name: row.name && row.since ? `${row.name}, ${sinceWords(row.since, now)}` : row.name,
+    meaning: meaningOf(row.path, row.value),
+  }));
   const personOnly: CommandRequestView["personOnly"] = personal
     ? {
         needs: personal.needs,
@@ -406,7 +455,7 @@ export function commandRequestView(
   return {
     requestId: request.id,
     identity: `${request.id}:${request.reviewedRevision ?? ""}`,
-    sentence: outsideProse(part.sentence ?? part.summary).replace(/\n/gu, " "),
+    sentence: homeWords(part.sentence ?? part.summary),
     askedBy: askedBy(part.proposer),
     asked: request.createdAt ? commandAskedAgo(request.createdAt, now) : null,
     // What is true for whoever asked: a Run's task continues; a connected agent looks again; an
@@ -427,20 +476,21 @@ export function commandRequestView(
     gives:
       part.gives === null || part.type === "harness.authentication.begin"
         ? null
-        : outsideProse(part.gives).replace(/\n/gu, " "),
+        : homeWords(part.gives),
     agentWords: part.agentReason
       ? {
           label: `${capital(who(part.proposer))} says (its own words, not checked by Opensteer)`,
           text: outsideProse(part.agentReason),
         }
       : null,
-    rowsHeading: personal
-      ? personal.heading
-      : `Proposed by ${who(part.proposer)} “${outsideName(part.proposer.name)}”, exactly as it would run`,
-    rows: commandReviewRows(part.command, part.notes ?? []).map((row) => ({
-      ...row,
-      meaning: meaningOf(row.path, row.value),
-    })),
+    lines: (part.words?.lines ?? []).map(homeWords),
+    covers: alsoCoversWords((part.alsoCovers ?? []).map(homeWords)),
+    rowsHeading: !rows.length
+      ? null
+      : personal
+        ? personal.heading
+        : `Proposed by ${who(part.proposer)} ${quotedName(part.proposer.name)}, exactly as it would run`,
+    rows,
     personOnly,
     notice: personal !== null,
     state,
@@ -448,7 +498,7 @@ export function commandRequestView(
       pending && personal
         ? personal.action
           ? personal.line
-          : "This request is out of date. Decline it and ask the agent to try again."
+          : "This request is out of date. Choose Not now and ask the agent to try again."
         : pending && personOnly
           ? personOnly.screen
             ? commandRequestWords.personOnly

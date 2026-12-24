@@ -1,3 +1,4 @@
+import { lockGrantHolders, endGrantResource } from "./grant-end.js";
 import { accessAskAbout } from "./command-request-store.js";
 import {
   administrationCommand,
@@ -20,10 +21,11 @@ import {
   type StoredDevicePolicy,
 } from "@opensteer/protocol";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
-import { cancelPending } from "./request-cancellation.js";
+import { preparePendingCancellation } from "./request-cancellation.js";
+import { lockRunnerPlacements } from "./run-projection-locks.js";
 import { selfLessDevicePolicy } from "./device-access-compiler.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
-import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
+import { removeDeviceRules } from "./device-access-compiler.js";
 import { revokeRunner, revokeScreenHelperInTransaction } from "./runner-store.js";
 import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema, DeviceTable } from "./schema.js";
@@ -321,10 +323,6 @@ export async function cancelRemovedDeviceRequestsInTransaction(
         ...(machineIds.length
           ? [
               eb.and([
-                eb("kind", "=", "device.access"),
-                eb(sql<string>`payload->>'machineId'`, "in", machineIds),
-              ]),
-              eb.and([
                 eb(sql<string>`settlement->>'subjectKind'`, "=", "device-needs"),
                 eb(sql<string>`settlement->>'deviceId'`, "in", machineIds),
               ]),
@@ -351,11 +349,14 @@ export async function cancelRemovedDeviceRequestsInTransaction(
     )
     .execute();
   if (!pending.length) return [];
-  return cancelPending(transaction, {
+  const cancellation = await preparePendingCancellation(transaction, {
     requestIds: pending.map((row) => row.id),
     reason: "resource-deleted",
     resolvedAt: input.resolvedAt,
   });
+  await cancellation.lockThreads();
+  for (const runnerId of input.runnerIds) await lockRunnerPlacements(transaction, runnerId);
+  return cancellation.apply();
 }
 export async function clearRemovedDeviceStopsInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -442,6 +443,7 @@ async function removeDriverlessDevice(
   options: { readonly administration?: AdministrationCommandIdentity | undefined },
 ): Promise<DeviceRemovalEffects> {
   const deviceId = device.id;
+  await lockGrantHolders(transaction, ownerId, options.administration);
   return administrationCommand(transaction, options.administration, async () => {
     const effects = device.removedAt
       ? {
@@ -450,6 +452,7 @@ async function removeDriverlessDevice(
           detachedDeviceBindings: [] as DeviceDriverIdentity[],
         }
       : await lockDeviceRemovalInTransaction(transaction, { deviceId });
+    await endGrantResource(transaction, ownerId, { kind: "device", deviceId });
     if (!device.removedAt)
       await transaction
         .insertInto("securityAudit")
@@ -471,7 +474,7 @@ async function removeDriverlessDevice(
       revokedAt,
     );
     await clearRemovedDeviceStopsInTransaction(transaction, [deviceId]);
-    const revoked = await revokeComputerConnectionsInTransaction(transaction, { deviceId });
+    const revokedComputerConnectionIds = await removeDeviceRules(transaction, [deviceId]);
     const cancelledRequestIds = await cancelRemovedDeviceRequestsInTransaction(transaction, {
       deviceIds: [deviceId],
       runnerIds: [],
@@ -504,10 +507,10 @@ async function removeDriverlessDevice(
       revokedRunnerIds: [],
       endedSessionIds: ended.map((r) => r.id),
       deletedBrowserProfiles: [],
-      cancelledRequestIds: [...revoked.cancelledRequestIds, ...cancelledRequestIds],
+      cancelledRequestIds,
       closedBrowserSessions: [],
       revokedBrowserSources,
-      revokedComputerConnectionIds: revoked.connectionIds,
+      revokedComputerConnectionIds,
     };
   });
 }

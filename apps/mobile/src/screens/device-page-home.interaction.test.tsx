@@ -65,19 +65,12 @@ vi.mock("../iphone-apps/context.js", () => ({
   useIphoneAppsState: () => ({ snapshot: { enrollment: null } }),
 }));
 vi.mock("./open-task.js", () => ({ useOpenTask: () => ({}) }));
-vi.mock("../computers/computer-use-block.js", () => ({
-  ComputerUseBlock: () => null,
+vi.mock("../computers/session-row.js", () => ({
   ComputerUseSessionRow: () => null,
   computerSessionOwnerTitle: (session: { threadTitle: string | null }) =>
     session.threadTitle ?? "Untitled thread",
   useComputerSessionOwners: () => null,
 }));
-vi.mock("../computers/computer-app-approval.js", () => ({ ComputerSetupApprovals: () => null }));
-vi.mock("../iphone-apps/iphone-apps-block.js", () => ({ IphoneAppsBlock: () => null }));
-vi.mock("../iphone-apps/remote-iphone-apps-block.js", () => ({
-  RemoteIphoneAppsBlock: () => null,
-}));
-vi.mock("./settings-device-capabilities.js", () => ({ SettingsDeviceCapabilities: () => null }));
 vi.mock("../navigation-ref.js", () => ({ resetToDeployments: () => undefined }));
 vi.mock("../ui/notifications-context.js", () => ({
   useMobileNotifications: () => ({}),
@@ -113,10 +106,9 @@ afterEach(() => {
 async function open(
   machineId: string,
   run: (host: MockHostClient) => Promise<void>,
-  accessRulesAvailable = false,
   facts?: DeviceFacts,
 ) {
-  const host = new MockHostClient({ latencyMs: 0, accessRulesAvailable });
+  const host = new MockHostClient({ latencyMs: 0 });
   host.connection.start();
   await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"), {
     timeout: 2000,
@@ -146,39 +138,6 @@ async function open(
 
 const rows = (): readonly NativeSettingsRow[] => state.page!.sections.flatMap(({ rows }) => rows);
 const keys = () => rows().map(({ key }) => key);
-
-it("says under the switches what connected agents also need, and offers Who can use it as chips", async () => {
-  state.home = { kind: fact("mac"), computer: null };
-  await open(laptop, async (host) => {
-    const agent = state.page!.sections.find(({ key }) => key === "agent");
-    expect(agent?.footer?.text).toContain(
-      "Connected agents also need you to choose this device’s profile or app for them.",
-    );
-    const reach = rows().find(({ key }) => key === "reach");
-    if (reach?.kind !== "chips") throw new Error("Who can use it was not a chips row");
-    expect(reach.label).toBe("Who can use it");
-    expect(reach.value).toBe("owner");
-    expect(reach.choices.map(({ value }) => value)).toEqual(["nobody", "owner", "deployment"]);
-
-    const update = vi.spyOn(host, "updateMachineAccess");
-    await act(async () => reach.onChange("owner"));
-    expect(state.alerts).toHaveLength(0);
-    await act(async () => reach.onChange("deployment"));
-    expect(state.alerts[0]?.title).toBe("Change device access?");
-    expect(update).not.toHaveBeenCalled();
-    await act(async () =>
-      state.alerts[0]?.buttons.find(({ text }) => text === "Apply")?.onPress?.(),
-    );
-    await vi.waitFor(() =>
-      expect(update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          deviceId: laptop,
-          policy: expect.objectContaining({ reach: "deployment" }),
-        }),
-      ),
-    );
-  });
-});
 
 it("shows a Mac Home its Remote access and the Cloud Computer entry, and nothing a server shows", async () => {
   state.home = { kind: fact("mac"), computer: null };
@@ -243,57 +202,61 @@ it("shows a Cloud Computer Home its status, and never the Cloud Computer offer",
 
 it("resets exceptions on the main computer and keeps its sessions and management", async () => {
   state.home = { kind: fact("mac"), computer: null };
-  await open(
-    homeMac,
-    async (host) => {
-      await vi.waitFor(() => expect(keys()).toContain("reset"));
-      expect(keys()).toEqual(
-        expect.arrayContaining([
-          "name",
-          "ask",
-          "allow",
-          "remote-access",
-          "cloud-computer",
-          "apps",
-          "files",
-          "plugins",
-        ]),
-      );
-      expect(keys()).not.toContain("none");
-      expect(rows().find((r) => r.key === "files")).toMatchObject({
-        kind: "text",
-        detail: expect.stringContaining("Always on"),
-      });
-      expect(state.page?.sections.find((s) => s.key === "live")?.rows.length).toBeGreaterThan(0);
-      const reset = rows().find((r) => r.key === "reset");
-      if (reset?.kind !== "button") throw new Error("no reset");
-      await act(async () => reset.onPress());
-      await vi.waitFor(() => expect(keys()).not.toContain("reset"));
-      expect((await host.getAccess()).devices[0]?.changed).toBe(0);
-    },
-    true,
-  );
+  await open(homeMac, async (host) => {
+    await vi.waitFor(() => expect(keys()).toContain("allow"));
+    // The apps it always allows are what Full access says anyway.
+    expect(keys()).not.toContain("reset");
+    const { apps, deviceId } = (await host.getAccess()).devices[0]!;
+    const [{ app }] = apps!.set as [(typeof apps & object)["set"][number]];
+    await act(async () => {
+      await host.setAccess({ kind: "app", deviceId, app, rule: "refuse" });
+    });
+    await vi.waitFor(() => expect(keys()).toContain("reset"));
+    expect(keys()).toEqual(
+      expect.arrayContaining([
+        "name",
+        "ask",
+        "allow",
+        "remote-access",
+        "cloud-computer",
+        "apps",
+        "files",
+        "plugins",
+      ]),
+    );
+    expect(keys()).not.toContain("none");
+    expect(rows().find((r) => r.key === "files")).toMatchObject({
+      kind: "text",
+      detail: expect.stringContaining("Always on"),
+    });
+    expect(state.page?.sections.find((s) => s.key === "live")?.rows.length).toBeGreaterThan(0);
+    const reset = rows().find((r) => r.key === "reset");
+    if (reset?.kind !== "button") throw new Error("no reset");
+    // Nothing is cleared before the person has read what goes and says so.
+    await act(async () => reset.onPress());
+    expect(state.alerts).toHaveLength(1);
+    expect((await host.getAccess()).devices[0]?.changed).toBeGreaterThan(0);
+    const yes = state.alerts[0]!.buttons.at(-1)!;
+    expect(yes.text).toBe("Reset");
+    await act(async () => yes.onPress!());
+    await vi.waitFor(() => expect(keys()).not.toContain("reset"));
+    expect((await host.getAccess()).devices[0]?.changed).toBe(0);
+  });
 });
 it("turns a secondary device off and keeps its choices", async () => {
   state.home = { kind: fact("mac"), computer: null };
-  await open(
-    laptop,
-    async (host) => {
-      await vi.waitFor(() => expect(keys()).toContain("none"));
-      const off = rows().find((r) => r.key === "none");
-      if (off?.kind !== "choice") throw new Error("no preset");
-      await act(async () => off.onPress());
-      await vi.waitFor(async () =>
-        expect((await host.getAccess()).devices[1]?.access).toBe("none"),
-      );
-      expect(state.page?.sections.find((s) => s.key === "preset")?.footer?.text).toContain("saved");
-      const files = rows().find((r) => r.key === "files");
-      if (files?.kind !== "button") throw new Error("no files page");
-      await act(async () => files.onPress());
-      expect(state.navigated).toContain("SettingsAccess");
-    },
-    true,
-  );
+  await open(laptop, async (host) => {
+    await vi.waitFor(() => expect(keys()).toContain("none"));
+    const off = rows().find((r) => r.key === "none");
+    if (off?.kind !== "choice") throw new Error("no preset");
+    await act(async () => off.onPress());
+    await vi.waitFor(async () => expect((await host.getAccess()).devices[1]?.access).toBe("none"));
+    expect(state.page?.sections.find((s) => s.key === "preset")?.footer?.text).toContain("saved");
+    const files = rows().find((r) => r.key === "files");
+    if (files?.kind !== "button") throw new Error("no files page");
+    await act(async () => files.onPress());
+    expect(state.navigated).toContain("SettingsAccess");
+  });
 });
 
 it("says what a Mac's own system keeps off and where to turn it on, and nothing it hasn't said", async () => {
@@ -309,18 +272,13 @@ it("says what a Mac's own system keeps off and where to turn it on, and nothing 
       await vi.waitFor(() => expect(keys()).toContain("plugins"));
       expect(detailOf("apps")).toBe(`Off · Turn it on from ${name}.`);
       expect(detailOf("files")).toBe(
-        `All files · macOS blocks some folders. Allow them from ${name}.`,
+        `1 folder · macOS blocks some folders. Allow them from ${name}.`,
       );
-      expect(detailOf("plugins")).toBe("All 4 allowed · 1 off in macOS");
     },
-    true,
     {
       permissions: {
         accessibility: "denied",
         "full-disk-access": "denied",
-        calendars: "denied",
-        contacts: "granted",
-        automation: "unknown",
       },
     },
   );

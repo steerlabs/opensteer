@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
+  pluginsSetOn,
   previewAccessChange,
   setupAccessDraft,
   type AccessChange,
@@ -15,7 +16,7 @@ import type {
 import { DeviceIdSchema, type DevicePlatform } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
-import { allowsApps, pluginsCustomized } from "../access/access-panel-model.js";
+import { allowsApps } from "../access/access-panel-model.js";
 import { AccessPanel } from "../access/access-panel.js";
 import { useAccessRead, useAccessUnread } from "../access/editor.js";
 import {
@@ -179,7 +180,7 @@ export function HomeSetupStep({
         apps={apps}
         device={device}
         disabled={saving}
-        keepsPlugins={!!read.data && pluginsCustomized(read.data, device.deviceId)}
+        keepsPlugins={!!read.data && pluginsSetOn(read.data, device.deviceId).length > 0}
         onChange={(changes: readonly AccessChange[]) => {
           setOver((prior) => prior ?? read.data ?? null);
           setEdits((prior) => [...prior, ...changes]);

@@ -543,8 +543,8 @@ describe("the command rule, generated from the table", () => {
 
   it("holds a face only the store can tell to the strictest of its faces", () => {
     const own = callers.a();
-    expect(commandRule(row("machine.access.update"), undefined, own).answer).toBe("ask");
-    expect(commandRule(row("machine.access.update"), 0, own)).toEqual({
+    expect(commandRule(row("execution.preferences.remember"), undefined, own).answer).toBe("ask");
+    expect(commandRule(row("execution.preferences.remember"), 1, own)).toEqual({
       answer: "ask",
       reason: "approval",
     });

@@ -997,24 +997,6 @@ svg.icon {
    edges; what has to be restated is focus, which several controls draw as a
    shadow-only ring, and the chosen item, which is otherwise only a fill. */
 @media (forced-colors: active) {
-  :is(
-    .settings-navigation__link.is-active,
-    .start-place[aria-selected="true"],
-    .settings-choice.is-selected,
-    .side-task.is-filled,
-    .side-tab.is-active,
-    .tab-strip__tab.is-active,
-    .browser-choice__option:has(input:checked),
-    .account-choice__option:has(input:checked),
-    .execution-menu__engine[aria-selected="true"],
-    .action-row--selected,
-    .computer-use__option--on
-  ) {
-    border-color: Highlight;
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
-  }
-
   :focus-visible {
     outline: 2px solid Highlight !important;
     outline-offset: 2px;

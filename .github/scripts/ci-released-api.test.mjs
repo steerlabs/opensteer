@@ -42,10 +42,10 @@ function fixture(t) {
   tag("desktop-v0.1.9");
   tag(ota("beta", "0.1.9"));
   tag("v0.1.9-insider");
-  const old = commit(80);
+  const old = commit(81);
   tag("desktop-v0.1.10");
   tag(buildTag("stable", "0.1.8", fingerprint));
-  const current = commit(81, 80);
+  const current = commit(82, 81);
   tag("v0.1.10-insider");
   tag(ota("beta", "0.1.10"));
   tag(buildTag("stable", "0.1.11", "b".repeat(40)));
@@ -73,7 +73,7 @@ function fixture(t) {
 
 test("uses numeric tag order, historical exact APIs and only the listed App Store fingerprint", async (t) => {
   const f = fixture(t);
-  f.commit(81, 81);
+  f.commit(82, 82);
   f.tag(f.ota("stable", "0.1.12", "b".repeat(40)));
   await checkReleasedApis(f);
   await assert.rejects(
@@ -91,7 +91,7 @@ test("checks the latest update for each unexpired TestFlight runtime across SDKs
   f.tag(`mobile-ios-build/beta/0.1.10/${older}`);
   f.tag(buildTag("beta", "0.1.20", newer));
   f.tag(f.ota("beta", "0.1.20", newer));
-  f.commit(81, 81);
+  f.commit(82, 82);
   f.tag(f.ota("beta", "0.1.19", older));
   await assert.rejects(checkReleasedApis(f), /ios-testflight.*0\.1\.19.*supported devices/);
   await assert.rejects(checkReleasedApis({ ...f, request: undefined }), /ios-testflight.*0\.1\.19/);
@@ -112,7 +112,7 @@ test("an update cannot extend the 90-day TestFlight lifetime of its binary", asy
   const f = fixture(t);
   const daysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
   const expired = "c".repeat(40);
-  const broken = f.commit(81, 81);
+  const broken = f.commit(82, 82);
   f.publish(buildTag("beta", "0.1.7", expired), broken, daysAgo(91));
   f.tag(f.ota("beta", "0.1.30", expired));
   await checkReleasedApis(f);
@@ -130,7 +130,7 @@ for (const [platform, makeUpdate] of [
   for (const track of ["beta", "stable"]) {
     test(`${platform} ${track} uses publication order when an update is rolled back`, async (t) => {
       const f = fixture(t);
-      const bad = f.commit(81, 81);
+      const bad = f.commit(82, 82);
       const publish = (version, sha, day) => {
         const tag = makeUpdate(
           track,
@@ -152,7 +152,7 @@ for (const [platform, makeUpdate] of [
 
 test("reads the App Store window from a build made with any SDK", async (t) => {
   const f = fixture(t);
-  const bad = f.commit(81, 81);
+  const bad = f.commit(82, 82);
   for (const [version, prefix] of [
     ["0.1.20", "mobile-ios-build"],
     ["0.1.21", "mobile-ios-build/sdk26"],
@@ -164,13 +164,13 @@ test("reads the App Store window from a build made with any SDK", async (t) => {
     f.git("tag", "--no-sign", `${prefix}/stable/${version}/${hash}`, f.old);
     await checkReleasedApis(live);
     f.git("tag", "--no-sign", f.ota("stable", version, hash), bad);
-    await assert.rejects(checkReleasedApis(live), /API 81–81/);
+    await assert.rejects(checkReleasedApis(live), /API 82–82/);
   }
 });
 
 test("an OTA cannot hide a broken first launch of the embedded phone app", async (t) => {
   const f = fixture(t);
-  const bad = f.commit(81, 81);
+  const bad = f.commit(82, 82);
   const hash = "c".repeat(40);
   f.git("tag", "--no-sign", buildTag("stable", "0.1.12", hash), bad);
   f.git("tag", "--no-sign", f.ota("stable", "0.1.12", hash), f.old);
@@ -185,22 +185,47 @@ test("an OTA cannot hide a broken first launch of the embedded phone app", async
   await assert.rejects(checkReleasedApis(f), /beta\/0.1.13.*supported devices/);
 });
 
+test("a published copy that stops at the retired API is named, not a failure, and never a candidate", async (t) => {
+  const f = fixture(t);
+  const retired = f.commit(80);
+  f.tag("desktop-v0.1.11");
+  f.tag("v0.1.12-insider");
+  f.tag(f.ota("stable", "0.1.12"));
+  await checkReleasedApis(f);
+  for (const surface of [
+    "desktop-stable desktop-v0.1.11",
+    "ios-app-store mobile-ios-update/stable",
+  ])
+    assert.ok(
+      f.reports.some((line) => line.startsWith(surface) && /API 80.*must update/.test(line)),
+      surface,
+    );
+  assert.throws(
+    () => checkCandidate("desktop-stable", retired, f.root),
+    /excludes supported devices on API 81/,
+  );
+  // Only the version retired by name: an older or a narrower one is still a mistake.
+  f.commit(79);
+  f.tag("desktop-v0.1.12");
+  await assert.rejects(checkReleasedApis(f), /desktop-v0.1.12.*supported devices/);
+});
+
 test("offline lint accepts a wider API window and rejects losing the supported version", async (t) => {
   const f = fixture(t);
-  f.commit(82, 80);
+  f.commit(83, 81);
   f.tag("v0.1.12-insider");
   await checkReleasedApis({ ...f, request: undefined });
-  f.commit(82, 81);
+  f.commit(83, 82);
   f.tag("v0.1.13-insider");
   await assert.rejects(
     checkReleasedApis({ ...f, request: undefined }),
-    /v0.1.13-insider.*API 81–82/,
+    /v0.1.13-insider.*API 82–83/,
   );
 });
 
 test("checks published Beta releases, skips drafts and unassociated tags, and verifies Apple independently", async (t) => {
   const f = fixture(t);
-  f.commit(81, 81);
+  f.commit(82, 82);
   f.tag("v0.1.12-insider");
   f.tag("v0.1.11-insider");
   let version = "0.1.8";
@@ -237,12 +262,12 @@ test("fails closed on missing tags or an unreadable API", async (t) => {
   await assert.rejects(checkReleasedApis(f), /Cannot read/);
 });
 
-test("a phone can miss all updates even after every live channel has learned API 81", async (t) => {
+test("a phone can miss all updates even after every live channel has learned API 82", async (t) => {
   const f = fixture(t);
   f.tag("desktop-v0.1.11");
   f.tag(f.ota("stable", "0.1.12"));
   await checkReleasedApis(f);
-  const incompatible = f.commit(81, 81);
+  const incompatible = f.commit(82, 82);
   const rollback = f.commit(67);
   for (const surface of [
     "desktop-stable",
@@ -257,11 +282,31 @@ test("a phone can miss all updates even after every live channel has learned API
     for (const sha of [incompatible, rollback])
       assert.throws(
         () => checkCandidate(surface, sha, f.root),
-        /excludes supported devices on API 80/,
+        /excludes supported devices on API 81/,
       );
   }
   assert.throws(() => checkCandidate("unknown", f.current, f.root), /Unknown release/);
   assert.throws(() => checkCandidate("ios-testflight", "main", f.root), /exact release SHA/);
+});
+
+test("a phone Beta waits for a published desktop Beta it can open", (t) => {
+  const f = fixture(t);
+  const phone = f.commit(81, 81);
+  f.commit(80);
+  f.tag("v0.1.12-insider");
+  for (const surface of ["ios-testflight", "android-beta"])
+    assert.throws(
+      () => checkCandidate(surface, phone, f.root),
+      /needs a Home at API 81, and desktop-beta v0.1.12-insider stops at 80/,
+    );
+  // The desktop itself, and what a reviewer publishes by hand, are not held.
+  for (const surface of ["desktop-beta", "desktop-stable", "ios-app-store", "android-stable"])
+    checkCandidate(surface, phone, f.root);
+  f.git("checkout", "--detach", phone);
+  f.tag("v0.1.13-insider");
+  for (const surface of ["ios-testflight", "android-beta"]) checkCandidate(surface, phone, f.root);
+  f.git("tag", "-d", ...f.git("tag", "--list", "v*-insider").split("\n"));
+  assert.throws(() => checkCandidate("ios-testflight", phone, f.root), /No published desktop-beta/);
 });
 
 test("the publish command checks the exact source even when release metadata is unavailable", (t) => {
@@ -273,7 +318,7 @@ test("the publish command checks the exact source even when release metadata is 
       [path.join(import.meta.dirname, "ci-released-api.mjs"), "--candidate", "desktop-stable", sha],
       { cwd: f.root, stdio: "pipe", encoding: "utf8" },
     );
-  const broken = f.commit(81, 81);
+  const broken = f.commit(82, 82);
   assert.match(check(f.current), /is compatible with supported devices/);
   assert.throws(() => check(broken), /excludes supported devices/);
 });
@@ -283,7 +328,7 @@ test("checks the newest Play submission by versionCode on each track", async (t)
   await checkReleasedApis(f);
   for (const track of ["beta", "stable"])
     assert.ok(f.reports.includes(`android-${track} has no recorded build or update`));
-  const bad = f.commit(81, 81);
+  const bad = f.commit(82, 82);
   for (const track of ["stable", "beta"]) {
     const tag = (version, code, sha) =>
       f.git(

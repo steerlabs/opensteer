@@ -11,13 +11,6 @@ describe("a command's input schema (AD8)", () => {
       },
     });
     expect(JSON.stringify(attach)).not.toMatch(/identityHash|expectedGeneration|idempotencyKey/u);
-    const [, edit] = commandInputSchemas("plugins.access.set");
-    expect(edit?.required).toEqual(
-      expect.arrayContaining(["accountAccess", "expectedAccountAccess"]),
-    );
-    expect(JSON.stringify(commandInputSchemas("plugins.access.set", [], true))).not.toContain(
-      "accountAccess",
-    );
   });
 
   it("never shows a value only the person types, nested ones included", () => {

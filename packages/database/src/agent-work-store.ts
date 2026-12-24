@@ -926,7 +926,8 @@ export function operationReviewForm(
     ? `\n\nThe agent's own reason (its words, not checked): ${operation.agentReason}`
     : "";
   const { untrustedTitle: suppliedTitle, ...target } = operation.target;
-  const titleLabel = target.grant.kind === "computer-app" ? "The app calls itself" : null;
+  const titleLabel =
+    target.grant.kind === "device-thing" && target.grant.app ? "The app calls itself" : null;
   const untrustedTitle = suppliedTitle
     ?.replace(/[\r\n\t\u0085\p{Zl}\p{Zp}]+/gu, " ")
     .replace(/[\p{Cc}\p{Cf}]/gu, "")
