@@ -34,7 +34,7 @@ export const PROXY_DIRECT_TOOLS: ReadonlySet<AgentToolName> = new Set([
 ]);
 
 export const DEFERRED_PROXY_GUIDE =
-  "Only core Opensteer tools are declared directly. For any other Opensteer tool named here, call `tool_search` with its name, then `tool_call({ name, arguments })`.";
+  "Only core Opensteer tools are declared directly. Call any other Opensteer tool named here with `tool_call({ name, arguments })`. `tool_search` finds tools and their schemas; a call that does not fit also returns its schema.";
 
 export function toolExposureForDriver(driverKind: string): ToolExposureMode | undefined {
   return driverKind === "antigravity" ? "deferred-proxy" : undefined;
