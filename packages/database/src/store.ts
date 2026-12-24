@@ -88,6 +88,7 @@ import {
   type Thread,
   type ThreadAccessMode,
   type ThreadExecutionBinding,
+  type TabId,
   type ThreadId,
   type TriggerId,
   type UserId,
@@ -985,6 +986,18 @@ export class OpensteerStore {
       ownerId,
       options,
     );
+  }
+  includedPageSession(
+    page: Parameters<typeof browserSessionStore.includedPageSession>[1],
+    ownerId: UserId,
+  ): Promise<BrowserSessionRecord | null> {
+    return browserSessionStore.includedPageSession(this.#database, page, ownerId);
+  }
+  pageTabProfiles(
+    ownerId: UserId,
+    tabIds: readonly TabId[],
+  ): ReturnType<typeof browserSessionStore.pageTabProfiles> {
+    return browserSessionStore.pageTabProfiles(this.#database, tabIds, ownerId);
   }
   async listBrowserSessions(
     ownerId: UserId,

@@ -105,17 +105,19 @@ export function browserAccessInitialName(suggestion: BrowserAccessSuggestion): s
   return suggestion.kind === "new" ? (suggestion.suggestedName ?? "") : "";
 }
 
-/** Whether the selection can be sent: a listed profile, or a named new one. */
+/** Whether the selection can be sent: a listed profile, or a named new one while there is room. */
 export function browserAccessGrantable(
   selection: BrowserAccessSelection | null,
   name: string,
   profiles: readonly { readonly id: string }[],
+  /** Why no new profile can be made (`profileRoomRefusal`). */
+  noRoom: string | null,
 ): boolean {
   if (selection === null) return false;
   if (selection.kind === "existing") {
     return profiles.some((profile) => profile.id === selection.profileId);
   }
-  return name.trim().length > 0;
+  return noRoom === null && name.trim().length > 0;
 }
 
 /** Starting names for a new profile: one or two plain words, never ones already taken. */

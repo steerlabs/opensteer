@@ -856,7 +856,10 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       );
     }
     await new PlaceContextService({
-      browser: { assertPagesUsable: async () => undefined },
+      browser: {
+        assertPagesIncludable: async () => undefined,
+        assertPagesUsable: async () => undefined,
+      },
       computerUse: world.computerUse,
       connections: world.connections,
       integrations: world.platform,

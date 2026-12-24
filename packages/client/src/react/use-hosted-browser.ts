@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { workspaceBrowsers } from "../host/browser-controller.js";
+import { hostedMissingWords, hostedPlaces, workspaceBrowsers } from "../host/browser-controller.js";
+import { exitOptions } from "../host/browser-exit.js";
 import type { HostClient } from "../host/client.js";
 import type { HostedBrowser } from "../host/hosted-browser.js";
 import { hostedIdentity } from "../host/hosted-browser-home.js";
 import { reportRunPlacePicture } from "../host/run-place-picture.js";
+import { useBrowserExit } from "./use-browser-exit.js";
 import { useTab } from "./use-tabs.js";
 import { useTabPreviewImage } from "./use-tab-preview.js";
 import { useHostSelector } from "./use-host-snapshot.js";
@@ -21,6 +23,33 @@ export function useHostedPage(client: HostClient, tabId: string | null) {
     void snapshot.browserPlacements;
     return workspaceBrowsers(client).forTab(tabId ?? undefined).hosted;
   });
+}
+
+/** Why this browser cannot open now, in words, while it cannot. `erased`: nothing opens it again. */
+export function useHostedMissing(client: HostClient, browser: HostedBrowser | null) {
+  const missing = useHostSelector(
+    client,
+    (snapshot) =>
+      hostedPlaces(snapshot.browserPlacements).find(
+        (place) => place.browserId === browser?.placement.browserId,
+      )?.missing ?? null,
+  );
+  return { words: missing && hostedMissingWords(missing), erased: missing === "erased" };
+}
+
+/** What a page says of its browser's connection. The setting is the main browser's. */
+export function useHostedExit(client: HostClient, browser: HostedBrowser) {
+  const view = useBrowserExit(client);
+  return view?.browserId === browser.placement.browserId
+    ? exitOptions(view, client.getSnapshot().machines)
+    : null;
+}
+
+/** Whether other cloud browsers go out another way than the main one, whose setting this is. */
+export function useOtherCloudBrowsers(client: HostClient) {
+  return useHostSelector(client, (snapshot) =>
+    snapshot.browserPlacements.some((placement) => !!placement.hostedOthers?.length),
+  );
 }
 
 export function useHostedState(browser: HostedBrowser) {

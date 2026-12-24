@@ -65,7 +65,7 @@ export function hostServerTestDependencies(
     placeContext: {
       assertIncludable: async (input) => {
         const pages = input.parts.filter((part) => part.type === "browser-page");
-        if (pages.length) await overrides.browser!.assertPagesUsable({ ...input, pages });
+        if (pages.length) await overrides.browser!.assertPagesIncludable({ ...input, pages });
         if (input.parts.some((part) => part.type === "computer-app" || part.type === "phone"))
           throw new Error("This fixture needs a native place boundary");
       },

@@ -33,6 +33,9 @@ export function exitSwitch(machine: MachineSummary, view: BrowserExitView | unde
   };
 }
 
+/** Said beside the main browser's choice of a computer, while there are other cloud browsers. */
+export const otherBrowsersExitWords = "Your other cloud browsers use the managed connection.";
+
 export function exitOptions(saved: BrowserExitView, machines: HostSnapshot["machines"]) {
   const view = currentBrowserExit(saved, Date.now());
   const name = (id: string) => machines.find((m) => m.id === id)?.name ?? "Your computer";

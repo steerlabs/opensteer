@@ -78,6 +78,7 @@ import {
   UserIdSchema,
   utf8ByteLength,
   type EnvironmentId,
+  type Run,
 } from "@opensteer/core";
 import { ComputerAppPlatformSchema } from "@opensteer/integration-core/computer-app";
 import { TriggerExecutionOutputSchema, TriggerScriptEventSchema } from "@opensteer/triggers/models";
@@ -570,6 +571,17 @@ export const PendingAgentEventV2Schema = z
 export type PendingAgentEventV2 = z.infer<typeof PendingAgentEventV2Schema>;
 
 export type PendingAgentEvent = z.infer<typeof PendingAgentEventSchema>;
+
+/**
+ * Whether the Host records an event of a Run in this status. A Run that has not started can
+ * start, end, or say how full its engine's session is; everything else needs a started Run.
+ */
+export function runTakesEvent(status: Run["status"], type: PendingAgentEvent["type"]): boolean {
+  if (type === "run.started") return status === "starting";
+  if (type === "run.failed" || type === "run.interrupted" || type === "run.context-measured")
+    return status === "starting" || status === "running" || status === "waiting";
+  return status === "running" || status === "waiting";
+}
 
 /**
  * Who an account of an engine talks to. A source is the provider an account

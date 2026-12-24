@@ -69,7 +69,13 @@ import {
   type TabTransaction,
   type TabWrite,
 } from "@opensteer/database";
-import type { PageBinding, TabOpenedBy, TabTarget } from "@opensteer/core";
+import type {
+  BrowserPageContentPart,
+  PageBinding,
+  PlaceContentPart,
+  TabOpenedBy,
+  TabTarget,
+} from "@opensteer/core";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import {
   keyedStreamHardCapBytes,
@@ -142,6 +148,7 @@ import {
   BrowserRequestOutcomeSchema,
   isExtensionUrl,
   normalizePageOpenUrl,
+  noBrowserSessionId,
   OpensteerError,
   raisedBeforeEffect,
   agentGrantAllows,
@@ -300,6 +307,11 @@ function openerOwner(opener: BrowserSessionOpenerRecord | null | undefined): Wor
   if (opener?.kind === "task") return { kind: "task", threadId: opener.threadId };
   if (opener?.kind === "agent") return { kind: "agent", connectionId: opener.connectionId };
   return null;
+}
+
+/** What a refusal calls a page a message includes. */
+function pageLabel(page: BrowserPageContentPart): string {
+  return page.title || browserPageSite(page.url) || "this page";
 }
 
 /** Whether a browser was opened for this work. */
@@ -570,7 +582,10 @@ type BrowserAdmissionRepository = Pick<
 
 export interface BrowserSessionRepository extends Pick<
   OpensteerStore,
-  "ensureEngineSignInProfile" | "seedPersonalBrowserProfile"
+  | "ensureEngineSignInProfile"
+  | "includedPageSession"
+  | "pageTabProfiles"
+  | "seedPersonalBrowserProfile"
 > {
   readonly database?: TabDatabase;
   recordRunTabPlace(input: {
@@ -1839,42 +1854,82 @@ export class BrowserService {
    * conversation's agent could not use — the same rule its CDP connection
    * meets, so a page is never credited to a conversation whose agent is
    * refused it. The page itself is never read: a reference may outlive it.
+   *
+   * A page named by its tab alone is only its title and address: it is credited
+   * to no one, and opening it is checked when an agent does. The person's own
+   * tasks may be told of any; a connected agent's, only of one in a browser
+   * profile it is given.
    */
-  async assertPagesUsable(
+  async assertPagesIncludable(
     input: {
       readonly ownerId: UserId;
-      readonly threadId?: ThreadId;
-      readonly pages: readonly {
-        readonly sessionId: BrowserSessionId;
-        readonly title: string;
-        readonly url: string;
-      }[];
+      readonly threadId: ThreadId;
+      readonly pages: readonly BrowserPageContentPart[];
     },
+    /** The one that creates the task with its first message, which alone sees the task yet. */
     transaction?: TabTransaction,
   ): Promise<void> {
     const repository = transaction ? new OpensteerStore(transaction) : this.#repository;
+    const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
+    const refuse = (page: BrowserPageContentPart, why: string) => {
+      throw new OpensteerError({
+        code: "forbidden",
+        message: `This message includes the browser page "${pageLabel(page)}", which ${why}. Remove the page and send the message again.`,
+      });
+    };
+    const named: BrowserPageContentPart[] = [];
     for (const page of input.pages) {
-      const label = page.title || browserPageSite(page.url) || "this page";
-      const record = await repository.getBrowserSessionForOwner(page.sessionId, input.ownerId);
-      if (!record) {
+      if (page.sessionId === noBrowserSessionId) {
+        named.push(page);
+        continue;
+      }
+      const session = await repository.getBrowserSessionForOwner(page.sessionId, input.ownerId);
+      if (!session) return refuse(page, "you can no longer see");
+      await this.agentMayAccessSession(agent, session, repository);
+    }
+    if (named.length === 0) return;
+    const authority = await repository.resolveResourceAccess?.({
+      ownerUserId: agent.ownerId,
+      agentBindingId: agent.agentBindingId,
+      explicitAccess: "read-write",
+    });
+    const grant = authority?.execution.agentConnection?.grant;
+    if (!grant) return;
+    const profiles = await repository.pageTabProfiles(
+      input.ownerId,
+      named.map(({ tabId }) => tabId),
+    );
+    for (const page of named) {
+      const profileId = profiles.get(page.tabId);
+      if (!profileId || !agentGrantAllows(grant, { kind: "browser-profile", profileId }, "read"))
+        return refuse(page, "this task's agent is not given");
+    }
+  }
+
+  /**
+   * What an agent that forwards a page to a task must prove: the task may use the browser the page
+   * is open in. Every refusal is the same one, so none tells whether there is such a tab, or that
+   * its computer is asleep.
+   */
+  async assertPagesUsable(input: {
+    readonly ownerId: UserId;
+    readonly threadId: ThreadId;
+    readonly pages: readonly BrowserPageContentPart[];
+  }): Promise<void> {
+    const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
+    for (const page of input.pages) {
+      const session = await this.#repository.includedPageSession(page, input.ownerId);
+      const usable =
+        session !== null &&
+        (await this.agentMayAccessSession(agent, session).catch((error: unknown) => {
+          if (standardCdpAuthorityRefused(error)) return false;
+          throw error;
+        }));
+      if (!usable)
         throw new OpensteerError({
           code: "forbidden",
-          message: `This message includes the browser page "${label}", which you can no longer see. Remove the page and send the message again.`,
+          message: `The page "${pageLabel(page)}" is not open in a browser this task can use. Put its address in the message instead.`,
         });
-      }
-      if (
-        input.threadId &&
-        !(await this.agentMayAccessSession(
-          { ...input, ...(input.threadId ? { agentBindingId: `thread:${input.threadId}` } : {}) },
-          record,
-          repository,
-        ))
-      ) {
-        throw new OpensteerError({
-          code: "forbidden",
-          message: `This message includes the browser page "${label}" from a browser this person can't use. Remove the page, or send it from a conversation in that person's tasks.`,
-        });
-      }
     }
   }
 
@@ -3241,31 +3296,39 @@ export class BrowserService {
       throw new OpensteerError({ code: "not_found", message: "Self runtime unavailable" });
     return this.#repository.requireDeviceSelfRunnerId(deviceId);
   }
-  async readablePlaces<
-    T extends {
-      readonly threadId: ThreadId;
-      readonly place: import("@opensteer/core").PlaceIdentity;
-    },
-  >(ownerId: UserId, references: readonly T[]): Promise<T[]> {
+  /** The places in messages this person may be shown: in their tasks, and still theirs. */
+  async readablePlaces<T extends { readonly threadId: ThreadId; readonly part: PlaceContentPart }>(
+    ownerId: UserId,
+    references: readonly T[],
+  ): Promise<T[]> {
     if (references.length === 0) return [];
-    const [threads, sessions, owners] = await Promise.all([
+    const pages = references.flatMap(({ part }) => (part.type === "browser-page" ? [part] : []));
+    const [threads, sessions, tabs, owners] = await Promise.all([
       this.#repository.authorizedPlaceThreadIds?.(
         ownerId,
         references.map(({ threadId }) => threadId),
       ) ?? [],
-      this.#repository.listBrowserSessions(ownerId),
+      pages.some((page) => page.sessionId !== noBrowserSessionId)
+        ? this.#repository.listBrowserSessions(ownerId)
+        : [],
+      this.#repository.pageTabProfiles(
+        ownerId,
+        pages.flatMap((page) => (page.sessionId === noBrowserSessionId ? [page.tabId] : [])),
+      ),
       this.#repository.effectiveDeviceOwners?.(
-        references.flatMap(({ place }) => (place.kind === "browser" ? [] : [place.machineId])),
+        references.flatMap(({ part }) => (part.type === "browser-page" ? [] : [part.machineId])),
       ) ?? new Map<DeviceId, { readonly effectiveOwner: UserId | null }>(),
     ]);
     const visibleThreads = new Set(threads);
     const visibleSessions = new Set(sessions.map(({ id }) => id));
     return references.filter(
-      ({ threadId, place }) =>
+      ({ threadId, part }) =>
         visibleThreads.has(threadId) &&
-        (place.kind === "browser"
-          ? visibleSessions.has(place.sessionId)
-          : owners.get(place.machineId)?.effectiveOwner === ownerId),
+        (part.type === "browser-page"
+          ? part.sessionId === noBrowserSessionId
+            ? tabs.has(part.tabId)
+            : visibleSessions.has(part.sessionId)
+          : owners.get(part.machineId)?.effectiveOwner === ownerId),
     );
   }
 

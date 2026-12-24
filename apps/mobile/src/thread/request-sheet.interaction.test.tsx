@@ -931,6 +931,37 @@ describe("RequestSheetContent browser profile requests", () => {
   });
 });
 
+it("creates no profile for the agent where there is no room", async () => {
+  const request = {
+    ...requestBase(),
+    kind: "browser.access",
+    payload: {
+      kind: "browser.access",
+      reason: "Sign in",
+      suggestion: { kind: "new", suggestedName: "Work" },
+    },
+    presentation: {
+      detail: "Sign in",
+      kind: "external",
+      subject: { id: "bpr_00000000-0000-4000-8000-000000000001", kind: "browserProfile" },
+      title: "Browser profile",
+    },
+  } as Request;
+  const dispatch = vi.fn(async () => ({ type: "request.respond" }));
+  const profileId = "bpr_00000000-0000-4000-8000-000000000001";
+  await render(surface(request), dispatch, {
+    snapshot: {
+      browserProfiles: [{ id: profileId, name: "Personal" }],
+      browserProfileHomes: ["cloud"],
+      browserPlacements: [
+        { runnerId: "cloud", hosted: { browserId: "main", computerId: "cloud", profileId } },
+      ],
+    },
+  });
+  expect(text()).toContain("This Cloud Computer has room for one browser profile.");
+  expect(button("Create and allow").disabled).toBe(true);
+});
+
 describe("RequestSheetContent external requests", () => {
   it("sends the person to the Mac for a permission, and opens nothing there", async () => {
     const request = permissionRequest();

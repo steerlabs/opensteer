@@ -578,6 +578,7 @@ export const BrowserPageContentPartSchema = z.object({
   auto: z.boolean().optional(),
   /** The exact document the page showed when it was included. */
   documentId: z.string().min(1).max(255).optional(),
+  /** The session the page was seen in, or `noBrowserSessionId`: the tab alone names the page. */
   sessionId: BrowserSessionIdSchema,
   tabId: BrowserSurfaceIdSchema,
   title: z.string().max(256),

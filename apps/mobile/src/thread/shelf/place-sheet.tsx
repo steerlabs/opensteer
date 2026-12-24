@@ -1,6 +1,6 @@
 import { displayHost, pickablePlaces, placeItemKey } from "@opensteer/client/composer-shelf";
 import type { HostClient, PlaceItem } from "@opensteer/client/host";
-import { usePlaceList } from "@opensteer/client/react";
+import { useListedPlaces } from "@opensteer/client/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -24,8 +24,7 @@ export function PlaceSheet(props: {
   readonly places: DraftPlaces;
 }): ReactNode {
   const { places } = props;
-  const all = usePlaceList(places.hostClient);
-  const listed = useMemo(() => pickablePlaces(all, ""), [all]);
+  const listed = useListedPlaces(places.hostClient);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(
     () =>

@@ -102,8 +102,6 @@ import {
   compareSequence,
   ThreadIdSchema,
   MessageIdSchema,
-  type PlaceContentPart,
-  type PlaceIdentity,
   type DeploymentId,
   type DeviceId,
   type EnvironmentId,
@@ -122,7 +120,6 @@ import {
 } from "@opensteer/database";
 import { MANAGED_MEMORY_WAKE_SKIPPED, TriggerScriptEventSchema } from "@opensteer/triggers";
 import type { CommandService } from "@opensteer/orchestration";
-import { computerAppIdentityKey } from "@opensteer/protocol";
 
 import type { BrowserService } from "../../browser/browser-service.js";
 import type { BrowserSourceService } from "../../browser/browser-source-service.js";
@@ -409,7 +406,7 @@ export class ProductToolHandlers {
     const parts = messages.flatMap((message) =>
       message.content
         .filter(isPlaceContentPart)
-        .map((part) => ({ threadId: message.threadId, part, place: placeOfPart(part) })),
+        .map((part) => ({ threadId: message.threadId, part })),
     );
     if (parts.length === 0) return messages;
     const [capabilities, readable] = await Promise.all([
@@ -2693,13 +2690,6 @@ export class ProductToolHandlers {
 
     return thread;
   }
-}
-function placeOfPart(part: PlaceContentPart): PlaceIdentity {
-  if (part.type === "browser-page")
-    return { kind: "browser", sessionId: part.sessionId, surfaceId: part.tabId };
-  if (part.type === "computer-app")
-    return { kind: "app", machineId: part.machineId, appKey: computerAppIdentityKey(part.app) };
-  return { kind: "phone", machineId: part.machineId, display: part.display };
 }
 function forbidden(message: string, next?: string): OpensteerError {
   return refused("forbidden", message, next);

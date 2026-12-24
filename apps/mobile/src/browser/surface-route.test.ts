@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TabIdSchema } from "@opensteer/core";
+import { noBrowserSessionId, TabIdSchema } from "@opensteer/core";
 import { pageSite, paramsTabId, tabRoute, viewedPage } from "./surface-route.js";
 describe("pageSite", () => {
   it("names a site as a person says it, without its www", () => {
@@ -10,12 +10,15 @@ describe("pageSite", () => {
 });
 
 describe("viewedPage", () => {
-  const session = { id: "bsn_00000000-0000-4000-8000-000000000001" };
   const tab = { active: true, id: "page-1", title: "Example", url: "https://example.com/" };
 
-  it("includes a page the person can see, and not one that failed to load", () => {
-    expect(viewedPage(session, tab as never)).toMatchObject({ url: "https://example.com/" });
-    expect(viewedPage(session, { ...tab, navigationFailed: true } as never)).toBeNull();
+  it("names a page the person can see by its tab, and not one that failed to load", () => {
+    expect(viewedPage(tab as never)).toMatchObject({
+      sessionId: noBrowserSessionId,
+      tabId: "page-1",
+      url: "https://example.com/",
+    });
+    expect(viewedPage({ ...tab, navigationFailed: true } as never)).toBeNull();
   });
 });
 

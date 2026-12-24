@@ -1768,6 +1768,9 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       await world.allowPhone("read");
       const places = new PlaceContextService({
         browser: {
+          assertPagesIncludable: async () => {
+            throw new Error("Unexpected browser reference");
+          },
           assertPagesUsable: async () => {
             throw new Error("Unexpected browser reference");
           },

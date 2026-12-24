@@ -1,4 +1,9 @@
-import { cleanPageTitle, pickablePlaces, recentPlaces } from "@opensteer/client/composer-shelf";
+import {
+  cleanPageTitle,
+  isListable,
+  pickablePlaces,
+  recentPlaces,
+} from "@opensteer/client/composer-shelf";
 import {
   placeList,
   sameItems,
@@ -18,7 +23,8 @@ import type { ReferenceRow, ReferenceSection } from "../../ui/composer-reference
 import type { DraftPlaces } from "./use-composer-shelf.js";
 
 const noPlaces: readonly PlaceItem[] = [];
-const selectRecent = (snapshot: HostSnapshot) => recentPlaces(placeList(snapshot));
+const selectRecent = (snapshot: HostSnapshot) =>
+  recentPlaces(placeList(snapshot).filter(isListable));
 
 /**
  * The bar's `+` menu. The system draws a menu from choices it already has, so this one follows the

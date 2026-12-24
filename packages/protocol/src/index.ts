@@ -2,6 +2,7 @@ export * from "./assets.js";
 export * from "./attachments.js";
 export * from "./run-plans.js";
 export * from "./browser.js";
+export * from "./hosted-tab.js";
 export * from "./places.js";
 export * from "./browser-sources.js";
 export * from "./password-sign-in.js";
