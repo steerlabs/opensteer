@@ -6,6 +6,7 @@ import type { UserId } from "@opensteer/core";
 import { displayFirstFrameTimeoutMs } from "@opensteer/protocol";
 import { displayMaxMaxLongSide, displayMinMaxLongSide } from "@opensteer/protocol/display-stream";
 import {
+  ViewerStreamPacer,
   MediaCodec,
   MediaFrameFlags,
   MediaPosterMime,
@@ -1360,6 +1361,36 @@ describe("MediaHub + registerMediaRoutes", () => {
     if (record.type !== MediaRecordType.OPEN) throw new Error("Missing OPEN");
     return record.stream;
   }
+
+  it("starts at the current view size on wake and reconnect", async () => {
+    const h = await createHarness({ tabState: "asleep" });
+    const v = controlledViewer(h.hub);
+    const stream = await subscribeControlled(v, "wake-size", "control", 640);
+    h.hub.notifyTargetAwake("bsn_1", "wake-size");
+    const wake = h.starts.at(-1)?.maxLongSide;
+    h.producer.detach();
+    v.send(encodeRateRecord({ stream, maxLongSide: 480, maxFps: 60, maxBitrateBps: 0 }));
+    h.hub.attachLocalProducer("runner-1:browser", { send: () => {}, close: () => {} });
+    expect([wake, h.starts.at(-1)?.maxLongSide]).toEqual([640, 480]);
+  });
+
+  it("backs off an overdue pacer deadline that a sweep cannot clear", async () => {
+    const h = await createHarness();
+    const v = controlledViewer(h.hub);
+    const stream = await subscribeControlled(v, "overdue");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const deadline = vi.spyOn(ViewerStreamPacer.prototype, "nextSweepAt").mockReturnValue(0);
+    try {
+      const sweep = vi.spyOn(h.hub, "sweep");
+      h.ingest(frame(stream, 1, 1, { key: true }));
+      vi.advanceTimersByTime(100);
+      expect(sweep).toHaveBeenCalledOnce();
+    } finally {
+      deadline.mockRestore();
+      h.hub.close();
+      vi.useRealTimers();
+    }
+  });
 
   it("matches the 100 ms sweep through randomized picture, dialog and sleep transitions", async () => {
     const old = await createHarness({ handlers: { now: () => Date.now() } });

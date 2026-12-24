@@ -448,6 +448,7 @@ export class MediaHub {
   #nextViewerId = 1;
   #timer: NodeJS.Timeout | null = null;
   #timerAt = Infinity;
+  #sweeping = false;
   #closed = false;
 
   constructor(options: MediaHubOptions) {
@@ -1009,6 +1010,16 @@ export class MediaHub {
 
   /** Deadline sweep (also directly callable in fake-clock tests). */
   sweep(): void {
+    this.#sweeping = true;
+    try {
+      this.#sweepDue();
+    } finally {
+      this.#sweeping = false;
+      this.#armSweep(true);
+    }
+  }
+
+  #sweepDue(): void {
     const now = this.#now();
     for (const stream of Array.from(this.#streamsByHandle.values())) {
       if (stream.warmExpiresAtMs !== null && now >= stream.warmExpiresAtMs) {
@@ -1065,7 +1076,6 @@ export class MediaHub {
       }
       this.#reconcileRate(stream, now);
     }
-    this.#armSweep();
   }
 
   close(): void {
@@ -1700,9 +1710,13 @@ export class MediaHub {
     stream.pictureOwedSinceMs = now;
     stream.firstPictureDeadlineMs =
       auth.firstPictureTimeoutMs !== undefined ? now + auth.firstPictureTimeoutMs : null;
+    this.#startAtViewerRate(stream, now);
+  }
+
+  #startAtViewerRate(stream: MediaStreamEntry, now: number): void {
+    // The view can change while a tab sleeps or its producer is disconnected.
     stream.maxBitrateBps = this.#targetBitrate(stream);
-    const initialView = this.#targetLongSide(stream);
-    stream.maxLongSide = this.#rateLongSide(stream, initialView, now);
+    stream.maxLongSide = this.#rateLongSide(stream, this.#targetLongSide(stream), now);
     this.#startProducer(stream);
   }
 
@@ -1839,7 +1853,7 @@ export class MediaHub {
     stream.producerStarted = true;
     for (const sub of stream.subscribers) sub.pacer.resetInFlight();
     this.#broadcast(stream, this.#stateRecord(stream));
-    this.#startProducer(stream);
+    this.#startAtViewerRate(stream, now);
   }
 
   #enterProducerGrace(producerId: string, reason: string): void {
@@ -2358,8 +2372,8 @@ export class MediaHub {
 
   // Recompute after producer attach/loss/records, subscription changes, viewer records,
   // pong/input, sleep/wake/dialog and sweep. A single link estimate can affect several streams.
-  #armSweep(): void {
-    if (this.#closed) return;
+  #armSweep(afterSweep = false): void {
+    if (this.#closed || this.#sweeping) return;
     const now = this.#now();
     let at = Infinity;
     for (const stream of this.#streamsByHandle.values()) {
@@ -2410,13 +2424,15 @@ export class MediaHub {
     this.#timerAt = at;
     this.#timer = null;
     if (at === Infinity) return;
+    // A condition that survived its own sweep must not turn into a 1 ms retry loop.
+    const delay = Math.ceil(at - now);
     this.#timer = setTimeout(
       () => {
         this.#timer = null;
         this.#timerAt = Infinity;
         this.sweep();
       },
-      Math.max(1, Math.ceil(at - now)),
+      delay <= 0 ? (afterSweep ? 100 : 1) : Math.min(delay, 2_147_483_647),
     );
     this.#timer.unref();
   }
