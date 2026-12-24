@@ -302,12 +302,13 @@ export class HostedBrowser {
     this.frame.signOut();
   }
   cancel() {
-    const reason =
-      this.#state.phase === "capacity"
-        ? new Error("No room for your browser right now. Try again later.")
-        : unavailable();
-    for (const pending of this.#pending.values()) pending.reject(reason);
+    for (const pending of this.#pending.values()) pending.reject(this.refusal());
     for (const reload of this.#reloads) reload();
+  }
+  private refusal() {
+    return this.#state.phase === "capacity"
+      ? new Error("No room for your browser right now. Try again later.")
+      : unavailable();
   }
   id(id: string) {
     return hostedTabId(this.placement.browserId, id);
@@ -899,7 +900,7 @@ export class HostedBrowser {
           clearTimeout(timer);
           this.#reloads.delete(giveUp);
           if (ok) resolve();
-          else reject(unavailable());
+          else reject(this.refusal());
         };
         const giveUp = () => finish(false);
         this.#reloads.add(giveUp);

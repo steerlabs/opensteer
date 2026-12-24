@@ -2069,6 +2069,19 @@ it("does not keep others waiting for a browser that has no room", async () => {
   expect((await next).tabId).toBe(second.id("two"));
 });
 
+it("says why to a hidden page's reload that steps aside for want of room", async () => {
+  const { workspace, browser, work, targetOf, mount, open } = twoClouds();
+  open.mockResolvedValueOnce({ waiting: "full" });
+  const lost = expect(browser.reload(browser.id("one"))).rejects.toThrow(
+    "No room for your browser right now. Try again later.",
+  );
+  await mount(browser).show();
+  const next = workspace.forTarget(targetOf(work.profileId)).openTab(targetOf(work.profileId));
+  await lost;
+  workspace.forTab("hbt::x-work:one").hosted!.cancel();
+  await expect(next).rejects.toThrow("unavailable");
+});
+
 it("gives up a hidden page's reload when its browser waits for the person", async () => {
   const { workspace, browser, work, targetOf, mount, open } = twoClouds();
   const second = workspace.forTab("hbt::x-work:one").hosted!;
