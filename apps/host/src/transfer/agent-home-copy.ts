@@ -47,6 +47,7 @@ export function agentHomeCopy(input: {
   let progress: CopyProgress = {
     caughtUp: false,
     completed: null,
+    looks: 0,
     sentBytes: 0,
     totalBytes: null,
   };

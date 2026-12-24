@@ -311,6 +311,7 @@ export async function exportDeployment(
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
       outputPath: dumpPath,
+      signal: reading.signal,
     });
     const spool = join(work, "spool");
     await mkdir(spool, { mode: 0o700 });

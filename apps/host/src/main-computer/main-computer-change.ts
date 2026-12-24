@@ -68,7 +68,7 @@ export interface MainComputerChangePorts {
   /** The files that travel before the Home seals (`move-copies.ts`); absent, all go in the archive. */
   readonly copies?: Pick<
     MoveCopies,
-    "agentHome" | "asked" | "caughtUp" | "completed" | "fraction" | "reach"
+    "agentHome" | "asked" | "begin" | "caughtUp" | "completed" | "fraction" | "reach"
   >;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
@@ -600,9 +600,20 @@ export class MainComputerChange {
         const writing = new AbortController();
         const stopWriting = () => writing.abort(signal.reason);
         signal.addEventListener("abort", stopWriting, { once: true });
-        // The last of the copies and the database travel side by side.
+        // The last of the copies and the database travel side by side. If the copies take too long,
+        // everybody goes on working at once: the database is not waited for either.
+        let tooLong = false;
         const copied = change.copied ? this.#untilCompleted(writing.signal) : Promise.resolve(true);
-        copied.catch(() => undefined);
+        copied.then(
+          (completed) => {
+            tooLong = !completed;
+            if (tooLong) writing.abort(new Error("The last of the files took too long"));
+          },
+          () => undefined,
+        );
+        // Written down first: a restart in between unseals, and never writes unsealed.
+        const goOn = () =>
+          this.#transition(change, { step: "copying", fraction: 0, writeAttempts: 0 });
         try {
           written = await this.#ports.archive.write({
             transferId: change.transferId!,
@@ -620,14 +631,11 @@ export class MainComputerChange {
             },
             signal: writing.signal,
           });
-          if (!(await copied)) {
-            // Written down first: a restart in between unseals, and never writes unsealed.
-            await this.#transition(change, { step: "copying", fraction: 0, writeAttempts: 0 });
-            return;
-          }
+          if (!(await copied)) return await goOn();
         } catch (error) {
           writing.abort(error);
           if (signal.aborted) throw error;
+          if (tooLong) return await goOn();
           const failure =
             writeFailureLasts(error) ??
             (attempts >= writeAttemptsBeforeEnding ? ("write-failed" as const) : null);
@@ -694,6 +702,7 @@ export class MainComputerChange {
    */
   async #untilCopied(change: StoredChange, signal: AbortSignal): Promise<boolean> {
     const copies = this.#ports.copies!;
+    copies.begin();
     const since = this.#now();
     const late = () =>
       change.target.kind === "cloud-computer" && this.#now() - since > firstPartsAskedMs;

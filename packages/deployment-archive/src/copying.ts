@@ -258,6 +258,11 @@ export class TreeCopySender {
     );
   }
 
+  /** The looks that reached the end. */
+  get looks(): number {
+    return this.#looks;
+  }
+
   /** The bytes of the files the target has, or will have once the parts already made arrive. */
   get sentBytes(): number {
     return this.#sentBytes;
@@ -1039,6 +1044,8 @@ export async function treesBytes(trees: TreeCopySenderOptions["trees"]): Promise
 /** How far a copy is, as its source knows it. */
 export interface CopyProgress {
   readonly caughtUp: boolean;
+  /** How often everything was looked over to the end, since this source was opened. */
+  readonly looks: number;
   /** The seal the target has everything under. */
   readonly completed: string | null;
   readonly sentBytes: number;
@@ -1076,8 +1083,8 @@ export class ServedCopy {
   }
 
   get progress(): CopyProgress {
-    const { caughtUp, completed, sentBytes } = this.#sender;
-    return { caughtUp, completed, sentBytes, totalBytes: this.#totalBytes };
+    const { caughtUp, completed, looks, sentBytes } = this.#sender;
+    return { caughtUp, completed, looks, sentBytes, totalBytes: this.#totalBytes };
   }
 
   async next(

@@ -9,7 +9,7 @@ import { agentHomeCopy } from "./agent-home-copy.js";
 
 const position = { part: 0, chain: "0".repeat(64) };
 const digest = "d".repeat(64);
-const progress = { caughtUp: false, completed: null, sentBytes: 0, totalBytes: null };
+const progress = { caughtUp: false, completed: null, looks: 0, sentBytes: 0, totalBytes: null };
 
 /** A copy whose computer has one part, `bytes`, and sends of it what it is asked for. */
 function copyOf(bytes: Buffer, body = (piece: Buffer): Readable => Readable.from([piece])) {

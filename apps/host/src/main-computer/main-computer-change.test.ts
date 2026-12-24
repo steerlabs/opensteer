@@ -23,6 +23,7 @@ import {
   type MainComputerChangePorts,
 } from "./main-computer-change.js";
 import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
+import { MoveCopies } from "./move-copies.js";
 
 const computer = {
   id: "desk",
@@ -165,6 +166,7 @@ describe("a move whose files travel first", () => {
     caughtUp: false,
     done: null as string | null,
     fraction: null as number | null,
+    begin: () => undefined,
     reach: async () => true,
     completed(seal: string) {
       return this.done === "always" || this.done === seal;
@@ -237,6 +239,82 @@ describe("a move whose files travel first", () => {
     copies.caughtUp = true;
     await change.idle();
     expect(recorded(state).step).toBe("waiting");
+  });
+
+  it("ends the pause the moment the last files take too long, however long the database still takes", async () => {
+    const copies = fakeCopies();
+    copies.caughtUp = true;
+    const errors: unknown[] = [];
+    // A dump that would go on for hours: it ends only when it is told to.
+    const ended = vi.fn();
+    const { change, state, ports, advance } = await harness({
+      copies,
+      write: (signal) =>
+        new Promise((_resolve, reject) =>
+          signal!.addEventListener("abort", () => {
+            ended();
+            reject(signal!.reason as Error);
+          }),
+        ),
+    });
+    Object.assign(ports, { onError: (error: unknown) => errors.push(error) });
+    await change.start(cloud);
+    for (let pause = 1; pause <= 6; pause += 1) {
+      copies.caughtUp = true;
+      await vi.waitFor(() => expect(recorded(state).step).toBe("backing-up"));
+      copies.caughtUp = false;
+      advance(5 * 60_000 + 1);
+      await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+      expect(ended).toHaveBeenCalledTimes(pause);
+      await vi.waitFor(() => expect(state.row!.sealedAt).toBeNull());
+    }
+    // Not a failure: more of them than an archive may fail to be written end nothing.
+    expect(errors).toEqual([]);
+    expect(state.row!.change).toMatchObject({ step: "copying", writeAttempts: 0 });
+    change.close();
+  });
+
+  it("pauses nobody again until a target that went silent has asked and everything was looked over", async () => {
+    const progress = { caughtUp: true, completed: null, sentBytes: 1, totalBytes: 1, looks: 1 };
+    const sources = { host: { ...progress }, "agent-home": { ...progress } };
+    const copies = new MoveCopies({
+      open: async (_offer, name) => ({
+        progress: sources[name],
+        next: async () => ({ kind: "unchanged" }),
+        close: async () => undefined,
+      }),
+      reach: async () => true,
+      agentHome: async () => "/Users/me/Opensteer",
+    });
+    const { change, state, steps, advance } = await harness({ copies });
+    const ask = (name: "host" | "agent-home") =>
+      copies.next(offeredMoveCopies(state.row, "trf_1")!, name, { part: 0, chain: "0".repeat(64) });
+    const seals = () => steps.filter((step) => step === "seal:trf_1").length;
+    /** Long enough for the move to look many times. */
+    const meanwhile = async () => {
+      for (let turn = 0; turn < 50; turn += 1) await new Promise((next) => setImmediate(next));
+    };
+    await change.start(cloud);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    await Promise.all([ask("host"), ask("agent-home")]);
+    await vi.waitFor(() => expect(seals()).toBe(1));
+
+    // Both lines drop now: neither asks under the seal, and the pause ends.
+    advance(5 * 60_000 + 1);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    await meanwhile();
+    expect(seals()).toBe(1);
+    // One is back; its files were not looked over since, and the other is still away.
+    await ask("host");
+    await meanwhile();
+    expect(seals()).toBe(1);
+    sources.host.looks = 2;
+    await ask("agent-home");
+    await meanwhile();
+    expect(seals()).toBe(1);
+    sources["agent-home"].looks = 2;
+    await vi.waitFor(() => expect(seals()).toBe(2));
+    change.close();
   });
 
   it("carries everything after all when a target is gone after a pause that took too long", async () => {

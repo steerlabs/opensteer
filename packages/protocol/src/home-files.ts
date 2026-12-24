@@ -388,6 +388,7 @@ export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
     progress: z.strictObject({
       caughtUp: z.boolean(),
       completed: z.string().max(64).nullable(),
+      looks: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
       sentBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
       totalBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
     }),

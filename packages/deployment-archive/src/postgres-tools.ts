@@ -56,8 +56,9 @@ function run(
   tool: "pg_dump" | "pg_restore",
   args: readonly string[],
   connection: PostgresConnection,
-  io: { readonly outputPath?: string; readonly settings?: string },
+  io: { readonly outputPath?: string; readonly settings?: string; readonly signal?: AbortSignal },
 ): Promise<void> {
+  io.signal?.throwIfAborted();
   // The password reaches the tool by environment only; nothing else of ours goes with it.
   const environment: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? "",
@@ -82,7 +83,13 @@ function run(
   });
   const transfers: Promise<void>[] = [];
   if (io.outputPath)
-    transfers.push(pipeline(child.stdout!, createWriteStream(io.outputPath, { flags: "wx" })));
+    transfers.push(
+      pipeline(
+        child.stdout!,
+        createWriteStream(io.outputPath, { flags: "wx" }),
+        io.signal ? { signal: io.signal } : {},
+      ),
+    );
   return Promise.all([exited, ...transfers]).then(
     ([code]) => {
       if (code !== 0) throw new PostgresToolError(tool, code, stderr);
@@ -90,6 +97,7 @@ function run(
     async (error: unknown) => {
       child.kill("SIGTERM");
       const code = await exited.catch(() => null);
+      io.signal?.throwIfAborted();
       // The tool's own words say more than a broken pipe does.
       if (code !== 0 && stderr) throw new PostgresToolError(tool, code, stderr);
       throw error;
@@ -106,6 +114,8 @@ export function dumpDatabase(input: {
   readonly binDirectory: string;
   readonly connection: PostgresConnection;
   readonly outputPath: string;
+  /** Ends it at once; what is written until then is of no use. */
+  readonly signal?: AbortSignal;
 }): Promise<void> {
   return run(
     input.binDirectory,
@@ -121,7 +131,7 @@ export function dumpDatabase(input: {
       "--no-privileges",
     ],
     input.connection,
-    { outputPath: input.outputPath },
+    { outputPath: input.outputPath, ...(input.signal ? { signal: input.signal } : {}) },
   );
 }
 

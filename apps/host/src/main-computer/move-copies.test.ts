@@ -175,7 +175,13 @@ it("goes on inside a part only for the very file it began with", async () => {
 describe("a part that another computer sends through here", () => {
   /** A copy whose part is read elsewhere, as `read` says. */
   async function serving(read: (start: number, signal: AbortSignal) => Promise<Readable>) {
-    const progress = { caughtUp: false, completed: null, sentBytes: 0, totalBytes: null };
+    const progress = {
+      caughtUp: false,
+      completed: null,
+      looks: 0,
+      sentBytes: 0,
+      totalBytes: null,
+    };
     const next = { kind: "part", digest: "d".repeat(64), sizeBytes: 100, final: false } as const;
     const source: CopySource = {
       progress,

@@ -117,6 +117,9 @@ export class MoveCopies {
   readonly #sources = new Map<TransferCopyName, Promise<CopySource>>();
   readonly #open = new Map<TransferCopyName, CopySource>();
   readonly #asked = new Set<TransferCopyName>();
+  /** Since `begin`: who asked, and how often each copy had been looked over by then. */
+  readonly #askedAgain = new Set<TransferCopyName>();
+  readonly #looksBefore = new Map<TransferCopyName, number>();
 
   constructor(options: MoveCopiesOptions) {
     this.#options = options;
@@ -135,9 +138,27 @@ export class MoveCopies {
     return transferCopyNames.every((name) => this.#asked.has(name));
   }
 
-  /** Whether every target has all but a little: the moment to seal. */
+  /** Copying begins, or goes on after a pause that was lifted: `caughtUp` starts over. */
+  begin(): void {
+    this.#askedAgain.clear();
+    for (const name of transferCopyNames)
+      this.#looksBefore.set(name, this.#open.get(name)?.progress.looks ?? 0);
+  }
+
+  /**
+   * Whether every target has all but a little: the moment to seal. Only a target that has asked
+   * since `begin`, and a look over everything that ended since, say so: one whose line dropped would
+   * keep everybody waiting for nothing.
+   */
   get caughtUp(): boolean {
-    return transferCopyNames.every((name) => this.#open.get(name)?.progress.caughtUp === true);
+    return transferCopyNames.every((name) => {
+      const progress = this.#open.get(name)?.progress;
+      return (
+        progress?.caughtUp === true &&
+        this.#askedAgain.has(name) &&
+        progress.looks !== this.#looksBefore.get(name)
+      );
+    });
   }
 
   /** Whether every target has said that everything as of this seal is in place. */
@@ -168,6 +189,7 @@ export class MoveCopies {
       this.#transferId = offer.transferId;
     }
     this.#asked.add(name);
+    this.#askedAgain.add(name);
     return (await this.#source(offer, name)).next(position, offer);
   }
 
@@ -178,6 +200,8 @@ export class MoveCopies {
     this.#sources.clear();
     this.#open.clear();
     this.#asked.clear();
+    this.#askedAgain.clear();
+    this.#looksBefore.clear();
     for (const source of sources) await (await source.catch(() => undefined))?.close();
   }
 
