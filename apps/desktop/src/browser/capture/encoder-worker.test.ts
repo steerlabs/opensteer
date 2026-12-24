@@ -1,4 +1,9 @@
 import {
+  TabStream,
+  type PageMediaStartRequest,
+  type SurfaceBinding,
+} from "@opensteer/browser-runtime-core";
+import {
   MEDIA_MAX_FRAME_PAYLOAD_BYTES,
   MediaCodec,
   MediaFrameFlags,
@@ -618,6 +623,91 @@ describe("StreamEncoderWorker", () => {
       });
     const pictures = (env: ReturnType<typeof setupEnvironment>) =>
       env.workerEvents.filter((event) => (event as { type?: string }).type === "picture");
+
+    it.each(["navigation", "before first picture", "pending output"])(
+      "settles warm TabStream debt on %s and rejoins on the current page",
+      async (scenario) => {
+        vi.useFakeTimers();
+        const env = setupEnvironment();
+        const captureViewport = vi.fn(async () => ({ data: Buffer.alloc(0) }));
+        const surface = { id: "tab_warm" as SurfaceBinding["surface"]["id"], geometryRevision: 1 };
+        const startCapture = vi.fn(async (request: PageMediaStartRequest) => {
+          vi.stubGlobal("self", {
+            postMessage: (event: { type: string; owed: boolean }) => {
+              if (event.type === "picture") request.onPicture(event.owed);
+            },
+          });
+          const worker = start(env);
+          return {
+            nudge: () => {},
+            pushStill: () => {},
+            updateConfig: worker.updateConfig.bind(worker),
+            close: () => worker.stop(),
+          };
+        });
+        const binding = {
+          surface,
+          cdp: { rasterScale: 1 },
+          page: { captureViewport, media: { start: startCapture } },
+        } as unknown as SurfaceBinding;
+        const tab = new TabStream({
+          stream: 7,
+          surfaceId: surface.id,
+          readBinding: () => binding,
+          readViewport: () => ({ width: 1280, height: 800 }),
+          subscribeLedger: () => () => {},
+        });
+        const budget = { maxLongSide: 2560, maxBitrateBps: 4_000_000, maxFps: 60 };
+        const rate = (maxFps: number) =>
+          env.uplinkPort.onmessage?.({ data: encodeRateRecord({ ...budget, stream: 7, maxFps }) });
+        const sample = async (timestamp: number) => {
+          env.enqueueFrame(1280, 800, timestamp);
+          await vi.advanceTimersByTimeAsync(0);
+        };
+        try {
+          tab.start(budget);
+          await vi.advanceTimersByTimeAsync(0);
+          if (scenario !== "before first picture") await sample(1000);
+          if (scenario === "navigation") {
+            output(env, "key");
+            // MediaHub immediately returns producer credit for the pre-navigation key.
+            env.uplinkPort.onmessage?.({ data: encodeAckRecord(7, 65537, 1) });
+          }
+          rate(1);
+          const before = env.encoders.flatMap((e) => e.encoded).length;
+          if (scenario === "navigation") {
+            surface.geometryRevision++;
+            tab.reconcile();
+            await vi.advanceTimersByTimeAsync(20);
+          }
+          if (scenario !== "pending output") await sample(90000);
+          await vi.advanceTimersByTimeAsync(4000);
+          expect(startCapture).toHaveBeenCalledOnce();
+          expect(captureViewport).not.toHaveBeenCalled();
+          expect(env.encoders.flatMap((e) => e.encoded)).toHaveLength(before);
+          rate(60);
+          env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(7, 65537) });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(env.encoders.flatMap((e) => e.encoded)).toHaveLength(before + 1);
+          const key = env.encoders.at(-1)!.encoded.at(-1)!;
+          expect(key.keyFrame).toBe(true);
+          if (scenario !== "pending output") expect(key.timestamp).toBe(90000);
+          output(env, "key");
+          if (scenario === "navigation")
+            expect(env.posted.at(-2)).toMatchObject({
+              type: MediaRecordType.CONFIG,
+              body: { geometryRevision: 2 },
+            });
+          expect(env.posted.at(-1)).toMatchObject({
+            type: MediaRecordType.FRAME,
+            header: { flags: MediaFrameFlags.KEY },
+          });
+        } finally {
+          await tab.close();
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it("preserves the original resize deadline across revisions with the same target", async () => {
       vi.useFakeTimers();

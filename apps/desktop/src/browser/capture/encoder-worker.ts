@@ -551,6 +551,7 @@ export class StreamEncoderWorker {
     // Host reserves the 1 fps browser RATE for viewerless linger. Keep sampling the
     // track so rejoin can request the latest picture without restarting capture.
     if (this.#warm) {
+      this.#settleWarmPicture();
       frame.close();
       return;
     }
@@ -1328,10 +1329,7 @@ export class StreamEncoderWorker {
       }
     }
 
-    if (key && this.#owed) {
-      this.#owed = false;
-      this.#notify({ type: "picture", owed: false });
-    }
+    if (key) this.#settlePicture();
 
     // Drain any withheld newest raw frame immediately if credit allows, or resume deferred refinement.
     this.#encodeWithheld();
@@ -1427,6 +1425,7 @@ export class StreamEncoderWorker {
         }
         this.#syncCaptureConstraints(hostFpsChanged);
         if (this.#warm) {
+          this.#settleWarmPicture();
           this.#pending.clear();
           this.#clearCadenceTimer();
           this.#clearRefineTimer();
@@ -1475,6 +1474,18 @@ export class StreamEncoderWorker {
     if (!this.#pending.hasPending) this.#queueRetainedFrame();
     this.#tryEncodeNext();
     this.#restartRefine();
+  }
+
+  // With no viewer the retained frame is the deliverable. Otherwise TabStream's
+  // missing-picture ladder would restart a healthy capture at its live budget.
+  #settleWarmPicture(): void {
+    if (this.#retainedFrame && !this.#stale) this.#settlePicture();
+  }
+
+  #settlePicture(): void {
+    if (!this.#owed) return;
+    this.#owed = false;
+    this.#notify({ type: "picture", owed: false });
   }
 
   #owe(): void {
