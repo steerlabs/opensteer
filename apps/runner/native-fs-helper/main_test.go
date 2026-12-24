@@ -151,6 +151,9 @@ func TestFilesOperationsUseIdentityBoundOpaqueSegmentsAndRevisions(t *testing.T)
 		t.Fatal(err)
 	}
 	first := firstValue.(filesListResult)
+	if first.RootIdentity != expected {
+		t.Fatalf("Files page named another root: %#v", first.RootIdentity)
+	}
 	if len(first.Entries) != 1 || !first.HasMore || first.NextOffset != 1 || first.DirectoryRevision == "" {
 		t.Fatalf("unexpected first Files page: %#v", first)
 	}
@@ -235,6 +238,37 @@ func TestFilesOperationsUseIdentityBoundOpaqueSegmentsAndRevisions(t *testing.T)
 	})
 	if !hasHelperCode(err, "root-replaced") {
 		t.Fatalf("wrong root identity was accepted: %v", err)
+	}
+}
+
+func TestFilesOperationsNameTheRootTheyOpened(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "a.txt"), []byte("text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expected := expectedRootIdentity(t, workspace)
+	segments := []string{base64.RawURLEncoding.EncodeToString([]byte("a.txt"))}
+	listed, err := executeTest(request{Limit: 1, Operation: "files-list", Root: workspace})
+	if err != nil || listed.(filesListResult).RootIdentity != expected {
+		t.Fatalf("unexpected list root: %#v, %v", listed, err)
+	}
+	read, err := executeTest(request{MaxBytes: 4, Operation: "files-read-range", PathSegmentsBase64: segments, Root: workspace})
+	if err != nil || read.(filesReadRangeResult).RootIdentity != expected {
+		t.Fatalf("unexpected read root: %#v, %v", read, err)
+	}
+	downloaded, err := executeTest(request{Operation: "files-download", PathSegmentsBase64: segments, Root: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	download := downloaded.(*filesDownloadResult)
+	defer download.file.Close()
+	if download.metadata.RootIdentity != expected {
+		t.Fatalf("unexpected download root: %#v", download.metadata.RootIdentity)
+	}
+	for _, operation := range []string{"create-directory", "write-binary"} {
+		if _, err := executeTest(request{Operation: operation, Path: "new", Root: workspace}); !hasHelperCode(err, "invalid-request") {
+			t.Fatalf("%s without an expected root was accepted: %v", operation, err)
+		}
 	}
 }
 

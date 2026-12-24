@@ -17,7 +17,7 @@ import (
 
 const (
 	helperBinaryIdentity = "opensteer-native-fs"
-	helperBinaryVersion  = "1.7.0"
+	helperBinaryVersion  = "1.8.0"
 	maxFileBytes         = 1024 * 1024
 	maxRequestBytes      = 2 * 1024 * 1024
 	maxSearchBytes       = 16 * 1024 * 1024
