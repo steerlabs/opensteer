@@ -32,23 +32,26 @@ const freeModelTerms: Readonly<Record<string, FreeModelTerms>> = {
 
 interface NamedModel {
   readonly modelId: string;
-  readonly providerId: string;
 }
 
-/** One of OpenCode's free models, which need no account and so can answer a first task. */
+/**
+ * One of OpenCode's free models, which need no account and so can answer a first task. They are
+ * told by name, whoever's account lists them; OpenCode's driver knows the price and catches one
+ * whose name doesn't say it.
+ */
 export function isFreeModel(model: NamedModel): boolean {
-  return (
-    model.providerId === "opencode" &&
-    (model.modelId === "big-pickle" || model.modelId.endsWith("-free"))
-  );
+  return model.modelId === "big-pickle" || model.modelId.endsWith("-free");
 }
+
+/** What the model menu says of a free model nobody has read about. */
+export const unreadFreeModelLine = "Free, from OpenCode. What you write may be used to improve it.";
 
 /** What the model menu says of a free model, and nothing of any other. */
 export function freeModelLine(model: NamedModel): string | null {
   if (!isFreeModel(model)) return null;
   const terms = freeModelTerms[model.modelId];
-  const keeps = terms ? terms.keeps : "What you write may be used to improve it.";
-  return `Free, from OpenCode.${keeps ? ` ${keeps}` : ""}`;
+  if (!terms) return unreadFreeModelLine;
+  return `Free, from OpenCode.${terms.keeps ? ` ${terms.keeps}` : ""}`;
 }
 
 /**

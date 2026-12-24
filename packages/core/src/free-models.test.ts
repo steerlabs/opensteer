@@ -15,7 +15,8 @@ it("says what a free model's maker does with what people write, and assumes the 
     "Free, from OpenCode. What you write is kept for 30 days.",
   );
   expect(freeModelLine(model("claude-opus-5-6", "anthropic"))).toBeNull();
-  expect(freeModelLine(model("big-pickle", "somebody-else"))).toBeNull();
+  // An account with a key of the person's own lists it under its maker.
+  expect(freeModelLine(model("muse-ember-1.1-free", "meta"))).toContain("30 days");
 });
 
 it("starts by itself only on a free model whose maker keeps nothing", () => {
