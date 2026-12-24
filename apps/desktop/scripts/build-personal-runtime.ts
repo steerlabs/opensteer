@@ -66,7 +66,6 @@ import {
   readPersonalRuntimeRelease,
 } from "../src/releases/personal-runtime-release.js";
 import { personalRuntimeLayout } from "./personal-runtime-layout.js";
-import { asciiOutput } from "../../../scripts/ascii-output.js";
 import { hostBuildPlugins } from "../../../scripts/host-build-options.js";
 import { pluginEngineExternals } from "../../../scripts/plugin-engine/node-build.js";
 import { runnerBuildPlugins } from "../../../scripts/runner-build-options.js";
@@ -814,7 +813,7 @@ export async function bundleNodeService(
       config: false,
       entry: { [service]: entry, ...workers },
       external: [...unbundledOptionalDependencies, ...unbundled],
-      esbuildPlugins: [...serviceBuildPlugins[service], asciiOutput],
+      esbuildPlugins: [...serviceBuildPlugins[service]],
       format: ["esm"],
       noExternal: [
         unbundled.length ? new RegExp(`^(?!(?:${unbundled.join("|")})(?:$|/)).*`, "u") : /.*/u,

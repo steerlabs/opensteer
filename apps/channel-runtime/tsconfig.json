@@ -7,11 +7,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": [
-    "src",
-    "tsup.config.ts",
-    "vitest.config.ts",
-    "../../scripts/tsup-node-app.ts",
-    "../../scripts/ascii-output.ts"
-  ]
+  "include": ["src", "tsup.config.ts", "vitest.config.ts", "../../scripts/tsup-node-app.ts"]
 }

@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import type { Options } from "tsup";
-import { asciiOutput } from "./ascii-output.js";
 
 // Packaging contract: Node apps use nodeApp to bundle workspace packages and
 // libraries. Workspace TypeScript imports become app output, where pnpm's strict
@@ -66,7 +65,6 @@ export function nodeApp(options: NodeAppOptions): Options {
     noExternal: [bundleEverythingExcept([...external, ...optional])],
     esbuildPlugins: [
       ...(rest.esbuildPlugins ?? []),
-      asciiOutput,
       declaredImportsOnly(manifest.name, new Set([...declared, ...optional])),
     ],
   };
