@@ -12,6 +12,7 @@ import {
   hostedBrowserIdSchema,
   type HostedOpen,
 } from "@opensteer/protocol";
+import { outsideName } from "@opensteer/shared/outsideName";
 import { sql } from "kysely";
 import { z } from "zod";
 import type { OpensteerStore } from "@opensteer/database";
@@ -20,6 +21,9 @@ import type { TabRecord, TabWrite } from "@opensteer/database";
 import type { BrowserPlacement } from "@opensteer/protocol";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { HostedCatalog } from "./hosted-catalog.js";
+
+/** The name a cloud profile gets from what somebody typed. */
+export const profileName = (asked: string) => outsideName(asked, 120) || "Browser profile";
 
 const unavailable = () =>
   new OpensteerError({ code: "runner_offline", message: "Cloud browser unavailable." });

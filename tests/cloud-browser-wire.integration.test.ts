@@ -7,10 +7,9 @@ import {
 } from "../apps/control-plane/src/cloud-computers/cloud-computers.test-support.js";
 import { insertMacDeployment } from "../apps/control-plane/src/main-computer/main-computer.test-support.js";
 import type { HostedCatalog } from "../apps/host/src/browser/hosted-catalog.js";
-import { HostedAccount, HostedHome } from "../apps/host/src/browser/hosted-home.js";
+import { HostedAccount, HostedHome, profileName } from "../apps/host/src/browser/hosted-home.js";
 import type { RunnerId } from "../packages/core/src/index.js";
 import type { OpensteerStore } from "../packages/database/src/store.js";
-import { outsideName } from "../packages/shared/src/outsideName.js";
 
 integration("A Home and its Account", () => {
   const f = cloudComputerFixture({
@@ -99,7 +98,7 @@ integration("A Home and its Account", () => {
         "line\nbreak\u0000\u202e",
         " \u00a0 ",
       ]) {
-        const name = outsideName(typed, 120) || "Browser profile";
+        const name = profileName(typed);
         expect(await hosted.name(work, name)).toBe(true);
         expect((await list()).browsers[1]!.name).toBe(name);
       }
