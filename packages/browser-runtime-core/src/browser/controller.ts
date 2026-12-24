@@ -3347,8 +3347,9 @@ export class BrowserController {
       observer.pointerTarget = ({ type, x, y }) => {
         if (typeof x !== "number" || typeof y !== "number") return undefined;
         if (type === "mouseWheel") return { x, y };
-        if (x === -1 && y === -1) return this.hoverOwners.get(surfaceId)?.point;
-        return this.liveGesture(surfaceId)?.press ?? { x, y };
+        const press = this.liveGesture(surfaceId)?.press;
+        if (press) return press;
+        return x === -1 && y === -1 ? this.hoverOwners.get(surfaceId)?.point : { x, y };
       };
       const unsubscribeCapture =
         binding.page.capture?.subscribe(() => {

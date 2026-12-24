@@ -230,7 +230,10 @@ class EngineClipboardCoordinator {
     clearTimeout(active.timer);
     const items = await this.#bounded(active.scope.close()).catch(() => null);
     if (active.valid && !active.page.isClosed() && items?.length)
-      await this.#bounded(active.publish(items)).catch(() => undefined);
+      // The scope is closed by now, so a viewer that takes nothing fences nobody.
+      await withTimeout(active.publish(items), 5000, {
+        timeoutError: () => new Error("The viewer did not take the clipboard."),
+      }).catch(() => undefined);
   }
   begin(
     page: BrowserPage,

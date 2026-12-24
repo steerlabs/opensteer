@@ -265,3 +265,25 @@ it.each(["open", "close"] as const)(
     }
   },
 );
+
+it("stays usable after a viewer that never takes what a page copied", async () => {
+  vi.useFakeTimers();
+  const page = { isClosed: () => false } as unknown as BrowserPage;
+  const copied = [{ type: "text/plain", bytes: new Uint8Array([97]) }];
+  const close = vi.fn(async () => copied);
+  const coordinator = engineClipboardCoordinator({ open: vi.fn(async () => ({ close })) });
+  const gone = Promise.withResolvers<void>();
+  try {
+    await coordinator.begin(page, () => gone.promise);
+    const finished = coordinator.finish();
+    await vi.advanceTimersByTimeAsync(5000);
+    await finished;
+    gone.reject(new Error("viewer left"));
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(coordinator.run(page, null, async () => true)).resolves.toMatchObject({
+      result: true,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
