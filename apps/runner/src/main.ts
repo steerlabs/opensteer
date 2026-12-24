@@ -56,7 +56,7 @@ import {
   executionCgroupMemoryMaxVariable,
   LinuxExecutionCgroups,
   parsePositiveMemoryLimitBytes,
-  runsMemoryLimitBytes,
+  runsMemoryMax,
   verifyDelegatedCgroupRoot,
 } from "./runtime/execution-cgroup.js";
 import { runnerMemoryBytes } from "./runtime/warm-engine-pool.js";
@@ -261,13 +261,11 @@ export async function runRunnerDaemon(
       const memoryAccounting =
         isLinuxWorkspace(config, applicationConfig) && enableExecutionMemory(candidateRoot);
       if (memoryAccounting) memory = serviceMemory(candidateRoot);
-      const runsMemoryMaxBytes = memoryAccounting
-        ? runsMemoryLimitBytes(runnerMemoryBytes(memory?.constrainedMemory(), totalmem()))
+      const runsMax = memoryAccounting
+        ? runsMemoryMax(runnerMemoryBytes(memory?.constrainedMemory(), totalmem()), totalmem())
         : undefined;
       const runsRoot =
-        memoryAccounting && runsMemoryMaxBytes !== undefined
-          ? enableRunsMemoryDomain(candidateRoot, runsMemoryMaxBytes)
-          : null;
+        runsMax === undefined ? null : enableRunsMemoryDomain(candidateRoot, runsMax);
       const memoryMaxBytes = parsePositiveMemoryLimitBytes(
         environment[executionCgroupMemoryMaxVariable],
       );
@@ -284,7 +282,7 @@ export async function runRunnerDaemon(
       logger.info("Linux execution cgroup v2 containment active", {
         memoryAccounting,
         memoryMaxBytes: memoryMaxBytes ?? 0,
-        runsMemoryMaxBytes: runsRoot ? (runsMemoryMaxBytes ?? 0) : 0,
+        runsMemoryMax: runsRoot ? runsMax : 0,
       });
     } else {
       logger.info(
