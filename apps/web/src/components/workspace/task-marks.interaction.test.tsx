@@ -73,6 +73,10 @@ describe("task marks", () => {
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe(icon);
     // Working shows on the task's mark and is spoken with its name, never as a word beside it.
     expect(element(".conv-header__mark > .working-ring").getAttribute("aria-hidden")).toBe("true");
+    // The ring lies under the tile it goes around: its styles read the tile that follows it.
+    expect(
+      document.querySelector(".conv-header__mark > .working-ring + .task-mark"),
+    ).not.toBeNull();
     expect(element(".conv-header__menu").getAttribute("aria-label")).toContain("working");
     expect(element(".conv-header").textContent).not.toContain("Working");
     expect(element(".task-mark").getAttribute("aria-hidden")).toBe("true");
@@ -120,7 +124,7 @@ describe("task marks", () => {
     // The ring hugs the mark, in the task's hue, whatever size its button is.
     expect(
       occupants()[0]
-        ?.querySelector<HTMLElement>(".occupant-mark__mark > .working-ring")
+        ?.querySelector<HTMLElement>(".occupant-mark__mark > .working-ring:has(+ .task-mark)")
         ?.style.getPropertyValue("--working-hue"),
     ).toBeTruthy();
   });

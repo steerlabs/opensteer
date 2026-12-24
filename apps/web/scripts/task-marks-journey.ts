@@ -26,6 +26,78 @@ const assigning = "thr_00000000-0000-4000-8000-000000000001";
 const grok = "mcn_00000000-0000-4000-8000-000000000001";
 // Claude, a connected agent at work in a tab (`mockAgentWorkAgents.working`).
 const claude = "mcn_00000000-0000-4000-8000-000000000002" as AgentConnectionId;
+/**
+ * Every mark drawn with its surface's promise (`--solid` in tokens.css): how far that colour is from
+ * what its ancestors paint, in 255ths of a channel, and any picture or gradient that shows through
+ * behind it. A surface that makes a promise answers for its own. Runs in the page.
+ */
+const solidMarks = () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext("2d", { willReadFrequently: true })!;
+  const paint = (colours: readonly string[]) => {
+    context.clearRect(0, 0, 1, 1);
+    for (const colour of colours) {
+      context.fillStyle = "transparent";
+      context.fillStyle = colour;
+      context.fillRect(0, 0, 1, 1);
+    }
+    return [...context.getImageData(0, 0, 1, 1).data];
+  };
+  const promise = (on: Element | null) =>
+    on ? getComputedStyle(on).getPropertyValue("--solid") : "";
+  const read = (mark: string, on: Element) => {
+    const behind: string[] = [];
+    const pictures: string[] = [];
+    let covered = false;
+    for (let each: Element | null = on; each; each = each.parentElement) {
+      const { backgroundColor, backgroundImage } = getComputedStyle(each);
+      behind.unshift(backgroundColor);
+      const promises = promise(each) !== "" && promise(each) !== promise(each.parentElement);
+      if (!covered && !promises && backgroundImage !== "none")
+        pictures.push(`${each.tagName}.${each.className}`);
+      covered ||= paint([backgroundColor])[3] === 255;
+    }
+    const promised = promise(on);
+    const [wanted, painted] = [paint([promised]), paint(behind)];
+    const off = Math.max(...wanted.map((c, i) => Math.abs(c - painted[i]!)));
+    return { mark, promised, off, pictures, beside: on.closest(".workspace__beside") !== null };
+  };
+  return [
+    ...[...document.querySelectorAll(".live-shade")]
+      .filter((shade) => getComputedStyle(shade).display !== "none")
+      .map((shade) => read("live words", shade.parentElement!)),
+    ...[...document.querySelectorAll(".working-ring")]
+      .filter((ring) => getComputedStyle(ring, "::after").content !== "none")
+      .map((ring) =>
+        read(
+          ring.closest(".conv-header")
+            ? "header ring"
+            : ring.closest(".side-tab")
+              ? "tab ring"
+              : "ring",
+          ring.parentElement!,
+        ),
+      ),
+    ...[...document.querySelectorAll(".thread__body")]
+      .filter((body) => getComputedStyle(body, "::after").content !== "none")
+      .map((body) => read("transcript fade", body)),
+  ];
+};
+const kept = (marks: ReturnType<typeof solidMarks>) =>
+  marks.every(({ off, pictures }) => off <= 5 && pictures.length === 0);
+/** How a tab's working ring is drawn, on each of the first frames that show one. */
+const watchRings = () => {
+  const seen = { promised: 0, masked: 0 };
+  Reflect.set(window, "seenRings", seen);
+  const look = () => {
+    const ring = document.querySelector(".side-tab .occupant-mark .working-ring");
+    if (ring)
+      seen[getComputedStyle(ring, "::after").content === "none" ? "masked" : "promised"] += 1;
+    if (seen.promised + seen.masked < 30) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+};
 const { checks, check, abort } = journeyChecks();
 await mkdir(directory, { recursive: true });
 const web = await openMockWeb("opensteer-task-marks");
@@ -38,11 +110,62 @@ const capture = async (page: Page, name: string, density: number, selector?: str
   screenshots.push(file);
 };
 try {
+  // The same release, as Opensteer's own and as a person's: from the first frame, only our own
+  // trusts its surfaces (`standard-interface.ts`).
+  for (const [name, origin, marked] of [
+    ["Opensteer's own", web.origin, false],
+    ["a person's, served by the Home", web.origin, true],
+    [
+      "a person's, served by Desktop",
+      web.origin.replace("127.0.0.1", "home-ui-1.localhost"),
+      false,
+    ],
+  ] as const)
+    await check(`marks of an interface that is ${name}`, async () => {
+      const context = await web.browser.newContext({ viewport: { width: 1440, height: 1000 } });
+      await context.addInitScript("globalThis.__name = (value) => value;");
+      await context.addInitScript(watchRings);
+      if (marked) {
+        // Where the Home puts its script (static-distribution.ts).
+        await context.route(`${origin}/`, async (route) => {
+          const page = await route.fetch();
+          const script = '<script data-interface="uib_1.0" src="/opensteer-start.js"></script>';
+          await route.fulfill({
+            body: (await page.text()).replace(/^<!doctype[^>]*>/iu, (type) => type + script),
+            contentType: "text/html",
+          });
+        });
+        await context.route(`${origin}/opensteer-start.js`, (route) =>
+          route.fulfill({
+            body: "document.documentElement.dataset.customInterface = document.currentScript.dataset.interface;",
+            contentType: "text/javascript",
+          }),
+        );
+      }
+      const page = await context.newPage();
+      await page.goto(`${origin}/`);
+      const seen = await page
+        .waitForFunction(() => {
+          const seen = Reflect.get(window, "seenRings") as { promised: number; masked: number };
+          return seen.promised + seen.masked >= 30 ? seen : null;
+        })
+        .then((handle) => handle.jsonValue() as Promise<{ promised: number; masked: number }>);
+      await context.close();
+      const own = name === "Opensteer's own";
+      expectThat(
+        seen,
+        own ? seen.masked === 0 : seen.promised === 0,
+        "a ring is drawn the wrong way",
+      );
+      return seen;
+    });
   for (const density of [1, 2]) {
     const context = await web.browser.newContext({
       deviceScaleFactor: density,
       viewport: { width: 1440, height: 1000 },
     });
+    // tsx names the functions inside `solidMarks`, which the page has no helper for.
+    await context.addInitScript("globalThis.__name = (value) => value;");
     await context.route(
       (url) => url.origin !== web.origin,
       (route) => route.fulfill({ status: 204, body: "" }),
@@ -97,6 +220,75 @@ try {
       return observed;
     });
     await check(
+      `${density}x · marks that stay for minutes stand on the ground promised`,
+      async () => {
+        const marks = await page.evaluate(solidMarks);
+        const row = page.locator(".side-tab:not(.is-active):has(.occupant-mark .working-ring)");
+        await row.first().hover();
+        const hovered = await row.first().evaluate((el) => {
+          const ring = el.querySelector(".occupant-mark .working-ring")!;
+          return getComputedStyle(ring, "::after").content;
+        });
+        await page.mouse.move(0, 0);
+        const kinds = new Set(marks.map(({ mark }) => mark));
+        expectThat(
+          { marks, hovered },
+          ["header ring", "tab ring", "live words", "transcript fade"].every((kind) =>
+            kinds.has(kind),
+          ) &&
+            kept(marks) &&
+            hovered === "none",
+          "a mark is drawn for solid ground where there is none, or a lasting mark is not",
+        );
+        return { marks, hovered };
+      },
+    );
+    await check(`${density}x · what paints over a promise takes it back`, async () => {
+      const group = page.locator(".side-tab-group").first();
+      await group.hover();
+      const promises = await page.evaluate(() => {
+        const promise = (on: Element) => getComputedStyle(on).getPropertyValue("--solid");
+        // A collapsed group holding the open tab, while another is dragged over it.
+        const group = document.querySelector(".side-tab-group")!;
+        const list = group.closest(".side-list")!;
+        group.classList.add("is-active");
+        list.setAttribute("data-sorting", "");
+        group.setAttribute("data-sort", "target");
+        const target = promise(group);
+        group.classList.remove("is-active");
+        list.removeAttribute("data-sorting");
+        group.removeAttribute("data-sort");
+        const conversation = document.querySelector(".thread")!;
+        const cards = [
+          "app-card",
+          "composer",
+          "composer-notice",
+          "input-card",
+          "md-block",
+          "msg--user",
+          "reply__bubble",
+          "request-card",
+          "request-row",
+        ].map((name) => {
+          const card = document.createElement("div");
+          card.className = name;
+          conversation.append(card);
+          const held = promise(card);
+          card.remove();
+          return [name, held];
+        });
+        return { conversation: promise(conversation), target, ...Object.fromEntries(cards) };
+      });
+      await page.mouse.move(0, 0);
+      const { conversation, ...over } = promises;
+      expectThat(
+        promises,
+        conversation !== "" && Object.values(over).every((promise) => promise === ""),
+        "something with a ground of its own keeps the promise of the one under it",
+      );
+      return promises;
+    });
+    await check(
       `${density}x · searchable task picker, keyboard choice, default and focus`,
       async () => {
         await page.locator(".conv-header__menu").click();
@@ -142,6 +334,30 @@ try {
         return { count, focused, defaultIcon: "document" };
       },
     );
+    await check(`${density}x · a subagent beside its conversation`, async () => {
+      await page.evaluate(() => {
+        const mock = Reflect.get(window, "opensteerMock") as MockHostClient;
+        const { id } = mock
+          .getSnapshot()
+          .threads.find(({ title }) => title === "Subagents everywhere")!;
+        history.pushState({}, "", `/tasks/${id}`);
+        dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await page
+        .locator('[data-agent-key^="node:"] > .agent-step__row > button.agent-step__head')
+        .filter({ hasText: "Trace the client" })
+        .first()
+        .click();
+      await page.locator(".workspace__beside .live-shade").first().waitFor({ state: "attached" });
+      const marks = await page.evaluate(solidMarks);
+      expectThat(
+        { marks },
+        // The pane shows the page's own light through it; the conversation does not.
+        kept(marks) && marks.some(({ mark, beside }) => mark === "live words" && !beside),
+        "live words are drawn for solid ground over the page's light",
+      );
+      return { marks };
+    });
     // A task that handed out work draws the task it handed out with that task's own mark.
     await page.goto(`${web.origin}/tasks/${assigning}`);
     await page.locator(".subagent-mark .task-mark").first().waitFor();
