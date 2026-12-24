@@ -1,23 +1,6 @@
 import { OpensteerError } from "@opensteer/core";
 import { TriggerSourceSchema, type TriggerSource, type TriggerSourceInput } from "./models.js";
 
-/**
- * The agent-facing Trigger tool schemas are flat and union-free so every model
- * runtime can carry them. Per-action requiredness and the schedule/webhook
- * source shape are therefore Host contracts, enforced here — once, in the
- * package that owns both the flat tool shape and the internal one.
- */
-export function requiredTriggerToolField<Value>(
-  value: Value | undefined,
-  field: string,
-  context: { readonly action: string; readonly tool: string },
-): Value {
-  if (value === undefined) {
-    throw badRequest(`${context.tool} action "${context.action}" requires ${field}`);
-  }
-  return value;
-}
-
 const scheduleOnlyFields = ["at", "cron", "payload", "timezone"] as const;
 
 export function triggerSourceFromInput(input: TriggerSourceInput): TriggerSource {

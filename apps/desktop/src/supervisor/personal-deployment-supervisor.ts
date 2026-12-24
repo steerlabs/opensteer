@@ -182,7 +182,7 @@ interface PersonalDeploymentSupervisorOptions {
   readonly agentHome?: string | null;
   readonly allocatePort?: () => Promise<number>;
   readonly baseEnvironment?: Readonly<Record<string, string>>;
-  readonly catalog: Pick<DeploymentCatalogStore, "upsertAndSelect">;
+  readonly catalog: Pick<DeploymentCatalogStore, "load" | "remove" | "upsertAndSelect">;
   /** The name the person gave this Mac, which a new Personal Deployment is called by default. */
   readonly computerName?: () => Promise<string>;
   /** This computer account's full name, the owner's name until they choose one. */
@@ -330,7 +330,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #agentModeRestartPromise: Promise<void> | undefined;
   #runnerSpec: PersonalProcessSpec | null = null;
   #runnerShutdownUnconfirmed = false;
-  readonly #catalog: Pick<DeploymentCatalogStore, "upsertAndSelect">;
+  readonly #catalog: Pick<DeploymentCatalogStore, "load" | "remove" | "upsertAndSelect">;
   readonly #computerName: () => Promise<string>;
   readonly #personFullName: () => Promise<string | null>;
   readonly #computerUse: PersonalDeploymentSupervisorOptions["computerUse"];
@@ -985,6 +985,19 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       const current = await shelf.current();
       if (current && current.hostInstanceId !== home.hostInstanceId) return;
       await this.#stopChildren();
+      // Its entry here names this computer's loopback address, and the account's list never replaces
+      // an entry this computer made. Gone first: this Mac goes on as a device of the entry it finds.
+      // The list may change in between, and the removal then does nothing: look again.
+      for (;;) {
+        const { deployments, revision } = await this.#catalog.load();
+        const kept = deployments.some(
+          ({ authority: { document } }) =>
+            document.deploymentId === home.deploymentId &&
+            document.hostInstanceId === home.hostInstanceId,
+        );
+        if (!kept) break;
+        await this.#catalog.remove(home.deploymentId, revision);
+      }
       await shelf.setAsideMoved(home);
       this.#configuredManifestLookup = undefined;
       this.#setStatus({

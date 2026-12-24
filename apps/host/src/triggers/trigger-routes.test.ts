@@ -2,7 +2,11 @@ import { createId, OpensteerError } from "@opensteer/core";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostAuthenticator } from "../identity/auth.js";
-import { registerTriggerRoutes } from "./trigger-routes.js";
+import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
+import { sampleCommand } from "@opensteer/protocol/test-support/command-samples";
+import type { HostApiServerContext } from "@opensteer/protocol";
+import { personActor } from "../commands/actor.js";
+import { handleTriggerCommand, registerTriggerRoutes } from "./trigger-routes.js";
 import type { TriggerService } from "./trigger-service.js";
 import { WebhookRateLimiter } from "./webhook-rate-limiter.js";
 
@@ -10,6 +14,39 @@ const applications: ReturnType<typeof Fastify>[] = [];
 
 afterEach(async () => {
   await Promise.all(applications.splice(0).map((application) => application.close()));
+});
+
+it("passes the proposer's readmission to every approved automation write", async () => {
+  const context = { session: { user: { id: createId("user") } } } as HostApiServerContext;
+  const readmit = vi.fn();
+  const actor = personActor(context, {
+    requestId: createId("request"),
+    revision: "1",
+    proposedBy: {},
+    readmit,
+  });
+  const write = vi.fn(async (..._args: unknown[]) => ({
+    secretNames: [],
+    canceledOccurrenceIds: [],
+  }));
+  const service = {
+    create: write,
+    update: write,
+    setStatus: write,
+    setNextFire: write,
+    run: write,
+    cancel: write,
+    setSecrets: write,
+  } as unknown as TriggerService;
+  for (const type of Object.keys(commandTable) as CommandType[]) {
+    if (!type.startsWith("trigger.")) continue;
+    const { command } = sampleCommand(type);
+    await handleTriggerCommand(service, command as never, context, actor, Buffer.alloc(32));
+    expect
+      .soft(write.mock.calls.at(-1), type)
+      .toContainEqual(expect.objectContaining({ admit: readmit }));
+    write.mockClear();
+  }
 });
 
 describe("Trigger HTTP routes (T7 / Y3 / Y11)", () => {

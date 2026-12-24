@@ -1,3 +1,4 @@
+import { useScreenVisible } from "./screen-visible.js";
 import { createContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { defaultUsageLimitRecoveryPolicy, type UsageLimitRecoveryPolicy } from "@opensteer/core";
 import { clientIssue, presentClientIssue } from "../feedback/client-issue.js";
@@ -20,9 +21,10 @@ import {
  * least once a minute, for a timer does not run down while a computer sleeps.
  */
 function useTimeAt(deadlineMs: number | null): number {
+  const visible = useScreenVisible(deadlineMs !== null);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (deadlineMs === null || !Number.isFinite(deadlineMs)) return;
+    if (!visible || deadlineMs === null || !Number.isFinite(deadlineMs)) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const wait = () => {
       clearTimeout(timer);
@@ -30,17 +32,9 @@ function useTimeAt(deadlineMs: number | null): number {
       if (left > 0) timer = setTimeout(wait, Math.min(left, 60_000));
       else setNow((last) => (last < deadlineMs ? Date.now() : last));
     };
-    const visible = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "visible") wait();
-    };
     wait();
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", visible);
-    return () => {
-      clearTimeout(timer);
-      if (typeof document !== "undefined")
-        document.removeEventListener("visibilitychange", visible);
-    };
-  }, [deadlineMs]);
+    return () => clearTimeout(timer);
+  }, [deadlineMs, visible]);
   return now;
 }
 

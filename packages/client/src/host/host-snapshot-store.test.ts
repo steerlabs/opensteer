@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HostClient, TranscriptFixtureSnapshot } from "./client.js";
 import { sameStableHostSnapshot } from "./host-snapshot-selectors.js";
-import { MockHostClient } from "../mock/mock-host-client.js";
+import { MockHostClient, mockMainComputerStatus } from "../mock/mock-host-client.js";
 import {
   createHostSelection,
   hostSnapshotStore,
@@ -9,6 +9,27 @@ import {
 } from "./host-snapshot-store.js";
 
 describe("Host snapshot selectors", () => {
+  it("keeps the shell still when only the run queue is republished", () => {
+    const harness = clientHarness();
+    const initial = harness.snapshot();
+    expect(sameStableHostSnapshot(initial, { ...initial, runQueue: [...initial.runQueue] })).toBe(
+      true,
+    );
+  });
+
+  it("publishes a move of the main computer, which changes nothing else", () => {
+    const harness = clientHarness();
+    const store = hostSnapshotStore(harness.client);
+    const selection = createHostSelection(store, (snapshot) => snapshot, sameStableHostSnapshot);
+    const observer = observeSelection(selection);
+    for (const scene of ["moving", "moving-packing", "ok"] as const) {
+      const mainComputer = mockMainComputerStatus(scene);
+      harness.publish({ ...harness.snapshot(), mainComputer });
+      expect(observer.value().mainComputer).toEqual(mainComputer);
+    }
+    observer.unsubscribe();
+  });
+
   it("publishes platform reachability changes even when Host connection state is unchanged", () => {
     const harness = clientHarness();
     const store = hostSnapshotStore(harness.client);

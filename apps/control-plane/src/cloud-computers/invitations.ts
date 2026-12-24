@@ -30,7 +30,7 @@ export const cloudComputerInvitationMigration: Migration = {
 export class CloudComputerInvitations {
   readonly #db: Database;
   readonly #open: boolean;
-  constructor(db: Database, sales: "invited" | "open") {
+  constructor(db: Database, sales: "invited" | "open" | "closed") {
     this.#db = db;
     this.#open = sales === "open";
   }
@@ -51,7 +51,7 @@ export class CloudComputerInvitations {
   }
 
   async invite(person: string) {
-    const accountId = await this.#account(person);
+    const accountId = await this.account(person);
     await this.#db
       .insertInto("cloudComputerInvitations")
       .values({ accountId })
@@ -62,7 +62,7 @@ export class CloudComputerInvitations {
 
   /** A Cloud Computer they already have stays theirs, renewals included. */
   async uninvite(person: string) {
-    const accountId = await this.#account(person);
+    const accountId = await this.account(person);
     await this.#db
       .deleteFrom("cloudComputerInvitations")
       .where("accountId", "=", accountId)
@@ -80,7 +80,7 @@ export class CloudComputerInvitations {
   }
 
   /** By account id, or by the address its owner proved is theirs. */
-  async #account(person: string): Promise<ControlPlaneAccountId> {
+  async account(person: string): Promise<ControlPlaneAccountId> {
     const id = ControlPlaneAccountIdSchema.safeParse(person).data;
     const found = await this.#db
       .selectFrom("users")

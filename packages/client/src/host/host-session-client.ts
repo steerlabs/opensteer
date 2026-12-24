@@ -181,7 +181,7 @@ import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
-import { sendToOlderHome, writePagesOut } from "./older-home.js";
+import { writePagesOut } from "./older-home.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread, taskList, taskPlacementNow } from "./task-list.js";
 import {
@@ -1471,19 +1471,6 @@ export class HttpHostClient {
           "content" in parsedCommand && this.#capabilities?.includes("page-by-tab-v1") === false
             ? writePagesOut(parsedCommand)
             : parsedCommand;
-        if (this.#capabilities && !this.#flags.snapshot.messageExecutionAvailable)
-          return await sendToOlderHome(
-            {
-              send: (step) => this.#dispatchCommand(step, expectedSessionId) as Promise<never>,
-              thread: async (threadId) =>
-                unwrapRpcResult(
-                  await this.rpc["thread.snapshot.get"]({
-                    threadId: ThreadIdSchema.parse(threadId),
-                  }),
-                ).thread.thread,
-            },
-            message,
-          );
         return await this.#dispatchCommand(message, expectedSessionId);
       }
       return await this.#dispatchCommand(parsedCommand, expectedSessionId);

@@ -381,6 +381,16 @@ describe("the chats preview", () => {
       if (trigCreated.type !== "trigger.create") throw new Error("Trigger mismatch");
       expect(trigCreated.trigger.name).toBe(cleaned);
 
+      const nextFireAt = "2040-01-02T08:30:00.000Z";
+      expect(
+        await client.dispatch({
+          type: "trigger.reschedule",
+          idempotencyKey: mutationIdempotencyKey("dirty-trig-move"),
+          triggerId: trigCreated.trigger.id,
+          nextFireAt,
+        }),
+      ).toMatchObject({ trigger: { name: cleaned, nextFireAt } });
+
       const trigUpdated = await client.dispatch({
         type: "trigger.update",
         idempotencyKey: mutationIdempotencyKey("dirty-trig-upd"),

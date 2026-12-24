@@ -12,6 +12,7 @@ import {
 import {
   useClientConnection,
   useHomeSuggestions,
+  useHostSelector,
   useTaskStarts,
   useWorkspaceWake,
 } from "@opensteer/client/react";
@@ -52,7 +53,7 @@ type ComposerSuggestion = { readonly key: number; readonly text: string; readonl
 
 /** Home: what should your agent do, and the composer that starts it. */
 export function HomeRoute() {
-  const { snapshot } = useShell();
+  const { snapshot, hostClient } = useShell();
   const [params, setParams] = useSearchParams();
   const { state } = useLocation();
   const draftId = params.get("draft") ?? homeDraftId;
@@ -64,7 +65,10 @@ export function HomeRoute() {
   const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
   const groupId = params.get("group");
   // A group deleted since the address was made is no group.
-  const group = snapshot.taskGroups?.find(({ id }) => id === groupId) ?? null;
+  const group = useHostSelector(
+    hostClient,
+    (state) => state.taskGroups?.find(({ id }) => id === groupId) ?? null,
+  );
   const sheet = useHomeSheet();
   const place: HomeDraftProps["onPlace"] = (change) => {
     const next = new URLSearchParams(params);
@@ -128,10 +132,11 @@ function HomeDraft(props: HomeDraftProps) {
   });
   const { starters, dismiss } = useHomeSuggestions(hostClient);
   const asked = useHomeAsks(hostClient).length > 0;
-  const firstRun =
-    snapshot.tasks !== null &&
-    snapshot.tasks.entries.length === 0 &&
-    snapshot.activeTasks.length === 0;
+  const firstRun = useHostSelector(
+    hostClient,
+    (state) =>
+      state.tasks !== null && state.tasks.entries.length === 0 && state.activeTasks.length === 0,
+  );
   return (
     <TasksHome
       composer={
@@ -209,6 +214,7 @@ function NewTaskComposer({
   const { nav } = useWorkspace();
   const shell = useShell();
   const { hostClient, snapshot } = shell;
+  const groups = useHostSelector(hostClient, (state) => state.taskGroups);
   const { deploymentId } = snapshot;
   const userId = snapshot.user?.id ?? null;
   const { scope } = useClientConnection(hostClient.connection);
@@ -371,7 +377,7 @@ function NewTaskComposer({
         computer={computer}
         folder={folder}
         group={group}
-        groups={snapshot.taskGroups}
+        groups={groups}
         hostClient={hostClient}
         onClearFolder={() => {
           onPlace({ folder: null });

@@ -125,6 +125,7 @@ async function until(check: () => boolean) {
 async function fixture(
   supported = true,
   kind: {
+    clock?: () => number;
     sharedInput?: boolean;
     phoneOwnerControl?: boolean;
     displayProfile?: boolean;
@@ -250,7 +251,7 @@ async function fixture(
   });
   const apps = new ComputerAppHub({
     knownDefinitionIds: () => new Set(),
-    onChanged: () => undefined,
+    onChanged: (runnerId) => hub.routeChanged(runnerId),
     onRunnerDetached: (id, reason) => hub.forgetRunner(id, reason),
     onDisplayEvent: (id, event) => hub.handlePhoneEvent(id, event),
   });
@@ -296,7 +297,7 @@ async function fixture(
     log: (event, details) => {
       logs.push({ event, details });
     },
-    now: () => now,
+    now: kind.clock ?? (() => now),
     ...(kind.admitInput ? { admitInput: kind.admitInput } : {}),
   });
   const serverViewers: WebSocket[] = [];
@@ -476,15 +477,15 @@ async function fixture(
     advance: (ms: number) => {
       now += ms;
     },
+    expireSession: () => {
+      live = false;
+    },
     end: () => {
       live = false;
       hub.endSession(sessionId);
     },
     failAuthorization: (error: Error) => {
       authorizationFailure = error;
-    },
-    expireSession: () => {
-      live = false;
     },
     revoke: () => {
       authorized = false;
@@ -1755,20 +1756,150 @@ describe("phone display Host sockets", () => {
       expect(await viewer.closed).toBe(1013);
     },
   );
-  it("sweeps a terminated session and stops its timer with no streams left", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const f = await fixture();
+  it.each(["unsupported", "renewed", "session"] as const)(
+    "ends a static lane on %s without a sweep",
+    async (cause) => {
+      const f = await fixture();
+      const viewer = await f.viewer();
+      await f.phone();
+      await viewer.roundTrip();
+      if (cause === "renewed")
+        f.apps.renew(f.peer, { ...f.stream, fence: { ...f.fence, connectionGeneration: 2 } });
+      else if (cause === "unsupported")
+        await f.apps.handleMessage(f.peer, f.stream, {
+          ...f.fence,
+          type: "runner.integrations.status",
+          apps: [],
+          displayAvailable: false,
+        });
+      else f.end();
+      expect(f.hub.hasStreamForDevice(DeviceIdSchema.parse(f.runnerId))).toBe(false);
+      expect(await viewer.closed).toBe(cause === "renewed" ? 1013 : 1000);
+    },
+  );
+
+  it("caps the timeout after a wall clock rollback", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = await fixture(true, { clock: () => Date.now() - 3_000_000_000 });
+    const viewer = await f.viewer();
+    await viewer.roundTrip();
+    // A delay past the timer's range fires after a millisecond, and again after every sweep.
+    // Not a spy on setTimeout: restoring it after the test would put the fake one back for good.
     const sweep = vi.spyOn(f.hub, "sweep");
-    await vi.advanceTimersByTimeAsync(100);
+    vi.advanceTimersByTime(1_000);
     expect(sweep).not.toHaveBeenCalled();
+  });
+
+  it("backs off a display deadline that remains overdue at rearm", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let reads = 0;
+    let stuck = false;
+    // The clock crosses the approval deadline between checking it and arming the next timer.
+    const f = await fixture(true, {
+      mac: true,
+      clock: () => (stuck && ++reads % 2 === 0 ? 5001 : 0),
+    });
+    const viewer = await f.macViewer(true);
+    await viewer.roundTrip();
+    const sweep = vi.spyOn(f.hub, "sweep");
+    stuck = true;
+    vi.advanceTimersByTime(5099);
+    expect(sweep).toHaveBeenCalledOnce();
+  });
+
+  it("sweeps a terminated session even if its end notification was missed", async () => {
+    const f = await fixture();
     const viewer = await f.viewer();
     await f.phone();
     f.expireSession();
-    await vi.advanceTimersByTimeAsync(100);
+    f.hub.sweep();
     expect(await viewer.closed).toBe(1000);
+  });
+
+  it("ends the exact unavailable Mac owner generation before the route recheck", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    await viewer.roundTrip();
+    const { viewId, generation } = f.macSource;
+    f.hub.ownerViewUnavailable(viewId, generation + 1, "minimized");
+    expect(f.hub.hasStreamForDevice(DeviceIdSchema.parse(f.runnerId))).toBe(true);
+    f.hub.ownerViewUnavailable(viewId, generation, "minimized");
+    expect(await viewer.closed).toBe(1000);
+    expect(viewer.json().at(-1)).toMatchObject({ state: "stopped", reason: "minimized" });
+  });
+
+  it("stays idle on a static phone and ends immediately on the session notification", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = await fixture();
+    const sweep = vi.spyOn(f.hub, "sweep");
+    const viewer = await f.viewer();
+    await f.phone();
+    await viewer.roundTrip();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sweep).not.toHaveBeenCalled();
+    f.end();
+    expect(await viewer.closed).toBe(1000);
+    expect(sweep).not.toHaveBeenCalled();
+  });
+
+  it("checks idle Mac input at five seconds and rearms after a pending check", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = await fixture(true, { mac: true });
+    const sweep = vi.spyOn(f.hub, "sweep");
+    const viewer = await f.macViewer(true);
+    await viewer.roundTrip();
+    const resume = f.pauseAuthorization();
+    f.advance(4999);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(sweep).not.toHaveBeenCalled();
+    f.advance(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(sweep).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(100);
+    f.advance(10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(sweep).toHaveBeenCalledOnce();
+    resume();
+    await vi.advanceTimersByTimeAsync(0);
+    f.advance(5000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sweep).toHaveBeenCalledTimes(2);
+  });
+
+  it("matches 100 ms sweeps through randomized phone detach and rejoin", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const old = await fixture(true, { clock: Date.now });
+    const next = await fixture(true, { clock: Date.now });
+    const manual = old.hub.sweep.bind(old.hub);
+    vi.spyOn(old.hub, "sweep").mockImplementation(() => {});
+    const actions = (f: typeof old) => f.sent.map((m) => m.type);
+    let seed = 49;
+    for (let cycle = 0; cycle < 12; cycle++) {
+      const viewers = await Promise.all([old.viewer(), next.viewer()]);
+      await Promise.all(viewers.map((v) => v.roundTrip()));
+      if (!cycle || actions(old).at(-1) === "host.integrations.display.start")
+        await Promise.all([old.phone(), next.phone()]);
+      await Promise.all(
+        viewers.map(async (v) => {
+          v.socket.close();
+          await v.closed;
+        }),
+      );
+      await until(() =>
+        [old, next].every(
+          (f) =>
+            f.logs.filter((l) => l.event === "computer.display.viewer-removed").length ===
+            cycle + 1,
+        ),
+      );
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      const gap = 4000 + (seed % 2000);
+      for (let ms = 0; ms < gap; ms += 100) {
+        vi.advanceTimersByTime(100);
+        manual();
+        expect(actions(next)).toEqual(actions(old));
+      }
+    }
+    expect(actions(next)).toContain("host.integrations.display.stop");
   });
   it("uses access-ended when the integrations authorization is revoked", async () => {
     const f = await fixture();

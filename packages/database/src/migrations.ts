@@ -10,7 +10,13 @@ import {
   deviceAccessRulesMigrationName,
 } from "./device-access-rules-migration.js";
 import { migratePluginRules } from "./plugin-rules-migration.js";
-import { applyHostedBrowserTabs } from "./hosted-browser-migration.js";
+import {
+  applyHostedBrowserLogoutNotify,
+  applyHostedBrowserTabs,
+  hostedBrowserLogoutChannel,
+  hostedBrowserLogoutNotifyMigrationName,
+} from "./hosted-browser-migration.js";
+export { hostedBrowserLogoutChannel, hostedBrowserLogoutNotifyMigrationName };
 import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
 import {
   applyDeviceUseSwitch,
@@ -217,6 +223,11 @@ import { applyAiSetup, aiSetupMigrationName } from "./ai-setup-migration.js";
 export { aiSetupMigrationName };
 import { applyHostedName, hostedNameMigrationName } from "./hosted-name-migration.js";
 export { hostedNameMigrationName };
+import {
+  applyRetainedChangeBytes,
+  retainedChangeBytesMigrationName,
+} from "./retained-change-bytes-migration.js";
+export { retainedChangeBytesMigrationName };
 import {
   applyCausalChainsWithoutBudgets,
   causalChainsWithoutBudgetsMigrationName,
@@ -2012,6 +2023,8 @@ export function migrationProvider(options?: {
                     options?.defaultPlugins,
                   ),
               },
+              [retainedChangeBytesMigrationName]: { up: applyRetainedChangeBytes },
+              [hostedBrowserLogoutNotifyMigrationName]: { up: applyHostedBrowserLogoutNotify },
             }
           : {}),
       };

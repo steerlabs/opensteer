@@ -1,5 +1,6 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { isPageCloseCommand } from "@opensteer/browser-runtime-core";
+import { isPageCloseCommand, siteCookieReplacementBatch } from "@opensteer/browser-runtime-core";
+import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { readsBrowserCommand } from "../browser-use/reads-browser-command.js";
 import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
@@ -18,14 +19,20 @@ import {
   standardCdpMaxPending,
   standardCdpBufferedMaxBytes,
 } from "@opensteer/browser-core/session-cdp-router";
-import { raisedBeforeEffect, TabIdSchema, type TabId, type TabOpenedBy } from "@opensteer/core";
+import {
+  OpensteerError,
+  raisedBeforeEffect,
+  TabIdSchema,
+  type TabId,
+  type TabOpenedBy,
+} from "@opensteer/core";
 import { HostedHintSchema } from "@opensteer/protocol";
 import { browserNotOpened, isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
 import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
 
 type Options = {
-  grant(): Promise<string>;
+  grant(signal?: AbortSignal): Promise<string>;
   authorize(): Promise<void>;
   connect?: (url: string) => WebSocket;
   onEvent: (event: CdpEvent) => void;
@@ -64,6 +71,14 @@ const downloads = z.object({
   files: z.array(z.looseObject({ id: z.string(), tabId: z.string().nullable() })),
 });
 export class BrowserConnectionLost extends Error {}
+const cdpError = (code: unknown, message: unknown) =>
+  Object.assign(new Error(String(message ?? "Browser command failed")), {
+    cdpCode: typeof code === "number" ? code : -32000,
+  });
+const cdpCode = (error: unknown) =>
+  error instanceof Error && "cdpCode" in error && typeof error.cdpCode === "number"
+    ? error.cdpCode
+    : undefined;
 const lost = () =>
   new BrowserConnectionLost("Browser connection lost. Reattach to the page before continuing.");
 const unconfirmed = () =>
@@ -72,6 +87,17 @@ const unconfirmed = () =>
   );
 const asSession = z.object({ sessionId: z.string() });
 const asTarget = z.object({ targetId: z.string() });
+const asCookies = z.object({ cookies: z.array(z.unknown()) });
+// Covers waking a sleeping/cold cloud browser (~8 s RAM/disk, up to ~25 s cold) plus setup and
+// cookie transfer (matching HostedBrowser.agent()'s 60 s wake budget; Mac's 30 s timeout assumes
+// an already-awake browser).
+const hostedSiteCookiesTimeoutMs = 60_000;
+const siteCookieTimeout = () =>
+  new OpensteerError({
+    code: "timeout",
+    message: "Cloud browser did not apply the sign-in in time.",
+    retryable: true,
+  });
 type Budget = { maxBytes: number; maxDepth: number; maxEntries: number };
 type Listener = (method: string, params: CdpParameters) => void;
 const files = new Set(["Opensteer.stageFile", "Opensteer.downloads", "Opensteer.readDownload"]);
@@ -323,9 +349,9 @@ export class HostedCdp {
       throw lost();
     return targetId;
   }
-  async #open() {
+  async #open(signal?: AbortSignal) {
     const options = this.#options;
-    const url = await options.grant().catch(async (error: unknown) => {
+    const url = await options.grant(signal).catch(async (error: unknown) => {
       // Whoever lost access while waiting hears of that, and nothing of the browser.
       await options.authorize();
       throw error;
@@ -346,8 +372,7 @@ export class HostedCdp {
         const msg = JSON.parse(data.toString());
         if (msg.id !== undefined) {
           const pending = this.#pending.get(msg.id);
-          if (msg.error)
-            pending?.reject(new Error(String(msg.error.message ?? "Browser command failed")));
+          if (msg.error) pending?.reject(cdpError(msg.error.code, msg.error.message));
           else pending?.resolve(msg.result);
           return;
         }
@@ -481,11 +506,11 @@ export class HostedCdp {
       );
     } else router.onEvent(this.#id, options.onEvent);
   }
-  async #ready() {
+  async #ready(signal?: AbortSignal) {
     if (this.#closed) throw lost();
     await this.#options.authorize();
     if (!this.#opening) {
-      const opening = this.#open().catch((error) => {
+      const opening = this.#open(signal).catch((error) => {
         if (this.#opening === opening) {
           if (this.#socket) this.#disconnect(this.#socket);
           this.#opening = undefined;
@@ -615,6 +640,86 @@ export class HostedCdp {
     await this.#confirmTabChange();
     if (this.#inventory.some((tab) => this.#options.catalog!.id(tab.id) === id))
       throw unconfirmed();
+  }
+  /**
+   * Replaces one site's cookies in the person's context and flushes the jar on
+   * an open web tab when one exists (otherwise Chromium's ~30 s commit and the
+   * cloud browser's sleep/shutdown flush cover it).
+   */
+  async applySiteCookies(
+    site: string,
+    cookies: readonly BrowserCookie[],
+    unknownOutcomeWords: string,
+    timeoutMs = hostedSiteCookiesTimeoutMs,
+  ): Promise<"applied" | "session-closed" | "runtime-outdated"> {
+    siteCookieReplacementBatch(site, [], cookies);
+    const deadline = new AbortController();
+    const timer = setTimeout(() => {
+      deadline.abort();
+      this.close();
+    }, timeoutMs);
+    timer.unref();
+    const onAbort = new Promise<never>((_, reject) => {
+      deadline.signal.addEventListener("abort", () => reject(siteCookieTimeout()), { once: true });
+    });
+    onAbort.catch(() => {});
+    try {
+      const ready = this.#ready(deadline.signal);
+      ready.catch(() => {});
+      await Promise.race([ready, onAbort]);
+      const { cookies: live } = asCookies.parse(await this.#wire("Storage.getCookies", {}));
+      const batch = siteCookieReplacementBatch(site, live, cookies);
+      if (batch.length === 0) return "applied";
+
+      const flushTab =
+        this.#inventory.find((t) => /^https?:\/\//iu.test(t.url.trim())) ??
+        this.#inventory.find((t) => /^about:blank(?:[?#]|$)/iu.test(t.url.trim()));
+      const flushSessionId = flushTab
+        ? asSession.safeParse(
+            await this.#wire("Target.attachToTarget", {
+              targetId: flushTab.targetId,
+              flatten: true,
+            }).catch((error) => {
+              if (error instanceof BrowserConnectionLost) throw error;
+            }),
+          ).data?.sessionId
+        : undefined;
+
+      await this.#options.authorize();
+      if (deadline.signal.aborted) throw siteCookieTimeout();
+      if (this.#closed) return "session-closed";
+      try {
+        await this.#wire("Storage.setCookies", { cookies: batch }, undefined, true);
+      } catch (error) {
+        if (cdpCode(error) === -32601) return "runtime-outdated";
+        if (error instanceof BrowserConnectionLost) throw error;
+        throw new OperationOutcomeUnknown(unknownOutcomeWords);
+      }
+      if (flushSessionId) {
+        try {
+          await this.#wire(
+            "Storage.clearDataForOrigin",
+            { origin: `https://${randomUUID()}.invalid`, storageTypes: "cookies" },
+            flushSessionId,
+            true,
+          );
+        } catch {
+          throw new OperationOutcomeUnknown(unknownOutcomeWords);
+        }
+        await this.#wire("Target.detachFromTarget", { sessionId: flushSessionId }).catch(() => {});
+      }
+      return "applied";
+    } catch (error) {
+      if (error instanceof OperationOutcomeUnknown) throw error;
+      if (deadline.signal.aborted) throw siteCookieTimeout();
+      if (cdpCode(error) === -32601) return "runtime-outdated";
+      if (cdpCode(error) !== undefined)
+        throw new OpensteerError({ code: "runner_offline", message: "Cloud browser unavailable." });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.close();
+    }
   }
 }
 

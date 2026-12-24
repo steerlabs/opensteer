@@ -180,6 +180,9 @@ const harness = vi.hoisted(() => ({
 const selectionCalls = composerEditorFake.calls;
 composerEditorFake.blur = () => harness.blur();
 let dictation = new DictationController({ port: null, createId: () => crypto.randomUUID() });
+vi.mock("../ui/page-presence.js", () => ({
+  useScreenPresence: () => ({ shown: harness.focused }),
+}));
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
@@ -1593,6 +1596,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     subscribeLatestPlace: () => () => undefined,
     dispatch,
     getSnapshot: () => snapshot,
+    searchFiles: async () => ({ status: "ok", entries: [] }),
     load: vi.fn(async () => undefined),
     loadEarlierTranscript,
     loadDeferredWork,
@@ -3922,10 +3926,10 @@ describe("a conversation's own title in its bar", () => {
       [...chat.container.querySelectorAll("button")].filter(
         (candidate) => candidate.textContent === name,
       );
-    expect(named("Find in conversation…")).toHaveLength(1);
+    expect(named("Find…")).toHaveLength(1);
     expect(named("Copy thread link")).toHaveLength(1);
 
-    await press(chat.container, "Find in conversation…");
+    await press(chat.container, "Find…");
     expect(harness.navigate).toHaveBeenCalledWith("ThreadFind", {
       deploymentId,
       threadId: conversationId,
@@ -3939,7 +3943,7 @@ describe("a conversation's own title in its bar", () => {
       workId,
       { withPage: { page: null, showTab: null } },
     );
-    expect(hasButton(beside.container, "Find in conversation…")).toBe(false);
+    expect(hasButton(beside.container, "Find…")).toBe(false);
     expect(hasButton(beside.container, "Copy thread link")).toBe(false);
   });
 

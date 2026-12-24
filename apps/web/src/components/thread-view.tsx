@@ -38,8 +38,8 @@ import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { placeContentLabel, taskComputerRemovedSentence, type Request } from "@opensteer/core";
 import {
+  compactConversation,
   conversationMeter,
-  mutationIdempotencyKey,
   type AssignmentEntry,
   type ConversationActivitySelection,
   type EarlierPageState,
@@ -111,7 +111,6 @@ import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
 import { composerDraftKeyFor, composerDrafts, useDraftPick } from "./composer-drafts.js";
 import { ConversationMeter } from "./conversation-meter.js";
-import { sendMessageCommand } from "../host/message-outbox.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
@@ -646,18 +645,12 @@ const ThreadView = memo(function ThreadView({
     moving: execution.selection.harnessInstanceId !== thread.harnessInstanceId,
     placement: placementForSelection(executionPlacements, execution.selection),
   });
-  /** Asks the engine to summarize the conversation, once it is done with any reply. */
-  const compact = () =>
-    outbox
-      ?.enqueue(
-        sendMessageCommand(thread.id, {
-          attachments: [],
-          body: "/compact",
-          delivery: "queue",
-          idempotencyKey: mutationIdempotencyKey("message"),
-        }),
-      )
-      .catch(reportFailure("summarize this conversation"));
+  const compact = () => {
+    if (outbox)
+      void compactConversation(outbox, thread.id).catch(
+        reportFailure("summarize this conversation"),
+      );
+  };
 
   /** Changes the task's own AI at once, where no message carries it: Voice, and a spent account. */
   const applyExecution = async (selection: ExecutionSelection): Promise<void> => {
@@ -2036,9 +2029,7 @@ const ThreadView = memo(function ThreadView({
                     threadId={thread.id}
                     footerExtras={
                       <>
-                        {meter ? (
-                          <ConversationMeter meter={meter} onCompact={() => void compact()} />
-                        ) : null}
+                        {meter ? <ConversationMeter meter={meter} onCompact={compact} /> : null}
                         <ExecutionControls
                           access={{
                             engine: placementForSelection(executionPlacements, execution.selection),

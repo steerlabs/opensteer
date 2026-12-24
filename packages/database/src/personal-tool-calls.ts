@@ -14,9 +14,8 @@ import {
 } from "@opensteer/core";
 import { sql, type Selectable } from "kysely";
 import type { PersonalMutation, PersonalMutationTransaction } from "./personal-mutation.js";
-import { personalArgumentDigest } from "./personal-runner-receipts.js";
+import { personalArgumentDigest, type RunnerStatementContext } from "./personal-runner-receipts.js";
 import type { ToolCallTable } from "./personal-state-schema.js";
-import type { RunRow } from "./schema.js";
 import { retainedToolImages, toolCallId, toolCardView } from "./transcript-store.js";
 import { itemColumns, itemView } from "./personal-sync-store.js";
 import { storableJson } from "./storable-json.js";
@@ -58,13 +57,16 @@ export interface HostToolEffectHandle {
 }
 
 /**
- * `locked` is a Run the caller already locked, with its task locked after it and known to be
- * present; the Runner statement path passes the rows it admitted the statement against.
+ * The rows a Runner statement was admitted against: a Run its caller already locked, with its task
+ * locked after it and known to be present, and the attempt read with it. The attempt needs no lock
+ * of its own: whatever ends or replaces one is a Personal mutation, and this one is under way.
  */
-async function lockToolScope(tx: Transaction, key: ToolKey, locked?: RunRow) {
+type LockedScope = Pick<RunnerStatementContext, "run" | "attempt">;
+
+async function lockToolScope(tx: Transaction, key: ToolKey, locked?: LockedScope) {
   const run =
-    locked?.id === key.runId
-      ? locked
+    locked?.run.id === key.runId
+      ? locked.run
       : await tx
           .selectFrom("runs")
           .select(["threadId", "finishIntent", "status", "bindingGeneration", "assignmentId"])
@@ -76,7 +78,7 @@ async function lockToolScope(tx: Transaction, key: ToolKey, locked?: RunRow) {
   if (await assignmentWasCancelled(tx, run.assignmentId))
     throw new OpensteerError({ code: "forbidden", message: "Tool call assignment was cancelled" });
   const thread =
-    run === locked
+    run === locked?.run
       ? { removedAt: null }
       : await tx
           .selectFrom("threads")
@@ -118,18 +120,23 @@ async function lockToolScope(tx: Transaction, key: ToolKey, locked?: RunRow) {
     throw new OpensteerError({ code: "conflict", message: "Tool call binding has ended" });
   if (key.bindingGeneration !== null) {
     const attempt =
-      key.attemptId &&
-      (await tx
-        .selectFrom("runAttempts")
-        .select("id")
-        .where("id", "=", key.attemptId)
-        .where("runId", "=", key.runId)
-        .where("bindingGeneration", "=", key.bindingGeneration)
-        .where("status", "=", "current")
-        .where("endedAt", "is", null)
-        .forNoKeyUpdate()
-        .executeTakeFirst());
-    if (!attempt)
+      run === locked?.run
+        ? locked.attempt
+        : key.attemptId &&
+          (await tx
+            .selectFrom("runAttempts")
+            .select(["id", "bindingGeneration", "status", "endedAt"])
+            .where("id", "=", key.attemptId)
+            .where("runId", "=", key.runId)
+            .forNoKeyUpdate()
+            .executeTakeFirst());
+    if (
+      !attempt ||
+      attempt.id !== key.attemptId ||
+      attempt.bindingGeneration !== key.bindingGeneration ||
+      attempt.status !== "current" ||
+      attempt.endedAt !== null
+    )
       throw new OpensteerError({ code: "conflict", message: "Tool call binding has ended" });
     if (key.origin !== "runner") {
       const grant = await tx
@@ -250,7 +257,7 @@ export async function startPersonalToolCall(
     readonly integration?: IntegrationCallSubject;
     readonly provisional?: true;
   },
-  locked?: RunRow,
+  locked?: LockedScope,
 ) {
   const run = await lockToolScope(tx, input, locked);
   const tool = ToolIdentitySchema.parse(input.tool);
@@ -391,7 +398,7 @@ export async function completePersonalToolCall(
   tx: Transaction,
   mutation: PersonalMutation,
   input: ToolKey & ToolResult & { readonly origin: "runner" },
-  locked?: RunRow,
+  locked?: LockedScope,
 ) {
   return completeToolCall(tx, mutation, toolCallId(input), input, locked);
 }
@@ -436,7 +443,7 @@ async function completeToolCall(
   mutation: PersonalMutation,
   id: string,
   input: ToolKey & ToolResult,
-  locked?: RunRow,
+  locked?: LockedScope,
 ) {
   const run = await lockToolScope(tx, input, locked);
   const call = await currentCall(tx, id);

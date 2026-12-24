@@ -1,5 +1,5 @@
-import { DeviceIdSchema } from "@opensteer/core";
 import {
+  mainComputerChangeCommand,
   mainComputerChangeConsequences,
   mainComputerChoiceName,
   mainComputerChoices,
@@ -7,7 +7,7 @@ import {
   waitingCloudComputer,
   type MainComputerChoice,
 } from "@opensteer/client/computers";
-import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import { useCloudComputer, useFollowingWork } from "@opensteer/client/react";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -47,16 +47,10 @@ export function ChangeMainComputer(props: {
     done: "moved",
     happened: "Opensteer started moving",
     execute: (target: NonNullable<MainComputerChoice["target"]>) =>
-      props.host.dispatch({
-        idempotencyKey: mutationIdempotencyKey("main-computer-change"),
-        type: "mainComputer.change.start",
-        target:
-          target.kind === "device"
-            ? { kind: "device", deviceId: DeviceIdSchema.parse(target.deviceId) }
-            : target,
-      }),
+      props.host.dispatch(mainComputerChangeCommand(target)),
   });
   const choices = mainComputerChoices({
+    devices: work?.devices,
     machines: snapshot.machines,
     mainMachineId: props.mainMachineId,
     onCloudComputer: props.onCloudComputer,
