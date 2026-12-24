@@ -440,6 +440,7 @@ export async function runRunnerDaemon(
               runtime.uncontainedThreadCount() === 0 &&
               containment.serviceCgroupOnlyContains(runtime.parkedEngineScopes())
           : undefined,
+        () => runtime?.onlyLooked() === true,
       );
       await options.onStarted(desktopControl.ready);
     }
