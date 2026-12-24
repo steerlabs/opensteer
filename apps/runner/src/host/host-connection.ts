@@ -295,18 +295,11 @@ function computerAppModuleHandler(
 /** The largest messaging frame: a delivery's content, or a Mac's few connections. */
 const messagingMaxPayloadBytes = 4 * 1_024 * 1_024;
 
-function messagingModuleHandler(
-  messaging: PreparedMessagingModule,
-  logger: RunnerLogger,
-): RunnerModuleHandler {
+function messagingModuleHandler(messaging: PreparedMessagingModule): RunnerModuleHandler {
   return {
-    attach: (stream) => {
-      void messaging.module.attach(stream).catch((error: unknown) => {
-        logger.error("Messaging module could not open its stream", {
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      });
-    },
+    // Awaited, so what the Host says right after its welcome (which accounts this Mac holds, that
+    // a reply waits) finds the module attached. A failure ends the stream, which is opened again.
+    attach: async (stream) => await messaging.module.attach(stream),
     detach: async () => await messaging.module.detach(),
     handleFrame: async (frame, isBinary) => await messaging.module.handleFrame(frame, isBinary),
     maxPayloadBytes: messagingMaxPayloadBytes,
@@ -549,7 +542,7 @@ export class ReconnectingHostConnection {
       : undefined;
     this.#messagingDescriptor = options.messagingModule?.descriptor;
     this.#messagingHandler = options.messagingModule
-      ? messagingModuleHandler(options.messagingModule, this.#logger)
+      ? messagingModuleHandler(options.messagingModule)
       : undefined;
     this.#onConnected = options.onConnected;
     this.#onDisconnected = options.onDisconnected;
