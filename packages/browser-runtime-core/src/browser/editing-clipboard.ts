@@ -10,6 +10,7 @@ import type {
   BrowserClientMessage,
   BrowserRuntimeServerMessage,
 } from "@opensteer/protocol/browser";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AsyncMutex } from "../async.js";
 import type {
   BrowserPage,
@@ -197,6 +198,28 @@ class EngineClipboardCoordinator {
       }
     };
   }
+  // A slow helper must not hold every tab's ordinary input. Never let a late
+  // write or clear overlap a new clipboard owner. A late open is only closed.
+  #draining = false;
+  #bounded<T>(work: Promise<T>, discard?: (value: T) => Promise<unknown>): Promise<T> {
+    return withTimeout(work, 5000, {
+      timeoutError: () => {
+        this.#draining = true;
+        void work.then(discard).then(
+          () => {
+            this.#draining = false;
+          },
+          () => {
+            /* Cleanup was not confirmed. */
+          },
+        );
+        return new Error("The browser clipboard did not answer.");
+      },
+    });
+  }
+  #open(page: BrowserPage, input: readonly EngineClipboardItem[] | null) {
+    return this.#bounded(this.#engine.open(page, input), (scope) => scope.close());
+  }
   finish(): Promise<void> {
     return this.#mutex.run(() => this.#finish());
   }
@@ -205,8 +228,9 @@ class EngineClipboardCoordinator {
     if (!active) return;
     this.#active = null;
     clearTimeout(active.timer);
-    const items = await active.scope.close();
-    if (active.valid && !active.page.isClosed() && items?.length) await active.publish(items);
+    const items = await this.#bounded(active.scope.close()).catch(() => null);
+    if (active.valid && !active.page.isClosed() && items?.length)
+      await this.#bounded(active.publish(items)).catch(() => undefined);
   }
   begin(
     page: BrowserPage,
@@ -214,8 +238,9 @@ class EngineClipboardCoordinator {
   ): Promise<void> {
     return this.#mutex.run(async () => {
       await this.#finish();
-      if (page.isClosed()) return;
-      const scope = await this.#engine.open(page, null);
+      if (this.#draining || page.isClosed()) return;
+      const scope = await this.#open(page, null).catch(() => null);
+      if (!scope) return;
       const timer = setTimeout(() => void this.finish().catch(() => undefined), 500);
       timer.unref();
       this.#active = { scope, valid: this.#agents === 0, page, publish, timer };
@@ -228,20 +253,23 @@ class EngineClipboardCoordinator {
   ): Promise<{ result: T; written: readonly EngineClipboardItem[] | null }> {
     return this.#mutex.run(async () => {
       await this.#finish();
+      if (this.#draining) throw new Error("The previous clipboard scope is still closing.");
       if (page.isClosed()) throw new Error("The clipboard page closed.");
       if (this.#agents > 0) throw new Error("An agent command prevents clipboard attribution.");
       const operation = { valid: true };
       this.#operation = operation;
-      let scope: EngineClipboardScope | null = null;
-      let written: readonly EngineClipboardItem[] | null = null;
       try {
-        scope = await this.#engine.open(page, input);
-        const result = await action();
-        written = await scope.close();
+        const scope = await this.#open(page, input);
+        let result: T;
+        let written: readonly EngineClipboardItem[] | null;
+        try {
+          result = await action();
+        } finally {
+          written = await this.#bounded(scope.close());
+        }
         return { result, written: operation.valid ? written : null };
       } finally {
         this.#operation = null;
-        if (written === null) await scope?.close();
       }
     });
   }

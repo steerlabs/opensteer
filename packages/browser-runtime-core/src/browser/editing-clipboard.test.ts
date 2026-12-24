@@ -7,7 +7,11 @@ import {
 } from "@opensteer/protocol/editing";
 import { expect, it, vi } from "vitest";
 import type { BrowserPage, EngineClipboardItem, PageClipboardWriter } from "./backend.js";
-import { ClipboardParts, pageClipboardWriteCoordinator } from "./editing-clipboard.js";
+import {
+  ClipboardParts,
+  engineClipboardCoordinator,
+  pageClipboardWriteCoordinator,
+} from "./editing-clipboard.js";
 
 type Paste = Extract<BrowserClientMessage, { type: "clipboard.paste-data" }>;
 
@@ -216,3 +220,48 @@ it("coordinates read-only page clipboard writes across owners and invalidates on
   await latestPublish!(item("in-flight-invalidated"));
   expect(delivered).toEqual(["first-copy", "after-agent"]);
 });
+
+it.each(["open", "close"] as const)(
+  "keeps a stalled %s fenced without holding ordinary input",
+  async (phase) => {
+    vi.useFakeTimers();
+    const release = Promise.withResolvers<void>();
+    const page = { isClosed: () => false } as unknown as BrowserPage;
+    const close = vi.fn(async () => {
+      if (phase === "close") await release.promise;
+      return null;
+    });
+    const open = vi.fn(async () => {
+      if (phase === "open") await release.promise;
+      return { close };
+    });
+    const coordinator = engineClipboardCoordinator({ open });
+    const action = vi.fn(async () => true);
+    try {
+      let ended = false;
+      const work = coordinator.run(page, null, action).catch(() => {
+        ended = true;
+      });
+      let free = false;
+      const ordinary = coordinator.finish().then(() => {
+        free = true;
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(free).toBe(true);
+      expect(ended).toBe(true);
+      await Promise.all([work, ordinary]);
+      await coordinator.begin(page, async () => {});
+      await expect(coordinator.run(page, null, action)).rejects.toThrow();
+      expect(open).toHaveBeenCalledTimes(1);
+      release.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(action).toHaveBeenCalledTimes(phase === "open" ? 0 : 1);
+      await expect(coordinator.run(page, null, action)).resolves.toMatchObject({ result: true });
+      expect(close).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+    }
+  },
+);
