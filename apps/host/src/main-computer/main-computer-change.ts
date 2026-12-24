@@ -643,7 +643,10 @@ export class MainComputerChange {
       if (transferId) await this.#ports.seal.unseal(transferId);
       if (change.transferId && change.transferId !== transferId)
         await this.#ports.seal.unseal(change.transferId);
-      await this.#ports.state.writeChange(null);
+      await this.#ports.state.writeChange(
+        null,
+        current.failure && { reason: current.failure, at: new Date(this.#now()).toISOString() },
+      );
       for (const id of new Set([transferId, change.transferId]))
         if (id) await this.#ports.archive.remove(id).catch(() => undefined);
     });

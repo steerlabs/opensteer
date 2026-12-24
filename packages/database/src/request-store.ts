@@ -2394,8 +2394,7 @@ export class RequestStore {
               .select("threadInputs.messageId")
               .whereRef("threadInputs.threadId", "=", "runs.threadId")
               .where("threadInputs.state", "=", "pending")
-              .where("threadInputs.policy", "!=", "report")
-              .where(sql<string>`thread_inputs.authority_source->>'kind'`, "in", personAuthorities),
+              .where("threadInputs.policy", "!=", "report"),
           )
           .as("queued"),
       )

@@ -6666,6 +6666,15 @@ it("keeps the task's computer in the title menu and its offline status in the he
   });
   await settle();
   expect(container.querySelector("header")?.textContent).toContain(`${name} asleep`);
+  // The first letter of a reply starts it.
+  const wake = vi.fn(async () => ({ ok: true, data: {} }));
+  Object.defineProperty(host.client.rpc, "machines.wakeWorkspace", {
+    configurable: true,
+    value: wake,
+  });
+  await type(container, "Message", "A");
+  await type(container, "Message", "And");
+  expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
 });
 
 it("offers references while an @ is open at the caret", async () => {

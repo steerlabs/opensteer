@@ -19,7 +19,7 @@ import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
-import { useThreadVisits } from "@opensteer/client/react";
+import { useThreadVisits, useWakeWhileWriting } from "@opensteer/client/react";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
 import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
 import {
@@ -418,6 +418,7 @@ const ThreadView = memo(function ThreadView({
     reportFailure,
     startingEnvironmentIds,
   } = shell;
+  const wakeWhileWriting = useWakeWhileWriting(hostClient, taskComputer);
   const pickerActions = useModelPickerActions(hostClient, reportFailure);
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
@@ -2004,6 +2005,7 @@ const ThreadView = memo(function ThreadView({
                     }
                     readOnly={thread.status === "archived"}
                     onStop={stoppable ? stop : undefined}
+                    onWrite={wakeWhileWriting}
                     placeholder={composerPlaceholder}
                     question={dockQuestion}
                     recipient={approvalOpen ? null : recipient}

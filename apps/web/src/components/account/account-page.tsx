@@ -1,3 +1,4 @@
+import opensteerMark from "../../assets/opensteer-mark.webp";
 import { useState } from "react";
 import { accountSignInProviderLabel } from "@opensteer/core";
 import { shellPerson } from "../../account/shell-person.js";
@@ -55,7 +56,7 @@ export function AccountIdentity() {
           <PersonAvatar person={person} size="large" />
         ) : (
           <span aria-hidden className="account-person__brand">
-            <img alt="" decoding="async" src="/opensteer.png" />
+            <img alt="" decoding="async" src={opensteerMark} />
           </span>
         )}
         <div className="account-person__words">

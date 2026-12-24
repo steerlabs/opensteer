@@ -3992,7 +3992,7 @@ it("tells apps of the main computer in the shell's feed, and has each read its s
   expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("ok");
 });
 
-it("counts the bytes of the change feed a Home already keeps (0263)", async () => {
+it("counts the bytes of the change feed a Home already keeps (0264)", async () => {
   await startBefore(retainedChangeBytesMigrationName);
   await seedPersonalFixture(database, "/tmp/opensteer-retained-change-bytes");
   await sql`insert into client_changes(deployment_id,sequence,ordinal,scope_key,entity_kind,entity_id,operation,payload,created_at)

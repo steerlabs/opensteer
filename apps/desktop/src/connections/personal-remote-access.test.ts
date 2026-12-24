@@ -332,6 +332,51 @@ describe("DesktopPersonalRemoteAccessService", () => {
     expect(calls).toEqual(["teardown:if-present"]);
   });
 
+  it("brings up the route of an Opensteer that arrived with Remote access on", async () => {
+    const fixture = remoteAccessFixture();
+    // The Home moved to this Mac: its route is committed, and the Mac holds no credential for it.
+    fixture.host.commitConnect();
+    fixture.events.splice(0);
+    const calls: string[] = [];
+    const service = initializationService(fixture, {
+      management: {
+        enable: async () => {
+          calls.push("enable");
+          return { generation: 1, state: "enabled" };
+        },
+        isHealthy: true,
+        reconcile: async () => {
+          calls.push("reconcile");
+          return { generation: null, state: "disabled" };
+        },
+      } as never,
+      teardown: teardownSpy(calls),
+    });
+
+    await expect(service.initialize()).resolves.toMatchObject({
+      mode: "connect",
+      phase: "ready",
+    });
+    expect(calls).toEqual(["reconcile", "enable"]);
+    expect(fixture.events).toEqual([]);
+  });
+
+  it("leaves Remote access off when the Home has it off", async () => {
+    const fixture = remoteAccessFixture();
+    const calls: string[] = [];
+    const service = initializationService(fixture, {
+      management: {
+        enable: async () => void calls.push("enable"),
+        reconcile: async () => ({ generation: null, state: "disabled" }),
+      } as never,
+      teardown: teardownSpy(calls),
+    });
+
+    await expect(service.initialize()).resolves.toMatchObject({ mode: "off" });
+    expect(calls).toEqual([]);
+    expect(fixture.events).toEqual([]);
+  });
+
   it("never resurrects Connect in a build without Account management", async () => {
     const fixture = remoteAccessFixture();
     const calls: string[] = [];

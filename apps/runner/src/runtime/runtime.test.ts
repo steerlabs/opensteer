@@ -6527,6 +6527,34 @@ describe("RunnerRuntime", () => {
       }
     });
 
+    it("knows whether automation scripts are all it has run lately", async () => {
+      const f = sharedStopFixture({
+        session: () => new SharedEngineSession(Promise.resolve(), "shared"),
+      });
+      const execute = executeCommand(f.environmentId);
+      await reconcile(f.registry, execute);
+      const now = vi.spyOn(performance, "now");
+      try {
+        expect(f.runtime.onlyLooked()).toBe(false);
+        await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
+        expect(f.runtime.onlyLooked()).toBe(true);
+        await f.runtime.handleCommand(execute, f.sink);
+        expect(f.runtime.onlyLooked()).toBe(false);
+        await f.runtime.handleCommand(stopOf(execute), f.sink);
+        await waitUntil(() => f.runtime.activeRunIds().length === 0);
+        // The person may still be reading what it did.
+        expect(f.runtime.onlyLooked()).toBe(false);
+        const ended = performance.now();
+        now.mockReturnValue(ended + 5 * 60_000);
+        expect(f.runtime.onlyLooked()).toBe(false);
+        await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
+        expect(f.runtime.onlyLooked()).toBe(true);
+      } finally {
+        now.mockRestore();
+        await f.runtime.close();
+      }
+    });
+
     it("A2: refuses trigger.execute and omits Watches for an anchor thread held on an unconfirmed Stop", async () => {
       const stopGate = deferred<void>();
       const session = new SharedEngineSession(stopGate.promise, "shared");

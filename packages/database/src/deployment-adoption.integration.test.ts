@@ -24,8 +24,10 @@ import {
 import {
   ensureMainComputerRow,
   mainComputerStanding,
+  mainComputerStatus,
   readMainComputer,
   recordLeaseRenewed,
+  writeMainComputerChange,
 } from "./main-computer-store.js";
 import { environmentAgentsOff } from "./device-store.js";
 import { personalComputerGrant } from "./runner-store.js";
@@ -803,6 +805,23 @@ describeStore("restoring a backup", (test) => {
     }
     return (await readMainComputer(f.database))!.restoreId!;
   }
+  test("takes a backup made after a move that ended by itself, and none of an open move", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("adopt-stayed");
+    await ensureMainComputerRow(f.database);
+    await writeMainComputerChange(f.database, { step: "beginning" });
+    await expect(restore(f)).rejects.toThrow(/Home in a move/u);
+    const stayed = { reason: "disk-full", at: new Date().toISOString() } as const;
+    await writeMainComputerChange(f.database, null, stayed);
+    // Nothing but the sentence is left of the move, for every reader of the row.
+    const ended = await readMainComputer(f.database);
+    expect(ended).toMatchObject({ change: null, stayed });
+    expect(mainComputerStatus(ended)).toMatchObject({ state: "ok", change: null, stayed });
+    await restore(f);
+    // It was about the computer the backup is from.
+    expect(mainComputerStatus(await readMainComputer(f.database))?.stayed).toBeUndefined();
+  });
   test("takes its Account's fence, waits for a lease, and refuses an older fence", async ({
     storeFixture: f,
   }) => {

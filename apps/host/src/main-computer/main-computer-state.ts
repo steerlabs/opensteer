@@ -15,6 +15,7 @@ import {
   writeMainComputerChange,
   type DatabaseSchema,
   type MainComputerRow,
+  type MainComputerStayed,
 } from "@opensteer/database";
 import type { Kysely } from "kysely";
 
@@ -42,7 +43,11 @@ export interface MainComputerState {
   }): Promise<boolean>;
   seal(input: { readonly transferId: string; readonly at: Date }): Promise<void>;
   unseal(transferId: string): Promise<boolean>;
-  writeChange(change: Readonly<Record<string, unknown>> | null): Promise<void>;
+  /** `stayed`: why a move ended by itself. Every other write clears it. */
+  writeChange(
+    change: Readonly<Record<string, unknown>> | null,
+    stayed?: MainComputerStayed,
+  ): Promise<void>;
   recordDeclinedCloudComputer(computerId: string): Promise<void>;
   recordWaitingCloudComputer(computerId: string | null): Promise<void>;
   computerName(): Promise<string | null>;
@@ -68,7 +73,7 @@ export function databaseMainComputerState(database: Kysely<DatabaseSchema>): Mai
     recordTransferCompleted: (input) => recordTransferCompleted(database, input),
     seal: (input) => sealMainComputer(database, input),
     unseal: (transferId) => unsealMainComputer(database, transferId),
-    writeChange: (change) => writeMainComputerChange(database, change),
+    writeChange: (change, stayed) => writeMainComputerChange(database, change, stayed),
     recordDeclinedCloudComputer: (computerId) => recordDeclinedCloudComputer(database, computerId),
     recordWaitingCloudComputer: (computerId) => recordWaitingCloudComputer(database, computerId),
     computerName: () => readMainComputerName(database),

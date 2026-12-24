@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { loadEnv } from "vite";
+import { loadEnv, type Rollup } from "vite";
 import { defineConfig } from "vitest/config";
 import { interfaceStamp, interfaceStampPath } from "../../scripts/interface-stamp.mjs";
 import { resolveWebPort } from "./src/development/dev-server-port.js";
@@ -11,6 +11,22 @@ import {
 } from "./src/development/dev-server-boundary.js";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
+
+/** The scripts a browser window needs beyond `main.tsx`: the app, its Host client, their imports. */
+function appFiles(bundle: Rollup.OutputBundle): string[] {
+  const files = new Set<string>();
+  const add = (file: string) => {
+    const chunk = bundle[file];
+    if (chunk?.type !== "chunk" || files.has(file)) return;
+    files.add(file);
+    chunk.imports.forEach(add);
+  };
+  const wanted = /\/apps\/web\/src\/(?:app\.tsx|host\/browser-host-client\.ts)$/u;
+  for (const chunk of Object.values(bundle))
+    if (chunk.type === "chunk" && chunk.moduleIds.some((id) => wanted.test(id)))
+      add(chunk.fileName);
+  return [...files];
+}
 
 export default defineConfig(({ mode }) => {
   const fileEnvironment = loadEnv(mode, repositoryRoot, "OPENSTEER_WEB_");
@@ -77,6 +93,25 @@ export default defineConfig(({ mode }) => {
           });
         },
         name: "opensteer-interface-stamp",
+      },
+      {
+        // `main.tsx` decides which window this is and then imports the app: found out only once it
+        // has run, that is one more trip to the Home. Named in the page, the app comes with it.
+        apply: "build",
+        name: "opensteer-app-preload",
+        transformIndexHtml: {
+          order: "post",
+          handler: (html, { bundle, filename }) =>
+            filename.endsWith("/index.html")
+              ? appFiles(bundle ?? {})
+                  .filter((file) => !html.includes(`/${file}"`))
+                  .map((file) => ({
+                    attrs: { crossorigin: true, href: `/${file}`, rel: "modulepreload" },
+                    injectTo: "head" as const,
+                    tag: "link",
+                  }))
+              : [],
+        },
       },
       {
         configurePreviewServer(server) {

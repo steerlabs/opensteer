@@ -13,27 +13,45 @@ import {
   type TranscriptFileOpen,
   type TranscriptFileContentInput,
 } from "@opensteer/protocol";
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, type RunnerId } from "@opensteer/core";
 import { requireSession } from "../server/rpc-context.js";
 import { AssetService } from "../assets/asset-service.js";
+import { AgentHomeFiles } from "./agent-home-files.js";
 import { TranscriptFileAccess, type FileActor } from "./transcript-file-access.js";
-import { fileUnavailable } from "./rooted-file-reader.js";
+import { ComputerWoke, fileUnavailable } from "./rooted-file-reader.js";
+
+async function onceAwake<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (!(error instanceof ComputerWoke)) throw error;
+  }
+  return read().catch((error: unknown) => {
+    throw error instanceof ComputerWoke ? fileUnavailable() : error;
+  });
+}
 
 export class TranscriptFiles {
   readonly access: TranscriptFileAccess;
   readonly assets: AssetService;
-  constructor(access: TranscriptFileAccess, assets: AssetService) {
+  /** For what the person opens: it starts a sleeping computer. Looking and searching do not. */
+  readonly #opening: TranscriptFileAccess;
+  constructor(access: TranscriptFileAccess, assets: AssetService, opening = access) {
     this.access = access;
     this.assets = assets;
+    this.#opening = opening;
   }
-  async open(
+  open(input: TranscriptFileOpenInput, actor: FileActor, signal?: AbortSignal) {
+    return onceAwake(() => this.#open(input, actor, signal));
+  }
+  async #open(
     input: TranscriptFileOpenInput,
     actor: FileActor,
     signal?: AbortSignal,
   ): Promise<TranscriptFileOpen> {
     try {
       const context = { userId: actor.userId, threadId: input.threadId };
-      const f = await this.access.resolve(input.source, context, signal);
+      const f = await this.#opening.resolve(input.source, context, signal);
       if (!f) return { status: "unavailable" };
       if (f.mediaType.startsWith("image/") && f.mediaType !== "image/svg+xml") {
         const image = await this.assets.urlForResource(f, "preview", actor, input.threadId, signal);
@@ -49,7 +67,7 @@ export class TranscriptFiles {
           ...f,
           preview: { kind: "download" },
         });
-      const { bytes, metadata } = await this.access.read(
+      const { bytes, metadata } = await this.#opening.read(
         f.resource,
         context,
         { maxBytes: transcriptFilePreviewMaxBytes },
@@ -96,11 +114,13 @@ export class TranscriptFiles {
     }
   }
   async content(input: TranscriptFileContentInput, actor: FileActor, signal?: AbortSignal) {
-    const result = await this.access.read(
-      input.resource,
-      { userId: actor.userId, threadId: input.threadId },
-      { maxBytes: transcriptFileContentMaxBytes, full: true },
-      signal,
+    const result = await onceAwake(() =>
+      this.#opening.read(
+        input.resource,
+        { userId: actor.userId, threadId: input.threadId },
+        { maxBytes: transcriptFileContentMaxBytes, full: true },
+        signal,
+      ),
     );
     if (result.metadata.truncated) throw fileUnavailable();
     return TranscriptFileContentSchema.parse({
@@ -134,18 +154,43 @@ export function createTranscriptFileHandlers(files: TranscriptFiles | undefined)
     },
   };
 }
-export function createTranscriptFileServices(
-  options: ConstructorParameters<typeof AssetService>[0],
-) {
+export function createTranscriptFileServices({
+  wake,
+  ...options
+}: ConstructorParameters<typeof AssetService>[0] & {
+  /** Waits for a sleeping computer; false where it is awake or does not come. */
+  readonly wake?: (runnerId: RunnerId, signal: AbortSignal) => Promise<boolean>;
+}) {
+  const { access } = options;
   const assets = new AssetService(options);
-  const files = new TranscriptFiles(options.access, assets);
+  // Opening a file starts the computer it is on. Showing the transcript around it does not.
+  const { home } = access.options;
+  const { transport } = home.options;
+  const opened =
+    wake &&
+    new AgentHomeFiles({
+      ...home.options,
+      transport: {
+        ...transport,
+        requestHomeFile: async (runnerId, request, signal, ...rest) => {
+          if (await wake(runnerId, signal)) throw new ComputerWoke();
+          return transport.requestHomeFile(runnerId, request, signal, ...rest);
+        },
+      },
+    });
+  const files = new TranscriptFiles(
+    access,
+    assets,
+    opened && new TranscriptFileAccess({ ...access.options, home: opened }),
+  );
   return {
-    access: options.access,
+    access,
     assets,
     files,
     close: () => {
-      options.access.close();
-      options.access.options.home.close();
+      access.close();
+      home.close();
+      opened?.close();
     },
   };
 }

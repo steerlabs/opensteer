@@ -132,6 +132,7 @@ describe.skipIf(process.platform === "win32")("checking an installed Claude for 
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^opensteer-worker-relay-/u);
     // The environment of a Run on a worker, and nothing of the person's.
     expect(env).toMatchObject({
+      CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_AUTOUPDATER: "1",
       DISABLE_LOGIN_COMMAND: "1",

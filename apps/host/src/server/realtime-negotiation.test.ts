@@ -11,7 +11,7 @@ import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import WebSocket from "ws";
 import { describe, expect, it, vi } from "vitest";
 import { signHostDiscovery } from "../identity/host-keys.js";
@@ -113,6 +113,38 @@ describe("personal realtime negotiation", () => {
     );
   });
 
+  it("sends an app its first cut compressed", async () => {
+    const title = "A task about the same build as every other one";
+    readCut.mockReset().mockResolvedValue({
+      throughSequence: "1",
+      cursor: { ...shellCursor, afterSequence: "1" },
+      frames: [
+        {
+          type: "host.snapshot",
+          scope: { kind: "shell" },
+          throughSequence: "1",
+          snapshot: { titles: Array.from({ length: 600 }, () => title) },
+        },
+      ],
+    });
+    await using peer = await realtimeSocket();
+    expect(peer.socket.extensions).toContain("permessage-deflate");
+    const wire = (peer.socket as unknown as { _socket: Socket })._socket;
+    const before = wire.bytesRead;
+    const first = once(peer.socket, "message");
+    peer.socket.send(JSON.stringify(attach));
+    const [data] = await deadline(first);
+    const text = String(data);
+    expect(JSON.parse(text)).toMatchObject({ type: "host.snapshot" });
+    expect(text.length).toBeGreaterThan(25_000);
+    expect(wire.bytesRead - before).toBeLessThan(text.length / 10);
+  });
+
+  it("agrees on no compression with an app that offers none", async () => {
+    await using peer = await realtimeSocket({ perMessageDeflate: false });
+    expect(peer.socket.extensions).toBe("");
+  });
+
   it.each([32, 8 * 1024])(
     "rejects a %i KiB input while the scoped read is pending",
     async (size) => {
@@ -142,7 +174,7 @@ const deadline = <T>(pending: Promise<T>) =>
     timeoutError: () => new Error("Personal realtime did not respond"),
   });
 
-async function realtimeSocket() {
+async function realtimeSocket(options: WebSocket.ClientOptions = {}) {
   const app = await createHostServer(
     hostServerTestDependencies({
       authenticator: {
@@ -177,6 +209,7 @@ async function realtimeSocket() {
   await app.listen({ host: "127.0.0.1", port: 0 });
   const { port } = app.server.address() as AddressInfo;
   const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/realtime`, {
+    ...options,
     headers: apiVersionHeaders(),
   });
   try {

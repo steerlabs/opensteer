@@ -663,7 +663,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         const { destination } = await destinationFor(
           ControlPlaneAccountIdSchema.parse(session.accountId),
         );
-        return { ready: destinationReady(destination) };
+        // Their Cloud Computer is being made: `/` follows that from here on.
+        return { ready: destination.kind === "cloud-setup" || destinationReady(destination) };
       });
 
       app.get("/personal-host-link", async (request, reply) => {

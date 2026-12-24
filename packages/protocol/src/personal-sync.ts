@@ -492,6 +492,16 @@ export const MainComputerStatusSchema = z.object({
   waitingCloudComputer: z
     .object({ computerId: z.string().min(1).max(200), notNow: z.boolean() })
     .optional(),
+  /**
+   * The last move ended by itself and Opensteer stayed here: why, until another one starts. Absent
+   * after a move the person stopped, and from older Homes.
+   */
+  stayed: z
+    .object({
+      reason: z.enum(["disk-full", "write-failed", "archive-refused"]),
+      at: z.iso.datetime(),
+    })
+    .optional(),
 });
 export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;
 

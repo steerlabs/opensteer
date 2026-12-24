@@ -102,6 +102,7 @@ export function InputSurface({
   onEscape,
   onResume,
   onStop,
+  onWrite,
   placeholder,
   question = null,
   recipient = null,
@@ -137,6 +138,8 @@ export function InputSurface({
   /** Escape in the field: back to the open request's answers, when one is docked. */
   onEscape?: (() => void) | undefined;
   onStop?: (() => Promise<void>) | undefined;
+  /** See `Composer`'s `onWrite`. */
+  onWrite?: (() => void) | undefined;
   /** See `Composer`'s `onResume`. */
   onResume?: (() => Promise<void>) | undefined;
   placeholder: string;
@@ -368,6 +371,7 @@ export function InputSurface({
             onSend={sendMessage}
             lastMessage={lastMessage}
             onStop={onStop}
+            onWrite={onWrite}
             onResume={onResume}
             placeholder={placeholder}
             recipient={recipient}

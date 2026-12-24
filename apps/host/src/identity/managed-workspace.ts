@@ -17,11 +17,13 @@ import {
   type EnvironmentId,
   type RunnerId,
   type UserId,
+  mainComputerDefaultName,
 } from "@opensteer/core";
 import {
   environmentAgentsOff,
   environmentsToWake,
   executionEnvironmentAdmitted,
+  managedWorkspaceEnrollmentPrefix as enrollmentPrefix,
   type OpensteerStore,
   type PendingCommandRow,
 } from "@opensteer/database";
@@ -49,8 +51,6 @@ interface JoinOptions {
   readonly mainEnvironment?: EnvironmentId;
   readonly fetch?: typeof globalThis.fetch;
 }
-
-const enrollmentPrefix = "managed-workspace-";
 
 function workspaceEnrollment(createdBy: UserId, idempotencyKey: string) {
   return {
@@ -316,7 +316,7 @@ export function managedWorkspaceComputer(
       options.mainEnvironment
         ? {
             ...mainEnrollment(ownerId, row.idempotencyKey),
-            name: "Main computer",
+            name: mainComputerDefaultName,
             runnerKind: "main",
             purpose: "initial-main",
           }
