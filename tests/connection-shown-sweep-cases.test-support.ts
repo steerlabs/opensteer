@@ -8,6 +8,7 @@ import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import {
   createMachineAccessDatabase,
   resetMachineAccessDatabase,
+  waitForValue,
 } from "../apps/host/src/runtime/machine-access-protocol.test-support.js";
 
 import {
@@ -110,6 +111,15 @@ export function connectionShownSweep(cases: readonly string[]) {
             { type: "plugins.remove", idempotencyKey: randomUUID(), pluginId: w.calendar },
             { headers: w.host.ownerHeaders },
           );
+          // Removal returns before the Mac acknowledges deletion of the old app's data.
+          await waitForValue(async () => {
+            const removal = await w.host.store.database
+              .selectFrom("runnerPluginDataRemovals")
+              .select("pluginId")
+              .where("runnerId", "=", w.computer.runnerId)
+              .executeTakeFirst();
+            return removal ? undefined : true;
+          });
           // The new one is the person's and lent to Everything; the grant names the old one.
           const calendar = await w.installCalendar();
           expect(calendar).not.toBe(w.calendar);
