@@ -187,7 +187,7 @@ import { browserProfileHomeCommand } from "./browser-access.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import { createHttpHostApiClient, hostRpcGetRequest } from "./host-api-client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
-import { sendToOlderHome } from "./older-home.js";
+import { sendToOlderHome, writePagesOut } from "./older-home.js";
 import { RunPlaceStore, type RunPlace } from "./run-place.js";
 import { heldThread, taskList, taskPlacementNow } from "./task-list.js";
 import {
@@ -1482,6 +1482,10 @@ export class HttpHostClient {
       if (sendsMessages.has(parsedCommand.type)) {
         // What a message is sent as depends on the Home, so an unread answer is waited for.
         if (this.#capabilities === null) await this.#refreshCapabilities();
+        const message =
+          "content" in parsedCommand && this.#capabilities?.includes("page-by-tab-v1") === false
+            ? writePagesOut(parsedCommand)
+            : parsedCommand;
         if (this.#capabilities && !this.#flags.snapshot.messageExecutionAvailable)
           return await sendToOlderHome(
             {
@@ -1493,8 +1497,9 @@ export class HttpHostClient {
                   }),
                 ).thread.thread,
             },
-            parsedCommand,
+            message,
           );
+        return await this.#dispatchCommand(message, expectedSessionId);
       }
       return await this.#dispatchCommand(parsedCommand, expectedSessionId);
     } catch (error) {
@@ -6564,7 +6569,7 @@ export class HttpHostClient {
   }
 }
 
-/** Sent in other words to a Home from before `message-execution-v1`. */
+/** Sent in other words to an older Home. */
 const sendsMessages: ReadonlySet<HostApiCommand["type"]> = new Set([
   "thread.start",
   "thread.sendMessage",
@@ -6603,10 +6608,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       // keeps it when its app leaves, and must not act as if it doesn't.
       ...(capabilities === null
         ? {}
-        : {
-            unifiedPhonesAvailable: available.has("unified-phones-v1"),
-            pageByTabAvailable: available.has("page-by-tab-v1"),
-          }),
+        : { unifiedPhonesAvailable: available.has("unified-phones-v1") }),
       voiceAvailable: available.has("voice-run-v1"),
       ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },

@@ -1,6 +1,5 @@
 import { DeviceIdSchema, PlaceContentPartSchema, type PlaceContentPart } from "@opensteer/core";
 import { browserPagePart } from "../host/pending-send.js";
-import type { HostSnapshot } from "../host/client.js";
 import type { PlaceItem } from "../host/places.js";
 
 /**
@@ -125,7 +124,6 @@ export function namedPlacePart(place: PlaceItem): PlaceContentPart | null {
 /**
  * Any listed place as a message carries it, named from the list alone: a page by its tab, with the
  * title and address listed for it. Null for one there is nothing to say about, such as a blank page.
- * Needs a Home that serves `page-by-tab-v1` for a page.
  */
 export function listedPlacePart(place: PlaceItem): PlaceContentPart | null {
   if (place.kind !== "page") return namedPlacePart(place);
@@ -138,19 +136,9 @@ export function listedPlacePart(place: PlaceItem): PlaceContentPart | null {
   });
 }
 
-/**
- * Whether a message can take this place from a list now. An older Home knows a page only by its
- * session, which a list does not tell.
- */
-export function isListable(
-  place: PlaceItem,
-  home: Pick<HostSnapshot, "pageByTabAvailable">,
-): boolean {
-  return (
-    place.availability !== "unavailable" &&
-    (place.kind !== "page" || home.pageByTabAvailable !== false) &&
-    listedPlacePart(place) !== null
-  );
+/** Whether a message can take this place from a list now. */
+export function isListable(place: PlaceItem): boolean {
+  return place.availability !== "unavailable" && listedPlacePart(place) !== null;
 }
 
 /** An app reference names the enrolled source computer, independently of where the task runs. */

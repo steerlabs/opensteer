@@ -128,14 +128,14 @@ describe("draft places", () => {
     ).toBeNull();
   });
 
-  it("takes no page from a list for a Home that knows one only by its session", () => {
+  it("takes from a list only what is there to say something about", () => {
     const listed = page("tab-a", "A", "2026-11-01T10:00:00.000Z");
-    const phone = place("phone-1", { kind: "phone", title: "" });
-    for (const home of [{}, { pageByTabAvailable: true }])
-      expect(isListable(listed, home)).toBe(true);
-    expect(isListable(listed, { pageByTabAvailable: false })).toBe(false);
-    expect(isListable(phone, { pageByTabAvailable: false })).toBe(true);
-    expect(isListable({ ...listed, availability: "unavailable" }, {})).toBe(false);
+    expect(isListable(listed)).toBe(true);
+    expect(isListable(place("phone-1", { kind: "phone", title: "" }))).toBe(true);
+    expect(isListable({ ...listed, availability: "unavailable" })).toBe(false);
+    expect(isListable(page("tab-b", "New tab", "2026-11-01T10:00:00.000Z", "about:blank"))).toBe(
+      false,
+    );
   });
 
   it("offers only places a message can carry, narrowed by title, site or computer", () => {

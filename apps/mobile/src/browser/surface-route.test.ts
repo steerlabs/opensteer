@@ -20,11 +20,6 @@ describe("viewedPage", () => {
     });
     expect(viewedPage({ ...tab, navigationFailed: true } as never)).toBeNull();
   });
-
-  it("tells an older Home the session too", () => {
-    const sessionId = "bsn_00000000-0000-4000-8000-000000000001";
-    expect(viewedPage(tab as never, sessionId)).toMatchObject({ sessionId, tabId: "page-1" });
-  });
 });
 
 describe("tab routes", () => {

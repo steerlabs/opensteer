@@ -22,18 +22,12 @@ const noPlaces: readonly PlaceItem[] = [];
 export function usePlaceList(hostClient: HostClient | null, enabled = true) {
   return useHostSelectorWhen(hostClient, enabled, placeList, noPlaces);
 }
-const selectPagesNamed = (snapshot: HostSnapshot) => snapshot.pageByTabAvailable !== false;
 /** Everything a message can take from a list now, each once, in the sidebar's order. */
 export function useListedPlaces(hostClient: HostClient | null, enabled = true) {
   const places = usePlaceList(hostClient, enabled);
-  const pageByTabAvailable = useHostSelectorWhen(hostClient, enabled, selectPagesNamed, true);
-  return useMemo(
-    () => namedOnce(places.filter((place) => isListable(place, { pageByTabAvailable }))),
-    [pageByTabAvailable, places],
-  );
+  return useMemo(() => namedOnce(places.filter(isListable)), [places]);
 }
-const selectAnyListed = (snapshot: HostSnapshot) =>
-  placeList(snapshot).some((place) => isListable(place, snapshot));
+const selectAnyListed = (snapshot: HostSnapshot) => placeList(snapshot).some(isListable);
 /** Whether there is anything for a message to take from a list. */
 export function useAnyListedPlace(hostClient: HostClient | null): boolean {
   return useHostSelectorWhen(hostClient, true, selectAnyListed, false);
