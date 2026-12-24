@@ -228,7 +228,9 @@ import {
   claudeProgramWasReplaced,
   claudeResumeSessionAt,
   liveProcessMissedTranscriptMessages,
+  readClaudeRunningCount,
   readClaudeTranscriptMessages,
+  type ClaudeRunningCount,
   type ClaudeTranscriptMessage,
 } from "./claude-resume.js";
 
@@ -642,7 +644,7 @@ interface ActiveTurn {
   /** Claude reported a failed compaction, even if the command's own result says success. */
   compactionFailed?: boolean;
   usage?: RunUsage;
-  usageBaseline?: SDKResultMessage | undefined;
+  usageBaseline?: ClaudeRunningCount | undefined;
   usageBaselineKnown?: boolean;
   transportError?: unknown;
   /** Each subagent's id, as Claude names it to `canUseTool`, mapped to the call that started it. */
@@ -3558,6 +3560,11 @@ class ClaudeHarnessSession implements HarnessSession {
           this.#endAlreadyShown(active);
         await this.#settled!.promise;
       } else {
+        if (profile && this.#hasProviderTranscript)
+          active.usageBaseline = await readClaudeRunningCount(
+            profile,
+            this.#providerSessionReference,
+          );
         const resumeSessionAt = await this.#resumeSessionAt(
           profile,
           run.inputs.some(
@@ -7591,7 +7598,7 @@ function coerceElicitationAnswers(
 }
 
 /** Cumulative process accounting, including native subagents and compaction. */
-function claudeRunUsage(message: SDKResultMessage): RunUsage | undefined {
+function claudeRunUsage(message: ClaudeRunningCount): RunUsage | undefined {
   const models = Object.values(message.modelUsage);
   if (models.length === 0) return undefined;
   const totals = models.reduce(
@@ -7616,8 +7623,8 @@ function claudeRunUsage(message: SDKResultMessage): RunUsage | undefined {
 }
 
 function claudeUsageDelta(
-  baseline: SDKResultMessage | undefined,
-  current: SDKResultMessage,
+  baseline: ClaudeRunningCount | undefined,
+  current: ClaudeRunningCount,
   baselineKnown: boolean,
 ): RunUsage | undefined {
   if (!baselineKnown) return undefined;
