@@ -7,7 +7,6 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createId } from "@opensteer/core";
 import { createBrowserSessionId } from "@opensteer/protocol";
@@ -1574,7 +1573,7 @@ it("answers every one of many tool calls a script starts at once, and frees thos
   }
 });
 
-/** A relay whose Host answers nothing until `release`, and how many requests it holds. */
+/** A relay whose Host answers nothing until `release`, and the requests it holds. */
 async function heldRelay() {
   const held = new Set<ServerResponse>();
   let holding = true;
@@ -1596,22 +1595,39 @@ async function heldRelay() {
     }),
   });
   const base = (await relay.start()).replace(/^ws/u, "http");
-  const call = async (deadlineAt?: number) => {
-    const response = await fetch(`${base}/tools/call`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(deadlineAt === undefined ? {} : { "x-opensteer-deadline": String(deadlineAt) }),
+  const call = (deadlineAt?: number) => {
+    const arrived = Promise.withResolvers<void>();
+    const status = Promise.withResolvers<number | undefined>();
+    const request = httpRequest(
+      `${base}/tools/call`,
+      {
+        method: "POST",
+        agent: false,
+        headers: {
+          "content-type": "application/json",
+          // The relay answers this as it begins with the request: from then on the call waits there.
+          expect: "100-continue",
+          ...(deadlineAt === undefined ? {} : { "x-opensteer-deadline": String(deadlineAt) }),
+        },
       },
-      body: JSON.stringify({
-        callId: crypto.randomUUID(),
-        name: "opensteer_task_delegate",
-        input: { message: "Port one file" },
-      }),
-      signal: AbortSignal.timeout(10_000),
+      (response) => {
+        response.resume();
+        status.resolve(response.statusCode);
+      },
+    );
+    request.once("error", status.reject);
+    request.once("continue", () => {
+      arrived.resolve();
+      request.end(
+        JSON.stringify({
+          callId: crypto.randomUUID(),
+          name: "opensteer_task_delegate",
+          input: { message: "Port one file" },
+        }),
+      );
     });
-    await response.body?.cancel();
-    return response.status;
+    request.flushHeaders();
+    return { arrived: arrived.promise, status: status.promise };
   };
   return {
     base,
@@ -1633,21 +1649,23 @@ it("answers a waiting tool call though every one before it ran out of time while
   const relay = await heldRelay();
   try {
     const running = Array.from({ length: 16 }, () => relay.call());
-    await vi.waitFor(() => expect(relay.held.size).toBe(16), { timeout: 5_000 });
-    const deadlineAt = Date.now() + 300;
-    const late = Array.from({ length: 16 }, () => relay.call(deadlineAt));
-    // Behind them all: by now each of them has reached the relay.
-    await delay(200);
+    await vi.waitFor(() => expect(relay.held.size).toBe(16));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const late = Array.from({ length: 16 }, () => relay.call(Date.now() + 60_000));
+    await Promise.all(late.map(({ arrived }) => arrived));
     const valid = relay.call();
-    await delay(200);
+    await valid.arrived;
+    vi.setSystemTime(Date.now() + 60_001);
     relay.release();
-    expect(await Promise.all(running)).toEqual(Array.from({ length: 16 }, () => 200));
-    expect(await Promise.all(late)).toEqual(Array.from({ length: 16 }, () => 400));
-    expect(await valid).toBe(200);
+    const answers = (calls: typeof late) => Promise.all(calls.map(({ status }) => status));
+    expect(await answers(running)).toEqual(Array.from({ length: 16 }, () => 200));
+    expect(await answers(late)).toEqual(Array.from({ length: 16 }, () => 400));
+    expect(await valid.status).toBe(200);
   } finally {
+    vi.useRealTimers();
     await relay.close();
   }
-}, 20_000);
+});
 
 it("answers a tool call that waited for browser questions only", async () => {
   const relay = await heldRelay();
@@ -1656,17 +1674,17 @@ it("answers a tool call that waited for browser questions only", async () => {
     const questions = Array.from({ length: 16 }, () =>
       fetch(`${relay.base}/backend/${session}`).then((response) => response.body?.cancel()),
     );
-    await vi.waitFor(() => expect(relay.held.size).toBe(16), { timeout: 5_000 });
+    await vi.waitFor(() => expect(relay.held.size).toBe(16));
     const waiting = relay.call();
-    await delay(200);
+    await waiting.arrived;
     expect(relay.held.size).toBe(16);
     relay.release();
     await Promise.all(questions);
-    expect(await waiting).toBe(200);
+    expect(await waiting.status).toBe(200);
   } finally {
     await relay.close();
   }
-}, 20_000);
+});
 
 it("preserves the full 10-minute human-response window on /tools/call without hitting undici's 300s headersTimeout", async () => {
   const fetchSpy = vi.spyOn(globalThis, "fetch");
