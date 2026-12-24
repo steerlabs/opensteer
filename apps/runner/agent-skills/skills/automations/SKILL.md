@@ -23,4 +23,4 @@ An automation is a script that runs on a schedule, at a webhook URL, or continuo
 - A webhook's address is returned to the creating task for setup; keep it out of version control and memory.
 - Opensteer owns the memory passes: pause, resume, run now and cron changes only.
 
-Read [running scripts](references/scripts.md) before writing one, [reminders](references/reminders.md) for one-shot reminders, [watches](references/watches.md) for continuous scripts, and [verification](references/verification.md) before saying an automation works.
+For something to be kept going for weeks, such as customers, a product or the person's own affairs, read [standing work](references/standing-work.md) first. Read [running scripts](references/scripts.md) before writing a script, [reminders](references/reminders.md) for one-shot reminders, [watches](references/watches.md) for continuous scripts, and [verification](references/verification.md) before saying an automation works.
