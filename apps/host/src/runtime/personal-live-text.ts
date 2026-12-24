@@ -136,6 +136,15 @@ function boundFrame(frame: TextFrame, exactBytes?: number): { bytes: number; tri
   return { bytes, trimmed };
 }
 
+/** Records what was just sent, so later text continues from it and nothing sent is still due. */
+function markSent(paragraph: Paragraph, through: number, now: number) {
+  paragraph.through = through;
+  paragraph.lastFlushAt = now;
+  paragraph.pendingSince = now;
+  paragraph.maxAt = Infinity;
+  paragraph.dueAt = Infinity;
+}
+
 function provisional(stream: Stream) {
   return stream.frame.item !== undefined && stream.frame.update.operation !== "close";
 }
@@ -196,6 +205,7 @@ export class PersonalLiveText {
     const known = this.#tails.get(threadId);
     if (known !== undefined && BigInt(next) <= BigInt(known)) return;
     this.#tails.set(threadId, next);
+    const now = Date.now();
     for (const [runId, streams] of this.#runs) {
       if (!runIds.has(runId)) continue;
       for (const [itemId, stream] of streams) {
@@ -204,10 +214,15 @@ export class PersonalLiveText {
         if (!stream.held && BigInt(item.position) >= BigInt(next)) continue;
         const frame = { ...stream.frame, item: { ...item, position: next } };
         const { held: _held, ...rest } = stream;
+        // The replaced stream must not stay pending: it would send its old card after a close.
+        this.#pending.delete(stream);
+        if (stream.paragraph && frame.update.operation === "replace")
+          markSent(stream.paragraph, frame.update.totalLength, now);
         streams.set(itemId, { ...rest, frame });
         this.#hub.publishLive(stream.scope, frame, { replace: true, identify: true });
       }
     }
+    if (!this.#pending.size) this.#clearTimer();
   }
 
   knows(runId: RunId, bindingGeneration: number) {
@@ -510,10 +525,7 @@ export class PersonalLiveText {
           : paragraph.through;
     let dueAt = Infinity;
     if (replace || through > paragraph.through) {
-      paragraph.through = through;
-      paragraph.lastFlushAt = now;
-      paragraph.pendingSince = now;
-      paragraph.maxAt = Infinity;
+      markSent(paragraph, through, now);
       this.#hub.publishLive(stream.scope, textThrough(frame, through), {
         immediate: true,
         replace,

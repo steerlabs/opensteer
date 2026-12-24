@@ -1,5 +1,5 @@
 import { createId } from "@opensteer/core";
-import { PersonalSyncSocket } from "@opensteer/orchestration";
+import { PersonalSyncSocket, type PersonalLiveUpdate } from "@opensteer/orchestration";
 import {
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
@@ -165,6 +165,41 @@ it("moves a provisional reply past a tool step that committed before it", async 
   expect(fixture.frames().at(-1)).toMatchObject({ item: { position: "8" } });
 });
 
+it("sends nothing of a card after its close, however often the tail moved it", async () => {
+  const f = recorded();
+  f.live.observeTail(f.threadId, "0");
+  f.append("a");
+  f.append("a");
+  for (const tail of ["1", "2", "3"]) f.live.observeTail(f.threadId, tail);
+  // The move sent the whole text, so nothing is left to send by the clock.
+  expect(vi.getTimerCount()).toBe(0);
+  f.append("a");
+  f.live.observeTail(f.threadId, "4");
+  f.finish("5");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(f.published.map(({ item, update }) => [item?.position, update])).toEqual([
+    ["2", expect.objectContaining({ text: "aa" })],
+    ["3", expect.objectContaining({ text: "aa" })],
+    ["4", expect.objectContaining({ text: "aa" })],
+    ["5", expect.objectContaining({ text: "aaa" })],
+    [undefined, { operation: "close" }],
+  ]);
+});
+
+it("continues a moved card from the text its move sent", async () => {
+  const f = recorded();
+  f.live.observeTail(f.threadId, "0");
+  f.append("Steps\n-");
+  f.live.observeTail(f.threadId, "1");
+  await vi.advanceTimersByTimeAsync(1_000);
+  // Now a list item, so a Markdown boundary lies inside what the viewer already has.
+  f.append(" one");
+  await vi.advanceTimersByTimeAsync(1_000);
+  const texts = f.published.map(({ update }) => ("text" in update ? update.text : ""));
+  expect(texts).toEqual(["Steps\n-", "Steps\n- one"]);
+  expect(f.live.read(f.scope)).toMatchObject([{ update: { text: "Steps\n- one" } }]);
+});
+
 it("replaces worker placement on the existing run card without creating transcript rows", async () => {
   for (const text of ["checking", "worker", "local"]) {
     fixture.accept({ stream: "placement", op: "replace", text, length: text.length });
@@ -288,6 +323,53 @@ it("indexes bindings by thread for observeTail, read, re-tracking, and finish ac
   );
   expect(fixture.live.read(fixture.scope)).toEqual([]);
 });
+
+/** What the Host itself publishes, before a socket coalesces it. */
+function recorded(options: { readTail?: ConstructorParameters<typeof PersonalLiveText>[2] } = {}) {
+  const published: PersonalLiveUpdate[] = [];
+  const live = new PersonalLiveText(
+    { publishLive: (_scope, update) => void published.push(update) },
+    () => {},
+    options.readTail,
+  );
+  const threadId = createId("thread");
+  const run = (assistantMessageId = createId("message")) => {
+    const runId = createId("run");
+    const attemptId = createId("runAttempt");
+    let at = 0;
+    return {
+      runId,
+      track: () => live.track(runId, { attemptId, bindingGeneration: 1, threadId }),
+      append(text: string) {
+        live.accept(
+          {
+            type: "runner.live",
+            bindingGeneration: 1,
+            assistantMessageId,
+            progress: { runId, threadId, items: [{ stream: "assistant", op: "append", at, text }] },
+          } as unknown as Parameters<PersonalLiveText["accept"]>[0],
+          "1",
+        );
+        at += text.length;
+      },
+      finish: (afterSequence: string) =>
+        live.finish(
+          {
+            type: "runFinished",
+            runId,
+            threadId,
+            attemptId,
+            bindingGeneration: 1,
+            outcome: "completed",
+          },
+          afterSequence,
+        ),
+    };
+  };
+  const first = run();
+  first.track();
+  return { live, threadId, scope: { kind: "thread", threadId } as const, published, run, ...first };
+}
 
 async function liveFixture(options: { readonly tail?: string | null } = {}) {
   const runId = createId("run");
