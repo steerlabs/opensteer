@@ -57,6 +57,7 @@ import {
   runTakesEvent,
 } from "@opensteer/protocol";
 import {
+  type ContentPart,
   type EnvironmentId,
   type RunnerId,
   type ThreadId,
@@ -68,7 +69,7 @@ import {
   runBackgroundMaxMs,
   utf8Prefix,
 } from "@opensteer/core";
-import { type Transaction, sql, type Kysely, type Selectable } from "kysely";
+import { type InsertObject, type Transaction, sql, type Kysely } from "kysely";
 import { type ChannelLinks, systemPrincipalId, jsonValue } from "./store-primitives.js";
 import { messageFromRow } from "./thread-row-mappers.js";
 import {
@@ -146,19 +147,24 @@ function assertRunnerEventTransition(
 }
 type StatementThread = Awaited<ReturnType<typeof lockStatementThread>>;
 
-/** lockThreadRow, also reading what a Runner message needs from the locked task. */
-async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: ThreadId) {
+/** lockThreadRow, also reading the name an assistant message is signed with. */
+async function lockStatementThread(
+  tx: Transaction<DatabaseSchema>,
+  { threadId, type }: Pick<PendingAgentEvent, "threadId" | "type">,
+) {
   return tx
     .selectFrom("threads")
     .selectAll("threads")
-    .select((eb) => [
-      eb
-        .selectFrom("principals")
-        .select("displayName")
-        .where("id", "=", systemPrincipalId)
-        .where("kind", "=", "system")
-        .as("assistantName"),
-    ])
+    .$if(type === "assistant.message", (query) =>
+      query.select((eb) =>
+        eb
+          .selectFrom("principals")
+          .select("displayName")
+          .where("id", "=", systemPrincipalId)
+          .where("kind", "=", "system")
+          .as("assistantName"),
+      ),
+    )
     .where("threads.id", "=", threadId)
     .where("threads.removedAt", "is", null)
     .forNoKeyUpdate("threads")
@@ -170,10 +176,30 @@ async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: Th
 async function publishRunnerMessage(
   tx: Transaction<DatabaseSchema>,
   mutation: PersonalMutation,
-  row: Selectable<DatabaseSchema["messages"]>,
+  content: readonly ContentPart[],
+  values: Omit<InsertObject<DatabaseSchema, "messages">, "content">,
   attempt: RunnerStatementAttempt,
 ) {
-  const message = messageFromRow(row);
+  const row = await tx
+    .insertInto("messages")
+    .values({ ...values, content: jsonValue(content) })
+    // All but the content, which can be long and is already here.
+    .returning([
+      "actorPrincipalId",
+      "addressedToUserId",
+      "author",
+      "createdAt",
+      "id",
+      "kind",
+      "phase",
+      "published",
+      "quote",
+      "runId",
+      "sequence",
+      "threadId",
+    ])
+    .executeTakeFirstOrThrow();
+  const message = messageFromRow({ ...row, content });
   const { published, visible, isTurnStart, view, refs, messageText } = describeTranscriptMessage({
     ...message,
     edited: false,
@@ -278,9 +304,11 @@ async function applyEventProjection(
     contentSaysSomething(event.data.content)
   ) {
     // A Run's actor is its authority principal, not the assistant's identity.
-    const messageRow = await transaction
-      .insertInto("messages")
-      .values({
+    await publishRunnerMessage(
+      transaction,
+      mutation,
+      event.data.content,
+      {
         actorPrincipalId: run.actorPrincipalId,
         author: jsonValue(
           MessageAuthorSchema.parse({
@@ -291,7 +319,6 @@ async function applyEventProjection(
           }),
         ),
         createdAt: new Date(),
-        content: jsonValue(event.data.content),
         id: event.data.messageId,
         kind: "assistant",
         ...(event.data.phase ? { phase: event.data.phase } : {}),
@@ -299,10 +326,9 @@ async function applyEventProjection(
         runId: event.runId,
         sequence: thread.nextMessageSequence,
         threadId: event.threadId,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    await publishRunnerMessage(transaction, mutation, messageRow, attempt);
+      },
+      attempt,
+    );
   }
   if (event.type === "voice.heard") {
     if (!event.runId)
@@ -324,9 +350,11 @@ async function applyEventProjection(
       .where("runs.voiceSessionId", "is not", null)
       .forNoKeyUpdate("threads")
       .executeTakeFirstOrThrow();
-    const messageRow = await transaction
-      .insertInto("messages")
-      .values({
+    await publishRunnerMessage(
+      transaction,
+      mutation,
+      [{ text: event.data.text, type: "text" }],
+      {
         actorPrincipalId: call.actorPrincipalId,
         author: jsonValue(
           MessageAuthorSchema.parse({
@@ -336,22 +364,15 @@ async function applyEventProjection(
             userId: call.requestedBy,
           }),
         ),
-        content: jsonValue([
-          {
-            text: event.data.text,
-            type: "text",
-          },
-        ]),
         id: event.data.messageId,
         kind: "input",
         published: true,
         runId: event.runId,
         sequence: call.nextMessageSequence,
         threadId: event.threadId,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    await publishRunnerMessage(transaction, mutation, messageRow, attempt);
+      },
+      attempt,
+    );
   }
   const now = new Date(event.emittedAt);
 
@@ -696,7 +717,6 @@ async function applyEventProjection(
         }
         // What the person wrote while the engine was starting is the started
         // turn's to take now.
-        const { assistantName: _assistantName, ...threadRow } = thread;
         const handed = await deliverConversationInputsInTransaction(
           transaction,
           event.runId,
@@ -708,7 +728,7 @@ async function applyEventProjection(
               startedAt: run.startedAt ?? now,
               status: "running",
             },
-            thread: threadRow,
+            thread,
           },
         );
         const deferredRevoked = activateDeferredRestart
@@ -900,7 +920,7 @@ async function applyEventProjection(
             ...(integration ? { integration } : {}),
             ...(event.data.provisional ? { provisional: true } : {}),
           },
-          run,
+          { run, attempt },
         );
       } else {
         const { call, completed } = await completePersonalToolCall(
@@ -912,7 +932,7 @@ async function applyEventProjection(
             isError: event.data.isError,
             outcome: event.data.outcome,
           },
-          run,
+          { run, attempt },
         );
         // A subagent's list is its own; the task shows its agent's.
         if (completed && call.step.kind === "plan" && !call.nodeId && !event.data.isError)
@@ -1242,7 +1262,7 @@ export async function commitRunnerEvent(
         ) {
           const confirmedAt = mutation.state.now;
           clearHeldThreadId = run.threadId;
-          await lockStatementThread(tx, event.threadId);
+          await lockStatementThread(tx, event);
           await lockRunProjectionRows(tx, {
             threadIds: [run.threadId],
             runIds: [run.id],
@@ -1312,7 +1332,7 @@ export async function commitRunnerEvent(
           (!lostExecution && !context.threadAdmitted)
         )
           refuseExecutionBinding();
-        const thread = await lockStatementThread(tx, event.threadId);
+        const thread = await lockStatementThread(tx, event);
         if (lostExecution) {
           assertRunnerEventTransition(run, event);
           const recovery = await recoverLostRunTransaction(tx, {
@@ -1478,28 +1498,6 @@ export async function commitRunnerEvent(
         );
         duplicateRunUsage = projection.duplicateRunUsage;
         revokedGrants = projection.revokedGrants;
-        // While a Run waits in the background phase, every non-terminal durable progress event
-        // pushes its inactivity deadline forward (reusing the already-held Run row lock).
-        // `run.phase` sets or clears the deadline in `projectRunPhase`; `run.started` on a
-        // recovery attempt does not extend silence until real work lands.
-        if (
-          run.phase === "background" &&
-          event.type !== "run.phase" &&
-          event.type !== "run.started"
-        ) {
-          const freshDeadline = new Date(executionDate(tx).getTime() + runBackgroundMaxMs);
-          await tx
-            .updateTable("runs")
-            .set({ backgroundDeadlineAt: freshDeadline })
-            .where("id", "=", run.id)
-            .where((eb) =>
-              eb.or([
-                eb("backgroundDeadlineAt", "is", null),
-                eb("backgroundDeadlineAt", "<", new Date(freshDeadline.getTime() - 60_000)),
-              ]),
-            )
-            .execute();
-        }
         const transition =
           event.type === "run.started"
             ? "started"
@@ -1524,6 +1522,23 @@ export async function commitRunnerEvent(
           event.type === "run.retry"
         )
           await publishThreadSummary(tx, run.threadId);
+        // While a Run waits in the background phase, every non-terminal durable progress event
+        // pushes its inactivity deadline forward, at most once a minute, with the ordinal it
+        // advances on the already-locked Run. `run.phase` sets or clears the deadline in
+        // `projectRunPhase`; `run.started` on a recovery attempt does not extend silence until
+        // real work lands.
+        if (
+          run.phase === "background" &&
+          event.type !== "run.phase" &&
+          event.type !== "run.started"
+        ) {
+          const freshDeadline = executionDate(tx).getTime() + runBackgroundMaxMs;
+          if (
+            !run.backgroundDeadlineAt ||
+            run.backgroundDeadlineAt.getTime() < freshDeadline - 60_000
+          )
+            return { backgroundDeadlineAt: new Date(freshDeadline) };
+        }
         return "applied";
       },
       {
