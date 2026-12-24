@@ -233,6 +233,45 @@ describe("ChannelService", () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
+    it("looks again when a computer or plugin changes only while a reply is open", async () => {
+      const { channels, deliveriesAvailable, service } = channelServiceFixture({ pending: 0 });
+      channels.hasOpenDeliveries.mockResolvedValueOnce(false);
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      service.computersChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(channels.hasOpenDeliveries).toHaveBeenCalledOnce();
+      // One is made while its Mac is turned off: open, and nobody's to send yet.
+      service.wakeDeliveries();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliveriesAvailable).not.toHaveBeenCalled();
+      channels.claimableDeliveryRunners.mockResolvedValueOnce({
+        nextDue: null,
+        runnerIds: [runnerId],
+      });
+      service.computersChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliveriesAvailable).toHaveBeenCalledExactlyOnceWith(runnerId);
+      await service.close();
+    });
+
+    it("looks again when a computer changes while it is still reading the reply it holds", async () => {
+      const { channels, deliveriesAvailable, service } = channelServiceFixture({ pending: 0 });
+      const read = Promise.withResolvers<{ nextDue: null; runnerIds: [] }>();
+      channels.claimableDeliveryRunners.mockReturnValueOnce(read.promise);
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      channels.claimableDeliveryRunners.mockResolvedValueOnce({
+        nextDue: null,
+        runnerIds: [runnerId],
+      });
+      service.computersChanged();
+      read.resolve({ nextDue: null, runnerIds: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliveriesAvailable).toHaveBeenCalledExactlyOnceWith(runnerId);
+      await service.close();
+    });
+
     it("tells the computer once when a delivery is made, and again when its retry is due", async () => {
       const { channels, deliveriesAvailable, service } = channelServiceFixture({ pending: 0 });
       service.start();

@@ -969,9 +969,8 @@ export async function createHostRuntime(
           queuePluginSync();
           followSharedApps();
         }
-        // An iMessage chat holds its replies while its Mac, or Messages on it, is turned off.
         if (notice.resourceKinds.has("plugin") || notice.resourceKinds.has("machine"))
-          channelService?.wakeDeliveries();
+          channelService?.computersChanged();
         browserTabsChanged(notice.changedTabs);
         options.onPersonalCommit?.();
       },

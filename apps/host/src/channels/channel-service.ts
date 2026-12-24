@@ -95,6 +95,8 @@ export class ChannelService {
   #ensureRuntimeInFlight: Promise<void> | null = null;
   #closed = false;
   #started = false;
+  /** Whether a reply was open at the last look. One made since wakes the drain by itself. */
+  #replyOpen = false;
   readonly #ingress: DeadlineDrain;
   readonly #deliveries: DeadlineDrain;
   #nextPruneAt = 0;
@@ -139,12 +141,20 @@ export class ChannelService {
   }
 
   /**
-   * Something to send was made, or what held it back may have changed. Before the service starts
+   * Something to send was made, or what held it back is gone. Before the service starts
    * there is nothing to do: its start looks at all there is, and on a Home that moved to another
    * computer it never starts. (`DeadlineDrain` itself runs on a wake alone, which others start by.)
    */
   wakeDeliveries(): void {
     if (this.#started) this.#deliveries.wake();
+  }
+
+  /**
+   * A computer or a plugin changed, which may let an iMessage chat's replies go: they are held
+   * while its Mac, or Messages on it, is turned off. Nothing to look at while none is open.
+   */
+  computersChanged(): void {
+    if (this.#replyOpen) this.wakeDeliveries();
   }
 
   /**
@@ -865,7 +875,8 @@ export class ChannelService {
     // Nothing leaves a Home that may not start work: the drain is woken when it may again.
     if (mainComputerStanding(await readMainComputer(this.#store.database), new Date()) !== "ok")
       return null;
-    if (!(await this.#channels.hasOpenDeliveries())) return null;
+    this.#replyOpen = await this.#channels.hasOpenDeliveries();
+    if (!this.#replyOpen) return null;
     const leases = await this.#channels.settleDeliveryLeases(new Date());
     const { nextDue, runnerIds } = await this.#channels.claimableDeliveryRunners();
     for (const runnerId of runnerIds) this.#relay.deliveriesAvailable(runnerId);
