@@ -344,7 +344,9 @@ export function installSealedHomeGate(app: FastifyInstance, sealedHome: SealedHo
     const count = new Counted(sealedHome, rule);
     if (!sealedHome.sealed() || rule?.kind === "narrows") {
       counted.set(request, count);
-      reply.raw.once("close", () => count.ended());
+      // Its client may be gone before this gate was reached: `close` has come then, and never again.
+      if (reply.raw.destroyed) count.ended();
+      else reply.raw.once("close", () => count.ended());
       return;
     }
     count.release();
