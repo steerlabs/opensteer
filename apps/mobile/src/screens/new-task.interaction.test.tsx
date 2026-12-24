@@ -1189,7 +1189,7 @@ it("offers wake on the main Cloud Computer without a pick and respects a subsequ
   expect(create).not.toHaveBeenCalled();
 });
 
-it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake to the Home", async () => {
+it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
   const { host, container, render, snapshot, drafts, deploymentId } = await loadHome();
   const main = snapshot.environments.find((e) => e.kind === "main")!;
   const account = snapshot.harnesses.find((candidate) => candidate.environmentId === main.id)!;
@@ -1207,17 +1207,21 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
   environment.managedWorkspace = true;
   environment.can = { executeTasks: true, wakeWorkspace: true };
   host.setEnvironmentConnected(main.id, false);
-  const wake = vi.fn<(typeof host.rpc)["machines.wakeWorkspace"]>();
+  const wake = vi
+    .fn<(typeof host.rpc)["machines.wakeWorkspace"]>()
+    .mockResolvedValue({ ok: true, data: {} });
   Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
   const create = watchStarts(host);
   await render();
+  // Only looking starts nothing.
+  expect(wake).not.toHaveBeenCalled();
   const saved = () =>
     drafts.readSavedDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId));
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   await vi.waitFor(async () => expect((await saved())?.text).toBe("Run the tests"));
-  expect(container.textContent).toContain(
-    "Your Cloud Computer is asleep. Sending wakes it and can incur charges.",
-  );
+  expect(container.textContent).toContain("Your Cloud Computer is asleep. It wakes as you write.");
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
+  await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   expect(harness.composerProps?.blocker).toBeNull();
   await act(async () => harness.composerProps!.onSend(null, "Run the tests"));
   await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
@@ -1227,7 +1231,7 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
       execution: expect.objectContaining({ harnessInstanceId: account.id }),
     }),
   );
-  expect(wake).not.toHaveBeenCalled();
+  expect(wake).toHaveBeenCalledOnce();
 });
 
 async function workspacePicker(state: "sleeping" | "online" = "sleeping") {

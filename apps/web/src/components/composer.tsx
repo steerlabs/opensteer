@@ -173,6 +173,8 @@ interface ComposerProps {
    * before it takes the composer away.
    */
   onHoldingChange?: ((holding: boolean) => void) | undefined;
+  /** The person writes: typed, pasted or spoken words, never a draft that was already there. */
+  onWrite?: (() => void) | undefined;
   /** Invoked when the reader presses Escape in the textarea (e.g. to return focus to docked action options). */
   onEscape?: (() => void) | undefined;
   onReloadDraft?: () => void;
@@ -251,6 +253,7 @@ export function Composer({
   draftKey = null,
   workspaceTarget,
   onHoldingChange,
+  onWrite,
   onEscape,
   onSend,
   lastMessage,
@@ -384,6 +387,7 @@ export function Composer({
           .catch(() => null)
       : null;
     if (held) draftSave.current = held.then(() => undefined);
+    onWrite?.();
     dictation.start({
       owner,
       read: () => ({ text: ownerDraft.text, selection: readSelection() }),
@@ -817,6 +821,7 @@ export function Composer({
       return;
     }
     adoptEdit(text);
+    onWrite?.();
     context?.freeze();
   };
 

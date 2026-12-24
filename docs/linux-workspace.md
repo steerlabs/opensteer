@@ -264,9 +264,12 @@ gives it at least two hours between scheduled light passes.
 For a new task, pick your Cloud Computer. On mobile, open the picker in
 **+**. Choosing a computer or opening a draft leaves it asleep.
 
-- Send the task as usual. It waits in the queue, and Opensteer wakes the
-  computer for it. This can incur charges. The task starts once the computer
-  connects, so you can close the app.
+- Write the task as usual. The first letter wakes the computer, so that it is
+  up by the time you send, and so does the first letter of a reply in an
+  existing task. This can incur charges. A task you send sooner waits in the
+  queue and starts once the computer connects, so you can close the app.
+- Opening a file that is on the computer wakes it as well. Reading a task
+  that mentions the file does not.
 - To start the computer without a task, choose **Wake computer**. For an
   optional Linux workspace, choose **Wake Linux**. If the computer is shown
   as offline rather than asleep, wake it before you send.

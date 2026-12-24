@@ -253,6 +253,8 @@ export function FirstMessageComposer(props: {
   readonly hostClient: HostClient | null;
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly onChangeText: (text: string) => void;
+  /** See `UseComposerDictationInput`'s `onStart`. */
+  readonly onDictate?: (() => void) | undefined;
   readonly onEditorFocus?: (() => void) | undefined;
   readonly onChooseAI: (pickerAttemptId?: string, conversation?: boolean) => void;
   /** Offer ways to begin and let Home select the right computer when one is picked. */
@@ -318,6 +320,7 @@ export function FirstMessageComposer(props: {
     inactive: started,
     inputRef: props.inputRef,
     onCommitFallback: props.onChangeText,
+    onStart: props.onDictate,
     text: props.text,
     userId: props.usageScope.userId,
   });

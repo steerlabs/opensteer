@@ -207,8 +207,10 @@ it("restores the last used computer directly from pre-populated executionPrefere
   expect(create.mock.calls[0]![0]).toMatchObject({ environmentId: macBookEnv.id });
 });
 
-it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake to the Home", async () => {
-  const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>();
+it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
+  const wake = vi
+    .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
+    .mockResolvedValue({ ok: true, data: {} });
   await mount("/", {
     hostClient(source) {
       const { environments, harnesses } = source.getSnapshot();
@@ -237,10 +239,15 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
   const main = client.getSnapshot().environments.find((env) => env.kind === "main")!;
   const chosen = client.getSnapshot().executionPreferences.history[0]!;
   const create = watchStarts();
-  await write(await until("no composer", () => composerField(document.body)), "Compile the app");
+  const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. Sending wakes it and can incur charges.",
+    "Your Cloud Computer is asleep. It wakes as you write.",
   );
+  // Only looking starts nothing.
+  expect(wake).not.toHaveBeenCalled();
+  await write(field, "Compile");
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
+  await write(field, "Compile the app");
   const send = element<HTMLButtonElement>('button[aria-label="Start task"]');
   expect(send.disabled).toBe(false);
   await click(send);
@@ -249,7 +256,7 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
     environmentId: main.id,
     execution: { harnessInstanceId: chosen.harnessInstanceId },
   });
-  expect(wake).not.toHaveBeenCalled();
+  expect(wake).toHaveBeenCalledOnce();
 });
 
 it("can wake the only Cloud Computer explicitly, with no picker or second device", async () => {
