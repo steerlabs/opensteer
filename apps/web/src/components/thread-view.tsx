@@ -1272,7 +1272,8 @@ const ThreadView = memo(function ThreadView({
         : `${thread.runnerLabel} was removed`;
   } else if (taskComputer?.agentsStopped) {
     taskLabel = taskComputer.detail;
-  } else if (environmentStatus === "disconnected") {
+  } else if (environmentStatus === "disconnected" && executionResourcesLoaded) {
+    // Not read yet is not an outage: a task opened from what was saved has no computer to name.
     const name = taskComputer?.name ?? thread.runnerLabel;
     taskLabel = (
       <>

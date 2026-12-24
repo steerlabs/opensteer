@@ -1,4 +1,5 @@
 import { utf8ByteLength } from "@opensteer/core";
+import type { ClientConnection } from "@opensteer/client/connections";
 import {
   checkpointFence,
   checkpointKeyDeployment,
@@ -207,6 +208,13 @@ export function indexedDbCheckpointStorage(
 const sessionMarkerPrefix = "opensteer.personal-stream.session:";
 
 /**
+ * The login the desktop app holds for a Host, as Electron main says now, named with that Host so
+ * the same login to another one is another: null while it holds none.
+ * A browser holds none it could name, so it has no such reader and only the Host can say.
+ */
+export type HeldLogin = () => string | null;
+
+/**
  * How long a session the Host confirmed may still be current without another confirmation. The
  * session cookie is HttpOnly and the Host's session read carries no expiry, so this is the Host's
  * idle session lifetime (`idleSessionSeconds`, 7 days): a session not used for that long has
@@ -220,11 +228,19 @@ export const checkpointSessionMaxAgeMs = 7 * 24 * 60 * 60 * 1_000;
  * it, or clears it when the session ends. Kept apart from IndexedDB, so a sign-out whose IndexedDB
  * clear fails still ends what the saved state may be read under. A marker older than
  * `checkpointSessionMaxAgeMs`, or one dated after now (the clock went back, so its age is
- * unknown), is no session.
+ * unknown), is no session. Where the app itself holds the login (`HeldLogin`), one recorded under
+ * another login, or under none, is no session either: a sign-out or another account ends it here
+ * even when this page never heard of it from the Host.
  */
-export function checkpointSessionMarker(origin: string, now: () => number = Date.now) {
+export function checkpointSessionMarker(
+  origin: string,
+  now: () => number = Date.now,
+  heldLogin?: HeldLogin,
+) {
   const key = `${sessionMarkerPrefix}${origin}`;
   const read = (): { deploymentId: string; sessionId: string } | null => {
+    const login = heldLogin?.();
+    if (login === null) return null;
     try {
       const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? "null");
       if (!value || typeof value !== "object") return null;
@@ -234,6 +250,7 @@ export function checkpointSessionMarker(origin: string, now: () => number = Date
       const age = typeof confirmedAt === "number" ? now() - confirmedAt : Number.NaN;
       return typeof deploymentId === "string" &&
         typeof sessionId === "string" &&
+        Reflect.get(value, "login") === login &&
         age >= 0 &&
         age < checkpointSessionMaxAgeMs
         ? { deploymentId, sessionId }
@@ -250,10 +267,12 @@ export function checkpointSessionMarker(origin: string, now: () => number = Date
     /** Whether any session is current here at all. */
     holds: () => read() !== null,
     held: (deploymentId: string, sessionId: string) => {
+      const login = heldLogin?.();
+      if (login === null) return;
       try {
         window.localStorage.setItem(
           key,
-          JSON.stringify({ deploymentId, sessionId, confirmedAt: now() }),
+          JSON.stringify({ deploymentId, sessionId, confirmedAt: now(), login }),
         );
       } catch {
         // Without the marker nothing is saved or read: writes need a current session.
@@ -278,12 +297,14 @@ const markerRenewalMs = 60 * 60 * 1_000;
  * a 401 on any request, the socket's session-ended closes (4401, 4403, "Session ended"), sign-out,
  * revocation and a dispatch refused for a changed login all go through the client's one
  * `#expireSession`. Then the marker goes and the saved state is swept at once, whether or not the
- * stream's own clear lands.
+ * stream's own clear lands. So it does when access is lost, or the Host names another viewer or
+ * history: what was saved is not this viewer's until the Host confirms a session again.
  */
 export function keepCheckpointSession(
   client: {
     getSnapshot(): Pick<HostSnapshot, "session" | "connection" | "deploymentId" | "sessionId">;
     subscribe(listener: () => void): () => void;
+    readonly connection?: Pick<ClientConnection, "getSnapshot">;
   },
   marker: Pick<ReturnType<typeof checkpointSessionMarker>, "held" | "ended">,
   storage: Pick<IndexedDbCheckpointStorage, "sweep"> | undefined,
@@ -291,9 +312,16 @@ export function keepCheckpointSession(
 ): () => void {
   let confirmed: { identity: string; at: number } | null = null;
   let ended = false;
+  let viewer = false;
   return client.subscribe(() => {
     const snapshot = client.getSnapshot();
-    if (snapshot.session === "authentication-required") {
+    const forgotten = viewer && !snapshot.sessionId;
+    viewer = !!snapshot.sessionId;
+    if (
+      forgotten ||
+      snapshot.session === "authentication-required" ||
+      client.connection?.getSnapshot().issue?.code === "access-lost"
+    ) {
       confirmed = null;
       if (ended) return;
       ended = true;
@@ -362,6 +390,26 @@ function formatOf(name: string) {
  * where it has one.
  */
 export async function dropOtherCheckpointFormats(format: number, origin: string): Promise<void> {
+  const earlier = Array.from({ length: Math.max(0, format - 65) }, (_, index) =>
+    checkpointDatabaseName(65 + index, origin),
+  );
+  await dropCheckpointDatabases(earlier, (version) => version !== format);
+}
+
+/**
+ * Everything saved here, for every Host: the desktop app's person signed out. The markers go
+ * first and at once, so nothing is readable however long, or badly, the deletions go.
+ */
+export async function forgetSavedState(): Promise<void> {
+  for (const key of Object.keys(window.localStorage))
+    if (key.startsWith(sessionMarkerPrefix)) window.localStorage.removeItem(key);
+  await dropCheckpointDatabases([], () => true);
+}
+
+async function dropCheckpointDatabases(
+  named: readonly string[],
+  doomedFormat: (version: number) => boolean,
+): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   const listed =
     typeof indexedDB.databases === "function"
@@ -370,12 +418,9 @@ export async function dropOtherCheckpointFormats(format: number, origin: string)
           () => [],
         )
       : [];
-  const earlier = Array.from({ length: Math.max(0, format - 65) }, (_, index) =>
-    checkpointDatabaseName(65 + index, origin),
-  );
-  const doomed = [...new Set([...readRegistry(), ...listed, ...earlier])].filter((name) => {
+  const doomed = [...new Set([...readRegistry(), ...listed, ...named])].filter((name) => {
     const version = formatOf(name);
-    return Number.isFinite(version) && version !== format;
+    return Number.isFinite(version) && doomedFormat(version);
   });
   await Promise.all(
     doomed.map(

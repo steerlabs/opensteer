@@ -22,6 +22,7 @@ import {
   dropOtherCheckpointFormats,
   indexedDbCheckpointStorage,
   keepCheckpointSession,
+  type HeldLogin,
 } from "./personal-checkpoint-storage.js";
 
 export interface BrowserHostClientOptions {
@@ -36,6 +37,14 @@ export interface BrowserHostClientOptions {
   /** The Desktop renderer attaches to a selected Deployment rather than to the
    * origin that served this bundle. */
   readonly baseUrl?: string;
+  /**
+   * The desktop app's own login for this Deployment. What is saved is kept and read only under it,
+   * and while one is held it is shown before the Host answers. A browser has none to name, so it
+   * shows nothing saved until the Host confirms the session.
+   */
+  readonly heldLogin?: { readonly deploymentId: string; readonly current: HeldLogin };
+  /** Settles once the Host may be asked anything; the socket opens after it. */
+  readonly prepareSocket?: HttpHostClientOptions["prepareSocket"];
   readonly fetch?: typeof globalThis.fetch;
   readonly pacedUploads?: HttpHostClientOptions["pacedUploads"];
   readonly realtimeLiveness?: HttpHostClientOptions["realtimeLiveness"];
@@ -59,7 +68,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     if (key.startsWith("opensteer.personal-stream.v")) window.sessionStorage.removeItem(key);
   void dropOtherCheckpointFormats(personalCacheFormat, origin);
   // Saved private state is kept and read only under the session the Host last confirmed here.
-  const session = checkpointSessionMarker(origin);
+  const session = checkpointSessionMarker(origin, Date.now, options.heldLogin?.current);
   const savedState =
     typeof indexedDB === "undefined"
       ? undefined
@@ -91,6 +100,10 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     ...(options.currentApiVersion ? { currentApiVersion: options.currentApiVersion } : {}),
     baseUrl,
     ...(streamCache ? { streamCache } : {}),
+    ...(streamCache && options.heldLogin?.current()
+      ? { savedStart: "immediate" as const, cacheDeploymentId: options.heldLogin.deploymentId }
+      : {}),
+    ...(options.prepareSocket ? { prepareSocket: options.prepareSocket } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.pacedUploads ? { pacedUploads: true } : {}),
     ...(options.realtimeLiveness ? { realtimeLiveness: options.realtimeLiveness } : {}),

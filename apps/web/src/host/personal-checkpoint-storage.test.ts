@@ -6,6 +6,7 @@ import {
   checkpointDatabaseName,
   checkpointSessionMarker,
   dropOtherCheckpointFormats,
+  forgetSavedState,
   checkpointSessionMaxAgeMs,
   indexedDbCheckpointStorage,
   keepCheckpointSession,
@@ -357,4 +358,123 @@ test("a write whose session ends before its transaction commits is refused there
   asked = 0;
   expect(await storage.write(key("shell"), "late", guard)).toBe(false);
   expect(await onDisk()).toEqual({ values: 0, index: 0 });
+});
+
+test("saved state belongs to the login the desktop app holds: another, or none, reads nothing and keeps nothing", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  sharedLocalStorage();
+  const at = () => confirmedAt;
+  let login: string | null = "login-1";
+  const open = () => {
+    const marker = checkpointSessionMarker("http://host", at, () => login);
+    return {
+      marker,
+      storage: indexedDbCheckpointStorage("checkpoints", marker.current, marker.holds),
+    };
+  };
+  const first = open();
+  first.marker.held("dep", "session-1");
+  expect(await first.storage.write(key("shell"), "private", guard)).toBe(true);
+  expect(await open().storage.read(key("shell"))).toBe("private");
+
+  // The sign-out never reached this page, and the Host kept the same session.
+  login = null;
+  expect(first.marker.current("dep")).toBeNull();
+  expect(await first.storage.read(key("shell"))).toBeNull();
+  expect(await first.storage.write(key("shell"), "late", guard)).toBe(false);
+  // Nothing records a session while no login is held.
+  first.marker.held("dep", "session-1");
+  login = "login-2";
+  expect(first.marker.current("dep")).toBeNull();
+  expect(await open().storage.read(key("shell"))).toBeNull();
+  await vi.waitFor(async () => expect(await onDisk()).toEqual({ values: 0, index: 0 }));
+});
+
+test("a session a browser recorded is none of the desktop app's, and the browser keeps its own rule", () => {
+  sharedLocalStorage();
+  const at = () => confirmedAt;
+  const browser = checkpointSessionMarker("http://host", at);
+  browser.held("dep", "session-1");
+  expect(browser.current("dep")).toBe("session-1");
+  const app = checkpointSessionMarker("http://host", at, () => "login-1");
+  expect(app.current("dep")).toBeNull();
+  app.held("dep", "session-1");
+  expect(app.current("dep")).toBe("session-1");
+  expect(browser.current("dep")).toBeNull();
+});
+
+test("a lost access or a forgotten viewer ends the session until the Host confirms one again", () => {
+  sharedLocalStorage();
+  const marker = checkpointSessionMarker("http://host", () => confirmedAt);
+  const sessionId = createId("authSession");
+  let snapshot: Snapshot = { session: "checking", connection: "connecting", deploymentId: null };
+  let lost = false;
+  const listeners = new Set<() => void>();
+  const emit = (next: Partial<Snapshot>, forget = false) => {
+    snapshot = { ...snapshot, ...next };
+    if (forget)
+      snapshot = { ...next, session: "checking", connection: "offline", deploymentId: null };
+    for (const listener of listeners) listener();
+  };
+  keepCheckpointSession(
+    {
+      getSnapshot: () => snapshot,
+      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+      connection: {
+        getSnapshot: () => ({ issue: lost ? { code: "access-lost" } : null }) as never,
+      },
+    },
+    marker,
+    undefined,
+    () => confirmedAt,
+  );
+  const confirmed = {
+    session: "authenticated",
+    connection: "connected",
+    deploymentId: "dep",
+    sessionId,
+  } as const;
+  marker.held("dep", sessionId);
+  // Before anything is known here, what an earlier run confirmed still stands.
+  emit({ connection: "offline" });
+  expect(marker.current("dep")).toBe(sessionId);
+  emit(confirmed);
+  emit({}, true);
+  expect(marker.current("dep")).toBeNull();
+  emit(confirmed);
+  expect(marker.current("dep")).toBe(sessionId);
+  lost = true;
+  emit({ connection: "offline" });
+  expect(marker.current("dep")).toBeNull();
+});
+
+test("signing out of the desktop app erases every Host's saved state, readable by nothing at once", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  // Its entries are its own keys, as the browser's Storage lists them.
+  const localStorage = Object.create({
+    getItem(this: Record<string, string>, name: string) {
+      return this[name] ?? null;
+    },
+    setItem(this: Record<string, string>, name: string, value: string) {
+      this[name] = value;
+    },
+    removeItem(this: Record<string, string>, name: string) {
+      delete this[name];
+    },
+  }) as Storage;
+  vi.stubGlobal("window", { localStorage });
+  const homes = ["http://one", "http://two"].map((origin) => {
+    const marker = checkpointSessionMarker(origin, () => confirmedAt);
+    marker.held("dep", "session-1");
+    const name = checkpointDatabaseName(75, origin);
+    return { marker, storage: indexedDbCheckpointStorage(name, marker.current, marker.holds) };
+  });
+  for (const { storage } of homes)
+    expect(await storage.write(key("shell"), "private", guard)).toBe(true);
+  const erased = forgetSavedState();
+  for (const { marker } of homes) expect(marker.current("dep")).toBeNull();
+  await erased;
+  expect(await indexedDB.databases()).toEqual([]);
+  // A window still open on one writes nothing back.
+  expect(await homes[0]!.storage.write(key("shell"), "late", guard)).toBe(false);
 });
