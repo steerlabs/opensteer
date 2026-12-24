@@ -274,9 +274,9 @@ export class HostedBrowser {
     if (this.missing === "unlisted") this.#refused(person);
     if (this.missing || this.#ending.signal.aborted) throw unavailable();
   }
-  async agent() {
+  async agent(caller?: AbortSignal) {
     const patience = AbortSignal.timeout(60000);
-    const signal = AbortSignal.any([this.#ending.signal, patience]);
+    const signal = AbortSignal.any([this.#ending.signal, patience, ...(caller ? [caller] : [])]);
     let full = false;
     try {
       while (!signal.aborted) {
