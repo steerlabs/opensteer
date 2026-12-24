@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createId, requestHoldLimitMs } from "@opensteer/core";
+import { createId } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import {
   agentTools,
@@ -62,11 +62,12 @@ describe("Opensteer tool registry", () => {
     ])
       expect(connections.map((t) => t.name)).toContain(name);
     const wait = agentTools.find((t) => t.name === "opensteer_task_wait");
-    const waits = (timeoutMs: number) =>
-      wait?.input.safeParse({ taskId: "thr_11111111-1111-4111-8111-111111111111", timeoutMs })
-        .success;
-    expect(waits(requestHoldLimitMs)).toBe(true);
-    expect(waits(requestHoldLimitMs + 1)).toBe(false);
+    expect(
+      wait?.input.safeParse({
+        taskId: "thr_11111111-1111-4111-8111-111111111111",
+        timeoutMs: 100001,
+      }).success,
+    ).toBe(false);
   });
   it("strips an unnamed secret from a tool result", () => {
     expect(

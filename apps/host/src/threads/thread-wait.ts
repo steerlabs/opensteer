@@ -5,6 +5,7 @@ import {
   type RunId,
   type Run,
 } from "@opensteer/core";
+import { threadWaitMaxMs } from "@opensteer/agent-tools/tools";
 export interface ThreadWaitSnapshot {
   readonly connected: boolean;
   readonly pendingRequest?: {
@@ -20,8 +21,6 @@ export interface ThreadWaitSnapshot {
   readonly messages: readonly Message[];
   /** Messages after these were not read yet. */
   readonly hasMore?: boolean;
-  /** The person spoke to the waiting agent, which reads it only once this call ends. */
-  readonly personSpoke?: boolean;
   readonly settled?: boolean;
 }
 export class ThreadWaitService {
@@ -43,7 +42,7 @@ export class ThreadWaitService {
         readonly status: "running" | "settled" | "offline" | "timed_out";
       }
     >((resolve, reject) => {
-      const deadline = Date.now() + Math.max(1, input.timeoutMs);
+      const deadline = Date.now() + Math.min(threadWaitMaxMs, Math.max(1, input.timeoutMs));
       let done = false;
       let reading = false;
       let dirty = false;
@@ -117,8 +116,7 @@ export class ThreadWaitService {
           if (dirty) read();
           else if (value.settled ?? !holdsCompletion) finish("settled");
           else if (!value.connected) finish("offline");
-          else if (value.pendingRequest || value.messages.length || value.personSpoke)
-            finish("running");
+          else if (value.pendingRequest || value.messages.length) finish("running");
         }, fail);
       };
       // Subscribe before reading: an event during the read marks a second read,
@@ -131,7 +129,7 @@ export class ThreadWaitService {
         aborted();
         return;
       }
-      timer = setTimeout(timedOut, Math.max(1, input.timeoutMs));
+      timer = setTimeout(timedOut, Math.min(threadWaitMaxMs, Math.max(1, input.timeoutMs)));
       read();
     });
     // A completed response must not leave a snapshot holding a database connection.

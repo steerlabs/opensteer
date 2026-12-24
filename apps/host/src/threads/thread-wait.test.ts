@@ -267,14 +267,6 @@ describe("bounded Thread waits", () => {
     });
     expect(f.listeners.size).toBe(0);
   });
-  it("returns at once when the person speaks to the waiting agent", async () => {
-    const f = fixture();
-    const pending = f.wait();
-    await vi.waitFor(() => expect(f.read).toHaveBeenCalledOnce());
-    f.change({ personSpoke: true });
-    expect(await pending).toMatchObject({ status: "running", personSpoke: true });
-    expect(f.listeners.size).toBe(0);
-  });
   it("expires caller authority at its own deadline", async () => {
     vi.useFakeTimers();
     const f = fixture();
