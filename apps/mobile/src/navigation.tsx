@@ -29,6 +29,7 @@ import type { BrowserProfilesDestination } from "./screens/browser-profiles.js";
 import type { ChromeDestination } from "./screens/chrome.js";
 import { useAttachedHostOf } from "./screens/deployment-gate.js";
 import type { LayoutPageParams } from "./screens/layout-page.js";
+import type { AddTabsParams } from "./screens/add-tabs.js";
 import type { BrowserSearchRoute } from "./screens/browser-search.js";
 import type { ScheduleDestination } from "./screens/schedule.js";
 import type { SetupAiParams } from "./screens/setup-ai.js";
@@ -512,6 +513,16 @@ const RootStack = createNativeStackNavigator({
           ).PlaceAgentsScreen,
       ),
       options: sheet("PlaceAgents", "In this tab", "fit"),
+    },
+    // Tabs, from a message's `+`: every tab it can carry, as Tabs draws them, to choose several
+    // of. A grid needs the room, so it opens full height; its bar is the sheet's own.
+    AddTabs: {
+      screen: lazySheetChrome(
+        () =>
+          (require("./screens/add-tabs.js") as typeof import("./screens/add-tabs.js"))
+            .AddTabsScreen,
+      ),
+      options: sheet("AddTabs", "Add tabs", "full"),
     },
     // Share, from an app's menu: who can open it and its link, as a document is shared.
     AppShare: {
@@ -1163,6 +1174,7 @@ type OpensteerRootParamList = {
     readonly threadId?: string;
   };
   readonly PlaceAgents: { readonly deploymentId: string; readonly tabId: TabId };
+  readonly AddTabs: AddTabsParams;
   readonly AppShare: { readonly deploymentId: string; readonly pluginId: string };
 };
 

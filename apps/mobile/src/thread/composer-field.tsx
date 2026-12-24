@@ -6,7 +6,6 @@ import { useTabDockKeptWidth, useTabDockYield } from "../shell/tab-dock-room.js"
 import { color, controlFontScaleLimit, space, touchTarget, type } from "../theme.js";
 import { ComposerEditor, type ComposerEditorProps } from "../ui/composer-editor.js";
 import { composerLaneHeight } from "./composer-bar.js";
-import type { MobileComposerShelf } from "./shelf/use-composer-shelf.js";
 
 /** Both composers make the same tradeoff between typing space and controls at rest. */
 export function useComposerRoom(tabDock: boolean, inUse: boolean) {
@@ -18,17 +17,6 @@ export function useComposerRoom(tabDock: boolean, inUse: boolean) {
     compact: kept > 0,
     fits: (trailing: number) => restLaneFits(bar.width - kept, fontScale, trailing),
   };
-}
-
-/** A transfer or an error needs space even with the keyboard down. */
-export function shelfNeedsAttention(shelf: MobileComposerShelf): boolean {
-  return (
-    shelf.status !== null ||
-    shelf.pieces.some(
-      (piece) =>
-        piece.kind !== "place" && (piece.transfer === "uploading" || piece.transfer === "checking"),
-    )
-  );
 }
 
 /** Keep one native editor and its selection through every change in the row's width. */
@@ -49,7 +37,10 @@ export function ComposerField({
   // Six lines, or fewer where they would take over a small screen: past a fifth of it, a long
   // draft over the keyboard pushes what the task asks up under the bar.
   const lines = open ? Math.min(6, Math.max(2, Math.floor(height / 5 / lineHeight))) : 1;
-  const restLine = useMemo(() => (open ? "" : firstLine(editor.value)), [open, editor.value]);
+  const words = useMemo(() => (open ? "" : firstLine(editor.value)), [open, editor.value]);
+  // At rest one line says it all: the draft's first, or the invitation, whole or cut short, where
+  // the editor would wrap either out of the line at a large text size.
+  const restLine = open ? "" : words || (editor.placeholder ?? "");
   return (
     <Pressable
       accessible={false}
@@ -58,11 +49,17 @@ export function ComposerField({
       style={[styles.lane, !open && styles.laneRest]}
     >
       {restLine === "" ? null : (
-        <View pointerEvents="none" style={styles.restLine} testID="composer-rest-line">
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          style={styles.restLine}
+          testID="composer-rest-line"
+        >
           <Text
             maxFontSizeMultiplier={controlFontScaleLimit}
             numberOfLines={1}
-            style={styles.restWords}
+            style={[styles.restWords, words === "" && styles.restInvitation]}
           >
             {restLine}
           </Text>
@@ -109,7 +106,8 @@ function restLaneFits(width: number, fontScale: number, trailing: number): boole
 }
 
 const styles = StyleSheet.create({
-  fieldUnder: { opacity: 0 },
+  // Unseen under the line, but not zero: a screen reader finds no field in a view with no opacity.
+  fieldUnder: { opacity: 0.011 },
   lane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight },
   laneRest: { height: composerLaneHeight, overflow: "hidden" },
   restLine: {
@@ -120,5 +118,6 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
   },
+  restInvitation: { color: color.muted },
   restWords: { ...type.body, color: color.text },
 });

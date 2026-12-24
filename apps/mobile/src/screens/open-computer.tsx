@@ -1,7 +1,7 @@
 import { clientIssue } from "@opensteer/client/feedback";
 import { accountSignInProviderLabel } from "@opensteer/core";
 import { useState, type ReactNode } from "react";
-import { ActivityIndicator, Modal, ScrollView, StyleSheet } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet } from "react-native";
 import type { MobileClientState } from "../client/mobile-client.js";
 import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
@@ -10,6 +10,7 @@ import { AppText, DisplayTitle, PrimaryButton, SecondaryButton } from "../ui/pri
 import { color, space } from "../theme.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { signOutOfAccount } from "./phone-sign-out.js";
+import { Modal } from "../ui/modal.js";
 
 /**
  * Visible above any selected computer: a link must never silently disappear. At the largest text

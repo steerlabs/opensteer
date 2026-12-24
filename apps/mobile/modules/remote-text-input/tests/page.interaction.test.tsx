@@ -68,6 +68,9 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
+vi.mock("@react-navigation/elements", async () => ({
+  HeaderHeightContext: (await import("react")).createContext<number | undefined>(undefined),
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ goBack: () => undefined, setOptions: () => undefined }),
 }));

@@ -282,6 +282,8 @@ it("labels refused, uncertain and stopped delivery, and clears it when confirmed
   for (const [cancelReason, reason] of [
     ["stopped", "Not sent: you stopped the reply."],
     ["run-ended-before-start", "Not sent: run ended before start."],
+    // Nothing writes this any more; messages cancelled by the old Run budget still say so.
+    ["causal-run-budget-exhausted", "Not sent: causal run budget exhausted."],
     ["run-ended-delivery-unknown", "Steer was not delivered: run ended delivery unknown."],
     [
       "computer-removed",

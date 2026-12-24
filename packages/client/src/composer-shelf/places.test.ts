@@ -1,5 +1,6 @@
 import {
   createId,
+  noBrowserSessionId,
   PlaceContentPartSchema,
   TabIdSchema,
   type PlaceContentPart,
@@ -9,20 +10,22 @@ import { describe, expect, it } from "vitest";
 import { placeOf, type PlaceItem } from "../host/places.js";
 import {
   attachablePlaces,
+  isListable,
+  listedPlacePart,
+  namedOnce,
   namedPlacePart,
   pickablePlaces,
   placeItemKey,
   placePartKey,
-  recentPlaces,
   withoutPlace,
   withPlace,
 } from "./places.js";
 
 /*
- * What `+`, `@` and the places sheet offer, and how a draft keeps the places it
+ * What `@` and Add tabs offer, and how a draft keeps the places it
  * carries. What can go wrong: a tab picked twice is carried twice; a newer
  * document of the same tab is added beside the old one; a published app or an
- * unavailable tab is offered; "recent" means the sidebar's order.
+ * unavailable tab is offered; an app is offered once for each of its windows.
  */
 
 const mac = createId("runner");
@@ -92,6 +95,47 @@ describe("draft places", () => {
     expect(handset).toMatchObject({ display: "main", machineId: mac, type: "phone" });
     expect(placePartKey(handset!)).toBe(placeItemKey(phone));
     expect(namedPlacePart(page("tab-a", "A", "2026-11-01T10:00:00.000Z"))).toBeNull();
+    expect(listedPlacePart(phone)).toEqual(handset);
+  });
+
+  it("lists an app once, where it stands, as the window used last", () => {
+    const notes = (id: string, hour: number, bundleId = "com.apple.Notes") =>
+      place(id, {
+        appName: "Notes",
+        bundleId,
+        kind: "window",
+        updatedAt: `2026-11-01T1${hour}:00:00.000Z`,
+      });
+    const web = page("tab-web", "Harbour", "2026-11-01T19:00:00.000Z");
+    const listed = [notes("a", 1), web, notes("b", 3), notes("c", 2), notes("d", 0, "com.other")];
+    expect(namedOnce(listed).map(({ key }) => key)).toEqual(["b", "tab-web", "d"]);
+  });
+
+  it("names a listed page by its tab, and nothing for a blank one", () => {
+    const listed = page("tab-a", "A", "2026-11-01T10:00:00.000Z");
+    const part = listedPlacePart(listed)!;
+    expect(part).toEqual({
+      auto: false,
+      sessionId: noBrowserSessionId,
+      tabId: "tab-a",
+      title: "A",
+      type: "browser-page",
+      url: "https://tab-a.example.com/",
+    });
+    expect(placePartKey(part)).toBe(placeItemKey(listed));
+    expect(
+      listedPlacePart(page("tab-b", "New tab", "2026-11-01T10:00:00.000Z", "about:blank")),
+    ).toBeNull();
+  });
+
+  it("takes from a list only what is there to say something about", () => {
+    const listed = page("tab-a", "A", "2026-11-01T10:00:00.000Z");
+    expect(isListable(listed)).toBe(true);
+    expect(isListable(place("phone-1", { kind: "phone", title: "" }))).toBe(true);
+    expect(isListable({ ...listed, availability: "unavailable" })).toBe(false);
+    expect(isListable(page("tab-b", "New tab", "2026-11-01T10:00:00.000Z", "about:blank"))).toBe(
+      false,
+    );
   });
 
   it("offers only places a message can carry, narrowed by title, site or computer", () => {
@@ -113,16 +157,5 @@ describe("draft places", () => {
     expect(pickablePlaces(places, "hotel").map(({ key }) => key)).toEqual(["tab-a"]);
     expect(pickablePlaces(places, "TRAVEL.example").map(({ key }) => key)).toEqual(["tab-b"]);
     expect(pickablePlaces(places, "studio").map(({ key }) => key)).toEqual(["tab-a", "tab-b"]);
-  });
-
-  it("calls recent what changed last, not what is first in the sidebar", () => {
-    const places = [
-      page("tab-a", "Oldest", "2026-11-01T09:00:00.000Z"),
-      page("tab-b", "Newest", "2026-11-01T12:00:00.000Z"),
-      page("tab-c", "Middle", "2026-11-01T11:00:00.000Z"),
-      page("tab-d", "Also old", "2026-11-01T09:00:00.000Z"),
-    ];
-    expect(recentPlaces(places).map(({ key }) => key)).toEqual(["tab-b", "tab-c", "tab-a"]);
-    expect(recentPlaces(places, 0)).toEqual([]);
   });
 });

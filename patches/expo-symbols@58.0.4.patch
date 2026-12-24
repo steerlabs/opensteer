@@ -1,7 +1,24 @@
 diff --git a/build/SymbolView.js b/build/SymbolView.js
+index b0d4a93cb93514ca1dee77175d96182f0da86193..5cb48b01052415a34a070c017eab0ca893de3b9c 100644
 --- a/build/SymbolView.js
 +++ b/build/SymbolView.js
-@@ -46,6 +46,7 @@ export function SymbolView({ name: nameProp, fallback, type, scale, weight, colors
+@@ -1,5 +1,5 @@
+ import { jsx as _jsx, Fragment as _Fragment } from "react/jsx-runtime";
+-import { loadAsync } from 'expo-font';
++import { isLoaded, loadAsync } from 'expo-font';
+ import { useState, useEffect, useMemo } from 'react';
+ import { Platform, PlatformColor, Text, View } from 'react-native';
+ import { androidSymbolToString } from './android';
+@@ -11,7 +11,7 @@ export function SymbolView({ name: nameProp, fallback, type, scale, weight, colo
+         weight
+     ]);
+     const name = typeof nameProp === 'object' ? nameProp[Platform.OS === 'android' ? 'android' : 'web'] : null;
+-    const [loaded, setLoaded] = useState(false);
++    const [loaded, setLoaded] = useState(() => isLoaded(font.name));
+     useEffect(()=>{
+         loadAsync({
+             [font.name]: {
+@@ -46,6 +46,7 @@ export function SymbolView({ name: nameProp, fallback, type, scale, weight, colo
          style: style,
          children: /*#__PURE__*/ _jsx(Text, {
              "aria-hidden": true,
@@ -10,8 +27,24 @@ diff --git a/build/SymbolView.js b/build/SymbolView.js
                  fontFamily: font.name,
                  color: tintColor ?? DEFAULT_SYMBOL_COLOR,
 diff --git a/src/SymbolView.tsx b/src/SymbolView.tsx
+index 0b8535e67cee33e7e46fb8d70cb8dde6ad685a89..dc5c5b78e08a35612b08cf14d6b2efc44fc6aa46 100644
 --- a/src/SymbolView.tsx
 +++ b/src/SymbolView.tsx
+@@ -1,4 +1,4 @@
+-import { loadAsync, type FontSource } from 'expo-font';
++import { isLoaded, loadAsync, type FontSource } from 'expo-font';
+ import { useState, useEffect, useMemo, type JSX } from 'react';
+ import { Platform, PlatformColor, Text, View } from 'react-native';
+ 
+@@ -27,7 +27,7 @@ export function SymbolView({
+   const font = useMemo(() => getFont(weight), [weight]);
+   const name =
+     typeof nameProp === 'object' ? nameProp[Platform.OS === 'android' ? 'android' : 'web'] : null;
+-  const [loaded, setLoaded] = useState(false);
++  const [loaded, setLoaded] = useState(() => isLoaded(font.name));
+   useEffect(() => {
+     loadAsync({
+       [font.name]: {
 @@ -51,6 +51,7 @@ export function SymbolView({
      <View collapsable={false} {...viewProps} style={style}>
        <Text

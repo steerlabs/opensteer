@@ -1692,7 +1692,6 @@ class AcpHarnessSession implements HarnessSession {
         Number.isSafeInteger(update.used) &&
         update.used >= 0
       ) {
-        this.#ensureRunStarted(active);
         this.#publish(
           contextMeasurement(
             update.used,

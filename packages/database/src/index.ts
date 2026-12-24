@@ -84,7 +84,6 @@ export * from "./thread-caller.js";
 export { readTaskWork, readAgentTaskWork } from "./task-work.js";
 export { readThreadWaitSnapshot } from "./thread-wait.js";
 export { runLiveAssignment } from "./work-predicates.js";
-export { delegationDepth } from "./thread-lineage.js";
 export {
   readAssignmentResult,
   readConnectionChildResult,
@@ -191,7 +190,7 @@ export type { RequestResponseSendFence } from "./command-store.js";
 export { createRunFinishDrain, drainRunFinish } from "./run-finalization.js";
 export { transcriptIdentity, toolCallId } from "./transcript-store.js";
 export { followEngineModel, getThreadForOwner, wakeChatQueues } from "./thread-store.js";
-export { requestFromRow } from "./request-persistence.js";
+export { assertRequestRevision, requestFromRow } from "./request-persistence.js";
 export { connectionRequests } from "./request-agent-response.js";
 export { executionNodeFromRow } from "./thread-row-mappers.js";
 export { isEligibleBrowserRunner } from "./browser-home-store.js";

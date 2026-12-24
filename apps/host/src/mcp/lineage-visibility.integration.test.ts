@@ -1831,10 +1831,12 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     // 5-statement countPendingConnectionRequests transaction; folding dropped 4 statements each,
     // and merging 808b6d4b1 trimmed 1 more from delegationStatus and 2 from settledWait).
     // TaskWork adds a grant check and one batched read in a read transaction to settledWait.
+    // Causal chains hold no budget, so nothing locks them: 1 fewer in delegationStatus, 2 in
+    // settledWait.
     expect(counts).toEqual({
       subagentRead: 24,
-      delegationStatus: 73,
-      settledWait: 237,
+      delegationStatus: 72,
+      settledWait: 235,
     });
   });
 });

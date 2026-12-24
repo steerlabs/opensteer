@@ -20,6 +20,7 @@ import {
   type AgentConnectionId,
   type BrowserProfileId,
   BrowserProfileIdSchema,
+  type BrowserPageContentPart,
   type TabId,
   type ContentPart,
   OpensteerError,
@@ -31,6 +32,7 @@ import {
   type UserId,
   type WorkOwner,
   createId,
+  noBrowserSessionId,
   nonTerminalRunStatuses,
   utf8Prefix,
   workOwnerKey,
@@ -539,6 +541,67 @@ export async function putAwayEmptyHostedBrowserProfile(
   });
 }
 
+/**
+ * Brings a cloud browser's name here and at the Account together. `listed` is the Account's. The name
+ * both had last (`hosted_name`) tells which side changed; when both did, the one given here stands.
+ * Answers the name the Account has yet to hear.
+ */
+export async function joinHostedBrowserName(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly browserId: string;
+    readonly ownerId: UserId;
+    readonly listed: string | undefined;
+    /** The name a profile gets when nobody names it. */
+    readonly givenName: string;
+  },
+): Promise<{ readonly name: string; readonly tell: boolean } | undefined> {
+  return commitPersonalMutation(database, async (transaction, mutation) => {
+    const profile = await transaction
+      .selectFrom("browserProfiles")
+      .select(["id", "name", "hostedName"])
+      .where("hostedBrowserId", "=", input.browserId)
+      .where("ownerId", "=", input.ownerId)
+      .where("archivedAt", "is", null)
+      .forNoKeyUpdate()
+      .executeTakeFirst(databaseOperationOptions());
+    if (!profile) return;
+    const { id, name, hostedName } = profile;
+    const listed = input.listed && (outsideName(input.listed, 120) || undefined);
+    const changedHere = name !== (hostedName ?? input.givenName);
+    if (listed === name || (listed === undefined && !changedHere)) {
+      if (listed !== undefined && hostedName !== listed)
+        await transaction
+          .updateTable("browserProfiles")
+          .set({ hostedName: listed })
+          .where("id", "=", id)
+          .execute(databaseOperationOptions());
+      return { name, tell: false };
+    }
+    if (listed === undefined || changedHere) return { name, tell: true };
+    await transaction
+      .updateTable("browserProfiles")
+      .set({ name: listed, hostedName: listed, updatedAt: new Date() })
+      .where("id", "=", id)
+      .execute(databaseOperationOptions());
+    mutation.bumpResource("browser-profile");
+    return { name: listed, tell: false };
+  });
+}
+
+/** The Account has heard this name. The person may have given another one since, which stands. */
+export async function heardHostedBrowserName(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly browserId: string; readonly ownerId: UserId; readonly name: string },
+) {
+  await database
+    .updateTable("browserProfiles")
+    .set({ hostedName: input.name })
+    .where("hostedBrowserId", "=", input.browserId)
+    .where("ownerId", "=", input.ownerId)
+    .execute(databaseOperationOptions());
+}
+
 /** Archived identities remain named by session history until native erasure is confirmed. */
 export async function deleteBrowserProfile(
   database: Kysely<DatabaseSchema>,
@@ -546,6 +609,8 @@ export async function deleteBrowserProfile(
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
+    /** The Account erases what is in a cloud browser. An earlier one does not. */
+    readonly hostedErases?: boolean;
   },
 ) {
   return commitPersonalMutation(database, async (transaction) => {
@@ -562,6 +627,7 @@ export async function deleteBrowserProfileInTransaction(
   input: {
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
+    readonly hostedErases?: boolean;
     readonly deletionId?: string;
     readonly binding?: LocalProfileBinding;
     /** Pre-retired tab IDs when the caller already ran `removeProfileTabs` earlier in this transaction. */
@@ -623,14 +689,12 @@ export async function deleteBrowserProfileInTransaction(
     .deleteFrom("browserHistoryIcons")
     .where("profileId", "=", input.profileId)
     .execute(databaseOperationOptions());
-  if (owned.hostedBrowserId) await recordHostedBrowserProfileDeletion(transaction, owned);
   const storage = profileStorage(owned);
   const binding = input.binding ?? (storage.kind === "unbound" ? undefined : storage.binding);
-  const deletion = binding
-    ? publicProfileDeletion(
-        await recordBrowserProfileDeletion(transaction, binding, input.deletionId),
-      )
-    : undefined;
+  const recorded = owned.hostedBrowserId
+    ? await recordHostedBrowserProfileDeletion(transaction, owned, input.hostedErases === true)
+    : binding && (await recordBrowserProfileDeletion(transaction, binding, input.deletionId));
+  const deletion = recorded && publicProfileDeletion(recorded);
   return commitPersonalMutation(transaction, async (_tx, mutation) => {
     if (!owned.archivedAt || deletion) {
       mutation.bumpResource("browser-profile");
@@ -1172,7 +1236,7 @@ export async function resolvePlaceActors(
       union all
       select l.run_id, d.parent_thread_id, d.parent_assignment_id, l.generation, l.depth + 1, l.path || d.id::text
       from lineage l join delegations d on d.id = l.assignment_id
-      where l.depth < 64 and not d.id::text = any(l.path)
+      where not d.id::text = any(l.path)
     )
     select distinct on (l.run_id) l.run_id, l.thread_id, t.created_by as owner_id, l.generation,
       array(select l2.thread_id from lineage l2 where l2.run_id = l.run_id order by l2.depth) as lineage_thread_ids
@@ -1672,10 +1736,65 @@ async function personBrowserThread(
 }
 
 /**
+ * The owner's session a page included in a message is in: the one it names or, named by its tab
+ * alone, the one the tab is bound to. Null for a page no session holds, such as one a phone shows
+ * by itself, and for one that is not the owner's.
+ */
+export async function includedPageSession(
+  database: Kysely<DatabaseSchema>,
+  page: Pick<BrowserPageContentPart, "sessionId" | "tabId">,
+  ownerId: UserId,
+): Promise<BrowserSessionRecord | null> {
+  if (page.sessionId !== noBrowserSessionId)
+    return getBrowserSessionForOwner(database, page.sessionId, ownerId);
+  const tab = await database
+    .selectFrom("personalTabs")
+    .select("pageBinding")
+    .where("ownerId", "=", ownerId)
+    .where("id", "=", page.tabId)
+    .where("kind", "=", "page")
+    .where("closedAt", "is", null)
+    .executeTakeFirst(databaseOperationOptions());
+  return tab?.pageBinding
+    ? getBrowserSessionForOwner(database, tab.pageBinding.sessionId, ownerId)
+    : null;
+}
+
+/**
+ * The profile of each of these that is a page tab, open or closed: null for Guest. One whose
+ * profile is no longer the person's to browse in is left out, as is one of another `ownerId`.
+ */
+export async function pageTabProfiles(
+  database: Kysely<DatabaseSchema>,
+  tabIds: readonly TabId[],
+  ownerId?: UserId,
+): Promise<ReadonlyMap<string, BrowserProfileId | null>> {
+  if (tabIds.length === 0) return new Map();
+  const rows = await database
+    .selectFrom("personalTabs")
+    .leftJoin("browserProfiles", "browserProfiles.id", "personalTabs.profileId")
+    .select(["personalTabs.id", "personalTabs.profileId"])
+    .where("personalTabs.kind", "=", "page")
+    .where("personalTabs.id", "in", [...new Set(tabIds)])
+    .$if(ownerId !== undefined, (query) => query.where("personalTabs.ownerId", "=", ownerId!))
+    .where((or) =>
+      or.or([
+        or("personalTabs.profileId", "is", null),
+        or.and([
+          or("browserProfiles.archivedAt", "is", null),
+          or("browserProfiles.purpose", "=", "person"),
+        ]),
+      ]),
+    )
+    .execute(databaseOperationOptions());
+  return new Map(rows.map(({ id, profileId }) => [id, profileId]));
+}
+
+/**
  * Credits a conversation with the pages a person included in a message, in
  * the transaction that keeps the message, so the message never exists without
  * its pages counting as used there. A page of a session the sender can no
- * longer see refuses the message.
+ * longer see refuses the message; one named by its tab alone credits nothing.
  */
 export async function recordIncludedBrowserPages(
   transaction: Transaction<DatabaseSchema>,
@@ -1685,7 +1804,9 @@ export async function recordIncludedBrowserPages(
     readonly threadId: ThreadId;
   },
 ): Promise<readonly BrowserUsageCredit[]> {
-  const pages = input.content.flatMap((part) => (part.type === "browser-page" ? [part] : []));
+  const pages = input.content.flatMap((part) =>
+    part.type === "browser-page" && part.sessionId !== noBrowserSessionId ? [part] : [],
+  );
   if (pages.length === 0) return [];
   const threadId = await personBrowserThread(transaction, input);
   if (!threadId) throw new OpensteerError({ code: "not_found", message: "Task not found" });

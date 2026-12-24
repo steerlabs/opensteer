@@ -1,11 +1,12 @@
 import type { BrowserSessionSummary } from "@opensteer/client/host";
 import { browserPromptTextMaxLength } from "@opensteer/protocol";
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, TextInput, View } from "react-native";
+import { I18nManager, Pressable, StyleSheet, TextInput, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { color, material, radius, space, touchTarget, type as textType } from "../theme.js";
 import { AddressSentence } from "../ui/address-text.js";
 import { appear, exit } from "../ui/motion.js";
+import { physicalPadding } from "../ui/physical-edges.js";
 import { AppText } from "../ui/primitives.js";
 import { sentence } from "../ui/sentence-parts.js";
 import { Symbol } from "../ui/symbol.js";
@@ -23,11 +24,25 @@ export function PageDialog(props: {
   readonly onAnswer: (accept: boolean) => void;
   readonly onPrompt: (text: string) => void;
   readonly promptText: string;
+  /** What covers a page that reaches the screen's sides. */
+  readonly sides?: { readonly left: number; readonly right: number } | undefined;
   readonly site: string | null;
 }): ReactNode {
   const { dialog } = props;
   return (
-    <Animated.View entering={appear} exiting={exit} style={styles.dialogScrim}>
+    <Animated.View
+      entering={appear}
+      exiting={exit}
+      style={[
+        styles.dialogScrim,
+        props.sides &&
+          physicalPadding(
+            props.sides.left + space[24],
+            props.sides.right + space[24],
+            I18nManager.isRTL,
+          ),
+      ]}
+    >
       <View accessibilityViewIsModal style={styles.dialog}>
         <View style={styles.dialogFrom}>
           <Symbol name="globe" size={12} tint={color.muted} />
@@ -131,7 +146,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "rgba(0, 0, 0, 0.45)",
     justifyContent: "center",
-    padding: space[24],
+    paddingHorizontal: space[24],
+    paddingVertical: space[24],
   },
   dialogSite: { flexShrink: 1 },
   input: {

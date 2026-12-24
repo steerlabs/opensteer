@@ -2156,13 +2156,6 @@ describeStore("PostgreSQL store", (it) => {
   it("terminally cancels a proven-refused strict steer", async ({ storeFixture }) => {
     const { startRunFixture, database, store } = storeFixture;
     const refusedRun = await startRunFixture("thread-steer-refused");
-    await database
-      .updateTable("causalChains")
-      .set({
-        usedAutonomousRuns: sql`max_autonomous_runs`,
-      })
-      .where("id", "=", refusedRun.run.causalChainId)
-      .executeTakeFirstOrThrow();
     const refused = await store.enqueueThreadInput({
       content: [
         {

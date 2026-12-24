@@ -1,43 +1,33 @@
 import { useNavigation } from "@react-navigation/native";
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from "react";
-import type { NativeMenuOption } from "../thread/composer-menu.js";
 import type { BrowserExit } from "../top-level.js";
-import type { SFSymbolName } from "../ui/symbol.js";
-import { ToolbarButton, ToolbarGroup, toolbarRoom } from "./toolbar.js";
+import { ToolbarButton } from "./toolbar.js";
 
-/** What the inline Ask / Agent pill inside a place's capsule does. */
-export interface PlaceBarAction {
+/** The chat side of a place's bar: where its one chat button can go (`place-dock.tsx`). */
+export interface PlaceChat {
+  /** Where browsing began, and so where leaving goes. */
+  readonly exit: BrowserExit;
   readonly onAsk: () => void;
+  readonly onLeave: () => void;
   readonly onShowAgents: () => void;
 }
 
 interface PlaceBar {
-  /** Ask and who is here, rendered inside the place's capsule. */
-  readonly action: PlaceBarAction | null;
-  /** The way out of a web page, which stands beside Tabs (`ToolbarDock`). */
-  readonly leave: { readonly exit: BrowserExit; readonly onPress: () => void } | null;
-  /** Opens the tab's Tabs list, from More where the bar has no room for its button. */
-  readonly onShowTabs: (() => void) | null;
-  /** The Tabs button, with as many tabs as the list it opens shows. */
+  readonly chat: PlaceChat | null;
   readonly tabs: ReactNode;
   /** The system's vertical bar holds the native Back, so the place's own bar leaves it out. */
   readonly verticalBar: boolean;
 }
 
 const PlaceBarContext = createContext<PlaceBar>({
-  action: null,
-  leave: null,
-  onShowTabs: null,
+  chat: null,
   tabs: null,
   verticalBar: false,
 });
 
 export function PlaceBarProvider(props: PlaceBar & { readonly children: ReactNode }): ReactNode {
-  const { action, children, leave, onShowTabs, tabs, verticalBar } = props;
-  const value = useMemo(
-    () => ({ action, leave, onShowTabs, tabs, verticalBar }),
-    [action, leave, onShowTabs, tabs, verticalBar],
-  );
+  const { chat, children, tabs, verticalBar } = props;
+  const value = useMemo(() => ({ chat, tabs, verticalBar }), [chat, tabs, verticalBar]);
   return <PlaceBarContext.Provider value={value}>{children}</PlaceBarContext.Provider>;
 }
 
@@ -64,7 +54,7 @@ export function useNativeBarAway(away = true): void {
  * control the native bar would have had: Back, as every screen opened from inside another leads
  * with Back; the sidebar is one Back away. The vertical bar holds it instead, unless the native
  * bar is put away even there (`ownRow`). A web page's Back is its own history, and its way out
- * stands beside Tabs instead (`ToolbarDock`).
+ * is its chat button (`ToolbarDock`).
  */
 export function ToolbarLeave(props: { readonly ownRow?: boolean }): ReactNode {
   const navigation = useNavigation();
@@ -80,57 +70,7 @@ export function ToolbarLeave(props: { readonly ownRow?: boolean }): ReactNode {
   );
 }
 
-const exits: Readonly<
-  Record<BrowserExit, { readonly label: string; readonly symbol: SFSymbolName }>
-> = {
-  conversation: { label: "Current task", symbol: "bubble.left" },
-  done: { label: "Done", symbol: "checkmark" },
-  "new-task": { label: "New task", symbol: "bubble.left" },
-};
-
-/**
- * What a web page's bar ends with, as the app's tab dock pairs them in the same spot: the way out
- * to the conversation side, then Tabs. Neither ever gives way to a narrow bar. Upright on iPhone
- * Duo's rail.
- */
-export function ToolbarDock(props: { readonly axis: "horizontal" | "vertical" }): ReactNode {
-  const { leave, tabs } = useContext(PlaceBarContext);
-  if (leave === null) return tabs;
-  return (
-    <ToolbarGroup accessibilityLabel="Conversation and tabs" axis={props.axis}>
-      <ToolbarButton
-        accessibilityHint="Leaves this tab open"
-        onPress={leave.onPress}
-        {...exits[leave.exit]}
-      />
-      {tabs}
-    </ToolbarGroup>
-  );
-}
-
-/** The Ask / Agents actions for a place's capsule pill, or null outside a place. */
-export function usePlaceAction(): PlaceBarAction | null {
-  return useContext(PlaceBarContext).action;
-}
-
-/**
- * A bar with the way out, its capsule (with the inline Ask/Agent pill), Tabs and More:
- * narrower than this, Tabs waits in More so the capsule keeps room for both the place and its pill.
- */
-export const barWithTabs = toolbarRoom(3);
-
-/**
- * Where a Mac app's or phone's bar shows its Tabs button, while the bar is `width` wide (null
- * before it is measured); in a bar too narrow for it, Tabs waits in More.
- */
-export function ToolbarTabs(props: { readonly width: number | null }): ReactNode {
-  const { tabs } = useContext(PlaceBarContext);
-  return props.width !== null && props.width < barWithTabs ? null : tabs;
-}
-
-/** Tabs as a choice in More, where the bar is too narrow for its button. */
-export function useTabsInMore(width: number | null): NativeMenuOption | null {
-  const { onShowTabs } = useContext(PlaceBarContext);
-  if (onShowTabs === null || width === null || width >= barWithTabs) return null;
-  return { icon: "square.grid.2x2", id: "tabs", label: "Tabs", onPress: onShowTabs };
+/** What a place's bar ends with (`ToolbarDock`): its chat and its Tabs button. */
+export function usePlaceDock(): Pick<PlaceBar, "chat" | "tabs"> {
+  return useContext(PlaceBarContext);
 }

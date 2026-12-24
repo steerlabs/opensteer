@@ -256,46 +256,46 @@ final class PageLifecycleTests: XCTestCase {
   func testObscuredInsetPinFollowsTopInsetOnlyWhenRestingAtTop() {
     // Resting at top under previous inset 59 -> next inset 82 pins to -82.
     XCTAssertEqual(
-      ObscuredInsetPin.offset(previousTop: 59, nextTop: 82, offset: -59, tracking: false),
+      ObscuredInsetPin.offset(previous: 59, next: 82, offset: -59, tracking: false),
       -82
     )
     // Resting within 0.5pt slop still pins.
     XCTAssertEqual(
-      ObscuredInsetPin.offset(previousTop: 59, nextTop: 82, offset: -58.6, tracking: false),
+      ObscuredInsetPin.offset(previous: 59, next: 82, offset: -58.6, tracking: false),
       -82
     )
     // Scrolled past the top: leave contentOffset alone so nothing jumps.
     XCTAssertNil(
-      ObscuredInsetPin.offset(previousTop: 59, nextTop: 82, offset: 120, tracking: false)
+      ObscuredInsetPin.offset(previous: 59, next: 82, offset: 120, tracking: false)
     )
     // Actively tracking or decelerating: never fight the gesture.
     XCTAssertNil(
-      ObscuredInsetPin.offset(previousTop: 59, nextTop: 82, offset: -59, tracking: true)
+      ObscuredInsetPin.offset(previous: 59, next: 82, offset: -59, tracking: true)
     )
     // Already pinned at the next inset: no redundant write.
     XCTAssertNil(
-      ObscuredInsetPin.offset(previousTop: 82, nextTop: 82, offset: -82, tracking: false)
+      ObscuredInsetPin.offset(previous: 82, next: 82, offset: -82, tracking: false)
     )
     // Overscrolled past top (e.g. bounce or pull-to-refresh): never snap back on bottom-only or top changes.
     XCTAssertNil(
-      ObscuredInsetPin.offset(previousTop: 59, nextTop: 59, offset: -120, tracking: false)
+      ObscuredInsetPin.offset(previous: 59, next: 59, offset: -120, tracking: false)
     )
     XCTAssertNil(
-      ObscuredInsetPin.offset(previousTop: 59, nextTop: 82, offset: -120, tracking: false)
+      ObscuredInsetPin.offset(previous: 59, next: 82, offset: -120, tracking: false)
     )
     // Active pull-to-refresh never gets snapped back.
     XCTAssertNil(
       ObscuredInsetPin.offset(
-        previousTop: 59, nextTop: 82, offset: -59, tracking: false, refreshing: true
+        previous: 59, next: 82, offset: -59, tracking: false, refreshing: true
       )
     )
     // Bottom-only inset change (top unchanged) never disturbs vertical offset.
     XCTAssertNil(
-      ObscuredInsetPin.offset(previousTop: 59, nextTop: 59, offset: -59.3, tracking: false)
+      ObscuredInsetPin.offset(previous: 59, next: 59, offset: -59.3, tracking: false)
     )
     // Non-finite inputs fail closed.
     XCTAssertNil(
-      ObscuredInsetPin.offset(previousTop: .nan, nextTop: 82, offset: -59, tracking: false)
+      ObscuredInsetPin.offset(previous: .nan, next: 82, offset: -59, tracking: false)
     )
   }
 

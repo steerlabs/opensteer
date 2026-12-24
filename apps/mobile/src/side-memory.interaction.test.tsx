@@ -15,7 +15,7 @@ import {
   type NavigationAction,
   type ParamListBase,
 } from "@react-navigation/native";
-import { sideMemory } from "./side-memory.js";
+import { SideMemory, sideMemory } from "./side-memory.js";
 import { homePlaceState } from "./navigation-places.js";
 import { homePlace, isTopLevel, switchDock, type StackView } from "./top-level.js";
 
@@ -272,8 +272,64 @@ it("switches Home's places with the same Home and the same places, and stands ro
     expect(names()).toEqual(["Home"]);
     expect(shape()).toEqual({ ...opened, place: "Tabs" });
     expect(placeMounts).toEqual({ NewTask: 1, Tabs: 1 });
+
+    // Left for the new task, the page is where the dock's Tabs side still is.
+    const tabId = "tab_00000000-0000-4000-8000-000000000001";
+    const left = { ...page, params: { deploymentId: "d", tabId, threadId: "task" } };
+    const shown = () => state().routes.at(-1);
+    const leave = async () => {
+      await go(StackActions.push(left.name, left.params));
+      await enter(newTask);
+      expect(names()).toEqual(["Home"]);
+      expect(shape()).toEqual(opened);
+    };
+    await leave();
+    await go(switchDock(state(), "Tabs")!);
+    expect(names()).toEqual(["Home", "WorkspaceBrowser"]);
+    expect(shape().place).toBe("Tabs");
+    // It comes back by itself, no longer the conversation's it was opened from.
+    expect(shown()?.params).toMatchObject({ deploymentId: "d", tabId });
+    expect(shown()?.params).not.toHaveProperty("threadId");
+    // From the page to the grid, Tabs is the grid again.
+    await go(CommonActions.goBack());
+    await enter(newTask);
+    await go(switchDock(state(), "Tabs")!);
+    expect(names()).toEqual(["Home"]);
+    expect(shape().place).toBe("Tabs");
+
+    // A page closed meanwhile, or another person's, is never come back to.
+    for (const forget of [() => sideMemory.closePage(() => true), () => sideMemory.account("b")]) {
+      sideMemory.account("a");
+      await leave();
+      forget();
+      await go(switchDock(state(), "Tabs")!);
+      expect(names()).toEqual(["Home"]);
+      expect(shape().place).toBe("Tabs");
+    }
   } finally {
     await act(async () => root.unmount());
     sideMemory.clear();
   }
+});
+
+it("keeps the page left from a sheet, though Home says Tabs once more before the new task", () => {
+  const memory = new SideMemory();
+  const tabId = "tab_00000000-0000-4000-8000-000000000001";
+  const at = (place: "NewTask" | "Tabs", ...over: StackView["routes"]): StackView => ({
+    index: over.length,
+    routes: [
+      { key: "home", name: "Home", params: { deploymentId: "d" }, state: homePlaceState(place) },
+      ...over,
+    ],
+  });
+  const page = { key: "page", name: "WorkspaceBrowser", params: { deploymentId: "d", tabId } };
+  memory.record(at("Tabs", page));
+  memory.enter(at("Tabs", page), { name: "Home", params: { deploymentId: "d" } });
+  // What the phone records as the sheet closes and Home changes place in one step.
+  memory.record(at("Tabs"));
+  memory.record(at("NewTask"));
+  expect(memory.page?.params).toMatchObject({ tabId });
+  // Once the new task has shown, the grid is the grid.
+  memory.record(at("Tabs"));
+  expect(memory.page).toBeNull();
 });

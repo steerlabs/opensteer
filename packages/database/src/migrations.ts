@@ -210,6 +210,13 @@ import { applyExtraModels, extraModelsMigrationName } from "./extra-models-migra
 export { extraModelsMigrationName };
 import { applyAiSetup, aiSetupMigrationName } from "./ai-setup-migration.js";
 export { aiSetupMigrationName };
+import { applyHostedName, hostedNameMigrationName } from "./hosted-name-migration.js";
+export { hostedNameMigrationName };
+import {
+  applyCausalChainsWithoutBudgets,
+  causalChainsWithoutBudgetsMigrationName,
+} from "./causal-chains-without-budgets-migration.js";
+export { causalChainsWithoutBudgetsMigrationName };
 import {
   applyWaitingCountContract,
   waitingCountContractMigrationName,
@@ -1990,6 +1997,8 @@ export function migrationProvider(options?: {
               [workFollowsMainComputerMigrationName]: { up: applyWorkFollowsMainComputer },
               [waitingCloudComputerMigrationName]: { up: applyWaitingCloudComputer },
               [aiSetupMigrationName]: { up: applyAiSetup },
+              [causalChainsWithoutBudgetsMigrationName]: { up: applyCausalChainsWithoutBudgets },
+              [hostedNameMigrationName]: { up: applyHostedName },
             }
           : {}),
       };

@@ -37,7 +37,7 @@ export interface CapsuleTarget {
     readonly width: number;
     readonly height: number;
   };
-  /** Full label center in slot coordinates (cy = 22). */
+  /** Full label center in slot coordinates: the capsule's own. */
   readonly label: { readonly cx: number; readonly cy: number };
   /** Mini label center in slot coordinates and font scale ratio (mini / full). */
   readonly miniLabel: { readonly cx: number; readonly cy: number; readonly scale: number };
@@ -105,7 +105,6 @@ export function capsuleTarget(input: {
   readonly collapsedEdgeOffset: number;
   readonly miniWidth: number;
   readonly miniHeight: number;
-  readonly labelCx: number;
   readonly miniLabelCx: number;
   readonly miniScale?: number;
 }): CapsuleTarget {
@@ -121,7 +120,7 @@ export function capsuleTarget(input: {
   return {
     barOriginX: input.barOriginX,
     collapsedEdgeOffset: input.collapsedEdgeOffset,
-    label: { cx: input.labelCx, cy: topBarExtent / 2 },
+    label: { cx: input.slot.width / 2, cy: topBarExtent / 2 },
     mini,
     miniLabel: {
       cx: mini.x + input.miniLabelCx,

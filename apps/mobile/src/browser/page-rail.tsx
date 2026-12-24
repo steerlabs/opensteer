@@ -10,17 +10,19 @@ import Animated, {
 import type { RailDock } from "../shell/rail-dock.js";
 import { duration } from "../ui/motion.js";
 import { space } from "../theme.js";
-import { ToolbarDock } from "./place-bar.js";
+import type { RankedPlaceAgents } from "./place-agents.js";
+import { ToolbarDock } from "./place-dock.js";
 
 const railEasing = Easing.out(Easing.cubic);
 
 /**
  * A page's controls in iPhone Duo's vertical-bar column, beside the page and never over it: its
- * history, over the way out and Tabs in `TabDock`'s exact thumb spot across Home, Tabs and browser
+ * history, over chat and Tabs in `TabDock`'s exact thumb spot across Home, Tabs and browser
  * pages. Stays standing while the address bar collapses on scroll and yields smoothly when a
  * keyboard or address editor comes up.
  */
 export function PageRail(props: {
+  readonly here: RankedPlaceAgents;
   readonly history: ReactNode;
   readonly rail: RailDock;
   readonly shown: boolean;
@@ -48,7 +50,7 @@ export function PageRail(props: {
       testID="page-rail"
     >
       {props.history}
-      <ToolbarDock axis="vertical" />
+      <ToolbarDock axis="vertical" here={props.here} wide={false} />
     </Animated.View>
   );
 }

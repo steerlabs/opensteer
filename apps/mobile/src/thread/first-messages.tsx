@@ -4,8 +4,10 @@ import { useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { space } from "../theme.js";
+import { useOpenPlace } from "../tabs/viewer-open.js";
 import { TranscriptHostClientContext } from "./attachment-views.js";
 import { MessageDeliveryContext } from "./message-delivery.js";
+import { TranscriptSurfacesContext, type TranscriptSurfaces } from "./surface-chips.js";
 import { Message } from "./transcript.js";
 import { useDeliveryControls } from "./use-delivery-controls.js";
 
@@ -15,17 +17,25 @@ import { useDeliveryControls } from "./use-delivery-controls.js";
  * connection or were refused, with the same ways out as any other message.
  */
 export function FirstMessages(props: {
+  readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly onNotice: (line: ActionLineValue) => void;
   readonly onRestored: (row: StoredMessage) => void;
   readonly rows: readonly StoredMessage[];
   readonly userId: UserId;
 }): ReactNode {
-  const { onRestored, rows, userId } = props;
+  const { hostClient, onRestored, rows, userId } = props;
+  // The tabs and apps on a message are named, and open, as they do in the task it becomes.
+  const open = useOpenPlace(props.deploymentId);
+  const surfaces = useMemo<TranscriptSurfaces>(
+    // What a reply used is listed; nobody has replied here yet.
+    () => ({ hostClient, list: noop, open, threadId: null }),
+    [hostClient, open],
+  );
   const entries = useMemo(() => rows.map((row) => localRow(row, userId)), [rows, userId]);
   const controls = useDeliveryControls({
     entries,
-    hostClient: props.hostClient,
+    hostClient,
     onNotice: props.onNotice,
     onRestored: (key) => {
       const row = rows.find(({ localId }) => localId === key);
@@ -33,23 +43,25 @@ export function FirstMessages(props: {
     },
   });
   return (
-    <TranscriptHostClientContext value={props.hostClient}>
-      <MessageDeliveryContext value={controls}>
-        <View style={styles.messages}>
-          {entries.map((message) => (
-            <Message
-              conversation={false}
-              key={message.id}
-              message={message}
-              onOpenThread={noop}
-              onReply={undefined}
-              onToggle={noop}
-              open={false}
-              viewerUserId={userId}
-            />
-          ))}
-        </View>
-      </MessageDeliveryContext>
+    <TranscriptHostClientContext value={hostClient}>
+      <TranscriptSurfacesContext value={surfaces}>
+        <MessageDeliveryContext value={controls}>
+          <View style={styles.messages}>
+            {entries.map((message) => (
+              <Message
+                conversation={false}
+                key={message.id}
+                message={message}
+                onOpenThread={noop}
+                onReply={undefined}
+                onToggle={noop}
+                open={false}
+                viewerUserId={userId}
+              />
+            ))}
+          </View>
+        </MessageDeliveryContext>
+      </TranscriptSurfacesContext>
     </TranscriptHostClientContext>
   );
 }

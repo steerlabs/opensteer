@@ -19,6 +19,7 @@ import {
   CommandRequestPartSchema,
   OpensteerError,
   raisedBeforeEffect,
+  taskLineageMaxDepth,
   type EnvironmentId,
   type HarnessInstanceId,
   type Request,
@@ -1084,7 +1085,8 @@ async function taskTreeRequests(
       select id, 0 as depth from threads where id = ${anchor}
       union all
       select child.id, down.depth + 1
-      from threads child join down on child.parent_thread_id = down.id where down.depth < 64
+      from threads child join down on child.parent_thread_id = down.id
+      where down.depth < ${taskLineageMaxDepth}
     ) select requests.id from requests join down on requests.originating_thread_id = down.id`.execute(
     database,
   );

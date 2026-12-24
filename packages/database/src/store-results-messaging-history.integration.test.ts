@@ -154,180 +154,11 @@ describeStore("PostgreSQL store", (it) => {
         .execute(),
     ).rejects.toThrow(/runs_usage_tokens_check/u);
   });
-  it("enforces the causal Run budget atomically", async ({ storeFixture }) => {
-    const { createRunFixture, enqueueHumanTrigger, database, store } = storeFixture;
-    const fixture = await createRunFixture("thread-input-causal-budget");
-    const source = await enqueueHumanTrigger({
-      content: [
-        {
-          text: "Create the causal root",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "thread-input-causal-budget-source",
-      requestedBy: fixture.userId,
-      threadId: fixture.thread.id,
-    });
-    await database
-      .updateTable("runs")
-      .set({
-        status: "running",
-      })
-      .where("id", "=", source.run.id)
-      .executeTakeFirstOrThrow();
-    const { thread: target } = await store.createThread({
-      createdBy: fixture.userId,
-      environmentId: fixture.environmentId,
-      harnessInstanceId: fixture.harnessInstance.id,
-      idempotencyKey: "thread-input-causal-budget-target",
-      modelSelection: testModelSelection,
-      title: "Causal budget target",
-    });
-    await database
-      .updateTable("causalChains")
-      .set(({ ref }) => ({
-        usedAutonomousRuns: ref("maxAutonomousRuns"),
-      }))
-      .where("id", "=", source.run.causalChainId)
-      .executeTakeFirstOrThrow();
-    const before = await database
-      .selectFrom("messages")
-      .select(({ fn }) => fn.countAll<string>().as("count"))
-      .where("threadId", "=", target.id)
-      .executeTakeFirstOrThrow();
-    const blocked = await store.enqueueThreadInput({
-      content: [
-        {
-          text: "This cannot spend another Run",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "thread-input-causal-budget-blocked",
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "agent",
-        runId: source.run.id,
-      },
-      threadId: target.id,
-    });
-    expect(blocked).toMatchObject({
-      command: null,
-      disposition: "cancelled",
-      input: {
-        cancelReason: "causal-run-budget-exhausted",
-        state: "cancelled",
-      },
-      run: null,
-    });
-    await expect(
-      database
-        .selectFrom("messages")
-        .select(({ fn }) => fn.countAll<string>().as("count"))
-        .where("threadId", "=", target.id)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({
-      count: String(Number(before.count) + 1),
-    });
-  });
-  it("cancels an exhausted pending chain and advances to the next FIFO root", async ({
-    storeFixture,
-  }) => {
-    const { createRunFixture, enqueueHumanTrigger, database, store } = storeFixture;
-    const fixture = await createRunFixture("thread-input-causal-advance");
-    const source = await enqueueHumanTrigger({
-      content: [
-        {
-          text: "Create the chain that will later exhaust",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "thread-input-causal-advance-source",
-      requestedBy: fixture.userId,
-      threadId: fixture.thread.id,
-    });
-    await database
-      .updateTable("runs")
-      .set({
-        status: "running",
-      })
-      .where("id", "=", source.run.id)
-      .executeTakeFirstOrThrow();
-    const { thread: target } = await store.createThread({
-      createdBy: fixture.userId,
-      environmentId: fixture.environmentId,
-      harnessInstanceId: fixture.harnessInstance.id,
-      idempotencyKey: "thread-input-causal-advance-target",
-      modelSelection: testModelSelection,
-      title: "Causal advance target",
-    });
-    await database
-      .updateTable("causalChains")
-      .set(({ ref }) => ({
-        usedAutonomousRuns: ref("maxAutonomousRuns"),
-      }))
-      .where("id", "=", source.run.causalChainId)
-      .executeTakeFirstOrThrow();
-    const exhaustedHead = await store.enqueueThreadInput({
-      content: [
-        {
-          text: "This pending result later exhausts",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "thread-input-causal-advance-head",
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "agent",
-        runId: source.run.id,
-      },
-      threadId: target.id,
-    });
-    const independent = await store.enqueueThreadInput({
-      content: [
-        {
-          text: "Independent human root",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "thread-input-causal-advance-independent",
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "human",
-      },
-      threadId: target.id,
-    });
-    expect(independent).toMatchObject({
-      disposition: "run-queued",
-      run: {
-        seedInputId: independent.message.id,
-      },
-    });
-    await expect(
-      database
-        .selectFrom("threadInputs")
-        .select(["cancelReason", "state"])
-        .where("messageId", "=", exhaustedHead.message.id)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({
-      cancelReason: "causal-run-budget-exhausted",
-      state: "cancelled",
-    });
-  });
   it("returns a completed Assignment's final reply once despite a replayed terminal Run event", async ({
     storeFixture,
   }) => {
     const { startRunFixture, database, store } = storeFixture;
     const fixture = await startRunFixture("delegation-result-once");
-    await database
-      .updateTable("causalChains")
-      .set({
-        usedAutonomousRuns: sql`max_autonomous_runs - 1`,
-      })
-      .where("id", "=", fixture.run.causalChainId)
-      .executeTakeFirstOrThrow();
     const delegated = await store.delegateThread({
       accessMode: "auto",
       createdBy: fixture.userId,
@@ -544,12 +375,6 @@ describeStore("PostgreSQL store", (it) => {
       status: "queued",
       seedInputId: results[0]!.id,
     });
-    const exhaustedChain = await database
-      .selectFrom("causalChains")
-      .select(["maxAutonomousRuns", "usedAutonomousRuns"])
-      .where("id", "=", fixture.run.causalChainId)
-      .executeTakeFirstOrThrow();
-    expect(exhaustedChain.usedAutonomousRuns).toBe(exhaustedChain.maxAutonomousRuns);
     await expect(
       database.deleteFrom("messages").where("id", "=", results[0]!.id).execute(),
     ).rejects.toThrow(/foreign key|RESTRICT/u);
@@ -871,65 +696,6 @@ describeStore("PostgreSQL store", (it) => {
       await expect(store.drainAssignmentReturn(delegated.assignment.id)).resolves.toBe("settled");
     },
   );
-  it("charges delegation fan-out once per causal root and not per lifetime Thread", async ({
-    storeFixture,
-  }) => {
-    const { startRunFixture, database, store } = storeFixture;
-    const fixture = await startRunFixture("delegation-causal-budget");
-    await database
-      .updateTable("causalChains")
-      .set({
-        maxDelegations: 1,
-      })
-      .where("id", "=", fixture.run.causalChainId)
-      .executeTakeFirstOrThrow();
-    const request = {
-      accessMode: "auto" as const,
-      createdBy: fixture.userId,
-      environmentId: fixture.environmentId,
-      harnessInstanceId: fixture.harnessInstance.id,
-      idempotencyKey: "delegation-causal-budget-first",
-      modelSelection: testModelSelection,
-      origin: {
-        kind: "run" as const,
-        parentRunId: fixture.run.id,
-        parentThreadId: fixture.thread.id,
-      },
-      task: [
-        {
-          text: "Use the only delegation slot",
-          type: "text" as const,
-        },
-      ],
-      title: "Only child",
-    };
-    const first = await store.delegateThread(request);
-    await expect(store.delegateThread(request)).resolves.toMatchObject({
-      thread: {
-        id: first.thread.id,
-      },
-      wasDuplicate: true,
-    });
-    await expect(
-      store.delegateThread({
-        ...request,
-        idempotencyKey: "delegation-causal-budget-second",
-        title: "Over budget child",
-      }),
-    ).rejects.toMatchObject({
-      code: "resource_exhausted",
-    });
-    await expect(
-      database
-        .selectFrom("causalChains")
-        .select(["maxDelegations", "usedDelegations"])
-        .where("id", "=", fixture.run.causalChainId)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({
-      maxDelegations: 1,
-      usedDelegations: 1,
-    });
-  });
   it("admits the next FIFO Run only after completion and allows one claim winner", async ({
     storeFixture,
   }) => {

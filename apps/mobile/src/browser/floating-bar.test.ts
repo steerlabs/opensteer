@@ -74,13 +74,16 @@ describe("Safari-class capsule collapse geometry", () => {
       collapsedEdgeOffset: 20,
       column: { left: 0, right: 393 },
       edge: "bottom",
-      labelCx: 88,
       miniHeight: miniH,
       miniLabelCx: miniLabelCenterX(110, false),
       miniWidth: 110,
       restCenterFromEdge: 34 + 48.67 / 2,
       slot: { width: 220, x: 64 },
     });
+
+    // The site stands centred in the capsule, and still does once the capsule has shrunk.
+    expect(target.label.cx).toBe(110);
+    expect(target.miniLabel.cx).toBeCloseTo(target.mini.x + 55, 6);
 
     const atStart = capsuleFrame(target, 0);
     expect(atStart).toEqual({ height: 44, width: 220, x: 0, y: 0 });
@@ -113,7 +116,6 @@ describe("Safari-class capsule collapse geometry", () => {
       collapsedEdgeOffset: 20,
       column: { left: 0, right: 393 },
       edge: "bottom",
-      labelCx: 70,
       miniHeight: miniH,
       miniLabelCx: miniLabelCenterX(miniW, false),
       miniWidth: miniW,
@@ -129,7 +131,6 @@ describe("Safari-class capsule collapse geometry", () => {
       collapsedEdgeOffset: 12,
       column: { left: 0, right: 704 },
       edge: "top",
-      labelCx: 110,
       miniHeight: miniH,
       miniLabelCx: miniLabelCenterX(miniW, false),
       miniWidth: miniW,
@@ -147,7 +148,6 @@ describe("Safari-class capsule collapse geometry", () => {
       collapsedEdgeOffset: 14,
       column: { left: 0, right: 382 },
       edge: "bottom",
-      labelCx: 80,
       miniHeight: miniH,
       miniLabelCx: miniLabelCenterX(miniW, false),
       miniWidth: miniW,
@@ -162,7 +162,6 @@ describe("Safari-class capsule collapse geometry", () => {
       collapsedEdgeOffset: 24 + 4,
       column: { left: 0, right: 820 },
       edge: "top",
-      labelCx: 140,
       miniHeight: miniH,
       miniLabelCx: miniLabelCenterX(miniW, false),
       miniWidth: miniW,
@@ -178,7 +177,6 @@ describe("Safari-class capsule collapse geometry", () => {
       collapsedEdgeOffset: 4,
       column: { left: 59, right: 844 - 59 },
       edge: "top",
-      labelCx: 120,
       miniHeight: miniH,
       miniLabelCx: miniLabelCenterX(miniW, false),
       miniWidth: miniW,

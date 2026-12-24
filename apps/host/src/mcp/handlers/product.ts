@@ -84,12 +84,10 @@ import type { CommandAuthority } from "../../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
-  agentDelegationMaxDepth,
-  causalChainMaxDelegations,
-  causalChainMaxAutonomousRuns,
   catalogDefaultModelSelection,
   isPlaceContentPart,
   zeroSequence,
+  taskLineageMaxDepth,
   OpensteerError,
   hiddenTarget,
   refused,
@@ -104,8 +102,6 @@ import {
   compareSequence,
   ThreadIdSchema,
   MessageIdSchema,
-  type PlaceContentPart,
-  type PlaceIdentity,
   type DeploymentId,
   type DeviceId,
   type EnvironmentId,
@@ -124,7 +120,6 @@ import {
 } from "@opensteer/database";
 import { MANAGED_MEMORY_WAKE_SKIPPED, TriggerScriptEventSchema } from "@opensteer/triggers";
 import type { CommandService } from "@opensteer/orchestration";
-import { computerAppIdentityKey } from "@opensteer/protocol";
 
 import type { BrowserService } from "../../browser/browser-service.js";
 import type { BrowserSourceService } from "../../browser/browser-source-service.js";
@@ -411,7 +406,7 @@ export class ProductToolHandlers {
     const parts = messages.flatMap((message) =>
       message.content
         .filter(isPlaceContentPart)
-        .map((part) => ({ threadId: message.threadId, part, place: placeOfPart(part) })),
+        .map((part) => ({ threadId: message.threadId, part })),
     );
     if (parts.length === 0) return messages;
     const [capabilities, readable] = await Promise.all([
@@ -480,14 +475,17 @@ export class ProductToolHandlers {
       "referenceId" in target
     )
       return { status: "unavailable", connectedDevices: 0 };
-    // A device showing a task above this one shows this Run's work too.
+    // A device showing a task above this one shows this Run's work too. The frame holds the
+    // nearest `taskLineageMaxDepth`: work done for two tasks at once can have more above it.
     const above = await this.#store.delegationAbove(claims.threadId);
     const connectedDevices = await this.#personShow(claims.requestedBy, {
       type: "host.show",
       threadId: claims.threadId,
       runId: claims.runId,
-      ...(above?.threadIds.length ? { aboveThreadIds: above.threadIds } : {}),
-      ...(above?.runIds.length ? { aboveRunIds: above.runIds } : {}),
+      ...(above?.threadIds.length
+        ? { aboveThreadIds: above.threadIds.slice(0, taskLineageMaxDepth) }
+        : {}),
+      ...(above?.runIds.length ? { aboveRunIds: above.runIds.slice(0, taskLineageMaxDepth) } : {}),
       target,
     });
     return {
@@ -607,44 +605,10 @@ export class ProductToolHandlers {
       canRun: this.#canRunHarness,
       ...(environmentId ? { environmentId } : {}),
     });
-    const source =
-      caller.kind === "run"
-        ? await this.#store.database
-            .selectFrom("runs")
-            .select("causalChainId")
-            .where("id", "=", caller.claims.runId)
-            .executeTakeFirst()
-        : caller.kind === "program" && caller.program.kind === "trigger"
-          ? await this.#store.database
-              .selectFrom("triggerOccurrences")
-              .select("causalChainId")
-              .where("id", "=", caller.program.occurrenceId)
-              .executeTakeFirst()
-          : undefined;
-    const chain = source?.causalChainId
-      ? await this.#store.database
-          .selectFrom("causalChains")
-          .selectAll()
-          .where("id", "=", source.causalChainId)
-          .executeTakeFirst()
-      : undefined;
-    // The same count `assertDelegationDepth` enforces.
-    const depth = currentThread ? await this.#store.delegationDepth(currentThread.id) : 0;
     return {
       ...result,
       accessCeiling: caller.accessMode,
       limits: {
-        maxDepth: caller.kind === "connection" ? null : agentDelegationMaxDepth,
-        remainingDepth: currentThread ? Math.max(0, agentDelegationMaxDepth - depth) : null,
-        maxTasks:
-          caller.kind === "connection"
-            ? null
-            : (chain?.maxDelegations ?? causalChainMaxDelegations),
-        remainingTasks: chain ? Math.max(0, chain.maxDelegations - chain.usedDelegations) : null,
-        maxAutonomousRuns: chain?.maxAutonomousRuns ?? causalChainMaxAutonomousRuns,
-        remainingAutonomousRuns: chain
-          ? Math.max(0, chain.maxAutonomousRuns - chain.usedAutonomousRuns)
-          : null,
         maxWaitMs: threadWaitMaxMs,
         taskDeadlineAt: null,
       },
@@ -2726,13 +2690,6 @@ export class ProductToolHandlers {
 
     return thread;
   }
-}
-function placeOfPart(part: PlaceContentPart): PlaceIdentity {
-  if (part.type === "browser-page")
-    return { kind: "browser", sessionId: part.sessionId, surfaceId: part.tabId };
-  if (part.type === "computer-app")
-    return { kind: "app", machineId: part.machineId, appKey: computerAppIdentityKey(part.app) };
-  return { kind: "phone", machineId: part.machineId, display: part.display };
 }
 function forbidden(message: string, next?: string): OpensteerError {
   return refused("forbidden", message, next);

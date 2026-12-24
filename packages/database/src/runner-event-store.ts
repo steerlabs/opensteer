@@ -54,6 +54,7 @@ import { type RunRow, type DatabaseSchema } from "./schema.js";
 import {
   type PendingAgentEventV2 as PendingAgentEvent,
   PendingAgentEventV2Schema,
+  runTakesEvent,
 } from "@opensteer/protocol";
 import {
   type EnvironmentId,
@@ -121,43 +122,21 @@ function assertRunnerEventTransition(
       message: `Runner event ordinal ${event.ordinal} is out of sequence; expected ${run.nextRunnerOrdinal}`,
     });
   }
-  let valid = false;
-  switch (event.type) {
-    case "run.started":
-      valid = run.status === "starting";
-      break;
-    case "run.completed":
-      valid = run.status === "running" || run.status === "waiting";
-      break;
-    case "run.failed":
-    case "run.interrupted":
-      valid = run.status === "starting" || run.status === "running" || run.status === "waiting";
-      break;
-    case "request.opened": {
-      if (
-        event.data.request.originatingRunId !== event.runId ||
-        event.data.request.requestedBy !== run.requestedBy
-      ) {
-        throw new OpensteerError({
-          code: "forbidden",
-          message: "Harness Request does not match the Run's authority binding",
-        });
-      }
-      valid = run.status === "running" || run.status === "waiting";
-      break;
-    }
-    case "run.status":
-      valid =
-        (run.status === "running" || run.status === "waiting") &&
-        (event.data.status === "running" || event.data.status === "waiting");
-      break;
-    case "message.injected":
-      valid = run.status === "running";
-      break;
-    default:
-      valid = run.status === "running" || run.status === "waiting";
-      break;
+  if (
+    event.type === "request.opened" &&
+    (event.data.request.originatingRunId !== event.runId ||
+      event.data.request.requestedBy !== run.requestedBy)
+  ) {
+    throw new OpensteerError({
+      code: "forbidden",
+      message: "Harness Request does not match the Run's authority binding",
+    });
   }
+  const valid =
+    runTakesEvent(run.status, event.type) &&
+    (event.type !== "run.status" ||
+      event.data.status === "running" ||
+      event.data.status === "waiting");
   if (!valid) {
     throw new OpensteerError({
       code: "conflict",

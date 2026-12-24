@@ -1,9 +1,4 @@
-import {
-  OpensteerError,
-  agentDelegationMaxDepth,
-  type RunId,
-  type ThreadId,
-} from "@opensteer/core";
+import { OpensteerError, taskLineageMaxDepth, type RunId, type ThreadId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { runLiveAssignment } from "./work-predicates.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -24,7 +19,7 @@ export async function topLevelThread(
       union all
       select t.id, t.parent_thread_id, l.depth + 1, l.path || t.id::text
       from lineage l join threads t on t.id = l.parent_thread_id
-      where l.depth < 64 and not t.id::text = any(l.path)
+      where l.depth < ${taskLineageMaxDepth} and not t.id::text = any(l.path)
     )
     select l.id as "threadId", case when l.depth > 0 then l.path[l.depth] end as via
     from lineage l
@@ -46,7 +41,7 @@ export async function descendsByParentLink(
       union all
       select t.parent_thread_id, l.depth + 1
       from lineage l join threads t on t.id = l.id
-      where l.depth < 64 and t.parent_thread_id is not null
+      where l.depth < ${taskLineageMaxDepth} and t.parent_thread_id is not null
     )
     select exists (select 1 from lineage where id = ${ancestorId}) as found
   `.execute(database);
@@ -68,40 +63,43 @@ export async function delegationAbove(
   readonly runIds: RunId[];
   readonly depth: number;
 }> {
-  const { rows } = await sql<{
-    id: ThreadId;
-    depth: number;
-    cycle: boolean;
-    runId: RunId | null;
-  }>`
-    with recursive above as (
-      select t.id, 0 as depth, array[t.id::text] as path, false as cycle, null::text as "runId"
-      from threads t where t.id = ${threadId}
-      union all
-      select next.id, a.depth + 1, a.path || next.id::text, next.id::text = any(a.path), next.run_id
+  // Each link up once (`union`), so two parents per level cost two rows per level, not a row for
+  // every way up. The levels are counted below, where a cycle shows as a way longer than the graph.
+  const { rows } = await sql<{ id: ThreadId; childId: ThreadId | null; runId: RunId | null }>`
+    with recursive above(id, child_id, run_id) as (
+      select t.id, null::text, null::text from threads t where t.id = ${threadId}
+      union
+      select up.id, t.id, up.run_id
       from above a join threads t on t.id = a.id
       cross join lateral (
-        select up.id, max(up.run_id) as run_id from (
-          select t.parent_thread_id as id, null::text as run_id
-          union all
-          select d.parent_thread_id, d.parent_run_id::text from delegations d
-          where d.child_thread_id = t.id and ${runLiveAssignment("d")}
-        ) up where up.id is not null group by up.id
-      ) next
-      where not a.cycle and a.depth < 64
+        select t.parent_thread_id as id, null::text as run_id
+        union all
+        select d.parent_thread_id, d.parent_run_id from delegations d
+        where d.child_thread_id = t.id and ${runLiveAssignment("d")}
+      ) up where up.id is not null
     )
-    select id, depth, cycle, "runId" from above order by depth
+    select id, child_id as "childId", run_id as "runId" from above
   `.execute(database);
   if (rows.length === 0)
     throw new OpensteerError({ code: "internal", message: "Thread lineage is incomplete" });
-  if (rows.some((row) => row.cycle))
-    throw new OpensteerError({ code: "internal", message: "Thread lineage contains a cycle" });
-  const above = rows.slice(1);
-  return {
-    threadIds: [...new Set(above.map((row) => row.id))],
-    runIds: [...new Set(above.flatMap((row) => (row.runId ? [row.runId] : [])))],
-    depth: above.at(-1)?.depth ?? 0,
-  };
+  const links = new Map<ThreadId, { readonly id: ThreadId; readonly runId: RunId | null }[]>();
+  for (const { id, childId, runId } of rows)
+    if (childId) links.set(childId, [...(links.get(childId) ?? []), { id, runId }]);
+  const threadIds = new Set<ThreadId>();
+  const runIds = new Set<RunId>();
+  let depth = 0;
+  for (let level = new Set([threadId]); ; depth++) {
+    const up = [...level].flatMap((id) => links.get(id) ?? []);
+    if (up.length === 0) return { threadIds: [...threadIds], runIds: [...runIds], depth };
+    // Every Thread on a way up but the last has links, so a longer way passes one of them twice.
+    if (depth >= links.size)
+      throw new OpensteerError({ code: "internal", message: "Thread lineage contains a cycle" });
+    for (const { id, runId } of up) {
+      threadIds.add(id);
+      if (runId) runIds.add(runId);
+    }
+    level = new Set(up.map(({ id }) => id));
+  }
 }
 
 /** The Threads above `threadId` in delegation (`delegationAbove`). */
@@ -120,17 +118,17 @@ export async function delegationDepth(
   return (await delegationAbove(database, threadId)).depth;
 }
 
-/** A new task linked under this one would stay within the delegation depth. */
+/** A new task under this one can still be followed all the way up (`taskLineageMaxDepth`). */
 export async function assertDelegationDepth(
   transaction: Kysely<DatabaseSchema>,
   parentThreadId: ThreadId,
 ): Promise<void> {
-  if ((await delegationDepth(transaction, parentThreadId)) + 1 > agentDelegationMaxDepth)
+  if ((await delegationDepth(transaction, parentThreadId)) >= taskLineageMaxDepth)
     throw new OpensteerError({
       code: "conflict",
       details: {
-        maxDelegationDepth: agentDelegationMaxDepth,
+        maxDelegationDepth: taskLineageMaxDepth,
       },
-      message: `Agent delegation cannot exceed ${agentDelegationMaxDepth} parent-child levels`,
+      message: `This task already has ${taskLineageMaxDepth} tasks above it, the most Opensteer can follow. Do this work here, or finish and let a task above delegate it.`,
     });
 }

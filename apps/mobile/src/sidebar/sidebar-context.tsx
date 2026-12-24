@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { HostInstance } from "react-native";
+import type { PanGesture } from "react-native-gesture-handler";
 
 /**
  * The sidebar, as the screens under it see it.
@@ -60,4 +61,14 @@ export function useSidebarControl(): SidebarControl | null {
  */
 export function useSidebarVisible(): boolean {
   return useContext(SidebarVisibleContext);
+}
+
+/**
+ * The drawer's own swipe, for what scrolls sideways under it and keeps every swipe that begins on
+ * it, also where it can scroll no further (a gesture that `block`s this one).
+ */
+export const SidebarSwipeContext = createContext<PanGesture | null>(null);
+
+export function useSidebarSwipe(): PanGesture | null {
+  return useContext(SidebarSwipeContext);
 }

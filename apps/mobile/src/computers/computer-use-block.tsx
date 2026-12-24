@@ -1,6 +1,6 @@
 import { agentAskAnswers, namedAgent, type NamedConnection } from "@opensteer/client/host";
 import type { WorkOwner } from "@opensteer/core";
-import { ActivityIndicator, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, TextInput, View } from "react-native";
 import { AppText, SecondaryButton, SectionLabel, StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { MacAppIcon } from "./app-mark.js";
@@ -37,6 +37,7 @@ import { color, material, space, touchTarget } from "../theme.js";
 
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { useBlockActions } from "./block-actions.js";
+import { Modal } from "../ui/modal.js";
 
 /** The installed-apps listing is a Mac's; Windows and Linux apps arrive as a task asks. */
 type InstalledMacApp = Omit<ComputerUseInstalledApp, "identity"> & {

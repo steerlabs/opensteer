@@ -965,14 +965,10 @@ export interface ThreadInputTable {
 interface CausalChainTable {
   createdAt: Timestamp;
   id: CausalChainId;
-  maxDelegations: number;
-  maxAutonomousRuns: number;
   rootMessageId: MessageId | null;
   rootOccurrenceId: TriggerOccurrenceId | null;
   rootWatchActivationId: Generated<TriggerWatchActivationId | null>;
   rootWatchObservationId: Generated<string | null>;
-  usedDelegations: number;
-  usedAutonomousRuns: number;
 }
 
 /** Frozen when work is first claimed. Survives replacement attempts and history rebudgeting. */
@@ -1611,6 +1607,7 @@ interface CredentialVaultCanaryTable {
 
 export interface BrowserProfileTable {
   hostedBrowserId: Generated<string | null>;
+  hostedName: Generated<string | null>;
   homeRunnerId: Generated<RunnerId | null>;
   id: BrowserProfileId;
   ownerId: UserId;

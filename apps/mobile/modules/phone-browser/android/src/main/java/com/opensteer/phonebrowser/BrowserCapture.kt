@@ -10,6 +10,15 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
+/**
+ * Draws what the view shows now, wherever it is scrolled: a view drawn directly skips the scroll its
+ * parent would apply (as in `View.drawToBitmap`).
+ */
+internal fun android.view.View.drawShown(canvas: Canvas) {
+  canvas.translate(-scrollX.toFloat(), -scrollY.toFloat())
+  draw(canvas)
+}
+
 /** Pictures of a tab's WebView: an agent's one-off capture, local previews, and the media producer's JPEGs. One at a time. */
 internal class BrowserCapture(private val pool: PhoneBrowserPool, private val previewBlocked: (NativeTab) -> Boolean) {
   private val coordinator = CaptureTaskCoordinator(Executors.newSingleThreadExecutor(), pool.main::post)
@@ -164,9 +173,7 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool, private val pr
           // The bitmap clips the bottom of tall pages. Keep both axes at the same scale.
           val scale = targetWidth.toFloat() / browser.width
           canvas.scale(scale, scale)
-          // Drawing the view directly skips its parent's scroll transform (as in View.drawToBitmap).
-          canvas.translate(-browser.scrollX.toFloat(), -browser.scrollY.toFloat())
-          browser.draw(canvas)
+          browser.drawShown(canvas)
         } catch (_: Throwable) {
           bitmap.recycle()
           cleanupPreviewDom(browser, guardToken)
@@ -396,7 +403,7 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool, private val pr
     try {
       val canvas = Canvas(bitmap)
       canvas.scale(width.toFloat() / browser.width, height.toFloat() / browser.height)
-      browser.draw(canvas)
+      browser.drawShown(canvas)
     } catch (_: Throwable) { bitmap.recycle(); coordinator.releaseSlot(); return done(null) }
     val geometry = MediaProducerGeometry.of(cssWidth.roundToInt().coerceAtLeast(1), cssHeight.roundToInt().coerceAtLeast(1),
       width, height, browser.width / cssWidth.coerceAtLeast(0.01), geometryRevision)
@@ -440,7 +447,7 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool, private val pr
       try {
         val canvas = Canvas(bitmap)
         canvas.scale((rasterWidth/width).toFloat(), (rasterHeight/height).toFloat()); canvas.translate(-x.toFloat(), -y.toFloat())
-        browser.draw(canvas)
+        browser.drawShown(canvas)
       } catch (error: Throwable) { bitmap.recycle(); throw error }
       val revision = ++tab.captureRevision
       val reference = UUID.randomUUID().toString()

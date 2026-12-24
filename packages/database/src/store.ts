@@ -1,5 +1,5 @@
 import { closeAgentWork, refuseUnsentAgentOperation } from "./agent-work-store.js";
-import { delegationAbove, delegationDepth } from "./thread-lineage.js";
+import { delegationAbove } from "./thread-lineage.js";
 import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { recordThreadVisit } from "./thread-visits.js";
@@ -88,6 +88,7 @@ import {
   type Thread,
   type ThreadAccessMode,
   type ThreadExecutionBinding,
+  type TabId,
   type ThreadId,
   type TriggerId,
   type UserId,
@@ -808,6 +809,7 @@ export class OpensteerStore {
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
+    readonly hostedErases?: boolean;
   }) {
     return browserSessionStore.deleteBrowserProfile(this.#database, input);
   }
@@ -986,6 +988,18 @@ export class OpensteerStore {
       options,
     );
   }
+  includedPageSession(
+    page: Parameters<typeof browserSessionStore.includedPageSession>[1],
+    ownerId: UserId,
+  ): Promise<BrowserSessionRecord | null> {
+    return browserSessionStore.includedPageSession(this.#database, page, ownerId);
+  }
+  pageTabProfiles(
+    ownerId: UserId,
+    tabIds: readonly TabId[],
+  ): ReturnType<typeof browserSessionStore.pageTabProfiles> {
+    return browserSessionStore.pageTabProfiles(this.#database, tabIds, ownerId);
+  }
   async listBrowserSessions(
     ownerId: UserId,
     options?: Parameters<typeof browserSessionStore.listBrowserSessions>[2],
@@ -1010,6 +1024,20 @@ export class OpensteerStore {
     input: Parameters<typeof browserSessionStore.returnHostedBrowserProfile>[1],
   ) {
     return browserSessionStore.returnHostedBrowserProfile(this.#database, input);
+  }
+  joinHostedBrowserName(input: Parameters<typeof browserSessionStore.joinHostedBrowserName>[1]) {
+    return browserSessionStore.joinHostedBrowserName(this.#database, input);
+  }
+  heardHostedBrowserName(input: Parameters<typeof browserSessionStore.heardHostedBrowserName>[1]) {
+    return browserSessionStore.heardHostedBrowserName(this.#database, input);
+  }
+  listHostedBrowserErasures(ownerId: UserId) {
+    return browserProfileStorageStore.listHostedBrowserErasures(this.#database, ownerId);
+  }
+  settleHostedBrowserErasure(
+    input: Parameters<typeof browserProfileStorageStore.settleHostedBrowserErasure>[1],
+  ) {
+    return browserProfileStorageStore.settleHostedBrowserErasure(this.#database, input);
   }
   putAwayEmptyHostedBrowserProfile(
     input: Parameters<typeof browserSessionStore.putAwayEmptyHostedBrowserProfile>[1],
@@ -1543,10 +1571,6 @@ export class OpensteerStore {
   /** What is above a Thread in delegation: its Threads, nearest first, and Runs (`delegationAbove`). */
   async delegationAbove(threadId: ThreadId) {
     return delegationAbove(this.#database, threadId);
-  }
-  /** How many Threads are above a Thread in delegation, as delegation depth counts them. */
-  async delegationDepth(threadId: ThreadId): Promise<number> {
-    return delegationDepth(this.#database, threadId);
   }
   /** The task a Run works on, if any: who assigned it and whether it is still open. */
   async runAssignment(runId: RunId): Promise<{

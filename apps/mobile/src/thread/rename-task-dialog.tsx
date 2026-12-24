@@ -2,10 +2,11 @@ import { presentClientIssue } from "@opensteer/client/feedback";
 import type { HostClient } from "@opensteer/client/host";
 import { threadTitleMaxLength } from "@opensteer/core";
 import { useState, type ReactNode } from "react";
-import { KeyboardAvoidingView, Modal, Platform, StyleSheet, View } from "react-native";
+import { KeyboardAvoidingView, Platform, StyleSheet, View } from "react-native";
 import { material, space } from "../theme.js";
 import { failureWords, unreadyIssue } from "../ui/client-feedback.js";
 import { AppText, Field, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
+import { Modal } from "../ui/modal.js";
 
 const renameWords = {
   label: "rename this task",

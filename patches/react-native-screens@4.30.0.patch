@@ -14,6 +14,48 @@ index 3f20bfee9bed3e96275be0d5ecb04596c66966ef..f5c297cbe9e3cf2a204127051464de1f
    else
      s.exclude_files = "ios/stubs/**/*.#{source_files_exts}"
      Pod::UI.puts "[RNScreens] Gamma project enabled. Including source files."
+diff --git a/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetDelegate.kt b/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetDelegate.kt
+index 800407998ed12d559a6fde732dde1a6ae8b3f172..24d3ddb6423a132fd0bfc8138d0669297da00b94 100644
+--- a/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetDelegate.kt
++++ b/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetDelegate.kt
+@@ -20,6 +20,7 @@ import com.swmansion.rnscreens.KeyboardState
+ import com.swmansion.rnscreens.KeyboardVisible
+ import com.swmansion.rnscreens.Screen
+ import com.swmansion.rnscreens.ScreenStackFragment
++import com.swmansion.rnscreens.utils.getDecorViewTopInset
+ import com.swmansion.rnscreens.utils.isSoftKeyboardVisibleOrNull
+ 
+ class SheetDelegate(
+@@ -29,7 +30,13 @@ class SheetDelegate(
+     private var isKeyboardVisible: Boolean = false
+     private var keyboardState: KeyboardState = KeyboardNotVisible
+ 
+-    private var lastTopInset: Int = 0
++    // Known from the start: the first insets event comes only after the sheet has been sized, and
++    // without a keyboard nothing sizes it again, so a full-height sheet stood under the status bar.
++    private var lastTopInset: Int =
++        screen.reactContext.currentActivity
++            ?.window
++            ?.decorView
++            ?.let { getDecorViewTopInset(it) } ?: 0
+ 
+     var lastStableDetentIndex: Int = screen.sheetInitialDetentIndex
+         private set
+diff --git a/ios/RNSScreen.mm b/ios/RNSScreen.mm
+index 049fd22427b2bde17fd7ca59b8de65d0ee07b4b5..402811e6aad273cb7191c8408466208dbf392a81 100644
+--- a/ios/RNSScreen.mm
++++ b/ios/RNSScreen.mm
+@@ -1549,6 +1549,10 @@ Class<RCTComponentViewProtocol> RNSScreenCls(void)
+ - (void)viewDidAppear:(BOOL)animated
+ {
+   [super viewDidAppear:animated];
++  // Measured while it came in, a bar the screen before had hidden was still on its way.
++  if (!self.screenView.isPresentedAsNativeModal) {
++    [self calculateAndNotifyHeaderHeightChangeIsModal:NO];
++  }
+   if (!_isSwiping || _shouldNotify) {
+     // we are going forward or dismissing without swipe
+     // or successfully swiped back
 diff --git a/ios/RNSScreenStackHeaderConfig.mm b/ios/RNSScreenStackHeaderConfig.mm
 index e217b2411d20c85db3ec84bb87765c1e9407fd3b..4dc60669c04dd549bf9c9d9252642ff2588fb970 100644
 --- a/ios/RNSScreenStackHeaderConfig.mm
@@ -54,6 +96,22 @@ index e217b2411d20c85db3ec84bb87765c1e9407fd3b..4dc60669c04dd549bf9c9d9252642ff2
    };
  
    return edgeInsets;
+diff --git a/ios/RNSScreenWindowTraits.mm b/ios/RNSScreenWindowTraits.mm
+index 6e96bd338c64e69afaa1a1f8fe00ef8c395cb1f7..01762fab45d35d0e0d593374c8eb7d2373ac08bf 100644
+--- a/ios/RNSScreenWindowTraits.mm
++++ b/ios/RNSScreenWindowTraits.mm
+@@ -42,9 +42,8 @@
+ {
+   switch (statusBarStyle) {
+     case RNSStatusBarStyleAuto:
+-      return [UITraitCollection.currentTraitCollection userInterfaceStyle] == UIUserInterfaceStyleDark
+-          ? UIStatusBarStyleLightContent
+-          : UIStatusBarStyleDarkContent;
++      // UIKit's own choice: since iOS 26 it follows what the bar stands over, not only the traits.
++      return UIStatusBarStyleDefault;
+     case RNSStatusBarStyleInverted:
+       return [UITraitCollection.currentTraitCollection userInterfaceStyle] == UIUserInterfaceStyleDark
+           ? UIStatusBarStyleDarkContent
 diff --git a/ios/stubs/RNSGammaStubs.h b/ios/stubs/RNSGammaStubs.h
 index 816a4e64d978802c5a6e50c358ca224c3522622b..ce49c9ae035d9869e00a7fdafd45fd66888240c5 100644
 --- a/ios/stubs/RNSGammaStubs.h

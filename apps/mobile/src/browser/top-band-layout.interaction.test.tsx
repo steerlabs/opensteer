@@ -81,16 +81,12 @@ vi.mock("../thread/composer-menu.js", async () => {
     ),
   };
 });
-vi.mock("./place-agents.js", async (load) => ({
-  ...(await load<typeof import("./place-agents.js")>()),
-  useRankedPlaceAgents: () => ({ agents: [], unnamedActing: false }),
-}));
-vi.mock("./place-bar.js", () => ({
-  usePlaceAction: () => ({ onAsk: () => undefined, onShowAgents: () => undefined }),
-}));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
 
 const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
+const { PlaceBarProvider } = await import("./place-bar.js");
+const { ToolbarDock } = await import("./place-dock.js");
 const { headBarGap } = await import("./toolbar-model.js");
 const { Toolbar, ToolbarButton, ToolbarGroup } = await import("./toolbar.js");
 const { TopBandRow, useTopBand } = await import("../ui/pane.js");
@@ -127,6 +123,7 @@ async function draw(node: ReactNode) {
 
 const noop = () => undefined;
 const place = { hostClient: {} as never, tabId: "tab-1" };
+const nobody = { agents: [], unnamedActing: false };
 
 function StreamedDuoPage(): ReactNode {
   const band = useTopBand();
@@ -144,13 +141,19 @@ function StreamedDuoPage(): ReactNode {
             loading={false}
             menu={<ToolbarButton label="More" onPress={noop} symbol="ellipsis" />}
             onEdit={noop}
-            pill="words"
+            reload={<ToolbarButton label="Reload" onPress={noop} symbol="arrow.clockwise" />}
+            standing={null}
             swipe={swipe}
             place={place}
             site="x.com"
-            wide
           />
-          <ToolbarButton count={3} label="Tabs" onPress={noop} />
+          <PlaceBarProvider
+            chat={{ exit: "new-task", onAsk: noop, onLeave: noop, onShowAgents: noop }}
+            tabs={<ToolbarButton label="Tabs, 3" onPress={noop} symbol="square.on.square" />}
+            verticalBar={false}
+          >
+            <ToolbarDock axis="horizontal" here={nobody} wide />
+          </PlaceBarProvider>
         </Toolbar>
       </TopBandRow>
       <View style={{ flex: 1 }} testID="page-stage" />

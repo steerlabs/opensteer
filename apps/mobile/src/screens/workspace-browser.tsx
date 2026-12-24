@@ -153,7 +153,7 @@ import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { closeTabs, tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import { browserOrigin, isTabsGrid } from "../navigation-places.js";
-import { browserExit, leaveBrowser } from "../top-level.js";
+import { browserExit, enterTopLevel, leaveBrowser, placeTarget } from "../top-level.js";
 import { DeploymentGate } from "./deployment-gate.js";
 import { Screen } from "../ui/screen.js";
 import { useScreenPresence, type PagePresence } from "../ui/page-presence.js";
@@ -774,17 +774,11 @@ function Focused(
   );
   // The way out, one step to the conversation side of the app or back to whatever opened the tab.
   const exit = useNavigationState((state) => browserExit(state, key));
-  const leave = useMemo(
-    () => ({
-      exit,
-      onPress: () => {
-        const state = navigation.getState();
-        const action = state && leaveBrowser(state, key, deploymentId);
-        if (action) navigation.dispatch(action);
-      },
-    }),
-    [deploymentId, exit, key, navigation],
-  );
+  const onLeave = useCallback(() => {
+    const state = navigation.getState();
+    const action = state && leaveBrowser(state, key, deploymentId);
+    if (action) navigation.dispatch(action);
+  }, [deploymentId, key, navigation]);
   const showBeside = useCallback((threadId: string) => setChosen({ kind: "thread", threadId }), []);
   /**
    * Ask's page goes on Home's new task draft, and is this reader's, so it is
@@ -819,9 +813,9 @@ function Focused(
       const { appThreadId: origin } = latest.current;
       if (target === "thread") {
         if (origin !== null) openThread(origin);
-      } else navigation.dispatch(StackActions.popToTop());
+      } else enterTopLevel(navigation, placeTarget("NewTask", deploymentId));
     },
-    [navigation, openThread, putPageOnDraft],
+    [deploymentId, navigation, openThread, putPageOnDraft],
   );
   /** Ask, where a pair fits: the composer opens beside the page, with the page on its draft. */
   const askBeside = useCallback(
@@ -1038,9 +1032,11 @@ function Focused(
   const companionShown = companion !== null;
   const pairedChrome = paired && companionShown && viewer.kind === "page";
   const place = useMemo(() => ({ hostClient, tabId: tab.tabId }), [hostClient, tab.tabId]);
-  const placeAction = useMemo(
-    () => ({ onAsk: () => onAsk("task"), onShowAgents }),
-    [onAsk, onShowAgents],
+  // Anything but a web page leads its bar with Back, so its chat button need not be Done as well.
+  const chatExit = viewer.kind !== "page" && exit === "done" ? "new-task" : exit;
+  const chat = useMemo(
+    () => ({ exit: chatExit, onAsk: () => onAsk("task"), onLeave, onShowAgents }),
+    [chatExit, onAsk, onLeave, onShowAgents],
   );
   // A page's Tabs button stands in the rail wherever there is one (`BrowserPage`).
   const rail = useRailDock() !== null && viewer.kind === "page";
@@ -1261,9 +1257,7 @@ function Focused(
           };
   return (
     <PlaceBarProvider
-      action={placeAction}
-      leave={leave}
-      onShowTabs={onShowTabs}
+      chat={chat}
       tabs={tabsButton}
       // A web page's own controls stand where the vertical bar's native Back would.
       verticalBar={verticalBar && viewer.kind !== "page"}
@@ -1329,9 +1323,9 @@ function PlaceHeader(
 }
 
 /**
- * The Tabs button on a tab's own bar: as many tabs as the list it opens shows as it opens
- * (`useListedTabCount`), the one number it draws and says. It reads the count itself, so the tab
- * redraws nothing for it. Held, it raises the pinned tabs, and one chosen takes this tab's place.
+ * The Tabs button on a tab's own bar, drawn as the tab dock draws it. Its name alone says how
+ * many tabs the list it opens shows (`useListedTabCount`), read here so the tab redraws nothing
+ * for it. Held, it raises the pinned tabs, and one chosen takes this tab's place.
  */
 const PlaceTabsButton = memo(function PlaceTabsButton(props: {
   readonly beside: boolean;
@@ -1348,9 +1342,9 @@ const PlaceTabsButton = memo(function PlaceTabsButton(props: {
         <ToolbarButton
           {...actions}
           accessibilityHint={props.threadId === null ? "Shows your tabs" : "Shows this task’s tabs"}
-          count={count}
-          label="Tabs"
+          label={`Tabs, ${count}`}
           onPress={props.onPress}
+          symbol="square.on.square"
         />
       )}
     </TabsHold>
@@ -1496,17 +1490,6 @@ function BrowserTab(props: {
           },
     [deploymentId, elsewhere, navigation],
   );
-  // Which way the page came from the tab before it, by the browser's own order.
-  const shown = useRef<{ readonly arrival: -1 | 0 | 1; readonly tabId: string }>({
-    arrival: 0,
-    tabId,
-  });
-  if (shown.current.tabId !== tabId) {
-    const order = hostClient.getSnapshot().tabs.strip.ordered as readonly string[];
-    const from = order.indexOf(shown.current.tabId);
-    const to = order.indexOf(tabId);
-    shown.current = { arrival: from >= 0 && to >= 0 && to < from ? -1 : 1, tabId };
-  }
   useBrowserPopupFollow(
     hostClient,
     !local && sessionId !== undefined && live && props.presence.interactive
@@ -1580,7 +1563,6 @@ function BrowserTab(props: {
       }
       notices={props.notices}
       presence={props.presence}
-      arrival={shown.current.arrival}
       connected={props.connected}
       device={device}
       hostClient={hostClient}

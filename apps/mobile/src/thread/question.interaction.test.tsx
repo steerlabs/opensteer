@@ -24,6 +24,9 @@ vi.mock(
   "./composer-menu.js",
   async () => (await import("../../test-support/answer-file-platform.js")).composerMenu,
 );
+vi.mock("./composer-camera.js", () => ({ useComposerCamera: () => () => undefined }));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
+vi.mock("./shelf/composer-shelf.js", () => ({ ComposerShelf: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Medium: "medium" },
@@ -34,6 +37,7 @@ vi.mock("expo-haptics", () => ({
 }));
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
+  findNodeHandle: () => null,
   ActivityIndicator: () => <span>Spinner</span>,
   Platform: { OS: "ios", Version: "26" },
   Pressable: (props: {
@@ -116,6 +120,7 @@ vi.mock("./composer-bar.js", () => ({
       {props.action}
     </div>
   ),
+  ComposerGlyph: () => null,
   composerLaneHeight: 44,
 }));
 

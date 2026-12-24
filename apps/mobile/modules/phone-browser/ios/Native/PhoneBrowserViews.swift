@@ -40,6 +40,8 @@ final class PhoneBrowserHostView: ExpoView {
   let onPageScroll = EventDispatcher()
   private var announced = false
   private var laidOut = CGSize.zero
+  /// What a page has here, its bars' edges included: this host, but for what a keyboard takes of it.
+  private var room = CGRect.zero
   private var keyboardVisible = false
   private var keyboardFrameInScreen = CGRect.zero
   private let keyboardObserverBag = KeyboardObserverBag()
@@ -56,6 +58,8 @@ final class PhoneBrowserHostView: ExpoView {
   private var insetsPending = false
   private lazy var refresh: UIRefreshControl = {
     let control = UIRefreshControl()
+    // It turns on the page's own colour, light or dark, in an app that is always dark.
+    control.tintColor = .systemGray
     control.addTarget(self, action: #selector(pulled), for: .valueChanged)
     return control
   }()
@@ -144,15 +148,15 @@ final class PhoneBrowserHostView: ExpoView {
     let before = laidOut
     let keyboardOverlapping = isKeyboardOverlapping(previousHeight: before.height)
     laidOut = bounds.size
-    if let web = page, web.superview === self,
-      HostLayoutResizePolicy.shouldResizeWebView(
-        previousWidth: before.width,
-        previousHeight: before.height,
-        nextWidth: bounds.width,
-        nextHeight: bounds.height,
-        keyboardOverlapping: keyboardOverlapping
-      ) {
-      web.frame = bounds
+    if before.width <= 0 || before.height <= 0 || HostLayoutResizePolicy.shouldResizeWebView(
+      previousWidth: before.width,
+      previousHeight: before.height,
+      nextWidth: bounds.width,
+      nextHeight: bounds.height,
+      keyboardOverlapping: keyboardOverlapping
+    ) {
+      room = bounds
+      if let web = page, web.superview === self { web.frame = pageFrame }
     }
     if insetsPending, let web = page, web.superview === self {
       applyInsets()
@@ -167,6 +171,9 @@ final class PhoneBrowserHostView: ExpoView {
     super.didMoveToWindow()
     setNeedsLayout()
   }
+
+  /// Where a page presented here stands.
+  var pageFrame: CGRect { WKWebView.pageFrame(in: room, clearOf: barInsets ?? .zero) }
 
   private func attach() {
     var next: WKWebView?
@@ -208,6 +215,7 @@ final class PhoneBrowserHostView: ExpoView {
       return
     }
     insetsPending = false
+    if !WKWebView.runsUnderBars, !room.isEmpty { web.frame = pageFrame }
     web.setBrowserInsets(barInsets ?? .zero, refreshing: refreshing || refresh.isRefreshing)
     if #available(iOS 17, *), let tabId, let tab = PhoneBrowserPool.shared.tabs[tabId], tab.webView === web {
       _ = PhoneBrowserPool.shared.geometry(tab)

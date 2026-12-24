@@ -305,6 +305,7 @@ internal data class TabMetadataFingerprint(
   val canGoForward: Boolean,
   val width: Int,
   val height: Int,
+  val pageColor: String? = null,
 )
 
 /** A terminal callback is valid only for the still-pending main-frame attempt. */

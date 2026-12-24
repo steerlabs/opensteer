@@ -38,7 +38,6 @@ import {
 import { attachmentMessageMaxCount } from "./attachments.js";
 import {
   ArtifactContentPartSchema,
-  causalChainMaxDelegations,
   IsoDateTimeSchema,
   type ArtifactContentPart,
 } from "./models.js";
@@ -1273,11 +1272,9 @@ export const HeldAssignmentSchema = z.object({
 });
 export type HeldAssignment = z.infer<typeof HeldAssignmentSchema>;
 
-const waitingRequestAssignments = z
-  .array(HeldAssignmentSchema)
-  // Every Assignment above a Run's own was handed out inside the same causal
-  // chain, so the chain's delegation budget bounds how far this can reach.
-  .max(causalChainMaxDelegations);
+// Every Assignment above a Run's own, finished ones too. Only live work counts toward
+// `taskLineageMaxDepth`, so work handed on again and again has no fixed length here.
+const waitingRequestAssignments = z.array(HeldAssignmentSchema);
 
 /**
  * A pending Request its reader is the one to answer, with the work it holds

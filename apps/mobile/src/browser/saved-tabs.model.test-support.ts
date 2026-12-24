@@ -253,6 +253,7 @@ export class ModelBrowser {
       isGuest: page.profileId === null,
       profileId: page.profileId,
       canGoBack: false,
+      pageColor: null,
       canGoForward: false,
       documentId: "document",
       geometryRevision: 1,

@@ -1,4 +1,4 @@
-import { personalRouteInvalid } from "../side-memory-validity.js";
+import { pageClosed, personalRouteInvalid } from "../side-memory-validity.js";
 import { sideMemory } from "../side-memory.js";
 import { isTabsGrid } from "../navigation-places.js";
 import { layoutRoute, presentedFrom } from "../navigation-presentations.js";
@@ -219,9 +219,17 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     () => (shell.sidebarRect === null ? null : edgesAround(props.bounds, shell.sidebarRect, rtl)),
     [props.bounds, rtl, shell.sidebarRect],
   );
+  const docked = column !== null;
+  // A tab opens out of its card only where its page takes the very room the grid has: the whole
+  // surface, as a page always does. Beside a docked column or a fold the stack has less.
+  const wholeSurface =
+    !docked &&
+    shell.content.width === props.bounds.width &&
+    shell.content.height === props.bounds.height;
   // The stack keeps to its own span: after the column, or alone on the larger
   // side of any fold it is not beside. Margins, not a new parent, so the stack
-  // keeps its place in the tree.
+  // keeps its place in the tree. The whole surface is a share of it rather than a
+  // measured width, so it is right in the very frame the window turns.
   const contentPlace = useMemo(
     () =>
       measured
@@ -232,19 +240,12 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
               contentEdges.start -
               (sidebarEdges === null ? 0 : sidebarEdges.start + (column?.width ?? 0)),
             marginTop: contentEdges.top,
-            width: shell.content.width,
+            width: wholeSurface ? ("100%" as const) : shell.content.width,
           }
         : styles.fill,
-    [column?.width, contentEdges, measured, shell.content.width, sidebarEdges],
+    [column?.width, contentEdges, measured, shell.content.width, sidebarEdges, wholeSurface],
   );
   const geometry = `${shell.sidebar.mode}:${shell.content.x},${shell.content.y},${shell.content.width},${shell.content.height}`;
-  const docked = column !== null;
-  // A tab opens out of its card only where its page takes the very room the grid has: the whole
-  // surface, as a page always does. Beside a docked column or a fold the stack has less.
-  const wholeSurface =
-    !docked &&
-    shell.content.width === props.bounds.width &&
-    shell.content.height === props.bounds.height;
   const dockedRef = useRef(docked);
   dockedRef.current = docked;
   useLayoutEffect(() => {
@@ -338,7 +339,13 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       if (action !== null) props.navigation.dispatch(action);
     };
     reconcile();
-    return hostClient.subscribe(reconcile);
+    const { tabs } = hostClient.getSnapshot();
+    const detachTabs = tabs.subscribe(() => sideMemory.closePage((page) => pageClosed(page, tabs)));
+    const detach = hostClient.subscribe(reconcile);
+    return () => {
+      detachTabs();
+      detach();
+    };
   }, [hostClient, props.navigation]);
   useEffect(() => {
     close();

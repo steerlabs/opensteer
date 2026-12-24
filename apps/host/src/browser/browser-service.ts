@@ -1,3 +1,4 @@
+import { outsideName } from "@opensteer/shared/outsideName";
 import { HostedCdp, hostedStandard } from "./hosted-cdp.js";
 import type { HostedBrowser, HostedHome } from "./hosted-home.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
@@ -69,7 +70,13 @@ import {
   type TabTransaction,
   type TabWrite,
 } from "@opensteer/database";
-import type { PageBinding, TabOpenedBy, TabTarget } from "@opensteer/core";
+import type {
+  BrowserPageContentPart,
+  PageBinding,
+  PlaceContentPart,
+  TabOpenedBy,
+  TabTarget,
+} from "@opensteer/core";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import {
   keyedStreamHardCapBytes,
@@ -142,6 +149,7 @@ import {
   BrowserRequestOutcomeSchema,
   isExtensionUrl,
   normalizePageOpenUrl,
+  noBrowserSessionId,
   OpensteerError,
   raisedBeforeEffect,
   agentGrantAllows,
@@ -174,8 +182,10 @@ import {
   workOwnerKey,
 } from "@opensteer/core";
 import {
+  assertRequestRevision,
   homeWaitingReason,
   OpensteerStore,
+  withAdministrationTransaction,
   withDatabaseOperationSignal,
   withoutDatabaseOperationSignal,
   type BrowserHistoryStore,
@@ -300,6 +310,11 @@ function openerOwner(opener: BrowserSessionOpenerRecord | null | undefined): Wor
   if (opener?.kind === "task") return { kind: "task", threadId: opener.threadId };
   if (opener?.kind === "agent") return { kind: "agent", connectionId: opener.connectionId };
   return null;
+}
+
+/** What a refusal calls a page a message includes. */
+function pageLabel(page: BrowserPageContentPart): string {
+  return page.title || browserPageSite(page.url) || "this page";
 }
 
 /** Whether a browser was opened for this work. */
@@ -570,7 +585,10 @@ type BrowserAdmissionRepository = Pick<
 
 export interface BrowserSessionRepository extends Pick<
   OpensteerStore,
-  "ensureEngineSignInProfile" | "seedPersonalBrowserProfile"
+  | "ensureEngineSignInProfile"
+  | "includedPageSession"
+  | "pageTabProfiles"
+  | "seedPersonalBrowserProfile"
 > {
   readonly database?: TabDatabase;
   recordRunTabPlace(input: {
@@ -633,6 +651,7 @@ export interface BrowserSessionRepository extends Pick<
     }>;
     findByCallIdentity(input: RequestCallIdentity): Promise<Request | null>;
     get(id: RequestId): Promise<Request | null>;
+    revision(id: RequestId): Promise<string | null>;
     resolveBrowserRequest(input: {
       readonly requestId: RequestId;
       readonly expectedRevision: string;
@@ -739,6 +758,7 @@ export interface BrowserSessionRepository extends Pick<
   deleteBrowserProfile(input: {
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
+    readonly hostedErases?: boolean;
   }): Promise<{
     readonly sessionIds: readonly BrowserSessionId[];
     readonly sessions?: readonly BrowserSessionRecord[];
@@ -1132,6 +1152,16 @@ interface StandardCdpEntry {
 
 /** How long a person's close of a page is remembered as the cause of work on it ending. */
 const personClosedMemoryMs = 10 * 60_000;
+
+const profileName = (asked: string) => outsideName(asked, 120) || "Browser profile";
+
+interface BrowserRequestAnswer {
+  readonly requestId: RequestId;
+  readonly expectedRevision: string;
+  readonly resolvedBy: UserId;
+  readonly settlementSessionId?: string;
+  readonly response: RequestResponse;
+}
 
 export class BrowserService {
   hosted: HostedHome | undefined;
@@ -1607,22 +1637,38 @@ export class BrowserService {
     const homeRunnerId =
       input.homeRunnerId ??
       (await this.#defaultProfileHome(input.ownerId, undefined, input.homeRunnerId === undefined));
-    this.#checkProfileHome(homeRunnerId);
+    if (this.hosted?.runs(homeRunnerId)) {
+      const made = await this.#makeCloudProfile(input.idempotencyKey, input.name);
+      const { administration } = input;
+      if (!administration || !(this.#repository instanceof OpensteerStore)) return made;
+      // The command door admitted the agent and wrote its attempt before the Account was asked.
+      return withAdministrationTransaction(
+        this.#repository.database,
+        administration,
+        async () => made,
+      );
+    }
     const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
     await this.#ownerProfilesChanged(input.ownerId);
     return publicProfile(profile);
   }
 
-  #checkProfileHome(homeRunnerId: RunnerId | null) {
-    if (this.hosted?.runs(homeRunnerId))
+  /** A profile on the Cloud Computer is a browser of its own, which the Account makes. */
+  async #makeCloudProfile(request: string, name: string): Promise<BrowserProfile> {
+    const key = createHash("sha256").update(request).digest("base64url");
+    const { catalog } = await this.hosted!.make(key, profileName(name));
+    const profile = await this.#repository.getBrowserProfile(catalog.profileId, catalog.ownerId);
+    if (!profile)
+      throw new OpensteerError({ code: "not_found", message: "This profile was deleted." });
+    return publicProfile(profile);
+  }
+
+  async ensureEngineSignInProfile(input: { ownerId: UserId; runnerId: RunnerId; name: string }) {
+    if (this.hosted?.runs(input.runnerId))
       throw new OpensteerError({
         code: "conflict",
         message: "This cloud browser has one profile.",
       });
-  }
-
-  async ensureEngineSignInProfile(input: { ownerId: UserId; runnerId: RunnerId; name: string }) {
-    this.#checkProfileHome(input.runnerId);
     return this.#repository.ensureEngineSignInProfile(input, (ownerId) =>
       this.#ownerProfilesChanged(ownerId),
     );
@@ -1642,7 +1688,11 @@ export class BrowserService {
   }): Promise<BrowserProfile> {
     const profile = await this.#repository.renameBrowserProfile(input);
     const hosted = this.hosted?.ofProfile(profile.id);
-    if (hosted) hosted.catalog.profileName = profile.name;
+    if (hosted) {
+      hosted.catalog.profileName = profile.name;
+      // The Account keeps the name for the person's own apps. It hears it with the next list.
+      if (this.hosted?.room !== undefined) void this.hosted.refresh?.();
+    }
     await this.#ownerProfilesChanged(input.ownerId);
     return publicProfile(profile);
   }
@@ -1659,14 +1709,19 @@ export class BrowserService {
     readonly profileId: BrowserProfileId;
   }): Promise<PendingBrowserProfileDeletion | undefined> {
     const current = this.hosted?.ofProfile(input.profileId);
-    if (current && (current === this.hosted?.main || !current.missing))
-      throw new OpensteerError({
-        code: "conflict",
-        message: "This profile belongs to the Cloud Computer.",
-      });
+    // The Account erases what is in a further one. An earlier one cannot, so there a browser goes
+    // only when it is missing.
+    const erases = this.hosted?.room !== undefined;
+    if (current && (current === this.hosted?.main || (!erases && !current.missing)))
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "conflict",
+          message: "This profile belongs to the Cloud Computer.",
+        }),
+      );
     const { sessionIds, sessions, retiredTabIds, deletion } = await this.#serializeKey(
       `profile-admission:${input.profileId}`,
-      () => this.#repository.deleteBrowserProfile(input),
+      () => this.#repository.deleteBrowserProfile({ ...input, hostedErases: erases }),
     );
     this.deletedProfiles.add(input.profileId);
     // The archive has already retired and published these tabs. Clear their Watch places
@@ -1698,8 +1753,9 @@ export class BrowserService {
         if (hostedSessionId && this.#cloudBrowser(hostedSessionId) === hosted) close();
       this.hosted?.drop(browserId);
       await this.#repository.failActiveBrowserSessions("hosted:" + browserId);
-    }
-    if (deletion) await this.#eraseLocalProfiles?.(deletion.computerId).catch(() => undefined);
+      if (erases) void this.hosted?.refresh?.();
+    } else if (deletion)
+      await this.#eraseLocalProfiles?.(deletion.computerId).catch(() => undefined);
     await this.#ownerProfilesChanged(input.ownerId);
     // Retried agent operations replay admission; subsequent reads show erasure progress.
     if (input.administration) return deletion;
@@ -1839,42 +1895,82 @@ export class BrowserService {
    * conversation's agent could not use — the same rule its CDP connection
    * meets, so a page is never credited to a conversation whose agent is
    * refused it. The page itself is never read: a reference may outlive it.
+   *
+   * A page named by its tab alone is only its title and address: it is credited
+   * to no one, and opening it is checked when an agent does. The person's own
+   * tasks may be told of any; a connected agent's, only of one in a browser
+   * profile it is given.
    */
-  async assertPagesUsable(
+  async assertPagesIncludable(
     input: {
       readonly ownerId: UserId;
-      readonly threadId?: ThreadId;
-      readonly pages: readonly {
-        readonly sessionId: BrowserSessionId;
-        readonly title: string;
-        readonly url: string;
-      }[];
+      readonly threadId: ThreadId;
+      readonly pages: readonly BrowserPageContentPart[];
     },
+    /** The one that creates the task with its first message, which alone sees the task yet. */
     transaction?: TabTransaction,
   ): Promise<void> {
     const repository = transaction ? new OpensteerStore(transaction) : this.#repository;
+    const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
+    const refuse = (page: BrowserPageContentPart, why: string) => {
+      throw new OpensteerError({
+        code: "forbidden",
+        message: `This message includes the browser page "${pageLabel(page)}", which ${why}. Remove the page and send the message again.`,
+      });
+    };
+    const named: BrowserPageContentPart[] = [];
     for (const page of input.pages) {
-      const label = page.title || browserPageSite(page.url) || "this page";
-      const record = await repository.getBrowserSessionForOwner(page.sessionId, input.ownerId);
-      if (!record) {
+      if (page.sessionId === noBrowserSessionId) {
+        named.push(page);
+        continue;
+      }
+      const session = await repository.getBrowserSessionForOwner(page.sessionId, input.ownerId);
+      if (!session) return refuse(page, "you can no longer see");
+      await this.agentMayAccessSession(agent, session, repository);
+    }
+    if (named.length === 0) return;
+    const authority = await repository.resolveResourceAccess?.({
+      ownerUserId: agent.ownerId,
+      agentBindingId: agent.agentBindingId,
+      explicitAccess: "read-write",
+    });
+    const grant = authority?.execution.agentConnection?.grant;
+    if (!grant) return;
+    const profiles = await repository.pageTabProfiles(
+      input.ownerId,
+      named.map(({ tabId }) => tabId),
+    );
+    for (const page of named) {
+      const profileId = profiles.get(page.tabId);
+      if (!profileId || !agentGrantAllows(grant, { kind: "browser-profile", profileId }, "read"))
+        return refuse(page, "this task's agent is not given");
+    }
+  }
+
+  /**
+   * What an agent that forwards a page to a task must prove: the task may use the browser the page
+   * is open in. Every refusal is the same one, so none tells whether there is such a tab, or that
+   * its computer is asleep.
+   */
+  async assertPagesUsable(input: {
+    readonly ownerId: UserId;
+    readonly threadId: ThreadId;
+    readonly pages: readonly BrowserPageContentPart[];
+  }): Promise<void> {
+    const agent = { agentBindingId: `thread:${input.threadId}`, ownerId: input.ownerId };
+    for (const page of input.pages) {
+      const session = await this.#repository.includedPageSession(page, input.ownerId);
+      const usable =
+        session !== null &&
+        (await this.agentMayAccessSession(agent, session).catch((error: unknown) => {
+          if (standardCdpAuthorityRefused(error)) return false;
+          throw error;
+        }));
+      if (!usable)
         throw new OpensteerError({
           code: "forbidden",
-          message: `This message includes the browser page "${label}", which you can no longer see. Remove the page and send the message again.`,
+          message: `The page "${pageLabel(page)}" is not open in a browser this task can use. Put its address in the message instead.`,
         });
-      }
-      if (
-        input.threadId &&
-        !(await this.agentMayAccessSession(
-          { ...input, ...(input.threadId ? { agentBindingId: `thread:${input.threadId}` } : {}) },
-          record,
-          repository,
-        ))
-      ) {
-        throw new OpensteerError({
-          code: "forbidden",
-          message: `This message includes the browser page "${label}" from a browser this person can't use. Remove the page, or send it from a conversation in that person's tasks.`,
-        });
-      }
     }
   }
 
@@ -3241,31 +3337,39 @@ export class BrowserService {
       throw new OpensteerError({ code: "not_found", message: "Self runtime unavailable" });
     return this.#repository.requireDeviceSelfRunnerId(deviceId);
   }
-  async readablePlaces<
-    T extends {
-      readonly threadId: ThreadId;
-      readonly place: import("@opensteer/core").PlaceIdentity;
-    },
-  >(ownerId: UserId, references: readonly T[]): Promise<T[]> {
+  /** The places in messages this person may be shown: in their tasks, and still theirs. */
+  async readablePlaces<T extends { readonly threadId: ThreadId; readonly part: PlaceContentPart }>(
+    ownerId: UserId,
+    references: readonly T[],
+  ): Promise<T[]> {
     if (references.length === 0) return [];
-    const [threads, sessions, owners] = await Promise.all([
+    const pages = references.flatMap(({ part }) => (part.type === "browser-page" ? [part] : []));
+    const [threads, sessions, tabs, owners] = await Promise.all([
       this.#repository.authorizedPlaceThreadIds?.(
         ownerId,
         references.map(({ threadId }) => threadId),
       ) ?? [],
-      this.#repository.listBrowserSessions(ownerId),
+      pages.some((page) => page.sessionId !== noBrowserSessionId)
+        ? this.#repository.listBrowserSessions(ownerId)
+        : [],
+      this.#repository.pageTabProfiles(
+        ownerId,
+        pages.flatMap((page) => (page.sessionId === noBrowserSessionId ? [page.tabId] : [])),
+      ),
       this.#repository.effectiveDeviceOwners?.(
-        references.flatMap(({ place }) => (place.kind === "browser" ? [] : [place.machineId])),
+        references.flatMap(({ part }) => (part.type === "browser-page" ? [] : [part.machineId])),
       ) ?? new Map<DeviceId, { readonly effectiveOwner: UserId | null }>(),
     ]);
     const visibleThreads = new Set(threads);
     const visibleSessions = new Set(sessions.map(({ id }) => id));
     return references.filter(
-      ({ threadId, place }) =>
+      ({ threadId, part }) =>
         visibleThreads.has(threadId) &&
-        (place.kind === "browser"
-          ? visibleSessions.has(place.sessionId)
-          : owners.get(place.machineId)?.effectiveOwner === ownerId),
+        (part.type === "browser-page"
+          ? part.sessionId === noBrowserSessionId
+            ? tabs.has(part.tabId)
+            : visibleSessions.has(part.sessionId)
+          : owners.get(part.machineId)?.effectiveOwner === ownerId),
     );
   }
 
@@ -7888,17 +7992,18 @@ export class BrowserService {
     return "applied";
   }
 
-  async resolveRequest(input: {
-    readonly requestId: RequestId;
-    readonly expectedRevision: string;
-    readonly resolvedBy: UserId;
-    readonly settlementSessionId?: string;
-    readonly response: RequestResponse;
-  }): Promise<{
+  /** The answers to one Request take turns: one may make a browser before the Request is settled. */
+  resolveRequest(input: BrowserRequestAnswer) {
+    return this.#serializeKey(`request:${input.requestId}`, () => this.#resolveRequest(input));
+  }
+
+  async #resolveRequest(input: BrowserRequestAnswer): Promise<{
     readonly profile: BrowserProfile | null;
     readonly request: Request;
   }> {
-    const pending = await this.#repository.requests.get(input.requestId);
+    const { requests } = this.#repository;
+    const { resolvedBy: ownerId } = input;
+    const pending = await requests.get(input.requestId);
     if (
       !pending ||
       pending.status !== "pending" ||
@@ -7911,12 +8016,24 @@ export class BrowserService {
         message: "Browser Request is no longer pending or cannot use this response",
       });
     }
-    const resolved = await this.#repository.requests.resolveBrowserRequest({
+    const response = await this.#profileRequestResponse(input.response, pending, async (asked) => {
+      // Nothing is made for an answer that the Request does not take. Should it end or change while
+      // one is made, the profile stays: the next answer finds it by its key, and the person has it
+      // in their list. Nothing of theirs is erased by itself.
+      const revision = (await requests.revision(pending.id)) ?? "";
+      assertRequestRevision({ revision }, input.expectedRevision);
+      const made = await this.#makeCloudProfile(pending.id, asked);
+      // One made for an earlier answer has the name given then.
+      const name = profileName(asked);
+      if (made.name !== name) await this.renameProfile({ ownerId, profileId: made.id, name });
+      return made.id;
+    });
+    const resolved = await requests.resolveBrowserRequest({
       requestId: input.requestId,
       expectedRevision: input.expectedRevision,
       resolvedBy: input.resolvedBy,
       ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
-      response: await this.#profileRequestResponse(input.response, pending),
+      response,
     });
     if (resolved.request.status === "fulfilled" && resolved.profile)
       this.#onProfilesChanged(input.resolvedBy);
@@ -7929,6 +8046,7 @@ export class BrowserService {
   async #profileRequestResponse(
     response: RequestResponse,
     request: Request,
+    makeCloudProfile: (name: string) => Promise<BrowserProfileId>,
   ): Promise<RequestResponse> {
     if (response.kind !== "external") return response;
     const value = z
@@ -7946,7 +8064,12 @@ export class BrowserService {
     if (!value.success) return response;
     const creation =
       "createProfile" in value.data ? value.data.createProfile : { name: value.data.name };
-    if ("homeRunnerId" in creation && creation.homeRunnerId) return response;
+    const cloud = async () => {
+      const profileId = await makeCloudProfile(creation.name);
+      return { ...response, value: { decision: "fulfilled" as const, profileId } };
+    };
+    if ("homeRunnerId" in creation && creation.homeRunnerId)
+      return this.hosted?.runs(creation.homeRunnerId) ? cloud() : response;
     const preferred = request.originatingRunId
       ? await this.#profileRequestRunner?.(request.originatingRunId)
       : null;
@@ -7957,6 +8080,7 @@ export class BrowserService {
       },
       !("homeRunnerId" in creation) || creation.homeRunnerId === undefined,
     );
+    if (this.hosted?.runs(homeRunnerId)) return cloud();
     return {
       ...response,
       value: { decision: "fulfilled", createProfile: { name: creation.name, homeRunnerId } },
@@ -13221,6 +13345,7 @@ export function publicPlacement(placement: BrowserRuntimePlacement): BrowserPlac
   return {
     ...(placement.hosted ? { hosted: placement.hosted } : {}),
     ...(placement.hostedOthers ? { hostedOthers: placement.hostedOthers } : {}),
+    ...(placement.hostedRoom === undefined ? {} : { hostedRoom: placement.hostedRoom }),
     available: placement.available,
     environmentIds: placement.environmentIds,
     kind: placement.kind,

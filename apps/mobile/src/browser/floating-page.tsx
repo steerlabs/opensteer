@@ -32,7 +32,10 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import type { PhoneBrowserPageScroll } from "../../modules/phone-browser/types.js";
+import type {
+  PhoneBrowserBarInsets,
+  PhoneBrowserPageScroll,
+} from "../../modules/phone-browser/types.js";
 import { space, touchTarget } from "../theme.js";
 import { TopBandRow, usePaneGeometry, usePaneInView } from "../ui/pane.js";
 import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
@@ -61,10 +64,10 @@ const reduceMotionTiming = {
 
 /**
  * What the page's own view on this phone is told by the bar around it: which edges its
- * controls float over, and where its scroll goes while its bar shrinks.
+ * controls stand over, and where its scroll goes while its bar shrinks.
  */
 export interface PageChrome {
-  readonly barInsets: { readonly top: number; readonly bottom: number } | null;
+  readonly barInsets: PhoneBrowserBarInsets;
   readonly onPageScroll: ReturnType<typeof usePageScrollHandler> | null;
 }
 
@@ -260,7 +263,6 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
     readonly x: number;
     readonly y: number;
   } | null>(null);
-  const [labelCx, setLabelCx] = useState<number | null>(null);
   const [miniLabelW, setMiniLabelW] = useState<number | null>(null);
   const [targetRect, setTargetRect] = useState<CapsuleTarget>(emptyCapsuleTarget);
 
@@ -274,9 +276,6 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
     },
     [],
   );
-  const onLabel = useCallback((cx: number) => {
-    setLabelCx((current) => (current !== null && Math.abs(current - cx) < 0.5 ? current : cx));
-  }, []);
   const onMiniLabel = useCallback((width: number) => {
     setMiniLabelW((current) =>
       current !== null && Math.abs(current - width) < 0.5 ? current : width,
@@ -295,14 +294,12 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
         labelWidth: miniLabelW ?? 96,
         slotWidth: slot.width,
       });
-      const resolvedLabelCx = labelCx ?? slot.width / 2;
       const resolvedMiniLabelCx = miniLabelCenterX(miniW, input.hasStandingDot, input.rtl);
       const next = capsuleTarget({
         barOriginX: input.barOriginX,
         collapsedEdgeOffset: input.collapsedEdgeOffset,
         column: input.column,
         edge,
-        labelCx: resolvedLabelCx,
         miniHeight: miniH,
         miniLabelCx: resolvedMiniLabelCx,
         miniWidth: miniW,
@@ -315,21 +312,20 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
       target.value = next;
       setTargetRect(next);
     },
-    [edge, labelCx, miniLabelW, slot, target],
+    [edge, miniLabelW, slot, target],
   );
 
   const shrink = useMemo<ToolbarShrink>(
     () => ({
       bar: barRef,
       edge,
-      onLabel,
       onMiniLabel,
       onSlot,
       progress,
       reduceMotion,
       target,
     }),
-    [edge, onLabel, onMiniLabel, onSlot, progress, reduceMotion, target],
+    [edge, onMiniLabel, onSlot, progress, reduceMotion, target],
   );
 
   return useMemo(

@@ -246,6 +246,14 @@ export const layoutReanimated = {
   withTiming: (value: unknown) => value,
 };
 
+/** `vi.mock("react-native-gesture-handler", ...)`: gestures no finger makes. */
+export const layoutGestures = {
+  GestureDetector: (props: { readonly children?: ReactNode }) => props.children,
+  useNativeGesture: () => ({}),
+  usePanGesture: () => ({}),
+  useSimultaneousGestures: () => ({}),
+};
+
 /* ------------------------------------------------------------------------- *
  * Laying the tree out
  * ------------------------------------------------------------------------- */
@@ -550,13 +558,18 @@ export interface Frames {
 
 /**
  * Lays the drawn tree out in a window of `width` by `height` points, then gives each view its
- * layout events, as React Native does, until nothing it draws changes size.
+ * layout events, as React Native does, until nothing it draws changes size. `before` is what the
+ * same views were laid out in first, as on a phone that turned: Yoga keeps what it can of that.
  */
-export async function layout(container: Element, window: { width: number; height: number }) {
+export async function layout(
+  container: Element,
+  window: { width: number; height: number },
+  before: readonly { width: number; height: number }[] = [],
+) {
   let frames: Frames | null = null;
   let settled = false;
   for (let pass = 0; pass < 8; pass += 1) {
-    const result = once(container, window);
+    const result = once(container, window, before);
     frames = result.frames;
     let changed = false;
     await act(async () => {
@@ -572,17 +585,23 @@ export async function layout(container: Element, window: { width: number; height
 
 const layoutEvents = new WeakMap<Element, string>();
 
-function once(container: Element, window: { width: number; height: number }) {
+function once(
+  container: Element,
+  window: { width: number; height: number },
+  before: readonly { width: number; height: number }[],
+) {
   const root = Yoga.Node.create();
-  root.setWidth(window.width);
-  root.setHeight(window.height);
   const tops = [...container.children].flatMap(build);
   tops.forEach((laid, index) => root.insertChild(laid.node, index));
-  root.calculateLayout(
-    window.width,
-    window.height,
-    layoutReactNative.I18nManager.isRTL ? Direction.RTL : Direction.LTR,
-  );
+  for (const { height, width } of [...before, window]) {
+    root.setWidth(width);
+    root.setHeight(height);
+    root.calculateLayout(
+      width,
+      height,
+      layoutReactNative.I18nManager.isRTL ? Direction.RTL : Direction.LTR,
+    );
+  }
   const absolute = new Map<Element, Rect>();
   const clip = new Map<Element, Rect | null>();
   const texts = new Map<Element, Laid>();

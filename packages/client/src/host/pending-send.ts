@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { isPlaceContentPart } from "@opensteer/core";
+import { isPlaceContentPart, noBrowserSessionId } from "@opensteer/core";
 import {
   ContentPartSchema,
   type PlaceContentPart,
@@ -35,12 +35,12 @@ const browserPageAddressLimit = 2048;
 
 /**
  * The page a person includes with a message, as the content part it is sent
- * as: the exact session and tab, and the title and address it showed. It is
- * frozen when the message is kept, so a retry sends the same page even after
- * the person has moved on to another one.
+ * as: its tab, the session it was seen in where it has one, and the title and
+ * address it showed. It is frozen when the message is kept, so a retry sends
+ * the same page even after the person has moved on to another one.
  */
 export function browserPagePart(page: {
-  readonly sessionId: string;
+  readonly sessionId?: string | undefined;
   readonly tabId: string;
   readonly title: string;
   readonly url: string;
@@ -50,7 +50,7 @@ export function browserPagePart(page: {
   const part = ContentPartSchema.parse({
     ...(page.auto === undefined ? {} : { auto: page.auto }),
     ...(page.documentId === undefined ? {} : { documentId: page.documentId }),
-    sessionId: page.sessionId,
+    sessionId: page.sessionId ?? noBrowserSessionId,
     tabId: page.tabId,
     title: page.title.slice(0, 256),
     type: "browser-page",

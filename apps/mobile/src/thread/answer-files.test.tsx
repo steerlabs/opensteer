@@ -34,7 +34,8 @@ vi.mock("@opensteer/client/host", async (load) => ({
   ),
 }));
 
-const { resetAnswerFilesForTests, useAnswerFiles } = await import("./answer-files.js");
+const { resetAnswerFilesForTests, useAnswerFiles, useEditFiles } =
+  await import("./answer-files.js");
 type Files = ReturnType<typeof useAnswerFiles>;
 
 const discardAttachment = vi.fn(async () => undefined);
@@ -58,13 +59,8 @@ async function render(open: boolean) {
 }
 
 async function pickPassport() {
-  platform.pickChatPhoto.mockResolvedValueOnce({
-    localUri: "file:///answer/passport.draft",
-    mediaType: "image/jpeg",
-    name: "passport.jpg",
-    sizeBytes: 5,
-  } as never);
-  await act(async () => current!.pick("passport", "photo"));
+  platform.choosePhotos.mockResolvedValueOnce([platform.chosenFile("passport.jpg")]);
+  await act(async () => current!.pick("passport", "photos"));
   await act(async () => undefined);
 }
 
@@ -83,12 +79,10 @@ describe("answer files", () => {
     await render(true);
     expect(platform.removeHeldDraftFiles).toHaveBeenCalledOnce();
     await pickPassport();
-    expect(platform.pickChatPhoto).toHaveBeenCalledWith({
-      deploymentId: "dep_1",
-      kind: "answer",
-      requestId,
-      userId: "usr_1",
-    });
+    expect(platform.importAttachment).toHaveBeenCalledWith(
+      { deploymentId: "dep_1", kind: "answer", requestId, userId: "usr_1" },
+      expect.objectContaining({ name: "passport.jpg" }),
+    );
     expect(current!.settled).toBe(true);
     expect(current!.parts.get("passport")).toEqual([
       expect.objectContaining({ artifactId: "att_1", name: "passport.jpg" }),
@@ -114,6 +108,47 @@ describe("answer files", () => {
     ]);
   });
 
+  it("takes a photo from the camera and a paste by the way it takes a pick", async () => {
+    await render(true);
+    await act(async () => current!.take("passport", platform.chosenFile("Photo 14.32.05.jpg")));
+    await act(async () =>
+      current!.paste("visa", {
+        failed: 1,
+        images: [{ mediaType: "image/png", name: "Pasted.png", uri: "file:///pasted.png" }],
+        tooLarge: 0,
+      }),
+    );
+    await act(async () => undefined);
+    expect(current!.items.map(({ fieldId, name }) => [fieldId, name])).toEqual([
+      ["passport", "Photo 14.32.05.jpg"],
+      ["visa", "Pasted.png"],
+    ]);
+    expect(current!.notice).toBe("A pasted image could not be read.");
+  });
+
+  it("adds to a waiting message being edited the same way, and calls it a message", async () => {
+    const messageId = "msg_00000000-0000-4000-8000-000000000001";
+    // Two the message was sent with, which the Home counts with whatever is added.
+    const has = [{ sizeBytes: 1_024 }, { sizeBytes: 1_024 }];
+    function Edit() {
+      current = useEditFiles(client, messageId, has);
+      return null;
+    }
+    root = createRoot(document.createElement("div"));
+    await act(async () => root!.render(<Edit />));
+    platform.chooseFiles.mockResolvedValueOnce(
+      Array.from({ length: 11 }, (_, index) => platform.chosenFile(`page-${index}.jpg`)),
+    );
+    await act(async () => current!.pick("message", "files"));
+    expect(platform.importAttachment).toHaveBeenCalledWith(
+      { deploymentId: "dep_1", kind: "edit", messageId, userId: "usr_1" },
+      expect.objectContaining({ name: "page-0.jpg" }),
+    );
+    expect(current!.items).toHaveLength(8);
+    expect(current!.held).toBe(10);
+    expect(current!.notice).toBe("3 files were not added. A message holds at most 10 files.");
+  });
+
   it("sets the files aside once the question closes, wherever it was closed", async () => {
     await render(true);
     await pickPassport();
@@ -122,7 +157,7 @@ describe("answer files", () => {
     expect(discardAttachment).toHaveBeenCalledWith("att_1");
     expect(platform.removeChatDraftFile).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "answer", requestId }),
-      "file:///answer/passport.draft",
+      "file:///chosen/passport.jpg.draft",
     );
   });
 });

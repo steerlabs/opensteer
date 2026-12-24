@@ -136,6 +136,7 @@ export interface PhoneTabPresentation {
   readonly profileId?: string | null;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
+  readonly pageColor?: string | null;
   readonly documentId: string;
   readonly geometryRevision: number;
   readonly dialog: PhoneTab["dialog"];
@@ -258,6 +259,7 @@ function phoneTabPresentation(
     profileId: identity?.kind === "profile-local" ? identity.binding.profileId : null,
     canGoBack: tab.metadata.canGoBack,
     canGoForward: tab.metadata.canGoForward,
+    pageColor: tab.metadata.pageColor ?? null,
     documentId: tab.metadata.documentId,
     geometryRevision: tab.metadata.geometryRevision,
     dialog: tab.dialog,
@@ -324,6 +326,7 @@ function samePresentation(
     left.profileId === right.profileId &&
     left.canGoBack === right.canGoBack &&
     left.canGoForward === right.canGoForward &&
+    left.pageColor === right.pageColor &&
     left.documentId === right.documentId &&
     left.geometryRevision === right.geometryRevision &&
     left.dialog === right.dialog

@@ -5930,17 +5930,15 @@ describe("ACP reply-ended and background phase", () => {
       const running = session.execute(f.turn("Short reply"));
       await vi.waitFor(() => expect(f.activePrompts).toHaveLength(1));
 
-      // A measurement starts the Run, but cannot put it into the background.
+      // A measurement is no work of the turn: it neither starts the Run nor puts it into the
+      // background. The Runner holds it until the Run starts.
       f.handlers.update("root-session", {
         sessionUpdate: "usage_update",
         size: 1_048_576,
         used: 1_000,
       });
       await flushMicrotasks();
-      expect(observed.events.map((event) => event.type)).toEqual([
-        "run.started",
-        "run.context-measured",
-      ]);
+      expect(observed.events.map((event) => event.type)).toEqual(["run.context-measured"]);
 
       // Short held assistant chunk followed by reply-ended releases hold and flushes immediately.
       f.handlers.update("root-session", {

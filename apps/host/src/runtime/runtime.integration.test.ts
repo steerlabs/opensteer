@@ -26,6 +26,7 @@ import {
   HarnessIdSchema,
   ModelSelectionSchema,
   createId,
+  noBrowserSessionId,
   type EnvironmentId,
   type ThreadId,
 } from "@opensteer/core";
@@ -1270,11 +1271,13 @@ integration("Host vertical slice", () => {
       type: "browser-page" as const,
       url: "https://shop.example/cart?item=42",
     });
+    // One a phone shows by itself is in no browser here: it is told, and credits nothing.
+    const onPhone = { ...page(noBrowserSessionId), tabId: "page-on-phone" };
     const startCommand = (sessionId: string) => ({
       ...createBody,
       type: "thread.start" as const,
       idempotencyKey: "placement-claude",
-      content: [page(sessionId), { text: "Compare with this", type: "text" as const }],
+      content: [page(sessionId), onPhone, { text: "Compare with this", type: "text" as const }],
     });
     // A page names only a browser its sender can see; otherwise the whole start rolls back.
     const hiddenPage = await testRpcRequest(
@@ -1299,7 +1302,7 @@ integration("Host vertical slice", () => {
       thread: { environmentId, harnessInstanceId: claudeHarness.id },
       wasDuplicate: false,
     });
-    expect(created.message.content[0]).toEqual(page(selectedBrowserId));
+    expect(created.message.content.slice(0, 2)).toEqual([page(selectedBrowserId), onPhone]);
     const associated = await testRpcData(
       origin,
       "thread.browserUsage.get",

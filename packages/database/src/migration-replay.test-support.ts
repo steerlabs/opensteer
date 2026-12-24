@@ -34,6 +34,8 @@ import {
   providerCatalogV2MigrationName,
   messageExecutionMigrationName,
   aiSetupMigrationName,
+  causalChainsWithoutBudgetsMigrationName,
+  hostedNameMigrationName,
   extraModelsMigrationName,
   backgroundWorkMigrationName,
   taskListMigrationName,
@@ -229,6 +231,8 @@ const fixtureSchemaMigrations = new Set<string>([
   "0256_task_history",
   workFollowsMainComputerMigrationName,
   aiSetupMigrationName,
+  causalChainsWithoutBudgetsMigrationName,
+  hostedNameMigrationName,
 ]);
 
 export async function initializePluginHistory(

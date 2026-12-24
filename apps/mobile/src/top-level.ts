@@ -86,9 +86,9 @@ export function switchDock(state: StackView, to: DockPlace): NavigationAction | 
     state.routes[state.index - 1]?.name === "Thread"
   )
     return StackActions.pop(1);
-  return route.name === "Home" && (to === "NewTask" || to === "Tabs")
-    ? openTopLevel(state, placeTarget(to, deploymentId))
-    : null;
+  if (route.name !== "Home" || (to !== "NewTask" && to !== "Tabs")) return null;
+  const page = to === "Tabs" ? sideMemory.page : null;
+  return openTopLevel(state, page ?? placeTarget(to, deploymentId));
 }
 
 /** The target that brings Home forward with `place` in front. */
