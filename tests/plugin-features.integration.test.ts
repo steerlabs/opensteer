@@ -659,6 +659,7 @@ test.each(["catalog", "url", "files"] as const)(
       expect(await service.versions({ plugin }, owner)).toHaveLength(2);
     }
   },
+  60_000, // 16 s on GitHub's machines when all is well
 );
 
 testInstalled(
