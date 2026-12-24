@@ -494,7 +494,6 @@ export class HostedHome {
         throw error;
       });
     if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.(person);
-    if (browser === this.#main) this.exits?.noteMainBrowserOpened();
     return answer;
   }
   // Wakes on sign-out, open, LISTEN notifications and reconnects, and arms
@@ -643,6 +642,8 @@ export class HostedHome {
     if (this.#ending.signal.aborted) return null;
     const db = this.#main.catalog.store.database;
     const now = this.#clock.now();
+    // A send that ends during the read may have settled a row the read still returns.
+    const sending = new Set(this.#sending.keys());
     const rows = await db
       .selectFrom("hostedBrowserSessions")
       .select(["sessionId", "expiresAt", "ended"])
@@ -665,6 +666,8 @@ export class HostedHome {
         deliveries.push(existing);
         continue;
       }
+      // Its next look is a second away. Agents are stopped at once, twice if need be.
+      if (sessionId !== "agent" && sending.has(sessionId)) continue;
       // Deliver asynchronously so a slow Account reply cannot delay another sign-out.
       const tracked = this.#deliver(sessionId, expiresAt, ended).finally(() => {
         if (this.#sending.get(sessionId) === tracked) this.#sending.delete(sessionId);
@@ -683,10 +686,8 @@ export class HostedHome {
     if (this.#ending.signal.aborted) return;
     const db = this.#main.catalog.store.database;
     if (!ended) {
-      if (sessionId === "agent" || !(await this.#expire(sessionId, expiresAt))) {
-        this.wake();
-        return;
-      }
+      // Extended meanwhile. The pass that found it due has armed the next look.
+      if (sessionId === "agent" || !(await this.#expire(sessionId, expiresAt))) return;
     }
     const answer = await this.#account.call(
       "end",

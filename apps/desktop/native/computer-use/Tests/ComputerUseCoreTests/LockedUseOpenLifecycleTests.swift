@@ -649,6 +649,50 @@ final class LockedUseOpenLifecycleTests: XCTestCase {
     XCTAssertEqual((event["params"] as? [String: Any])?["available"] as? Bool, true)
   }
 
+  /// Nothing is sent to the helper and nobody calls it: its own five-second pass must notice that a
+  /// lease no longer holds, close the session, lock the screen again and say what is available.
+  @MainActor
+  func testOwnPassEndsALapsedLeaseAndReportsAvailabilityWithoutARequest() async throws {
+    let lockedUse = BlockingLockedUseRuntime()
+    let runtime = HelperRuntime(
+      helperVersion: "test", peerRequirement: .sameUser,
+      permissions: { PermissionsState(accessibility: .granted, screenRecording: .granted) },
+      ownerInputAccess: { (true, true) }, terminate: { XCTFail("Unexpected helper exit") },
+      lockedUse: lockedUse)
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("cu-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer {
+      runtime.stop()
+      try? FileManager.default.removeItem(at: directory)
+    }
+    try runtime.start(socketURL: directory.appendingPathComponent("s"))
+    let pair = try SocketPair(id: 419)
+    defer { pair.close() }
+    try await openLockedSession(runtime, pair: pair, lockedUse: lockedUse)
+    XCTAssertNotNil(runtime.registry.sessions["locked-session"])
+
+    await lockedUse.lapse()
+    let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+    while ContinuousClock.now < deadline {
+      if runtime.registry.sessions["locked-session"] == nil, await lockedUse.endCount() > 0 { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertNil(runtime.registry.sessions["locked-session"])
+    let ends = await lockedUse.endCount()
+    XCTAssertGreaterThan(ends, 0, "The screen was left unlocked.")
+
+    var events: [[String: Any]] = []
+    while frameIsReady(pair.client) {
+      let frame = try await readFrame(pair.client)
+      if let event = try JSONSerialization.jsonObject(with: frame) as? [String: Any] {
+        events.append(event)
+      }
+    }
+    let availability = events.last { $0["event"] as? String == "locked-use.availability" }
+    XCTAssertEqual((availability?["params"] as? [String: Any])?["available"] as? Bool, false)
+  }
+
   @MainActor
   private func openLockedSession(
     _ runtime: HelperRuntime, pair: SocketPair, lockedUse: BlockingLockedUseRuntime
@@ -706,6 +750,7 @@ private actor BlockingLockedUseRuntime: LockedUseRuntimeServing {
   private var ending = false
   private var endContinuation: CheckedContinuation<Void, Never>?
   private var ended = 0
+  private var lapsed = false
   private var permitting = false
   private var permitsContinuation: CheckedContinuation<Void, Never>?
 
@@ -738,8 +783,11 @@ private actor BlockingLockedUseRuntime: LockedUseRuntimeServing {
   func permits(sessionID: String, lease: LockedUseLease?) async -> Bool {
     permitting = true
     if blockPermits { await withCheckedContinuation { permitsContinuation = $0 } }
-    return true
+    return !lapsed
   }
+  func availability() async -> Bool { !lapsed }
+  /// The lease ran out or the person came back: nothing is permitted under it any more.
+  func lapse() { lapsed = true }
   func cleanupConfirmed(sessionID: String) async -> Bool { ended > 0 && !failEnd }
   func cleanupConsole(sessionID: String) async -> LockedUseConsoleSession? { console }
   func secureAfterServiceLoss(

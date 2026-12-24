@@ -94,6 +94,19 @@ export const smokeConfig = {
     await build({
       clean: false,
       config: false,
+      // Started from beside the bundle that checks a packaged Personal runtime.
+      entry: { "release-artifact-worker": "src/release-artifact-worker.ts" },
+      format: ["esm"],
+      noExternal: [/^@opensteer\//],
+      outDir: smokeOutDir,
+      platform: "node",
+      removeNodeProtocol: false,
+      silent: true,
+      target: "node24",
+    });
+    await build({
+      clean: false,
+      config: false,
       esbuildPlugins: [signingBuildPlugin()],
       entry: {
         "browser-page-preload": "src/browser/browser-page-preload.ts",

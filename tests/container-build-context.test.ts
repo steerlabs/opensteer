@@ -43,6 +43,15 @@ describe("container build context", () => {
     expect(escapes).toEqual([]);
   });
 
+  it("names the release to the web build, which trusts its own backgrounds only then", async () => {
+    // Without it the shipped interface draws every mark of running work the way that suits any
+    // background, which keeps the GPU busy (apps/web/src/standard-interface.ts).
+    const containerfile = await readFile(resolve("deploy/container/Containerfile"), "utf8");
+    expect(containerfile).toMatch(
+      /^RUN OPENSTEER_SOURCE_REVISION="\$\{OPENSTEER_SOURCE_REVISION\}" (?:\\\n.*)*pnpm --filter @opensteer\/web build$/mu,
+    );
+  });
+
   it.each(["dependencies", "web-assets"])(
     "includes dependency patches before fetching in %s",
     async (name) => {
