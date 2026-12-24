@@ -104,15 +104,18 @@ describe("an Agent home handover", () => {
     expect(await readFile(join(aside, "AGENTS.md"), "utf8")).toBe("from the first stay\n");
     expect(await readFile(join(aside, "notes.md"), "utf8")).toBe("mine\n");
 
-    // Back once more. A folder of the person's own that only looks alike is left alone.
-    await mkdir(join(beside, "workspace.before-the-holidays"));
+    // Back once more. Folders of the person's own that only look alike are left alone.
+    const own = [
+      "workspace.before-ahs_ZYXWVUzyxwvu0123456789-_9876543b",
+      "workspace.before-ahs_notes",
+      "workspace.before-the-holidays",
+    ];
+    for (const name of own) await mkdir(join(beside, name));
     const next = "ahs_abcdefABCDEF0123456789_-0123456a" as AgentHomeSeedId;
     await expect(place(next)).resolves.toBe("placed");
-    expect((await readdir(beside)).sort()).toEqual([
-      "workspace",
-      `workspace.before-${next}`,
-      "workspace.before-the-holidays",
-    ]);
+    expect((await readdir(beside)).sort()).toEqual(
+      ["workspace", `workspace.before-${next}`, ...own].sort(),
+    );
   });
 
   it("keeps what is in Agent home when the copy never comes", async () => {

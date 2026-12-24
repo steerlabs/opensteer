@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { packTree, unpackTree, type ArchiveDirectoryMode } from "@opensteer/deployment-archive";
 import {
   agentHomePackPartBytes,
+  AgentHomeSeedIdSchema,
   type AgentHomeSeedId,
   type HostHomeFileRequest,
   type RunFileTransfer,
@@ -103,16 +104,24 @@ function notEmpty(agentHome: string, name: string): AgentHomeHandoverError {
 /**
  * Renames an Agent home that is in the way to `<Agent home>.before-<handover>`, as a Mac does. Only
  * the last one is kept: Opensteer took the content of each along when it moved away, and this
- * computer's disk has to hold the copy that comes too.
+ * computer's disk has to hold the copy that comes too. An older one is known by its marker, the
+ * handover it made room for was placed here; any other folder with such a name is not ours.
  */
-async function setAside(agentHome: string, seedId: AgentHomeSeedId): Promise<void> {
+async function setAside(
+  agentHome: string,
+  seedId: AgentHomeSeedId,
+  dataDirectory: string,
+): Promise<void> {
   const parent = dirname(agentHome);
   const label = `${basename(agentHome)}.before-`;
   const aside = join(parent, label + seedId);
   if (await exists(aside)) throw notEmpty(agentHome, (await readdir(agentHome))[0] ?? "");
-  for (const name of await readdir(parent))
-    if (name.startsWith(`${label}ahs_`))
+  for (const name of await readdir(parent)) {
+    if (!name.startsWith(label)) continue;
+    const earlier = AgentHomeSeedIdSchema.safeParse(name.slice(label.length));
+    if (earlier.success && (await exists(markerPath(dataDirectory, earlier.data))))
       await rm(join(parent, name), { recursive: true, force: true });
+  }
   await rename(agentHome, aside);
   await ensurePrivateDirectory(agentHome);
   await syncDirectory(parent);
@@ -154,7 +163,7 @@ export async function applyAgentHomeHandover(
   if (!journal) {
     // Nothing of this handover was placed: whatever staging is left is an unfinished fetch.
     await rm(staging, { recursive: true, force: true });
-    if (others.length > 0) await setAside(agentHome, seedId);
+    if (others.length > 0) await setAside(agentHome, seedId, dataDirectory);
     signal.throwIfAborted();
     const tree = await input.fetch(signal);
     let unpacked: Awaited<ReturnType<typeof unpackTree>>;
