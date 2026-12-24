@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
 import { heartbeatUrl } from "@opensteer/shared/heartbeat";
@@ -68,6 +69,16 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
     env[`${prefix}${key}`] !== undefined || env[`${prefix}${key}_FILE`] !== undefined;
   const integer = (min: number, max: number) =>
     z.string().regex(/^\d+$/u).transform(Number).pipe(z.number().int().min(min).max(max));
+  /** Whom checkout sells to: the people an operator invited, anybody, or nobody. */
+  const sales = has("SALES")
+    ? read("SALES", z.enum(["invited", "open", "closed"]))
+    : ("invited" as const);
+  // While nothing is for sale, Stripe's settings may be left out, all of them together. The
+  // webhook then expects a secret nobody knows, so it refuses every event. The store refuses to
+  // start so where somebody has paid (`requirePayments`).
+  const payments = sales !== "closed" || has("STRIPE_SECRET_KEY");
+  const stripe = (key: string, schema: z.ZodType<string>, unset: string) =>
+    payments ? read(key, schema) : unset;
   const region = read("REGION", CloudComputerLocationSchema);
   const domain = read("DOMAIN", CloudComputerHostnameSchema.max(214));
   const appsDomain = has("APPS_DOMAIN")
@@ -110,19 +121,26 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
           ),
         }
       : {}),
-    stripeKey: read(
+    stripeKey: stripe(
       "STRIPE_SECRET_KEY",
       z.string().regex(/^(?:sk|rk)_(?:test|live)_[A-Za-z0-9]{8,}$/u),
+      "unset",
     ),
-    stripeWebhookSecret: read(
+    stripeWebhookSecret: stripe(
       "STRIPE_WEBHOOK_SECRET",
       z.string().regex(/^whsec_[A-Za-z0-9]{8,}$/u),
+      `whsec_${randomBytes(32).toString("hex")}`,
     ),
-    stripePortalConfigurationId: read(
+    stripePortalConfigurationId: stripe(
       "STRIPE_PORTAL_CONFIGURATION_ID",
       z.string().regex(/^bpc_[A-Za-z0-9_]{1,128}$/u),
+      "unset",
     ),
-    stripePriceId: read("STRIPE_PRICE_ID", z.string().regex(/^price_[A-Za-z0-9]{1,128}$/u)),
+    stripePriceId: stripe(
+      "STRIPE_PRICE_ID",
+      z.string().regex(/^price_[A-Za-z0-9]{1,128}$/u),
+      "unset",
+    ),
     plan: {
       name: read("PLAN_NAME", CloudComputerPlanSchema.shape.name),
       currency: read("CURRENCY", CloudComputerPlanSchema.shape.currency),
@@ -135,8 +153,9 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
           .pipe(CloudComputerPlanSchema.shape.amountMinor),
       ),
     },
-    /** Whom checkout sells to: the people an operator invited, or anybody. */
-    sales: has("SALES") ? read("SALES", z.enum(["invited", "open"])) : ("invited" as const),
+    sales,
+    /** Whether Stripe is set up. */
+    payments,
     /**
      * A person who paid and has no ready Cloud Computer this many minutes after its readiness
      * began is a page. At least 15, and keep it above the provisioner's own readiness deadline

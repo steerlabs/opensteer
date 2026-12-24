@@ -171,7 +171,6 @@ import {
   IsoDateTimeSchema,
   ThreadTitleSchema,
   ThreadViewSchema,
-  TimeZoneSchema,
   QuietTaskDaysSchema,
   PersonNameSchema,
   TriggerIdSchema,
@@ -729,20 +728,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       .optional(),
   }),
   ThreadStartSchema,
-  /** A task with no message yet, which released apps send their first message to. */
-  z.strictObject({
-    accessMode: ThreadAccessModeSchema.optional(),
-    environmentId: EnvironmentIdSchema,
-    folder: ThreadFolderSchema.optional(),
-    groupId: TaskGroupIdSchema.optional(),
-    harnessInstanceId: HarnessInstanceIdSchema,
-    idempotencyKey: idempotencyKeySchema,
-    modelSelection: ModelSelectionSchema,
-    parentThreadId: ThreadIdSchema.optional(),
-    generateTitle: z.literal(true).optional(),
-    title: ThreadTitleSchema,
-    type: z.literal("thread.create"),
-  }),
   z.strictObject({
     assignmentId: AssignmentIdSchema,
     idempotencyKey: idempotencyKeySchema,
@@ -965,12 +950,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     keyId: NotificationPreviewKeyIdSchema,
     key: NotificationPreviewKeySchema,
   }),
-  // Sent by apps from before `message-origin-v1`; accepted and ignored.
-  z.strictObject({
-    type: z.literal("viewer.timeZone.update"),
-    idempotencyKey: idempotencyKeySchema,
-    timeZone: TimeZoneSchema,
-  }),
   z.strictObject({
     type: z.literal("settings.aiSetup.finish"),
     idempotencyKey: idempotencyKeySchema,
@@ -1003,14 +982,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       .describe("Publish without switching by default. Only a direct owner action can activate."),
   }),
   InterfaceChoiceSchema.partial({ expectedActiveBuildId: true }),
-  /** Starts a task that updates the custom interface: the button of an interface from before this. */
-  z.strictObject({
-    type: z.literal("ui.update"),
-    request: z.string().trim().min(1).max(1600).optional(),
-    expectedActiveBuildId: UiBuildIdSchema.optional(),
-    idempotencyKey: idempotencyKeySchema,
-    platform: z.literal("web"),
-  }),
   // How many untouched days move the reader's tasks to Done. Needs `quiet-tasks-v1`.
   z.strictObject({
     type: z.literal("viewer.quietTasks.update"),
@@ -1270,11 +1241,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   AccountUnlinkSchema.extend({
     step: z.enum(["revoke-sessions", "remove-link"]).optional(),
   }),
-  /**
-   * Kept so older apps still parse: a Home refuses it with `conflict`, since Opensteer keeps no
-   * copy in the account; Export is the person's copy. The person's own: agents never run it.
-   */
-  z.strictObject({ idempotencyKey: idempotencyKeySchema, type: z.literal("backup.run") }),
   /**
    * Starts moving Opensteer to another main computer: one of this Opensteer's Macs, or a Cloud
    * Computer the account bought. The person's own: agents never run it.
@@ -1602,27 +1568,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     expectedVersion: ExitRevision,
     setting: BrowserExitSettingSchema,
   }),
-  /**
-   * The owner's Restart browser on a Cloud Computer's pooled browser: its pages and saved state
-   * are discarded and it starts fresh. Sent only to a Home that reports that pooled browser;
-   * every other Home refuses it.
-   */
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    runnerId: z.string().min(1).max(200),
-    type: z.literal("browser.pool.restart"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    sessionId: z.string().min(1),
-    type: z.literal("browser.session.dismiss"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    surfaceId: z.string().min(1).max(200),
-    noticeId: z.string().min(1).max(200),
-    type: z.literal("browser.pool.notice.seen"),
-  }),
   /** Forgets one address from the person's own profile's history, and its site's icon when unused. */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1765,12 +1710,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({
     asOfSequence: SequenceSchema,
     thread: ThreadViewSchema,
-    type: z.literal("thread.create"),
-    wasDuplicate: z.boolean(),
-  }),
-  z.object({
-    asOfSequence: SequenceSchema,
-    thread: ThreadViewSchema,
     input: ThreadInputViewSchema,
     message: MessageViewSchema,
     run: RunViewSchema.nullable(),
@@ -1831,7 +1770,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     keyId: NotificationPreviewKeyIdSchema,
     registered: z.literal(true),
   }),
-  z.object({ timeZone: TimeZoneSchema, type: z.literal("viewer.timeZone.update") }),
   z.object({ type: z.literal("settings.aiSetup.finish") }),
   z.object({
     policy: IdleCompactionPolicyViewSchema,
@@ -1847,7 +1785,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     platform: UiPlatformSchema,
     active: UiBuildSchema.nullable(),
   }),
-  z.object({ type: z.literal("ui.update"), platform: z.literal("web"), taskId: ThreadIdSchema }),
   z.object({ quietTaskDays: QuietTaskDaysSchema, type: z.literal("viewer.quietTasks.update") }),
   // `applied` is false when the Account already had a newer name, which `profile` then shows.
   z.object({
@@ -1920,7 +1857,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     access: PersonalRemoteAccessStatusSchema,
   }),
   z.object({ type: z.literal("personal.accountLink.unlink") }),
-  z.object({ type: z.literal("backup.run") }),
   z.object({
     type: z.literal("mainComputer.change.start"),
     mainComputer: MainComputerStatusSchema,
@@ -2026,12 +1962,9 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     deletion: BrowserProfileDeletionSchema.optional().catch(undefined),
   }),
   z.object({ type: z.literal("browser.session.close") }),
-  z.object({ type: z.literal("browser.session.dismiss") }),
   z.object({ type: z.literal("device.exit.enable") }),
   z.object({ type: z.literal("device.exit.disable") }),
   z.object({ type: z.literal("browser.exit.set") }),
-  z.object({ type: z.literal("browser.pool.restart") }),
-  z.object({ type: z.literal("browser.pool.notice.seen") }),
   z.object({ type: z.literal("browser.history.remove") }),
   z.object({ type: z.literal("browser.history.clear") }),
   z.object({
@@ -2890,7 +2823,7 @@ export const hostFeatureCapabilities: Readonly<
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
   "command settings.aiSetup.finish": "ai-setup-v1",
   "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",
-  // These shipped together. An older Home starts a task with `thread.create`.
+  // These shipped together.
   "command thread.start": "message-execution-v1",
   "command thread.fork": "message-execution-v1",
   "command thread.rewind": "message-execution-v1",

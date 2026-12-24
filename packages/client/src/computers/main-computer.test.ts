@@ -11,6 +11,7 @@ import {
   cantOpenWords,
   mainComputerChangeConsequences,
   mainComputerChoices,
+  mainComputerChangeCommand,
   mainComputerCopy,
   mainComputerHold,
   mainComputerMovedLine,
@@ -136,6 +137,31 @@ describe("Change main computer", () => {
       cloudComputers,
       deploymentId,
     });
+
+  it("uses the Home's target list and reason even when a local device row looks online", () => {
+    const list = mainComputerChoices({
+      machines: [air, linux],
+      devices: [{ deviceId: air.id, state: "update" }],
+      mainMachineId: null,
+      onCloudComputer: true,
+      cloudComputers: null,
+      deploymentId,
+    });
+    expect(list).toMatchObject([
+      { key: air.id, available: false, detail: "Update Opensteer on it to choose it." },
+    ]);
+  });
+
+  it("both apps send the selected Home target unchanged with a fresh key", () => {
+    for (const target of [
+      { kind: "device", deviceId: "dev_00000000-0000-4000-8000-000000000001" },
+      { kind: "cloud-computer", computerId: "cc_00000000-0000-4000-8000-000000000002" },
+    ] as const) {
+      const command = mainComputerChangeCommand(target);
+      expect(command).toMatchObject({ type: "mainComputer.change.start", target });
+      expect(command.idempotencyKey).not.toBe(mainComputerChangeCommand(target).idempotencyKey);
+    }
+  });
 
   it("lists the other computers, an asleep one shown but not choosable, and never a phone", () => {
     const list = choices();

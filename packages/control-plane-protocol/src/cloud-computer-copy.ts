@@ -261,6 +261,9 @@ export const cloudComputerCopy = {
   "cloud.left.reason": "Opensteer moved to another computer.",
   "cloud.left.kept": `It’s kept until {date}. Restart the subscription before then and Opensteer moves back to it, with its browser and files as you left them. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
   "cloud.left.kept.app": `It’s kept until {date}. After that it’s deleted with its disk and snapshots, and nothing on it can be brought back. ${linuxErasure}`,
+  // An operator gave it, and nobody pays for it.
+  "cloud.given": "Opensteer gave you this Cloud Computer. There is nothing to pay.",
+  "cloud.given.ended": "Opensteer ended this Cloud Computer.",
   "cloud.deleting.app": "Your Cloud Computer is being deleted.",
   "cloud.reason.already-exists": "You already have a Cloud Computer.",
   "cloud.reason.account-opensteer-exists": "Opensteer already runs on another computer.",
@@ -438,14 +441,19 @@ export function cloudComputerPriceLine(
 
 /** The day a computer that is off for its billing is deleted, or null while it has none. */
 export function cloudComputerLapseSentence(
-  computer: { readonly lapseDeletesAt?: string | undefined; readonly left?: true | undefined },
+  computer: {
+    readonly given?: true | undefined;
+    readonly lapseDeletesAt?: string | undefined;
+    readonly left?: true | undefined;
+  },
   day: (iso: string) => string,
 ): string | null {
-  return computer.lapseDeletesAt
-    ? cloudWords(computer.left ? "cloud.left.kept" : "cloud.lapse.deletes", {
-        date: day(computer.lapseDeletesAt),
-      })
-    : null;
+  if (!computer.lapseDeletesAt) return null;
+  const words = computer.left ? "cloud.left.kept" : "cloud.lapse.deletes";
+  // A given one has no subscription to restart, so only the day and what is lost.
+  return cloudWords(computer.given ? `${words}.app` : words, {
+    date: day(computer.lapseDeletesAt),
+  });
 }
 
 /**

@@ -194,6 +194,26 @@ describe("MainComputerLeaseKeeper", () => {
     lease.close();
   });
 
+  it("learns within seconds that the other computer took over, and asks ever less while it doesn't", async () => {
+    const { state, account, clock, events, keeper: lease } = keeper();
+    await lease.start();
+    await state.writeChange({ step: "waiting", startedAt: new Date(clock.wall()).toISOString() });
+    await lease.renewNow();
+    await pass(clock, 60_000);
+    expect(account.leases.length).toBeGreaterThan(8);
+    // The other computer sleeps: a day of waiting asks no more often than any other day.
+    await pass(clock, 60 * 60_000);
+    const asked = account.leases.length;
+    await pass(clock, 10 * hostLeaseRenewIntervalMilliseconds);
+    expect(account.leases.length - asked).toBe(10);
+    await state.writeChange({ step: "waiting", startedAt: new Date(clock.wall()).toISOString() });
+    await lease.renewNow();
+    account.supersededAt = 2;
+    await pass(clock, 6_000);
+    expect(events.at(-1)).toBe("superseded:2:2");
+    lease.close();
+  });
+
   it("is never held on a Home that was never signed in", async () => {
     const { state, account, keeper: lease, standing } = keeper({ linked: false });
     await lease.start();

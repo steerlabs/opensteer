@@ -3391,9 +3391,6 @@ async function executeMockCommand(
         keyId: command.keyId,
         registered: true,
       });
-    // The preview's agents have no clock of the person's to keep.
-    case "viewer.timeZone.update":
-      return rpcSuccess({ timeZone: command.timeZone, type: command.type });
     case "settings.aiSetup.finish":
       client.finishAiSetup();
       return rpcSuccess({ type: command.type });
@@ -3671,16 +3668,6 @@ async function executeMockCommand(
       for (const listener of client.remoteAdministrationListeners) listener();
       return rpcSuccess({ type: command.type, operation: client.remoteAdministration.operation! });
     }
-    // Kept for older apps; a Home refuses it the same way.
-    case "backup.run":
-      return {
-        ok: false as const,
-        error: {
-          code: "conflict" as const,
-          message: "Opensteer no longer backs up to your account. Use Export to download a copy.",
-          retryable: false,
-        },
-      };
     case "mainComputer.restore.resume":
       return rpcNotFound("No restored Home is waiting.");
     case "mainComputer.change.start":

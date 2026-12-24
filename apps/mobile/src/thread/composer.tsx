@@ -35,7 +35,6 @@ import { DictationRecovery, useComposerDictation } from "../dictation/composer-d
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
 import {
   accessModeLabel,
-  conversationMeter,
   deriveSurface,
   findRoute,
   isPlacementPending,
@@ -74,7 +73,6 @@ import { ComposerDockRow, useComposerTabDock, type ComposerMenu } from "./compos
 import { ComposerBar, composerLaneHeight } from "./composer-bar.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
-import { ContextMeter } from "./context-meter.js";
 import {
   attachmentKey,
   draftAttachmentPart,
@@ -115,7 +113,6 @@ export const Composer = memo(function Composer(props: {
   readonly choice: Pick<
     ThreadSummary,
     | "accessMode"
-    | "context"
     | "environmentId"
     | "harnessInstanceId"
     | "id"
@@ -659,55 +656,30 @@ export const Composer = memo(function Composer(props: {
         {reopenLine === null ? null : <ActionLine line={reopenLine} />}
       </ComposerDockRow>
     );
-  const meter = conversationMeter({
-    context: choice.context,
-    model: execution.selection.modelSelection,
-    moving: execution.selection.harnessInstanceId !== choice.harnessInstanceId,
-    placement,
-  });
-  /** Asks the engine to summarize the conversation, once it is done with any reply. */
-  const compact = (): void => {
-    outbox
-      ?.enqueue({
-        type: "thread.sendMessage",
-        threadId,
-        content: [{ type: "text", text: "/compact" }],
-        delivery: "queue",
-        idempotencyKey: mutationIdempotencyKey("message"),
-      })
-      .catch(reportPick);
-  };
   const pills = (
-    <View style={styles.pills}>
-      <View style={styles.model}>
-        <ComposerPills
-          accessMode={execution.accessMode}
-          accessModes={placement?.accessModes ?? null}
-          disabledReason={props.settingsDisabledReason}
-          blockedReason={executionBlockedReason}
-          pending={executionPending}
-          driverKind={placement?.driverKind}
-          engineName={placement?.engineName ?? "AI"}
-          modelLabel={[
-            route?.model.displayName ??
-              (execution.execution ? modelName : choice.modelLabel.trim() || "Choose model"),
-            // An engine that cannot keep the task's mode says the one it will use.
-            execution.accessMode === execution.keptAccessMode
-              ? null
-              : accessModeLabel(execution.accessMode),
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-          model={route?.model ?? null}
-          modelOptions={execution.selection.modelSelection.options}
-          onOpenModel={() => props.onChangeModel()}
-          onPresent={hold}
-        />
-      </View>
-      {meter ? (
-        <ContextMeter meter={meter} onCompact={compact} onPresent={hold} onSettle={settle} />
-      ) : null}
-    </View>
+    <ComposerPills
+      accessMode={execution.accessMode}
+      accessModes={placement?.accessModes ?? null}
+      disabledReason={props.settingsDisabledReason}
+      blockedReason={executionBlockedReason}
+      pending={executionPending}
+      driverKind={placement?.driverKind}
+      engineName={placement?.engineName ?? "AI"}
+      modelLabel={[
+        route?.model.displayName ??
+          (execution.execution ? modelName : choice.modelLabel.trim() || "Choose model"),
+        // An engine that cannot keep the task's mode says the one it will use.
+        execution.accessMode === execution.keptAccessMode
+          ? null
+          : accessModeLabel(execution.accessMode),
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+      model={route?.model ?? null}
+      modelOptions={execution.selection.modelSelection.options}
+      onOpenModel={() => props.onChangeModel()}
+      onPresent={hold}
+    />
   );
   // Only a full-width bar can cover the tray's foot. Beside the switch the tray stands alone.
   const tray =
@@ -1025,7 +997,4 @@ const styles = StyleSheet.create({
   },
   dock: { gap: space[8] },
   controlsLane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight, minWidth: 0 },
-  // The model gives way to the meter beside it, never the other way round.
-  model: { flexShrink: 1, minWidth: 0 },
-  pills: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
 });
