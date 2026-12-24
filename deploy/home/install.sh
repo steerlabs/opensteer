@@ -327,11 +327,6 @@ else
       false) ;;
       *) fail "OPENSTEER_HOME_IPV6_ENABLED must be true or false." ;;
     esac
-    # Not every kernel has it, and a container that asks for one the kernel lacks does not start.
-    if modprobe -q tcp_bbr 2>/dev/null ||
-      grep -qsw bbr /proc/sys/net/ipv4/tcp_available_congestion_control; then
-      touch "$home_dir/bbr.enabled"
-    fi
   fi
   if $local_tls; then printf 'tls internal\n'; else printf '# Automatic public TLS\n'; fi > "$home_dir/tls.caddy"
 fi

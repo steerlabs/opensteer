@@ -20,7 +20,10 @@ it("packs the managed override and leaves the default recipe independent", () =>
 });
 
 /** The compose files `common.sh` names for a Home directory holding these markers. */
-function composeFiles(markers: readonly string[]): string[] {
+function composeFiles(
+  markers: readonly string[],
+  { bbr = false, command = "config" }: { bbr?: boolean; command?: string } = {},
+): string[] {
   const directory = mkdtempSync(join(tmpdir(), "opensteer-home-shape-"));
   try {
     writeFileSync(join(directory, "config.env"), "COMPOSE_PROJECT_NAME='shape'\n");
@@ -33,7 +36,7 @@ function composeFiles(markers: readonly string[]): string[] {
       [
         "-c",
         // compose() runs `env -i ... docker compose <args>`: print the args instead.
-        `source "$1"; machine_size() { echo 4096 2; }; env() { printf '%s\\n' "$@"; }; compose config`,
+        `source "$1"; machine_size() { echo 4096 2; }; kernel_has_bbr() { ${bbr}; }; env() { printf '%s\\n' "$@"; }; compose ${command}`,
         "shape",
         join(home, "common.sh"),
       ],
@@ -63,11 +66,14 @@ it("uses managed limits without running a browser and keeps self-hosted egress o
   const selfHosted = ["compose.yaml", "compose.local-browser.yaml", "compose.local-runner.yaml"];
   expect(composeFiles([])).toEqual(selfHosted);
   expect(composeFiles(["secrets/egress_url"])).toEqual([...selfHosted, "compose.egress.yaml"]);
-  expect(composeFiles(["bbr.enabled"])).toEqual([
-    "compose.yaml",
-    "compose.bbr.yaml",
-    ...selfHosted.slice(1),
-  ]);
+});
+
+it("asks for BBR where a container is made and the kernel has it, and starts without it elsewhere", () => {
+  const files = (options: { bbr: boolean; command: string }) => composeFiles([], options);
+  for (const command of ["up", "create", "run"])
+    expect(files({ bbr: true, command })).toContain("compose.bbr.yaml");
+  expect(files({ bbr: false, command: "up" })).not.toContain("compose.bbr.yaml");
+  expect(files({ bbr: true, command: "logs" })).not.toContain("compose.bbr.yaml");
 });
 
 /** `home_limits` from `common.sh`: a Cloud Computer's limits for a machine of this size. */

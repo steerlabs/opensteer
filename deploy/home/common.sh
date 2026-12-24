@@ -20,6 +20,11 @@ lock_home() {
   flock -x 9
 }
 
+kernel_has_bbr() {
+  modprobe -q tcp_bbr 2>/dev/null ||
+    grep -qsw bbr /proc/sys/net/ipv4/tcp_available_congestion_control
+}
+
 compose() {
   local project
   project=$(sed -n "s/^COMPOSE_PROJECT_NAME='\([^']*\)'$/\1/p" "$home_dir/config.env") || return
@@ -31,7 +36,6 @@ compose() {
     args+=(-f "$release_dir/compose.apparmor.yaml")
   fi
   if [[ -f "$home_dir/ipv6.enabled" ]]; then args+=(-f "$release_dir/compose.ipv6.yaml"); fi
-  if [[ -f "$home_dir/bbr.enabled" ]]; then args+=(-f "$release_dir/compose.bbr.yaml"); fi
   # A Cloud Computer runs no browser of its own, and its services' limits come from the machine it
   # is on.
   local limits=() sized line
@@ -42,6 +46,8 @@ compose() {
   if [[ " up create start restart run " == *" ${1:-} "* ]]; then
     # S3: validate once and pass through env -i so Host and the generated Caddyfile never disagree.
     app_host_suffix=$(configured_app_host_suffix) || return
+    # Asked at every start: a container that asks for one the kernel lacks does not start at all.
+    if kernel_has_bbr; then args+=(-f "$release_dir/compose.bbr.yaml"); fi
   fi
   if [[ -f "$home_dir/managed" ]]; then
     # Only what creates or starts containers needs this machine's limits: an operator can stop,
@@ -1000,7 +1006,7 @@ compose_down_home() {
 remove_home_files() {
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
   rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,Caddyfile}.??????
-  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,personal-linux,ipv6.enabled,bbr.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
+  rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,personal-linux,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
 }
 
 # Whether this Home was installed with --local-images.
