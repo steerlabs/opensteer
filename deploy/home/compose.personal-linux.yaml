@@ -5,6 +5,9 @@ services:
   host:
     environment:
       OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true"
+      # On that computer, in its owner's folder: theirs to write, and the one a worker shares.
+      # `/workspaces` is there only where a Runner starts beside the Home.
+      OPENSTEER_AGENT_HOME: /home/opensteer/Opensteer
     secrets:
       [database_url, auth_secret, setup_digest, messaging_token, environment_id, oidc_client_secret]
   runner:

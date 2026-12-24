@@ -288,6 +288,7 @@ export class MainComputerLeaseKeeper {
       });
       if (this.#closed) return;
       await this.#apply(answer, epoch, generation, sent);
+      next = await this.#nextRenewal();
       // The owner resumed work, or a move began, while this answer was on its way: say so now.
       if (workReady !== (await this.#workReady())) next = 0;
       this.#retry.succeeded();
@@ -302,6 +303,17 @@ export class MainComputerLeaseKeeper {
     } finally {
       if (!this.#superseded && !this.#released) this.#askIn(next);
     }
+  }
+
+  /**
+   * Only an answer here tells this Home that the other computer took over, and until then the
+   * person reads that it waits: it asks often at first, then ever less the longer the move takes.
+   */
+  async #nextRenewal(): Promise<number> {
+    const change = (await this.#options.state.read())?.change;
+    if (change?.step !== "waiting") return hostLeaseRenewIntervalMilliseconds;
+    const underWay = this.#clock.wall() - Date.parse(String(change.startedAt));
+    return Math.min(Math.max(underWay / 10, clockCheckMs), hostLeaseRenewIntervalMilliseconds);
   }
 
   /** What this Home tells the Account of its work beside the lease (`HostLeaseRequest`). */

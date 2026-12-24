@@ -1311,14 +1311,11 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     () => (resumable ? (resumeRunId ? { runId: resumeRunId } : {}) : null),
     [resumable, resumeRunId],
   );
-  const contextTokens = thread?.context?.usedTokens;
-  const windowTokens = thread?.context?.windowTokens;
   // The composer redraws for these alone, never for a task's every streamed event.
   const choice = useMemo(
     () =>
       thread && {
         accessMode: thread.accessMode,
-        context: contextTokens === undefined ? null : { usedTokens: contextTokens, windowTokens },
         environmentId: thread.environmentId,
         harnessInstanceId: thread.harnessInstanceId,
         id: thread.id,
@@ -1329,8 +1326,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       },
     [
       thread?.accessMode,
-      contextTokens,
-      windowTokens,
       thread?.environmentId,
       thread?.harnessInstanceId,
       thread?.id,
