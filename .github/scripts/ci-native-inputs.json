@@ -750,6 +750,7 @@
     "apps/runner/src/workers/pcc-client.ts",
     "apps/runner/src/workers/run-measurements.ts",
     "apps/runner/src/workers/run-memory.ts",
+    "apps/runner/src/workers/shared-computer-notice.ts",
     "apps/runner/src/workers/ssh-launch.ts",
     "apps/runner/src/workers/worker-commands.ts",
     "apps/runner/src/workers/worker-control.ts",
