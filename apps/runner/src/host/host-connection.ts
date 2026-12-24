@@ -493,7 +493,6 @@ export class ReconnectingHostConnection {
         drivers: readonly HarnessDriverAvailability[];
         readonly supportsHarnessDriverUpdates: boolean;
         readonly socket: WebSocket;
-        readonly withheldContainment: boolean;
         readonly supportsHarnessCatalogReconciled: boolean;
       }
     | undefined;
@@ -895,8 +894,8 @@ export class ReconnectingHostConnection {
     this.#capabilityRecheckTimer.unref?.();
   }
 
-  // Engine readiness and earlier-boot containment require a handshake. A
-  // download or inspection must not disconnect other work on this computer.
+  // Engine readiness requires a handshake. A download or inspection must not
+  // disconnect other work on this computer.
   recheckEngines(): void {
     this.#clearCapabilityRecheckTimer();
     const advertised = this.#advertisedCapabilities;
@@ -907,10 +906,8 @@ export class ReconnectingHostConnection {
       runtime.harnessDriverAvailability(),
       advertised.supportsHarnessCatalogReconciled,
     );
-    const containmentReady = advertised.withheldContainment && !runtime.pendingEarlierStops.length;
     const updates = liveDriverUpdates(advertised.drivers, drivers);
-    if (!containmentReady && updates) {
-      if (advertised.withheldContainment) this.#scheduleCapabilityRecheck();
+    if (updates) {
       // Older Hosts learn these details at the next natural handshake.
       const active = this.#activeSink;
       if (!advertised.supportsHarnessDriverUpdates || active?.socket !== advertised.socket) return;
@@ -934,9 +931,8 @@ export class ReconnectingHostConnection {
       return;
     }
     this.#reconnectForCapabilities = true;
-    const reason = containmentReady ? "Earlier Runner stops confirmed" : "Runner engines changed";
-    this.#logger.info(reason + ", reconnecting to tell the Host");
-    advertised.socket.close(1000, reason);
+    this.#logger.info("Runner engines changed, reconnecting to tell the Host");
+    advertised.socket.close(1000, "Runner engines changed");
   }
 
   #clearIntegrationsRecheckTimer(): void {
@@ -1277,22 +1273,14 @@ export class ReconnectingHostConnection {
     this.#enrollmentCredential = undefined;
     this.#reenroll = false;
     const advertisedDrivers = descriptor.modules.agents?.harnessDrivers;
-    // Compare the actual hello, since the last proof can arrive during attach.
-    const withheldContainment = !!(
-      (this.#machineBootId && !descriptor.machineBootId) ||
-      (this.#agents?.earlierBootsContained &&
-        !descriptor.capabilities.includes("earlier-boots-contained-v1"))
-    );
     this.#advertisedCapabilities = advertisedDrivers
       ? {
           drivers: advertisedDrivers,
           supportsHarnessDriverUpdates: first.harnessDriverUpdates === true,
           socket,
           supportsHarnessCatalogReconciled,
-          withheldContainment,
         }
       : undefined;
-    if (this.#advertisedCapabilities?.withheldContainment) this.#scheduleCapabilityRecheck();
     const advertisedIntegrations = descriptor.modules.integrations;
     this.#advertisedIntegrations = advertisedIntegrations
       ? {
@@ -1339,20 +1327,18 @@ export class ReconnectingHostConnection {
         agents ? agents.runtime.harnessDrivers() : [],
         bridge ? new LocalBrowserRuntimeBridge(bridge).capabilities() : {},
         this.#collectDeviceFacts({ startup: true }).catch(() => undefined),
-        agents?.runtime.workerRecovery,
       ]),
       Math.min(handshakeTimeoutMs, expiresAt - Date.now()),
       { signal, timeoutError: () => new Error("Runner capability probes timed out") },
     );
     const harnessDrivers = driversForHost(allDrivers, supportsHarnessCatalogReconciled);
-    const pendingStops = !!agents?.runtime.pendingEarlierStops?.length;
     this.#lastReportedDeviceFacts = facts;
     return {
       ...(this.#agentsStoppedSince === undefined
         ? {}
         : { agentsStoppedSince: this.#agentsStoppedSince }),
       bootId: this.#bootId,
-      ...(!pendingStops && this.#machineBootId ? { machineBootId: this.#machineBootId } : {}),
+      ...(this.#machineBootId ? { machineBootId: this.#machineBootId } : {}),
       capabilities: [
         ...runnerCapabilities(harnessDrivers),
         ...(this.#machineFacts.workspaceDisk ? ([workspaceDiskCapability] as const) : []),
@@ -1382,9 +1368,7 @@ export class ReconnectingHostConnection {
         ...(harnessDrivers.some((driver) => driver.readiness !== "unavailable" && driver.voiceCalls)
           ? ["voice-run-v1" as const, "voice-view-v1" as const]
           : []),
-        ...(!pendingStops && agents?.earlierBootsContained
-          ? ["earlier-boots-contained-v1" as const]
-          : []),
+        ...(agents?.earlierBootsContained ? ["earlier-boots-contained-v1" as const] : []),
       ],
       ...(this.#device ? { device: this.#device } : {}),
       ...(facts ? { deviceFacts: facts } : {}),

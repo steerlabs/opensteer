@@ -757,7 +757,7 @@ describe("OpenCode v2 adapter", () => {
       models: [{ nativeModelId: "local-chat:1", contextWindow: 8192 }],
     });
     const reset = await inspect({});
-    expect(reset).toMatchObject({ workerEligibility: { allowed: false } });
+    expect(reset).toMatchObject({ connections: [{ authKind: "none" }] });
     const signIn = await driver.authenticate({
       config: { baseUrl: "http://127.0.0.1:1/v1" },
       sourceId: "openai-compatible",
@@ -768,7 +768,7 @@ describe("OpenCode v2 adapter", () => {
     });
     if (signIn.status !== "pending") throw new Error("Expected a key challenge");
     await signIn.submit?.("fake-server-key");
-    expect(await inspect({})).toMatchObject({ workerEligibility: { allowed: true } });
+    expect(await inspect({})).toMatchObject({ connections: [{ authKind: "api-key" }] });
     expect(reset).toMatchObject({
       status: "ready",
       models: [{ nativeModelId: "local-chat:1", needsContextWindow: true }],

@@ -51,7 +51,6 @@ import {
 } from "@opensteer/client/host";
 import {
   ActiveUsageLimitContext,
-  useRunLabel,
   useTabRead,
   useTranscriptMessage,
   useTranscriptText,
@@ -1043,12 +1042,6 @@ function WorkStatus({
 }) {
   const connected = useContext(TranscriptLive);
   const requestShown = useContext(RequestShown);
-  const label = useRunLabel(
-    useContext(TranscriptHostClientContext),
-    useContext(Speakers).threadId,
-    connected ? turn.run?.runId : undefined,
-    summary.label,
-  );
   const now = useComputerUseNow(turn);
   const kept = useKeptComputerStop(turn, now);
   // The timer stays steady. Only the current activity row animates.
@@ -1068,13 +1061,13 @@ function WorkStatus({
           "Restarting"
         ) : ticking ? (
           <>
-            {label} · <Elapsed live since={summary.since!} />
+            {summary.label} · <Elapsed live since={summary.since!} />
           </>
         ) : (
-          label
+          summary.label
         )}
       </span>
-      {ticking ? <span className="visually-hidden">{label}</span> : null}
+      {ticking ? <span className="visually-hidden">{summary.label}</span> : null}
     </>
   );
   const className = onToggle && open ? "work work--open" : "work";

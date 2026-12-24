@@ -262,7 +262,7 @@ export async function runRunnerDaemon(
   if (process.platform === "linux") {
     const candidateRoot = discoverDelegatedCgroupRoot({ env: environment });
     if (candidateRoot && verifyDelegatedCgroupRoot(candidateRoot)) {
-      // Only worker placement reads each run's memory. Elsewhere the Runner stays where it started.
+      // Only a Cloud Computer bounds what its Runs use together. Elsewhere the Runner stays where it started.
       const memoryAccounting =
         isLinuxWorkspace(config, applicationConfig) && enableExecutionMemory(candidateRoot);
       if (memoryAccounting) memory = serviceMemory(candidateRoot);
@@ -697,6 +697,7 @@ async function startAgentsRunner(input: {
       logger,
       machineFacts,
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
+      cloudComputer: isLinuxWorkspace(config, applicationConfig),
       maxConcurrentTriggerPrograms: config.maxConcurrentTriggerPrograms,
       machineAccess: machineAccessRuntimeOptions(applicationConfig.nativeFsHelperBinary),
       mode: config.mode,

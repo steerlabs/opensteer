@@ -1205,21 +1205,6 @@ describe("a turn's subagents", () => {
     };
   }
 
-  it("shows worker placement on the live status and leaves stops intact", async () => {
-    const placement = { text: "checking" };
-    const { container, draw } = await pane(placement);
-    draw([{ ...run, status: "starting" }]);
-    expect(container.textContent).toContain("Connecting to a worker");
-    placement.text = "waiting";
-    draw([{ ...run, status: "starting" }]);
-    expect(container.textContent).toContain("Waiting for capacity");
-    placement.text = "worker";
-    draw([run]);
-    expect(container.textContent).toContain("Working on a worker ·");
-    draw([{ ...run, stopping: true }]);
-    expect(container.textContent).toContain("Stopping");
-  });
-
   it("attributes another agent's replies and keeps local and platform replies unbranded", async () => {
     const { container, draw } = await pane();
     const author = {

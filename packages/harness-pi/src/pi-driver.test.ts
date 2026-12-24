@@ -247,7 +247,7 @@ describe("Pi inspection", () => {
       });
       expect(result).toMatchObject({
         status: "ready",
-        workerEligibility: { allowed: authType === "api_key" },
+        connections: [{ authKind: authType === "api_key" ? "api-key" : "subscription" }],
       });
     },
   );
@@ -327,7 +327,6 @@ describe("Pi inspection", () => {
     });
     const ready = await driver.inspect(context);
     if (ready.status !== "ready") throw new Error(`Expected ready, got ${ready.status}`);
-    expect(ready).toMatchObject({ workerEligibility: { allowed: true } });
     expect(ready.connections?.[0]).toMatchObject({ authKind: "api-key", logoutSupported: true });
     // Two spellings of one model collapse to one canonical row.
     expect(ready.models).toEqual([

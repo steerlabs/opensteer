@@ -54,7 +54,6 @@ import {
   toHarnessError,
   toolOutputWithImages,
   withBackgroundTextDirectory,
-  workerEligibility,
   type HarnessAdapter,
   type HarnessAuthenticationContext,
   type HarnessAuthenticationResult,
@@ -616,7 +615,6 @@ export class CursorHarnessDriver implements HarnessDriver {
       setupMethods: cursorSetupMethods(),
       status: "ready",
       ...(grouped.subProviders.length > 0 ? { subProviders: grouped.subProviders } : {}),
-      workerEligibility: workerEligibility(auth.authKind),
     };
   }
 
@@ -1247,9 +1245,6 @@ class CursorHarnessSession implements HarnessSession {
           },
           message,
           onDelta: (update) => this.#handleDelta(active, update),
-          onStartupPhase: (phase) => {
-            this.#context.onStartupStep?.(`cursor:${phase}`);
-          },
           options: {
             ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
             mode: "agent",
