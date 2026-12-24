@@ -33,6 +33,7 @@ const companies = new Map(
     bedrock: "Amazon",
     foundry: "Microsoft",
     "github-copilot": "GitHub",
+    opencode: "OpenCode",
     openrouter: "OpenRouter",
     deepseek: "DeepSeek",
     minimax: "MiniMax",
@@ -47,13 +48,19 @@ export function aiCompanies(snapshot: Pick<HostSnapshot, "harnesses" | "environm
   const result = new Set<string>();
   for (const account of snapshot.harnesses) {
     if (!account.enabled) continue;
-    result.add(companies.get(account.sourceId) ?? genericAiCompany);
-    const engineCompany = companies.get(account.driverKind);
-    if (engineCompany) result.add(engineCompany);
-    if (account.endpoint) result.add(genericAiCompany);
     const catalog = snapshot.environments
       .find((environment) => environment.id === account.environmentId)
       ?.harnessCatalogs.find((item) => item.harnessInstanceId === account.id);
+    // Nothing goes to an account nobody has signed in to. Its company is asked about when one does.
+    if (catalog?.status === "authentication-required") continue;
+    // An engine's own setup on the computer says by its models where it sends things.
+    if (account.sourceId !== "local" || !catalog?.models.length)
+      result.add(companies.get(account.sourceId) ?? genericAiCompany);
+    // OpenCode as an engine gets nothing itself: it does as the maker of its own models.
+    const engineCompany =
+      account.driverKind === "opencode" ? undefined : companies.get(account.driverKind);
+    if (engineCompany) result.add(engineCompany);
+    if (account.endpoint) result.add(genericAiCompany);
     for (const model of catalog?.models ?? [])
       result.add(companies.get(model.providerId) ?? genericAiCompany);
   }
