@@ -86,7 +86,8 @@ export class BroughtFiles {
     if (!finishedAt) return null;
     const name = await readFile(marker, "utf8");
     const file = await lstat(join(await folder(), name)).catch(() => null);
-    if (file?.isFile() && file.size === sizeBytes && file.mtimeMs <= finishedAt.mtimeMs) return name;
+    if (file?.isFile() && file.size === sizeBytes && file.mtimeMs <= finishedAt.mtimeMs)
+      return name;
     await rm(marker, { force: true });
     return null;
   }

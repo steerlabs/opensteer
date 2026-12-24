@@ -17,7 +17,8 @@ const reasons: Record<Exclude<FilePutAnswer["status"], "ok">, string> = {
   "disk-full": "There is no room for this file on the computer this task works on.",
   offline: "The computer this task works on is offline. Try again once it is back.",
   unavailable: "This task’s folder isn’t there.",
-  "update-required": "Update Opensteer on the computer this task works on to send it a file this large.",
+  "update-required":
+    "Update Opensteer on the computer this task works on to send it a file this large.",
 };
 
 /**
