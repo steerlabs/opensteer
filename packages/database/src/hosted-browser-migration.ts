@@ -1,4 +1,8 @@
 import { sql, type Kysely } from "kysely";
+
+export const hostedBrowserLogoutChannel = "hosted_browser_logout";
+export const hostedBrowserLogoutNotifyMigrationName = "0263_hosted_browser_logout_notify";
+
 export async function applyHostedBrowserTabs(db: Kysely<unknown>) {
   await sql`
  alter table browser_profiles add column hosted_browser_id text unique;
@@ -19,5 +23,19 @@ export async function applyHostedBrowserTabs(db: Kysely<unknown>) {
   return old;
  end $$;
  create trigger hosted_browser_logout before delete on auth_sessions for each row execute function hosted_browser_logout();
+ `.execute(db);
+}
+
+/** Notify the Host on commit whenever an auth_sessions deletion ends a hosted browser session. */
+export async function applyHostedBrowserLogoutNotify(db: Kysely<unknown>) {
+  await sql`
+ create or replace function hosted_browser_logout() returns trigger language plpgsql as $$
+ begin
+  update hosted_browser_sessions set ended=true where session_id=old.id;
+  if found then
+   perform pg_notify('hosted_browser_logout', '');
+  end if;
+  return old;
+ end $$;
  `.execute(db);
 }

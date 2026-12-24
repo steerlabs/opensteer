@@ -1,4 +1,4 @@
-import { onePluginMigrationName } from "./one-plugin-migration.js";
+import { hostedBrowserLogoutNotifyMigrationName, onePluginMigrationName } from "./migrations.js";
 import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
@@ -277,6 +277,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0260_causal_chains_without_budgets_contract",
         "0261_hosted_browser_name",
         onePluginMigrationName,
+        hostedBrowserLogoutNotifyMigrationName,
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition

@@ -6,7 +6,14 @@ import { hostedFixture, page } from "./hosted-browser.test-support.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { HostedCdp } from "./hosted-cdp.js";
 import { createId } from "@opensteer/core";
-import { TriggerStore } from "@opensteer/database";
+import {
+  acquireDeploymentAuthorityLease,
+  subscribeDatabaseChannel,
+  TriggerStore,
+  type DatabaseChannelCallbacks,
+  type DatabaseChannelSubscription,
+} from "@opensteer/database";
+import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { describeStore } from "@opensteer/database/test-support/store";
 import { HostedCatalog } from "./hosted-catalog.js";
 import { sql } from "kysely";
@@ -458,11 +465,11 @@ it("gives a fresh bridge its own context and disposes only that context on loss 
   ]);
 });
 
-async function signedInHome() {
+async function signedInHome(options?: ConstructorParameters<typeof HostedHome>[2]) {
   const f = await hostedFixture();
   const { catalog } = f;
   const id = createId("authSession"),
-    now = new Date(),
+    now = new Date(options?.clock ? options.clock.now() : Date.now()),
     expiresAt = new Date(+now + 60000);
   const db = catalog.store.database;
   await db
@@ -487,9 +494,11 @@ async function signedInHome() {
     .mockImplementation(async (action) =>
       action === "end" ? { queued: true } : { url: "https://browser.example.test/" },
     );
-  const home = new HostedHome(catalog, account);
+  const home = new HostedHome(catalog, account, options);
   return {
     db,
+    catalog,
+    account,
     id,
     expiresAt,
     home,
@@ -548,17 +557,179 @@ it("only acknowledges the exact end delivered before a later write", async () =>
     await f.close();
   }
 });
-it("wakes an empty outbox on open and observes direct session deletion", async () => {
-  const f = await signedInHome();
-  const scheduled = vi.spyOn(globalThis, "setTimeout");
+it("makes no periodic query while idle or before expiry, and observes direct deletion within one second", async () => {
+  const clock = new ManualClock();
+  const listening = Promise.withResolvers<void>();
+  const f = await signedInHome({
+    clock,
+    listen: (db, channel, callbacks) =>
+      subscribeDatabaseChannel(db, channel, {
+        ...callbacks,
+        onListening: () => {
+          callbacks.onListening?.();
+          listening.resolve();
+        },
+      }),
+  });
+  let queries = 0;
+  const selectFrom = f.db.selectFrom.bind(f.db);
+  const spy = vi.spyOn(f.db, "selectFrom").mockImplementation(((table: never) => {
+    if (table === "hostedBrowserSessions") queries++;
+    return selectFrom(table);
+  }) as typeof f.db.selectFrom);
   try {
-    await vi.waitFor(() => expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 30_000), {
-      timeout: 4000,
-    });
-    scheduled.mockClear();
+    // Wait for LISTEN + startup drain to settle, then verify an idle hour does zero queries.
+    await listening.promise;
+    await f.home.settled();
+    const idleBaseline = queries;
+    clock.advanceBy(60 * 60_000);
+    await f.home.settled();
+    expect(queries).toBe(idleBaseline);
+
+    // Open a session expiring in 1 hour; verify no queries run until expiry or sign-out.
+    const distant = new Date(clock.now() + 60 * 60_000);
+    await f.db
+      .updateTable("authSessions")
+      .set({ expiresAt: distant, absoluteExpiresAt: new Date(+distant + 60_000) })
+      .where("id", "=", f.id)
+      .execute();
     await f.open();
-    expect(scheduled).toHaveBeenCalledWith(expect.any(Function), 1000);
+    await f.home.settled();
+    const afterOpen = queries;
+    expect(afterOpen).toBeGreaterThan(idleBaseline);
+    clock.advanceBy(59 * 60_000);
+    await f.home.settled();
+    expect(queries).toBe(afterOpen);
+
+    // Direct deletion outside IdentityService must notify and end within one second.
+    const started = performance.now();
     await f.db.deleteFrom("authSessions").where("id", "=", f.id).execute();
+    await vi.waitFor(
+      () =>
+        expect(f.call).toHaveBeenCalledWith(
+          "end",
+          { deviceSessionId: f.id },
+          expect.any(AbortSignal),
+        ),
+      { timeout: 1000 },
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
+  } finally {
+    spy.mockRestore();
+    await f.close();
+  }
+});
+
+it("reuses the Deployment authority connection for LISTEN without opening an extra backend", async () => {
+  const f = await hostedFixture();
+  const { catalog } = f;
+  const db = catalog.store.database;
+  const lease = await acquireDeploymentAuthorityLease(db);
+  const id = createId("authSession");
+  const now = new Date();
+  await db
+    .insertInto("authSessions")
+    .values({
+      id,
+      userId: catalog.ownerId,
+      token: crypto.randomUUID(),
+      deviceLabel: "Test",
+      expiresAt: new Date(+now + 60 * 60_000),
+      absoluteExpiresAt: new Date(+now + 2 * 60 * 60_000),
+      ipAddress: null,
+      userAgent: null,
+      createdAt: now,
+      lastSeenAt: now,
+      updatedAt: now,
+    })
+    .execute();
+  const account = new HostedAccount(catalog.store, new URL("https://account.test"), vi.fn());
+  const call = vi
+    .spyOn(account, "call")
+    .mockImplementation(async (action) =>
+      action === "end" ? { queued: true } : { url: "https://browser.example.test/" },
+    );
+  const listening = Promise.withResolvers<void>();
+  const home = new HostedHome(catalog, account, {
+    listen: (database, channel, callbacks) =>
+      subscribeDatabaseChannel(database, channel, {
+        ...callbacks,
+        onListening: () => {
+          callbacks.onListening?.();
+          listening.resolve();
+        },
+      }),
+  });
+  try {
+    await listening.promise;
+    await home.open(catalog.ownerId, id, { watch: false, browserId: catalog.browserId });
+    await home.settled();
+
+    // Confirm LISTEN ran on the exact backend holding the Deployment authority advisory lock.
+    const listenerOnAuthority = await sql<{ pid: number }>`
+      select a.pid
+      from pg_stat_activity a
+      join pg_locks l on l.pid = a.pid and l.locktype = 'advisory'
+      where a.datname = current_database()
+        and a.query ilike '%listen hosted_browser_logout%'
+    `.execute(db);
+    expect(listenerOnAuthority.rows).toHaveLength(1);
+
+    const started = performance.now();
+    await db.deleteFrom("authSessions").where("id", "=", id).execute();
+    await vi.waitFor(
+      () =>
+        expect(call).toHaveBeenCalledWith("end", { deviceSessionId: id }, expect.any(AbortSignal)),
+      { timeout: 1000 },
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
+  } finally {
+    home.close();
+    await lease.close();
+    await f.close();
+  }
+});
+
+it("re-arms to the extended expiry on concurrent session renewal and recovers across lost listener", async () => {
+  const clock = new ManualClock();
+  let listener!: DatabaseChannelCallbacks;
+  const f = await signedInHome({
+    clock,
+    listen: (_db, _channel, callbacks): DatabaseChannelSubscription => {
+      listener = callbacks;
+      return { close: () => {} };
+    },
+  });
+  try {
+    listener.onListening?.();
+    await f.open();
+    await f.home.settled();
+    // Extend auth_sessions before the initial 60 s browser expiry elapses.
+    const extended = new Date(clock.now() + 180_000);
+    await f.db
+      .updateTable("authSessions")
+      .set({ expiresAt: extended, absoluteExpiresAt: new Date(+extended + 60_000) })
+      .where("id", "=", f.id)
+      .execute();
+    clock.advanceBy(60_000);
+    await vi.waitFor(
+      async () =>
+        expect(
+          await f.db
+            .selectFrom("hostedBrowserSessions")
+            .select("expiresAt")
+            .where("sessionId", "=", f.id)
+            .executeTakeFirst(),
+        ).toEqual({ expiresAt: extended }),
+      { timeout: 4000 },
+    );
+    expect(f.call.mock.calls.filter(([action]) => action === "end")).toHaveLength(0);
+
+    // Simulate losing the LISTEN connection: a direct delete must still be caught within 1 s.
+    listener.onDisconnected?.();
+    await f.home.settled();
+    await f.db.deleteFrom("authSessions").where("id", "=", f.id).execute();
+    clock.advanceBy(1000);
     await vi.waitFor(
       () =>
         expect(f.call).toHaveBeenCalledWith(
@@ -568,8 +739,41 @@ it("wakes an empty outbox on open and observes direct session deletion", async (
         ),
       { timeout: 4000 },
     );
+
+    // Reconnect runs a recovery pass for a deletion that happened while disconnected.
+    const secondId = createId("authSession");
+    await f.db
+      .insertInto("authSessions")
+      .values({
+        id: secondId,
+        userId: f.catalog.ownerId,
+        token: crypto.randomUUID(),
+        deviceLabel: "Second",
+        expiresAt: new Date(clock.now() + 60_000),
+        absoluteExpiresAt: new Date(clock.now() + 120_000),
+        ipAddress: null,
+        userAgent: null,
+        createdAt: new Date(clock.now()),
+        lastSeenAt: new Date(clock.now()),
+        updatedAt: new Date(clock.now()),
+      })
+      .execute();
+    await f.home.open(f.catalog.ownerId, secondId, {
+      watch: false,
+      browserId: f.catalog.browserId,
+    });
+    await f.db.deleteFrom("authSessions").where("id", "=", secondId).execute();
+    listener.onListening?.();
+    await vi.waitFor(
+      () =>
+        expect(f.call).toHaveBeenCalledWith(
+          "end",
+          { deviceSessionId: secondId },
+          expect.any(AbortSignal),
+        ),
+      { timeout: 4000 },
+    );
   } finally {
-    scheduled.mockRestore();
     await f.close();
   }
 });
