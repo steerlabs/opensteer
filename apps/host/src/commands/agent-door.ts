@@ -38,6 +38,7 @@ export const agentAutomationTypes: ReadonlySet<CommandType> = new Set([
   "trigger.create",
   "trigger.update",
   "trigger.status.set",
+  "trigger.reschedule",
   "trigger.run",
   "trigger.cancel",
   "trigger.secrets.set",

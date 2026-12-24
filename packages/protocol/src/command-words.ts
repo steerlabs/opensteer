@@ -194,6 +194,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "trigger.create": "Create an automation",
   "trigger.update": "Change an automation",
   "trigger.status.set": "Pause, resume or archive an automation",
+  "trigger.reschedule": "Reschedule the next automation run",
   "trigger.run": "Run an automation now",
   "trigger.cancel": "Cancel an automation's pending runs",
   "trigger.secrets.set": "Change an automation's secrets",
@@ -225,6 +226,7 @@ const familyEditors: { readonly [F in CommandFamily]: CommandEditor } = {
 };
 /** Commands no existing screen performs: the person confirms them on a plain card. */
 const noEditor = new Set<CommandType>([
+  "trigger.reschedule",
   "browser.pool.restart",
   "connection.remove",
   "session.revoke",
@@ -332,6 +334,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Replace: "replaced",
   Restart: "restarted",
   Resume: "resumed",
+  Reschedule: "rescheduled",
   Run: "ran",
   Save: "saved",
   Send: "sent",
@@ -583,6 +586,7 @@ export function commandGives(
         : null;
     case "trigger.create":
     case "trigger.update":
+    case "trigger.reschedule":
     case "trigger.run": {
       // Only a face that puts a program on the computer (its script, or when it runs).
       if (!shape.lineage || !place) return null;

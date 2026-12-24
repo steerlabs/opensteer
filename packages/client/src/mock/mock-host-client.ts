@@ -3965,6 +3965,13 @@ async function executeMockCommand(
           type: command.type,
         }),
       );
+    case "trigger.reschedule":
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          trigger: client.rescheduleTrigger(command.triggerId, command.nextFireAt),
+          type: command.type,
+        }),
+      );
     case "trigger.run":
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({
@@ -11095,6 +11102,28 @@ class MockHostState {
     });
     this.triggersChanged();
     return { revision, trigger };
+  }
+
+  rescheduleTrigger(triggerId: string, nextFireAt: string): Trigger {
+    const record = this.getTrigger(triggerId);
+    const { source } = record.revision;
+    if (
+      record.trigger.status !== "active" ||
+      source.kind !== "schedule" ||
+      source.schedule.kind !== "cron"
+    )
+      throw mockConflict("Only active cron schedule automations can reschedule their next run");
+    const now = this.now();
+    if (Date.parse(nextFireAt) <= now.getTime())
+      throw mockConflict("Next fire time must be in the future");
+    const trigger = TriggerSchema.parse({
+      ...record.trigger,
+      nextFireAt,
+      updatedAt: now.toISOString(),
+    });
+    this.triggers.set(triggerId, { ...record, trigger });
+    this.triggersChanged();
+    return trigger;
   }
 
   setTriggerStatus(triggerId: string, status: Trigger["status"]): Trigger {

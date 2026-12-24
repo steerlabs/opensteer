@@ -1541,6 +1541,16 @@ export default defineApp({}, { tools: router({ tick }),
       control("trigger.status.set (archive)", "archive", "trigger.status.set", {
         status: "archived",
       }),
+      {
+        ...control("trigger.reschedule", "reschedule", "trigger.reschedule", {
+          nextFireAt: "2040-01-02T08:30:00.000Z",
+        }),
+        args: async (c) => ({
+          automationId: (await automationFor("trigger.reschedule", c)).id,
+          action: "reschedule",
+          nextFireAt: "2040-01-02T08:30:00.000Z",
+        }),
+      },
       control("trigger.run", "run_now", "trigger.run"),
       control("trigger.cancel", "cancel_pending", "trigger.cancel"),
     );
@@ -2056,6 +2066,8 @@ export default defineApp({}, { tools: router({ tick }),
           const { triggerId, ...input } = rest;
           return { type: "trigger.update", triggerId, input };
         }
+        case "set_next_fire":
+          return { type: "trigger.reschedule", ...rest };
         case "set_status":
           return { type: "trigger.status.set", ...rest };
         case "run":

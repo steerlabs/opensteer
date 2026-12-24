@@ -1833,6 +1833,15 @@ export const commandTable: CommandTable = {
     governs: (c) => resource("automation", c.triggerId),
     effect: "database",
   },
+  "trigger.reschedule": {
+    family: "automations",
+    scope: "task",
+    // Moving the next firing can start work sooner. Use the same lineage rule as resume.
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["automation"],
+    governs: (c) => resource("automation", c.triggerId),
+    effect: "database",
+  },
   "trigger.run": {
     family: "automations",
     scope: "task",

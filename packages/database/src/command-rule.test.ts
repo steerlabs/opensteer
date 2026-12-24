@@ -391,6 +391,7 @@ describe("the command rule, generated from the table", () => {
       }).answer;
     const script = { interpreter: null, text: "console.log('x')" };
     for (const command of [
+      { type: "trigger.reschedule", triggerId: "trg_1", nextFireAt: "2040-01-02T08:30:00.000Z" },
       { type: "trigger.status.set", triggerId: "trg_1", status: "active" },
       { type: "trigger.create", input: { anchorThreadId: "thr_1", name: "n", script } },
       { type: "thread.inputQueue.resume", threadId: "thr_1" },

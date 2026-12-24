@@ -4278,6 +4278,29 @@
       }
     },
     {
+      "type": "trigger.reschedule",
+      "family": "automations",
+      "governs": "next cron firing ← `triggerId`,`nextFireAt`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Same lineage and task access as resuming an automation. Only an active cron schedule can move its next firing.",
+      "effect": {
+        "where": "database",
+        "why": "trigger-store.ts:1121 changes the next firing and wakes the scheduler in one transaction",
+        "ongoing": true
+      }
+    },
+    {
       "type": "trigger.run",
       "family": "automations",
       "governs": "run now ← `triggerId`",

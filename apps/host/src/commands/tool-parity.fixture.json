@@ -237,6 +237,13 @@
     "selected-covering": "refused:not_offered",
     "selected-not": "refused:not_offered"
   },
+  "trigger.reschedule": {
+    "own-full": "allowed",
+    "own-supervised": "allowed",
+    "everything": "refused:not_offered",
+    "selected-covering": "refused:not_offered",
+    "selected-not": "refused:not_offered"
+  },
   "trigger.run": {
     "own-full": "allowed",
     "own-supervised": "asked",

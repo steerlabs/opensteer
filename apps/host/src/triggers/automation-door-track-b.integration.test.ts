@@ -442,6 +442,28 @@ describeStore("Track B: automation commands through the one door (brief section 
       requestId: expect.any(String),
     });
 
+    const nextFireAt = "2040-01-02T08:30:00.000Z";
+    const readClock = async () =>
+      database
+        .selectFrom("triggers")
+        .select(["nextFireAt", "originConnectionId", "status"])
+        .where("id", "=", ownCreated.trigger.id)
+        .executeTakeFirstOrThrow();
+    const before = await readClock();
+    const change = await handlers.write({
+      caller: runCaller,
+      input: { automationId: ownCreated.trigger.id, action: "reschedule", nextFireAt },
+      operationKey: "t1-own-on-conn-reschedule",
+    });
+    expect(change).toMatchObject({ status: "pending", requestId: expect.any(String) });
+    const { requestId } = change as { requestId: RequestId };
+    expect((await store.requests.get(requestId))?.command?.gives).toBe(
+      "Its script runs on your Mac, as you.",
+    );
+    expect(await readClock()).toEqual(before);
+    expect((await approveRequest(requestId)).status).toBe("done");
+    expect(await readClock()).toEqual({ ...before, nextFireAt: new Date(nextFireAt) });
+
     // 3. Everything connection targeting the person's task (outside its lineage) -> asks the person!
     const foreignAsk = await handlers.write({
       caller: everything.caller,

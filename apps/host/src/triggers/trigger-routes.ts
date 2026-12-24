@@ -142,6 +142,15 @@ export async function handleTriggerCommand(
         ),
         type: command.type,
       };
+    case "trigger.reschedule":
+      return {
+        trigger: await triggers.setNextFire(
+          ownerId,
+          { triggerId: command.triggerId, nextFireAt: command.nextFireAt },
+          null,
+        ),
+        type: command.type,
+      };
     case "trigger.run":
       return {
         occurrence: await triggers.run(
