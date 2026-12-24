@@ -5456,9 +5456,49 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
-  it.each(["move", "wheel", "drag", "up", "down"])(
-    "releases a pending %s only when its frame leaves",
-    async (action) => {
+  async function attachInputAgent(controller: BrowserController, source: string) {
+    const attachment = randomUUID();
+    const budget = { maxBytes: 4096, maxDepth: 8, maxEntries: 64 };
+    const agent = (
+      requestId: string,
+      command: Extract<BrowserClientMessage, { type: "cdp.command" }>["command"],
+    ) =>
+      controller.handle({
+        type: "cdp.command",
+        requestId,
+        scriptAttachmentId: attachment,
+        command,
+        ...(source === "budgeted agent" ? { replyBudget: budget } : {}),
+      });
+    let channel = "";
+    if (source !== "viewer") {
+      const targetId = await page.targetId();
+      cdpRouter.openScriptAttachment(
+        validClaims().sessionId,
+        attachment,
+        targetId,
+        budget,
+        () => {},
+      );
+      const attachId = randomUUID();
+      await agent(attachId, { method: "Target.attachToTarget", parameters: { targetId } });
+      const response = sink.messages.find(
+        (m) => m.type === "cdp.result" && m.requestId === attachId,
+      );
+      if (response?.type !== "cdp.result" || typeof response.result.sessionId !== "string")
+        throw new Error("Missing agent channel.");
+      channel = response.result.sessionId;
+    }
+    return { agent, channel };
+  }
+
+  it.each(
+    ["move", "wheel", "drag", "up", "down"].flatMap((action) =>
+      ["viewer", "budgeted agent"].map((source) => ({ action, source })),
+    ),
+  )(
+    "releases a pending $action only when its frame leaves ($source)",
+    async ({ action, source }) => {
       const controller = createController(
         undefined,
         {},
@@ -5483,7 +5523,21 @@ describe("BrowserController", () => {
           action: "down" as const,
           button: "left" as const,
         };
-        if (action === "drag" || action === "up") await controller.handle(down);
+        const { agent, channel } = await attachInputAgent(controller, source);
+        const mouse = (id: string, type: string) =>
+          agent(id, {
+            method: "Input.dispatchMouseEvent",
+            sessionId: channel,
+            parameters: {
+              type,
+              x: action === "drag" && type === "mouseMoved" ? 900 : 128,
+              y: 72,
+              button: type === "mousePressed" || type === "mouseReleased" ? "left" : "none",
+              ...(type === "mouseWheel" ? { deltaX: 0, deltaY: 25 } : {}),
+            },
+          });
+        if (action === "drag" || action === "up")
+          await (channel ? mouse(randomUUID(), "mousePressed") : controller.handle(down));
         const box = vi.fn((p: Record<string, unknown> | undefined) => ({
           backendNodeId: p?.frameId === "other" ? 1 : 2,
         }));
@@ -5497,19 +5551,32 @@ describe("BrowserController", () => {
           },
         }));
         cdp.responses.set("Input.dispatchMouseEvent", () => reply.promise);
-        const pending = controller.handle(
-          action === "wheel"
-            ? { ...base, type: "input.wheel", deltaX: 0, deltaY: 25 }
-            : action === "down" || action === "up"
-              ? { ...down, action }
-              : {
-                  ...base,
-                  type: "input.pointer",
-                  action: "move",
-                  button: "none",
-                  x: action === "drag" ? 0.7 : base.x,
-                },
-        );
+        const id = randomUUID();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const pending = channel
+          ? mouse(
+              id,
+              action === "wheel"
+                ? "mouseWheel"
+                : action === "down"
+                  ? "mousePressed"
+                  : action === "up"
+                    ? "mouseReleased"
+                    : "mouseMoved",
+            )
+          : controller.handle(
+              action === "wheel"
+                ? { ...base, type: "input.wheel", deltaX: 0, deltaY: 25 }
+                : action === "down" || action === "up"
+                  ? { ...down, action }
+                  : {
+                      ...base,
+                      type: "input.pointer",
+                      action: "move",
+                      button: "none",
+                      x: action === "drag" ? 0.7 : base.x,
+                    },
+            );
         await flushMicrotasks();
         expect(box).not.toHaveBeenCalled();
         let ended = false;
@@ -5523,14 +5590,27 @@ describe("BrowserController", () => {
         expect(ended).toBe(false);
         navigate("child");
         await flushMicrotasks();
+        if (channel) {
+          expect(ended).toBe(false);
+          await vi.advanceTimersByTimeAsync(1000);
+        }
         expect(ended).toBe(true);
         expect(sink.messages.filter((m) => m.type === "browser.error")).toEqual([]);
+        if (channel) {
+          const answer = sink.messages.find((m) => m.type === "cdp.error" && m.requestId === id);
+          if (answer?.type !== "cdp.error") throw new Error("Missing unknown mouse outcome.");
+          expect(answer.error.unsent).toBeUndefined();
+          expect(answer.error.retryable).toBe(false);
+        }
         reply.resolve({});
-        await controller.handle({
-          type: "input.cancel",
-          surfaceId: base.surfaceId,
-          producerId: base.producerId,
-        });
+        if (channel)
+          await agent(randomUUID(), { method: browserHostMethods.closeScriptAttachment });
+        else
+          await controller.handle({
+            type: "input.cancel",
+            surfaceId: base.surfaceId,
+            producerId: base.producerId,
+          });
         if (action === "up")
           expect(
             commandsNamed("Input.dispatchMouseEvent", page).filter(
@@ -5538,6 +5618,7 @@ describe("BrowserController", () => {
             ),
           ).toHaveLength(1);
       } finally {
+        vi.useRealTimers();
         reply.resolve({});
         await controller.close();
         await ledger.close();
@@ -5545,9 +5626,13 @@ describe("BrowserController", () => {
     },
   );
 
-  it.each(["main", "navigate", "detach", "cleared", "button", "removed", "unknown", "committed"])(
-    "unblocks input when the focused frame leaves during keyUp (%s)",
-    async (end) => {
+  it.each(
+    ["main", "navigate", "detach", "cleared", "button", "removed", "unknown", "committed"].flatMap(
+      (end) => ["viewer", "agent", "budgeted agent"].map((source) => ({ end, source })),
+    ),
+  )(
+    "unblocks input when the focused frame leaves during keyUp ($end, $source)",
+    async ({ end, source }) => {
       const controller = createController(
         undefined,
         {},
@@ -5630,7 +5715,21 @@ describe("BrowserController", () => {
           modifiers: [],
           producerId: randomUUID(),
         };
-        await controller.handle({ ...key, action: "down" });
+        const { agent, channel } = await attachInputAgent(controller, source);
+        const upId = randomUUID();
+        const enter = (action: "up" | "down") =>
+          source === "viewer"
+            ? controller.handle({ ...key, action })
+            : agent(action === "up" ? upId : randomUUID(), {
+                method: "Input.dispatchKeyEvent",
+                sessionId: channel,
+                parameters: {
+                  type: action === "down" ? "keyDown" : "keyUp",
+                  key: "Enter",
+                  code: "Enter",
+                },
+              });
+        await enter("down");
         const sent: unknown[] = [];
         cdp.responses.set(
           "Input.dispatchKeyEvent",
@@ -5644,7 +5743,8 @@ describe("BrowserController", () => {
           emit("Runtime.executionContextsCleared", {});
           emit("Page.frameNavigated", { frame: { id: frameId } });
         }
-        const up = controller.handle({ ...key, action: "up" });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const up = enter("up");
         const next = () => controller.handle({ ...key, action: "down", key: "x", code: "KeyX" });
         const queued = end === "main" ? undefined : next();
         await flushMicrotasks();
@@ -5672,6 +5772,41 @@ describe("BrowserController", () => {
         const following = queued ?? next();
         await flushMicrotasks();
         expect([...sent]).toEqual(["Enter", "x"]);
+        if (channel) {
+          const replies = () =>
+            sink.messages.filter(
+              (m) => (m.type === "cdp.error" || m.type === "cdp.result") && m.requestId === upId,
+            );
+          expect(replies()).toEqual([]);
+          if (end === "main") {
+            await vi.advanceTimersByTimeAsync(50);
+            reply.resolve({});
+            await flushMicrotasks();
+            expect(replies()).toMatchObject([{ type: "cdp.result", result: {} }]);
+          } else {
+            await vi.advanceTimersByTimeAsync(999);
+            expect(replies()).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            const answer = sink.messages.find(
+              (m) => m.type === "cdp.error" && m.requestId === upId,
+            );
+            if (answer?.type !== "cdp.error") throw new Error("Missing unknown key outcome.");
+            expect(answer.error).toMatchObject({
+              retryable: false,
+              message: "The page went on before the browser confirmed the key.",
+            });
+            expect(answer.error.unsent).toBeUndefined();
+          }
+          // Closing the physical channel waits for all its work, even after a logical detach.
+          const before = cdp.detachCount;
+          const closed = agent(randomUUID(), {
+            method: "Target.detachFromTarget",
+            parameters: { sessionId: channel },
+          }).then(() => agent(randomUUID(), { method: browserHostMethods.closeScriptAttachment }));
+          await flushMicrotasks();
+          expect(cdp.detachCount).toBe(before + 1);
+          await closed;
+        }
         await up;
         let finished = false;
         void following.then(() => {
@@ -5712,6 +5847,7 @@ describe("BrowserController", () => {
         });
         expect(sent).toEqual(["Enter", "x", "x"]);
       } finally {
+        vi.useRealTimers();
         reply.resolve({});
         nextReply.resolve({});
         await controller.close();

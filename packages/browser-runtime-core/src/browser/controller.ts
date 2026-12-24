@@ -705,6 +705,7 @@ export class BrowserController {
   >();
   private readonly keyOwners = new Map<BrowserSurfaceId, string>();
   private readonly lanes = new Map<BrowserSurfaceId, BrowserInputLane>();
+  private readonly departedInputReplies = new WeakMap<BrowserClientMessage, Promise<void>>();
   private readonly scriptCommands = new Map<
     string,
     {
@@ -1498,12 +1499,16 @@ export class BrowserController {
         message.type === "input.wheel" || message.type === "input.key"
           ? this.cursorHints.get(surfaceId)?.hints.pause()
           : undefined;
-      return this.inputLane(surfaceId)
+      const dispatched = this.inputLane(surfaceId)
         .enqueue(message, cleanup)
         .finally(() => {
           resumeCursor?.();
           if (release && reservation) this.cleanupReservations.delete(reservation);
         });
+      // Finish the lane and release reservation before waiting for a late agent reply.
+      return isCdpRequest(message)
+        ? dispatched.then(() => this.departedInputReplies.get(message))
+        : dispatched;
     }
     const queue = isCdpRequest(message) ? this.agentCommands : this.viewerCommands;
     if (queue.pending >= this.maxPendingCommands && isCdpRequest(message) && message.replyBudget)
@@ -3920,6 +3925,36 @@ export class BrowserController {
     }
   }
 
+  // A normal navigation can beat the acknowledgement by a few milliseconds.
+  // Only this request waits for it, never the input lane or the physical channel.
+  private async answerDepartedInput(
+    message: Extract<BrowserClientMessage, { type: "cdp.command" }>,
+    reply: Promise<unknown>,
+  ): Promise<void> {
+    const requestId = message.requestId;
+    try {
+      const result = await withTimeout(reply, 1000, {
+        timeoutError: () => new Error("Input acknowledgement did not arrive."),
+      });
+      // Both dispatch methods have an empty result. Never forward arbitrary late data.
+      if (z.strictObject({}).safeParse(result).success) {
+        this.cdpRouter.admitPageResult({}, message.replyBudget);
+        return this.send({ type: "cdp.result", requestId, result: {} });
+      }
+    } catch {
+      // The document left after dispatch. A lost channel cannot prove a refusal.
+    }
+    const input = message.command.method === "Input.dispatchKeyEvent" ? "key" : "pointer event";
+    await this.send({
+      type: "cdp.error",
+      requestId,
+      error: new BrowserRuntimeError(
+        "conflict",
+        `The page went on before the browser confirmed the ${input}.`,
+      ).toProtocolError(),
+    });
+  }
+
   private async dispatchAgentCommandInScope(
     message: Extract<BrowserClientMessage, { type: "cdp.command" }>,
   ): Promise<void> {
@@ -3941,8 +3976,32 @@ export class BrowserController {
         inputSurface,
         requested.method === "Input.insertText" || typeof requested.parameters?.text === "string",
       );
+    const observer = inputSurface ? this.observers.get(inputSurface)?.observer : undefined;
+    const dispatchInput = async (send: () => Promise<unknown>) => {
+      if (!observer || !inputSurface) return send();
+      const { x, y, type } = requested.parameters ?? {};
+      const press = type === "mouseWheel" ? undefined : this.liveGesture(inputSurface)?.press;
+      const point =
+        requested.method === "Input.dispatchMouseEvent" &&
+        typeof x === "number" &&
+        typeof y === "number"
+          ? (press ?? { x, y })
+          : undefined;
+      let reply: Promise<unknown> | undefined;
+      try {
+        return await observer.dispatchInput(() => (reply = send()), point);
+      } catch (error) {
+        if (error instanceof InputDocumentLeft && reply)
+          this.departedInputReplies.set(message, this.answerDepartedInput(message, reply));
+        throw error;
+      }
+    };
     const command: CdpCommand = {
       method: requested.method,
+      ...(requested.method === "Input.dispatchKeyEvent" ||
+      requested.method === "Input.dispatchMouseEvent"
+        ? { dispatchInput }
+        : {}),
       ...(message.replyBudget ? { replyBudget: message.replyBudget } : {}),
       ...(message.scriptAttachmentId ? { scriptAttachmentId: message.scriptAttachmentId } : {}),
       ...(message.connection ? { connection: true as const } : {}),
@@ -4043,7 +4102,8 @@ export class BrowserController {
                 ? await navigation(send)
                 : await send();
     } catch (error) {
-      settleInput(false);
+      // A release that went to the old widget must not be repeated on the new one.
+      settleInput(error instanceof InputDocumentLeft);
       throw error;
     } finally {
       script?.stop();
