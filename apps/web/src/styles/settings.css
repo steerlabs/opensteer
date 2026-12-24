@@ -624,6 +624,60 @@
 .settings-disclosure__body > div + div:not(.card__row) {
   border-top: 1px solid var(--line);
 }
+
+/* An account's own MCP servers, one row each in the shape of its models above. */
+.mcp-servers {
+  margin-inline: calc(var(--space-16) * -1);
+  padding: var(--space-6);
+  border-top: 1px solid var(--line);
+}
+.mcp-server {
+  gap: var(--space-10);
+  min-height: 40px;
+  padding-block: 0;
+  padding-inline-end: var(--space-8);
+}
+.mcp-server .ai-model__body {
+  align-items: baseline;
+  /* Shows only where a long reason takes a line of its own. */
+  padding-block: var(--space-6);
+}
+.mcp-server .intg-icon {
+  --intg-icon-size: 22px;
+  border-radius: var(--radius-xs);
+  font-size: 9px;
+}
+.mcp-server .ai-model__name {
+  white-space: nowrap;
+}
+.mcp-server .ai-model__note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mcp-server.is-off .ai-model__name {
+  color: var(--muted);
+}
+.mcp-server .settings-switch-target {
+  min-width: 0;
+  min-height: 40px;
+}
+.mcp-server .btn {
+  flex: none;
+}
+.mcp-servers__note {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.mcp-servers__failure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-8) var(--space-10);
+}
 .settings-website {
   display: inline-flex;
   gap: var(--space-6);

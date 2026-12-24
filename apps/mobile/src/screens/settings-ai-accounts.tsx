@@ -16,6 +16,7 @@ import {
   engineUpdateRequest,
   formatCatalogCheckedAge,
   mutationIdempotencyKey,
+  offersMcpServers,
   splitLegacyModels,
   unwrapRpcResult,
   type AiEngineAction,
@@ -51,6 +52,7 @@ import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.
 import { AppText, Field, PrimaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { AccentField } from "./add-account-form.js";
+import { McpServersSheet } from "./mcp-servers-sheet.js";
 import type {
   AiAccountRow,
   AiAccountsForm,
@@ -61,7 +63,7 @@ import { useAccountSignIn } from "./use-account-sign-in.js";
 
 /** Everything an account's row offers, with the words the web has for each. */
 export interface AccountAction {
-  readonly id: Exclude<AiEngineAction["id"], "models"> | "extra-models";
+  readonly id: Exclude<AiEngineAction["id"], "models"> | "extra-models" | "mcp-servers";
   readonly label: string;
 }
 
@@ -341,6 +343,10 @@ export function useAiAccounts(
   } | null>(null);
   const [editing, setEditing] = useState<HarnessSummary | null>(null);
   const [addingModels, setAddingModels] = useState<HarnessSummary | null>(null);
+  const [listingServers, setListingServers] = useState<{
+    readonly account: HarnessSummary;
+    readonly engineName: string;
+  } | null>(null);
   const signIn = useAccountSignIn(
     host,
     (outcome) => {
@@ -738,6 +744,9 @@ export function useAiAccounts(
       case "extra-models":
         setAddingModels(account.profile);
         return;
+      case "mcp-servers":
+        setListingServers({ account: account.profile, engineName });
+        return;
       case "toggle-enabled":
         run(harnessInstanceId, turn, {
           enabled: !account.profile.enabled,
@@ -841,6 +850,11 @@ export function useAiAccounts(
               actions.menu.some(({ id }) => id === "rename")
                 ? [{ id: "extra-models" as const, label: "Other model IDs" }]
                 : []),
+              ...(environment &&
+              offersMcpServers(environment, profile) &&
+              catalog?.status === "ready"
+                ? [{ id: "mcp-servers" as const, label: "MCP servers" }]
+                : []),
             ],
             models: accountModels(profile, catalog),
             name: row.name,
@@ -920,7 +934,27 @@ export function useAiAccounts(
       },
     },
     sheet:
-      addingModels !== null ? (
+      // Signing in to a server takes the list's place, and the list is there again after it.
+      listingServers !== null && signIn.sheet === null ? (
+        <McpServersSheet
+          account={listingServers.account}
+          engineName={listingServers.engineName}
+          environment={environment ?? undefined}
+          host={host}
+          key={listingServers.account.id}
+          onClose={() => setListingServers(null)}
+          onSignIn={(server, onDone) =>
+            signIn.signIn({
+              environmentId: listingServers.account.environmentId,
+              harnessInstanceId: listingServers.account.id,
+              mcpServer: server.name,
+              onDone,
+              title: `Sign in to ${server.title}`,
+              whereLabel: computerName,
+            })
+          }
+        />
+      ) : addingModels !== null ? (
         <ExtraModelsSheet
           account={addingModels}
           host={host}

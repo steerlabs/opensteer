@@ -2169,6 +2169,7 @@ export const stoppedWorkAllowed = {
   "host.background-work.stop": true,
   "host.command": false,
   "host.discover-model-servers": true,
+  "host.mcp-servers": true,
   "host.executions.acked": true,
   "host.executions.attached": true,
   "host.executions.renewed": true,
@@ -2306,6 +2307,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   readonly #catalogResponses = new Map<Promise<void>, ReadonlySet<HarnessInstanceId>>();
   readonly #authenticationResponses = new Set<Promise<void>>();
   readonly #modelServerResponses = new Set<Promise<void>>();
+  readonly #mcpServerResponses = new Set<Promise<void>>();
   readonly #commandResponses = new Set<Promise<void>>();
   readonly #invalidatedHarnesses = new Set<HarnessInstanceId>();
   readonly #unsubscribePreparation: () => void;
@@ -2420,6 +2422,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
         return;
       case "host.discover-model-servers":
         this.#answerModelServerRequest(message);
+        return;
+      case "host.mcp-servers":
+        this.#answerMcpServerRequest(message);
         return;
       case "host.command": {
         const command = message.command;
@@ -2590,6 +2595,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
         ...this.#catalogResponses.keys(),
         ...this.#authenticationResponses,
         ...this.#modelServerResponses,
+        ...this.#mcpServerResponses,
         ...this.#voiceResponses,
       ]),
       connectionOperationStopWaitMs,
@@ -2760,6 +2766,37 @@ export class AgentsWorkSession implements RunnerWorkSession {
       .finally(() => this.#modelServerResponses.delete(response));
     this.#modelServerResponses.add(response);
     void response.catch(() => this.#options.fail("Model server response failed"));
+  }
+
+  #answerMcpServerRequest(
+    message: Extract<RunnerWorkMessage, { readonly type: "host.mcp-servers" }>,
+  ): void {
+    if (this.#mcpServerResponses.size >= maximumQueuedInboundItems) {
+      throw new Error("Runner has too many pending MCP server requests");
+    }
+    const { runtime } = this.#options.agents;
+    const answer = message.change
+      ? runtime.setMcpServer(message.harness, message.change).then(() => [])
+      : runtime.listMcpServers(message.harness);
+    const response = answer
+      .then(
+        (servers) => ({ servers: [...servers] }),
+        (error: unknown) => ({
+          error: safeErrorMessage(error).slice(0, 500) || "MCP servers could not be read",
+          servers: [],
+        }),
+      )
+      .then(async (result) => {
+        if (this.#signal.aborted) return;
+        await this.#options.sink.send({
+          ...result,
+          requestId: message.requestId,
+          type: "runner.mcp-servers",
+        });
+      })
+      .finally(() => this.#mcpServerResponses.delete(response));
+    this.#mcpServerResponses.add(response);
+    void response.catch(() => this.#options.fail("MCP server response failed"));
   }
 
   #answerAuthenticationRequest(
@@ -3411,6 +3448,14 @@ function reachOnlyWorkSession(
             type: "runner.model-servers",
           });
           return;
+        case "host.mcp-servers":
+          await sink.send({
+            error: notRunningAgents,
+            requestId: message.requestId,
+            servers: [],
+            type: "runner.mcp-servers",
+          });
+          return;
         case "host.command":
           await sink.send({
             commandId: message.command.commandId,
@@ -3524,7 +3569,7 @@ function reachOnlyWorkSession(
 function harnessAuthenticationTarget(
   request: Extract<RunnerWorkMessage, { readonly type: "host.harness-authentication" }>["request"],
 ): { readonly driverKind: HarnessId; readonly harnessInstanceId: HarnessInstanceId } {
-  return request.action === "start" || request.action === "logout" || request.action === "remove"
+  return "harness" in request
     ? { driverKind: request.harness.driverKind, harnessInstanceId: request.harness.id }
     : { driverKind: request.driverKind, harnessInstanceId: request.harnessInstanceId };
 }
@@ -3952,6 +3997,7 @@ export function runnerCapabilities(
     "execution-plane-v2",
     "filesystem",
     "model-server-discovery-v1",
+    "mcp-servers-v1",
     pluginSyncCapability,
     // Kept for 0.1.808: tells a Home this Runner runs the plugin servers it places. Removal order:
     // advertised until no supported Home gates on it (`pluginServersCapability`).

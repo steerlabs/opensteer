@@ -281,6 +281,9 @@ function rpcError(response: LightMyRequestResponse): { readonly message: string 
   return body.error;
 }
 
+type HarnessAuthenticationAction =
+  "cancel" | "logout" | "read" | "remove" | "start" | "start-mcp-server" | "submit";
+
 function injectHarnessAuthentication(
   app: FastifyInstance,
   method: "DELETE" | "GET" | "POST",
@@ -504,6 +507,7 @@ describe("Host signing keys", () => {
           "task-group-pins-v1",
           "usage-limit-recovery-v1",
           "ai-setup-v1",
+          "mcp-servers-v1",
           "restore-resume-v1",
           "message-execution-v1",
           "automation-reschedule-v1",
@@ -667,6 +671,7 @@ describe("Host signing keys", () => {
           "task-group-pins-v1",
           "usage-limit-recovery-v1",
           "ai-setup-v1",
+          "mcp-servers-v1",
           "restore-resume-v1",
           "message-execution-v1",
           "automation-reschedule-v1",
@@ -2358,7 +2363,7 @@ describe("durable harness catalogs", () => {
     /** A non-terminal Run still bound to this profile. */
     readonly activeRun?: boolean;
     readonly authenticationState?: (
-      action: "cancel" | "logout" | "read" | "remove" | "start",
+      action: HarnessAuthenticationAction,
     ) => HarnessAuthenticationState;
     /** What the engine on this work location says it can enforce. Defaults to all four. */
     readonly accessModes?: readonly ThreadAccessMode[];
@@ -2472,15 +2477,16 @@ describe("durable harness catalogs", () => {
     const inspectHarnesses = vi.fn(options.inspectHarnesses ?? refuseInspection);
     const listHarnessCatalogs = vi.fn(async () => stored);
     const manageHarnessAuthentication = vi.fn(
-      async (
-        _asked: EnvironmentId,
-        request: { readonly action: "cancel" | "logout" | "read" | "remove" | "start" },
-      ) => options.authenticationState?.(request.action) ?? { status: "not-started" as const },
+      async (_asked: EnvironmentId, request: { readonly action: HarnessAuthenticationAction }) =>
+        options.authenticationState?.(request.action) ?? { status: "not-started" as const },
     );
     const recordHarnessCatalogs = vi.fn(
       async ({ catalogs }: { readonly catalogs: readonly HarnessInstanceCatalog[] }) => catalogs,
     );
     const reconcileHarnesses = vi.fn(options.reconcileHarnesses ?? (async () => []));
+    const mcpServers = vi.fn(async (_asked: EnvironmentId, request: { change?: unknown }) =>
+      request.change ? [] : [{ name: "natural", status: "sign-in" as const, title: "natural" }],
+    );
     const dispatch = vi.fn(
       async (_command: { readonly commandId: string }, _signal: AbortSignal) => ({
         commandId: createId("command"),
@@ -2516,6 +2522,7 @@ describe("durable harness catalogs", () => {
         options.connected ? { harnessDrivers: options.harnessDrivers ?? [] } : undefined,
       takesWork: () => options.connected,
       manageHarnessAuthentication,
+      mcpServers,
       reconcileHarnesses,
     };
     const discardHarnessCatalog = vi.fn(async () => undefined);
@@ -2697,6 +2704,7 @@ describe("durable harness catalogs", () => {
       inspectHarnesses,
       listHarnessCatalogs,
       manageHarnessAuthentication,
+      mcpServers,
       reconcileHarnesses,
       removeHarnessInstance,
       recordHarnessCatalogs,
@@ -3928,6 +3936,78 @@ describe("durable harness catalogs", () => {
       expect(
         fixture.manageHarnessAuthentication.mock.calls.map(([, request]) => request.action),
       ).toEqual(["start", "read", "cancel"]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("lists, switches and signs in to an account's MCP servers without touching the account", async () => {
+    const authorizationUrl = "https://service.example/authorize?state=s";
+    const fixture = harnessCatalogServer({
+      authenticationState: (action) =>
+        action === "start-mcp-server"
+          ? {
+              challenge: {
+                authorizationUrl,
+                inputPrompt: "Paste the address",
+                kind: "browser-code",
+              },
+              status: "pending",
+            }
+          : { status: "ready" },
+      // An account whose own sign-in needs nothing, and offers no way to do it here.
+      catalog: { ...readyCatalog, setupMethods: [] },
+      connected: true,
+      environmentKind: "main",
+    });
+    const app = await fixture.server;
+    const account = { environmentId, harnessInstanceId };
+    const harness = expect.objectContaining({ id: harnessInstanceId });
+    const command = (input: Record<string, unknown>) =>
+      injectRpcRequest(app, "commands.dispatch", {
+        ...account,
+        idempotencyKey: createId("command"),
+        ...input,
+      });
+    try {
+      const listed = await injectRpcRequest(app, "harness.mcpServers.list", account);
+      expect(rpcData(listed)).toEqual({
+        servers: [{ name: "natural", status: "sign-in", title: "natural" }],
+      });
+      expect(fixture.mcpServers).toHaveBeenLastCalledWith(
+        environmentId,
+        { harness },
+        expect.any(AbortSignal),
+      );
+
+      const switched = await command({
+        enabled: false,
+        mcpServer: "natural",
+        type: "harness.mcpServer.set",
+      });
+      expect(rpcData(switched)).toEqual({ enabled: false, type: "harness.mcpServer.set" });
+      expect(fixture.mcpServers).toHaveBeenLastCalledWith(
+        environmentId,
+        { change: { enabled: false, name: "natural" }, harness },
+        expect.any(AbortSignal),
+      );
+
+      const started = await command({ mcpServer: "natural", type: "harness.mcpServer.signIn" });
+      expect(rpcData(started)).toMatchObject({
+        authentication: { challenge: { authorizationUrl }, status: "pending" },
+        type: "harness.mcpServer.signIn",
+      });
+      const submitted = await command({
+        type: "harness.authentication.submit",
+        value: "http://localhost:4100/callback?code=1&state=s",
+      });
+      expect(rpcData(submitted)).toMatchObject({ authentication: { status: "ready" } });
+      expect(
+        fixture.manageHarnessAuthentication.mock.calls.map(([, request]) => request.action),
+      ).toEqual(["start-mcp-server", "submit"]);
+      // The account's models are neither forgotten nor read again.
+      expect(fixture.reconcileHarnesses).not.toHaveBeenCalled();
+      expect(fixture.discardHarnessCatalog).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }

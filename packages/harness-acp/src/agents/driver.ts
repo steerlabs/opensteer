@@ -25,6 +25,7 @@ import {
   type HarnessDriverCreateContext,
   type HarnessInspectionContext,
   type HarnessInspectionResult,
+  type HarnessMcpServers,
   type HarnessPreparationContext,
   type HarnessProcessLaunch,
   type HarnessProviderState,
@@ -36,6 +37,7 @@ import { AcpHarnessAdapter } from "../adapter.js";
 import type { AgentIntegration } from "./models.js";
 import { agentHooks, agentPolicy, integrationFromExecutable } from "./compatibility.js";
 import { fxCatalog, fxLaunch } from "./fx.js";
+import { listFxMcpServers, signInToFxMcpServer } from "./fx-mcp-servers.js";
 import type { AcpProtocolVersion } from "../types.js";
 import { KiroSession, kiroCatalog } from "./kiro.js";
 import {
@@ -147,6 +149,7 @@ export class AcpAgentDriver implements HarnessDriver {
   readonly accessModes: readonly ThreadAccessMode[];
   readonly environmentVariables: readonly string[];
   readonly probeAccessModes?: NonNullable<HarnessDriver["probeAccessModes"]>;
+  readonly mcpServers?: HarnessMcpServers;
   readonly capabilities = {
     approvals: true,
     attachments: true,
@@ -225,6 +228,19 @@ export class AcpAgentDriver implements HarnessDriver {
               },
             ];
     this.environmentVariables = harnessCatalogEntry(this.kind)?.userEnvironmentVariables ?? [];
+    if (options.kind === "fx") {
+      const launch = ({ environment, workingDirectory }: HarnessInspectionContext) => ({
+        args: [],
+        cwd: workingDirectory,
+        environment,
+        executable: options.executable,
+      });
+      this.mcpServers = {
+        list: (context) => listFxMcpServers(launch(context), context.signal),
+        signIn: (context, name) => signInToFxMcpServer(launch(context), name, context.signal),
+        stateKinds: ["ambient"],
+      };
+    }
     this.accessModes =
       options.kind === "fx" ? ["approval-required", "auto"] : ["approval-required", "full-access"];
     if (options.kind === "fx") {

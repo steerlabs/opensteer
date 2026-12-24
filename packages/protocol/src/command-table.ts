@@ -808,6 +808,21 @@ export const commandTable: CommandTable = {
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
   },
+  // Both act on the list the person has open: an agent has no list to name a server from.
+  "harness.mcpServer.signIn": {
+    family: "engines",
+    scope: "home",
+    faces: one("secret", { personOnly: true }),
+    governsKinds: ["engine"],
+    governs: (c) => resource("engine", c.harnessInstanceId),
+  },
+  "harness.mcpServer.set": {
+    family: "engines",
+    scope: "home",
+    faces: [personView],
+    governsKinds: ["engine"],
+    governs: (c) => resource("engine", c.harnessInstanceId),
+  },
   "harness.authentication.submit": {
     family: "engines",
     scope: "home",

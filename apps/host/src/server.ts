@@ -2085,6 +2085,15 @@ export async function createHostServer(
       );
       return rpcSuccess({ servers: [...servers] });
     },
+    "harness.mcpServers.list": async (input, context) => {
+      const target = await admitHarnessAuthentication(requireRpcSession(context).user.id, input);
+      const servers = await dependencies.runners.mcpServers(
+        target.environment.id,
+        { harness: target.harness },
+        context.signal,
+      );
+      return rpcSuccess({ servers: [...servers] });
+    },
     "machine.access.history": async (input, context) => {
       const session = requireRpcSession(context);
       await requireMachineAccessManagement(
@@ -2345,6 +2354,7 @@ export async function createHostServer(
     | "automaticModels.get"
     | "harness.catalog.refresh"
     | "harness.modelServers.discover"
+    | "harness.mcpServers.list"
     | "voice.open"
     | "voice.start"
     | "voice.renew"
@@ -3320,18 +3330,50 @@ export async function createHostServer(
         }
         return { ...envelope, type: command.type };
       }
+      case "harness.mcpServer.signIn": {
+        const target = await admitHarnessAuthentication(userId, {
+          environmentId: command.environmentId,
+          harnessInstanceId: command.harnessInstanceId,
+        });
+        const envelope = await harnessAuthenticationCoordinator.ensure(
+          target,
+          AbortSignal.timeout(30_000),
+          { mcpServer: command.mcpServer },
+        );
+        return { ...envelope, type: command.type };
+      }
+      case "harness.mcpServer.set": {
+        const target = await admitHarnessAuthentication(userId, {
+          environmentId: command.environmentId,
+          harnessInstanceId: command.harnessInstanceId,
+        });
+        await dependencies.runners.mcpServers(
+          target.environment.id,
+          {
+            change: { enabled: command.enabled, name: command.mcpServer },
+            harness: target.harness,
+          },
+          AbortSignal.timeout(45_000),
+        );
+        return { enabled: command.enabled, type: command.type };
+      }
       case "harness.authentication.submit": {
         const target = await admitHarnessAuthentication(userId, {
           environmentId: command.environmentId,
           harnessInstanceId: command.harnessInstanceId,
         });
-        await assertSetupMethodAvailable(dependencies.store, target, {});
+        const mcpServer = harnessAuthenticationCoordinator.signingInTo(
+          target.environment.id,
+          target.harness.id,
+        );
+        if (!mcpServer) await assertSetupMethodAvailable(dependencies.store, target, {});
         const envelope = await harnessAuthenticationCoordinator.submit(
           target,
           command.value,
           AbortSignal.timeout(30_000),
         );
         if (
+          !mcpServer &&
           envelope.authentication.status === "ready" &&
           dependencies.personalTelemetry?.markHarnessLinked(target.harness.id)
         ) {
@@ -4324,6 +4366,7 @@ export function advertisedCapabilities(
     "task-group-pins-v1",
     "usage-limit-recovery-v1",
     "ai-setup-v1",
+    "mcp-servers-v1",
     "restore-resume-v1",
     "message-execution-v1",
     "automation-reschedule-v1",

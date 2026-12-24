@@ -57,6 +57,7 @@ import {
   type OpencodeCompatibleModelDefinition,
   type OpencodePermissionRule,
 } from "./configuration.js";
+import { leaveOutOpencodeMcpServers } from "./mcp-servers.js";
 import {
   migrateOpencodeAuthFile,
   opencodeCacheHome,
@@ -497,7 +498,18 @@ export class OpencodeHarnessSession implements HarnessSession {
     while (true) {
       const entries = await bounded.mcp();
       const entry = entries.find((candidate) => candidate.name === serverName);
-      if (!entry || entry.status.status !== "pending") return;
+      if (!entry || entry.status.status !== "pending") {
+        // This server was already running when the person signed in to one of theirs.
+        await Promise.allSettled(
+          entries
+            .filter(
+              ({ name, status }) =>
+                status.status === "needs_auth" && this.#owner.mcpServersSignedIn.has(name),
+            )
+            .map(({ name }) => bounded.connectMcp(name)),
+        );
+        return;
+      }
       await delay(100, undefined, { signal: deadline });
     }
   }
@@ -2105,11 +2117,14 @@ export class OpencodeHarnessSession implements HarnessSession {
   }
 
   #rules(): OpencodePermissionRule[] {
-    return opencodeAccessModeConfiguration(
-      this.context.accessMode,
-      opencodeOpensteerToolIds(this.context.agentTools.tools, this.#mcpServerName),
-      this.#mcpServerName,
-    );
+    return [
+      ...opencodeAccessModeConfiguration(
+        this.context.accessMode,
+        opencodeOpensteerToolIds(this.context.agentTools.tools, this.#mcpServerName),
+        this.#mcpServerName,
+      ),
+      ...leaveOutOpencodeMcpServers(this.context.mcpServersOff),
+    ];
   }
 
   #api(): OpencodeApi {

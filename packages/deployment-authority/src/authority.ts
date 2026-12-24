@@ -274,6 +274,8 @@ export const HostCapabilitySchema = z.enum([
    */
   "usage-limit-recovery-v1",
   "ai-setup-v1",
+  /** `harness.mcpServers.list`, `harness.mcpServer.signIn` and `harness.mcpServer.set`. */
+  "mcp-servers-v1",
   "restore-resume-v1",
   /**
    * One message starts a task (`thread.start`) or goes on in one, with the AI picked for it

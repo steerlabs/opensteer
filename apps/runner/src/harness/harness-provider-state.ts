@@ -64,7 +64,7 @@ export async function prepareHarnessProviderState(
   options: HarnessProviderStateOptions,
 ): Promise<PreparedHarnessProviderState> {
   const root = resolve(options.stateDirectory);
-  const directory = profileDirectory(root, definition.id);
+  const directory = harnessProfileDirectory(root, definition.id);
   const providerHomeDirectory =
     definition.stateKind === "isolated" ? join(directory, "provider-home") : undefined;
 
@@ -140,7 +140,7 @@ export async function existingIsolatedHarnessProviderState(
     throw new Error("Only isolated harness profiles own removable provider state");
   }
   const root = resolve(options.stateDirectory);
-  const directory = profileDirectory(root, definition.id);
+  const directory = harnessProfileDirectory(root, definition.id);
   try {
     await stat(directory);
   } catch (error) {
@@ -175,7 +175,7 @@ export async function removeHarnessProviderState(
   options: Pick<HarnessProviderStateOptions, "stateDirectory" | "storeScope">,
 ): Promise<void> {
   const root = resolve(options.stateDirectory);
-  const directory = profileDirectory(root, definition.id);
+  const directory = harnessProfileDirectory(root, definition.id);
   await rm(directory, { force: true, recursive: true });
   // A driver-shared store outlives every profile that ever linked into it; only
   // a store this profile alone owned may be deleted with it.
@@ -252,7 +252,8 @@ function ambientStoreDirectory(
   return join(home && isAbsolute(home) ? home : homedir(), ambientHome.relativeHomePath);
 }
 
-function profileDirectory(stateDirectory: string, instanceId: string): string {
+/** What Opensteer keeps for one account on this computer, whichever home its engine uses. */
+export function harnessProfileDirectory(stateDirectory: string, instanceId: string): string {
   return join(stateDirectory, "harness-profiles", instanceId);
 }
 

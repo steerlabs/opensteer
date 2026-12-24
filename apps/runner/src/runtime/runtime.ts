@@ -141,6 +141,7 @@ import {
   type HarnessInstallState,
   type HarnessInstallation,
   type HarnessInstanceCatalog,
+  type McpServer,
   type ModelServer,
   type RunnerHarnessDriver,
   type RunnerCommand,
@@ -215,10 +216,16 @@ import {
 } from "../shell/machine-access-setup.js";
 import {
   existingIsolatedHarnessProviderState,
+  harnessProfileDirectory,
   prepareHarnessProviderState,
   removeHarnessProviderState,
   type HarnessProviderStateOptions,
 } from "../harness/harness-provider-state.js";
+import {
+  boundedMcpServers,
+  readMcpServerChoices,
+  updateMcpServerChoices,
+} from "../harness/mcp-server-choices.js";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { LiveProgressBuffer } from "./live-progress.js";
 import { RunJournal, RunJournalError } from "./run-journal.js";
@@ -364,6 +371,8 @@ type HarnessAuthenticationResponse = Pick<
 >;
 
 interface HarnessAuthenticationEntry {
+  /** The MCP server this signs in to, when it isn't the account itself. */
+  readonly mcpServer?: string;
   /** A successful sign-in can finish while its Home is offline. */
   readonly signedInAt?: number;
   readonly connectionSlot?: string;
@@ -649,6 +658,8 @@ const uncontainedRetryMs = 5_000;
 const unprovenStopLastResortMs = 10_000;
 /** Matches the Host coordinator's hard attempt lifetime so neither side outlives the other. */
 const harnessAuthenticationLifetimeMs = 15 * 60_000;
+/** Starting a dozen servers on a busy computer takes far longer than any other question to it. */
+const mcpServersReadTimeoutMs = 40_000;
 const toolDeltaOmissionMarker = "\n… additional live output omitted; final tool output follows …\n";
 const toolDeltaContentMaxBytes = toolOutputTextMaxBytes - utf8ByteLength(toolDeltaOmissionMarker);
 
@@ -1429,6 +1440,7 @@ export class RunnerRuntime {
       this.#driverInstallOperations.delete(kind);
       const capabilities = this.#harnesses.driverCapabilities(kind);
       const nativeImages = capabilities?.messageAttachments?.nativeImages;
+      const mcpServers = this.#harnesses.mcpServerStateKinds(kind);
       return {
         // A runnable driver always declares at least one access mode; the Host
         // refuses every mode a driver does not advertise, so an empty list
@@ -1438,6 +1450,7 @@ export class RunnerRuntime {
         ...this.#driverDetails(kind, capabilities),
         ...(installation ? { installation } : {}),
         ...(capabilities?.voiceCalls ? { voiceCalls: true } : {}),
+        ...(mcpServers.length > 0 ? { mcpServers: [...mcpServers] } : {}),
         mcpImageContent: capabilities?.mcpImageContent ?? false,
         ...(capabilities?.longRequestHold ? { longRequestHold: true } : {}),
         ...(this.#canDeliverMessageAttachments(kind)
@@ -2027,6 +2040,58 @@ export class RunnerRuntime {
       : [await identifyModelServer(address, options)];
   }
 
+  readonly #mcpServerReads = new Map<HarnessInstanceId, Promise<readonly McpServer[]>>();
+
+  #mcpServerAccount(id: HarnessInstanceId) {
+    return { profileDirectory: harnessProfileDirectory(this.#privateStateDirectory, id) };
+  }
+
+  /** Lists an account's own MCP servers. Everyone asking at once shares one start of them. */
+  listMcpServers(harness: HarnessInstanceDefinition): Promise<readonly McpServer[]> {
+    const reading = this.#mcpServerReads.get(harness.id);
+    if (reading) return reading;
+    const deadline = AbortSignal.timeout(mcpServersReadTimeoutMs);
+    const read = (async () => {
+      const options = await this.#providerStateOptions(harness.driverKind);
+      const { providerState } = await prepareHarnessProviderState(harness, options);
+      const { off } = await readMcpServerChoices(providerState);
+      const servers = await this.#harnesses.listMcpServers(
+        harness,
+        {
+          environment: options.environment,
+          providerState,
+          signal: AbortSignal.any([this.#harnessAuthenticationLifetime.signal, deadline]),
+          workingDirectory: this.#privateStateDirectory,
+        },
+        off,
+      );
+      return boundedMcpServers(servers, engineDiagnosticSecrets(options.environment));
+    })()
+      .catch((error: unknown) => {
+        if (!deadline.aborted) throw error;
+        throw new OpensteerError({
+          code: "timeout",
+          message: "The MCP servers didn’t answer in time. Try again.",
+          retryable: true,
+        });
+      })
+      .finally(() => {
+        if (this.#mcpServerReads.get(harness.id) === read) this.#mcpServerReads.delete(harness.id);
+      });
+    this.#mcpServerReads.set(harness.id, read);
+    return read;
+  }
+
+  /** Applies from each task's next message: a running engine keeps the servers it started with. */
+  async setMcpServer(
+    harness: HarnessInstanceDefinition,
+    change: { readonly enabled: boolean; readonly name: string },
+  ): Promise<void> {
+    await updateMcpServerChoices(this.#mcpServerAccount(harness.id), change);
+    // One under way began before this choice: whoever asks from now on is not told what it finds.
+    this.#mcpServerReads.delete(harness.id);
+  }
+
   readonly #backgroundText = new Map<
     string,
     {
@@ -2322,7 +2387,7 @@ export class RunnerRuntime {
         },
       };
     }
-    if (request.action !== "start") {
+    if (request.action !== "start" && request.action !== "start-mcp-server") {
       const existing = await this.#liveAuthentication(request.harnessInstanceId);
       if (existing && existing.driverKind !== request.driverKind) {
         throw new OpensteerError({
@@ -2346,6 +2411,14 @@ export class RunnerRuntime {
     }
 
     const { harness } = request;
+    const selection =
+      request.action === "start-mcp-server"
+        ? { mcpServer: request.mcpServer }
+        : {
+            ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
+            methodId: request.methodId,
+          };
+    const { connectionSlot, mcpServer, methodId }: Partial<Record<string, string>> = selection;
     const existing = this.#harnessAuthentications.get(harness.id);
     if (this.#driverAuthenticationIsStopping(harness.driverKind)) {
       throw new OpensteerError({
@@ -2366,8 +2439,9 @@ export class RunnerRuntime {
       // run the provider's setup again instead of silently doing nothing.
       if (
         (existing.state.status === "not-started" || existing.state.status === "pending") &&
-        existing.methodId === request.methodId &&
-        existing.connectionSlot === request.connectionSlot
+        existing.methodId === methodId &&
+        existing.connectionSlot === connectionSlot &&
+        existing.mcpServer === mcpServer
       ) {
         return {
           driverKind: harness.driverKind,
@@ -2412,10 +2486,9 @@ export class RunnerRuntime {
     const startingEntry: HarnessAuthenticationEntry = {
       cancel: async () => startup.abort(new Error("AI engine sign-in canceled")),
       completion: authenticationCompletion,
-      ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
+      ...selection,
       driverKind: harness.driverKind,
       expiresAt: Date.now() + harnessAuthenticationLifetimeMs,
-      methodId: request.methodId,
       state: { status: "not-started" },
     };
     this.#harnessAuthentications.set(harness.id, startingEntry);
@@ -2437,17 +2510,26 @@ export class RunnerRuntime {
           return;
         }
         if (startupSignal.aborted) throw startupSignal.reason;
-        const started = await this.#harnesses.authenticateDefinition(
-          harness,
-          options.environment,
-          providerState,
-          this.#privateStateDirectory,
-          startupSignal,
-          {
-            ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
-            methodId: request.methodId,
-          },
-        );
+        const started =
+          "mcpServer" in selection
+            ? await this.#harnesses.signInToMcpServer(
+                harness,
+                {
+                  environment: options.environment,
+                  providerState,
+                  signal: startupSignal,
+                  workingDirectory: this.#privateStateDirectory,
+                },
+                selection.mcpServer,
+              )
+            : await this.#harnesses.authenticateDefinition(
+                harness,
+                options.environment,
+                providerState,
+                this.#privateStateDirectory,
+                startupSignal,
+                selection,
+              );
         if (started.status === "pending") {
           void started.result.then(finishAuthenticationProcess, finishAuthenticationProcess);
         } else {
@@ -2478,14 +2560,12 @@ export class RunnerRuntime {
         const entry: HarnessAuthenticationEntry = {
           cancel: started.cancel,
           completion: authenticationCompletion,
-          ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
+          ...selection,
           driverKind: harness.driverKind,
           expiresAt: startingEntry.expiresAt,
-          methodId: request.methodId,
           state: {
             challenge: started.challenge,
-            ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
-            methodId: request.methodId,
+            ...("methodId" in selection ? selection : {}),
             status: "pending",
           },
           ...(started.submit ? { submit: started.submit } : {}),
@@ -2535,15 +2615,27 @@ export class RunnerRuntime {
     startupSignal?: AbortSignal,
   ): Promise<void> {
     if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
+    const accountReady = state.status === "ready" && !entry.mcpServer;
     if (state.status === "ready") {
       this.#harnesses.recycle(harnessInstanceId);
-      await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
+      // A task's idle engine may still hold work it started, and its next message replaces one
+      // that has other servers; the account's own sign-in leaves none that could go on.
+      if (entry.mcpServer)
+        await updateMcpServerChoices(this.#mcpServerAccount(harnessInstanceId)).catch(
+          // The sign-in itself is kept by the engine; only idle engines miss it until they end.
+          (error: unknown) =>
+            this.#logger?.error("Failed to note an MCP server sign-in", {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+        );
+      else await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
       if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
       startupSignal?.throwIfAborted();
     }
     this.#harnessAuthentications.set(harnessInstanceId, {
       ...(entry.connectionSlot ? { connectionSlot: entry.connectionSlot } : {}),
-      ...(state.status === "ready" ? { signedInAt: Date.now() } : {}),
+      ...(entry.mcpServer ? { mcpServer: entry.mcpServer } : {}),
+      ...(accountReady ? { signedInAt: Date.now() } : {}),
       driverKind: entry.driverKind,
       expiresAt: startupSignal ? Date.now() + harnessAuthenticationLifetimeMs : entry.expiresAt,
       ...(entry.methodId ? { methodId: entry.methodId } : {}),
@@ -2552,7 +2644,7 @@ export class RunnerRuntime {
     // Notify any session that could already have answered a catalog read.
     // With no session, registration will read the sign-in age. Replaying
     // an old notification would discard that fresh observation.
-    if (state.status === "ready") {
+    if (accountReady) {
       this.#engineChecks?.signedIn(harnessInstanceId);
       for (const notify of this.#signInListeners) notify(harnessInstanceId);
     }
@@ -5111,6 +5203,7 @@ export class RunnerRuntime {
           message: "Host did not provide a valid provider session state layout",
         });
       }
+      const mcpServers = await readMcpServerChoices(providerState);
       const threadStateDirectory = await step("Preparing session storage", async () => {
         if (context.voiceCall) await this.#voice.ready();
         const directory = context.voiceCall
@@ -5267,6 +5360,7 @@ export class RunnerRuntime {
           context,
           instructions: everyInstruction,
           machineAccessLaunch,
+          mcpServersRevision: mcpServers.revision,
           providerSessionReference,
           skills,
           homeSkillsDigest: homeSkills.digest,
@@ -5617,6 +5711,7 @@ export class RunnerRuntime {
         ]
           .filter(Boolean)
           .join("\n\n"),
+        ...(mcpServers.off.length > 0 ? { mcpServersOff: mcpServers.off } : {}),
         modelSelection: context.modelSelection,
         personalContext: context.personalContext,
         personLineage: context.personLineage,

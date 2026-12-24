@@ -197,11 +197,50 @@ export class OpencodeApi {
       data(
         z.array(
           z.looseObject({
+            integrationID: z.string().optional(),
             name: z.string(),
-            status: z.looseObject({ status: z.string() }),
+            status: z.looseObject({ error: z.string().optional(), status: z.string() }),
           }),
         ),
       ),
+    );
+  }
+  connectMcp(server: string) {
+    return this.#call(
+      "POST",
+      `/experimental/mcp/${encodeURIComponent(server)}/connect`,
+      success,
+      undefined,
+      undefined,
+      requestReplyTimeoutMs,
+    );
+  }
+  integration(id: string) {
+    return this.#call(
+      "GET",
+      `/integration/${encodeURIComponent(id)}`,
+      data(
+        z.looseObject({
+          methods: z.array(z.looseObject({ id: z.string().optional(), type: z.string() })),
+        }),
+      ),
+    );
+  }
+  startOauth(integrationID: string, methodID: string) {
+    return this.#call(
+      "POST",
+      `/integration/${encodeURIComponent(integrationID)}/connect/oauth`,
+      data(z.looseObject({ attemptID: z.string(), url: z.string() })),
+      { methodID },
+      undefined,
+      requestReplyTimeoutMs,
+    );
+  }
+  oauthAttempt(integrationID: string, attemptID: string) {
+    return this.#call(
+      "GET",
+      `/integration/${encodeURIComponent(integrationID)}/connect/oauth/${encodeURIComponent(attemptID)}`,
+      data(z.looseObject({ status: z.string() })),
     );
   }
   addMcp(server: string, config: OpencodeRemoteMcpConfig) {

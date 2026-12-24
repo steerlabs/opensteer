@@ -78,6 +78,7 @@ export function createHostApiHandlers(
     | "automaticModels.get"
     | "harness.catalog.refresh"
     | "harness.modelServers.discover"
+    | "harness.mcpServers.list"
     | "voice.open"
     | "voice.start"
     | "voice.renew"

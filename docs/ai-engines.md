@@ -91,6 +91,29 @@ you already saved in the engine, such as "always allow", still apply.
 An account you added inside Opensteer keeps its own engine home, so it starts
 without the settings of your terminal's account.
 
+### Its MCP servers
+
+For Claude, Codex, OpenCode, Grok, Muse Code and fx, open the account in
+**Settings → AI**, then **MCP servers**, to see the servers that engine loads. On
+the phone, it's in the account's menu. Opening the list starts the servers for a
+moment to check them.
+
+- The switch leaves a server out of tasks in Opensteer. Your terminal and the
+  engine's own configuration stay as they are. A change applies from each task's
+  next message.
+- **Sign in** opens the service's page. The engine keeps the sign-in on that
+  computer, so your terminal has it too.
+- **Try again** checks a server that couldn't start.
+
+Some servers show **Always on**, because the engine can't leave them out of one
+task: all of them in Grok, Muse Code and fx, and in Codex those a Codex plugin
+added. Muse Code doesn't say when a server couldn't start.
+
+Other accounts have no such list. Cursor keeps a server's sign-in and switch with
+each project folder, and an account with a private setup of its own doesn't load
+your servers. Servers set up for a single project aren't listed either. To give a
+tool to every engine at once, [add it as a plugin](plugins-and-custom-ui.md).
+
 ## Keeping engines current
 
 In **Settings → AI**, choose the computer that runs your tasks, then open an

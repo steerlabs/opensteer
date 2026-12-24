@@ -61,7 +61,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `settings.usageLimitRecovery.set` | usage-limit auto-resume policy | preference | now | ask | now | nf | persists the global usage-limit auto-resume preference and reconciles waiting tasks |
 | `notification.preview.register` | this client's notification key ← `installationId`,`keyId` + session | person-view | nf | nf | nf | nf | device key of the person's own client |
 
-## Engines (15)
+## Engines (17)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -76,6 +76,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.enabled.set` | engine account; `false` narrow / `true` widen-self | narrow / widen-self | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `harness.default.set` | default account per engine | preference | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `harness.authentication.begin` | engine sign-in ← `harnessInstanceId`,`methodId` | secret | ask | ask | ask | nf | collected on the person's screen |
+| `harness.mcpServer.signIn` | MCP server sign-in ← `harnessInstanceId`,`mcpServer` | secret | nf | nf | nf | nf | person only: on the list of servers they have open |
+| `harness.mcpServer.set` | which MCP servers an engine loads ← `harnessInstanceId`,`mcpServer` | person-view | nf | nf | nf | nf | person only: on the list of servers they have open |
 | `harness.authentication.submit` | the typed sign-in value | secret | nf | nf | nf | nf | Only the person supplies a sign-in response. Agents use harness.authentication.begin. |
 | `harness.authentication.cancel` | a pending sign-in | narrow | now | ask | now | nf |  |
 | `harness.authentication.browse` | sign-in opened as a tab | secret | nf | nf | nf | nf | Only the sign-in client can open a live challenge. Agents use harness.authentication.begin. |

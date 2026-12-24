@@ -440,21 +440,9 @@ function cursorSetupMethods(): readonly HarnessSetupMethod[] {
   ];
 }
 
-function cursorBlockedMcpNotice(blockedServers: readonly string[]): string {
-  const other = blockedServers.filter((name) => name !== opensteerMcpServerName);
-  const parts: string[] = [];
-  if (blockedServers.includes(opensteerMcpServerName)) {
-    parts.push(
-      "Your Cursor team's MCP policy blocks Opensteer's MCP server, so Cursor is running this turn without Opensteer tools. A Cursor team admin can allow the `opensteer` server.",
-    );
-  }
-  if (other.length > 0) {
-    parts.push(
-      `Your Cursor team's MCP policy blocks ${other.join(", ")}, so Cursor is running without ${other.length === 1 ? "that server" : "those servers"}.`,
-    );
-  }
-  return parts.join("\n\n");
-}
+/** The person's own servers go unmentioned: which of them run is their Cursor's business. */
+const cursorWithoutOpensteerTools =
+  "Your Cursor team's MCP policy blocks Opensteer's MCP server, so Cursor is running this turn without Opensteer tools. A Cursor team admin can allow the `opensteer` server.";
 
 function cursorLightModels() {
   return backgroundLightModels("cursor");
@@ -1289,10 +1277,10 @@ class CursorHarnessSession implements HarnessSession {
       run.onWorking?.();
       this.#ensureRunStarted(active);
 
-      if (newlyBlocked.length > 0) {
+      if (newlyBlocked.includes(opensteerMcpServerName)) {
         this.#publish({
           data: {
-            content: [{ text: cursorBlockedMcpNotice(newlyBlocked), type: "text" }],
+            content: [{ text: cursorWithoutOpensteerTools, type: "text" }],
             messageId: createId("message"),
           },
           type: "assistant.message",

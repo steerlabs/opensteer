@@ -66,6 +66,7 @@ import {
   refreshMockPolicyCapabilities,
   withMockCapability,
 } from "./mock-device-machine.js";
+import { MockMcpServers } from "./mock-mcp-servers.js";
 import { mockPendingRequestsRevision } from "./mock-scoped-personal.js";
 import {
   mockIphoneScreenDevice,
@@ -2752,6 +2753,8 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "harness.catalog.refresh": async () => rpcSuccess({}),
     "harness.modelServers.discover": async (input) =>
       rpcSuccess({ servers: mockModelServers(input.address) }),
+    "harness.mcpServers.list": async (input) =>
+      rpcSuccess({ servers: [...client.mcpServers.list(client.authenticationHarness(input))] }),
     // The preview has no Runner to create a call, so voice never starts here.
     "voice.open": async (input) =>
       rpcSuccess({ ...input, threadId: ThreadIdSchema.parse(await client.openVoiceThread(input)) }),
@@ -3592,6 +3595,19 @@ async function executeMockCommand(
         ...(await client.beginHarnessAuthentication(command)),
         type: command.type,
       });
+    case "harness.mcpServer.signIn":
+      client.mcpServers.signIn(command.harnessInstanceId, command.mcpServer);
+      return rpcSuccess({
+        ...(await client.getHarnessAuthentication(command)),
+        type: command.type,
+      });
+    case "harness.mcpServer.set":
+      client.mcpServers.set(
+        client.authenticationHarness(command),
+        command.mcpServer,
+        command.enabled ? "on" : "off",
+      );
+      return rpcSuccess({ enabled: command.enabled, type: command.type });
     case "harness.authentication.submit":
       return rpcSuccess({
         ...(await client.submitHarnessAuthentication(command)),
@@ -8090,6 +8106,7 @@ class MockHostState {
   readonly harnessSourceConfigs = new Map<string, Readonly<Record<string, string>>>([
     [mockOpenRouterHarnessInstanceId, { baseUrl: "https://openrouter.ai/api/v1" }],
   ]);
+  readonly mcpServers = new MockMcpServers(() => this.now().getTime());
   private readonly harnessSignIns = new Map<
     string,
     { readonly startedAt: number; readonly method: HarnessSetupMethod }
@@ -10443,6 +10460,8 @@ class MockHostState {
     input: Extract<HostApiCommand, { type: "harness.authentication.submit" }>,
   ): Promise<HarnessAuthenticationEnvelope> {
     const harness = this.authenticationHarness(input);
+    const mcpServer = this.mcpServers.authentication(harness, true);
+    if (mcpServer) return { authentication: mcpServer, environmentStatus: "connected" };
     if (!this.harnessSignIns.has(harness.id)) throw new Error("Start sign-in first.");
     if (!input.value.trim()) throw new Error("Enter the requested credential.");
     this.completeHarnessSignIn(harness);
@@ -10466,6 +10485,8 @@ class MockHostState {
     const environment = this.snapshot.environments.find((item) => item.id === input.environmentId);
     if (!environment?.connected)
       return { authentication: { status: "not-started" }, environmentStatus: "disconnected" };
+    const mcpServer = this.mcpServers.authentication(harness);
+    if (mcpServer) return { authentication: mcpServer, environmentStatus: "connected" };
     const attempt = this.harnessSignIns.get(harness.id);
     if (attempt) {
       if (
@@ -10506,10 +10527,11 @@ class MockHostState {
     input: Extract<HostApiCommand, { type: "harness.authentication.cancel" }>,
   ): Promise<HarnessAuthenticationEnvelope> {
     this.harnessSignIns.delete(input.harnessInstanceId);
+    this.mcpServers.cancel(input.harnessInstanceId);
     return { authentication: { status: "not-started" }, environmentStatus: "connected" };
   }
 
-  private authenticationHarness(input: {
+  authenticationHarness(input: {
     readonly environmentId: string;
     readonly harnessInstanceId: string;
   }): HarnessSummary {
@@ -16723,6 +16745,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
           {
             accessModes: [...mockEveryAccessMode],
             driverKind: "codex",
+            mcpServers: ["ambient"],
             installation: {
               latestVersion: "0.166.0",
               manualCommand: "npm install --global @openai/codex@0.166.0",
@@ -16738,6 +16761,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
           {
             accessModes: [...mockEveryAccessMode],
             driverKind: "claude",
+            mcpServers: ["ambient", "isolated"],
             installation: {
               latestVersion: "2.1.350",
               manualCommand: "npm install --global @anthropic-ai/claude-code@2.1.350",

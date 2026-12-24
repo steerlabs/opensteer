@@ -28,7 +28,8 @@ interface WatchedTarget {
   readonly kind: AmbientWatchEventKind;
 }
 
-const maxHashedCredentialBytes = 1024 * 1024;
+/** Claude Code's own file grows with every project it was used in. */
+const maxHashedCredentialBytes = 8 * 1024 * 1024;
 const isWindows = process.platform === "win32";
 
 function installFileNames(command: string): readonly string[] {
@@ -58,6 +59,37 @@ function directoryIdentity(directory: string): string | null {
 }
 
 /**
+ * What says who is signed in, in files where an engine also keeps everything else: the counters
+ * and caches Claude Code writes all day, and the sign-ins of MCP servers. True leaves an entry
+ * out, wherever in the file it is.
+ */
+const besideTheAccount: Partial<
+  Record<HarnessKind, Readonly<Record<string, (key: string, topLevel: boolean) => boolean>>>
+> = {
+  claude: {
+    ".claude.json": (key, topLevel) =>
+      topLevel
+        ? !["oauthAccount", "primaryApiKey", "customApiKeyResponses"].includes(key)
+        : key === "profileFetchedAt",
+    ".credentials.json": (key, topLevel) => topLevel && key.startsWith("mcp"),
+  },
+  muse: { "auth.json": (key) => key.startsWith("mcp_oauth") },
+};
+
+function accountPart({ driverKind, fileName }: WatchedTarget, content: Buffer): Buffer | string {
+  const isBeside = fileName ? besideTheAccount[driverKind]?.[fileName] : undefined;
+  if (!isBeside) return content;
+  try {
+    const document = JSON.parse(content.toString("utf8")) as unknown;
+    return JSON.stringify(document, function (this: unknown, key, value: unknown) {
+      return key !== "" && isBeside(key, this === document) ? undefined : value;
+    });
+  } catch {
+    return content;
+  }
+}
+
+/**
  * Computes a cheap fingerprint for a watched file target so identical-content
  * atomic rewrites (e.g. Muse Code rewriting keychain-backed `auth.json` during
  * routine inspection) do not look like external credential changes.
@@ -77,7 +109,10 @@ function targetFingerprint(target: WatchedTarget): string | null {
       return `large:${stat.size}:${stat.mtimeMs}`;
     }
     const content = readFileSync(fullPath);
-    return `sha256:${createHash("sha256").update(content).digest("hex")}`;
+    const account = accountPart(target, content);
+    // An engine may create the file for a sign-in to an MCP server alone.
+    if (account === "{}") return "missing";
+    return `sha256:${createHash("sha256").update(account).digest("hex")}`;
   } catch {
     return "missing";
   }

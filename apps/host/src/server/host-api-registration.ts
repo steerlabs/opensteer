@@ -111,6 +111,7 @@ export const hostApiScopes = {
   "automaticModels.get": "session",
   "harness.catalog.refresh": "mutation",
   "harness.modelServers.discover": "mutation",
+  "harness.mcpServers.list": "mutation",
   "voice.start": "mutation",
   "voice.open": "mutation",
   "voice.renew": "mutation",
@@ -188,6 +189,7 @@ const hostApiChangesWhileSealed: Partial<Record<keyof typeof hostApi, WhileSeale
   "browser.sources.inspect": readPost,
   "computer.app.windows": readPost,
   "harness.modelServers.discover": readPost,
+  "harness.mcpServers.list": readPost,
   "computer.apps.installed": readPost,
 };
 

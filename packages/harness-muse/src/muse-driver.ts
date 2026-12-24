@@ -7,6 +7,8 @@ import {
   contextMeasurement,
   slashInput,
   backgroundWakeId,
+  type HarnessMcpServers,
+  type HarnessProcessLaunch,
 } from "@opensteer/harness";
 import { createUuidV7Mint } from "@muse-code/sdk";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
@@ -95,6 +97,7 @@ import { join } from "node:path";
 import { MuseHarnessConfigSchema } from "./config.js";
 import { resolveMuseExecutable } from "./executable.js";
 import { museModelDescriptors, museSelectedEffort } from "./model-catalog.js";
+import { listMuseMcpServers, signInToMuseMcpServer } from "./mcp-servers.js";
 import {
   MuseApprovalResolvedSchema,
   MuseApprovalUpdatedSchema,
@@ -510,6 +513,23 @@ export class MuseHarnessDriver implements HarnessDriver {
       challenge,
       result,
       status: "pending",
+    };
+  }
+
+  readonly mcpServers: HarnessMcpServers = {
+    list: async (context) => listMuseMcpServers(await this.#mcpLaunch(context), context.signal),
+    signIn: async (context, name) =>
+      signInToMuseMcpServer(await this.#mcpLaunch(context), name, context.signal),
+    stateKinds: ["ambient"],
+  };
+
+  async #mcpLaunch(context: HarnessInspectionContext): Promise<HarnessProcessLaunch> {
+    const environment = await museEnvironment(context.environment, context.providerState);
+    return {
+      args: this.#dependencies.arguments ?? [],
+      cwd: context.workingDirectory,
+      environment,
+      executable: this.#resolveExecutable(environment, context.workingDirectory),
     };
   }
 

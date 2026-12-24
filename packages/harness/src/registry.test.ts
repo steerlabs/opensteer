@@ -41,6 +41,31 @@ const definition = {
   stateKind: "isolated",
 } as const;
 
+describe("the MCP servers of a person's own setup", () => {
+  it("are asked for only on an account that loads them", async () => {
+    const list = vi.fn(async () => []);
+    const registry = new HarnessRegistry();
+    registry.registerDriver(
+      driver({
+        mcpServers: { list, signIn: async () => ({ status: "ready" }), stateKinds: ["ambient"] },
+      }),
+    );
+    expect(registry.mcpServerStateKinds(driverKind)).toEqual(["ambient"]);
+    const start = {
+      environment: {},
+      providerState: testProviderState,
+      signal: new AbortController().signal,
+      workingDirectory: "/tmp/opensteer-inspection-contract-test",
+    };
+    const ambient = { ...definition, stateKind: "ambient" } as const;
+    expect(await registry.listMcpServers(ambient, start, [])).toEqual([]);
+    await expect(registry.listMcpServers(definition, start, [])).rejects.toThrow(
+      "does not report its MCP servers",
+    );
+    expect(list).toHaveBeenCalledOnce();
+  });
+});
+
 describe("HarnessRegistry inspection contract", () => {
   it("owns one preparation across inspections and caller cancellation", async () => {
     const registry = new HarnessRegistry();

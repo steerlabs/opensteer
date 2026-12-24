@@ -58,6 +58,7 @@ export * from "./use-tab-filter.js";
 export * from "./use-thread-visits.js";
 export * from "./use-idle-compaction.js";
 export * from "./use-usage-limit-recovery.js";
+export * from "./use-mcp-servers.js";
 export * from "./use-model-access.js";
 export * from "./use-model-choices.js";
 

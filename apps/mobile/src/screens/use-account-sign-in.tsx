@@ -32,6 +32,7 @@ interface OpenSheet {
   readonly choosing: AccountSignInProps["choosing"];
   readonly flow: AccountSignInFlow | null;
   readonly key: number;
+  readonly onDone?: (() => void) | undefined;
   readonly otherSources: (() => void) | null;
   readonly title: string;
   readonly whereLabel: string;
@@ -150,6 +151,7 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
     whereLabel: string,
     otherSources: (() => void) | null = null,
     selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined,
+    onDone?: () => void,
   ): void => {
     const flow = startAccountSignIn({
       client,
@@ -165,6 +167,7 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
       choosing: null,
       flow,
       key,
+      onDone,
       otherSources,
       title,
       whereLabel,
@@ -243,6 +246,9 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
   const signIn = (input: {
     readonly environmentId: string;
     readonly harnessInstanceId: string;
+    /** One of the account's MCP servers, signed in to instead of the account. */
+    readonly mcpServer?: string;
+    readonly onDone?: () => void;
     readonly request?: RequestedSignIn;
     readonly selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
     readonly title: string;
@@ -254,12 +260,14 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
         environmentId: input.environmentId,
         harnessInstanceId: input.harnessInstanceId,
         kind: "existing",
+        ...(input.mcpServer ? { mcpServer: input.mcpServer } : {}),
         ...(input.request ? { request: input.request } : {}),
       },
       input.title,
       input.whereLabel,
       null,
       input.selectMethod,
+      input.onDone,
     );
   };
   const close = (intent?: "leave"): void => {
@@ -287,6 +295,7 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
         : "Signed in";
     void AccessibilityInfo.announceForAccessibility(message);
     report({ kind: "done", message });
+    open?.onDone?.();
   };
   return { addAccount, aside, close, createAccount, done, open, setAside, signIn };
 }

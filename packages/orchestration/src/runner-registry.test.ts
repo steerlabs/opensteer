@@ -24,6 +24,7 @@ import {
   runPlacementCapability,
   type HarnessSourceDescriptor,
   type HostToRunnerMessage,
+  type McpServer,
   type RunnerAuxiliaryTicketClaims,
   type RunnerCommand,
   type RunnerConnectionFence,
@@ -4986,6 +4987,83 @@ function ticket(fence: RunnerConnectionFence): RunnerAuxiliaryTicketClaims {
     runnerId: fence.runnerId,
   };
 }
+describe("an account's MCP servers on its computer", () => {
+  const harness = {
+    config: {},
+    driverKind: HarnessIdSchema.parse("claude"),
+    id: createId("harnessInstance"),
+    name: "Claude",
+    runtimeRevision: 1,
+    sourceId: "anthropic",
+    stateKind: "ambient" as const,
+  };
+  const { signal } = new AbortController();
+  async function fixture(capabilities: RunnerIdentity["capabilities"] = ["mcp-servers-v1"]) {
+    const registry = new RunnerRegistry({
+      hooks: { authorize: vi.fn(async () => undefined), onEvent: vi.fn(commitThrough) },
+    });
+    const environmentId = createId("environment");
+    const peer = new MemoryRunnerPeer("mcp-servers");
+    await registerAttached(
+      registry,
+      { ...hello(createId("runner"), environmentId, "boot-1"), capabilities },
+      peer,
+    );
+    const asked = () => {
+      const sent = peer.messages.at(-1);
+      if (sent?.type !== "host.mcp-servers") throw new Error("The computer was not asked");
+      return sent;
+    };
+    const answer = (requestId: string, result: { error?: string; servers: McpServer[] }) =>
+      registry.handle(peer, {
+        ...fenceOf(peer),
+        ...result,
+        requestId: CorrelationIdSchema.parse(requestId),
+        type: "runner.mcp-servers",
+      });
+    return { answer, asked, environmentId, peer, registry };
+  }
+
+  it("lists what the engine found, and passes a change on", async () => {
+    const f = await fixture();
+    const servers: McpServer[] = [{ name: "natural", status: "sign-in", title: "natural" }];
+    const listing = f.registry.mcpServers(f.environmentId, { harness }, signal);
+    expect(f.asked()).toMatchObject({ ...fenceOf(f.peer), harness });
+    expect(f.asked()).not.toHaveProperty("change");
+    await f.answer(f.asked().requestId, { servers });
+    expect(await listing).toEqual(servers);
+
+    const change = { enabled: false, name: "natural" };
+    const changing = f.registry.mcpServers(f.environmentId, { change, harness }, signal);
+    expect(f.asked().change).toEqual(change);
+    await f.answer(f.asked().requestId, { servers: [] });
+    expect(await changing).toEqual([]);
+  });
+
+  it("says what the computer said went wrong, and ignores an answer nobody waits for", async () => {
+    const f = await fixture();
+    const listing = f.registry.mcpServers(f.environmentId, { harness }, signal);
+    await f.answer(f.asked().requestId, { error: "Claude is still preparing", servers: [] });
+    await expect(listing).rejects.toThrow("Claude is still preparing");
+    await expect(f.answer("mcp-servers:gone", { servers: [] })).resolves.not.toThrow();
+  });
+
+  it("asks nothing of a computer that is away or runs an older Opensteer", async () => {
+    const f = await fixture([]);
+    const sent = f.peer.messages.length;
+    const start = { action: "start-mcp-server", harness, mcpServer: "natural" } as const;
+    for (const asking of [
+      f.registry.mcpServers(f.environmentId, { harness }, signal),
+      f.registry.manageHarnessAuthentication(f.environmentId, start, signal),
+    ])
+      await expect(asking).rejects.toThrow("Update Opensteer on this computer");
+    expect(f.peer.messages).toHaveLength(sent);
+    await expect(
+      f.registry.mcpServers(createId("environment"), { harness }, signal),
+    ).rejects.toThrow("This computer is not connected");
+  });
+});
+
 describe("Runner voice relay", () => {
   const sessionId = "00000000-0000-4000-8000-000000000001";
   const userId = createId("user"),

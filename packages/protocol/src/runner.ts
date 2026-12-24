@@ -717,6 +717,8 @@ export type HarnessInstallState = z.infer<typeof HarnessInstallStateSchema>;
 const runnableHarnessDriver = z.object({
   /** Can run a live WebRTC conversation under the same authority as other Runs. */
   voiceCalls: z.boolean().optional(),
+  /** The accounts whose MCP servers it can list and sign in to: those that load the person's own. */
+  mcpServers: z.array(z.string()).max(8).optional(),
   /**
    * The Thread access modes this engine can enforce for a Run. The Host refuses
    * a Thread any mode absent from this list. Distinct from the machine-access
@@ -1504,6 +1506,31 @@ export const ModelServerViewSchema = z.object(modelServerFields);
 export type ModelServer = z.infer<typeof ModelServerSchema>;
 /** One per runtime the Runner looks for, or the one address it was given. */
 export const maxModelServers = 8;
+
+/** An MCP server's name exactly as its engine spells it, which is what every request names. */
+export const McpServerNameSchema = z.string().min(1).max(256);
+
+/**
+ * One of the person's own MCP servers, as one account's engine loads it on its
+ * computer. It never carries a credential, an address or a command.
+ */
+const mcpServerFields = {
+  name: McpServerNameSchema,
+  /** The name to show; the engine's own can carry a prefix nobody chose. */
+  title: z.string().trim().min(1).max(120),
+  /** Where the engine got it, when that isn't the person's own list. */
+  origin: z.string().trim().min(1).max(60).optional(),
+  /** `off` is the person's choice here; the engine's own configuration stays as it is. */
+  status: z.enum(["on", "off", "sign-in", "failed"]),
+  /** Why it failed. */
+  detail: z.string().trim().min(1).max(300).optional(),
+  /** The engine always loads it, so it can't be turned off here. */
+  fixed: z.literal(true).optional(),
+};
+export const McpServerSchema = z.strictObject(mcpServerFields);
+export const McpServerViewSchema = z.object(mcpServerFields);
+export type McpServer = z.infer<typeof McpServerSchema>;
+export const maxMcpServers = 200;
 
 /**
  * How many AI engine profiles one work location may hold.
@@ -2813,6 +2840,14 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...fencedMessageBase,
+    /** Why the Runner could not answer; `servers` is then empty. */
+    error: z.string().trim().min(1).max(500).optional(),
+    requestId: CorrelationIdSchema,
+    servers: z.array(McpServerSchema).max(maxMcpServers),
+    type: z.literal("runner.mcp-servers"),
+  }),
+  z.strictObject({
+    ...fencedMessageBase,
     type: z.literal("runner.voice"),
     requestId: CorrelationIdSchema,
     result: RunnerVoiceResultSchema,
@@ -3140,6 +3175,12 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
         harness: HarnessInspectionDefinitionSchema,
         methodId: HarnessSetupMethodIdSchema,
       }),
+      /** Signs in to one of the account's MCP servers. Sent only with `mcp-servers-v1`. */
+      z.strictObject({
+        action: z.literal("start-mcp-server"),
+        harness: HarnessInspectionDefinitionSchema,
+        mcpServer: McpServerNameSchema,
+      }),
       z.strictObject({
         action: z.literal("submit"),
         driverKind: HarnessIdSchema,
@@ -3173,6 +3214,14 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     address: z.string().trim().min(1).max(2_048).optional(),
     requestId: CorrelationIdSchema,
     type: z.literal("host.discover-model-servers"),
+  }),
+  z.strictObject({
+    ...fencedMessageBase,
+    /** Turns one server on or off first; the answer then lists nothing. */
+    change: z.strictObject({ enabled: z.boolean(), name: McpServerNameSchema }).optional(),
+    harness: HarnessInspectionDefinitionSchema,
+    requestId: CorrelationIdSchema,
+    type: z.literal("host.mcp-servers"),
   }),
   z.strictObject({
     ...fencedMessageBase,

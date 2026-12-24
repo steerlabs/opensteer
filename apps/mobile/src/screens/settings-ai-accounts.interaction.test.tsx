@@ -161,15 +161,17 @@ vi.mock("../client/mobile-client.js", () => ({
 }));
 vi.mock("../ui/primitives.js", () => {
   const button = ({
+    accessibilityLabel,
     disabled,
     label,
     onPress,
   }: {
+    accessibilityLabel?: string;
     disabled?: boolean;
     label: string;
     onPress: () => void;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {label}
     </button>
   );
@@ -191,9 +193,22 @@ vi.mock("../ui/primitives.js", () => {
     RowGroup: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
     SecondaryButton: button,
     SectionLabel: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
+    Toggle: (props: {
+      accessibilityLabel: string;
+      onChange: (value: boolean) => void;
+      value: boolean;
+    }) => (
+      <button
+        aria-checked={props.value}
+        aria-label={props.accessibilityLabel}
+        onClick={() => props.onChange(!props.value)}
+        role="switch"
+      />
+    ),
     monoFontFamily: "monospace",
   };
 });
+vi.mock("../ui/integration-icon.js", () => ({ IntegrationIcon: () => null }));
 vi.mock("../ui/choice-menu.js", () => ({ ChoiceMenu: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 // The step's frame, which only a route sheet draws; this page draws the sign-in as a sheet.
@@ -370,6 +385,43 @@ describe("what an account's row can do on a phone", () => {
     expect(row().models!.rows.map(({ name }) => name)).toEqual(
       expect.arrayContaining(["gpt-9-sol", "gpt-9-luna"]),
     );
+  });
+
+  it("lists an engine's MCP servers from its account's menu, with one control for each", async () => {
+    const dispatch = vi.spyOn(client, "dispatch");
+    const { id } = codex();
+    const named = (label: string) =>
+      document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    const settle = (ms = 0) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+    await act(async () => form.onAction(id, menu("mcp-servers")));
+    await settle();
+    const list = document.querySelector('section[aria-label="MCP servers"]')!;
+    expect(list.querySelectorAll('button:not(:first-child), [role="switch"]')).toHaveLength(2);
+    expect(list.textContent).toContain("Always on");
+    await act(async () => named("Use docs")!.click());
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false, mcpServer: "docs", type: "harness.mcpServer.set" }),
+    );
+    expect(named("Use docs")!.getAttribute("aria-checked")).toBe("false");
+
+    // Nothing is presented over a sheet: the sign-in takes its place, and gives it back.
+    await act(async () => named("Sign in to github")!.click());
+    await settle();
+    expect(document.querySelector('section[aria-label="MCP servers"]')).toBeNull();
+    expect(document.querySelector('section[aria-label="Sign in to github"]')).not.toBeNull();
+    await settle(6_000);
+    expect(named("Use github")!.getAttribute("aria-checked")).toBe("true");
+    expect(named("Use docs")!.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("offers no MCP servers for an engine that reports none", () => {
+    const others = form.groups.filter(
+      ({ driverKind }) => !["claude", "codex"].includes(driverKind),
+    );
+    expect(others.flatMap(({ rows }) => rows).length).toBeGreaterThan(0);
+    for (const { menu: actions } of others.flatMap(({ rows }) => rows))
+      expect(actions.map((action) => action.id)).not.toContain("mcp-servers");
   });
 
   it("signs a working account in again, first in its menu", async () => {

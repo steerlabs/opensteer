@@ -172,6 +172,8 @@ export type HarnessDriverSummary =
       /** The Thread access modes this engine can enforce; the Host refuses the rest. */
       accessModes: ThreadAccessMode[];
       voiceCalls?: boolean | undefined;
+      /** The engine reports the person's own MCP servers and can leave one out. */
+      mcpServers?: string[] | undefined;
       driverKind: string;
       managedRuntime?: import("@opensteer/protocol").HarnessManagedRuntime | undefined;
       install?: import("@opensteer/protocol").HarnessInstallState | undefined;
