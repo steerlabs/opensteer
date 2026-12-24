@@ -2,7 +2,7 @@ import { spawn, execFile } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { GroupMemory } from "./group-memory.js";
+import { GroupMemory, memoryStatKeys } from "./group-memory.js";
 import { cleanGroup, cleanupMs, cleanupConcurrency } from "./worker-commands.js";
 
 const execute = promisify(execFile);
@@ -30,12 +30,20 @@ def owners():
         except (FileNotFoundError, ProcessLookupError):
             pass
     return result
-def sample():
+KEYS = frozenset(${JSON.stringify(memoryStatKeys)})
+def sample(tokens):
     stats = {}
-    for path in Path("/sys/fs/cgroup").glob("opensteer-*/memory.stat"):
+    for token in tokens:
+        if "/" in token or token in ("", ".", ".."):
+            continue
         try:
-            stats[path.parent.name[10:]] = path.read_text()
-        except OSError:
+            picked = {}
+            for line in (Path("/sys/fs/cgroup") / ("opensteer-" + token) / "memory.stat").read_text().splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in KEYS:
+                    picked[parts[0]] = int(parts[1])
+            stats[token] = picked
+        except (OSError, ValueError):
             pass
     free = int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0])
     return [free * 1024, stats]
@@ -58,7 +66,10 @@ baseline = owners()
 print("ready")
 for request in sys.stdin:
     try:
-        print(json.dumps(idle() if request.strip() == "idle" else sample()))
+        parts = request.split()
+        if not parts:
+            continue
+        print(json.dumps(idle() if parts[0] == "idle" else sample(parts[1:])))
     except (OSError, KeyError, IndexError, ValueError):
         print("null")
 '`;
@@ -91,8 +102,14 @@ export function workerControl(
   let timer: NodeJS.Timeout | undefined;
   let reading: Promise<number> | undefined;
   const sample = async () => {
-    const [available, stats]: [number, Record<string, string>] = await request("sample");
-    for (const [token, memory] of groups) memory.sample(stats[token] ?? "anon 0", available);
+    const tokens = [...groups.keys()];
+    const command = tokens.length ? "sample " + tokens.join(" ") : "sample";
+    const [available, stats]: [number, Record<string, string | Record<string, number>>] =
+      await request(command);
+    for (const token of tokens) {
+      const memory = groups.get(token);
+      if (memory) memory.sample(stats[token] ?? { anon: 0 }, available);
+    }
     return available;
   };
   const memoryBytes = () =>

@@ -204,3 +204,179 @@ it("expires the current route during a stalled Account read and forwards explici
     vi.useRealTimers();
   }
 });
+
+it("does not poll Account while idle, refreshes before a short proof expires, and catches external changes on use", async () => {
+  vi.useFakeTimers();
+  const deviceId = createId("device");
+  const runnerId = createId("runner");
+  const state: BrowserExitView = {
+    browserId: "browser",
+    version: 0,
+    appliedVersion: null,
+    mutable: true,
+    selected: { kind: "proxy", source: "managed" },
+    health: "managed",
+    devices: [],
+  };
+  const call = vi.fn(async () => state);
+  const changed = vi.fn();
+  const service = new BrowserExits(
+    { call },
+    {
+      browserId: "browser",
+      runnerId: createId("runner"),
+      store: {
+        getSelfDeviceId: async () => deviceId,
+        getDeviceSelfRunnerId: async () => runnerId,
+      } as never,
+    },
+    {
+      isCurrentConnection: () => true,
+      isRunnerAsleep: () => false,
+      identityForRunner: () =>
+        ({
+          runnerId,
+          device: { platform: "macos", form: "desktop" },
+          capabilities: ["browser-exit-v1"],
+          runnerKind: "local",
+          connectionId: "conn",
+        }) as unknown as RunnerIdentity,
+      sendBrowserExit: vi.fn(async () => true),
+    } as unknown as RunnerRegistry,
+    changed,
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(service.view?.health).toBe("managed");
+    expect(call).toHaveBeenCalledTimes(1);
+
+    // One idle hour with no enabled/enrolling device exit and no viewer reads: zero Account calls.
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(call).toHaveBeenCalledTimes(1);
+
+    // An external change on Account arrives when a viewer uses the result after 20 s.
+    state.devices = [{ deviceId, revision: 1, enabled: true, online: true, up: true }];
+    state.selected = { kind: "device", deviceId, revision: 1 };
+    state.health = "carrying";
+    state.appliedVersion = 1;
+    state.observation = {
+      intended: state.selected,
+      version: 1,
+      applied: state.selected,
+      generation: "run",
+      verified: true,
+      removed: false,
+      unconfirmed: false,
+      expiresAt: Date.now() + 12_000,
+    };
+    void service.view;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(service.view?.health).toBe("carrying");
+
+    // Refreshes BEFORE the 12 s proof expires (at 12 s - 5 s = 7 s from the read).
+    state.observation = { ...state.observation, expiresAt: Date.now() + 60_000 };
+    await vi.advanceTimersByTimeAsync(6_998);
+    expect(call).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).toHaveBeenCalledTimes(3);
+
+    // Once disabled and back on managed proxy, periodic polling stops again.
+    state.devices = [];
+    state.selected = { kind: "proxy", source: "managed" };
+    state.health = "managed";
+    delete state.observation;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(service.view?.health).toBe("managed");
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(call).toHaveBeenCalledTimes(4);
+  } finally {
+    service.close();
+    vi.useRealTimers();
+  }
+});
+
+it("retries initial failure until loaded and stops polling once idle", async () => {
+  vi.useFakeTimers();
+  const state: BrowserExitView = {
+    browserId: "browser",
+    version: 0,
+    appliedVersion: null,
+    mutable: true,
+    selected: { kind: "proxy", source: "managed" },
+    health: "managed",
+    devices: [],
+  };
+  let fail = true;
+  const call = vi.fn(async () => {
+    if (fail) throw new Error("account outage");
+    return state;
+  });
+  const service = new BrowserExits(
+    { call },
+    { browserId: "browser", runnerId: createId("runner"), store: {} as never },
+    {} as never,
+    vi.fn(),
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(service.view).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(1);
+    fail = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(service.view?.health).toBe("managed");
+    expect(call).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally {
+    service.close();
+    vi.useRealTimers();
+  }
+});
+
+it("invalidates and refreshes after a refused exit/set", async () => {
+  vi.useFakeTimers();
+  const state: BrowserExitView = {
+    browserId: "browser",
+    version: 0,
+    appliedVersion: null,
+    mutable: true,
+    selected: { kind: "proxy", source: "managed" },
+    health: "managed",
+    devices: [],
+  };
+  const call = vi.fn(async (action: string) => {
+    if (action === "exit/set") {
+      state.version = 1;
+      state.mutable = false;
+      throw new Error("conflict");
+    }
+    return state;
+  });
+  const service = new BrowserExits(
+    { call },
+    { browserId: "browser", runnerId: createId("runner"), store: {} as never },
+    {} as never,
+    vi.fn(),
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(service.view).toMatchObject({ version: 0, mutable: true });
+    await expect(
+      service.command({
+        type: "browser.exit.set",
+        browserId: "browser",
+        expectedVersion: 0,
+        setting: { kind: "proxy", source: "managed" },
+        idempotencyKey: "refused",
+      }),
+    ).rejects.toThrow("conflict");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call.mock.calls.filter(([action]) => action === "exit/read")).toHaveLength(2);
+    expect(service.view).toMatchObject({ version: 1, mutable: false });
+  } finally {
+    service.close();
+    vi.useRealTimers();
+  }
+});

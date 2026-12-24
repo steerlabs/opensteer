@@ -10,7 +10,13 @@ import {
   deviceAccessRulesMigrationName,
 } from "./device-access-rules-migration.js";
 import { migratePluginRules } from "./plugin-rules-migration.js";
-import { applyHostedBrowserTabs } from "./hosted-browser-migration.js";
+import {
+  applyHostedBrowserLogoutNotify,
+  applyHostedBrowserTabs,
+  hostedBrowserLogoutChannel,
+  hostedBrowserLogoutNotifyMigrationName,
+} from "./hosted-browser-migration.js";
+export { hostedBrowserLogoutChannel, hostedBrowserLogoutNotifyMigrationName };
 import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
 import {
   applyDeviceUseSwitch,
@@ -2018,6 +2024,7 @@ export function migrationProvider(options?: {
                   ),
               },
               [retainedChangeBytesMigrationName]: { up: applyRetainedChangeBytes },
+              [hostedBrowserLogoutNotifyMigrationName]: { up: applyHostedBrowserLogoutNotify },
             }
           : {}),
       };
