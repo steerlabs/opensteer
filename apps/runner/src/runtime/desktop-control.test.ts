@@ -81,7 +81,7 @@ it("says on /idle and /hold when only automation scripts have run", async () => 
 });
 
 it("sleeps only under a hold, takes nothing until the wake, and wakes by itself if no sleep came", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance", "Date"] });
   const said: string[] = [];
   const control = await startDesktopRunnerControl(() => true, true, true, undefined, undefined, {
     sleep: async () => void said.push("sleep"),
@@ -115,6 +115,17 @@ it("sleeps only under a hold, takes nothing until the wake, and wakes by itself 
     vi.advanceTimersByTime(180_000);
     expect(control.held()).toBe(false);
     expect(said).toEqual(["sleep", "wake", "sleep", "wake"]);
+    // Back from a real sleep it waits for nobody: only the wall clock went on.
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    vi.advanceTimersByTime(30_000);
+    expect(control.held()).toBe(true);
+    vi.setSystemTime(Date.now() + 60_000);
+    vi.advanceTimersByTime(250);
+    expect(control.held()).toBe(false);
+    expect(said).toHaveLength(6);
+    expect(await post("/release")).toBe(204);
+    expect(said).toHaveLength(6);
   } finally {
     control.close();
     vi.useRealTimers();
