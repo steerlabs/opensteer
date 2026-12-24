@@ -1447,6 +1447,8 @@ async function runDesktop(
     native: nativePasskeys,
     ownOrigins: ownOrigins.current,
     refreshOwnOrigins: () => ownOrigins.refresh(),
+    hasBrowserFrame: (windowId, id) => appOriginPolicy.hasBrowserFrame(windowId, id),
+    browserFrameOrigin: (windowId, id) => appOriginPolicy.browserFrameOrigin(windowId, id),
     transport: hostTransport,
     windowForContents: desktopWindowForContents,
   });
@@ -2771,7 +2773,10 @@ async function runDesktop(
       setLockedUse: (enabled) => computerUse.setLockedUse(enabled),
     },
     browserPresentation,
-    setBrowserOrigin: (windowId, id, origin) => videoPower.setOrigin(windowId, id, origin),
+    setBrowserOrigin: (windowId, id, origin) => {
+      passkeys.cancelHostedFrame(windowId, id);
+      videoPower.setOrigin(windowId, id, origin);
+    },
     setBrowserScreenAwake: (windowId, id, on) => videoPower.set(windowId, id, on),
     deploymentUpdates: deploymentUpdatesFor,
     hostTransport,
