@@ -96,7 +96,8 @@ compose() {
   mkdirSync(bin, { recursive: true });
   writeFileSync(
     join(bin, "docker"),
-    `#!/bin/bash\necho "docker $1" >> ${JSON.stringify(join(work, "events"))}\n${dockerEvents}\n`,
+    // As Docker 29 does it: an event has no ID of its own, only its container has one.
+    `#!/bin/bash\necho "docker $1" >> ${JSON.stringify(join(work, "events"))}\n[[ "$*" != *'{{.ID}}'* ]] || exit 1\n${dockerEvents}\n`,
     { mode: 0o700 },
   );
   const { INVOCATION_ID: _, ...own } = process.env;

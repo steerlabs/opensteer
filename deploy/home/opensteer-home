@@ -164,7 +164,7 @@ case "${1:-}" in
     if [[ -n ${INVOCATION_ID:-} ]]; then
       flock -u 9
       exec {deaths}< <(exec docker events --since "$began" --filter type=container --filter event=die \
-        --filter "label=com.docker.compose.project=$(pod_project)" --format '{{.ID}}' 9>&-)
+        --filter "label=com.docker.compose.project=$(pod_project)" --format '{{.Actor.ID}}' 9>&-)
       listener=$!
       read -r -t 15 -u "$deaths" _ || (($? > 128)) || sleep 15
       kill "$listener" 2>/dev/null || :
