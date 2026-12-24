@@ -86,7 +86,8 @@ export interface ArchiveWriteReport {
  * Writes the plaintext container, gzip-compressed, to `output`: `manifest.json`, `database.dump`,
  * the trees under their logical names, then `keys/credential-key`. Paths are logical, modes are
  * kept, owners are not. A link in Agent home travels as the link it is: where it points is neither
- * read nor changed. Each file is read at one moment, so a file that changes during a live
+ * read nor changed. A file with further names, in a tree or outside, is a file of its own under each
+ * name it has here. Each file is read at one moment, so a file that changes during a live
  * export is the whole of one version of it, never a mix. Every stage is one pipeline: a failure
  * reading any entry fails the returned promise and ends `output` with it.
  */
@@ -413,91 +414,8 @@ async function openDirectory(
 
 interface TreeWalkContext {
   readonly root: ArchiveTreeRoot;
-  readonly top: OpenDirectory;
   readonly spool: string;
   readonly report: ArchiveWriteReport;
-  /** Lazily built `(dev:ino) -> count` of regular-file entries inside `top`. */
-  internalLinks?: Map<string, number>;
-}
-
-/** Counts every regular-file link reachable inside `top`, never following symlinks. */
-async function countInternalLinks(
-  top: OpenDirectory,
-  logicalRoot: string,
-): Promise<Map<string, number>> {
-  const counts = new Map<string, number>();
-  const scan = async (logical: string, directory: OpenDirectory): Promise<void> => {
-    let names: string[];
-    try {
-      names = await readdir(
-        procDirectories ? `/proc/self/fd/${directory.handle.fd}` : directory.path,
-      );
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") return;
-      throw entryError(logical, error);
-    }
-    if (!(await stillInPlace(directory))) throw moved(logical);
-    for (const name of names) {
-      const path = entryPath(directory, name);
-      const entry = `${logical}/${name}`;
-      const stat = await lstat(path, { bigint: true }).catch((error: unknown) => {
-        if (errnoCode(error) === "ENOENT") return null;
-        if (missing(error)) return "missing" as const;
-        throw entryError(entry, error);
-      });
-      if (stat === null) continue;
-      if (stat === "missing") {
-        if (!(await stillInPlace(directory))) throw moved(entry);
-        continue;
-      }
-      if (stat.isDirectory()) {
-        let child: OpenDirectory | null;
-        try {
-          child = await openDirectory(path, join(directory.path, name), directory);
-        } catch (error) {
-          throw entryError(entry, error);
-        }
-        if (!child) continue;
-        try {
-          if (!(await stillInPlace(child))) throw moved(entry);
-          await scan(entry, child);
-        } finally {
-          await child.handle.close();
-        }
-        continue;
-      }
-      if (stat.isFile()) {
-        const key = `${stat.dev}:${stat.ino}`;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
-      }
-    }
-  };
-  await scan(logicalRoot, top);
-  return counts;
-}
-
-/**
- * Verifies that every link to a multi-link regular file lives inside the archived tree, refusing
- * any hard link that reaches outside it.
- */
-async function assertHardLinkInsideTree(
-  entry: string,
-  handle: FileHandle,
-  stat: BigIntStats,
-  context: TreeWalkContext,
-): Promise<BigIntStats> {
-  if (stat.nlink <= 1n) return stat;
-  context.internalLinks ??= await countInternalLinks(context.top, context.root);
-  const count = context.internalLinks.get(`${stat.dev}:${stat.ino}`) ?? 0;
-  if (BigInt(count) === stat.nlink) return stat;
-  const latest = await handle.stat({ bigint: true });
-  if (latest.nlink <= 1n) return latest;
-  context.internalLinks = await countInternalLinks(context.top, context.root);
-  const refreshedCount = context.internalLinks.get(`${latest.dev}:${latest.ino}`) ?? 0;
-  if (BigInt(refreshedCount) < latest.nlink) {
-    throw new Error(`${entry} is hard-linked outside the archived tree and cannot be archived`);
-  }
-  return latest;
 }
 
 async function* treeEntries(
@@ -512,7 +430,7 @@ async function* treeEntries(
     throw new ArchiveFormatError(
       `The ${root} folder ${directory} does not exist, so this Home cannot be exported`,
     );
-  const context: TreeWalkContext = { root, top, spool, report };
+  const context: TreeWalkContext = { root, spool, report };
   try {
     yield header({
       path: `${root}/`,
@@ -646,15 +564,14 @@ async function* fileEntry(
   }
   let spooled: string | undefined;
   try {
-    const rawStat = await handle.stat({ bigint: true });
-    if (!rawStat.isFile()) {
-      if (rawStat.isDirectory())
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile()) {
+      if (stat.isDirectory())
         throw new Error(`${entry} changed while it was being archived; export again`);
       context.report.skipped.push(entry);
       return;
     }
     if (!(await stillInPlace(directory))) throw moved(entry);
-    const stat = await assertHardLinkInsideTree(entry, handle, rawStat, context);
     if (Number(stat.size) <= inMemoryFileBytes) {
       const { bytes, version } = await steadily(entry, handle, (size) =>
         readWhole(entry, handle, size),

@@ -356,35 +356,36 @@ describe("the plaintext container", () => {
     }
   });
 
-  it("fails naming the path and never leaks bytes when a regular file is hard-linked outside the tree", async () => {
+  it("carries a file that also has a name outside the tree, as a file of its own", async () => {
     const home = join(root, "home-ext-link");
     const outside = join(root, "outside-ext-link");
     await mkdir(home);
     await mkdir(outside);
-    await writeFile(join(outside, "host-private.pem"), "PRIVATE");
-    await link(join(outside, "host-private.pem"), join(home, "linked.pem"));
+    // As a local `git clone` shares its objects, or a package manager its store.
+    await writeFile(join(outside, "object"), "shared", { mode: 0o444 });
+    await link(join(outside, "object"), join(home, "object"));
+    await link(join(outside, "object"), join(home, "again"));
     await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
     await mkdir(join(root, "spool"));
-    const chunks: Buffer[] = [];
-    const output = new Writable({
-      write: (chunk: Buffer, _encoding, callback) => {
-        chunks.push(Buffer.from(chunk));
-        callback();
+    const output = new PassThrough();
+    const archived = buffer(output);
+    const report = await packArchive(
+      {
+        manifest: { ...manifest, trees: ["agent-home"] },
+        databaseDumpPath: join(root, "dump"),
+        trees: [{ root: "agent-home", directory: home }],
+        credentialKey: Buffer.alloc(32, 9),
+        spoolDirectory: join(root, "spool"),
       },
-    });
-    await expect(
-      packArchive(
-        {
-          manifest: { ...manifest, trees: ["agent-home"] },
-          databaseDumpPath: join(root, "dump"),
-          trees: [{ root: "agent-home", directory: home }],
-          credentialKey: Buffer.alloc(32, 9),
-          spoolDirectory: join(root, "spool"),
-        },
-        output,
-      ),
-    ).rejects.toThrow(/agent-home\/linked\.pem.*hard-linked outside the archived tree/u);
-    expect(Buffer.concat(chunks).includes(Buffer.from("PRIVATE"))).toBe(false);
+      output,
+    );
+    expect(report).toEqual({ skipped: [], files: 2, bytes: 12 });
+    const out = join(root, "out");
+    await unpackPlain(Readable.from([await archived]), out);
+    for (const name of ["object", "again"]) {
+      expect(await readFile(join(out, "agent-home", name), "utf8")).toBe("shared");
+      expect((await stat(join(out, "agent-home", name))).nlink).toBe(1);
+    }
   });
 
   it("omits a file whose directory entry vanishes mid-walk without failing the backup", async () => {
