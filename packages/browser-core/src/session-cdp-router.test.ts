@@ -3854,6 +3854,48 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
     await router.close();
   });
 
+  it("keeps a page's contexts off when they are turned off before the page answered turning them on", async () => {
+    const backend = new FakeBackend();
+    backend.dedicatedContext = true;
+    backend.targetInfos = [{ targetId: "seed", type: "page" }];
+    const answer = Promise.withResolvers<void>();
+    let held = false;
+    backend.prepareChannel = (channel) => {
+      const send = channel.send.bind(channel);
+      channel.send = async (method, parameters) => {
+        if (held && method === "Runtime.enable") await answer.promise;
+        return send(method, parameters);
+      };
+    };
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    const client = router.openStandardClient("a", {
+      wholeContext: false,
+      connection: true,
+      lineage: { attachmentId: "first", seedTargetId: "seed" },
+    });
+    const heard: string[] = [];
+    client.onEvent(({ method }) => {
+      if (method.startsWith("Runtime.")) heard.push(method);
+    });
+    const { sessionId } = (await client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed", flatten: true },
+    })) as { sessionId: string };
+    await client.send({ method: "Page.enable", sessionId });
+    held = true;
+    const enabled = client.send({ method: "Runtime.enable", sessionId });
+    await new Promise((resolve) => setImmediate(resolve));
+    await client.send({ method: "Runtime.disable", sessionId });
+    answer.resolve();
+    await enabled;
+    expect(heard).toEqual([]);
+    held = false;
+    await client.send({ method: "Runtime.enable", sessionId });
+    expect(heard).toEqual(["Runtime.executionContextCreated"]);
+    await router.close();
+  });
+
   it("ends a connection channel immediately if its main frame or child frame navigates to chrome-extension: (M1b)", async () => {
     const backend = new FakeBackend();
     backend.extensions = true;
