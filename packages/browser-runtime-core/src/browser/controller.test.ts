@@ -3188,21 +3188,26 @@ describe("BrowserController", () => {
         (message) => message.type === "browser.dialog.changed" && message.surfaceId === followed.id,
       );
     expect(dialogChanges()).toEqual([
+      expect.objectContaining({ dialog: null }),
       expect.objectContaining({
         dialog: expect.objectContaining({ message: "Background dialog" }),
       }),
     ]);
     // Subscribing again starts the viewer from the page's dialog as it is now.
     await controller.handle({ type: "stream.subscribe", surfaceId: followed.id });
-    expect(dialogChanges()).toHaveLength(2);
-    expect(dialogChanges()[1]).toMatchObject({
+    expect(dialogChanges()).toHaveLength(3);
+    expect(dialogChanges()[2]).toMatchObject({
       dialog: expect.objectContaining({ message: "Background dialog" }),
     });
     await controller.handle({ type: "stream.unsubscribe", surfaceId: followed.id });
     expect(controller.sleepProtection(followed.id)).toBeNull();
     pages[8]!.cdpSession.emit("Page.javascriptDialogClosed", { result: true });
     await flushMicrotasks();
-    expect(dialogChanges()).toHaveLength(2);
+    expect(dialogChanges()).toHaveLength(3);
+    // The dialog went while nobody followed its page: a viewer who comes back hears so.
+    await controller.handle({ type: "stream.subscribe", surfaceId: followed.id });
+    expect(dialogChanges()).toHaveLength(4);
+    expect(dialogChanges()[3]).toMatchObject({ dialog: null });
     await controller.close();
     await ledger.close();
   });

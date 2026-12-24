@@ -29,11 +29,16 @@ export class DialogFollower {
     return surfaceId ? this.#ledger.dialogOf(surfaceId) : null;
   }
 
-  /** Starts following; a dialog already open on a named page is published at once. */
+  /**
+   * Starts following. What a named page shows now is published at once, no dialog included: the one
+   * its viewer last heard of may have been answered while nobody followed the page.
+   */
   start(): void {
     if (this.#unsubscribe) return;
     this.#unsubscribe = this.#ledger.subscribe((event) => this.#onLedgerEvent(event));
-    if (this.#surfaceId) this.#update();
+    if (!this.#surfaceId) return;
+    this.#dialog = this.current();
+    this.#publish(this.#dialog);
   }
 
   close(): void {
