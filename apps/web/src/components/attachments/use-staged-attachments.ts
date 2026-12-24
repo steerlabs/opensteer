@@ -18,6 +18,7 @@ import {
   broughtFileId,
   fileMention,
   FileNotTaken,
+  fileNotTakenText,
   mutationIdempotencyKey,
   stageAttachment,
   type FileSearchPlace,
@@ -459,7 +460,7 @@ class StagedFiles {
         onProgress: (progress) => this.#patch(localId, { progress }),
         place,
         signal,
-        uploadId: await broughtFileId(JSON.stringify([this.#scope, place]), file),
+        uploadId: broughtFileId(JSON.stringify([this.#scope, place]), file),
       });
       if (signal.aborted) return;
       record.controller = null;
@@ -470,7 +471,7 @@ class StagedFiles {
       record.controller = null;
       if (this.#interrupted(localId, record, revision, classifyClientFailure(error))) return;
       this.#patch(localId, {
-        error: error instanceof FileNotTaken ? error.message : uploadFailure(),
+        error: error instanceof FileNotTaken ? fileNotTakenText[error.status] : uploadFailure(),
         progress: null,
         retryable: true,
         status: "failed",

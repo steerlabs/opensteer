@@ -1,18 +1,25 @@
 import { filePieceMaxBytes, type FilePieceReceipt, type FilePutAnswer } from "@opensteer/protocol";
 import { classifyClientFailure } from "../connections/operation-error.js";
 import type { FileSearchPlace, HostClient } from "./client.js";
+import { messageStorageFingerprint } from "./message-outbox-storage.js";
 
 /** How long a piece the line lost waits before each next try; then the connection decides. */
 const waitsMs = [500, 1_500, 4_000];
 
-/** Why the computer a task works on did not take a file, in words for the person. */
+type NotTaken = Exclude<FilePutAnswer["status"], "ok">;
+
+/** The computer a task works on did not take a file. */
 export class FileNotTaken extends Error {
-  constructor(status: Exclude<FilePutAnswer["status"], "ok">) {
-    super(reasons[status]);
+  readonly status: NotTaken;
+  constructor(status: NotTaken) {
+    super(`The file was not taken: ${status}`);
     this.name = "FileNotTaken";
+    this.status = status;
   }
 }
-const reasons: Record<Exclude<FilePutAnswer["status"], "ok">, string> = {
+
+/** Why it did not, in words for the person. */
+export const fileNotTakenText: Record<NotTaken, string> = {
   asleep: "The computer this task works on is asleep. Try again once it is awake.",
   "disk-full": "There is no room for this file on the computer this task works on.",
   offline: "The computer this task works on is offline. Try again once it is back.",
@@ -75,14 +82,9 @@ export async function bringFile(
  * The same file for the same draft is the same upload, also after a reload: what a person adds
  * again goes on where it stopped.
  */
-export async function broughtFileId(scope: string, file: File): Promise<string> {
-  // A page over plain HTTP has no digest. There each adding starts anew.
-  if (!globalThis.crypto.subtle) return globalThis.crypto.randomUUID();
-  const facts = JSON.stringify([scope, file.name, file.size, file.lastModified]);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(facts));
-  const bytes = new Uint8Array(digest).slice(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x80;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/u, "$1-$2-$3-$4-$5");
+export function broughtFileId(scope: string, file: File): string {
+  const facts = messageStorageFingerprint(
+    JSON.stringify([scope, file.name, file.size, file.lastModified]),
+  );
+  return facts.replace(/^(.{8})(.{4})(.{3})(.{3})(.{12}).*$/u, "$1-$2-8$3-8$4-$5");
 }

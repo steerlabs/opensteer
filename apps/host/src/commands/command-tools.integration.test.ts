@@ -2042,6 +2042,13 @@ const doorRoutes = new Map<string, DoorRoute>([
     },
   ],
   [
+    "POST /v1/rpc/file.put",
+    {
+      kind: "not a Home command",
+      why: "the bytes of a file the signed-in person brings to a task’s folder, under the rule that opens files there; it writes on that task’s computer, never over a file that is there, and no row of the Home’s",
+    },
+  ],
+  [
     "POST /v1/rpc/harness.catalog.refresh",
     {
       kind: "not a Home command",
