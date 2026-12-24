@@ -218,6 +218,11 @@ export { aiSetupMigrationName };
 import { applyHostedName, hostedNameMigrationName } from "./hosted-name-migration.js";
 export { hostedNameMigrationName };
 import {
+  applyMainComputerStayed,
+  mainComputerStayedMigrationName,
+} from "./main-computer-stayed-migration.js";
+export { mainComputerStayedMigrationName };
+import {
   applyCausalChainsWithoutBudgets,
   causalChainsWithoutBudgetsMigrationName,
 } from "./causal-chains-without-budgets-migration.js";
@@ -2012,6 +2017,7 @@ export function migrationProvider(options?: {
                     options?.defaultPlugins,
                   ),
               },
+              [mainComputerStayedMigrationName]: { up: applyMainComputerStayed },
             }
           : {}),
       };

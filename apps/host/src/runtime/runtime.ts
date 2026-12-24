@@ -6110,7 +6110,9 @@ export async function createHostRuntime(
           hostInstanceId: deployment.activeHostInstanceId,
           kind: mainComputerKind,
           bootTimeoutMs: 1_000,
-          fallbackName: () => hostname(),
+          // A Cloud Computer's machine name says nothing to a person.
+          fallbackName: () =>
+            mainComputerKind === "mac" ? hostname().replace(/\.local$/u, "") : "",
           completionProof: (transfer) => ({
             authorityEnvelope: discoveryEnvelope,
             proof: signMainComputerTransferProof(keys, {
