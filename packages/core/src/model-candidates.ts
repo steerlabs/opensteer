@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pickedByItself } from "./free-models.js";
 import type { EnvironmentId, HarnessInstanceId } from "./ids.js";
 import type { HarnessId, ModelSelection } from "./models.js";
 import type { ModelWant } from "./background-models.js";
@@ -359,7 +360,11 @@ export function catalogDefaultModel<T extends SelectionModelDescriptor>(
   catalog: (Omit<SelectionCatalog, "models"> & { readonly models: readonly T[] }) | null,
 ): T | null {
   if (catalog?.status !== "ready") return null;
-  return catalog.models.find((model) => model.isDefault && !model.unavailableReason) ?? null;
+  const usable = catalog.models.filter((model) => !model.unavailableReason);
+  return pickedByItself(
+    usable,
+    usable.find((model) => model.isDefault),
+  );
 }
 /** Catalog default, preserving engine defaults by leaving options unspecified. */
 export function catalogDefaultModelSelection(

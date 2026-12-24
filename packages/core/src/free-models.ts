@@ -9,7 +9,8 @@ const zen = { page: "https://opencode.ai/docs/zen/", read: "2026-12-24" };
 
 /**
  * What the makers of OpenCode's free models say they do with what people write. The one place for
- * it: a free model that isn't here counts as one whose maker may use it.
+ * it: a free model that isn't here counts as one whose maker may use it. Opensteer starts on the
+ * first one here that keeps nothing, when the person has chosen none and has no account of their own.
  */
 const freeModelTerms: Readonly<Record<string, FreeModelTerms>> = {
   "hy4-flash-free": {
@@ -48,4 +49,20 @@ export function freeModelLine(model: NamedModel): string | null {
   const terms = freeModelTerms[model.modelId];
   const keeps = terms ? terms.keeps : "What you write may be used to improve it.";
   return `Free, from OpenCode.${keeps ? ` ${keeps}` : ""}`;
+}
+
+/**
+ * What Opensteer starts on by itself where an engine recommends `recommended`: a free model only
+ * when its maker keeps nothing. Null when there is none, and the person has to choose.
+ */
+export function pickedByItself<T extends NamedModel>(
+  models: readonly T[],
+  recommended: T | undefined,
+): T | null {
+  if (!recommended || !isFreeModel(recommended)) return recommended ?? null;
+  for (const [modelId, { keeps }] of Object.entries(freeModelTerms)) {
+    const model = models.find((entry) => entry.modelId === modelId && isFreeModel(entry));
+    if (model && keeps === null) return model;
+  }
+  return null;
 }

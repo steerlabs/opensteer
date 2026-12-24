@@ -3,6 +3,7 @@ import {
   catalogDefaultModelSelection,
   excludedBackgroundAccounts,
   selectionForExecutionComputer,
+  selectionForModel,
   type EnvironmentId,
   type HarnessInstanceId,
   type ModelSelection,
@@ -100,18 +101,18 @@ export async function newTaskSelection(
     const models =
       catalog?.status === "ready" ? catalog.models.filter((model) => !model.unavailableReason) : [];
     const modelSelection = catalogDefaultModelSelection(catalog ?? null);
-    if (!harness.enabled || harness.removedAt !== null || !models.length || !modelSelection)
-      return [];
+    if (!harness.enabled || harness.removedAt !== null || !models[0]) return [];
     return [
       {
         environmentId: harness.environmentId,
         driverKind: harness.driverKind,
         harnessInstanceId: harness.id,
         available: true,
-        automaticEligible: automaticallyEligible(harness, excluded),
+        // With nothing there to start on by itself, only a model the person picked runs.
+        automaticEligible: modelSelection !== null && automaticallyEligible(harness, excluded),
         defaultAccount: harness.isDefault,
         models,
-        modelSelection,
+        modelSelection: modelSelection ?? selectionForModel(models[0]),
       },
     ];
   });

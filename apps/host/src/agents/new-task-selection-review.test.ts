@@ -107,3 +107,38 @@ it("starts the Home's own task on the model set for new tasks, wherever an accou
   // The person's limits turned it off.
   expect(await start("claude-opus-6", "Off in AI settings")).toBe("claude-haiku-5");
 });
+
+it("starts a first task by itself only on a free model whose maker keeps nothing", async () => {
+  const environmentId = createId("environment");
+  const harnessInstanceId = createId("harnessInstance");
+  const free = (modelId: string) =>
+    ModelSelectionSchema.parse({ modelId, providerId: "opencode", options: {} });
+  const start = async (offered: readonly string[], history: readonly object[] = []) => {
+    const catalog = {
+      status: "ready",
+      models: offered.map((modelId, index) => ({
+        ...free(modelId),
+        displayName: modelId,
+        isDefault: index === 0,
+        options: [],
+      })),
+    };
+    const store = {
+      getExecutionPreferences: async () => ({ accessMode: "auto", history }),
+      getAgentHomeSettings: async () => ({ settings: {} }),
+      listHarnessInstances: async () => [
+        { id: harnessInstanceId, environmentId, isDefault: true, enabled: true, removedAt: null },
+      ],
+      listHarnessCatalogs: async () => [{ harnessInstanceId, catalog }],
+    };
+    return (await newTaskSelection(store as never, createId("user"), environmentId))?.modelSelection
+      .modelId;
+  };
+  const last = { environmentId, harnessInstanceId, modelSelection: free("big-pickle") };
+  expect(await start(["big-pickle", "hy4-flash-free"])).toBe("hy4-flash-free");
+  // Used before only because it was the one Opensteer started on.
+  expect(await start(["big-pickle", "hy4-flash-free"], [last])).toBe("hy4-flash-free");
+  // None left to start on by itself, but one the person picked still runs.
+  expect(await start(["big-pickle"])).toBeUndefined();
+  expect(await start(["big-pickle"], [{ ...last, picked: true }])).toBe("big-pickle");
+});

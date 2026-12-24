@@ -466,6 +466,8 @@ function placementOption(
       (advertised?.readiness === "runtime-check" ? "Checked when work starts" : "Ready"),
     models: runnableModels,
     unavailableModels: catalog.models.filter((model) => model.unavailableReason),
+    // Nothing here to start on by itself, but its models can be picked.
+    ...(defaultSelection ? {} : { automaticEligible: false }),
     modelSelection: defaultSelection ?? unavailableSelection,
     observedConnections: catalog.connections,
     ...setup(catalog.setupMethods),
