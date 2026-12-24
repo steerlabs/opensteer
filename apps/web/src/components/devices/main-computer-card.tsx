@@ -1,7 +1,7 @@
-import { DeviceIdSchema } from "@opensteer/core";
 import {
   computerGlyph,
   hostsDeployment,
+  mainComputerChangeCommand,
   mainComputerChangeConsequences,
   mainComputerChoiceName,
   mainComputerChoices,
@@ -380,6 +380,7 @@ export function ChangeMainComputerDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const choices = mainComputerChoices({
+    devices: work?.devices,
     machines: snapshot.machines,
     mainMachineId,
     onCloudComputer,
@@ -400,15 +401,7 @@ export function ChangeMainComputerDialog({
     void act(
       hostClient,
       { label: "move Opensteer", done: "moved", happened: "Opensteer started moving" },
-      () =>
-        hostClient.dispatch({
-          idempotencyKey: mutationIdempotencyKey("main-computer-change"),
-          type: "mainComputer.change.start",
-          target:
-            sent.kind === "device"
-              ? { kind: "device", deviceId: DeviceIdSchema.parse(sent.deviceId) }
-              : sent,
-        }),
+      () => hostClient.dispatch(mainComputerChangeCommand(sent)),
     )
       .then(() => onClose())
       .catch((reason: unknown) => setError(failureWords(reason)))

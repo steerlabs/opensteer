@@ -181,7 +181,7 @@ describe("the interface commands act as the person on the Home", () => {
 
   it("classifies only restrictions known before looking up a target", () => {
     for (const [type, caller, unavailable] of [
-      ["viewer.timeZone.update", callers.a(), "person-only"],
+      ["thread.visit", callers.a(), "person-only"],
       ["ui.activate", callers.d(), "selected-grant"],
       ["channel.me.link", callers.c(), "other-connection"],
       ["ui.publish", { ...callers.a(), subject: binding("trigger:t1") }, "caller-kind"],
@@ -377,6 +377,31 @@ describe("the command rule, generated from the table", () => {
         at({ type: "trigger.run", triggerId: "trg_1" }, { ...outside(grant), ownLineage: true })
           .answer,
       ).toBe("now");
+    }
+  });
+
+  it("lets an agent recheck a stop or end leftover work only within its task authority", () => {
+    for (const type of ["thread.stop.recheck", "thread.backgroundWork.stop"]) {
+      for (const grant of ["everything", "selected"] as const) {
+        const own = {
+          connection: { grant },
+          mode: "auto",
+          reach: true,
+          ownWork: true,
+          ownLineage: true,
+        } as const;
+        expect(commandRule(row(type), 0, own)).toEqual({ answer: "now" });
+        expect(commandRule(row(type), 0, { ...own, reach: false })).toEqual({
+          answer: "not_found",
+        });
+        expect(
+          commandRule(row(type), 0, { ...own, ownLineage: false, mode: "full-access" }),
+        ).toEqual({ answer: "ask", reason: "lineage" });
+        expect(commandRule(row(type), 0, { ...own, ownWork: false })).toEqual({
+          answer: "ask",
+          reason: "mode",
+        });
+      }
     }
   });
 

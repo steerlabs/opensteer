@@ -12,11 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { startPersonalVertical } from "../runtime/personal-vertical.test-support.js";
 import type { VerticalStack } from "./vertical-stack.test-support.js";
 
-/*
- * An app that has not updated yet, on this Home. It speaks API 80 as released: it opens a task and
- * then sends the first message, names the session a change of model leaves, and reads how much
- * waits by its old name. Each step is what `0.2.85` sends, against the real Host and Runner.
- */
+// A first message and its retry are one task and one Run, even when the first reply is lost.
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 // It needs a database, which the integration runner provides.
 const integration = databaseUrl ? describe : describe.skip;
@@ -29,7 +25,7 @@ const fakeCodex = fileURLToPath(
 const selection = (effort: string) =>
   ModelSelectionSchema.parse({ modelId: "gpt-5.6-sol", options: { effort }, providerId: "openai" });
 
-integration("A released app on this Home", () => {
+integration("An API 81 app on this Home", () => {
   let stack: VerticalStack | undefined;
   afterEach(async () => {
     await stack?.close();
@@ -84,23 +80,26 @@ integration("A released app on this Home", () => {
       };
 
       const create = {
-        type: "thread.create" as const,
-        accessMode: "full-access",
+        type: "thread.start" as const,
         environmentId: active.environmentId,
-        generateTitle: true,
-        harnessInstanceId: active.harnessInstanceId,
+        content: [{ type: "text", text: "First question" }],
+        execution: {
+          accessMode: "full-access",
+          harnessInstanceId: active.harnessInstanceId,
+          modelSelection: selection("low"),
+        },
         idempotencyKey: randomUUID(),
-        modelSelection: selection("low"),
         title: "First question",
       };
       const opened = await dispatch(create);
-      expect(opened).toMatchObject({ thread: { status: "idle" }, wasDuplicate: false });
-      // Its answer was lost, so the app asks again.
+      expect(opened.wasDuplicate).toBe(false);
+      const threadId = opened.thread.id;
       expect(await dispatch(create)).toMatchObject({
-        thread: { id: opened.thread.id },
+        thread: { id: threadId },
         wasDuplicate: true,
       });
-      const threadId = opened.thread.id;
+      await ended(active, opened.run!.id);
+      const first = await sessionOf(active, threadId);
 
       const say = async (text: string) => {
         const sent = await dispatch({
@@ -112,7 +111,6 @@ integration("A released app on this Home", () => {
         await ended(active, sent.run!.id);
         return sessionOf(active, threadId);
       };
-      const first = await say("First question");
       expect(await say("Second question")).toBe(first);
 
       const update = {

@@ -2,6 +2,7 @@ import {
   DeploymentIdSchema,
   HostInstanceIdSchema,
   OpensteerError,
+  isRaisedBeforeEffect,
   type DeviceId,
 } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -14,8 +15,42 @@ import { mainComputerStatus } from "@opensteer/database";
 import { describe, expect, it } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
 import { MainComputerAccountError } from "./main-computer-account-client.js";
-import { MainComputerChange, type MainComputerChangePorts } from "./main-computer-change.js";
+import type { MachineSummary } from "@opensteer/protocol";
+import {
+  requireReadyMoveDevice,
+  MainComputerChange,
+  type MainComputerChangePorts,
+} from "./main-computer-change.js";
 import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
+
+const computer = {
+  id: "desk",
+  kind: "computer",
+  ownership: "mine",
+  status: "online",
+  device: { platform: "linux" },
+} as MachineSummary;
+
+it("rechecks the same device list before a move and marks refusals before effect", () => {
+  requireReadyMoveDevice([computer], computer.id);
+  for (const [patch, reason] of [
+    [{ status: "offline" }, "device-offline"],
+    [{ status: "offline", asleepSince: "2026-12-07T10:00:00.000Z" }, "device-asleep"],
+    [{ status: "updating" }, "device-needs-update"],
+    [{ ownership: "deployment" }, undefined],
+    [{ kind: "home" }, undefined],
+    [{ device: { platform: "android" } }, undefined],
+  ] as const) {
+    let refusal: unknown;
+    try {
+      requireReadyMoveDevice([{ ...computer, ...patch } as MachineSummary], computer.id);
+    } catch (error) {
+      refusal = error;
+    }
+    expect(isRaisedBeforeEffect(refusal)).toBe(true);
+    expect((refusal as OpensteerError).reason).toBe(reason);
+  }
+});
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const hostInstanceId = HostInstanceIdSchema.parse("hst_01234567-89ab-4cde-8f01-23456789abcd");
@@ -461,15 +496,30 @@ describe("MainComputerChange", () => {
     expect(offered()).toEqual({ computerId: "cc_other", notNow: false });
   });
 
-  it("starts no other move from a press that arrives again after it was stopped", async () => {
-    const { change, account, state } = await harness();
-    await change.start(mac, "press-1");
+  it("answers the same press before checking a destination that went away", async () => {
+    const { ports, account, state } = await harness();
+    let status: MachineSummary["status"] = "online";
+    const machines = () => [{ ...computer, id: mac.deviceId, status }];
+    const change = new MainComputerChange({
+      ...ports,
+      resolveTarget: async (target) => {
+        const resolved = await ports.resolveTarget(target);
+        if (resolved.kind === "device") requireReadyMoveDevice(machines(), resolved.deviceId);
+        return resolved;
+      },
+    });
+    const press = () => change.start(mac, "press-1");
+    await press();
     await change.idle();
+    status = "offline";
+    await expect(press()).rejects.toThrow("already moving");
     await change.cancel();
     await change.idle();
-    await expect(change.start(mac, "press-1")).rejects.toMatchObject({ code: "conflict" });
+    await expect(press()).rejects.toThrow("has ended");
     expect(state.row!.change).toBeNull();
     expect(account.transfers).toHaveLength(1);
+    await expect(change.start(mac, "press-2")).rejects.toMatchObject({ reason: "device-offline" });
+    status = "online";
     await change.start(mac, "press-2");
     await change.idle();
     expect(account.transfers).toHaveLength(2);
