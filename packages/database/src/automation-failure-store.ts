@@ -61,6 +61,32 @@ export async function recordAutomationFailure(
 }
 
 /**
+ * Whether a notice that waited behind a busy task still tells it something. One about an automation
+ * that has worked again since only makes the agent tell the person that nothing is wrong. A wake
+ * that failed has no Occurrence and leaves no mark on its automation, so its notice always stands.
+ */
+export async function automationNoticeIsNews(
+  transaction: Transaction<DatabaseSchema>,
+  noticeId: string,
+): Promise<boolean> {
+  const notice = await transaction
+    .selectFrom("automationFailureNotices")
+    .innerJoin("triggers", "triggers.id", "automationFailureNotices.triggerId")
+    .select([
+      "automationFailureNotices.occurrenceId",
+      "automationFailureNotices.reason",
+      "triggers.failingSince",
+      "triggers.overrunNotifiedAt",
+    ])
+    .where("automationFailureNotices.id", "=", noticeId)
+    .executeTakeFirst();
+  if (notice?.reason === "overran-schedule") return notice.overrunNotifiedAt !== null;
+  if (notice?.reason === "started-failing" && notice.occurrenceId !== null)
+    return notice.failingSince !== null;
+  return true;
+}
+
+/**
  * Whether this Occurrence was its Trigger's only scheduled run: a one-shot
  * schedule fires once, so when that run fails nothing will ever run again.
  */
