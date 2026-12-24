@@ -1889,6 +1889,7 @@
     "packages/protocol/src/home-files.test.ts": 1523,
     "packages/protocol/src/host-routes.test.ts": 1506,
     "packages/protocol/src/hosted-browser.test.ts": 1530,
+    "packages/protocol/src/hosted-tab.test.ts": 1500,
     "packages/protocol/src/iphone-apps.test.ts": 1515,
     "packages/protocol/src/keyed-stream.test.ts": 1534,
     "packages/protocol/src/login-envelope.test.ts": 1530,

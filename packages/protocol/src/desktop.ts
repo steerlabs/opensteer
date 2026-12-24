@@ -2510,6 +2510,41 @@ export const DesktopPointEventSchema = z.strictObject({
 });
 export type DesktopPointEvent = z.infer<typeof DesktopPointEventSchema>;
 
+export const DesktopHostedPasskeyRequestSchema = z.strictObject({
+  frameId: z.uuid(),
+  requestId: z.string().min(1).max(128),
+  op: z.enum(["create", "get"]),
+  origin: z.string().min(1).max(512),
+  committedUrl: z.string().min(1).max(8_192),
+  rpId: z.string().min(1).max(253),
+  options: z.record(z.string(), z.unknown()),
+  timeoutMs: z.number().finite().min(1_000).max(300_000),
+});
+export type DesktopHostedPasskeyRequest = z.infer<typeof DesktopHostedPasskeyRequestSchema>;
+
+export const DesktopHostedPasskeyCancelSchema = z.strictObject({
+  frameId: z.uuid(),
+  requestId: z.string().min(1).max(128).optional(),
+});
+export type DesktopHostedPasskeyCancel = z.infer<typeof DesktopHostedPasskeyCancelSchema>;
+
+export const DesktopHostedPasskeyAnswerSchema = z.union([
+  z.strictObject({ responseJson: z.string().min(1).max(65_536) }),
+  z.strictObject({
+    errorName: z.enum([
+      "NotAllowedError",
+      "InvalidStateError",
+      "NotSupportedError",
+      "SecurityError",
+      "AbortError",
+      "ConstraintError",
+      "UnknownError",
+    ]),
+    errorMessage: z.string().max(512).optional(),
+  }),
+]);
+export type DesktopHostedPasskeyAnswer = z.infer<typeof DesktopHostedPasskeyAnswerSchema>;
+
 export interface OpensteerDesktopBridge {
   /** Subscribe for this login. Only a native menu or shortcut can initiate a pick. */
   onPoint?(
@@ -2526,6 +2561,8 @@ export interface OpensteerDesktopBridge {
   readonly passkeys?: {
     available(): Promise<boolean>;
     present(input: { readonly requestId: string }): Promise<void>;
+    performHosted?(input: DesktopHostedPasskeyRequest): Promise<DesktopHostedPasskeyAnswer>;
+    cancelHosted?(input: DesktopHostedPasskeyCancel): Promise<void>;
   };
   /** Present only in the desktop app. */
   browserPresentation?: DesktopBrowserPresentationBridge;

@@ -10,6 +10,7 @@ import {
   browserAccessChoices,
   browserAccessGrantable,
   browserAccessHomeChoice,
+  profileRoomRefusal,
   browserAccessInitialName,
   browserAccessInitialSelection,
   browserAccessResponse,
@@ -1347,6 +1348,7 @@ function BrowserAccessBody(props: {
   const choices = browserAccessChoices(snapshot);
   const hereId = useHereDeviceId(snapshot.deploymentId ?? "");
   const homes = browserAccessHomeChoice(snapshot, hereId, props.request);
+  const noRoom = profileRoomRefusal(snapshot);
   // The person's pick stands while it is still on offer; the default follows the list.
   const home = homes
     ? (homes.options.find(({ id }) => id === session.browserHome)?.id ?? homes.initial)
@@ -1410,6 +1412,11 @@ function BrowserAccessBody(props: {
               value={name}
             />
           )}
+          {noRoom === null ? null : (
+            <AppText role="caption" tone="muted">
+              {noRoom}
+            </AppText>
+          )}
           {choices.nameSuggestions.length > 0 ? (
             <View accessibilityLabel="Suggested names" style={styles.nameSuggestions}>
               {choices.nameSuggestions.map((suggestion) => (
@@ -1443,7 +1450,7 @@ function BrowserAccessBody(props: {
         />
         <AnswerPill
           busy={props.pendingId === "browser-access-grant"}
-          disabled={disabled || !browserAccessGrantable(selection, name, profiles)}
+          disabled={disabled || !browserAccessGrantable(selection, name, profiles, noRoom)}
           label={selection?.kind === "new" ? "Create and allow" : agentAskAnswers.allow}
           onPress={() => props.onRespond(selection, name, home)}
           tone="primary"

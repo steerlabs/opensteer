@@ -60,7 +60,10 @@ export interface DesktopBridgeOptions {
   readonly isWorkspaceContents?: (
     sender: Pick<WebContents, "send" | "once" | "removeListener" | "isDestroyed">,
   ) => boolean;
-  readonly passkeys?: Pick<DesktopPasskeyRequests, "available" | "present">;
+  readonly passkeys?: Pick<
+    DesktopPasskeyRequests,
+    "available" | "present" | "performHosted" | "cancelHosted"
+  >;
   readonly dictation?: import("../dictation/dictation-service.js").DictationService;
   readonly downloads: Pick<DesktopDownloads, "snapshot" | "subscribe" | "open" | "show" | "cancel">;
   /** Pinned to one Deployment, selected or not, and independent of attachment. */

@@ -2,11 +2,12 @@ import { useState } from "react";
 import {
   exitOptions,
   exitSwitch,
+  otherBrowsersExitWords,
   selectBrowserExit,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useBrowserExit, useHostSelector } from "@opensteer/client/react";
+import { useBrowserExit, useHostSelector, useOtherCloudBrowsers } from "@opensteer/client/react";
 import type { MachineSummary } from "@opensteer/protocol";
 
 export function DeviceExitSwitch({
@@ -61,6 +62,7 @@ export function BrowserExitChoice({
   machines: HostSnapshot["machines"];
 }) {
   const view = useBrowserExit(client);
+  const others = useOtherCloudBrowsers(client);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(false);
   const [choice, choose] = useState<string>();
@@ -96,6 +98,9 @@ export function BrowserExitChoice({
               <span className="card__row-detail">
                 Traffic waits for this computer. It won’t switch automatically.
               </span>
+            ) : null}
+            {others && view.selected.kind === "device" ? (
+              <span className="card__row-detail">{otherBrowsersExitWords}</span>
             ) : null}
           </span>
           <span className="card__row-actions">

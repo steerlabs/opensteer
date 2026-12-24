@@ -248,6 +248,41 @@ it("distinguishes an update from an unavailable browser before mounting the nati
   }
 });
 
+it("says that a browser is not there, rather than that it cannot be reached", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  native.foreground = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const client = new MockHostClient({ latencyMs: 0 });
+  const place = { profileId: createId("browserProfile"), computerId: createId("runner") };
+  const open = vi.fn(async () => {
+    throw new Error("Cloud browser unavailable.");
+  });
+  const browser = new HostedBrowser(
+    client,
+    { browserId: "x-work", ...place },
+    { open, hint: vi.fn() },
+  );
+  const words = "This cloud browser isn’t available right now.";
+  const render = (missing: string | null) =>
+    act(async () => root.render(<NativeFrame browser={browser} focused shown missing={missing} />));
+  try {
+    await render(words);
+    expect(container.textContent).toBe(words + "Try again");
+    await render(null);
+    expect(container.textContent).toBe("Can’t reach your browser.Try again");
+    // While it is asked for again, nothing is said against it.
+    open.mockReturnValue(new Promise<never>(() => {}));
+    await render(words);
+    await act(async () => container.querySelector("button")!.click());
+    expect(container.textContent).toBe("Opening your browser…");
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("discards a failed native load and ignores late messages until a manual retry", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   native.foreground = true;

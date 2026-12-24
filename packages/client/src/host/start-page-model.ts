@@ -13,7 +13,8 @@ import {
   type ComputerNotReady,
 } from "../integrations/computer-reasons.js";
 import type { DeviceElsewhere } from "../computers/computers.js";
-import type { HostSnapshot } from "./client.js";
+import { hostedMissingWords } from "./browser-controller.js";
+import type { HostedMissing, HostSnapshot } from "./client.js";
 import type { BrowserHistoryPage } from "./browser-history.js";
 import { placeList, placeSearchFields, type PlaceItem } from "./places.js";
 import type { TabLayout, TabTarget } from "@opensteer/core";
@@ -144,6 +145,8 @@ export interface StartPageProfileChoice {
    * with no home yet, and a home that is there.
    */
   readonly away: string | null;
+  /** A cloud browser that cannot open now, and why. */
+  readonly missing?: HostedMissing;
   readonly available: boolean;
 }
 
@@ -184,6 +187,7 @@ export function startPageResultProfile(
 
 /** Why a profile can't open now, naming where it lives: "Work is on Mac mini, which is offline." */
 export function profileAwayWords(profile: StartPageProfileChoice): string | null {
+  if (profile.missing) return hostedMissingWords(profile.missing);
   return profile.away === null
     ? null
     : `${profile.presentation.name} is on ${profile.away}, which is offline.`;

@@ -1344,6 +1344,8 @@ export const BrowserPlacementSchema = z.object({
   hostedOthers: z
     .array(HostedPlaceSchema.extend({ missing: z.enum(["unlisted", "erased"]).optional() }))
     .optional(),
+  /** How many more cloud browsers this computer has room for. Absent: none can be made. */
+  hostedRoom: z.number().int().nonnegative().max(64).optional(),
   available: z.boolean(),
   /**
    * The work locations this computer also runs agents on. Default placement
