@@ -9,6 +9,7 @@ import {
   type HostInstanceId,
   type RunnerId,
   type TriggerId,
+  type UserId,
 } from "@opensteer/core";
 import {
   compileDeviceAccess,
@@ -29,7 +30,7 @@ import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-stor
 import { markFollowingTasks } from "./following-work.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
-import { revokeRunner } from "./runner-store.js";
+import { managedWorkspaceEnrollmentPrefix, revokeRunner } from "./runner-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue, threadPathLinks, type ChannelLinks } from "./store-primitives.js";
 import { resumedScheduleFireAt, skippedMemoryAfterMove } from "./trigger-store.js";
@@ -196,6 +197,11 @@ export interface DeploymentAdoptionInput {
   };
   /** This computer is already a device of this Opensteer: its Runner becomes the main one. */
   readonly promoteRunnerId?: RunnerId;
+  /**
+   * The main computer here is a Cloud Computer's own Linux machine, which outlives the Home beside
+   * it. One that was this Opensteer's main computer before becomes it again, in the place it had.
+   */
+  readonly linuxMain?: boolean;
   /**
    * Present when moving an account-managed Opensteer: the adopted Home starts with
    * no active Account credential and holds all work until it completes this transfer at the Account.
@@ -1225,10 +1231,34 @@ async function forgetComputerChoices(
 }
 
 /**
+ * The Linux machine a Cloud Computer's Home had as its main computer when Opensteer last ran
+ * there: one of the owner's devices since it moved away, unless they removed it.
+ */
+async function formerLinuxMain(transaction: Transaction<DatabaseSchema>, ownerId: UserId) {
+  return transaction
+    .selectFrom("runnerEnrollments")
+    .innerJoin("runners", "runners.id", "runnerEnrollments.runnerId")
+    .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
+    .select(["runners.id as runnerId", "executionEnvironments.id as environmentId"])
+    .where("runnerEnrollments.runnerKind", "=", "main")
+    .where("runnerEnrollments.idempotencyKey", "like", `${managedWorkspaceEnrollmentPrefix}%`)
+    .where("runnerEnrollments.consumedAt", "is not", null)
+    .where("runners.kind", "=", "local")
+    .where("runners.ownerKind", "=", "user")
+    .where("runners.ownerUserId", "=", ownerId)
+    .where("runners.revokedAt", "is", null)
+    .where("runners.ephemeral", "=", false)
+    .orderBy("runnerEnrollments.consumedAt", "desc")
+    .limit(1)
+    .executeTakeFirst();
+}
+
+/**
  * Exactly one main computer afterwards. The old one keeps its id, key, device, browser profiles
  * and history and is an ordinary computer of the owner's, so it can connect again as a device.
  * This computer's Runner enrolls as the main one when the Host starts, unless it already is a
- * device of this Opensteer (`promoteRunnerId`), in which case that Runner becomes the main one.
+ * device of this Opensteer (`promoteRunnerId`, `linuxMain`), in which case that Runner becomes the
+ * main one.
  * Its writes go table by table in the database's lock order.
  */
 async function rebindMainComputer(
@@ -1283,13 +1313,16 @@ async function rebindMainComputer(
       )
       .execute();
 
+  const returning =
+    input.linuxMain && settings ? await formerLinuxMain(transaction, settings.ownerId) : undefined;
+  const promoteRunnerId = input.promoteRunnerId ?? returning?.runnerId;
   const runners = await transaction
     .selectFrom("runners")
     .selectAll()
     .where((eb) =>
       eb.or([
         eb.and([eb("kind", "=", "main"), eb("ownerKind", "=", "deployment")]),
-        ...(input.promoteRunnerId ? [eb("id", "=", input.promoteRunnerId)] : []),
+        ...(promoteRunnerId ? [eb("id", "=", promoteRunnerId)] : []),
       ]),
     )
     .orderBy("id")
@@ -1306,12 +1339,12 @@ async function rebindMainComputer(
   const environment = await transaction
     .selectFrom("executionEnvironments")
     .select(["id", "runnerId"])
-    .where("id", "=", input.target.environmentId)
+    .where("id", "=", returning?.environmentId ?? input.target.environmentId)
     .executeTakeFirst();
-  const promote = input.promoteRunnerId
-    ? runners.find((runner) => runner.id === input.promoteRunnerId)
+  const promote = promoteRunnerId
+    ? runners.find((runner) => runner.id === promoteRunnerId)
     : undefined;
-  if (input.promoteRunnerId) {
+  if (promoteRunnerId) {
     if (
       !promote ||
       promote.revokedAt !== null ||

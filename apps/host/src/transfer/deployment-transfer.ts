@@ -631,6 +631,7 @@ export async function adoptDeployment(
           environmentId,
         },
         ...(options.promoteRunnerId ? { promoteRunnerId: options.promoteRunnerId } : {}),
+        linuxMain: config.managedHome?.personalLinux === true,
         ...(options.completion ? { completion: options.completion } : {}),
         links: { threadUrl: (threadId) => `${linkOrigin}/tasks/${threadId}` },
       },

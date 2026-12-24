@@ -50,6 +50,7 @@ import {
   withDatabaseOperationSignal,
   endLostBackgroundWork,
   followEngineModel,
+  mainRunnerEnvironment,
   recordBackgroundWork,
 } from "@opensteer/database";
 import { shadowRunsTouched } from "../browser/shadow-host.js";
@@ -789,7 +790,15 @@ export async function createHostRuntime(
       hostInstanceId: hostInstance.hostInstanceId,
       deploymentShape: config.deploymentShape,
     });
-    const personalConfig = config.personal!;
+    // A Cloud Computer's Linux machine that came back keeps the place it had in this Opensteer, not
+    // the one drawn for this new Home.
+    const mainEnvironment = config.managedHome?.personalLinux
+      ? await mainRunnerEnvironment(database)
+      : undefined;
+    const personalConfig = {
+      ...config.personal!,
+      ...(mainEnvironment ? { environmentId: mainEnvironment } : {}),
+    };
     let initializedPersonal: Awaited<ReturnType<typeof initializePersonalState>> = null;
     let initializingPersonal:
       Promise<Awaited<ReturnType<typeof initializePersonalState>>> | undefined;
