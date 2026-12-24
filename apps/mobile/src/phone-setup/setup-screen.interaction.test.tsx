@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
   host: null as MockHostClient | null,
   /** The gate stands in setup's place. */
   gate: false,
+  /** Leaving is prevented, as of what is on screen. */
+  held: false,
 }));
 vi.mock("react-native", () => ({
   Platform: state.platform,
@@ -29,11 +31,21 @@ vi.mock("../computers/phone-noun.js", () => ({
     return state.platform.OS === "ios" ? "iPhone" : "phone";
   },
 }));
-vi.mock("@react-navigation/native", () => ({
-  usePreventRemove: vi.fn(),
-  useNavigation: () => ({ setOptions: vi.fn(), goBack: state.back }),
+vi.mock("@react-navigation/native", async () => {
+  const { useLayoutEffect } = await import("react");
+  return {
+    usePreventRemove: (held: boolean) =>
+      useLayoutEffect(() => {
+        state.held = held;
+        return () => void (state.held = false);
+      }, [held]),
+    useNavigation: () => ({ setOptions: vi.fn(), goBack: state.back }),
+  };
+});
+vi.mock("../navigation-ref.js", () => ({
+  // As React Navigation does: nothing happens while leaving is prevented.
+  resetToDeployment: (id: string) => void (state.held || state.reset(id)),
 }));
-vi.mock("../navigation-ref.js", () => ({ resetToDeployment: state.reset }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useHostValue: (_host: unknown, _select: unknown, fallback: unknown) => fallback,
 }));
