@@ -42,13 +42,13 @@ runs:
           echo 'GO_CACHE_PATHS'
         } >> "$GITHUB_OUTPUT"
     # All builds still run: Go validates restored compiler objects against inputs.
-    # Source-qualified keys let successful compilers refresh immutable entries.
+    # The key names the Go sources, so an entry is written when they change, not for each commit.
     - id: go-cache
       if: inputs.go == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ steps.go-paths.outputs.paths }}
-        key: go-compiler-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('apps/runner/native-fs-helper/go.mod', 'apps/runner/native-fs-helper/go.sum', 'apps/desktop/process-supervisor/go.mod', 'apps/desktop/process-supervisor/go.sum', 'apps/desktop/iphone-bridge/go.mod', 'apps/desktop/iphone-bridge/go.sum', 'apps/desktop/iphone-bridge/third_party/go-ios/go.mod', 'apps/desktop/iphone-bridge/third_party/go-ios/go.sum') }}-${{ github.sha }}
+        key: go-compiler-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('apps/runner/native-fs-helper/go.mod', 'apps/runner/native-fs-helper/go.sum', 'apps/desktop/process-supervisor/go.mod', 'apps/desktop/process-supervisor/go.sum', 'apps/desktop/iphone-bridge/go.mod', 'apps/desktop/iphone-bridge/go.sum', 'apps/desktop/iphone-bridge/third_party/go-ios/go.mod', 'apps/desktop/iphone-bridge/third_party/go-ios/go.sum') }}-${{ hashFiles('apps/**/*.go') }}
         restore-keys: |
           go-compiler-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-paths.outputs.version }}-${{ hashFiles('apps/runner/native-fs-helper/go.mod', 'apps/runner/native-fs-helper/go.sum', 'apps/desktop/process-supervisor/go.mod', 'apps/desktop/process-supervisor/go.sum', 'apps/desktop/iphone-bridge/go.mod', 'apps/desktop/iphone-bridge/go.sum', 'apps/desktop/iphone-bridge/third_party/go-ios/go.mod', 'apps/desktop/iphone-bridge/third_party/go-ios/go.sum') }}-
     - shell: bash
