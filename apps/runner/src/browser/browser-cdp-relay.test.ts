@@ -1512,6 +1512,67 @@ it("awaits async upstream token providers for browser-only renewals (Z6 / Findin
   }
 });
 
+it("answers every one of many tool calls a script starts at once, and frees those still waiting on Stop", async () => {
+  let open = 0;
+  let most = 0;
+  let hold = false;
+  const http = createServer((request, response) => {
+    most = Math.max(most, ++open);
+    response.once("close", () => open--);
+    request.resume();
+    if (!hold) setTimeout(() => response.end("{}"), 20);
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Tool relay fixture did not bind");
+  const relay = new BrowserCdpRelay({
+    mode: "run",
+    token: () => "current-run-token",
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
+  });
+  try {
+    const base = (await relay.start()).replace(/^ws/u, "http");
+    const call = async () => {
+      const response = await fetch(`${base}/tools/call`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          callId: crypto.randomUUID(),
+          name: "opensteer_task_delegate",
+          input: { message: "Port one file" },
+        }),
+      });
+      await response.body?.cancel();
+      return response.status;
+    };
+    const all = await Promise.all(Array.from({ length: 60 }, call));
+    expect(all.filter((status) => status !== 200)).toEqual([]);
+    expect(most).toBeLessThanOrEqual(16);
+    hold = true;
+    let refused = 0;
+    const held = Promise.all(
+      Array.from({ length: 300 }, async () => {
+        const status = await call();
+        if (status === 503) refused++;
+        return status;
+      }),
+    );
+    // Sixteen under way and 256 waiting; a loop that has lost its way is refused beyond that.
+    await vi.waitFor(() => expect([open, refused]).toEqual([16, 28]), { timeout: 5_000 });
+    relay.suspend();
+    const ended = await held;
+    expect(ended.filter((status) => status === 200)).toEqual([]);
+  } finally {
+    await relay.close();
+    http.closeAllConnections();
+    http.close();
+  }
+});
+
 it("preserves the full 10-minute human-response window on /tools/call without hitting undici's 300s headersTimeout", async () => {
   const fetchSpy = vi.spyOn(globalThis, "fetch");
   const received = Promise.withResolvers<void>();

@@ -29,6 +29,8 @@ import { BrowserAgentBackendSchema } from "@opensteer/protocol/browser-actions";
 const maximumFrameBytes = 1_024 * 1_024;
 const maximumBufferedBytes = 8 * 1_024 * 1_024;
 const maximumConnections = 16;
+/** Tool calls of a script that may wait for one of those places; a runaway loop is refused past it. */
+const maximumWaitingCalls = 256;
 
 /**
  * A Run-local relay. CDP stays at `<base>/<sessionId>`, actions use
@@ -59,6 +61,8 @@ export class BrowserCdpRelay {
   #closed = false;
   #closing: Promise<void> | null = null;
   #listening: Promise<unknown> | null = null;
+  /** Tool calls past `maximumConnections`, oldest first: each starts when one before it ends. */
+  readonly #waitingCalls: (() => void)[] = [];
   /** Between the Runs of a warm engine: no connection may open. */
   #suspended = false;
 
@@ -189,6 +193,7 @@ export class BrowserCdpRelay {
     this.#suspended = true;
     this.#generation++;
     for (const negotiation of this.#negotiations) negotiation.abort();
+    while (this.#waitingCalls.length) this.#waitingCalls[0]!();
     for (const connection of this.#connections) connection.dispose();
   }
 
@@ -203,6 +208,7 @@ export class BrowserCdpRelay {
     this.#closed = true;
     this.#generation++;
     for (const negotiation of this.#negotiations) negotiation.abort();
+    while (this.#waitingCalls.length) this.#waitingCalls[0]!();
     this.#closing ??= this.#dispose();
     return this.#closing;
   }
@@ -212,8 +218,18 @@ export class BrowserCdpRelay {
     response: ServerResponse,
     path: string,
   ): Promise<void> {
+    const tools = path === "tools/call";
+    // A script starts as many calls as it likes, such as one for each helper it hands work to.
+    while (tools && this.#negotiations.size >= maximumConnections && !this.#ended(response)) {
+      if (this.#waitingCalls.length >= maximumWaitingCalls) break;
+      await this.#turn(response);
+    }
     if (this.#closed || this.#suspended) {
       response.writeHead(403).end();
+      return;
+    }
+    if (response.destroyed) {
+      this.#waitingCalls[0]?.();
       return;
     }
     if (this.#negotiations.size >= maximumConnections) {
@@ -222,7 +238,6 @@ export class BrowserCdpRelay {
     }
     const generation = this.#generation;
     const controller = new AbortController();
-    const tools = path === "tools/call";
     const deadline = request.headers["x-opensteer-deadline"];
     const deadlineAt = typeof deadline === "string" ? Number(deadline) : undefined;
     if (
@@ -413,7 +428,25 @@ export class BrowserCdpRelay {
       }
     } finally {
       this.#negotiations.delete(controller);
+      this.#waitingCalls[0]?.();
     }
+  }
+
+  #ended(response: ServerResponse): boolean {
+    return this.#closed || this.#suspended || response.destroyed;
+  }
+
+  /** Until a call before this one ends, its caller goes away or the relay stops. */
+  #turn(response: ServerResponse): Promise<void> {
+    return new Promise((resolve) => {
+      const go = () => {
+        response.off("close", go);
+        this.#waitingCalls.splice(this.#waitingCalls.indexOf(go), 1);
+        resolve();
+      };
+      this.#waitingCalls.push(go);
+      response.once("close", go);
+    });
   }
 
   async #dispose(): Promise<void> {
