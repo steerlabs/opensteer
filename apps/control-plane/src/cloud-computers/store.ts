@@ -1273,6 +1273,17 @@ export class CloudComputerStore {
       });
     const refresh = (subscriptionId: string) =>
       db.transaction().execute((tx) => this.#refreshSubscription(tx, subscriptionId));
+    const live = () =>
+      db
+        .selectFrom("cloudComputers")
+        .select("stripeSubscriptionId")
+        .where("tombstonedAt", "is", null)
+        .where("state", "!=", "deleted")
+        .where("deletionRequestedAt", "is", null);
+    // Computers Opensteer left, the latest first: until one is cancelled its owner can be charged
+    // again for nothing, so it waits for none of the deletions below, each a few Stripe requests.
+    const left = await live().where("leftAt", "is not", null).orderBy("leftAt", "desc").execute();
+    for (const row of left) await run(() => refresh(row.stripeSubscriptionId));
     // Lapsed for longer than kept: let the Opensteer go, then delete. This erases what the person
     // has, so only once Stripe says of this very subscription that it is not paid: they may have
     // paid with the event lost, or replaced it since it was listed.
@@ -1295,30 +1306,28 @@ export class CloudComputerStore {
         if (said && said !== "active")
           await this.#endLapse(db, CloudComputerIdSchema.parse(row.id), row.stripeSubscriptionId);
       });
-    // Deleted, not yet settled with Stripe.
+    // Deleted, not yet settled with Stripe. Those not cancelled yet first, for the same reason.
     const deleted = await db
       .selectFrom("cloudComputers")
       .select("id")
       .where("deletionRequestedAt", "is not", null)
       .where("billingSettledAt", "is", null)
+      .orderBy(sql`state = 'deleted'`)
       .orderBy("id")
       .execute();
     for (const row of deleted)
       await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
-    // Every live one. First those of a computer Opensteer left, to be cancelled before the person
-    // is charged again; then the unpaid, whose owner may be waiting; then all that are paid.
-    const live = await db
-      .selectFrom("cloudComputers")
-      .select("stripeSubscriptionId")
-      .where("tombstonedAt", "is", null)
-      .where("state", "!=", "deleted")
-      .where("deletionRequestedAt", "is", null)
+    // Every other live one. First what Opensteer left since the pass began; then the unpaid, whose
+    // owner may be waiting; then all that are paid.
+    const asked = new Set(left.map((row) => row.stripeSubscriptionId));
+    const rest = await live()
       .orderBy(
         sql`case when left_at is not null then 0 when billing_status<>'active' then 1 else 2 end`,
       )
       .orderBy("id")
       .execute();
-    for (const row of live) await run(() => refresh(row.stripeSubscriptionId));
+    for (const row of rest)
+      if (!asked.has(row.stripeSubscriptionId)) await run(() => refresh(row.stripeSubscriptionId));
   }
 
   /**

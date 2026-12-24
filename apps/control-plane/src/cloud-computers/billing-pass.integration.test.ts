@@ -31,6 +31,7 @@ integration("the billing pass", () => {
   const answer = async (id: string) => subscriptions.get(id)!;
   beforeEach(() => {
     stripe.subscription.mockReset().mockImplementation(answer);
+    stripe.deleteIdleCustomer.mockReset().mockImplementation(async () => {});
   });
   /** Stripe answers for this one only once it is let to, with what it knew when asked. */
   function hold(order: Bought["order"]) {
@@ -147,6 +148,65 @@ integration("the billing pass", () => {
     expect(await row(gone.id)).toMatchObject({ billingSettledAt: expect.any(Date) });
     expect(await row(ended.id)).toMatchObject({ state: "deleted" });
     expect(subscriptions.get(moved.order.subscription)?.status).toBe("canceled");
+  });
+
+  /** Stripe takes until it is let to over each customer it is asked to delete. */
+  function slowDeletions() {
+    const gate = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    stripe.deleteIdleCustomer.mockImplementation(async () => {
+      asked.resolve();
+      await gate.promise;
+    });
+    return { asked: asked.promise, release: () => gate.resolve() };
+  }
+
+  it("cancels what a move left owed before a slow backlog of deletions", async () => {
+    const gone = [await buy(), await buy(), await buy()];
+    const [moved, meanwhile] = [await buy(), await buy()];
+    for (const { id } of gone) await set(id, { deletionRequestedAt: f.now });
+    await set(moved.id, { leftAt: f.now });
+    const backlog = slowDeletions();
+    const pass = cloud.reconcileBilling(failed);
+    try {
+      await backlog.asked;
+      expect(subscriptions.get(moved.order.subscription)?.status).toBe("canceled");
+      // One that moves while the backlog goes on does not wait for another pass.
+      await set(meanwhile.id, { leftAt: f.now });
+    } finally {
+      backlog.release();
+      await pass;
+    }
+    expect(subscriptions.get(meanwhile.order.subscription)?.status).toBe("canceled");
+    for (const { id } of gone)
+      expect(await row(id)).toMatchObject({ billingSettledAt: expect.any(Date) });
+    // Asked about once a pass, wherever it comes in it.
+    stripe.subscription.mockClear();
+    await cloud.reconcileBilling(failed);
+    expect(stripe.subscription.mock.calls.map(([id]) => id).toSorted()).toEqual(
+      [moved.order.subscription, meanwhile.order.subscription].toSorted(),
+    );
+  });
+
+  it("cancels for a deletion before it settles those already cancelled", async () => {
+    const [first, second, last] = [await buy(), await buy(), await buy()].toSorted((a, b) =>
+      a.id < b.id ? -1 : 1,
+    ) as [Bought, Bought, Bought];
+    for (const { id } of [first, second]) await set(id, { deletionRequestedAt: f.now });
+    stripe.deleteIdleCustomer.mockRejectedValue(new Error("Stripe is down"));
+    await cloud.reconcileBilling(vi.fn());
+    for (const { id } of [first, second])
+      expect(await row(id)).toMatchObject({ state: "deleted", billingSettledAt: null });
+    await set(last.id, { deletionRequestedAt: f.now });
+    const backlog = slowDeletions();
+    const pass = cloud.reconcileBilling(failed);
+    try {
+      await backlog.asked;
+      expect(subscriptions.get(last.order.subscription)?.status).toBe("canceled");
+    } finally {
+      backlog.release();
+      await pass;
+    }
   });
 
   it("goes on past each one Stripe fails for", async () => {
