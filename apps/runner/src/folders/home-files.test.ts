@@ -10,6 +10,7 @@ import {
   rm,
   symlink,
   truncate,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -228,6 +229,16 @@ describe("HomeFilesHandler", () => {
         path: "Uploads/film 2.mov",
       });
       expect((await readdir(uploads)).toSorted()).toEqual(["film 2.mov", "film.mov"]);
+      // Brought again after it was moved away or changed, it is not said to be there: it comes again.
+      await rm(join(uploads, "film.mov"));
+      expect(await piece(0, 0)).toEqual({ kind: "put", path: null, received: 0 });
+      expect(await piece(0, 16)).toEqual(whole);
+      await writeFile(join(uploads, "film.mov"), "0123456789ABCDEF");
+      const later = Date.now() / 1_000 + 5;
+      await utimes(join(uploads, "film.mov"), later, later);
+      expect(await piece(0, 0)).toMatchObject({ path: null, received: 0 });
+      expect(await piece(0, 6)).toMatchObject({ received: 6 });
+      await expect(piece(0, 0, { sizeBytes: 5 })).rejects.toMatchObject({ code: "bad_request" });
       // A link where the folder belongs leads nowhere.
       await rm(uploads, { recursive: true });
       await mkdir(join(base, "elsewhere"));

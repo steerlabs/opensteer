@@ -57,7 +57,7 @@ export class BroughtFiles {
 
   async #put({ uploadId, name, sizeBytes, offset, read, folder }: BroughtPiece) {
     const partial = join(this.#directory, uploadId);
-    const done = await readFile(partial + finished, "utf8").catch(() => null);
+    const done = await this.#stillThere(partial + finished, sizeBytes, folder);
     if (done !== null) return { received: sizeBytes, name: done };
     let received = await sizeOf(partial);
     if (received === null) {
@@ -65,6 +65,7 @@ export class BroughtFiles {
       await this.#forgetOld();
       received = 0;
     }
+    if (received > sizeBytes) throw new RangeError("Another file is coming in under this upload.");
     if (read && offset === received && received < sizeBytes) {
       const bytes = await read();
       if (received + bytes.byteLength > sizeBytes)
@@ -77,6 +78,17 @@ export class BroughtFiles {
     await writeFile(partial + finished, placed, { mode: 0o600 });
     await rm(partial, { force: true });
     return { received, name: placed };
+  }
+
+  /** The name a finished upload got, while its file is where it was put, as it was put there. */
+  async #stillThere(marker: string, sizeBytes: number, folder: () => Promise<string>) {
+    const finishedAt = await stat(marker).catch(() => null);
+    if (!finishedAt) return null;
+    const name = await readFile(marker, "utf8");
+    const file = await lstat(join(await folder(), name)).catch(() => null);
+    if (file?.isFile() && file.size === sizeBytes && file.mtimeMs <= finishedAt.mtimeMs) return name;
+    await rm(marker, { force: true });
+    return null;
   }
 
   async #forgetOld(): Promise<void> {

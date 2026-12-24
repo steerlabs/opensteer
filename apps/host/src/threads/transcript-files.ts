@@ -1,6 +1,7 @@
 import { isPlayableMedia, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { TextDecoder } from "node:util";
 import {
+  filePieceMaxBytes,
   rpcSuccess,
   TranscriptFileContentSchema,
   fileOpenResponse,
@@ -180,13 +181,11 @@ export function createTranscriptFileHandlers(files: TranscriptFiles | undefined)
       if (!files || !context.binaryBody) throw fileUnavailable();
       const pieces: Uint8Array[] = [];
       for await (const bytes of context.binaryBody) pieces.push(bytes);
+      const bytes = Buffer.concat(pieces);
+      if (bytes.byteLength > filePieceMaxBytes)
+        throw new OpensteerError({ code: "bad_request", message: "This piece is too large." });
       return rpcSuccess(
-        await files.put(
-          input,
-          Buffer.concat(pieces),
-          { userId: s.user.id, sessionId: s.id },
-          context.signal,
-        ),
+        await files.put(input, bytes, { userId: s.user.id, sessionId: s.id }, context.signal),
       );
     },
     "file.content": async (input: TranscriptFileContentInput, context: HostApiServerContext) => {
