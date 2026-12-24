@@ -10,7 +10,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import type { RunnerId, UserId } from "@opensteer/core";
-import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
+import { mainComputerDefaultName, OpensteerError, RunnerIdSchema } from "@opensteer/core";
 import {
   phoneRunnerGrant,
   personalComputerGrant,
@@ -291,7 +291,7 @@ export class RunnerAuthenticator {
     return this.#createEnrollment({
       ...input,
       mainEnrollmentPurpose: "initial",
-      name: "Main computer",
+      name: mainComputerDefaultName,
       purpose: "initial-main",
       runnerKind: "main",
     });
@@ -320,7 +320,7 @@ export class RunnerAuthenticator {
     } = await this.#createEnrollment({
       ...input,
       mainEnrollmentPurpose: "replacement",
-      name: "Main computer",
+      name: mainComputerDefaultName,
       purpose: "initial-main",
       runnerKind: "main",
     });
@@ -379,7 +379,7 @@ export class RunnerAuthenticator {
       idempotencyKey: input.idempotencyKey,
       issuanceModules: serviceRunnerGrant(requested),
       mainEnrollmentPurpose: "initial",
-      name: "Main computer",
+      name: mainComputerDefaultName,
       requestFingerprint: configuredEnrollmentFingerprint(input),
       runnerKind: "main",
       tokenHash: hashRunnerEnrollmentToken(token),

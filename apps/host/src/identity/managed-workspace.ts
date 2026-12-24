@@ -17,6 +17,7 @@ import {
   type EnvironmentId,
   type RunnerId,
   type UserId,
+  mainComputerDefaultName,
 } from "@opensteer/core";
 import {
   environmentAgentsOff,
@@ -315,7 +316,7 @@ export function managedWorkspaceComputer(
       options.mainEnvironment
         ? {
             ...mainEnrollment(ownerId, row.idempotencyKey),
-            name: "Main computer",
+            name: mainComputerDefaultName,
             runnerKind: "main",
             purpose: "initial-main",
           }

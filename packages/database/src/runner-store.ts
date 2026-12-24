@@ -20,6 +20,7 @@ import {
   type DeviceFacts,
   type DeviceId,
   type DeviceDriverIdentity,
+  mainComputerDefaultName,
 } from "@opensteer/core";
 import { getRunnerHomeDeviceId, upsertSelfDeviceInTransaction } from "./device-inventory-store.js";
 import { isDeepStrictEqual } from "node:util";
@@ -1781,7 +1782,7 @@ export async function ensureBootstrapRunnerEnrollment(
       expiresAt: new Date(createdAt.getTime() + configuredBootstrapEnrollmentLifetimeMs),
       id: input.id,
       idempotencyKey: "bootstrap-main",
-      name: "Main computer",
+      name: mainComputerDefaultName,
       ownerKind: "deployment",
       ownerUserId: null,
       requestFingerprint: input.tokenHash,
@@ -1810,7 +1811,7 @@ export async function ensureBootstrapRunnerEnrollment(
     !sameStringSet(existing.allowedModules, input.allowedModules) ||
     existing.createdBy !== input.createdBy ||
     existing.expiresAt === null ||
-    existing.name !== "Main computer" ||
+    existing.name !== mainComputerDefaultName ||
     existing.requestFingerprint !== input.tokenHash ||
     existing.runnerKind !== "main" ||
     existing.tokenHash !== input.tokenHash

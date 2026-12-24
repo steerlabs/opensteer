@@ -5,6 +5,7 @@ import {
   type RunId,
   type ThreadId,
   type UserId,
+  mainComputerDefaultName,
 } from "@opensteer/core";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { sql, type Kysely, type Selectable } from "kysely";
@@ -503,7 +504,8 @@ export async function readMainComputerName(
     .orderBy("runners.createdAt", "desc")
     .limit(1)
     .executeTakeFirst();
-  return row?.deviceName?.trim() || row?.runnerName?.trim() || null;
+  const name = row?.deviceName?.trim() || row?.runnerName?.trim();
+  return name && name !== mainComputerDefaultName ? name : null;
 }
 
 export interface HomeWorkInFlight {
