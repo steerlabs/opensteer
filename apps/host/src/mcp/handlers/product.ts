@@ -59,7 +59,7 @@ import { assertTaskFolderAccess, ThreadService } from "../../threads/thread-serv
 import { ThreadWaitService } from "../../threads/thread-wait.js";
 import { questionFields } from "./agent-person.js";
 import type { TaskQuestionNotices } from "../../threads/task-question-notices.js";
-import { readThreadWaitSnapshot } from "@opensteer/database";
+import { lastPersonMessageInRun, readThreadWaitSnapshot } from "@opensteer/database";
 import {
   admitExecution,
   admitExecutionComputer,
@@ -2429,6 +2429,7 @@ export class ProductToolHandlers {
     try {
       let runId: import("@opensteer/core").RunId | undefined;
       let afterSequence: import("@opensteer/core").Sequence | undefined;
+      let heard: { readonly messageId: string | null } | undefined;
       const wait = new ThreadWaitService({
         subscribe: (wake) => {
           const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
@@ -2487,9 +2488,20 @@ export class ProductToolHandlers {
                     .where("bridgeAccountId", "is", null)
                     .executeTakeFirst()
                 : undefined;
+            const said =
+              caller.kind === "run"
+                ? {
+                    messageId: await lastPersonMessageInRun(this.#store.database, {
+                      threadId: caller.thread.id,
+                      runId: caller.claims.runId,
+                    }),
+                  }
+                : undefined;
+            heard ??= said;
             await call.checkLive?.();
             return {
               ...snapshot,
+              personSpoke: said?.messageId !== heard?.messageId,
               ...(task ? { settled: task.status !== "open", messages: [] } : {}),
               ...(connection ? { authorityExpiresAt: connection.expiresAt.getTime() } : {}),
               connected: this.#takesWork(thread.environmentId),
@@ -2573,15 +2585,19 @@ export class ProductToolHandlers {
           ? {
               next: "A Request is pending in Opensteer. Read it with opensteer_request_read using pendingRequest.id.",
             }
-          : result.status === "timed_out"
+          : result.personSpoke && result.status === "running"
             ? {
-                next: this.#isEnvironmentConnected(target.environmentId)
-                  ? "The wait timed out. It did not stop the work."
-                  : "The wait timed out. It did not stop the work. The computer was asleep. It was asked to wake and is not connected yet.",
+                next: "The person wrote to this task. You read it next. The work you waited for goes on, and its result reaches you by itself.",
               }
-            : assignment && task
-              ? { next: "The delegated reply, when collected here, is in task.result." }
-              : {}),
+            : result.status === "timed_out"
+              ? {
+                  next: this.#isEnvironmentConnected(target.environmentId)
+                    ? "The wait timed out. It did not stop the work."
+                    : "The wait timed out. It did not stop the work. The computer was asleep. It was asked to wake and is not connected yet.",
+                }
+              : assignment && task
+                ? { next: "The delegated reply, when collected here, is in task.result." }
+                : {}),
         hasMore: result.hasMore === true || items.length < result.messages.length,
       };
     } finally {

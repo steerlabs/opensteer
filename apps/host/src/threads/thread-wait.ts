@@ -22,6 +22,8 @@ export interface ThreadWaitSnapshot {
   /** Messages after these were not read yet. */
   readonly hasMore?: boolean;
   readonly settled?: boolean;
+  /** The person wrote to the waiting Run, which reads it only once its open calls have ended. */
+  readonly personSpoke?: boolean;
 }
 export class ThreadWaitService {
   readonly options: {
@@ -116,7 +118,8 @@ export class ThreadWaitService {
           if (dirty) read();
           else if (value.settled ?? !holdsCompletion) finish("settled");
           else if (!value.connected) finish("offline");
-          else if (value.pendingRequest || value.messages.length) finish("running");
+          else if (value.pendingRequest || value.messages.length || value.personSpoke)
+            finish("running");
         }, fail);
       };
       // Subscribe before reading: an event during the read marks a second read,

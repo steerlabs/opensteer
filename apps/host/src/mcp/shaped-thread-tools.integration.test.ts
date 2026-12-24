@@ -1485,6 +1485,39 @@ describeStore("shaped agent task tools", (it) => {
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
   });
 
+  it("ends a Run's wait when the person writes to it, and leaves the result to return by itself", async ({
+    storeFixture,
+  }) => {
+    const s = await waitingTask(storeFixture, "wait-person-writes");
+    const pending = s.wait(60_000);
+    await s.afterRead(pending);
+    const sent = await storeFixture.store.enqueueThreadInput({
+      threadId: s.f.thread.id,
+      requestedBy: s.f.userId,
+      source: { kind: "human" },
+      content: [{ type: "text", text: "One change" }],
+      policy: "steer",
+      idempotencyKey: "wait-person-writes",
+    });
+    // Its Runner has taken the message: the engine reads it once its open calls have ended.
+    await storeFixture.database
+      .updateTable("threadInputs")
+      .set({ state: "delivered", runId: s.f.run.id, deliveredAt: new Date() })
+      .where("messageId", "=", sent.message.id)
+      .execute();
+    await s.wake();
+    const ended = await withTimeout(pending, 5_000, {
+      signal: AbortSignal.timeout(5_000),
+      timeoutError: () => new Error("The wait outlived the person's message"),
+    });
+    expect(ended).toMatchObject({ status: "running", next: expect.stringContaining("person") });
+    await s.settle();
+    await storeFixture.store.drainAssignmentReturn(s.assignmentId);
+    expect(await s.returns()).toHaveLength(1);
+    // The next wait does not end for a message the Run has read by then.
+    expect(await s.wait(1)).not.toMatchObject({ next: expect.stringContaining("person") });
+  });
+
   it("holds its task's return while a Run watches that task's messages", async ({
     storeFixture,
   }) => {
