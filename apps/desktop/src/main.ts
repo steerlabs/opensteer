@@ -641,7 +641,8 @@ async function runDesktop(
     path.join(import.meta.dirname, "web"),
     (request) => reportEvent("desktop.app-protocol.slow", request),
     {
-      host: (request) => forwardHostRoute(request, hostTransport, admitsHomeUi),
+      host: (request) =>
+        forwardHostRoute(request, hostTransport, admitsHomeUi, (id) => access.heldLogin(id)),
       media: (request) =>
         forwardMedia(request, (id) => hostTransport.mediaTransport(id), admitsHomeUi),
       homeUi: (deploymentId) => homeUi?.files(deploymentId) ?? null,
@@ -2231,7 +2232,8 @@ async function runDesktop(
     },
     devices: {
       joinedDeploymentIds: () => localRunner.joinedDeploymentIds(),
-      signedInDeploymentIds: () => localRunner.signedInDeploymentIds(),
+      refusedDeploymentIds: () => localRunner.refusedDeploymentIds(),
+      signInDoubted: (deploymentId) => localRunner.signInDoubted(deploymentId),
       subscribe: (listener) => localRunner.subscribe(listener),
     },
     direct: {

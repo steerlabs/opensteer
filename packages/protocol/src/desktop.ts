@@ -1180,9 +1180,10 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
   currentApiVersion: z.int().positive().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
   /**
-   * The login this computer holds for the Deployment it has open. Saved state is kept under it, and
-   * a window may show that state before the Host answers only while it stands. Null when there is
-   * none: signed out, another account's, removed from it. It names a login and opens nothing.
+   * The login this computer holds for the Deployment it has open. What a window saves or queues is
+   * made under it, and is shown, written and sent only while main still names that very one. Null
+   * when there is none: signed out, another account's, removed from it, or in doubt. It names a
+   * login and opens nothing.
    */
   heldLogin: z.string().min(1).max(1_000).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
@@ -1531,6 +1532,11 @@ export type DesktopHostTransportErrorCode = z.infer<typeof DesktopHostTransportE
  */
 export const desktopHostRequestIdHeader = "x-opensteer-desktop-request";
 export const DesktopHostRequestIdSchema = z.uuid();
+/**
+ * The login (`heldLogin`) a window's client was made under. Main sends nothing for one it no longer
+ * names, so a window that hasn't heard yet of a sign-out or another login can't act for it.
+ */
+export const desktopHostLoginHeader = "x-opensteer-desktop-login";
 export const DesktopCancelHostRequestInputSchema = z.strictObject({
   requestId: DesktopHostRequestIdSchema,
 });

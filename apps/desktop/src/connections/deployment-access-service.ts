@@ -64,7 +64,10 @@ interface AccountPort {
   /** Opens the waiting sign-in in the browser again. */
   reopenSignIn?(): Promise<void>;
   currentState(): Promise<DesktopAccountAuthState>;
-  /** This sign-in, apart from any before it by the same person; null while nobody is signed in. */
+  /**
+   * This sign-in, apart from any before it by the same person, and the same one through confirming
+   * it's them; null while nobody is signed in.
+   */
   loginId?(): string | null;
   signOut(): Promise<DesktopAccountAuthState>;
   /**
@@ -134,8 +137,10 @@ export type DeploymentProbeOutcome =
 interface DevicesPort {
   /** Opensteers this computer has joined as a device and not left. */
   joinedDeploymentIds(): Promise<ReadonlySet<string>>;
-  /** Of those, the ones this computer's own sign-in still stands for. */
-  signedInDeploymentIds?(): Promise<ReadonlySet<string>>;
+  /** Opensteers this computer's sign-in doesn't stand for: removed, or to sign in to again. */
+  refusedDeploymentIds?(): Promise<ReadonlySet<string>>;
+  /** Whether its sign-in is in question right now, known before any read could say so. */
+  signInDoubted?(deploymentId: string): boolean;
   subscribe(listener: () => void): () => void;
 }
 
@@ -253,8 +258,8 @@ export class DeploymentAccessService {
   #catalogFailure: string | null = null;
   #directoryCheck: Promise<void> | null = null;
   #joined: ReadonlySet<string> = new Set();
-  /** Of those, the ones whose sign-in stands; none while that can't be read. */
-  #signedIn: ReadonlySet<string> = new Set();
+  /** Where this computer's sign-in doesn't stand; null while that isn't known. */
+  #refusedSignIns: ReadonlySet<string> | null = null;
   /** Why this computer's memberships are unknown; null once any read has succeeded. */
   #joinedFailure: string | null = null;
   #joinedKnown = false;
@@ -476,7 +481,7 @@ export class DeploymentAccessService {
         this.#personalLink = status;
         this.#publish();
       }),
-      ports.devices.subscribe(() => void this.#reloadJoined()),
+      ports.devices.subscribe(() => this.#devicesChanged()),
       ...(ports.moves ? [ports.moves.subscribe(() => this.#publish())] : []),
     );
   }
@@ -1819,8 +1824,9 @@ export class DeploymentAccessService {
    * The login this computer holds for the Opensteer it has open. A window shows what it saved
    * before that Opensteer answers only while this vouches for it, so anything short of certain is
    * null: nobody signed in, a Sign out not finished, an Opensteer that isn't the signed-in
-   * account's or is moving, and a computer removed from it or asked to sign in to it again. Each
-   * sign-in is another login, so what an earlier one saved is never shown under a later one.
+   * account's or is moving, and a computer removed from it, confirming that it wasn't, or asked to
+   * sign in to it again. Each sign-in is another login, so nothing made under one is ever shown,
+   * saved or sent under another.
    */
   #heldLogin(deployment: DeploymentAccessCatalogDeployment): string | null {
     if (deployment.id !== this.#selectedDeployment()?.id) return null;
@@ -1833,19 +1839,48 @@ export class DeploymentAccessService {
       return null;
     // Only a development build has no account to sign in to.
     const needsAccount = this.#ports.account.available;
-    const who = accountIdentity(this.#account);
+    // Confirming it's them, the person is still signed in as themselves.
+    const { issuer, status, subject } = this.#account;
+    const who =
+      (status === "signed-in" || status === "authorizing") && issuer && subject
+        ? { issuer, subject }
+        : null;
     const account = who ? (this.#ports.account.loginId?.() ?? null) : null;
     if (needsAccount && !account) return null;
     if (deployment.onThisComputer) {
-      const ours = !needsAccount || mainComputerStanding(this.#mainComputerFacts()).here === "main";
+      const facts = { ...this.#mainComputerFacts(), account: who && { ...who, email: null } };
+      const ours = !needsAccount || mainComputerStanding(facts).here === "main";
       return ours ? JSON.stringify(["here", account]) : null;
     }
-    if (!this.#signedIn.has(deployment.id)) return null;
+    if (
+      this.#refusedSignIns?.has(deployment.id) !== false ||
+      this.#ports.devices.signInDoubted?.(deployment.id)
+    )
+      return null;
     const owner = deployment.accountOwner;
     if (owner && !(who && sameIdentity(owner, who))) return null;
     const host = deployment.hostLogin?.() ?? null;
     if (deployment.hostLogin && !host) return null;
     return JSON.stringify(["device", account, host]);
+  }
+
+  /**
+   * A sign-in in question is withdrawn from every window at once. Only a read that began after the
+   * question was settled gives it back, so nothing known before it counts any more.
+   */
+  #devicesChanged(): void {
+    const open = this.#selectedDeployment();
+    if (open && this.#refusedSignIns && this.#ports.devices.signInDoubted?.(open.id)) {
+      this.#refusedSignIns = null;
+      this.#publish();
+    }
+    void this.#reloadJoined();
+  }
+
+  /** The login held for a Deployment right now, as a snapshot taken now would say it. */
+  heldLogin(deploymentId: string): string | null {
+    const open = this.#selectedDeployment();
+    return open?.id === deploymentId ? this.#heldLogin(open) : null;
   }
 
   /**
@@ -1857,19 +1892,21 @@ export class DeploymentAccessService {
   async #reloadJoined(): Promise<void> {
     const read = ++this.#joinedRead;
     let joined: ReadonlySet<string> | null = null;
+    let refused: ReadonlySet<string> | null = null;
     let failure: string | null = null;
-    let signedIn: ReadonlySet<string> = new Set();
     try {
-      [joined, signedIn] = await Promise.all([
+      [joined, refused] = await Promise.all([
         this.#ports.devices.joinedDeploymentIds(),
-        this.#ports.devices.signedInDeploymentIds?.() ?? signedIn,
+        this.#ports.devices.refusedDeploymentIds?.() ?? new Set<string>(),
       ]);
     } catch (error) {
       failure = classifyPortFailure("devices", error).detail;
     }
     if (this.#disposed || read !== this.#joinedRead) return;
-    const sameSignIns = sameIds(signedIn, this.#signedIn);
-    this.#signedIn = signedIn;
+    const before = this.#refusedSignIns;
+    this.#refusedSignIns = refused;
+    const sameSignIns =
+      refused === before || Boolean(refused && before && sameIds(refused, before));
     if (joined) {
       if (this.#joinedKnown && sameIds(joined, this.#joined) && sameSignIns) return;
       this.#joined = joined;

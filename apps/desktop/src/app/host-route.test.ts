@@ -1,6 +1,7 @@
 import { createId } from "@opensteer/core";
 import {
   desktopHomeUiOrigin,
+  desktopHostLoginHeader,
   desktopHostStreamErrorRouteUrl,
   desktopHostTransportErrorHeader,
 } from "@opensteer/protocol/desktop";
@@ -87,4 +88,33 @@ it("forwards a Home's own UI's requests as the stock UI's, through its own origi
       ).status,
     ).toBe(403);
   expect(forward).toHaveBeenCalledOnce();
+});
+
+it("sends nothing for a login main no longer names, whatever the window has heard yet", async () => {
+  const forward = vi.fn(async () => new Response("forwarded"));
+  const id = createId("deployment");
+  let held: string | null = "login-1";
+  const route = (login?: string) =>
+    forwardHostRoute(
+      Object.assign(
+        new Request(`app://opensteer/host/${id}/v1/rpc/commands.dispatch`, {
+          method: "POST",
+          body: "{}",
+          ...(login ? { headers: { [desktopHostLoginHeader]: login } } : {}),
+        }),
+        { initiatorOrigin: "app://opensteer" },
+      ),
+      { forward },
+      undefined,
+      () => held,
+    );
+  expect(await (await route("login-1")).text()).toBe("forwarded");
+  for (const next of [null, "login-2"]) {
+    held = next;
+    const refused = await route("login-1");
+    expect(refused.headers.get(desktopHostTransportErrorHeader)).toBe("unreachable");
+  }
+  expect(forward).toHaveBeenCalledOnce();
+  // A window made under no login, or an older UI, names none and is the Host's own to judge.
+  expect(await (await route()).text()).toBe("forwarded");
 });

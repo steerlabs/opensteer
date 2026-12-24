@@ -2978,8 +2978,11 @@ function fakePorts(
   } = {},
 ) {
   let joined: ReadonlySet<string> = new Set(options.joined ?? []);
-  /** Joined, and its sign-in on this Mac still stands; every joined one unless a test says less. */
-  let signedIn: ReadonlySet<string> | null = null;
+  /** Removed from this Mac, or waiting for a sign-in here, as its membership file says. */
+  let refused: ReadonlySet<string> = new Set();
+  /** Fenced or being confirmed now, which the file learns only later. */
+  const doubted = new Set<string>();
+  const refusedDeploymentIds = vi.fn(async () => refused);
   const login = { id: "login-1" };
   const devicesListeners = new Set<() => void>();
   const clock = { now: Date.parse("2026-10-20T20:00:00.000Z") };
@@ -3059,7 +3062,8 @@ function fakePorts(
     },
     devices: {
       joinedDeploymentIds: async () => joined,
-      signedInDeploymentIds: async () => signedIn ?? joined,
+      refusedDeploymentIds,
+      signInDoubted: (id) => doubted.has(id),
       subscribe: (listener) => {
         devicesListeners.add(listener);
         return () => devicesListeners.delete(listener);
@@ -3134,10 +3138,12 @@ function fakePorts(
       joined = new Set(ids);
       for (const listener of devicesListeners) listener();
     },
-    emitSignedIn(ids: readonly string[]) {
-      signedIn = new Set(ids);
+    doubted,
+    emitDevices(ids: readonly string[] = []) {
+      refused = new Set(ids);
       for (const listener of devicesListeners) listener();
     },
+    refusedDeploymentIds,
     login,
     emitHostSession(observation: HostSessionObservation) {
       for (const listener of hostSessionListeners) listener(observation);
@@ -3571,18 +3577,75 @@ describe("the main computer", () => {
     };
 
     it("ends when this computer is removed, or must sign in to it again", async () => {
-      const removed = await remote();
-      expect(removed.held()).toContain("login-1");
-      removed.fixture.emitJoined([]);
+      const mac = await remote();
+      expect(mac.held()).toContain("login-1");
+      mac.fixture.emitDevices([mac.id]);
       await settle();
-      expect(removed.held()).toBeNull();
-      removed.service.dispose();
+      expect(mac.held()).toBeNull();
+      mac.service.dispose();
+    });
 
-      const again = await remote();
-      again.fixture.emitSignedIn([]);
+    it("is withdrawn the moment a membership is in doubt, and comes back only with a read after it", async () => {
+      const mac = await remote();
+      const named = mac.held();
+      const seen: (string | null)[] = [];
+      mac.service.subscribe(() => seen.push(mac.held()));
+      // The file still says all is well, and its next read is slow.
+      const slow = Promise.withResolvers<ReadonlySet<string>>();
+      mac.fixture.refusedDeploymentIds.mockReturnValueOnce(slow.promise);
+      mac.fixture.doubted.add(mac.id);
+      mac.fixture.emitDevices();
+      expect(mac.held()).toBeNull();
+      // Every window hears it in that same turn.
+      expect(seen).toEqual([null]);
+
+      // The doubt ends, but nothing has been read since it did.
+      const after = Promise.withResolvers<ReadonlySet<string>>();
+      mac.fixture.refusedDeploymentIds.mockReturnValueOnce(after.promise);
+      mac.fixture.doubted.delete(mac.id);
+      mac.fixture.emitDevices();
+      slow.resolve(new Set());
       await settle();
-      expect(again.held()).toBeNull();
-      again.service.dispose();
+      expect(mac.held()).toBeNull();
+      after.resolve(new Set());
+      await settle();
+      expect(mac.held()).toBe(named);
+
+      // A read that fails says nothing for it.
+      mac.fixture.refusedDeploymentIds.mockRejectedValueOnce(new Error("Unreadable."));
+      mac.fixture.emitDevices();
+      await settle();
+      expect(mac.held()).toBeNull();
+      mac.service.dispose();
+    });
+
+    it("is there while this Mac is still being set up as a device, so setup keeps its window", async () => {
+      const mac = await remote();
+      const named = mac.held();
+      mac.fixture.emitJoined([]);
+      await settle();
+      expect(mac.held()).toBe(named);
+      mac.service.dispose();
+    });
+
+    it("stays through confirming it's you, which is the same sign-in", async () => {
+      for (const mac of [launch(), await remote()]) {
+        if ("start" in mac) await mac.start();
+        const held = () => ("held" in mac ? mac.held() : heldOf(mac.service));
+        const named = held();
+        expect(named).toContain("login-1");
+        const { account, schemaVersion } = signedInAccount(ada);
+        mac.fixture.emitAccount({
+          account: { ...account, detail: "Finish in your browser.", status: "authorizing" },
+          schemaVersion,
+        });
+        await settle();
+        expect(held()).toBe(named);
+        mac.fixture.emitAccount(signedInAccount(ada));
+        await settle();
+        expect(held()).toBe(named);
+        mac.service.dispose();
+      }
     });
 
     it("is not there for an Opensteer another account listed, or one not open", async () => {

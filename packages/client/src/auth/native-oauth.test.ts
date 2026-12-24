@@ -583,6 +583,8 @@ describe("NativeOAuthManager", () => {
       callbackUrl("account", initial.searchParams.get("state")!, "account-code"),
     );
 
+    const login = fixture.manager.accountViewLoginId();
+    expect(login).toBeDefined();
     const confirmed = fixture.manager.reverifyAccount();
     await vi.waitFor(() => expect(fixture.opened).toHaveLength(2));
     const fresh = new URL(fixture.opened[1]!);
@@ -594,12 +596,24 @@ describe("NativeOAuthManager", () => {
       callbackUrl("account", fresh.searchParams.get("state")!, "account-reverify-code"),
     );
     await expect(confirmed).resolves.toBe(true);
+    // The same sign-in, confirmed: what is kept under it stays its own.
+    expect(fixture.manager.accountViewLoginId()).toBe(login);
 
     // Replaced by another sign-in before it answered: not confirmed.
     const replaced = fixture.manager.reverifyAccount();
     await vi.waitFor(() => expect(fixture.opened).toHaveLength(3));
     await fixture.manager.beginAccountReauthorization();
     await expect(replaced).resolves.toBe(false);
+
+    // Signed out and in again, the same person is another sign-in.
+    await fixture.manager.signOutAccount();
+    await fixture.manager.beginAccountSignIn();
+    const again = new URL(fixture.opened.at(-1)!);
+    await fixture.manager.handleCallback(
+      callbackUrl("account", again.searchParams.get("state")!, "account-again-code"),
+    );
+    expect(fixture.manager.accountViewLoginId()).toBeDefined();
+    expect(fixture.manager.accountViewLoginId()).not.toBe(login);
   });
 
   it("never publishes Host state while Account credentials authorize or refresh", async () => {
