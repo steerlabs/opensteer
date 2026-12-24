@@ -41,12 +41,12 @@ export function createNotificationsIntroFile(options: {
 }
 
 /**
- * The one-time ask for notifications, the first time this phone is on a
- * computer's Home with a live connection. Only a phone the Account can still
- * reach and the system can still ask is offered it: a privately paired phone
- * has no Account to send through, a phone that already answered has
- * nothing to ask, and a person who turned alerts off is not asked. Sending a
- * first message still asks if this never did.
+ * The one-time ask for notifications, on a computer's Home with a live
+ * connection once an agent has answered there, so its person knows what they
+ * would be told of. Only a phone the Account can still reach and the system can
+ * still ask is offered it: a privately paired phone has no Account to send
+ * through, a phone that already answered has nothing to ask, and a person who
+ * turned alerts off is not asked.
  */
 export class NotificationsIntro {
   readonly #file: NotificationsIntroFile;
@@ -62,8 +62,12 @@ export class NotificationsIntro {
   }
 
   /** Whether the intro belongs on screen now, given where the person is. */
-  async due(where: { readonly connected: boolean; readonly onHome: boolean }): Promise<boolean> {
-    if (!where.connected || !where.onHome || !this.#askable()) return false;
+  async due(where: {
+    readonly answered: boolean;
+    readonly connected: boolean;
+    readonly onHome: boolean;
+  }): Promise<boolean> {
+    if (!where.answered || !where.connected || !where.onHome || !this.#askable()) return false;
     this.#shown ??= this.#file.read();
     return !(await this.#shown) && this.#askable();
   }
