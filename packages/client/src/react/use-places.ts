@@ -1,4 +1,5 @@
 import { workspaceBrowsers } from "../host/browser-controller.js";
+import { isListable } from "../composer-shelf/places.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { TabId } from "@opensteer/core";
 import type { RunPlace } from "../host/run-place.js";
@@ -20,6 +21,11 @@ const noPlaces: readonly PlaceItem[] = [];
 /** Every listed tab as drawn, in layout order. */
 export function usePlaceList(hostClient: HostClient | null, enabled = true) {
   return useHostSelectorWhen(hostClient, enabled, placeList, noPlaces);
+}
+/** Every place a message can take from a list now, in the sidebar's order. */
+export function useListedPlaces(hostClient: HostClient | null, enabled = true) {
+  const places = usePlaceList(hostClient, enabled);
+  return useMemo(() => places.filter(isListable), [places]);
 }
 function subscribePlace(hostClient: HostClient, key: string | null, listener: () => void) {
   if (key === null) return () => {};

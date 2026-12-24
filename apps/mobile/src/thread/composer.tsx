@@ -340,8 +340,7 @@ export const Composer = memo(function Composer(props: {
     offered: props.page ?? null,
     userId,
   });
-  const attachmentsReady =
-    staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading;
+  const attachmentsReady = staged.items.every((item) => draftAttachmentPart(item) !== null);
 
   // A Host with quiet-tasks-v1 reopens a Done task when it is written to.
   // While the main computer is asleep, messages still queue, but nothing can stop or answer.
@@ -903,10 +902,7 @@ export const Composer = memo(function Composer(props: {
                       <ComposerShelf
                         disabled={disabled}
                         hostClient={hostClient}
-                        onDismissNotice={() => {
-                          staged.dismissNotice();
-                          places.dismissError();
-                        }}
+                        onDismissNotice={staged.dismissNotice}
                         onRemoveFile={staged.remove}
                         onRemovePlace={places.remove}
                         onRemoveReply={() => changeQuote(null)}

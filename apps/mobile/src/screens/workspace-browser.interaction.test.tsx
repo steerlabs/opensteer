@@ -23,7 +23,13 @@ import { AccessibilityInfo, Alert, I18nManager } from "react-native";
 import { motion } from "../../test-support/native-chrome.js";
 import * as Clipboard from "expo-clipboard";
 import { fitOffer, pictureBox, pinched, slideFor } from "../browser/browser-page.js";
-import { BrowserPageContentPartSchema, TabIdSchema, type Tab, type TabId } from "@opensteer/core";
+import {
+  BrowserPageContentPartSchema,
+  noBrowserSessionId,
+  TabIdSchema,
+  type Tab,
+  type TabId,
+} from "@opensteer/core";
 import type { BrowserViewerSurface } from "@opensteer/protocol/browser-tabs";
 import {
   MemoryPrivateFilesystem,
@@ -2980,7 +2986,7 @@ describe("the page's bar", () => {
   it("asks in Home's new task with the page on its one draft, this reader's alone", async () => {
     await openPage([]);
     const page = {
-      sessionId,
+      sessionId: noBrowserSessionId,
       tabId: "page-1",
       title: "Page",
       type: "browser-page",
@@ -5276,6 +5282,18 @@ describe("a page this phone draws itself", () => {
     });
     return { ...opened, manager, host, native, tabId };
   }
+
+  it("asks about a page this phone shows by itself, named by its tab", async () => {
+    await openLocal();
+    act(() => askMenu().click());
+    const [page] = state.drafts!.readDraft("deployment-a", "user-a", homeDraft)?.places ?? [];
+    // The address is the one on the phone's screen, not the one last listed.
+    expect(page).toMatchObject({
+      sessionId: noBrowserSessionId,
+      tabId: listedPage.id,
+      url: "https://local.example/read",
+    });
+  });
 
   it("asks where a new tab goes before this phone makes one, offline too", async () => {
     const { native } = await openDeviceGuest();

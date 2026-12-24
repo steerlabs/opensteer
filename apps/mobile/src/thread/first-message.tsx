@@ -401,8 +401,7 @@ export function FirstMessageComposer(props: {
     pendingSelection !== null &&
     actionable &&
     (blocker === null || blocker.choose) &&
-    staged.items.every((item) => draftAttachmentPart(item) !== null) &&
-    !(places?.reading ?? false);
+    staged.items.every((item) => draftAttachmentPart(item) !== null);
   const { onSend } = props;
   useEffect(() => {
     const selection = readySelection.current;
@@ -759,10 +758,7 @@ export function FirstMessageComposer(props: {
                 <ComposerShelf
                   disabled={started}
                   hostClient={props.hostClient}
-                  onDismissNotice={() => {
-                    staged.dismissNotice();
-                    places?.dismissError();
-                  }}
+                  onDismissNotice={staged.dismissNotice}
                   onRemoveFile={staged.remove}
                   onRemovePlace={(key) => places?.remove(key)}
                   onRemoveReply={props.onRemoveQuote}

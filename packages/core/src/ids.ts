@@ -239,6 +239,15 @@ export const BrowserSessionIdSchema = z
   .brand<"BrowserSessionId">();
 export type BrowserSessionId = z.infer<typeof BrowserSessionIdSchema>;
 
+/**
+ * Names no Browser Session. A page is included in a message by its tab; the session it was seen in
+ * is only told where there is one, and a phone's own pages have none. API 80 apps read a session
+ * on every page, so it is never left out.
+ */
+export const noBrowserSessionId = BrowserSessionIdSchema.parse(
+  "bsn_00000000-0000-0000-0000-000000000000",
+);
+
 /** A page (tab) inside one Browser Session, as the Browser Runtime names it. */
 export const BrowserSurfaceIdSchema = z.string().min(1).max(512).brand<"BrowserSurfaceId">();
 export type BrowserSurfaceId = z.infer<typeof BrowserSurfaceIdSchema>;

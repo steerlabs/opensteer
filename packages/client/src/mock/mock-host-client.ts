@@ -76,6 +76,7 @@ import {
   DeviceIdSchema,
   harnessRuntimeVersion,
   isPhoneDisplayDefinitionId,
+  noBrowserSessionId,
   runTerminationUnprovenCode,
   type DeviceId,
   type WorkOwner,
@@ -3455,7 +3456,10 @@ async function executeMockCommand(
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("\n");
       client.assertAttachmentSend(command.threadId, command.content);
-      const pages = command.content.flatMap((part) => (part.type === "browser-page" ? [part] : []));
+      // A page named by its tab alone is only its title and address.
+      const pages = command.content.flatMap((part) =>
+        part.type === "browser-page" && part.sessionId !== noBrowserSessionId ? [part] : [],
+      );
       const unseen = pages.find(
         (page) =>
           !client.getSnapshot().browserSessions.some((session) => session.id === page.sessionId),

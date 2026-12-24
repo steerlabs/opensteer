@@ -266,8 +266,7 @@ function NewTask(
       select: selectComputer,
     },
   );
-  const attachmentsReady =
-    !places.reading && staged.items.every((item) => draftAttachmentPart(item) !== null);
+  const attachmentsReady = staged.items.every((item) => draftAttachmentPart(item) !== null);
   const blocker =
     scopeKey === null && phase !== "ready"
       ? null

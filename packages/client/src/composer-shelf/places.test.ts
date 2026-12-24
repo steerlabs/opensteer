@@ -1,5 +1,6 @@
 import {
   createId,
+  noBrowserSessionId,
   PlaceContentPartSchema,
   TabIdSchema,
   type PlaceContentPart,
@@ -9,6 +10,8 @@ import { describe, expect, it } from "vitest";
 import { placeOf, type PlaceItem } from "../host/places.js";
 import {
   attachablePlaces,
+  isListable,
+  listedPlacePart,
   namedPlacePart,
   pickablePlaces,
   placeItemKey,
@@ -92,6 +95,34 @@ describe("draft places", () => {
     expect(handset).toMatchObject({ display: "main", machineId: mac, type: "phone" });
     expect(placePartKey(handset!)).toBe(placeItemKey(phone));
     expect(namedPlacePart(page("tab-a", "A", "2026-11-01T10:00:00.000Z"))).toBeNull();
+    expect(listedPlacePart(phone)).toEqual(handset);
+  });
+
+  it("names a listed page by its tab, and nothing for a blank one", () => {
+    const listed = page("tab-a", "A", "2026-11-01T10:00:00.000Z");
+    const part = listedPlacePart(listed)!;
+    expect(part).toEqual({
+      auto: false,
+      sessionId: noBrowserSessionId,
+      tabId: "tab-a",
+      title: "A",
+      type: "browser-page",
+      url: "https://tab-a.example.com/",
+    });
+    expect(placePartKey(part)).toBe(placeItemKey(listed));
+    expect(
+      listedPlacePart(page("tab-b", "New tab", "2026-11-01T10:00:00.000Z", "about:blank")),
+    ).toBeNull();
+  });
+
+  it("takes from a list only what is there to say something about", () => {
+    const listed = page("tab-a", "A", "2026-11-01T10:00:00.000Z");
+    expect(isListable(listed)).toBe(true);
+    expect(isListable(place("phone-1", { kind: "phone", title: "" }))).toBe(true);
+    expect(isListable({ ...listed, availability: "unavailable" })).toBe(false);
+    expect(isListable(page("tab-b", "New tab", "2026-11-01T10:00:00.000Z", "about:blank"))).toBe(
+      false,
+    );
   });
 
   it("offers only places a message can carry, narrowed by title, site or computer", () => {

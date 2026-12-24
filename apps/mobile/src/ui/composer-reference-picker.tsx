@@ -12,7 +12,7 @@ import {
   type HostSnapshot,
   type PlaceItem,
 } from "@opensteer/client/host";
-import { useFileSearch, usePlaceList } from "@opensteer/client/react";
+import { useFileSearch, useListedPlaces } from "@opensteer/client/react";
 import {
   collectComposerTokens,
   fileIcon,
@@ -189,7 +189,7 @@ export function ComposerPicker({
   const reference = text === null ? null : activeReferenceQuery(text, caret);
   const found = useFileSearch(hostClient, files?.place ?? null, reference?.query ?? null);
   // Tabs come and go while a person looks at them; nothing follows them with the picker closed.
-  const openPlaces = usePlaceList(hostClient, command === null && reference !== null);
+  const openPlaces = useListedPlaces(hostClient, command === null && reference !== null);
   const query = command === null ? reference?.query : command;
   if (query === undefined) return null;
   const open = { start: caret - query.length - 1 };
