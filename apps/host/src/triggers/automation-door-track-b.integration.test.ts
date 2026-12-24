@@ -303,10 +303,8 @@ describeStore("Track B: automation commands through the one door (brief section 
   it("returns not_found for invisible anchors, asks outside lineage for every caller (T1), and preserves proposing connection lineage on approval", async ({
     storeFixture,
   }) => {
-    const { f, database, store, handlers, runCaller, approveRequest } = await setup(
-      storeFixture,
-      "full-access",
-    );
+    const { f, database, store, triggers, triggerStore, handlers, runCaller, approveRequest } =
+      await setup(storeFixture, "full-access");
     const connections = new AgentConnectionStore(database);
 
     const makeConnection = async (
@@ -489,6 +487,46 @@ describeStore("Track B: automation commands through the one door (brief section 
       .where("name", "=", "Proposed by connected agent")
       .executeTakeFirstOrThrow();
     expect(createdRow.originConnectionId).toBe(everything.id);
+
+    // The automation belongs to the person. Disconnect only the proposer, after approval
+    // has committed and before the store starts its own write transaction.
+    const personal = await triggers.create(
+      {
+        anchorThreadId: f.threadId,
+        idempotencyKey: "personal-clock",
+        name: "Personal schedule",
+        ownerId: f.userId,
+        script,
+        source: {
+          kind: "schedule",
+          schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
+        },
+      },
+      null,
+    );
+    const readPersonal = () =>
+      database
+        .selectFrom("triggers")
+        .select("nextFireAt")
+        .where("id", "=", personal.trigger.id)
+        .executeTakeFirstOrThrow();
+    const original = await readPersonal();
+    const proposed = await handlers.write({
+      caller: everything.caller,
+      input: { automationId: personal.trigger.id, action: "reschedule", nextFireAt },
+      operationKey: "disconnect-before-reschedule",
+    });
+    expect(proposed).toMatchObject({ status: "pending" });
+    const write = triggerStore.setNextFire.bind(triggerStore);
+    let disconnected = false;
+    vi.spyOn(triggerStore, "setNextFire").mockImplementationOnce(async (input) => {
+      disconnected = await connections.revoke(f.userId, everything.id);
+      return write(input);
+    });
+    const result = await approveRequest((proposed as { requestId: RequestId }).requestId);
+    expect(disconnected).toBe(true);
+    expect(await readPersonal()).toEqual(original);
+    expect(result.status).toBe("failed");
   });
 
   it("admits a firing (trigger:<occurrenceId>) as its anchor task's live authority", async ({
