@@ -1115,6 +1115,27 @@ describe("LocalRunnerService", () => {
       await expect(
         running.service.assertSessionAllowed(target.deploymentId),
       ).resolves.toBeUndefined();
+
+      // The new session is one that can be lost again: it is confirmed, not asked for at once.
+      const again = childAt(running.children, running.children.length - 1);
+      const lost = running.service.sessionLost(target.deploymentId, async () => true);
+      await eventually(() => hasStopMessage(again));
+      again.emit("exit", 0);
+      await lost;
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
+        state: "active",
+        sessionState: "confirming",
+      });
+      const count = running.children.length;
+      await eventually(
+        () =>
+          running.children.length > count || !hasStopMessage(childAt(running.children, count - 1)),
+      );
+      connect(childAt(running.children, running.children.length - 1));
+      await eventually(
+        async () => (await running.service.status(target.deploymentId)).runner.state === "running",
+      );
+      expect(await sessionState()).toBe("ready");
     } finally {
       const stopped = running.service.shutdown();
       running.children.forEach((each) => each.kill());
