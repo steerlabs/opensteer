@@ -4514,8 +4514,15 @@ export function attachRunnerSocket(
   const runs = budget(4_096, 8 * maxWebSocketFrameBytes);
   const controls = budget(512, 2 * maxWebSocketFrameBytes);
   const receipts = budget(256, maxWebSocketFrameBytes);
+  // A sign of life names every Run the Runner holds, so the newest says all of it: one that still
+  // waits for its turn gives way. Each start sends one, and a lease must never outwait them.
+  let heartbeat: Parameters<RunnerRegistry["handle"]>[1] | undefined;
   const enqueue = (key: string, bytes: number, work: () => Promise<void>) => {
-    const capacity = key.startsWith("receipt:") ? receipts : key === "connection" ? controls : runs;
+    const capacity = key.startsWith("receipt:")
+      ? receipts
+      : key === "connection" || key === "liveness"
+        ? controls
+        : runs;
     if (capacity.items === 0 || bytes > capacity.bytes) {
       inbox.close();
       if (socket.readyState === socket.OPEN) socket.close(1009, "runner input queue exceeded");
@@ -4597,10 +4604,18 @@ export function attachRunnerSocket(
       if (message.type === "runner.authenticate" || message.type === "runner.enroll") {
         throw badMessage("Runner repeated its identity proof");
       }
+      if (message.type === "runner.heartbeat") {
+        const waiting = heartbeat !== undefined;
+        heartbeat = message;
+        if (waiting) continue;
+      }
       if (
-        !enqueue(runnerMessageLane(message), item.frame.byteLength, () =>
-          runners.handle(peer, message),
-        )
+        !enqueue(runnerMessageLane(message), item.frame.byteLength, () => {
+          if (message.type !== "runner.heartbeat") return runners.handle(peer, message);
+          const newest = heartbeat ?? message;
+          heartbeat = undefined;
+          return runners.handle(peer, newest);
+        })
       )
         return;
     }
@@ -4732,6 +4747,10 @@ async function refuseRunnerAdmission(
 
 function runnerMessageLane(message: Parameters<RunnerRegistry["handle"]>[1]): string {
   switch (message.type) {
+    // What a Runner says about itself never stands behind its work: the reports and events beside
+    // it wait for the database, and a lease must not run out meanwhile.
+    case "runner.heartbeat":
+      return "liveness";
     case "runner.event":
       return `run:${message.event.runId}`;
     case "runner.live":

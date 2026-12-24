@@ -122,6 +122,94 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
     }
   });
 
+  it("handles the newest sign of life while a report and an earlier one still wait", async () => {
+    const socket = Object.assign(new EventEmitter(), {
+      OPEN: 1,
+      readyState: 1,
+      bufferedAmount: 0,
+      close: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      send: (_data: unknown, cb: () => void) => cb(),
+    });
+    const uuid = crypto.randomUUID();
+    const challengeId = `rch_${uuid}`;
+    const fence = {
+      bootId: `rbt_${uuid}`,
+      connectionId: `rcn_${uuid}`,
+      connectionLeaseId: `rls_${uuid}`,
+      runnerId: createId("runner"),
+      connectionGeneration: 1,
+    };
+    const report = Promise.withResolvers<void>();
+    const firstHeartbeat = Promise.withResolvers<void>();
+    const heartbeats: number[] = [];
+    const handle = async (
+      _peer: unknown,
+      message: { readonly type: string; readonly activeRunIds?: readonly string[] },
+    ) => {
+      if (message.type === "runner.settings.report") await report.promise;
+      if (message.type !== "runner.heartbeat") return;
+      heartbeats.push(message.activeRunIds!.length);
+      if (heartbeats.length === 1) await firstHeartbeat.promise;
+    };
+    attachRunnerSocket(
+      socket as never,
+      {
+        issueChallenge: () => ({
+          challengeId,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          type: "host.challenge",
+        }),
+        authenticate: async () => fence,
+      } as never,
+      { register: async () => true, handle, disconnect: vi.fn() } as never,
+      vi.fn(),
+      { error: vi.fn() } as never,
+      vi.fn(),
+    );
+    const send = async (message: object) => {
+      socket.emit("message", Buffer.from(JSON.stringify(message)), false);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const runIds = Array.from({ length: 4 }, () => createId("run"));
+    const heartbeat = (runs: number) =>
+      send({
+        ...fence,
+        type: "runner.heartbeat",
+        sentAt: new Date().toISOString(),
+        activeRunIds: runIds.slice(0, runs),
+        activeTriggerOccurrenceIds: [],
+        activeWatchActivationIds: [],
+      });
+    try {
+      await send({
+        type: "runner.authenticate",
+        challengeId,
+        descriptor: {},
+        signature: "s".repeat(86),
+      });
+      await send({
+        ...fence,
+        type: "runner.settings.report",
+        environmentId: createId("environment"),
+        readSequence: 1,
+        readAt: new Date().toISOString(),
+        result: { status: "missing" },
+      });
+      for (const runs of [1, 2, 3, 4]) await heartbeat(runs);
+      expect(heartbeats).toEqual([1]);
+      firstHeartbeat.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(heartbeats).toEqual([1, 4]);
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      firstHeartbeat.resolve();
+      report.resolve();
+      socket.emit("close", 1000);
+    }
+  });
+
   it("takes a Runner's restart from its close when a send fails on its closing socket first", async () => {
     // A Runner restarting just after it connected (Resume, then Stop at once): its socket is
     // already closing when the Host sends, and its restart close comes right after.
