@@ -16,8 +16,14 @@ import XCTest
     return web
   }
 
-  func testReturningToTheFirstLineStopsBelowTheBar() {
-    let web = makePage()
+  /// Before iOS 26 the view stands between the bars, and there is no room of theirs to keep clear.
+  private func makePageUnderBars() throws -> WKWebView {
+    try XCTSkipUnless(WKWebView.runsUnderBars, "The page stands between the bars here.")
+    return makePage()
+  }
+
+  func testReturningToTheFirstLineStopsBelowTheBar() throws {
+    let web = try makePageUnderBars()
     let scroll = web.scrollView
     scroll.contentSize = CGSize(width: web.bounds.width, height: 4000)
     scroll.contentOffset.y = 400
@@ -26,8 +32,8 @@ import XCTest
     XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0)
   }
 
-  func testScreenHeightPageFitsBetweenTheBarsAndClearsInsetsOnRelease() {
-    let web = makePage()
+  func testScreenHeightPageFitsBetweenTheBarsAndClearsInsetsOnRelease() throws {
+    let web = try makePageUnderBars()
     let scroll = web.scrollView
     XCTAssertEqual(scroll.adjustedContentInset, bars)
     XCTAssertEqual(scroll.contentOffset.y, -bars.top)
@@ -46,8 +52,8 @@ import XCTest
     if #available(iOS 26, *) { XCTAssertEqual(web.obscuredContentInsets, .zero) }
   }
 
-  func testAPageAtItsLeftEdgeStaysThereAsTheRoomBesideItChanges() {
-    let web = makePage()
+  func testAPageAtItsLeftEdgeStaysThereAsTheRoomBesideItChanges() throws {
+    let web = try makePageUnderBars()
     let scroll = web.scrollView
     let left = UIEdgeInsets(top: 82, left: 84, bottom: 20, right: 0)
     web.setBrowserInsets(left, refreshing: false)
