@@ -25,6 +25,7 @@ import {
 import {
   isConstraintViolation,
   isTransactionConflict,
+  namingFrequentStatements,
   withDatabaseTransaction,
 } from "./connection.js";
 import { databaseOperation, withoutDatabaseOperationSignal } from "./operation-budget.js";
@@ -989,7 +990,9 @@ export async function commitPersonalMutation<Result>(
     inheritExecutionClock(database, tx);
     const state = await lockMutationState(tx);
     if (!state?.ready) throw new Error("Personal current state is unready");
-    const committed = await writePersonalMutation(tx, new Mutation(state), action);
+    const committed = await namingFrequentStatements(() =>
+      writePersonalMutation(tx, new Mutation(state), action),
+    );
     const { mutation } = committed;
     if (mutation.authorityScopes.size) {
       if (!listener?.suspend) throw new Error("Personal authority mutation has no dispatch fence");
