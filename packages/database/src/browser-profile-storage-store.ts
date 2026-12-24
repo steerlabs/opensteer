@@ -169,11 +169,13 @@ export async function recordBrowserProfileDeletion(
 }
 /**
  * Says that the person deleted the profile of a cloud browser, which therefore never comes back here.
- * Its data is the Account's to erase: no computer gets a job, and nobody here confirms it.
+ * Its data is the Account's to erase: no computer gets a job. `erases`: this Account does so and says
+ * when it is done. Of an earlier one nobody here can confirm it.
  */
 export async function recordHostedBrowserProfileDeletion(
   transaction: Transaction<DatabaseSchema>,
   profile: Selectable<BrowserProfileTable>,
+  erases: boolean,
 ) {
   const { hostedBrowserId, homeRunnerId, id } = profile;
   if (!hostedBrowserId || !homeRunnerId) return;
@@ -193,11 +195,50 @@ export async function recordHostedBrowserProfileDeletion(
       storageInstanceId: hostedBrowserId,
       bindingId: hostedBrowserId,
       engine: "chromium",
-      state: "unconfirmed",
+      state: erases ? "pending-computer" : "unconfirmed",
       deletedAt: null,
     })
     .onConflict((oc) => oc.column("profileId").doNothing())
+    .returningAll()
+    .executeTakeFirst(databaseOperationOptions());
+}
+/** The cloud browsers whose profiles the person deleted and that the Account has yet to erase. */
+export async function listHostedBrowserErasures(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+): Promise<readonly string[]> {
+  const rows = await database
+    .selectFrom("browserProfileDeletions as deletion")
+    .innerJoin("browserProfiles as profile", "profile.id", "deletion.profileId")
+    .select("profile.hostedBrowserId")
+    .where("profile.ownerId", "=", ownerId)
+    .where("profile.hostedBrowserId", "is not", null)
+    .where("deletion.state", "=", "pending-computer")
+    .orderBy("deletion.createdAt")
+    .orderBy("deletion.deletionId")
     .execute(databaseOperationOptions());
+  return rows.map((row) => row.hostedBrowserId!);
+}
+/** The Account's word on such a browser: erased, or not one it can speak of. */
+export async function settleHostedBrowserErasure(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly browserId: string; readonly state: "deleted" | "unconfirmed" },
+) {
+  await commitPersonalMutation(database, async (transaction, mutation) => {
+    const now = new Date();
+    const row = await transaction
+      .updateTable("browserProfileDeletions")
+      .set({
+        state: input.state,
+        updatedAt: now,
+        deletedAt: input.state === "deleted" ? now : null,
+      })
+      .where("bindingId", "=", input.browserId)
+      .where("state", "=", "pending-computer")
+      .returning("deletionId")
+      .executeTakeFirst(databaseOperationOptions());
+    if (row) mutation.bumpResource("browser-profile");
+  });
 }
 export async function listBrowserProfileErasureJobs(
   database: Kysely<DatabaseSchema>,
@@ -208,6 +249,18 @@ export async function listBrowserProfileErasureJobs(
     .selectAll()
     .where("runnerId", "=", runnerId)
     .where("state", "in", ["pending-computer", "pending-restart"])
+    // What is in a cloud browser the Account erases.
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("browserProfiles")
+            .select("id")
+            .whereRef("id", "=", "browserProfileDeletions.profileId")
+            .where("hostedBrowserId", "is not", null),
+        ),
+      ),
+    )
     .execute(databaseOperationOptions());
   return rows.flatMap((row) =>
     row.state === "pending-computer" || row.state === "pending-restart"

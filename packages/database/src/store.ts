@@ -808,6 +808,7 @@ export class OpensteerStore {
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
+    readonly hostedErases?: boolean;
   }) {
     return browserSessionStore.deleteBrowserProfile(this.#database, input);
   }
@@ -1010,6 +1011,17 @@ export class OpensteerStore {
     input: Parameters<typeof browserSessionStore.returnHostedBrowserProfile>[1],
   ) {
     return browserSessionStore.returnHostedBrowserProfile(this.#database, input);
+  }
+  joinHostedBrowserName(input: Parameters<typeof browserSessionStore.joinHostedBrowserName>[1]) {
+    return browserSessionStore.joinHostedBrowserName(this.#database, input);
+  }
+  listHostedBrowserErasures(ownerId: UserId) {
+    return browserProfileStorageStore.listHostedBrowserErasures(this.#database, ownerId);
+  }
+  settleHostedBrowserErasure(
+    input: Parameters<typeof browserProfileStorageStore.settleHostedBrowserErasure>[1],
+  ) {
+    return browserProfileStorageStore.settleHostedBrowserErasure(this.#database, input);
   }
   putAwayEmptyHostedBrowserProfile(
     input: Parameters<typeof browserSessionStore.putAwayEmptyHostedBrowserProfile>[1],

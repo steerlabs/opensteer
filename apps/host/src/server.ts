@@ -4185,7 +4185,11 @@ export async function createHostServer(
           reads: personalReads,
           resources: personalResources,
           ...(dependencies.liveText ? { liveText: dependencies.liveText } : {}),
-          refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
+          refreshOwner: () => {
+            dependencies.ownerProfile?.refreshSoon();
+            // A browser made or named in another app of the person's is there when they look.
+            dependencies.browser.hosted?.refreshSoon?.();
+          },
           probeMachines: () => dependencies.runners.lookAtDevices(),
           // What each connected agent with open work is doing now and where, and where agents are
           // working, as this socket attaches.

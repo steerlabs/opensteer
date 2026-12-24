@@ -640,6 +640,124 @@ describeStore("Several cloud browsers of one Home", (it) => {
     },
   );
 
+  it("brings the name here and the name at the Account together, whoever changed it", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "names-of-cloud-browsers");
+    const { store, ownerId, browser, personal, work } = f;
+    try {
+      const join = (browserId: string, listed?: string) =>
+        store.joinHostedBrowserName({ browserId, ownerId, listed, givenName: hostedProfileName });
+      const here = async (profileId: typeof work.profileId) =>
+        (await store.getBrowserProfile(profileId, ownerId))!.name;
+      const rename = (name: string) =>
+        browser.renameProfile({ ownerId, profileId: work.profileId, name });
+      // Made at the Account under this name.
+      expect(await join("x-two", "Work")).toEqual({ name: "Work", tell: false });
+      // Changed there only, then here only.
+      expect(await join("x-two", "Studio")).toEqual({ name: "Studio", tell: false });
+      expect(await here(work.profileId)).toBe("Studio");
+      await rename("Office");
+      expect(await join("x-two", "Studio")).toEqual({ name: "Office", tell: true });
+      // As long as it is not told, it is still to be told, whatever comes from there.
+      expect(await join("x-two", "Lab")).toEqual({ name: "Office", tell: true });
+      expect(await join("x-two", "Office")).toEqual({ name: "Office", tell: false });
+      // Told once. The next change there counts again.
+      expect(await join("x-two", "Lab")).toEqual({ name: "Lab", tell: false });
+      // An Account that keeps no name yet: only a name somebody gave is told.
+      expect(await join("one")).toEqual({ name: "Personal", tell: true });
+      const unnamed = (await f.make("x-three", hostedProfileName))!;
+      expect(await join("x-three")).toEqual({ name: hostedProfileName, tell: false });
+      expect(await join("x-three", "Shop")).toEqual({ name: "Shop", tell: false });
+      expect(await here(unnamed.profileId)).toBe("Shop");
+      expect(await here(personal.profileId)).toBe("Personal");
+      expect(await join("never", "Name")).toBeUndefined();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("has the Account erase what the person deletes, and no computer", async ({ storeFixture }) => {
+    const f = await twoBrowsers(storeFixture, "erasing-cloud-browsers");
+    const { store, ownerId, runnerId, browser, home, work } = f;
+    try {
+      const remove = () => browser.deleteProfile({ ownerId, profileId: work.profileId });
+      const refresh = vi.fn(async () => {});
+      home.refresh = refresh;
+      // An Account that erases nothing: one that it lists stays.
+      await expect(remove()).rejects.toMatchObject({ code: "conflict" });
+      home.room = 0;
+      await remove();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(home.ofBrowser("x-two")).toBeUndefined();
+      expect(await store.listHostedBrowserErasures(ownerId)).toEqual(["x-two"]);
+      expect(await store.listBrowserProfileErasureJobs(runnerId)).toEqual([]);
+      const pending = [
+        { profileId: work.profileId, computerId: runnerId, state: "pending-computer" },
+      ];
+      expect(await store.listPendingBrowserProfileDeletions(ownerId)).toEqual(pending);
+      expect(
+        await store.returnHostedBrowserProfile({ browserId: "x-two", ownerId, runnerId }),
+      ).toBe("deleted");
+      await store.settleHostedBrowserErasure({ browserId: "x-two", state: "deleted" });
+      expect(await store.listHostedBrowserErasures(ownerId)).toEqual([]);
+      expect(await store.listPendingBrowserProfileDeletions(ownerId)).toEqual([]);
+      expect(
+        await store.returnHostedBrowserProfile({ browserId: "x-two", ownerId, runnerId }),
+      ).toBe("deleted");
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("lets only the person make a profile on the Cloud Computer, also in answer to an agent", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "making-cloud-browsers");
+    const { ownerId, runnerId, browser, home, call } = f;
+    try {
+      const create = (name: string, administration?: object) =>
+        browser.createProfile({
+          ownerId,
+          name,
+          homeRunnerId: runnerId,
+          idempotencyKey: "make " + name,
+          ...(administration ? { administration: administration as never } : {}),
+        });
+      call.mockClear();
+      await expect(create("One")).rejects.toMatchObject({
+        message: "This cloud browser has one profile.",
+      });
+      home.room = 1;
+      await expect(create("Agent's", {})).rejects.toMatchObject({ code: "conflict" });
+      expect(call).not.toHaveBeenCalled();
+      // It appears with the list, like every other.
+      call.mockResolvedValue({ browser: { browserId: "x-three", main: false, name: "Shop" } });
+      home.refresh = async () => {
+        home.keep((await f.make("x-three", "Shop"))!);
+      };
+      const made = await create("Shop");
+      expect(made).toMatchObject({ name: "Shop", homeRunnerId: runnerId });
+      expect(call).toHaveBeenCalledWith("make", {
+        key: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u),
+        name: "Shop",
+      });
+      // Not on the list yet, or no word at all: not confirmed, and never "failed".
+      home.refresh = async () => {};
+      call.mockResolvedValue({ browser: { browserId: "x-four", main: false, name: "Later" } });
+      await expect(create("Later")).rejects.toMatchObject({ reason: "outcome-unknown" });
+      call.mockRejectedValue(new Error("No answer"));
+      await expect(create("Lost")).rejects.toMatchObject({ reason: "outcome-unknown" });
+      // The same request after its profile was deleted.
+      call.mockResolvedValue({
+        browser: { browserId: "x-three", main: false, name: "Shop", erased: true },
+      });
+      await expect(create("Shop")).rejects.toMatchObject({ message: "This profile was deleted." });
+    } finally {
+      await f.close();
+    }
+  });
+
   it("puts away only a profile nothing was ever in, and brings one back that is named again", async ({
     storeFixture,
   }) => {

@@ -107,3 +107,32 @@ it("waits for the open question when the Home closes, and asks no other", async 
   asking.want();
   expect(await pass(3_600_000)).toBe(1);
 });
+
+it("answers whoever waits with a question asked after they did", async () => {
+  const { ask, asking, pass } = questions();
+  const first = Promise.withResolvers<typeof same>();
+  ask.mockReturnValueOnce(first.promise);
+  asking.now();
+  asking.want();
+  expect(await pass(0)).toBe(1);
+  let answered = 0;
+  const count = () => {
+    answered++;
+  };
+  void asking.fresh().then(count);
+  void asking.fresh().then(count);
+  // The one under way may be about what was before.
+  first.resolve(same);
+  expect(await pass(0)).toBe(2);
+  expect(answered).toBe(2);
+  ask.mockRejectedValueOnce(new Error("Nobody there"));
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  void asking.fresh().then(count);
+  await pass(0);
+  expect(answered).toBe(3);
+  warned.mockRestore();
+  // Nobody waits for a Home that closes.
+  ask.mockReturnValueOnce(new Promise(() => {}));
+  await asking.close();
+  await asking.fresh();
+});

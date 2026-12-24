@@ -539,6 +539,54 @@ export async function putAwayEmptyHostedBrowserProfile(
   });
 }
 
+/**
+ * Brings a cloud browser's name here and at the Account together. `listed` is the Account's. The name
+ * both had last (`hosted_name`) tells which side changed; when both did, the one given here stands.
+ * Answers the name the Account has yet to hear.
+ */
+export async function joinHostedBrowserName(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly browserId: string;
+    readonly ownerId: UserId;
+    readonly listed: string | undefined;
+    /** The name a profile gets when nobody names it. */
+    readonly givenName: string;
+  },
+): Promise<{ readonly name: string; readonly tell: boolean } | undefined> {
+  return commitPersonalMutation(database, async (transaction, mutation) => {
+    const profile = await transaction
+      .selectFrom("browserProfiles")
+      .select(["id", "name", "hostedName"])
+      .where("hostedBrowserId", "=", input.browserId)
+      .where("ownerId", "=", input.ownerId)
+      .where("archivedAt", "is", null)
+      .forNoKeyUpdate()
+      .executeTakeFirst(databaseOperationOptions());
+    if (!profile) return;
+    const { id, name, hostedName } = profile;
+    const listed = input.listed && (outsideName(input.listed, 120) || undefined);
+    const changedHere = name !== (hostedName ?? input.givenName);
+    if (listed === name || (listed === undefined && !changedHere)) {
+      if (listed !== undefined && hostedName !== listed)
+        await transaction
+          .updateTable("browserProfiles")
+          .set({ hostedName: listed })
+          .where("id", "=", id)
+          .execute(databaseOperationOptions());
+      return { name, tell: false };
+    }
+    if (listed === undefined || changedHere) return { name, tell: true };
+    await transaction
+      .updateTable("browserProfiles")
+      .set({ name: listed, hostedName: listed, updatedAt: new Date() })
+      .where("id", "=", id)
+      .execute(databaseOperationOptions());
+    mutation.bumpResource("browser-profile");
+    return { name: listed, tell: false };
+  });
+}
+
 /** Archived identities remain named by session history until native erasure is confirmed. */
 export async function deleteBrowserProfile(
   database: Kysely<DatabaseSchema>,
@@ -546,6 +594,8 @@ export async function deleteBrowserProfile(
     readonly administration?: AdministrationCommandIdentity | undefined;
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
+    /** The Account erases what is in a cloud browser. An earlier one does not. */
+    readonly hostedErases?: boolean;
   },
 ) {
   return commitPersonalMutation(database, async (transaction) => {
@@ -562,6 +612,7 @@ export async function deleteBrowserProfileInTransaction(
   input: {
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
+    readonly hostedErases?: boolean;
     readonly deletionId?: string;
     readonly binding?: LocalProfileBinding;
     /** Pre-retired tab IDs when the caller already ran `removeProfileTabs` earlier in this transaction. */
@@ -623,14 +674,12 @@ export async function deleteBrowserProfileInTransaction(
     .deleteFrom("browserHistoryIcons")
     .where("profileId", "=", input.profileId)
     .execute(databaseOperationOptions());
-  if (owned.hostedBrowserId) await recordHostedBrowserProfileDeletion(transaction, owned);
   const storage = profileStorage(owned);
   const binding = input.binding ?? (storage.kind === "unbound" ? undefined : storage.binding);
-  const deletion = binding
-    ? publicProfileDeletion(
-        await recordBrowserProfileDeletion(transaction, binding, input.deletionId),
-      )
-    : undefined;
+  const recorded = owned.hostedBrowserId
+    ? await recordHostedBrowserProfileDeletion(transaction, owned, input.hostedErases === true)
+    : binding && (await recordBrowserProfileDeletion(transaction, binding, input.deletionId));
+  const deletion = recorded && publicProfileDeletion(recorded);
   return commitPersonalMutation(transaction, async (_tx, mutation) => {
     if (!owned.archivedAt || deletion) {
       mutation.bumpResource("browser-profile");

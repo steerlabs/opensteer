@@ -1,3 +1,4 @@
+import { outsideName } from "@opensteer/shared/outsideName";
 import { HostedCdp, hostedStandard } from "./hosted-cdp.js";
 import type { HostedBrowser, HostedHome } from "./hosted-home.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
@@ -739,6 +740,7 @@ export interface BrowserSessionRepository extends Pick<
   deleteBrowserProfile(input: {
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
+    readonly hostedErases?: boolean;
   }): Promise<{
     readonly sessionIds: readonly BrowserSessionId[];
     readonly sessions?: readonly BrowserSessionRecord[];
@@ -1607,22 +1609,35 @@ export class BrowserService {
     const homeRunnerId =
       input.homeRunnerId ??
       (await this.#defaultProfileHome(input.ownerId, undefined, input.homeRunnerId === undefined));
-    this.#checkProfileHome(homeRunnerId);
+    if (this.hosted?.runs(homeRunnerId)) {
+      if (input.administration)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "Only the person can make a profile on the Cloud Computer. Ask them for one.",
+        });
+      return this.#makeCloudProfile(input.idempotencyKey, input.name);
+    }
     const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
     await this.#ownerProfilesChanged(input.ownerId);
     return publicProfile(profile);
   }
 
-  #checkProfileHome(homeRunnerId: RunnerId | null) {
-    if (this.hosted?.runs(homeRunnerId))
+  /** A profile on the Cloud Computer is a browser of its own, which the Account makes. */
+  async #makeCloudProfile(request: string, name: string): Promise<BrowserProfile> {
+    const key = createHash("sha256").update(request).digest("base64url");
+    const { catalog } = await this.hosted!.make(key, outsideName(name, 120) || "Browser profile");
+    const profile = await this.#repository.getBrowserProfile(catalog.profileId, catalog.ownerId);
+    if (!profile)
+      throw new OpensteerError({ code: "not_found", message: "This profile was deleted." });
+    return publicProfile(profile);
+  }
+
+  async ensureEngineSignInProfile(input: { ownerId: UserId; runnerId: RunnerId; name: string }) {
+    if (this.hosted?.runs(input.runnerId))
       throw new OpensteerError({
         code: "conflict",
         message: "This cloud browser has one profile.",
       });
-  }
-
-  async ensureEngineSignInProfile(input: { ownerId: UserId; runnerId: RunnerId; name: string }) {
-    this.#checkProfileHome(input.runnerId);
     return this.#repository.ensureEngineSignInProfile(input, (ownerId) =>
       this.#ownerProfilesChanged(ownerId),
     );
@@ -1642,7 +1657,11 @@ export class BrowserService {
   }): Promise<BrowserProfile> {
     const profile = await this.#repository.renameBrowserProfile(input);
     const hosted = this.hosted?.ofProfile(profile.id);
-    if (hosted) hosted.catalog.profileName = profile.name;
+    if (hosted) {
+      hosted.catalog.profileName = profile.name;
+      // The Account keeps the name for the person's own apps. It hears it with the next list.
+      void this.hosted?.refresh?.();
+    }
     await this.#ownerProfilesChanged(input.ownerId);
     return publicProfile(profile);
   }
@@ -1659,14 +1678,17 @@ export class BrowserService {
     readonly profileId: BrowserProfileId;
   }): Promise<PendingBrowserProfileDeletion | undefined> {
     const current = this.hosted?.ofProfile(input.profileId);
-    if (current && (current === this.hosted?.main || !current.missing))
+    // The Account erases what is in a further one. An earlier one cannot, so there a browser goes
+    // only when it is missing.
+    const erases = this.hosted?.room !== undefined;
+    if (current && (current === this.hosted?.main || (!erases && !current.missing)))
       throw new OpensteerError({
         code: "conflict",
         message: "This profile belongs to the Cloud Computer.",
       });
     const { sessionIds, sessions, retiredTabIds, deletion } = await this.#serializeKey(
       `profile-admission:${input.profileId}`,
-      () => this.#repository.deleteBrowserProfile(input),
+      () => this.#repository.deleteBrowserProfile({ ...input, hostedErases: erases }),
     );
     this.deletedProfiles.add(input.profileId);
     // The archive has already retired and published these tabs. Clear their Watch places
@@ -1698,6 +1720,7 @@ export class BrowserService {
         if (hostedSessionId && this.#cloudBrowser(hostedSessionId) === hosted) close();
       this.hosted?.drop(browserId);
       await this.#repository.failActiveBrowserSessions("hosted:" + browserId);
+      if (erases) void this.hosted?.refresh?.();
     }
     if (deletion) await this.#eraseLocalProfiles?.(deletion.computerId).catch(() => undefined);
     await this.#ownerProfilesChanged(input.ownerId);
@@ -7946,7 +7969,12 @@ export class BrowserService {
     if (!value.success) return response;
     const creation =
       "createProfile" in value.data ? value.data.createProfile : { name: value.data.name };
-    if ("homeRunnerId" in creation && creation.homeRunnerId) return response;
+    const cloud = async () => {
+      const { id } = await this.#makeCloudProfile(request.id, creation.name);
+      return { ...response, value: { decision: "fulfilled" as const, profileId: id } };
+    };
+    if ("homeRunnerId" in creation && creation.homeRunnerId)
+      return this.hosted?.runs(creation.homeRunnerId) ? cloud() : response;
     const preferred = request.originatingRunId
       ? await this.#profileRequestRunner?.(request.originatingRunId)
       : null;
@@ -7957,6 +7985,7 @@ export class BrowserService {
       },
       !("homeRunnerId" in creation) || creation.homeRunnerId === undefined,
     );
+    if (this.hosted?.runs(homeRunnerId)) return cloud();
     return {
       ...response,
       value: { decision: "fulfilled", createProfile: { name: creation.name, homeRunnerId } },
@@ -13221,6 +13250,7 @@ export function publicPlacement(placement: BrowserRuntimePlacement): BrowserPlac
   return {
     ...(placement.hosted ? { hosted: placement.hosted } : {}),
     ...(placement.hostedOthers ? { hostedOthers: placement.hostedOthers } : {}),
+    ...(placement.hostedRoom === undefined ? {} : { hostedRoom: placement.hostedRoom }),
     available: placement.available,
     environmentIds: placement.environmentIds,
     kind: placement.kind,

@@ -35,6 +35,8 @@ export interface HostedPlacement {
   readonly confirmed: boolean;
   /** It answered as before it kept a list. Such a one refuses a request that names a browser. */
   readonly earlier?: boolean;
+  /** How many more browsers it makes for this computer. Not said by one that makes none. */
+  readonly room?: number | undefined;
 }
 const placementAnswer = z.object({
   hosted: z.object({ browserId: hostedBrowserIdSchema }).nullable(),
@@ -50,7 +52,14 @@ const placementAnswer = z.object({
       }),
     )
     .optional(),
+  room: z.number().int().nonnegative().optional(),
 });
+const madeAnswer = z.union([
+  z.object({
+    browser: z.object({ browserId: hostedBrowserIdSchema, erased: z.boolean().optional() }),
+  }),
+  z.object({ noRoom: z.literal(true), limit: z.number().int().positive() }),
+]);
 export class HostedAccount {
   readonly #store: OpensteerStore;
   readonly #origin: URL;
@@ -70,7 +79,10 @@ export class HostedAccount {
       | "placement"
       | "open"
       | "end"
-      | "agent",
+      | "agent"
+      | "make"
+      | "name"
+      | "erase",
     body: object,
     signal?: AbortSignal,
   ) {
@@ -122,6 +134,7 @@ export class HostedAccount {
         ],
         confirmed: true,
         earlier: parsed.data.browsers === undefined,
+        room: parsed.data.room,
       };
     }
     if (signal?.aborted) return;
@@ -161,6 +174,7 @@ export class PlacementQuestions {
   #asked = 0;
   #earliest = Infinity;
   #closed = false;
+  #waiting: (() => void)[] = [];
   constructor(ask: () => Promise<{ changed: boolean; settled: boolean } | undefined>) {
     this.#ask = ask;
   }
@@ -176,6 +190,18 @@ export class PlacementQuestions {
     this.#earliest = 0;
     this.#plan();
   }
+  /** Asks now, and waits for the answer to that question, whatever it says. */
+  async fresh() {
+    if (this.#closed) return;
+    // One under way may have been asked before the change that this is about.
+    await this.#work;
+    const answered = new Promise<void>((resolve) => {
+      this.#waiting.push(resolve);
+    });
+    this.now();
+    this.want();
+    await answered;
+  }
   /** One was asked just now. */
   asked() {
     this.#earliest = Date.now() + pauses[Math.min(this.#asked++, pauses.length - 1)]!;
@@ -184,6 +210,7 @@ export class PlacementQuestions {
     this.#closed = true;
     clearTimeout(this.#timer);
     await this.#work;
+    for (const answered of this.#waiting.splice(0)) answered();
   }
   #plan() {
     clearTimeout(this.#timer);
@@ -196,6 +223,7 @@ export class PlacementQuestions {
   }
   async #run() {
     this.#now = false;
+    const waiting = this.#waiting.splice(0);
     const answer = await this.#ask().catch((error: unknown) => {
       if (!this.#closed) console.warn("Cloud browser placement failed", error);
       return { changed: false, settled: false };
@@ -207,6 +235,7 @@ export class PlacementQuestions {
       else this.#earliest = Infinity;
     }
     this.#work = undefined;
+    for (const answered of waiting) answered();
     this.#plan();
   }
 }
@@ -260,6 +289,12 @@ export class HostedHome {
   onRefused?: (person: boolean) => void;
   /** Whether the Account last answered as before it kept a list. */
   earlier = false;
+  /** How many more browsers the Account makes here. Undefined: it neither makes nor erases any. */
+  room: number | undefined;
+  /** Asks the Account for the browsers again, and waits until its answer is taken in. */
+  refresh?: () => Promise<void>;
+  /** The same without waiting, and no more often than anything else asks. */
+  refreshSoon?: () => void;
   readonly #account: HostedAccount;
   readonly #browsers = new Map<string, HostedBrowser>();
   #main: HostedBrowser;
@@ -324,6 +359,7 @@ export class HostedHome {
     return {
       ...this.#main.catalog.placement,
       available: !this.#main.missing,
+      ...(this.room === undefined ? {} : { hostedRoom: this.room }),
       ...(others.length
         ? {
             hostedOthers: others.map(({ catalog, missing }) => ({
@@ -333,6 +369,57 @@ export class HostedHome {
           }
         : {}),
     };
+  }
+  /**
+   * Has the Account make a further browser, once for each key, and takes it in like every other: with
+   * the next list. So one whose answer is lost is not lost. It appears when the Account names it.
+   */
+  async make(key: string, name: string): Promise<HostedBrowser> {
+    const unconfirmed = () =>
+      new OpensteerError({
+        code: "runner_offline",
+        reason: "outcome-unknown",
+        message: "Couldn’t confirm the new profile. It appears here if it was made.",
+      });
+    if (this.room === undefined)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This cloud browser has one profile.",
+      });
+    const answer = madeAnswer.safeParse(
+      await this.#account.call("make", { key, name }).catch(() => {
+        throw unconfirmed();
+      }),
+    ).data;
+    if (!answer) throw unavailable();
+    if ("noRoom" in answer) {
+      void this.refresh?.();
+      throw new OpensteerError({
+        code: "conflict",
+        message:
+          answer.limit === 1
+            ? "This cloud browser has one profile."
+            : `This Cloud Computer has room for ${answer.limit} browser profiles.`,
+      });
+    }
+    if (answer.browser.erased)
+      throw new OpensteerError({ code: "conflict", message: "This profile was deleted." });
+    await this.refresh?.();
+    const made = this.#browsers.get(answer.browser.browserId);
+    if (!made) throw unconfirmed();
+    return made;
+  }
+  /** Tells the Account the person's name for a browser. */
+  async name(browserId: string, name: string) {
+    const answer = await this.#account.call("name", { browserId, name });
+    return z.object({ browser: z.object({}) }).safeParse(answer).success;
+  }
+  /** Has the Account erase what is in a browser. Undefined: it knows no such browser of this Home. */
+  async erase(browserId: string): Promise<"erasing" | "erased" | undefined> {
+    const answer = z
+      .object({ erasing: z.literal(true).optional(), erased: z.literal(true).optional() })
+      .parse(await this.#account.call("erase", { browserId }));
+    return answer.erased ? "erased" : answer.erasing ? "erasing" : undefined;
   }
   /**
    * Asks the Account to open this browser, by name: without one it would open its main browser,
