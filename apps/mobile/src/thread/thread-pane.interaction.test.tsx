@@ -1593,6 +1593,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     subscribeLatestPlace: () => () => undefined,
     dispatch,
     getSnapshot: () => snapshot,
+    searchFiles: async () => ({ status: "ok", entries: [] }),
     load: vi.fn(async () => undefined),
     loadEarlierTranscript,
     loadDeferredWork,
