@@ -6,7 +6,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { createId, type HostInstanceId } from "@opensteer/core";
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   classifyConnectorLine,
   CloudflaredConnectorSupervisor,
@@ -15,7 +15,10 @@ import {
   type CloudflaredConnectorStatus,
   type SpawnCloudflared,
 } from "./cloudflared-connector-supervisor.js";
-import { openDesktopPrivateFilesystem } from "../secrets/desktop-private-files.js";
+import {
+  openDesktopPrivateFilesystem,
+  type DesktopPrivateFilesystem,
+} from "../secrets/desktop-private-files.js";
 import {
   DeploymentConnectionSchema,
   type DeploymentConnection,
@@ -168,6 +171,58 @@ describe("CloudflaredConnectorSupervisor", () => {
     await fixture.supervisor.stop();
   });
 
+  it("writes the log only when something was logged, at the same health check rate", async () => {
+    const fixture = await supervisorFixture({ healthIntervalMs: 5 });
+    const written = recordLogWrites(fixture.privateFiles);
+    await fixture.supervisor.start(
+      connectorConfiguration(fixture.connection, 1, tunnelToken("quiet")),
+    );
+    const { child } = fixture.spawn.calls[0]!;
+    // Once for a new run, whose log replaces the last one's even before it says anything.
+    await expect.poll(() => written, { timeout: 1_000 }).toEqual([""]);
+    const checks = fixture.health.checks;
+    await expect.poll(() => fixture.health.checks, { timeout: 1_000 }).toBeGreaterThan(checks + 10);
+    expect(written).toEqual([""]);
+
+    child.stderr.write("INF Registered tunnel connection\n");
+    await expect
+      .poll(() => written, { timeout: 1_000 })
+      .toEqual(["", "INF Registered tunnel connection\n"]);
+    const later = fixture.health.checks;
+    await expect.poll(() => fixture.health.checks, { timeout: 1_000 }).toBeGreaterThan(later + 10);
+    expect(written).toHaveLength(2);
+
+    // The last words of a stopped connector are saved.
+    child.stderr.write("INF Shutting down\n");
+    await fixture.supervisor.stop();
+    expect(written.at(-1)).toBe("INF Registered tunnel connection\nINF Shutting down\n");
+    expect(written).toHaveLength(3);
+  });
+
+  it("saves a line logged during a write, and retries a write that failed", async () => {
+    const fixture = await supervisorFixture({ healthIntervalMs: 5 });
+    const written = recordLogWrites(fixture.privateFiles, async (contents) => {
+      const { stderr } = fixture.spawn.calls[0]!.child;
+      if (contents === "first\n") stderr.write("second\n");
+      if (contents === "first\nsecond\n" && !failed) {
+        failed = true;
+        throw new Error("disk full");
+      }
+    });
+    let failed = false;
+    await fixture.supervisor.start(
+      connectorConfiguration(fixture.connection, 1, tunnelToken("racing")),
+    );
+    fixture.spawn.calls[0]!.child.stderr.write("first\n");
+    await expect
+      .poll(() => written.slice(-3), { timeout: 1_000 })
+      .toEqual(["first\n", "first\nsecond\n", "first\nsecond\n"]);
+    const { checks } = fixture.health;
+    await expect.poll(() => fixture.health.checks, { timeout: 1_000 }).toBeGreaterThan(checks + 5);
+    expect(written.filter((contents) => contents === "first\nsecond\n")).toHaveLength(2);
+    await fixture.supervisor.stop();
+  });
+
   it("stops and fences a stale Deployment Host identity instead of restarting it", async () => {
     const fixture = await supervisorFixture({ healthIntervalMs: 5 });
     const configuration = connectorConfiguration(fixture.connection, 1, tunnelToken("fenced"));
@@ -305,6 +360,21 @@ describe("CloudflaredConnectorSupervisor", () => {
   });
 });
 
+/** Each time the connector's log is replaced, with what; `before` runs first and may refuse it. */
+function recordLogWrites(
+  privateFiles: DesktopPrivateFilesystem,
+  before: (contents: string) => Promise<void> = async () => undefined,
+): string[] {
+  const written: string[] = [];
+  const write = privateFiles.writeFileAtomic.bind(privateFiles);
+  vi.spyOn(privateFiles, "writeFileAtomic").mockImplementation(async (file, contents) => {
+    if (path.basename(file) !== "cloudflared.log") return write(file, contents);
+    written.push(String(contents));
+    await before(String(contents));
+  });
+  return written;
+}
+
 async function supervisorFixture(
   options: {
     readonly healthFailureThreshold?: number;
@@ -346,11 +416,15 @@ async function supervisorFixture(
     current: personalHostRuntime(connection),
   };
   const spawn = fakeSpawn();
-  const health = { ready: true };
+  const health = { ready: true, checks: 0 };
   const supervisor = new CloudflaredConnectorSupervisor({
     allocateMetricsPort: async () => 20_421 + spawn.calls.length,
-    fetch: async () =>
-      new Response(health.ready ? "ready" : "not ready", { status: health.ready ? 200 : 503 }),
+    fetch: async () => {
+      health.checks += 1;
+      return new Response(health.ready ? "ready" : "not ready", {
+        status: health.ready ? 200 : 503,
+      });
+    },
     ...(options.healthFailureThreshold === undefined
       ? {}
       : { healthFailureThreshold: options.healthFailureThreshold }),

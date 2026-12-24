@@ -748,6 +748,8 @@ class BoundedConnectorLog {
   readonly #privateFiles: DesktopPrivateFilesystem;
   readonly #secrets = new Set<string>();
   #bytes = 0;
+  /** Whether the file lacks something. The first write always replaces the last run's log. */
+  #unsaved = true;
 
   constructor(privateFiles: DesktopPrivateFilesystem, filePath: string) {
     this.#privateFiles = privateFiles;
@@ -765,13 +767,22 @@ class BoundedConnectorLog {
     const bytes = Buffer.byteLength(entry);
     this.#entries.push(entry);
     this.#bytes += bytes;
+    this.#unsaved = true;
     while (this.#bytes > maximumLogBytes && this.#entries.length > 1) {
       this.#bytes -= Buffer.byteLength(this.#entries.shift()!);
     }
   }
 
-  flush(): Promise<void> {
-    return this.#privateFiles.writeFileAtomic(this.#filePath, this.#entries.join(""));
+  async flush(): Promise<void> {
+    if (!this.#unsaved) return;
+    // Cleared first: a line logged during the write belongs to the next one.
+    this.#unsaved = false;
+    try {
+      await this.#privateFiles.writeFileAtomic(this.#filePath, this.#entries.join(""));
+    } catch (error) {
+      this.#unsaved = true;
+      throw error;
+    }
   }
 }
 
