@@ -159,6 +159,9 @@ const maximumQueuedInboundItems = 64;
 const maxBrowserModuleMessageBytes = 8 * 1024 * 1024 + 16 * 1024;
 const maximumBufferedOutboundBytes = 8 * 1024 * 1024;
 const handshakeTimeoutMs = 15_000;
+/** How long after a wake a connection that does not come up is tried anew instead of waited for. */
+const wokenMs = 10_000;
+const wokenAttemptMs = 2_000;
 /**
  * How long a stopping Runner stays connected for the Home to record that the
  * stop was planned. Work stops meanwhile; the Home answers in milliseconds, and
@@ -501,6 +504,9 @@ export class ReconnectingHostConnection {
   /** A wake calls for an immediate reconnect if this connection attempt ends. */
   #wakeReconnect = false;
   #reconnectSleep: AbortController | undefined;
+  /** Until it ends the computer sleeps, or is about to, and nothing connects. */
+  #asleep: AbortController | undefined;
+  #wokenUntil = 0;
   #wakeActiveConnection: (() => void) | undefined;
   #capabilityRecheckTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -612,6 +618,11 @@ export class ReconnectingHostConnection {
     let failures = 0;
     let reportedUnenrollable = false;
     while (!signal.aborted) {
+      if (this.#asleep) {
+        // The timer only keeps the process alive.
+        await waitForRunnerReconnect(2 ** 31 - 1, AbortSignal.any([signal, this.#asleep.signal]));
+        continue;
+      }
       const session: { servedMs?: number } = {};
       try {
         await this.#connectOnce(signal, session);
@@ -631,6 +642,11 @@ export class ReconnectingHostConnection {
           );
           await this.#onRevoked?.();
           return;
+        }
+        if (this.#asleep) continue;
+        if (performance.now() < this.#wokenUntil) {
+          await waitForRunnerReconnect(100, signal);
+          continue;
         }
         if (error instanceof HostRefusedError && error.reason === signInRequiredReason)
           await Promise.resolve(this.#onSignInRequired?.()).catch((cause: unknown) =>
@@ -794,6 +810,33 @@ export class ReconnectingHostConnection {
     if (this.#activeSink) this.#activeSink.sleepingSent = false;
   }
 
+  /**
+   * This whole computer is about to sleep, with this Runner in its memory. The Runner tells the Home
+   * and leaves, so no frame and no lease crosses the sleep. It keeps its engines and connects
+   * again at the wake.
+   */
+  async sleep(): Promise<void> {
+    if (this.#asleep) return;
+    this.#asleep = new AbortController();
+    const socket = this.#socket;
+    if (!socket || socket.readyState === WebSocket.CLOSED) return;
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    // A Home that does not answer cannot keep the computer up.
+    const late = setTimeout(() => socket.terminate(), stoppingRecordTimeoutMs);
+    await this.notifySleeping();
+    socket.close(1001, "This computer is going to sleep");
+    await closed;
+    clearTimeout(late);
+  }
+
+  wakeFromSleep(): void {
+    const asleep = this.#asleep;
+    this.#asleep = undefined;
+    this.#wokenUntil = performance.now() + wokenMs;
+    asleep?.abort();
+    this.wake();
+  }
+
   /** Asks the Host for a fresh plugin sync manifest and cache token on the active primary connection. */
   requestPluginSync(): void {
     const socket = this.#authenticatedSocket;
@@ -927,6 +970,14 @@ export class ReconnectingHostConnection {
     const absorbSocketError = (): void => undefined;
     socket.on("error", absorbSocketError);
     this.#socket = socket;
+    // A woken computer's network can drop what it was just given, and a lost packet is repeated
+    // only seconds later.
+    const attempt =
+      performance.now() < this.#wokenUntil
+        ? setTimeout(() => {
+            if (this.#authenticatedSocket !== socket) socket.terminate();
+          }, wokenAttemptMs)
+        : undefined;
     const abort = () => {
       const restarting =
         signal.reason instanceof Error && signal.reason.message === "device-restarting";
@@ -1067,6 +1118,7 @@ export class ReconnectingHostConnection {
       throw closeCode === revokedIdentityCloseCode ? new RunnerIdentityRevokedError() : error;
     } finally {
       if (authenticatedAt !== undefined) session.servedMs = performance.now() - authenticatedAt;
+      clearTimeout(attempt);
       connectionLifetime.abort(new Error("Host connection stopped"));
       signal.removeEventListener("abort", abort);
       inbox.close();

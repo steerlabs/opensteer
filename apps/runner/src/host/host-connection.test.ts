@@ -3297,6 +3297,57 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it("leaves the Host for a sleep, stays away until the wake, and comes back at once", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      await runner.connection.sleep();
+      runner.connection.wake();
+      const back = vi.waitFor(() => expect(host.hellos).toHaveLength(2), { timeout: 700 });
+      await expect(back).rejects.toThrow();
+      expect(runner.errors).toEqual([]);
+      const wake = performance.now();
+      runner.connection.wakeFromSleep();
+      await host.until(() => host.attaches.length === 2, "attach after the wake");
+      expect(performance.now() - wake).toBeLessThan(400);
+      await runner.connection.sleep();
+    } finally {
+      // A shutdown ends a Runner that is asleep.
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
+  it("tries a connection anew that does not come up right after a wake", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      await runner.connection.sleep();
+      host.refuseNext(2);
+      host.loseNext(1);
+      const wake = performance.now();
+      runner.connection.wakeFromSleep();
+      await vi.waitFor(() => expect(host.attaches).toHaveLength(2), { timeout: 4_000 });
+      const took = performance.now() - wake;
+      expect(took).toBeGreaterThan(2_000);
+      expect(took).toBeLessThan(3_000);
+      expect(runner.errors).toEqual([]);
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   it("probes the Host socket once it is in service when wake() arrived during setup", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true, undefined, 80);
@@ -3639,6 +3690,7 @@ async function fakeAgentsHost(
   >();
   const waiters = new Set<{ readonly check: () => boolean; readonly resolve: () => void }>();
   let refusals = 0;
+  let losses = 0;
   const observed = () => {
     for (const waiter of waiters) {
       if (!waiter.check()) continue;
@@ -3650,6 +3702,10 @@ async function fakeAgentsHost(
     if (refusals > 0) {
       refusals -= 1;
       socket.close(1013, "Host is starting");
+      return;
+    }
+    if (losses > 0) {
+      losses -= 1;
       return;
     }
     const generation = hellos.length + 1;
@@ -3764,6 +3820,10 @@ async function fakeAgentsHost(
     /** Closes the next `count` connections before challenging them, as a Host still starting. */
     refuseNext: (count: number) => {
       refusals = count;
+    },
+    /** The next connections open and hear nothing, as over a network that lost a packet. */
+    loseNext: (count: number) => {
+      losses = count;
     },
     /** Resolves once `check` holds after a frame, or fails naming what never happened. */
     until: (check: () => boolean, what: string): Promise<void> => {

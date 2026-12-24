@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   holdDesktopRunnerIdle,
   runnerCgroupIdleHeader,
@@ -77,6 +77,47 @@ it("says on /idle and /hold when only automation scripts have run", async () => 
     expect(await looked("/hold")).toBe("1");
   } finally {
     control.close();
+  }
+});
+
+it("sleeps only under a hold, takes nothing until the wake, and wakes by itself if no sleep came", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const said: string[] = [];
+  const control = await startDesktopRunnerControl(() => true, true, true, undefined, undefined, {
+    sleep: async () => void said.push("sleep"),
+    wake: () => said.push("wake"),
+  });
+  const post = async (path: string) =>
+    (
+      await fetch("http://127.0.0.1:" + control.ready.port + path, {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      })
+    ).status;
+  try {
+    expect(await post("/sleep")).toBe(409);
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    // Longer than a hold: a hypervisor may take its time.
+    vi.advanceTimersByTime(60_000);
+    expect(control.held()).toBe(true);
+    expect(await post("/idle")).toBe(409);
+    expect(await post("/hold")).toBe(409);
+    expect(await post("/release")).toBe(204);
+    expect(control.held()).toBe(false);
+    expect(said).toEqual(["sleep", "wake"]);
+    // An ordinary release wakes nobody.
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/release")).toBe(204);
+    expect(said).toHaveLength(2);
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    vi.advanceTimersByTime(180_000);
+    expect(control.held()).toBe(false);
+    expect(said).toEqual(["sleep", "wake", "sleep", "wake"]);
+  } finally {
+    control.close();
+    vi.useRealTimers();
   }
 });
 

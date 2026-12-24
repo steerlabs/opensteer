@@ -441,6 +441,9 @@ export async function runRunnerDaemon(
               containment.serviceCgroupOnlyContains(runtime.parkedEngineScopes())
           : undefined,
         () => runtime?.onlyLooked() === true,
+        workspace
+          ? { sleep: () => running.sleep(), wake: () => running.wakeFromSleep() }
+          : undefined,
       );
       await options.onStarted(desktopControl.ready);
     }
