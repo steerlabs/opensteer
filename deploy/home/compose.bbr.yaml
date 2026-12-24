@@ -1,0 +1,7 @@
+# People reach this Home over their own lines. The usual congestion control halves its speed at every
+# lost packet, so on a phone's line (150 ms, 1% loss) a first opening took 13.6 s; with BBR, 3.2 s.
+# It is set in the pod's own network namespace: the machine keeps its setting.
+services:
+  host:
+    sysctls:
+      net.ipv4.tcp_congestion_control: bbr

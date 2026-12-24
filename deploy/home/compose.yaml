@@ -144,6 +144,9 @@ services:
       - "${OPENSTEER_HOME_BIND_IP:-0.0.0.0}:${OPENSTEER_HOME_HTTPS_PORT:-443}:443"
     sysctls:
       net.ipv4.ip_unprivileged_port_start: "0"
+      # An app's socket is quiet between two clicks: the next answer starts at the speed the last
+      # one reached, not from the beginning.
+      net.ipv4.tcp_slow_start_after_idle: "0"
     depends_on:
       postgres:
         condition: service_healthy

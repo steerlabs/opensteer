@@ -63,6 +63,11 @@ it("uses managed limits without running a browser and keeps self-hosted egress o
   const selfHosted = ["compose.yaml", "compose.local-browser.yaml", "compose.local-runner.yaml"];
   expect(composeFiles([])).toEqual(selfHosted);
   expect(composeFiles(["secrets/egress_url"])).toEqual([...selfHosted, "compose.egress.yaml"]);
+  expect(composeFiles(["bbr.enabled"])).toEqual([
+    "compose.yaml",
+    "compose.bbr.yaml",
+    ...selfHosted.slice(1),
+  ]);
 });
 
 /** `home_limits` from `common.sh`: a Cloud Computer's limits for a machine of this size. */
