@@ -26,7 +26,7 @@ RUN curl --fail --location --show-error --connect-timeout 10 --max-time 300 \
 # A Home downloads only the layers whose bytes changed. So every image copies what does not depend on
 # the app before the app, and each stage that makes such a part leaves it in /layer as it will lie
 # in the image, one fixed time on every file and folder: `COPY --from=… /layer/ /` then gives the
-# same layer in every build, also one that starts with no cache (split-modules.sh says why).
+# same layer in every build, also one that starts with no cache (split-modules.mjs says why).
 
 # A Cloud Computer's Host runs this beside itself for its Opensteer's Connect route, as the Mac
 # app runs the same release beside a Mac's Host (scripts/build-desktop-macos.ts).
@@ -189,7 +189,7 @@ COPY plugins/catalog-keys.json plugins/defaults.lock.json ./plugins/
 
 FROM sources AS host-build
 ARG OPENSTEER_SOURCE_REVISION
-COPY deploy/container/split-modules.sh ./split-modules.sh
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/desktop ./apps/desktop
 COPY apps/host ./apps/host
 COPY apps/runner ./apps/runner
@@ -201,7 +201,7 @@ RUN pnpm --filter apps build && \
     pnpm exec tsx scripts/plugin-engine/stage-container-host.ts /output/host && \
     find /output/host -depth -name '*claude-agent-sdk-*' -exec rm -rf {} + && \
     chmod -R a+rX,go-w /output/host && \
-    sh split-modules.sh /output/host dist/node_modules /layer
+    node split-modules.mjs /output/host dist/node_modules /layer
 
 
 FROM sources AS control-plane-build
@@ -212,7 +212,7 @@ RUN pnpm --filter @opensteer/control-plane build && \
 
 
 FROM sources AS runner-build
-COPY deploy/container/split-modules.sh ./split-modules.sh
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/runner ./apps/runner
 # OpenCode's Linux packages do not say which C library or processor they are for, so pnpm installs
 # every one of them, 130 MB of download each. The Runner starts the plain build here (Debian is
@@ -223,27 +223,27 @@ RUN pnpm --filter @opensteer/runner build && \
     find /output/runner -depth -name '*claude-agent-sdk-*' -exec rm -rf {} + && \
     find /output/runner -depth -path '*@opencode*' '(' -name '*cli-linux-*-musl*' -o -name '*cli-linux-*-baseline*' ')' -exec rm -rf {} + && \
     chown -hR 10001:10001 /output/runner/node_modules && \
-    sh split-modules.sh /output/runner node_modules /layer
+    node split-modules.mjs /output/runner node_modules /layer
 
 
 FROM sources AS browser-runtime-build
-COPY deploy/container/split-modules.sh ./split-modules.sh
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/browser-runtime ./apps/browser-runtime
 RUN pnpm --filter @opensteer/browser-runtime build && \
     pnpm --filter @opensteer/browser-runtime deploy --legacy --prod /output/browser-runtime && \
     node scripts/verify-deployed-package.cjs apps/browser-runtime/package.json /output/browser-runtime/package.json && \
     chown -hR 10001:10001 /output/browser-runtime/node_modules && \
-    sh split-modules.sh /output/browser-runtime node_modules /layer
+    node split-modules.mjs /output/browser-runtime node_modules /layer
 
 
 FROM sources AS channel-runtime-build
-COPY deploy/container/split-modules.sh ./split-modules.sh
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/channel-runtime ./apps/channel-runtime
 RUN pnpm --filter @opensteer/channel-runtime build && \
     pnpm --filter @opensteer/channel-runtime deploy --legacy --prod /output/channel-runtime && \
     node scripts/verify-deployed-package.cjs apps/channel-runtime/package.json /output/channel-runtime/package.json && \
     chown -hR 10001:10001 /output/channel-runtime/node_modules && \
-    sh split-modules.sh /output/channel-runtime node_modules /layer
+    node split-modules.mjs /output/channel-runtime node_modules /layer
 
 
 # Identity generation reads only source manifests. Depending on a full build
