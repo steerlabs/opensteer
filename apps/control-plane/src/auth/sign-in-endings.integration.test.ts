@@ -119,6 +119,19 @@ integration("How a browser sign-in ends", () => {
     expect(token.json()).toMatchObject({ refresh_token: expect.any(String) });
   });
 
+  it("keeps no ID token of a provider, and leaves one kept before as it was", async () => {
+    const browser = new TestBrowser();
+    await browser.signIn(desktopRequest().url);
+    const kept = () => database.selectFrom("authAccounts").select(["idToken", "providerId"]);
+    await expect(kept().execute()).resolves.toEqual([{ idToken: null, providerId: "google" }]);
+
+    await database.updateTable("authAccounts").set({ idToken: "from before" }).execute();
+    await browser.signIn(desktopRequest().url);
+    await expect(kept().execute()).resolves.toEqual([
+      { idToken: "from before", providerId: "google" },
+    ]);
+  });
+
   it("ends a first sign-in, which asks whether to continue, on the same page", async () => {
     const browser = new TestBrowser();
     const app = desktopRequest();
