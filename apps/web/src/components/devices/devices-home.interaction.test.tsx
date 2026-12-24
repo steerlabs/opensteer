@@ -393,6 +393,7 @@ describe("Devices: the main computer card", () => {
 
   it.each([
     ["moving", "Getting ready"],
+    ["moving-copying", "Copying your files while you work · 40%"],
     ["moving-packing", "Packing up · 40%"],
     ["moving-waiting", "Waiting for Alex's MacBook Pro · keep both on"],
   ] as const)(

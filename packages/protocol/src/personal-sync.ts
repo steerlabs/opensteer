@@ -470,7 +470,12 @@ export const MainComputerStatusSchema = z.object({
   change: z
     .discriminatedUnion("step", [
       z.object({ step: z.literal("preparing") }),
-      z.object({ step: z.literal("backing-up"), fraction: z.number().min(0).max(1) }),
+      z.object({
+        step: z.literal("backing-up"),
+        fraction: z.number().min(0).max(1),
+        /** The files travel first while agents go on working; absent once they pause. */
+        whileWorking: z.literal(true).optional(),
+      }),
       z.object({ step: z.literal("waiting-for-other-computer") }),
       /** Stopped by the person; it stays here once the Account confirms. */
       z.object({ step: z.literal("stopping") }),

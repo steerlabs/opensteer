@@ -552,7 +552,7 @@ function NewTask(
       resourcesLoaded={snapshot.executionResourcesLoaded}
       resourcesUnreadable={snapshot.executionResourcesUnreadable}
       pinned={
-        sent === null && hold ? (
+        sent === null && hold?.held ? (
           <MainComputerHoldNotice
             detail={
               hold.kind === "moving"

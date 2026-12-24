@@ -5,17 +5,20 @@ import {
   HostLeaseRequestSchema,
   HostLeaseResponseSchema,
   HostTransferArchiveRequestSchema,
+  HostTransferCopyRequestSchema,
   HostTransferBeginRequestSchema,
   HostTransferBeginResponseSchema,
   hostLeasePath,
   hostOffersCloudComputerHeader,
   hostTransferArchivePath,
+  hostTransferCopyPath,
   hostTransferPath,
   hostTransfersPath,
   type HostLeaseReleaseRequest,
   type HostLeaseRequest,
   type HostLeaseResponse,
   type HostTransferArchiveRequest,
+  type HostTransferCopyRequest,
   type HostTransferBeginRequest,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
@@ -52,6 +55,8 @@ export interface MainComputerAccount {
   ): Promise<{ readonly transferId: string; readonly state: string }>;
   /** The source's archive is written: the transfer becomes `ready`. */
   attachTransferArchive(transferId: string, request: HostTransferArchiveRequest): Promise<void>;
+  /** The source serves this transfer's copies while it goes on working. */
+  offerTransferCopy(transferId: string, request: HostTransferCopyRequest): Promise<void>;
   cancelTransfer(transferId: string): Promise<void>;
   completeTransfer(
     transferId: string,
@@ -133,6 +138,16 @@ export class MainComputerAccountClient implements MainComputerAccount {
       hostTransferArchivePath(transferId),
       HostTransferArchiveRequestSchema.parse(request),
       "Transfer archive",
+      true,
+    );
+  }
+
+  async offerTransferCopy(transferId: string, request: HostTransferCopyRequest): Promise<void> {
+    await this.#json(
+      "POST",
+      hostTransferCopyPath(transferId),
+      HostTransferCopyRequestSchema.parse(request),
+      "Transfer copy",
       true,
     );
   }

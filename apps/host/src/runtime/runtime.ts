@@ -357,8 +357,12 @@ import { HostAuthenticator } from "../identity/auth.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { HarnessAuthenticationCoordinator } from "../identity/harness-authentication-coordinator.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
-import { ensureArchivedHostTrees } from "../transfer/archived-trees.js";
-import { verificationKeySet, verificationPublicKey } from "@opensteer/deployment-archive";
+import { copiedTrees, ensureArchivedHostTrees } from "../transfer/archived-trees.js";
+import {
+  verificationKeySet,
+  verificationPublicKey,
+  type ArchiveCopy,
+} from "@opensteer/deployment-archive";
 import {
   loadOrCreateHostKeys,
   SignedTokenService,
@@ -384,8 +388,10 @@ import { MainComputerSeal } from "../main-computer/seal.js";
 import { SealedHome } from "../main-computer/sealed-home.js";
 import {
   MainComputerChange,
+  offeredMoveCopies,
   requireReadyMoveDevice,
 } from "../main-computer/main-computer-change.js";
+import { MoveCopies } from "../main-computer/move-copies.js";
 import {
   removeTransferArchive,
   removeTransferArchivesExcept,
@@ -5670,6 +5676,16 @@ export async function createHostRuntime(
           );
         }
       : undefined;
+    const copied = async (copy: ArchiveCopy) => {
+      const agentHome = (await findPersonalSettings(database))?.agentHome.path;
+      if (!agentHome) throw new Error("This Home has no Agent home to copy");
+      return copiedTrees(copy, dataDirectory, agentHome);
+    };
+    // Agent home on its own Linux computer is not read from here yet: such a Home's move carries
+    // everything in its archive.
+    const moveCopies = agentHomeHandover
+      ? undefined
+      : new MoveCopies({ dataDirectory, deploymentId: deployment.id, trees: copied });
     const app = await createHostServer(
       {
         superseded: () => leaseKeeper?.superseded === true,
@@ -5702,6 +5718,15 @@ export async function createHostRuntime(
         },
         transferArchive: async (transferId) =>
           servedTransferArchive(await readMainComputer(database), dataDirectory, transferId),
+        ...(moveCopies
+          ? {
+              moveCopies: {
+                copies: moveCopies,
+                offered: async (transferId) =>
+                  offeredMoveCopies(await readMainComputer(database), transferId),
+              },
+            }
+          : {}),
         ...(config.mainComputer
           ? {
               mainComputer: {
@@ -6136,8 +6161,12 @@ export async function createHostRuntime(
                     ...(agentHomeTree ? { agentHomeTree } : {}),
                   }),
               }),
-            remove: (transferId) => removeTransferArchive(dataDirectory, transferId),
+            remove: async (transferId) => {
+              await moveCopies?.close();
+              await removeTransferArchive(dataDirectory, transferId);
+            },
           },
+          ...(moveCopies ? { copies: moveCopies } : {}),
           deploymentId: deployment.id,
           hostInstanceId: deployment.activeHostInstanceId,
           resolveTarget: async (target) => {
@@ -6199,9 +6228,9 @@ export async function createHostRuntime(
             );
             // The move is done: nothing more for it to do, and its archive was adopted.
             mainComputerChange?.close();
-            void removeTransferArchivesExcept(dataDirectory, null).catch(
-              reportMainComputerError("Removing the move's archive failed"),
-            );
+            void (moveCopies?.close() ?? Promise.resolve())
+              .then(() => removeTransferArchivesExcept(dataDirectory, null))
+              .catch(reportMainComputerError("Removing the move's archive failed"));
             // Nobody reaches this computer at Opensteer's address any more.
             void managedConnector?.close();
             managedClaimer?.close();
@@ -6459,6 +6488,7 @@ export async function createHostRuntime(
         managedClaimer?.close();
         await step("connector", () => managedConnector?.close());
         mainComputerChange?.close();
+        await step("move copies", () => moveCopies?.close());
         await step("temporary computers", () => temporaryComputers.close());
         await step("execution lease loop", () => executionLeases.close());
         await step("problem reports", () => homeProblems.close());
