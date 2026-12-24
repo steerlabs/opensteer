@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { PluginService } from "../../apps/host/src/plugins/plugin-service.js";
 
 const usage = `Usage:
@@ -16,7 +17,9 @@ excludes Host/engine bundles and bridge; gzip is not an updater ZIP measurement)
 Without --payload-only, also starts PluginService against a private throwaway PostgreSQL
 database (never installed Personal data) and samples RSS / macOS footprint across first use,
 1 and 10 built/called plugins, and restart with retained builds (not a full running Host;
-capture cold-build peak separately).
+capture cold-build peak separately). "Gone quiet" is after idle plugins have left workerd, so a
+build's compiler shows as what it leaves behind. Also counts the SQL transactions an engine with
+nothing to do makes.
 `;
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
@@ -29,10 +32,16 @@ const [
   { stagePluginEngineRuntime },
   { PluginService: Service },
   { pluginFixtureFiles, pluginFixtureProcesses, pluginFixtureRegistry },
+  { EngineHome },
+  { createDatabase, migrateToLatest },
+  { sql },
 ] = await Promise.all([
   import("./stage-runtime.js"),
   import("../../apps/host/src/plugins/plugin-service.js"),
   import("./fixture.ts"),
+  import("../../apps/host/src/plugins/plugin-publish.test-support.js"),
+  import("../../packages/database/src/index.js"),
+  import("kysely"),
 ]);
 
 const payload = await mkdtemp(join(tmpdir(), "opensteer-plugin-payload-"));
@@ -58,6 +67,14 @@ try {
 if (!process.argv.includes("--payload-only")) {
   const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
   if (!databaseUrl) throw new Error("A private throwaway PostgreSQL URL is required");
+  // An install commits its version to the Home's own registry, in the same database.
+  const database = createDatabase({ connectionString: databaseUrl });
+  await migrateToLatest(database);
+  await database.destroy();
+  const home = await EngineHome.open(databaseUrl);
+  // The engine's default is two minutes; the states below are the same, sooner.
+  const evictSeconds = 5;
+  process.env.PLUGIN_ENGINE_APP_WORKER_IDLE_SECONDS = String(evictSeconds);
   const directory = await mkdtemp(join(tmpdir(), "opensteer-plugin-measure-"));
   const registry = await pluginFixtureRegistry();
   const caller = { caller: "owner:measurement", mode: "automatic" as const };
@@ -110,6 +127,18 @@ if (!process.argv.includes("--payload-only")) {
     )
       throw new Error(JSON.stringify(result));
   };
+  const quiet = async (state: string, service: PluginService) => {
+    await delay((evictSeconds + 5) * 1_000);
+    // The first call after it collects what the evicted plugins left.
+    await call(service, 1);
+    sample(state, service);
+  };
+  const transactions = async () => {
+    const { rows } = await sql<{ count: number }>`
+      select (xact_commit + xact_rollback)::int as count from pg_stat_database
+      where datname = current_database()`.execute(home.database);
+    return rows[0]!.count;
+  };
   let service = new Service(options);
   const owned = new Set<number>();
   const track = () => {
@@ -124,15 +153,27 @@ if (!process.argv.includes("--payload-only")) {
     const firstCallMs = Math.round(performance.now() - before);
     track();
     sample("engine running, no plugins", service);
+    // An idle connection reports its last work up to ten seconds late: let the start's go by.
+    await delay(12_000);
+    const idleSeconds = 15;
+    const idleFrom = await transactions();
+    await delay(idleSeconds * 1_000);
+    const idlePerSecond = ((await transactions()) - idleFrom) / idleSeconds;
     for (let count = 1; count <= 10; count += 1) {
       const installed = await service.install(
-        { kind: "files", name: `Fixture ${count}`, files: pluginFixtureFiles(count) },
+        {
+          kind: "files",
+          name: `Fixture ${count}`,
+          files: pluginFixtureFiles(count),
+          publication: await home.publication(`Fixture ${count}`),
+        },
         caller,
       );
       if (installed.status !== "installed") throw new Error(JSON.stringify(installed));
       await call(service, count);
       if (count === 1 || count === 10) sample(`${count} built and called`, service);
     }
+    await quiet("10 built, gone quiet", service);
     track();
     await service.close();
     service = new Service(options);
@@ -145,11 +186,14 @@ if (!process.argv.includes("--payload-only")) {
     sample("10 plugins in use (retained builds)", service);
     await service.execute({ code: `return await tools["fixture-1"].read({ amount: 1 });` }, caller);
     sample("10 plugins in use, after one program", service);
+    await quiet("10 plugins with retained builds, gone quiet", service);
     track();
     console.log(`First call from idle, including engine start: ${firstCallMs} ms`);
+    console.log(`SQL transactions with nothing to do: ${idlePerSecond.toFixed(2)} a second`);
     console.table(rows);
   } finally {
     await service.close();
+    await home.close();
     await registry.close();
     await rm(directory, { recursive: true, force: true });
     const survivors = [...owned].filter((pid) => {
