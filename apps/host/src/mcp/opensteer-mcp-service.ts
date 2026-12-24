@@ -47,6 +47,7 @@ import {
   type AgentConnectionId,
   type AgentGrant,
   type AgentOperationTarget,
+  type RunId,
   type Thread,
   type UserId,
   requestHoldLimitMs,
@@ -167,6 +168,11 @@ function parseToolInput(tool: AgentTool, caller: AgentCaller, value: unknown) {
   return (caller.kind === "connection" ? connectionCallInput(tool) : tool.input).parse(value);
 }
 
+/**
+ * How many sessions are held between requests at most; and a request that has none is refused
+ * while this many are being answered. A call on a held session is never refused: a working agent
+ * always gets its next call.
+ */
 const maximumSessions = 256;
 /** Slots only the person's own Runs and programs may take: connected agents stop short of them. */
 const reservedForRuns = 32;
@@ -322,10 +328,14 @@ interface McpSession {
   /** The session id a one-request session serves, which this Host does not hold. */
   readonly detachedId: string | null;
   lastSeenAt: number;
+  /** Its Run has ended: it goes with the last answer it still owes. */
+  runEnded?: true;
 }
 export class OpensteerMcpService {
   readonly #sessions = new Map<string, McpSession>();
   readonly #activeSessions = new Set<McpSession>();
+  /** Sessions being set up that will be held. */
+  #opening = 0;
   /** Sessions whose authority ended, closing once the calls they were answering have answered. */
   readonly #retiring = new Set<McpSession>();
   /** The call each open response answers (`McpCall`). */
@@ -467,7 +477,10 @@ export class OpensteerMcpService {
     let createdSession = false;
     // Connected-agent MCP is stateless: idle sessions never hold memory or timers, and only
     // in-flight HTTP calls occupy active capacity so multi-thread clients never hit session caps.
-    const ephemeralConnectionInit = !sessionId && authorization.kind === "connection";
+    // A Run is served the same way while as many sessions are held as the Host keeps: none that
+    // holds one is pushed out.
+    let ephemeralInit = false;
+    let opened = () => {};
 
     if (sessionId) {
       let existing = this.#sessions.get(sessionId);
@@ -516,13 +529,24 @@ export class OpensteerMcpService {
         sendJsonRpcError(response, 503, "The Host has reached its MCP session limit");
         return;
       }
+      // With the reservation, before anything waits: starts at the same moment count each other.
+      ephemeralInit =
+        authorization.kind === "connection" ||
+        this.#sessions.size + this.#opening >= maximumSessions;
+      if (!ephemeralInit) {
+        this.#opening += 1;
+        opened = () => {
+          this.#opening -= 1;
+          opened = () => {};
+        };
+      }
       try {
         try {
           session = await this.#createSession({
             ...authorization,
             connectionOrigin: parsedConnectionOrigin,
             token,
-            ...(ephemeralConnectionInit ? { ephemeral: true } : {}),
+            ...(ephemeralInit ? { ephemeral: true } : {}),
           });
         } finally {
           // From here the session itself holds the slot: one initialization counts once.
@@ -533,19 +557,25 @@ export class OpensteerMcpService {
         // advertising authority that already changed.
         const current = await this.options.callers.authenticate(token).catch(() => null);
         if (!current || sessionAuthority(current) !== session.authority) {
+          opened();
           await this.#closeSession(session, current ? "changed" : undefined);
           sendJsonRpcError(response, 401, "Agent tools authorization is invalid or expired");
           return;
         }
       } catch (error) {
+        opened();
         sendJsonRpcError(response, 500, safeMessage(error, safeMessageOptions));
         return;
       }
     }
 
-    void responseLifetime(session, response, ended);
+    const completed = responseLifetime(session, response, ended).then(() => {
+      if (session.runEnded && !answering(session)) this.#letGo(session);
+    });
     try {
       await session.transport.handleRequest(request, response, body);
+      // As in #serveDetached: a stream outlives handleRequest.
+      if (ephemeralInit && session.streams) await completed;
     } catch (error) {
       if (createdSession) {
         const initializedId = session.transport.sessionId;
@@ -557,7 +587,8 @@ export class OpensteerMcpService {
         sendJsonRpcError(response, 500, safeMessage(error, safeMessageOptions));
       }
     } finally {
-      if (ephemeralConnectionInit) {
+      opened();
+      if (ephemeralInit) {
         this.#activeSessions.delete(session);
         await session.server.close().catch(() => undefined);
       }
@@ -1765,14 +1796,18 @@ export class OpensteerMcpService {
     );
   }
   /**
-   * One slot for a request about to hold a session, taken synchronously, so the bound is atomic.
+   * One slot for a request that has no held session, taken synchronously, so the bound is atomic.
+   * What is being answered or set up counts, on held sessions too; a session held between requests
+   * does not, nor does the stream an engine listens on.
    * Connected agents share every slot but the Runs' reserve, each up to its own bound, and the
    * last `maximumConnectionInFlight` of the shared ones only while holding fewer than
    * `lastSharedSlotsShare`.
    */
   #reserve(caller: AgentCaller): boolean {
     const reserved = [...this.#reservations.values()].reduce((sum, count) => sum + count, 0);
-    const count = this.#activeSessions.size + reserved;
+    const between = (session: McpSession) =>
+      !answering(session) && this.#sessions.get(session.transport.sessionId ?? "") === session;
+    const count = [...this.#activeSessions].filter((s) => !between(s)).length + reserved;
     const own =
       [...this.#activeSessions].filter((s) => s.key === caller.key).length +
       (this.#reservations.get(caller.key) ?? 0);
@@ -1787,6 +1822,22 @@ export class OpensteerMcpService {
       return false;
     this.#reservations.set(caller.key, (this.#reservations.get(caller.key) ?? 0) + 1);
     return true;
+  }
+  /**
+   * A Run ended, and an engine seldom says goodbye: its sessions are held no longer. One still
+   * answering a call, or being set up, goes with its last answer.
+   */
+  endRun(runId: RunId): void {
+    for (const session of this.#activeSessions) {
+      if (session.kind !== "run" || session.key !== `run:${runId}`) continue;
+      session.runEnded = true;
+      if (!answering(session)) this.#letGo(session);
+    }
+  }
+  /** Ends a held session; one that serves a single request ends with it. */
+  #letGo(session: McpSession): void {
+    if (this.#sessions.get(session.transport.sessionId ?? "") === session)
+      void this.#closeSession(session, "ended");
   }
   #release(key: string) {
     const reservation = this.#reservations.get(key);
@@ -2069,6 +2120,11 @@ function coveredServerAccess(grant: AgentGrant | undefined) {
     : servers.length
       ? "read"
       : undefined;
+}
+
+/** Whether a session has a call to answer. The stream an engine listens on carries no answer. */
+function answering(session: McpSession): boolean {
+  return [...session.responses].some((response) => response.req?.method === "POST");
 }
 
 function responseEnded(response: ServerResponse): Promise<void> {
