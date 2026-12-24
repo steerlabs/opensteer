@@ -77,8 +77,8 @@ async function home(end: End = async () => ({ queued: true })) {
     ended: (id: string) => ends.filter((entry) => entry.sessionId === id),
     /** Time in which nothing happens but what the Home does by itself, each query answered. */
     async quiet(ms: number) {
-      for (let spent = 0; spent < ms; spent += 250) {
-        await vi.advanceTimersByTimeAsync(250);
+      for (let spent = 0; spent < ms; spent += 1_000) {
+        await vi.advanceTimersByTimeAsync(1_000);
         for (let turn = 0; turn < 3; turn++) await sql`select 1`.execute(db);
       }
     },
@@ -106,24 +106,24 @@ it("tells the Account of a sign-out another process made while the Home was idle
 it("ends a sign-in when it expires, and not at a time it was extended past", async () => {
   const f = await home();
   const on = f.make();
-  const [expiring, extended] = [await f.signIn(60_000), await f.signIn(60_000)];
+  const [expiring, extended] = [await f.signIn(20_000), await f.signIn(20_000)];
   await f.open(on, expiring);
   await f.open(on, extended);
   const start = Date.now();
   // An ordinary request extends the sign-in without opening the browser again.
   await f.db
     .updateTable("authSessions")
-    .set({ expiresAt: new Date(start + 120_000) })
+    .set({ expiresAt: new Date(start + 40_000) })
     .where("id", "=", extended)
     .execute();
-  await f.quiet(58_000);
+  await f.quiet(18_000);
   expect(f.ends).toEqual([]);
   await f.quiet(2_000 + promptMs);
   expect(f.ended(expiring)).toHaveLength(1);
   expect(f.ended(extended)).toEqual([]);
-  await f.quiet(60_000);
+  await f.quiet(20_000);
   expect(f.ended(extended)).toHaveLength(1);
-  expect(f.ended(extended)[0]!.at).toBeGreaterThanOrEqual(start + 120_000);
+  expect(f.ended(extended)[0]!.at).toBeGreaterThanOrEqual(start + 40_000);
 });
 
 it("keeps trying while the Account is unreachable, and one that never answers holds up no other", async () => {
