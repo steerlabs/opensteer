@@ -3992,7 +3992,11 @@ export class BrowserController {
         return await observer.dispatchInput(() => (reply = send()), point);
       } catch (error) {
         if (error instanceof InputDocumentLeft && reply)
-          this.departedInputReplies.set(message, this.answerDepartedInput(message, reply));
+          // Nobody may be waiting for this answer, and a socket that is closing refuses it.
+          this.departedInputReplies.set(
+            message,
+            this.answerDepartedInput(message, reply).catch(() => undefined),
+          );
         throw error;
       }
     };
