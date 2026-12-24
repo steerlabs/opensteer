@@ -254,6 +254,13 @@ function desktop() {
       close,
       container,
       drawn,
+      /** The Host goes away under this window. */
+      drop: () => {
+        state.up = false;
+        for (const connectionId of sockets.keys())
+          tell({ code: 1006, connectionId, reason: "", type: "close" });
+        sockets.clear();
+      },
       /** Main's next word, on screen by the time this returns. */
       emit: (next: DeploymentAccessSnapshot) => {
         access = next;
@@ -310,6 +317,23 @@ function desktop() {
     usedBefore,
   };
 }
+
+/** Writes one message in the open conversation and sends it, after `written`. */
+const send = async (
+  opened: Awaited<ReturnType<ReturnType<typeof desktop>["open"]>>,
+  text: string,
+  written?: () => void,
+) => {
+  const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
+  typeInto(composer, text);
+  written?.();
+  await vi.waitFor(() => {
+    const button = opened.container.querySelector<HTMLButtonElement>("button[aria-label^=Send]");
+    expect(button?.disabled).toBe(false);
+    button!.click();
+  }, 4_000);
+  await opened.shows(text);
+};
 
 /** Saved records on disk, in every database here. */
 async function savedCount(): Promise<number> {
@@ -464,18 +488,6 @@ describe("a Mac last used on a conversation", () => {
     await mac.usedBefore();
   });
 
-  /** Writes and sends one message in the open conversation. */
-  const send = async (opened: Awaited<ReturnType<typeof mac.open>>, text: string) => {
-    const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
-    typeInto(composer, text);
-    await vi.waitFor(() => {
-      const button = opened.container.querySelector<HTMLButtonElement>("button[aria-label^=Send]");
-      expect(button?.disabled).toBe(false);
-      button!.click();
-    }, 4_000);
-    await opened.shows(text);
-  };
-
   it("keeps a message sent before the Host is there, and sends it once when it is", async () => {
     const opened = await mac.open(mac.at("starting"));
     await send(opened, "while you were away");
@@ -512,6 +524,45 @@ describe("a Mac last used on a conversation", () => {
     const again = await mac.open(mac.at("starting"));
     await mac.goLive(again);
     await vi.waitFor(() => expect(mac.messages).toEqual(["from the first login"]), 4_000);
+  });
+});
+
+describe("a message left waiting by the version before this one, whose main named no login", () => {
+  let mac: ReturnType<typeof desktop>;
+  beforeEach(async () => {
+    mac = desktop();
+    await mac.seed.load();
+    const { threads } = mac.seed.getSnapshot();
+    const task = threads.find(({ title }) => title === "Weekly inbox triage")!;
+    window.history.replaceState(null, "", taskPath(task.id));
+    mac.state.up = true;
+    const before = await mac.open(mac.at("connected", { heldLogin: undefined }));
+    await before.shows("Launch plan");
+    await send(before, "from before the update", before.drop);
+    await before.shows("Waiting to send");
+    before.close();
+  });
+
+  it("goes out once, for the first login named since", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    await mac.goLive(opened);
+    await vi.waitFor(() => expect(mac.messages).toEqual(["from before the update"]), 4_000);
+    await vi.waitFor(() => expect(opened.container.textContent).not.toContain("Waiting to send"));
+    expect(mac.messages).toHaveLength(1);
+  });
+
+  it("never goes out for a login that came after a sign-out", async () => {
+    const out = { account: { available: true, status: "signed-out" as const } };
+    const opened = await mac.open(mac.at("starting", { heldLogin: null }, out));
+    // The window heard it, and forgot the session the message was kept under.
+    const recorded = () =>
+      Object.keys(window.localStorage).filter((key) => key.includes("personal-stream.session"));
+    await vi.waitFor(() => expect(recorded()).toEqual([]));
+    opened.emit(mac.at("starting", { heldLogin: "login-2" }));
+    await mac.goLive(opened, { heldLogin: "login-2" });
+    await send(opened, "from the second login");
+    await vi.waitFor(() => expect(mac.messages).toContain("from the second login"), 4_000);
+    expect(mac.messages).toEqual(["from the second login"]);
   });
 });
 
@@ -649,20 +700,21 @@ it("can stop connecting from the saved workspace, as from the loading screen it 
   const connecting = { availableActions: ["cancel" as const] };
   const opened = await mac.open(mac.at("attaching", connecting));
   await opened.shows(mac.title);
+  const menu = () => document.querySelector<HTMLElement>("button.sidebar__me")!;
   const button = (label: string) =>
     [...document.querySelectorAll<HTMLElement>("button")].find((each) =>
       each.textContent?.startsWith(label),
     );
-  button("Alex")!.click();
+  menu().click();
   await vi.waitFor(() => expect(button("Choose another computer")).toBeDefined());
   button("Choose another computer")!.click();
-  expect(opened.bridge.cancel).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(opened.bridge.cancel).toHaveBeenCalledOnce());
   opened.emit(mac.at("attaching", { availableActions: ["retry"], status: "idle" }));
   expect(opened.container.textContent).not.toContain(mac.title);
   // Once the Host is there, there is nothing left to stop.
   const live = await mac.open(mac.at("starting"));
   await mac.goLive(live);
-  button("Alex")!.click();
+  menu().click();
   await vi.waitFor(() => expect(button("Settings")).toBeDefined());
   expect(button("Choose another computer")).toBeUndefined();
 });

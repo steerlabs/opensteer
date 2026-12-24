@@ -1,5 +1,6 @@
 import { clientLoginId } from "@opensteer/core";
 import { initializeBrowserMessageOutbox } from "./message-outbox.js";
+import { HostTransportError } from "@opensteer/client/connections";
 import type { ClientLifecycle, HttpHostClientOptions } from "@opensteer/client/host";
 import {
   HttpHostClient,
@@ -22,7 +23,7 @@ import {
   dropOtherCheckpointFormats,
   indexedDbCheckpointStorage,
   keepCheckpointSession,
-  type HeldLogin,
+  type ClientLogin,
 } from "./personal-checkpoint-storage.js";
 
 export interface BrowserHostClientOptions {
@@ -37,12 +38,8 @@ export interface BrowserHostClientOptions {
   /** The Desktop renderer attaches to a selected Deployment rather than to the
    * origin that served this bundle. */
   readonly baseUrl?: string;
-  /**
-   * The desktop app's own login for this Deployment. What is saved is kept and read only under it,
-   * and while one is held it is shown before the Host answers. A browser has none to name, so it
-   * shows nothing saved until the Host confirms the session.
-   */
-  readonly heldLogin?: { readonly deploymentId: string; readonly current: HeldLogin };
+  /** The desktop app's login this client is made under. A browser has only the Host's session. */
+  readonly login?: ClientLogin;
   /** Settles once the Host may be asked anything; the socket opens after it. */
   readonly prepareSocket?: HttpHostClientOptions["prepareSocket"];
   readonly fetch?: typeof globalThis.fetch;
@@ -68,7 +65,13 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     if (key.startsWith("opensteer.personal-stream.v")) window.sessionStorage.removeItem(key);
   void dropOtherCheckpointFormats(personalCacheFormat, origin);
   // Saved private state is kept and read only under the session the Host last confirmed here.
-  const session = checkpointSessionMarker(origin, Date.now, options.heldLogin?.current);
+  const { login } = options;
+  const session = checkpointSessionMarker(origin, Date.now, login);
+  // Before the app named its logins, a message waited under the session alone. The first login
+  // named since takes those over; a sign-out in between forgets that session, and them with it.
+  const adoptsUnnamed = login
+    ? login.name !== null && checkpointSessionMarker(origin).holds()
+    : true;
   const savedState =
     typeof indexedDB === "undefined"
       ? undefined
@@ -76,6 +79,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
           checkpointDatabaseName(personalCacheFormat, origin),
           session.current,
           session.holds,
+          login?.name,
         );
   const streamCache = savedState === undefined ? undefined : createPersonalStreamCache(savedState);
   const client = new HttpHostClient({
@@ -83,6 +87,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     ...(options.desktopMedia ? { desktopMedia: true } : {}),
     ...(options.presentation ? { presentation: options.presentation } : {}),
     clientScope: () => {
+      if (login && !login.stands()) return null;
       const snapshot = client.getSnapshot();
       return snapshot.deploymentId && snapshot.user && snapshot.sessionId
         ? {
@@ -90,6 +95,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
             deploymentId: snapshot.deploymentId,
             viewerId: snapshot.user.id,
             loginId: clientLoginId(snapshot.sessionId),
+            ...(login ? { accountLoginId: login.name ?? "none" } : {}),
           }
         : null;
     },
@@ -101,7 +107,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     baseUrl,
     ...(streamCache ? { streamCache, savedStart: "immediate" as const } : {}),
     ...(options.prepareSocket ? { prepareSocket: options.prepareSocket } : {}),
-    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.fetch ? { fetch: whileStanding(login, options.fetch) } : {}),
     ...(options.pacedUploads ? { pacedUploads: true } : {}),
     ...(options.realtimeLiveness ? { realtimeLiveness: options.realtimeLiveness } : {}),
     lifecycle: options.lifecycle ?? browserClientLifecycle(),
@@ -112,7 +118,9 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
         .catch(() => undefined),
     viewerPlatform: /Mac|iPhone|iPad|iPod/u.test(navigator.platform) ? "mac" : "pc",
     origin: { app: desktopBridge() ? "desktop" : "web", device: browserDevice() },
-    ...(options.webSocketFactory ? { webSocketFactory: options.webSocketFactory } : {}),
+    ...(options.webSocketFactory
+      ? { webSocketFactory: whileStanding(login, options.webSocketFactory) }
+      : {}),
   });
   if (options.openMediaPort) {
     registerDesktopMediaPortOpener(client, options.openMediaPort);
@@ -122,11 +130,22 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     disposeWebMediaViewer(client);
     baseDispose();
   };
-  initializeBrowserMessageOutbox(client);
+  initializeBrowserMessageOutbox(client, undefined, adoptsUnnamed);
   keepCheckpointSession(client, session, savedState);
   window.addEventListener("pagehide", () => client.flushSavedState());
   void client.load().catch(() => undefined);
   return client;
+}
+
+/** As when a connection drops, nothing leaves for a login the app no longer names. */
+function whileStanding<Args extends unknown[], Result>(
+  login: ClientLogin | undefined,
+  send: (...args: Args) => Result,
+): (...args: Args) => Result {
+  return (...args) => {
+    if (login && !login.stands()) throw new HostTransportError("unreachable");
+    return send(...args);
+  };
 }
 
 /** iPadOS reports itself as a Mac, so touch tells the two apart. */

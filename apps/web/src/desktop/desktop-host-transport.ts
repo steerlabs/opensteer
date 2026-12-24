@@ -5,6 +5,7 @@ import { responseChunkReader } from "@opensteer/shared/boundedJson";
 import {
   DesktopHostTransportErrorCodeSchema,
   type DesktopHostTransportErrorCode,
+  desktopHostLoginHeader,
   desktopHostRequestIdHeader,
   desktopHostRouteUrl,
   desktopHostStreamErrorRouteUrl,
@@ -76,6 +77,8 @@ export function createDesktopHostFetch(
   canonicalOrigin: string,
   deploymentId: DeploymentId,
   fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
+  /** The login main named when this client was made: main sends nothing once it names another. */
+  heldLogin: string | null = null,
 ): typeof globalThis.fetch {
   const origin = new URL(canonicalOrigin).origin;
   return async (input, init) => {
@@ -104,6 +107,7 @@ export function createDesktopHostFetch(
       signal.throwIfAborted();
       const headers = new Headers(request.headers);
       headers.set(desktopHostRequestIdHeader, requestId);
+      if (heldLogin !== null) headers.set(desktopHostLoginHeader, heldLogin);
       signal.addEventListener("abort", cancel, { once: true });
       let response: Response;
       try {

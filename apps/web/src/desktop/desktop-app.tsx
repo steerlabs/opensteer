@@ -167,18 +167,14 @@ export function desktopHostTransportIdentity(
 }
 
 /**
- * Whose saved state a window may show before the Host answers: this Deployment, as this Host, under
- * the login main holds for it now. Null when main holds none, or predates saying so.
+ * The login main names for the open Deployment, as this Host: what a client is made under. Null
+ * while main names none, and undefined from a main that predates saying so.
  */
-function savedStateOwner(deployment: DeploymentAccessDeployment | undefined): string | null {
-  return deployment?.heldLogin
-    ? JSON.stringify([
-        deployment.id,
-        deployment.canonicalOrigin,
-        deployment.authorityKey,
-        deployment.heldLogin,
-      ])
-    : null;
+function loginOf(snapshot: DeploymentAccessSnapshot | null): string | null | undefined {
+  const open = snapshot?.deployments.find(({ id }) => id === snapshot.selectedDeploymentId);
+  return open?.heldLogin
+    ? JSON.stringify([open.id, open.canonicalOrigin, open.authorityKey, open.heldLogin])
+    : open?.heldLogin;
 }
 
 /** Whether what was saved is on screen: still being read, there, or nothing to show. */
@@ -236,6 +232,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     };
   }, [bridge]);
   const [snapshot, setSnapshot] = useState<DeploymentAccessSnapshot | null>(null);
+  // What main said last, known here before anything is drawn from it.
+  const latest = useRef<DeploymentAccessSnapshot | null>(null);
   // This app's own record of its places could not be read from Electron main.
   const [accessUnreadable, setAccessUnreadable] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -294,7 +292,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     // this state, so no section can be shown a snapshot another section refused.
     const update = (next: DeploymentAccessSnapshot) => {
       if (!cancelled) {
-        setSnapshot((current) => acceptDesktopDeploymentSelection(current, next));
+        latest.current = acceptDesktopDeploymentSelection(latest.current, next);
+        setSnapshot(latest.current);
       }
     };
     const unsubscribe = bridge.onDeploymentAccessSnapshotChanged(update);
@@ -353,11 +352,10 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       admitted: admits ? hostTransportIdentity : null,
       client: slot.admitted === null ? slot.client : slot.client + 1,
     });
-  const savedOwner = savedStateOwner(selectedConnection);
-  const savedOwnerNow = useRef(savedOwner);
-  savedOwnerNow.current = savedOwner;
+  const login = loginOf(snapshot);
   const admitted = slot.admitted === hostTransportIdentity;
-  const opens = admitted || (slot.admitted === null && savedOwner !== null);
+  const opens = admitted || (slot.admitted === null && Boolean(login));
+  // One client is made under one login, and ends the moment main names another, or none.
   const opened = useMemo(() => {
     if (!selected || passkeyMode === null || !opens) return null;
     const deploymentId = DeploymentIdSchema.parse(selected.id);
@@ -372,7 +370,13 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       },
       admission,
     );
-    const hostFetch = createDesktopHostFetch(bridge, selected.canonicalOrigin, deploymentId);
+    const hostFetch = createDesktopHostFetch(
+      bridge,
+      selected.canonicalOrigin,
+      deploymentId,
+      undefined,
+      selectedConnection?.heldLogin,
+    );
     const openSocket = createDesktopHostWebSocketFactory(
       bridge,
       selected.canonicalOrigin,
@@ -380,9 +384,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     );
     const client = createBrowserHostClient({
       desktopMedia: true,
-      ...(selectedConnection?.heldLogin !== undefined
-        ? { heldLogin: { deploymentId, current: () => savedOwnerNow.current } }
-        : {}),
+      ...(login === undefined
+        ? {}
+        : { login: { name: login, stands: () => loginOf(latest.current) === login } }),
       ...(admission ? { prepareSocket: () => admission.admitted } : {}),
       ...(selectedConnection?.authorityKey
         ? { authorityKey: selectedConnection.authorityKey }
@@ -441,10 +445,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       admission,
       client,
       // The app stays mounted while its client does, whichever address the Host came up at.
-      key: `${selected.id}:${selected.activeOrigin}`,
-      savedOwner,
+      key: `${selected.id}:${selected.activeOrigin}:${login ?? ""}`,
     };
-  }, [slot.client, opens, bridge, passkeyMode]);
+  }, [slot.client, opens, bridge, login, passkeyMode]);
   const hostClient = opened?.client ?? null;
   // Main has attached it: its connection may speak for the Home, on a gate as in the app.
   const attachedClient = admitted ? hostClient : null;
@@ -455,11 +458,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
   const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
-  // Until the Host has answered, a client is only as good as the login main held when it opened:
-  // another one, or none, drops it and what it shows before anything is drawn.
-  if (!moved && opened?.savedOwner && opened.savedOwner !== savedOwner && !everReady)
-    setSlot({ ...slot, client: slot.client + 1 });
-  const savedState = useSavedState(hostClient, !everReady && opened?.savedOwner === savedOwner);
+  const savedState = useSavedState(hostClient, !everReady && Boolean(login));
   useEffect(() => {
     if (hostClient) void loadSignedInApp().catch(() => undefined);
   }, [hostClient]);
@@ -794,6 +793,16 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
+    const loadingScreen = (
+      <DesktopLoadingScreen
+        error={operationError}
+        onCancel={
+          selectedConnection?.availableActions.includes("cancel")
+            ? () => runBridgeOperation(bridge.cancel())
+            : null
+        }
+      />
+    );
     // Nothing is wrong and only the Host's answer is missing: what was saved here is shown, in
     // the app itself, whose own connection says it is still on its way. Every other screen below
     // has something to say or to ask, so it still comes first.
@@ -809,7 +818,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       !settingUpHere &&
       pendingSetupStep(selected.id) === null
     )
-      return savedState === "shown" ? signedInApp(selected) : <DesktopLoadingScreen />;
+      return savedState === "shown" ? signedInApp(selected) : loadingScreen;
 
     if (presentation === "personal") {
       // Before the list has this computer's Deployment, setting up again is
@@ -1027,16 +1036,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
             unreachableAside={unreachableHome}
           />
         );
-      return (
-        <DesktopLoadingScreen
-          error={operationError}
-          onCancel={
-            selectedConnection?.availableActions.includes("cancel")
-              ? () => runBridgeOperation(bridge.cancel())
-              : null
-          }
-        />
-      );
+      return loadingScreen;
     }
 
     return signedInApp(selected);

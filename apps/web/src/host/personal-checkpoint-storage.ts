@@ -14,7 +14,13 @@ const values = "checkpoints";
 const index = "index";
 const fenceStore = "fences";
 const fenceKey = "fences";
-type Entry = { readonly savedAt: number; readonly bytes: number; readonly session: string };
+type Entry = {
+  readonly savedAt: number;
+  readonly bytes: number;
+  readonly session: string;
+  /** The app login it was saved under, where there is one beside the session. */
+  readonly login?: string;
+};
 type Stores = { values: IDBObjectStore; index: IDBObjectStore; fences: IDBObjectStore };
 
 /**
@@ -34,8 +40,8 @@ export interface IndexedDbCheckpointStorage extends CheckpointStorage {
  * Saved personal checkpoints in IndexedDB, one record per scope.
  *
  * The invariant: an entry is read, and kept, only for a Deployment this origin holds a current
- * session for, and only under that same session. Each entry records the session it was saved
- * under, in the same transaction as its value and the fence check, so a write from a window that
+ * session for, and only under that same session and app login. Each entry records both as it was
+ * saved, in the same transaction as its value and the fence check, so a write from a window that
  * missed another window's clear never lands after it. Every start and every clear deletes the
  * entries of any other session, so a sign-out whose own clear failed leaves nothing readable for
  * the next person and nothing kept past the next start.
@@ -45,6 +51,8 @@ export function indexedDbCheckpointStorage(
   currentSession: CurrentCheckpointSession,
   /** Whether this origin holds any current session; without one nothing saved may outlive start. */
   holdsSession: () => boolean = () => true,
+  /** The name of the app login these entries are saved under (`ClientLogin`). */
+  login?: string | null,
 ): IndexedDbCheckpointStorage {
   let opened: Promise<IDBDatabase> | null = null;
   let started = false;
@@ -109,6 +117,7 @@ export function indexedDbCheckpointStorage(
     !!entry &&
     typeof entry === "object" &&
     Reflect.get(entry, "session") === sessionOf(key) &&
+    (Reflect.get(entry, "login") ?? null) === (login ?? null) &&
     sessionOf(key) !== null;
   /** Deletes, inside this transaction, every entry `doomed` names or that is not current. */
   const sweepIn = (stores: Stores, doomed: (key: string) => boolean) => {
@@ -179,7 +188,12 @@ export function indexedDbCheckpointStorage(
           written = true;
           stores.values.put(value, key);
           stores.index.put(
-            { savedAt: Date.now(), bytes: utf8ByteLength(value), session } satisfies Entry,
+            {
+              savedAt: Date.now(),
+              bytes: utf8ByteLength(value),
+              session,
+              ...(login ? { login } : {}),
+            } satisfies Entry,
             key,
           );
         });
@@ -208,11 +222,19 @@ export function indexedDbCheckpointStorage(
 const sessionMarkerPrefix = "opensteer.personal-stream.session:";
 
 /**
- * The login the desktop app holds for a Host, as Electron main says now, named with that Host so
- * the same login to another one is another: null while it holds none.
- * A browser holds none it could name, so it has no such reader and only the Host can say.
+ * The app login a client was made under, and whether the app still names that very one at this
+ * moment. The desktop app has one beside the Host's session, which outlives a sign-in there; in a
+ * browser the session is the login, and a client has none of these.
+ *
+ * Everything a client saves or queues carries this name, and it shows, writes and sends any of it
+ * only while the login stands. So what one login made never meets another, whatever the Host says
+ * of their sessions and however late a window hears of the change.
  */
-export type HeldLogin = () => string | null;
+export interface ClientLogin {
+  /** Null for a client made while the app named none: it saves nothing. */
+  readonly name: string | null;
+  readonly stands: () => boolean;
+}
 
 /**
  * How long a session the Host confirmed may still be current without another confirmation. The
@@ -228,19 +250,20 @@ export const checkpointSessionMaxAgeMs = 7 * 24 * 60 * 60 * 1_000;
  * it, or clears it when the session ends. Kept apart from IndexedDB, so a sign-out whose IndexedDB
  * clear fails still ends what the saved state may be read under. A marker older than
  * `checkpointSessionMaxAgeMs`, or one dated after now (the clock went back, so its age is
- * unknown), is no session. Where the app itself holds the login (`HeldLogin`), one recorded under
- * another login, or under none, is no session either: a sign-out or another account ends it here
- * even when this page never heard of it from the Host.
+ * unknown), is no session. One recorded under an app login (`ClientLogin`) is that login's alone,
+ * and is one only while it stands.
  */
 export function checkpointSessionMarker(
   origin: string,
   now: () => number = Date.now,
-  heldLogin?: HeldLogin,
+  login?: ClientLogin,
 ) {
-  const key = `${sessionMarkerPrefix}${origin}`;
+  const ofOrigin = `${sessionMarkerPrefix}${origin}`;
+  // An origin holds no "#", so no login's marker is another origin's.
+  const key = login ? `${ofOrigin}#${login.name}` : ofOrigin;
+  const stands = () => !login || (login.name !== null && login.stands());
   const read = (): { deploymentId: string; sessionId: string } | null => {
-    const login = heldLogin?.();
-    if (login === null) return null;
+    if (!stands()) return null;
     try {
       const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? "null");
       if (!value || typeof value !== "object") return null;
@@ -250,7 +273,6 @@ export function checkpointSessionMarker(
       const age = typeof confirmedAt === "number" ? now() - confirmedAt : Number.NaN;
       return typeof deploymentId === "string" &&
         typeof sessionId === "string" &&
-        Reflect.get(value, "login") === login &&
         age >= 0 &&
         age < checkpointSessionMaxAgeMs
         ? { deploymentId, sessionId }
@@ -267,13 +289,17 @@ export function checkpointSessionMarker(
     /** Whether any session is current here at all. */
     holds: () => read() !== null,
     held: (deploymentId: string, sessionId: string) => {
-      const login = heldLogin?.();
-      if (login === null) return;
+      if (!stands()) return;
       try {
         window.localStorage.setItem(
           key,
-          JSON.stringify({ deploymentId, sessionId, confirmedAt: now(), login }),
+          JSON.stringify({ deploymentId, sessionId, confirmedAt: now() }),
         );
+        // The one login the app names now is the only one with anything left here.
+        if (login)
+          for (const other of Object.keys(window.localStorage))
+            if (other !== key && (other === ofOrigin || other.startsWith(`${ofOrigin}#`)))
+              window.localStorage.removeItem(other);
       } catch {
         // Without the marker nothing is saved or read: writes need a current session.
       }
