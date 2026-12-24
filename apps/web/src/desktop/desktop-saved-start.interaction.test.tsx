@@ -8,6 +8,7 @@ import {
   type DeploymentAccessDeployment,
   type DeploymentAccessSnapshot,
   type DesktopHostWebSocketEvent,
+  type DesktopLocalExecutionInput,
   type DesktopPersonalDeploymentStatus,
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
@@ -148,8 +149,10 @@ function desktop() {
         listeners.add(listener);
         return () => listeners.delete(listener);
       };
+    const runnerId = createId("runner");
+    const preview = desktopPreviewBridge("?desktop-preview=first-run", true)!;
     const bridge = {
-      ...desktopPreviewBridge("?desktop-preview=first-run", true)!,
+      ...preview,
       cancel: vi.fn(async () => undefined),
       cancelHostRequest: async () => undefined,
       checkDeployments: async () => undefined,
@@ -157,6 +160,12 @@ function desktop() {
         sockets.get(connectionId)?.close();
       },
       getDeploymentAccessSnapshot: async () => access,
+      // A Mac that has joined every Opensteer it opens.
+      getLocalExecutionStatus: async (input: DesktopLocalExecutionInput) => {
+        const status = await preview.getLocalExecutionStatus(input);
+        const joined = { enrolled: true, runnerId, state: "active" as const };
+        return { ...status, membership: { ...status.membership!, ...joined } };
+      },
       openHostWebSocket: async ({ path }: { path: string }) => {
         ask(path);
         if (!state.up || !path.startsWith("/v1/realtime")) throw new Error("Unreachable.");
@@ -287,7 +296,13 @@ async function savedCount(): Promise<number> {
     if (!name?.startsWith("opensteer-personal-stream-v")) continue;
     count += await new Promise<number>((resolve, reject) => {
       const request = indexedDB.open(name);
-      request.onerror = () => reject(request.error);
+      // Erased since it was listed: opening it must not make it again.
+      let erased = false;
+      request.onupgradeneeded = () => {
+        erased = true;
+        request.transaction!.abort();
+      };
+      request.onerror = () => (erased ? resolve(0) : reject(request.error));
       request.onsuccess = () => {
         const db = request.result;
         const read = db.transaction("checkpoints").objectStore("checkpoints").count();
@@ -307,6 +322,8 @@ it("opens on the saved tasks while this Mac's Host is still starting, and asks i
   const opened = await mac.open(mac.at("starting"));
   await opened.shows(mac.title);
   expect(opened.container.textContent).not.toContain("Starting Opensteer");
+  // The models here weren't read yet, which is not the same as there being none.
+  expect(opened.container.innerHTML).not.toContain("Choose an available model");
   await mac.goLive(opened);
   expect(mac.early).toEqual([]);
 });
@@ -435,6 +452,25 @@ it.each([
   await vi.waitFor(() => expect(opened.drawn.length).toBeGreaterThan(0));
   expect(saved(opened.drawn, mac.title)).toEqual([]);
   expect(mac.early).toEqual([]);
+});
+
+it("opens an Opensteer on another computer on its saved tasks too, until this Mac is removed from it", async () => {
+  const mac = desktop();
+  const elsewhere = {
+    access: "connect",
+    attachmentKey: "connect",
+    onThisComputer: false,
+    source: "account",
+  } as const;
+  const none = { personalSetup: null };
+  await mac.usedBefore(elsewhere);
+  const opened = await mac.open(mac.at("attaching", elsewhere, none));
+  await opened.shows(mac.title);
+  opened.drawn.length = 0;
+  opened.emit(mac.at("attaching", { ...elsewhere, heldLogin: null }, none));
+  expect(opened.container.textContent).not.toContain(mac.title);
+  await opened.shows("Opening Opensteer");
+  expect(saved(opened.drawn, mac.title)).toEqual([]);
 });
 
 it("erases everything saved once signed out, so the next sign-in starts with nothing", async () => {

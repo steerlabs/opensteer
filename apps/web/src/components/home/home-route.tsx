@@ -183,13 +183,15 @@ function placeholderFor(
   hasSelection: boolean,
   blocked: ThreadPlacementOption | null,
   canCreate: boolean,
+  /** The models here were read; until then, none being chosen says nothing about them. */
+  modelsRead: boolean,
 ): string {
   if (!canCreate) return "This computer can’t start tasks right now.";
   if (blocked?.availability === "preparing")
     return `${accountGettingReady(`${blocked.accountName} on ${blocked.whereLabel}`)} — wait for it or choose another option.`;
   if (blocked)
     return `${blocked.accountName} on ${blocked.whereLabel} is unavailable — choose another option or wait for it to reconnect.`;
-  if (!hasSelection) return "Choose an available model to start.";
+  if (!hasSelection && modelsRead) return "Choose an available model to start.";
   return "Ask Opensteer to…";
 }
 
@@ -401,7 +403,14 @@ function NewTaskComposer({
           onSend={startThread}
           placeContext={placeContext}
           placeholder={
-            wake ? "Write a task…" : placeholderFor(selection !== null, blockedPlacement, canCreate)
+            wake
+              ? "Write a task…"
+              : placeholderFor(
+                  selection !== null,
+                  blockedPlacement,
+                  canCreate,
+                  shell.executionResourcesLoaded !== false,
+                )
           }
           references={(query) => personalReferenceCandidates(hostClient, query)}
           commands={
