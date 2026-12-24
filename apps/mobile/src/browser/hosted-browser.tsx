@@ -17,10 +17,10 @@ import type { NativeMenuOption } from "../thread/composer-menu.js";
 import { Button, Image, StyleSheet, View, TextInput } from "react-native";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { WebView } from "react-native-webview";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAppForeground } from "../ui/foreground.js";
 import { AppText } from "../ui/primitives.js";
-import { color } from "../theme.js";
+import { color, space } from "../theme.js";
 import { usePageChrome } from "./floating-page.js";
 import { BrowserPage } from "./browser-page.js";
 import { Modal } from "../ui/modal.js";
@@ -144,7 +144,7 @@ export function NativeFrame({
       ) : null}
       {!browser.frame.watch && (mismatch || retryMessage || !load) ? (
         <View style={styles.message}>
-          <AppText>
+          <AppText style={styles.words}>
             {phase === "closed"
               ? "This browser has closed."
               : phase === "signedOut"
@@ -294,7 +294,7 @@ export function HostedMobilePage({
       nativeContent={
         asleep || missing.erased ? (
           <View style={styles.message}>
-            <AppText>
+            <AppText style={styles.words}>
               {opening && !missing.erased ? "Opening…" : (missing.words ?? "This page has closed.")}
             </AppText>
             {!opening && !missing.erased ? (
@@ -318,10 +318,12 @@ export function HostedMobilePage({
 export function HostedLaunch({ client }: { client: HostClient }) {
   const browser = useHostedLaunch(client);
   const missing = useHostedMissing(client, browser);
+  // A modal stands outside the screens, where a SafeAreaView finds no insets of its own.
+  const { top, bottom } = useSafeAreaInsets();
   if (!browser) return null;
   return (
     <Modal visible onRequestClose={() => browser.cancel()}>
-      <SafeAreaView style={styles.fill}>
+      <View style={[styles.fill, { paddingTop: top, paddingBottom: bottom }]}>
         <Button title="Cancel" onPress={() => browser.cancel()} />
         <NativeFrame
           key={browser.placement.browserId}
@@ -330,7 +332,7 @@ export function HostedLaunch({ client }: { client: HostClient }) {
           focused
           missing={missing.words}
         />
-      </SafeAreaView>
+      </View>
     </Modal>
   );
 }
@@ -394,6 +396,8 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
+    paddingHorizontal: space[24],
     backgroundColor: color.background,
   },
+  words: { textAlign: "center" },
 });
