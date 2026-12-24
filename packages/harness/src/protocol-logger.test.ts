@@ -1,8 +1,25 @@
-import { appendFile, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  truncate,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createProviderProtocolLogger, noopProtocolLogger } from "./protocol-logger.js";
+import {
+  createProviderProtocolLogger,
+  noopProtocolLogger,
+  protocolLogDirectory,
+  pruneProtocolLogs,
+} from "./protocol-logger.js";
 
 vi.mock("node:fs/promises", async (original) => {
   const module = await original<typeof import("node:fs/promises")>();
@@ -90,5 +107,87 @@ describe("ProviderProtocolLogger", () => {
     expect(
       lines.map((line) => (JSON.parse(line) as { data: { index: number } }).data.index),
     ).toEqual(Array.from({ length: 200 }, (_, index) => index));
+  });
+});
+
+describe("pruneProtocolLogs", () => {
+  const day = 24 * 60 * 60 * 1_000;
+  const mebibyte = 1_024 * 1_024;
+  async function kept() {
+    const data = await mkdtemp(path.join(tmpdir(), "opensteer-protocol-log-"));
+    tempDirs.push(data);
+    const directory = protocolLogDirectory(data);
+    await mkdir(directory);
+    const now = Date.now();
+    /** A file of this size, last written so long ago; it takes no room on the disk. */
+    const file = async (name: string, ageMs: number, bytes = 10, into = directory) => {
+      const target = path.join(into, name);
+      await writeFile(target, "");
+      await truncate(target, bytes);
+      const writtenAt = new Date(now - ageMs);
+      await utimes(target, writtenAt, writtenAt);
+    };
+    const prune = async () => {
+      await pruneProtocolLogs(directory, now);
+      return (await readdir(directory)).sort();
+    };
+    return { data, directory, file, prune };
+  }
+
+  it("removes a log with its archives once nobody wrote to it for 14 days", async () => {
+    const { file, prune } = await kept();
+    await file("events.claude.thr_old.log", 15 * day);
+    await file("events.claude.thr_old.log.1", 16 * day);
+    // Its archive is old, the log is not.
+    await file("events.codex.thr_new.log", 13 * day);
+    await file("events.codex.thr_new.log.2", 40 * day);
+    expect(await prune()).toEqual(["events.codex.thr_new.log", "events.codex.thr_new.log.2"]);
+  });
+
+  it("keeps 512 MiB, the oldest going first, and never a log that is being written", async () => {
+    const { file, prune } = await kept();
+    await file("events.claude.thr_a.log", 3 * day, 200 * mebibyte);
+    await file("events.claude.thr_b.log", 2 * day, 200 * mebibyte);
+    await file("events.claude.thr_c.log", day, 200 * mebibyte);
+    expect(await prune()).toEqual(["events.claude.thr_b.log", "events.claude.thr_c.log"]);
+    await file("events.claude.thr_d.log", 1_000, 600 * mebibyte);
+    expect(await prune()).toEqual(["events.claude.thr_d.log"]);
+  });
+
+  it("touches no other file and nothing in a folder", async () => {
+    const { directory, file, prune } = await kept();
+    const others = [
+      "events.log",
+      "events.claude.log",
+      "events.claude.thr_a.log.bak",
+      "events.claude.thr_a.log.1.gz",
+      "my-events.claude.thr_a.log",
+      "notes.txt",
+    ];
+    for (const name of others) await file(name, 90 * day);
+    const folder = path.join(directory, "events.claude.folder.log");
+    await mkdir(folder);
+    await file("events.claude.inside.log", 90 * day, 10, folder);
+    expect(await prune()).toEqual([...others, "events.claude.folder.log"].sort());
+    expect(await readdir(folder)).toHaveLength(1);
+    await pruneProtocolLogs(path.join(directory, "missing"));
+  });
+
+  // A link needs a right of its own on Windows.
+  it.skipIf(process.platform === "win32")("follows no link", async () => {
+    const { data, directory, file, prune } = await kept();
+    const theirs = path.join(data, "theirs");
+    await mkdir(theirs);
+    await file("events.claude.thr_a.log", 90 * day, 10, theirs);
+    await symlink(
+      path.join(theirs, "events.claude.thr_a.log"),
+      path.join(directory, "events.claude.link.log"),
+    );
+    expect(await prune()).toEqual(["events.claude.link.log"]);
+    // Nor when the logs' own directory is one.
+    const linked = path.join(data, "linked");
+    await symlink(theirs, linked);
+    await pruneProtocolLogs(linked);
+    expect(await readdir(theirs)).toEqual(["events.claude.thr_a.log"]);
   });
 });

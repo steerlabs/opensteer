@@ -9,6 +9,7 @@ import {
 import {
   createToolImageStore,
   killedSupervisedProcesses,
+  protocolLogDirectory,
   withGeneratedImageReplies,
   withStoredImages,
 } from "@opensteer/harness";
@@ -5505,7 +5506,7 @@ export class RunnerRuntime {
         initialContext: context.initialContext,
         harnessInstanceId: context.harnessInstanceId,
         instructions: instructions ?? undefined,
-        protocolLogDirectory: join(this.#dataDirectory, "protocol-logs"),
+        protocolLogDirectory: protocolLogDirectory(this.#dataDirectory),
         // Setup that was skipped or failed leaves nothing reachable, and the
         // model is told so, with the reason, rather than left with an earlier
         // Run's inventory.

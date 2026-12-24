@@ -1,5 +1,5 @@
 import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
-import { appendFile, mkdir, rename, stat, unlink } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readdir, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 export type ProtocolLogDirection = "in" | "out" | "meta" | "stderr";
@@ -146,6 +146,50 @@ function serializeEntry(
     });
   }
   return `${line}\n`;
+}
+
+/** Where a Runner keeps these logs, and nothing else. */
+export function protocolLogDirectory(dataDirectory: string): string {
+  return path.join(dataDirectory, "protocol-logs");
+}
+
+// T3 Code keeps its engine logs by the same two numbers.
+const maxLogAgeMs = 14 * 24 * 60 * 60 * 1_000;
+const maxLogsBytes = 512 * 1_024 * 1_024;
+/** A log written to this recently belongs to a session at work and stays, whatever its size. */
+const atWorkMs = 60 * 60 * 1_000;
+/** The names `createProviderProtocolLogger` gives, with the number of an archive. */
+const logFileName = /^(events\.[\w-][\w.-]*\.[\w-][\w.-]*\.log)(?:\.[1-9]\d*)?$/u;
+
+/**
+ * Removes the logs nobody wrote to for 14 days, then the oldest until all of them take 512 MiB. A
+ * log goes with its archives. Only regular files with a log's own name, directly in the directory,
+ * are ever looked at: no other file, no link and nothing behind one.
+ */
+export async function pruneProtocolLogs(directory: string, now = Date.now()): Promise<void> {
+  const root = await lstat(directory).catch(() => undefined);
+  if (!root?.isDirectory()) return;
+  const logs = new Map<string, { files: string[]; bytes: number; writtenAt: number }>();
+  let total = 0;
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const name = entry.isFile() ? logFileName.exec(entry.name)?.[1] : undefined;
+    if (!name) continue;
+    const file = path.join(directory, entry.name);
+    const found = await lstat(file).catch(() => undefined);
+    if (!found?.isFile()) continue;
+    const log = logs.get(name) ?? { files: [], bytes: 0, writtenAt: 0 };
+    log.files.push(file);
+    log.bytes += found.size;
+    log.writtenAt = Math.max(log.writtenAt, found.mtimeMs);
+    logs.set(name, log);
+    total += found.size;
+  }
+  for (const log of [...logs.values()].sort((left, right) => left.writtenAt - right.writtenAt)) {
+    const age = now - log.writtenAt;
+    if (age < atWorkMs || (age <= maxLogAgeMs && total <= maxLogsBytes)) return;
+    for (const file of log.files) await unlink(file).catch(() => undefined);
+    total -= log.bytes;
+  }
 }
 
 /**
