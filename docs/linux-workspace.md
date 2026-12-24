@@ -207,6 +207,21 @@ packages and your home directory stay on the disk. If the program needs
 a window, use a local client that supports a remote server, as T3 Code does.
 You can still select your Mac for work that needs its desktop.
 
+### Open a terminal, an editor or a dev server from your own devices
+
+Ask an agent on your Cloud Computer to open a terminal or VS Code for you. It
+installs a web terminal such as `ttyd` or an editor such as `code-server` and
+publishes it as a [plugin](plugins-and-custom-ui.md) with a page. The page opens
+in Opensteer on your computer and phone with your own sign-in. A program running
+on the Cloud Computer can use an open terminal or editor as you, so have the agent
+stop it when you no longer need it. Ask the same way to see a dev server that
+runs there.
+
+To use `ssh`, VS Code Remote or any port from your own terminal, ask the agent to
+install a private network such as [Tailscale](https://tailscale.com/kb/1193/tailscale-ssh)
+and open the sign-in link it gives you. An open connection keeps the computer
+awake.
+
 ## Leave work running
 
 Closing a laptop leaves Opensteer online. Run long terminal commands in

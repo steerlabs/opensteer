@@ -14,6 +14,20 @@ describe("sharedComputerNotice", () => {
     expect(sharedComputerNotice(true)).toContain("`pcc run -- <command>`");
   });
 
+  it("says in a few lines what is different here from the person's own computer", () => {
+    const notice = sharedComputerNotice(true);
+    for (const fact of [
+      "systemd-run --user --unit=<name> <command>`",
+      "`ttyd -W -O -i 127.0.0.1 ",
+      "cron and timers do not wake it",
+      "`sourceOnTarget` (opensteer:plugins)",
+      "`docker` needs `sudo`",
+    ])
+      expect(notice).toContain(fact);
+    // Every Run on the computer reads it.
+    expect(notice.length).toBeLessThan(1_500);
+  });
+
   it.runIf(process.platform === "linux")(
     "the command it names keeps the exit code and is not held by a daemon left behind",
     () => {
