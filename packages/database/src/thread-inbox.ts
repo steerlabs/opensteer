@@ -6249,6 +6249,7 @@ export async function delegateThreadInTransaction(
           "purpose",
           "status",
           "inputQueuePaused",
+          "inputQueuePausedBy",
         ])
         .where("id", "=", input.threadId)
         .executeTakeFirst()
@@ -6267,13 +6268,20 @@ export async function delegateThreadInTransaction(
       !isDeepStrictEqual(observedTarget.modelSelection, input.modelSelection) ||
       observedTarget.purpose === "voice" ||
       observedTarget.status === "archived" ||
-      observedTarget.inputQueuePaused)
+      (observedTarget.inputQueuePaused && !observedTarget.inputQueuePausedBy))
   ) {
     throw new OpensteerError({
       code: "conflict",
       message: "Target task is not available for this delegation",
     });
   }
+  // Handing out work never lifts a person's Stop by itself; the agent is told what does.
+  if (observedTarget?.inputQueuePaused)
+    throw new OpensteerError({
+      code: "conflict",
+      message:
+        "The person stopped this task. Once they want it to go on, release it with opensteer_task_resume and delegate again.",
+    });
   let parentRunReplyTarget: ReplyTarget | null = null;
   let parentAssignmentId: AssignmentId | null = null;
   if (input.origin.kind === "run") {
