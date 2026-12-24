@@ -110,14 +110,35 @@ describeStore("Personal readers", (it) => {
   }) => {
     const { database, startRunFixture } = storeFixture;
     const f = await startRunFixture("task-search-plan");
-    // Enough history that PostgreSQL's own choice shows, as on a Home in use.
+    // PostgreSQL's own choice on a Home in use: many tasks, each with some messages.
+    const columns = (
+      await sql<{ name: string }>`select column_name as name from information_schema.columns
+        where table_name='threads' and table_schema=current_schema() and is_generated='NEVER'`.execute(
+        database,
+      )
+    ).rows.map(({ name }) => name);
+    const task = (n: string) => sql.raw(`'thr_90000000-0000-4000-8000-'||lpad(${n}::text,12,'0')`);
+    await sql`insert into threads(${sql.join(columns.map((name) => sql.ref(name)))})
+      select ${sql.join(
+        columns.map((name) =>
+          name === "id" || name === "lineage_root_thread_id"
+            ? task("n")
+            : name === "last_reply_message_id"
+              ? sql.raw("null")
+              : name === "status"
+                ? sql.raw("'idle'")
+                : sql.ref(`source.${name}`),
+        ),
+      )} from threads source cross join generate_series(1,200) n
+      where source.id=${f.thread.id}`.execute(database);
     await sql`insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content,created_at,published)
-      select 'msg_90000000-0000-4000-8000-'||lpad(n::text,12,'0'),thread_id,1000+n,'assistant',actor_principal_id,author,
-        jsonb_build_array(jsonb_build_object('type','text','text','Update '||n||' about order '||n%50)),created_at,true
+      select 'msg_90000000-0000-4000-8000-'||lpad((task*100+n)::text,12,'0'),${task("task")},n,'assistant',actor_principal_id,author,
+        jsonb_build_array(jsonb_build_object('type','text','text','Update '||n||' about order '||(task*20+n)%50)),created_at,true
       from (select * from messages where thread_id=${f.thread.id} limit 1) sent
-        cross join generate_series(1,2000) n`.execute(database);
-    // As autovacuum leaves the table: before it, one task's many new messages are read directly.
-    await sql`vacuum analyze messages`.execute(database);
+        cross join generate_series(1,200) task cross join generate_series(1,20) n`.execute(
+      database,
+    );
+    await sql`analyze messages, threads`.execute(database);
     const statements: CompiledQuery[] = [];
     const recorded = database.withPlugin({
       transformQuery({ node, queryId }) {
