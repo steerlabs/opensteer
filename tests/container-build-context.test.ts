@@ -1,5 +1,15 @@
 import { execFile } from "node:child_process";
-import { glob, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  glob,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -98,6 +108,64 @@ describe("container build context", () => {
       if (entry.runtime.shape !== "installed") continue;
       expect(containerfile).not.toContain(entry.runtime.installUrl);
     }
+  });
+
+  it.each([
+    ["arm64", ["cli-linux-arm64", "cli-linux-arm64-musl"]],
+    [
+      "x64",
+      [
+        "cli-linux-x64",
+        "cli-linux-x64-baseline",
+        "cli-linux-x64-baseline-musl",
+        "cli-linux-x64-musl",
+      ],
+    ],
+  ])("keeps the one OpenCode build a glibc %s Runner starts", async (architecture, installed) => {
+    const containerfile = await readFile(resolve("deploy/container/Containerfile"), "utf8");
+    const prune = containerfile
+      .split("\n")
+      .find((line) => line.includes("@opencode") && line.trim().startsWith("find "));
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-opencode-"));
+    try {
+      // As pnpm lays them out: each package in its store directory, linked from the stub's own
+      // node_modules and from the store's.
+      const store = join(directory, "node_modules/.pnpm");
+      const stub = join(store, "@opencode+cli@2.5.1/node_modules/@opencode");
+      const hoisted = join(store, "node_modules/@opencode");
+      await Promise.all([
+        mkdir(join(stub, "cli/bin"), { recursive: true }),
+        mkdir(hoisted, { recursive: true }),
+      ]);
+      await writeFile(join(stub, "cli/package.json"), '{"name":"@opencode/cli"}');
+      for (const name of installed) {
+        const own = `@opencode+${name}@2.5.1/node_modules/@opencode/${name}`;
+        await mkdir(join(store, own, "bin"), { recursive: true });
+        await writeFile(join(store, own, "bin/opencode"), name);
+        await symlink(join("../../..", own), join(stub, name));
+        await symlink(join("../..", own), join(hoisted, name));
+      }
+      await promisify(execFile)("sh", ["-c", prune!.replaceAll("/output/runner", directory)]);
+      const kept = `cli-linux-${architecture}`;
+      expect((await readdir(store)).sort()).toEqual([
+        `@opencode+${kept}@2.5.1`,
+        "@opencode+cli@2.5.1",
+        "node_modules",
+      ]);
+      expect(await readdir(hoisted)).toEqual([kept]);
+      // What the Runner resolves (packages/harness-opencode/src/executable.ts).
+      const resolved = createRequire(join(stub, "cli/package.json")).resolve(
+        `@opencode/${kept}/bin/opencode`,
+      );
+      expect(await readFile(resolved, "utf8")).toBe(kept);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+    // The built image holds one, and `verify-harness-runtimes-main.js` beside this runs it.
+    const runner = containerfile.slice(containerfile.indexOf("FROM node-runtime AS runner\n"));
+    expect(runner).toMatch(
+      /test "\$\(find node_modules\/\.pnpm [^\n]*'@opencode\+cli-\*'[^\n]*\)" = 1 && \\\n[^\n]*node dist\/verify-harness-runtimes-main\.js/u,
+    );
   });
 
   it("builds every deployable image from one exact release identity", async () => {

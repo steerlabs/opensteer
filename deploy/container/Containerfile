@@ -200,10 +200,14 @@ RUN pnpm --filter @opensteer/control-plane build && \
 
 FROM sources AS runner-build
 COPY apps/runner ./apps/runner
+# OpenCode's Linux packages do not say which C library or processor they are for, so pnpm installs
+# every one of them, 130 MB of download each. The Runner starts the plain build here (Debian is
+# glibc) and never a -baseline one (packages/harness-opencode/src/executable.ts).
 RUN pnpm --filter @opensteer/runner build && \
     pnpm --filter @opensteer/runner deploy --legacy --prod /output/runner && \
     node scripts/verify-deployed-package.cjs apps/runner/package.json /output/runner/package.json && \
-    find /output/runner -depth -name '*claude-agent-sdk-*' -exec rm -rf {} +
+    find /output/runner -depth -name '*claude-agent-sdk-*' -exec rm -rf {} + && \
+    find /output/runner -depth -path '*@opencode*' '(' -name '*cli-linux-*-musl*' -o -name '*cli-linux-*-baseline*' ')' -exec rm -rf {} +
 
 
 FROM sources AS browser-runtime-build
@@ -511,6 +515,7 @@ COPY --chmod=0444 apps/runner/browser-harness/LICENSE /usr/local/share/licenses/
 COPY --chmod=0444 apps/runner/browser-harness/PLAYWRIGHT-LICENSE /usr/local/share/licenses/opensteer-browser-harness/PLAYWRIGHT-LICENSE
 RUN --mount=type=bind,from=claude-code,source=/output/claude-code.json,target=/tmp/claude-code.json \
     test "$("$OPENSTEER_BROWSER_HARNESS" --version)" = "0.5.0-opensteer" && \
+    test "$(find node_modules/.pnpm -maxdepth 1 -name '@opencode+cli-*' | wc -l)" = 1 && \
     node dist/verify-harness-runtimes-main.js --require-claude-version "$(node -p "require('/tmp/claude-code.json').version")" && \
     test -x /opt/opensteer/control/opensteer-entrypoint.mjs && \
     { "$OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE"; test $? -eq 64; }
