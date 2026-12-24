@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DraftPaste } from "../../modules/composer-editor/paste-events.js";
 import { createThreadDraftStore } from "../client/thread-drafts.js";
+import type { PickedAttachmentSource } from "../platform/attachment-draft-files.js";
 import * as platform from "../../test-support/answer-file-platform.js";
 import {
   receiveNativeDraftPastes,
@@ -95,6 +96,13 @@ const uploaded = {
   name: "photo.png",
   sizeBytes: 1_024,
 };
+const copied = (name: string): PickedAttachmentSource => ({
+  file: {} as never,
+  localUri: `file:///private/${name}`,
+  mediaType: "image/jpeg",
+  name,
+  sizeBytes: 1_024,
+});
 const photo = {
   images: [
     { uri: "file:///tmp/pasted-images/photo.png", mediaType: "image/png", name: "photo.png" },
@@ -207,4 +215,34 @@ it("saves a native paste after its editor has gone and drops one for a retired d
   } finally {
     unsubscribe();
   }
+});
+
+it("is not settled until the last chosen file is here, so none is sent without the others", async () => {
+  const uploads = controlledUploads();
+  const { root, strip } = await mountStrip(fakeConnection());
+  const slow = Promise.withResolvers<PickedAttachmentSource>();
+  platform.choosePhotos.mockResolvedValueOnce(
+    ["a.jpg", "b.heic"].map((n) => platform.chosenFile(n)),
+  );
+  platform.importAttachment
+    .mockResolvedValueOnce(copied("a.jpg"))
+    .mockReturnValueOnce(slow.promise);
+  expect(strip.current!.settled).toBe(true);
+  let picked: Promise<void> | undefined;
+  await act(async () => {
+    picked = strip.current!.pick("photos");
+  });
+  await act(async () => uploads[0]!.resolve({ ...uploaded, name: "a.jpg" }));
+  expect(strip.current!.items).toMatchObject([{ name: "a.jpg", status: "ready" }]);
+  expect(strip.current!.settled).toBe(false);
+
+  await act(async () => {
+    slow.resolve(copied("b.heic"));
+    await picked;
+  });
+  expect(strip.current!.settled).toBe(false);
+  await act(async () => uploads[1]!.resolve({ ...uploaded, name: "b.heic" }));
+  expect(strip.current!.items.map(({ name }) => name)).toEqual(["a.jpg", "b.heic"]);
+  expect(strip.current!.settled).toBe(true);
+  await act(async () => root.unmount());
 });

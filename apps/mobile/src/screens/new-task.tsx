@@ -266,14 +266,13 @@ function NewTask(
       select: selectComputer,
     },
   );
-  const attachmentsReady = staged.items.every((item) => draftAttachmentPart(item) !== null);
   const blocker =
     scopeKey === null && phase !== "ready"
       ? null
       : wake && !wake.sends
         ? { choose: false, reason: null }
         : firstMessageBlocker({
-            attachmentsReady,
+            attachmentsReady: staged.settled,
             accountsKnown: snapshot.accountsKnown,
             execution,
           });

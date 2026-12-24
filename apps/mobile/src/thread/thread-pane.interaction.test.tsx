@@ -5882,6 +5882,25 @@ it("dictates at the caret, cancels preview, adopts edits and sends finalized wor
   expect(selectionCalls).toContainEqual({ text: "Hi my there! friend", start: 19, end: 19 });
 });
 
+it("queues words still being dictated into an empty draft on a held Send", async () => {
+  const speech = await enableDictation();
+  const run = { id: createId("run"), status: "running" } as const;
+  const host = fakeHost(snapshotFor({ entries: [], run, threadId: workId }));
+  const { container } = await mount(host, workId);
+  await press(container, "Start dictation (English)");
+  await speech.emit({ type: "listening" });
+  await speech.emit({ type: "text", finalized: ["Then the fees"], volatile: [] });
+  await act(async () => {
+    button(container, "Send message").dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true }),
+    );
+  });
+  await speech.emit({ type: "ended", reason: "completed", error: null });
+  expect(host.dispatch.mock.calls.map(([command]) => command)).toMatchObject([
+    { content: [{ text: "Then the fees", type: "text" }], delivery: "queue" },
+  ]);
+});
+
 it("keeps denied permission actionable and downloads without starting the microphone", async () => {
   let speech = await enableDictation("installed", "denied");
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));

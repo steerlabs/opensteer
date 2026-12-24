@@ -16,6 +16,7 @@ import {
   forgetCopy,
   pasteAttachments,
   pickAttachments,
+  useAdding,
   type AttachmentTarget,
 } from "./attach.js";
 
@@ -42,7 +43,7 @@ export interface AnswerFiles {
   readonly held: number;
   /** Why a file was not added, until the next pick or until it is dismissed. */
   readonly notice: string | null;
-  /** Every file is on the Host, so the answer can go. */
+  /** Every chosen file is here and on the Host, so the answer can go with all of them. */
   readonly settled: boolean;
   /** The finished uploads attached to each question, by its id. */
   readonly parts: ReadonlyMap<string, readonly ArtifactContentPart[]>;
@@ -89,7 +90,7 @@ const noState: TrayState = { items: [], notice: null };
  */
 class AnswerFileTray {
   readonly #client: HostClient;
-  readonly #scope: HeldAttachmentDraftScope;
+  readonly scope: HeldAttachmentDraftScope;
   readonly #records = new Map<string, FileRecord>();
   readonly #listeners = new Set<() => void>();
   #state: TrayState = noState;
@@ -98,7 +99,7 @@ class AnswerFileTray {
 
   constructor(client: HostClient, scope: HeldAttachmentDraftScope) {
     this.#client = client;
-    this.#scope = scope;
+    this.scope = scope;
   }
 
   get client(): HostClient {
@@ -110,7 +111,7 @@ class AnswerFileTray {
   }
 
   get id(): string {
-    return this.#scope.kind === "answer" ? this.#scope.requestId : this.#scope.messageId;
+    return this.scope.kind === "answer" ? this.scope.requestId : this.scope.messageId;
   }
 
   readonly snapshot = (): TrayState => this.#state;
@@ -140,13 +141,13 @@ class AnswerFileTray {
     this.dismissNotice();
     const notice = await add({
       held: () => [...this.beside, ...this.#state.items],
-      holder: this.#scope.kind === "answer" ? "answer" : "message",
+      holder: this.scope.kind === "answer" ? "answer" : "message",
       keep: async (picked, refuses) => {
         if (refuses([...this.beside, ...this.#state.items])) return false;
         this.#keep(fieldId, picked);
         return true;
       },
-      scope: this.#scope,
+      scope: this.scope,
     });
     if (notice !== null) this.#set({ ...this.#state, notice });
   }
@@ -200,7 +201,7 @@ class AnswerFileTray {
       try {
         const attachment = await stageAttachment(this.#client, {
           attachmentId: record.attachmentId,
-          deploymentId: this.#scope.deploymentId,
+          deploymentId: this.scope.deploymentId,
           mediaType: item.mediaType,
           name: item.name,
           onReserved: (attachmentId) => {
@@ -209,7 +210,7 @@ class AnswerFileTray {
           reservationKey: record.reservationKey,
           signal: controller.signal,
           sizeBytes: item.sizeBytes,
-          source: openChatDraftFile(this.#scope, key),
+          source: openChatDraftFile(this.scope, key),
         });
         if (controller.signal.aborted) return;
         record.attachmentId = attachment.id;
@@ -272,7 +273,7 @@ class AnswerFileTray {
     record?.controller?.abort();
     if (record?.attachmentId)
       void this.#client.discardAttachment(record.attachmentId).catch(() => {});
-    forgetCopy(this.#scope, key);
+    forgetCopy(this.scope, key);
     this.#set({ ...this.#state, items: this.#state.items.filter((item) => item.key !== key) });
   };
 
@@ -283,7 +284,7 @@ class AnswerFileTray {
   readonly release = (): void => {
     for (const [key, record] of this.#records) {
       record.controller?.abort();
-      forgetCopy(this.#scope, key);
+      forgetCopy(this.scope, key);
     }
     this.#records.clear();
     this.#set(noState);
@@ -401,6 +402,7 @@ function useHeldFiles(
     tray?.subscribe ?? noSubscription,
     tray?.snapshot ?? noSnapshot,
   );
+  const adding = useAdding(tray?.scope ?? null);
   useEffect(() => {
     if (tray !== null) tray.beside = beside;
   }, [beside, tray]);
@@ -430,10 +432,10 @@ function useHeldFiles(
       release: tray.release,
       remove: tray.remove,
       retry: tray.retry,
-      settled: state.items.every((item) => item.status === "ready"),
+      settled: !adding && state.items.every((item) => item.status === "ready"),
       take: tray.take,
     };
-  }, [beside, tray, state]);
+  }, [adding, beside, tray, state]);
 }
 
 /** Test seam: forget every tray between cases. */

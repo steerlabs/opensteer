@@ -24,6 +24,7 @@ import {
   forgetCopy,
   pasteAttachments,
   pickAttachments,
+  useAdding,
   type AttachmentTarget,
 } from "./attach.js";
 
@@ -42,6 +43,8 @@ export interface ComposerAttachment extends DraftAttachment {
 
 export interface DraftAttachments {
   readonly items: readonly ComposerAttachment[];
+  /** Every chosen file is here and on the Host, so the message can go with all of them. */
+  readonly settled: boolean;
   /** Out of reach: files not yet uploaded wait, and go by themselves once it is back. */
   readonly waiting: boolean;
   /** Why a file was not added, until the next pick or until it is dismissed. */
@@ -251,6 +254,7 @@ export function useDraftAttachments(options: {
           : { deploymentId, kind: "home-intro", userId },
     [deploymentId, fileThreadId, newTaskDraftId, userId],
   );
+  const adding = useAdding(files);
   const pasteTarget =
     nativePasteStores.has(drafts) && (fileThreadId !== null || newTaskDraftId !== null)
       ? JSON.stringify({
@@ -574,6 +578,7 @@ export function useDraftAttachments(options: {
     remove,
     restore,
     retry,
+    settled: !adding && items.every((item) => draftAttachmentPart(item) !== null),
     waiting: !ready,
   };
 }

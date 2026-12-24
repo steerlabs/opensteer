@@ -333,7 +333,6 @@ export const Composer = memo(function Composer(props: {
     offered: props.page ?? null,
     userId,
   });
-  const attachmentsReady = staged.items.every((item) => draftAttachmentPart(item) !== null);
 
   // A Host with quiet-tasks-v1 reopens a Done task when it is written to.
   // While the main computer is asleep, messages still queue, but nothing can stop or answer.
@@ -386,7 +385,7 @@ export const Composer = memo(function Composer(props: {
   const voiceReady = useVoiceAvailable() && props.voice === true;
   const view = composerView({
     attachments: staged.items.length + places.chosen,
-    attachmentsReady,
+    attachmentsReady: staged.settled,
     canRespond: outbox !== null,
     disabledReason: props.disabledReason,
     compactAtRest: room.compact,
@@ -407,9 +406,12 @@ export const Composer = memo(function Composer(props: {
   const showStop = view.stopBesideSend || (dictating && props.running && !readOnly);
   // A narrow reply lane gives up the microphone before Stop or Send.
   const showMic = !dictating && !voiceOn && (!resting || room.fits(showStop ? 3 : 2));
-  const canSend = view.canSend || (dictating && !disabled && !sending && attachmentsReady);
+  const canSend = view.canSend || (dictating && !disabled && !sending && staged.settled);
   // While the agent works a message reaches it at once; a held Send waits for its reply to end.
-  const canQueue = props.running && props.variant !== "conversation" && holdsDraft;
+  const canQueue =
+    props.running &&
+    props.variant !== "conversation" &&
+    (holdsDraft || displayedText.trim() !== "");
   const queue = canQueue
     ? { longPress: { label: "Queue message", onPress: () => void send("queue") } }
     : {};

@@ -347,6 +347,7 @@ function stagedFiles(items: readonly ComposerAttachment[], patch: Partial<DraftA
     restore: vi.fn(),
     retry: vi.fn(),
     take: vi.fn(),
+    settled: true,
     waiting: false,
     ...patch,
   } satisfies DraftAttachments;

@@ -1,4 +1,5 @@
 import { attachmentMessageMaxBytes, attachmentMessageMaxCount } from "@opensteer/core";
+import { useSyncExternalStore } from "react";
 import type { PastedImages } from "../../modules/composer-editor/index.js";
 import {
   AttachmentProblem,
@@ -40,6 +41,34 @@ interface Sized {
 }
 
 const attachWords = { label: "attach this file", done: "attached" } as const;
+
+/**
+ * The drafts and answers files are being copied for now, with how many batches each. A file joins
+ * only once its copy is saved, so one sent before the last has joined would go without the rest.
+ */
+const adding = new Map<string, number>();
+const addingObservers = new Set<() => void>();
+const scopeKey = (scope: LocalAttachmentDraftScope) =>
+  JSON.stringify(Object.entries(scope).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+function changeAdding(scope: LocalAttachmentDraftScope, by: 1 | -1): void {
+  const key = scopeKey(scope);
+  const batches = (adding.get(key) ?? 0) + by;
+  if (batches > 0) adding.set(key, batches);
+  else adding.delete(key);
+  for (const observer of addingObservers) observer();
+}
+
+function subscribeAdding(observer: () => void): () => void {
+  addingObservers.add(observer);
+  return () => addingObservers.delete(observer);
+}
+
+/** Whether chosen files are still on their way onto this draft or answer. */
+export function useAdding(scope: LocalAttachmentDraftScope | null): boolean {
+  const key = scope && scopeKey(scope);
+  return useSyncExternalStore(subscribeAdding, () => key !== null && adding.has(key));
+}
 
 /** Why no more can be added, or null while there is room. */
 export function attachmentsFull(holder: AttachmentTarget["holder"], held: number): string | null {
@@ -86,6 +115,19 @@ export async function addAttachments(
   sources: readonly AttachmentSource[],
   /** Why others chosen with these never became a file. */
   lost: readonly string[] = [],
+): Promise<string | null> {
+  changeAdding(target.scope, 1);
+  try {
+    return await addEach(target, sources, lost);
+  } finally {
+    changeAdding(target.scope, -1);
+  }
+}
+
+async function addEach(
+  target: AttachmentTarget,
+  sources: readonly AttachmentSource[],
+  lost: readonly string[],
 ): Promise<string | null> {
   // Why files were left out: how many, and each reason once, said of the first file it met.
   let left = 0;
