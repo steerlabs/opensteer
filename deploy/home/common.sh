@@ -20,9 +20,10 @@ lock_home() {
   flock -x 9
 }
 
+# The kernel's own list decides: where a module is barred, modprobe can say yes and load nothing.
 kernel_has_bbr() {
-  modprobe -q tcp_bbr 2>/dev/null ||
-    grep -qsw bbr /proc/sys/net/ipv4/tcp_available_congestion_control
+  local list=/proc/sys/net/ipv4/tcp_available_congestion_control
+  grep -qsw bbr "$list" || { modprobe -q tcp_bbr 2>/dev/null && grep -qsw bbr "$list"; }
 }
 
 compose() {
