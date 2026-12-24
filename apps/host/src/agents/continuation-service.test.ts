@@ -489,6 +489,54 @@ describe("continuationMessage", () => {
       'dismissed your question "Reply to Sarah?" without answering',
     );
   });
+  it("brings what the agent showed with its question to an answer that comes later", async () => {
+    // Since it asked, the task may have started fresh: a "Send it" without its draft is no approval
+    // of anything the agent still has.
+    const draft = "Hi Sarah,\n\nyour lights ship on **Friday**.\n\nHalden Lights";
+    const ask = (detail?: string): Request => ({
+      ...RequestSchema.parse({
+        ...fulfilledRequest("browser.access"),
+        kind: "person.question",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title: "Reply to Sarah?",
+          ...(detail === undefined ? {} : { detail }),
+          fields: [
+            {
+              choices: [
+                { label: "Send it", value: "Send it" },
+                { label: "Not yet", value: "Not yet" },
+              ],
+              custom: true,
+              id: "question_1",
+              multiSelect: false,
+              prompt: "Send this reply?",
+              secret: false,
+            },
+          ],
+        },
+        response: { kind: "form", answers: { question_1: ["Send it"] } },
+      }),
+    });
+    const delivered = async (request: Request) => {
+      const fixture = makeService([request]);
+      fixture.service.notify();
+      await fixture.service.close();
+      expect(fixture.errors).toEqual([]);
+      return fixture.enqueueThreadInput.mock.calls[0]![0].content[0].text as string;
+    };
+    const answered = ask(draft);
+    const late = await delivered(answered);
+    expect(late).toContain('Answer: "Send it"');
+    expect(late).toContain(draft);
+    // The call that still waits wrote it a moment ago, so its result does not repeat it.
+    const held = makeService([answered]);
+    expect((await held.service.outcome(answered))!.text).not.toContain(draft);
+    await held.service.close();
+    const plain = ask();
+    expect(await delivered(plain)).toBe(continuationMessage(plain));
+  });
 
   it("says a Chrome Request found nothing to copy without steering the agent", async () => {
     const message = continuationMessage(browserSignInRequest({ outcome: "not-signed-in" }));

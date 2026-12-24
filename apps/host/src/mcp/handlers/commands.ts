@@ -41,6 +41,7 @@ import {
   shownDeviceThings,
   PluginSettingsStore,
   listAgentOperations,
+  readTaskUsage,
   requestFromRow,
   stillReaches,
   storedProposal,
@@ -87,7 +88,7 @@ import {
   type CommandProposer,
   type CommandRequestService,
 } from "../../commands/requests.js";
-import type { AgentCaller } from "../agent-caller.js";
+import { callerTaskList, type AgentCaller } from "../agent-caller.js";
 import { readConnectionDirectory } from "../connection-directory.js";
 import { operationId } from "../operations.js";
 import type { AdministrationToolHandlers } from "./administration.js";
@@ -956,6 +957,13 @@ export class CommandTools {
         // The person's own read, its problems only: what this Home would send is not an
         // agent's to see or to shape, and nothing here sends it.
         return { area: input.area, view: { problems: await read(reads?.problems) } };
+      }
+      case "usage": {
+        if (scope === "selected") throw refuseArea();
+        return {
+          area: input.area,
+          view: { ...(await readTaskUsage(this.#database, callerTaskList(caller))) },
+        };
       }
     }
   }

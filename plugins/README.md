@@ -25,13 +25,13 @@ To ship a plugin the Home runs, qualify it, add it to `scripts/catalog-snapshot/
 ## Google connectors waiting for qualification
 
 Qualify OAuth scopes, connected account, and token refresh end to end on the target Cloud project
-before shipping a track. The 16 connectors are grouped by Google Cloud project and track.
+before shipping a track. The 15 connectors are grouped by Google Cloud project and track.
 
-| Track | Google Cloud project       | Connectors                                                                      |
-| ----- | -------------------------- | ------------------------------------------------------------------------------- |
-| 2A    | `opensteer-apps-prod`      | Drive Picker, Gmail Send, Docs, Sheets, Slides, Tasks, Contacts and Chat spaces |
-| 2B    | `opensteer-apps-prod`      | Photos Picker, Search Console, Analytics and BigQuery                           |
-| 3     | `opensteer-workspace-prod` | Gmail mailbox, Drive read, Drive read and write, and Chat history               |
+| Track | Google Cloud project       | Connectors                                                         |
+| ----- | -------------------------- | ------------------------------------------------------------------ |
+| 2A    | `opensteer-apps-prod`      | Drive Picker, Gmail Send, Docs, Sheets, Slides, Tasks and Contacts |
+| 2B    | `opensteer-apps-prod`      | Photos Picker, Search Console, Analytics and BigQuery              |
+| 3     | `opensteer-workspace-prod` | Gmail mailbox, Drive read, Drive read and write, and Chat history  |
 
 Limit BigQuery IAM to query jobs and the target datasets. Track 3 requires Google restricted scope
 verification and a CASA assessment before publication.

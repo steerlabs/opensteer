@@ -76,14 +76,6 @@ const googleProviderPolicies = new Map<
     },
   ],
   [
-    "google-chat-mcp",
-    {
-      tier: "apps-mcp",
-      hosts: ["chatmcp.googleapis.com"],
-      scopes: ["chat.spaces.readonly"],
-    },
-  ],
-  [
     "google-photos-picker",
     {
       tier: "apps-rest",
@@ -140,7 +132,7 @@ const googleProviderPolicies = new Map<
     {
       tier: "workspace-restricted",
       hosts: ["chatmcp.googleapis.com"],
-      scopes: ["chat.messages.readonly", "chat.spaces.readonly"],
+      scopes: ["chat.messages.readonly", "chat.spaces.readonly", "chat.memberships.readonly"],
     },
   ],
 ]);

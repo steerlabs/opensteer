@@ -253,7 +253,7 @@ export async function exportDeployment(
         message:
           "Agent home is on your Linux computer, so Opensteer copies it from there while it runs",
       });
-    const manifest: ArchiveManifest = {
+    const described: Omit<ArchiveManifest, "trees"> = {
       format: 1,
       deploymentId: deployment.id,
       archiveId: options.archiveId ?? newArchiveId(),
@@ -272,7 +272,6 @@ export async function exportDeployment(
           },
         ],
       },
-      trees: [...archiveTreeRoots],
       database: {
         postgresMajor: await serverMajor(database),
         latestMigration: latest.rows[0]!.name,
@@ -304,7 +303,16 @@ export async function exportDeployment(
       ...treeDirectories(config, agentHome),
       ...(handoverPending ? { "agent-home": agentHomeHandoverDirectory(dataDirectory) } : {}),
     };
-    const trees = archiveTreeRoots.map((root): ArchiveTreeSource | ArchiveTreeStream =>
+    // Read after the snapshot: an interface's files are in place before its row is written.
+    const interfaces = await readdir(directories["host/ui-builds"]).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
+    const manifest: ArchiveManifest = {
+      ...described,
+      trees: archiveTreeRoots.filter((root) => root !== "host/ui-builds" || interfaces.length > 0),
+    };
+    const trees = manifest.trees.map((root): ArchiveTreeSource | ArchiveTreeStream =>
       root === "agent-home" && agentHomeTree
         ? { root, tree: agentHomeTree }
         : { root, directory: directories[root] },
@@ -484,7 +492,11 @@ export async function adoptDeployment(
             message:
               "This copy was made while Opensteer was running, so it can't be used to move Opensteer",
           });
-        const missing = archiveTreeRoots.filter((root) => !manifest.trees.includes(root));
+        // An archive says nothing of custom interfaces when there are none, or when it is from
+        // before archives carried them. Then this computer's folder starts empty.
+        const missing = archiveTreeRoots.filter(
+          (root) => root !== "host/ui-builds" && !manifest.trees.includes(root),
+        );
         if (missing.length > 0)
           throw new OpensteerError({
             code: "conflict",
@@ -535,6 +547,7 @@ export async function adoptDeployment(
           const made = await mkdir(directories[root], { recursive: true, mode: 0o700 });
           if (made) own.createdAncestors.push({ leaf: directories[root], firstCreated: made });
           own.treeStaging.push(trees[root]);
+          if (!manifest.trees.includes(root)) await mkdir(trees[root], { mode: 0o700 });
         }
         return { databaseDumpPath: join(work, "database.dump"), trees };
       },
