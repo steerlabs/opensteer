@@ -259,7 +259,9 @@ export async function startRunner(
       mkdir(directory, { recursive: true }),
     ),
   );
-  await symlink(process.execPath, join(fixtureBin, "node")).catch((error: unknown) => {
+  // Windows finds a program by its extension.
+  const node = join(fixtureBin, process.platform === "win32" ? "node.exe" : "node");
+  await symlink(process.execPath, node).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   });
   // The Runner as the integration launcher built it: transpiling its source at each start cost
