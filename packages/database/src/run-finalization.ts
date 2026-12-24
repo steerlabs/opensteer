@@ -24,6 +24,7 @@ import { sql } from "kysely";
 import { recordPersonWaited } from "./run-visibility.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { pauseTriggerInTransaction } from "./trigger-store.js";
+import { standingAutomations } from "./standing-automation.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
 import {
@@ -902,17 +903,19 @@ async function finalizeRunOutcome(
       .execute();
     if (
       thread.doneAt === null &&
+      // Set up after the agent asked for Done: it keeps running, so its task stays open.
+      (await standingAutomations(transaction, run.threadId)).length === 0 &&
       !(await threadOrAssignmentHasPendingWork(transaction, {
         threadId: run.threadId,
       }))
     ) {
-      const triggers = await transaction
+      const memoryPasses = await transaction
         .selectFrom("triggers")
         .selectAll()
         .where("anchorThreadId", "=", run.threadId)
         .where("status", "=", "active")
         .execute();
-      for (const trigger of triggers) {
+      for (const trigger of memoryPasses) {
         await pauseTriggerInTransaction(transaction, trigger, {
           pauseReason: "Paused because its task was marked done.",
           pausedBy: "system",

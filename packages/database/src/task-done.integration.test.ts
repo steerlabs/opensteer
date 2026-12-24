@@ -256,6 +256,95 @@ integration.sequential("Shared task Done", () => {
       };
     },
   );
+  it("refuses an agent's self-Done while automations of its own task are active", async () => {
+    const f = await fixture("self-done-active-automation");
+    const triggers = new TriggerStore(database);
+    const automation = async (name: string) =>
+      (
+        await triggers.create({
+          actorThreadId: null,
+          anchorThreadId: f.thread.id,
+          createdBy: f.userId,
+          idempotencyKey: name,
+          name,
+          script: { interpreter: null, text: "console.log('ok')" },
+          source: {
+            kind: "schedule",
+            schedule: { kind: "cron", expression: "0 7 * * *", timezone: "UTC" },
+          },
+        })
+      ).trigger.id;
+    const statusOf = async (id: Awaited<ReturnType<typeof automation>>) =>
+      (
+        await database
+          .selectFrom("triggers")
+          .select("status")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow()
+      ).status;
+    const morning = await automation("Morning check");
+    const run = await running(f, "self-done-active-automation");
+    const selfDone = (idempotencyKey: string) =>
+      store.setThreadDone({
+        done: true,
+        actorRunId: run.id,
+        threadId: f.thread.id,
+        requestedBy: f.userId,
+        idempotencyKey,
+      });
+    // Done would pause it and nothing would start it again, so the agent hears it instead.
+    await expect(selfDone("self-done-refused")).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining('"Morning check"'),
+    });
+    expect(await statusOf(morning)).toBe("active");
+    await triggers.setStatus({
+      actorThreadId: null,
+      ownerId: f.userId,
+      status: "paused",
+      triggerId: morning,
+    });
+    expect((await selfDone("self-done-accepted")).doneWhenRunEnds).toBe(true);
+    // One it set up after that keeps its task open too.
+    const evening = await automation("Evening check");
+    await finish(f, run.id);
+    expect((await store.getThreadForOwner(f.thread.id, f.userId))?.doneAt).toBeNull();
+    expect(await statusOf(evening)).toBe("active");
+    // The Home's own memory passes are not the agent's to pause, so they refuse nothing.
+    await database
+      .updateTable("triggers")
+      .set({ systemRole: "memory-light" })
+      .where("id", "=", evening)
+      .execute();
+    const again = await running(f, "self-done-memory-pass");
+    expect(
+      (
+        await store.setThreadDone({
+          done: true,
+          actorRunId: again.id,
+          threadId: f.thread.id,
+          requestedBy: f.userId,
+          idempotencyKey: "self-done-memory-pass",
+        })
+      ).doneWhenRunEnds,
+    ).toBe(true);
+    await store.setThreadDone({
+      done: false,
+      actorRunId: again.id,
+      threadId: f.thread.id,
+      requestedBy: f.userId,
+      idempotencyKey: "self-done-withdrawn",
+    });
+    await finish(f, again.id);
+    await database
+      .updateTable("triggers")
+      .set({ systemRole: null })
+      .where("id", "=", evening)
+      .execute();
+    // The person's own Done still pauses what the task runs.
+    await setDone(f, true, "person-done");
+    expect(await statusOf(evening)).toBe("paused");
+  });
   it("reopen clears a pending self-Done intent", async () => {
     const f = await fixture("self-reopen");
     const run = await running(f, "self-reopen");

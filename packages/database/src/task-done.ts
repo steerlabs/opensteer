@@ -32,6 +32,7 @@ import { finalizeRunTransaction } from "./run-finalization.js";
 import { revokeRunGrants } from "./run-grants.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { cancelPending } from "./request-cancellation.js";
+import { standingAutomations } from "./standing-automation.js";
 import { pauseTriggerInTransaction, type RunningFiringRef } from "./trigger-store.js";
 import {
   idempotencyConflict,
@@ -353,6 +354,14 @@ export async function setThreadDone(
           input.done &&
           runs.find((run) => run.id === input.actorRunId && run.threadId === input.threadId);
         if (self) {
+          // Done pauses the task's automations and nothing starts them again, so an agent that ends
+          // its turn this way would end its own schedule without anyone hearing of it.
+          const active = await standingAutomations(transaction, input.threadId);
+          if (active.length)
+            throw new OpensteerError({
+              code: "conflict",
+              message: `This task still runs ${active.map(({ name }) => JSON.stringify(name)).join(", ")}. Done would stop that. Leave the task open, or pause or archive the automation first with opensteer_automation_control.`,
+            });
           await transaction
             .updateTable("runs")
             .set({

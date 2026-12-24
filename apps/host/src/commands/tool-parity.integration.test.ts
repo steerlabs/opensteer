@@ -1435,7 +1435,16 @@ export default defineApp({}, { tools: router({ tick }),
       {
         name: "thread.done.set",
         tool: "opensteer_task_update",
-        args: (c) => ({ taskId: callers[c].task, done: true }),
+        // An agent's own Done is refused while an automation still runs in its task.
+        args: async (c) => {
+          await host.store.database
+            .updateTable("triggers")
+            .set({ status: "paused" })
+            .where("anchorThreadId", "=", callers[c].task)
+            .where("status", "=", "active")
+            .execute();
+          return { taskId: callers[c].task, done: true };
+        },
         command: (c) => ({ type: "thread.done.set", threadId: callers[c].task, done: true }),
       },
     ];
