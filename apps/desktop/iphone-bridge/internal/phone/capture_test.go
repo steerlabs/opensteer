@@ -1,8 +1,10 @@
 package phone
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -407,4 +409,70 @@ func TestObservationAfterViewerInput(t *testing.T) {
 	if err != nil || got.(*Observation).Screenshot == nil || b.captures != 0 || cold.starts != 0 || len(b.channel.sent) != 2 {
 		t.Fatalf("unexpected post-input capture: %v", err)
 	}
+}
+
+// The picture is encoded only when it is delivered. Targets, geometry and what OCR reads stay the same.
+func TestObservationWithoutScreenshotEncodesNothing(t *testing.T) {
+	const width, height = 886, 1920
+	pixels := make([]byte, width*height*4)
+	for i := range pixels {
+		pixels[i] = byte(i * 7)
+		if i%4 == 3 {
+			pixels[i] = 255
+		}
+	}
+	observed := map[bool]*Observation{}
+	for _, include := range []bool{true, false} {
+		s, b, p, media := captureFixture(t)
+		b.state.viewport = AXFrame{Width: 393, Height: 852}
+		b.ax = AXSnapshot{viewportFrames: true, Nodes: []AXNode{{NodeID: "n1", Label: "fixture", Source: "ax", nativeFrame: &AXFrame{X: 10, Y: 20, Width: 30, Height: 15}}}}
+		media.wait = func(context.Context, time.Time) (*MediaFrame, bool) {
+			return &MediaFrame{DisplayID: 2, Width: width, Height: height, CapturedAt: time.Now(), RGBA: bytes.Clone(pixels)}, true
+		}
+		s.visionOCR = func(_ context.Context, frame MediaFrame) ([]OCRBox, error) {
+			if !bytes.Equal(frame.RGBA, pixels) || frame.Width != width || frame.Height != height {
+				t.Fatal("OCR did not read the captured pixels")
+			}
+			return []OCRBox{{Text: "visible", X: 500, Y: 900, Width: 200, Height: 60, Confidence: 1}}, nil
+		}
+		capture, err := s.capture(t.Context(), p.NativeEpoch, b.state, include, okay)
+		if err != nil || (capture.jpeg != nil) != include {
+			t.Fatalf("screenshot %t: encoded %d bytes, %v", include, len(capture.jpeg), err)
+		}
+		got, err := s.observe(t.Context(), &wire.ObserveParams{ScreenRef: p.ScreenRef, IncludeScreenshot: &include}, okay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		observed[include] = got.(*Observation)
+		for i := range observed[include].Nodes {
+			if observed[include].Nodes[i].Source == "ocr" {
+				observed[include].Nodes[i].NodeID = "ocr" // minted at random
+			}
+		}
+	}
+	with, without := observed[true], observed[false]
+	if with.Screenshot == nil || without.Screenshot != nil {
+		t.Fatal("the screenshot did not follow the request")
+	}
+	if with.Screenshot.Width != with.Geometry.Width || with.Screenshot.Height != with.Geometry.Height {
+		t.Fatal("geometry disagrees with the picture")
+	}
+	if !reflect.DeepEqual(with.Geometry, without.Geometry) || !reflect.DeepEqual(with.Coverage, without.Coverage) {
+		t.Fatalf("geometry differs: %+v %+v", with.Geometry, without.Geometry)
+	}
+	if len(with.Nodes) != 2 || !reflect.DeepEqual(with.Nodes, without.Nodes) {
+		t.Fatalf("targets differ: %+v %+v", with.Nodes, without.Nodes)
+	}
+}
+
+func TestObservationWithoutScreenshotRefusesABrokenFrame(t *testing.T) {
+	s, _, p, media := captureFixture(t)
+	media.wait = func(context.Context, time.Time) (*MediaFrame, bool) {
+		frame := captureFixtureFrame()
+		frame.RGBA = frame.RGBA[:4]
+		return frame, true
+	}
+	include := false
+	_, err := s.observe(t.Context(), &wire.ObserveParams{ScreenRef: p.ScreenRef, IncludeScreenshot: &include}, okay)
+	failure(t, err, wire.NativeServiceFailed, "not-started")
 }
