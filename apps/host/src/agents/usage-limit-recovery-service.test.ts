@@ -4,6 +4,7 @@ import {
   type ThreadLimitRecovery,
 } from "@opensteer/core";
 import {
+  automationUsageLimitRecoveryRequestId,
   autoUsageLimitRecoveryRequestId,
   type LimitRecoveryCandidate,
 } from "@opensteer/database/usage-limit-recovery";
@@ -33,6 +34,7 @@ function task(
     usageLimitResetAt,
     limitRecovery,
     parentThreadId: null,
+    wakesItself: false,
     ...overrides,
   };
 }
@@ -55,7 +57,9 @@ function home(tasks: LimitRecoveryCandidate[], initialPolicy = { autoResume: fal
         runId: input.runId as LimitRecoveryCandidate["latestRunId"],
         resetAt: input.resetAt,
         autoResume: true,
-        requestId: autoUsageLimitRecoveryRequestId,
+        requestId: tasks.find(({ threadId }) => threadId === input.threadId)?.wakesItself
+          ? automationUsageLimitRecoveryRequestId
+          : autoUsageLimitRecoveryRequestId,
       },
     });
     return true;
@@ -145,6 +149,18 @@ it("schedules tasks under the standing choice, and leaves the rest alone", async
   expect(off.autoArm).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
   await off.service.close();
+});
+
+it("schedules an automation's own task without the standing choice, and keeps it scheduled", async () => {
+  const area = task(minute, undefined, { parentThreadId: createId("thread"), wakesItself: true });
+  const { admit, autoArm, autoDisarm, service } = home([task(minute), area]);
+  await service.start();
+  expect(autoArm.mock.calls.map(([input]) => input.threadId)).toEqual([area.threadId]);
+  await service.reconcile();
+  expect(autoDisarm).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(minute);
+  expect(admit.mock.calls.map(([input]) => input.threadId)).toEqual([area.threadId]);
+  await service.close();
 });
 
 it("disarms standing-policy schedules when turned off, keeping manual ones", async () => {

@@ -15,6 +15,7 @@ import { request, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { RequestIdSchema } from "@opensteer/core";
+import { packTree } from "@opensteer/deployment-archive";
 import { apiVersionHeaders, minimumHostApiVersion } from "@opensteer/deployment-authority";
 import {
   hostApi,
@@ -31,6 +32,7 @@ import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
+import { archivedTreeDeletions } from "../transfer/archived-tree-deletions.js";
 import {
   activate,
   answerSidebar,
@@ -362,6 +364,56 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
   });
 });
 
+it("exports while an interface is still arriving, with finished files only", async () => {
+  await withHome(async (host, home) => {
+    const build = join(home, "build");
+    const size = 1_024 * 1_024;
+    await mkdir(build);
+    await writeStamp(build);
+    await writeFile(join(build, "index.html"), "x".repeat(size));
+    const buildsDirectory = join(host.config.dataDirectory, "ui-builds");
+    // The page arrives in the pieces this test sends.
+    const arriving = Promise.withResolvers<(count: number) => void>();
+    const download = host.host.files.download.bind(host.host.files);
+    vi.spyOn(host.host.files, "download").mockImplementation(async (...args) => {
+      const bytes = new Uint8Array(await (await download(...args)).arrayBuffer());
+      if (bytes.length < size) return new Response(bytes);
+      let at = 0;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            arriving.resolve((count) => {
+              controller.enqueue(bytes.slice(at, (at += count)));
+              if (at >= size) controller.close();
+            });
+          },
+        }),
+      );
+    });
+    const publishing = publish(host, "build");
+    const send = await Promise.race([
+      arriving.promise,
+      publishing.then(() => Promise.reject(new Error("Published before the page arrived"))),
+    ]);
+    const spool = await mkdtemp(join(tmpdir(), "opensteer-ui-export-"));
+    try {
+      for (let times = 0; times < 20; times++) {
+        send(4_096);
+        const report = { skipped: [], files: 0, bytes: 0 };
+        for await (const part of packTree("host/ui-builds", buildsDirectory, spool, report))
+          expect(part.byteLength).toBeGreaterThan(0);
+        expect(report).toEqual({ skipped: [], files: 0, bytes: 0 });
+      }
+    } finally {
+      send(size);
+      await publishing;
+      await rm(spool, { recursive: true, force: true });
+    }
+    expect(await readdir(buildsDirectory)).toHaveLength(2);
+    expect(await readdir(join(host.config.dataDirectory, "ui-builds-arriving"))).toEqual([]);
+  });
+});
+
 it("refuses invalid bundles and prunes unreferenced blobs", async () => {
   await withHome(async (host, home) => {
     const build = join(home, "build");
@@ -414,6 +466,13 @@ it("refuses invalid bundles and prunes unreferenced blobs", async () => {
     expect(await readdir(buildsDirectory)).not.toContain(digest("body 0"));
     // What an earlier release kept there for the phone goes with the next collection.
     await writeFile(join(buildsDirectory, "phone-runtime-versions.json"), "{}");
+    // An export that is copying these files keeps them all, and nobody waits for it to finish.
+    const release = archivedTreeDeletions.hold();
+    await activate(host, null);
+    expect(await readdir(buildsDirectory)).toContain("phone-runtime-versions.json");
+    release();
+    await activate(host, a.buildId);
+    expect(await readdir(buildsDirectory)).not.toContain("phone-runtime-versions.json");
     await activate(host, null);
     expect((await state()).platforms.web.builds).toHaveLength(10);
     expect((await state()).platforms.web.restoreBuildId).toBe(a.buildId);

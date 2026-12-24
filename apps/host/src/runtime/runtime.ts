@@ -1,5 +1,5 @@
 import { visualTools } from "../visuals/tools.js";
-import { ToolBlockedError } from "@opensteer/core";
+import { classifyHomeAuthFailure, ToolBlockedError } from "@opensteer/core";
 import { AccessAsk } from "../access/access-ask.js";
 import { BrowserExits } from "../browser/browser-exit.js";
 import {
@@ -159,7 +159,7 @@ import {
   listLimitRecoveryCandidates,
 } from "@opensteer/database/usage-limit-recovery";
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
-import { classifyHomeAuthFailure, DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
+import { DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { DeadlineDrain } from "./deadline-drain.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";

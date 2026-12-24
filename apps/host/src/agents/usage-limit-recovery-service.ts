@@ -60,7 +60,7 @@ export interface UsageLimitRecoveryServiceOptions {
 
 /**
  * Resumes tasks when their usage limits reset. Each pass schedules the tasks the person's standing
- * choice covers, resumes those whose reset has passed, and then sleeps until the earliest one
+ * choice covers and those an automation wakes by itself, resumes those whose reset has passed, and then sleeps until the earliest one
  * left: one timer however many tasks wait, and none when nothing does.
  */
 export class UsageLimitRecoveryService {
@@ -113,9 +113,9 @@ export class UsageLimitRecoveryService {
         }
         const scheduled = task.limitRecovery
           ? task.limitRecovery.autoResume
-          : policy.autoResume &&
-            // A delegated task has already reported back to the one that started it.
-            task.parentThreadId === null &&
+          : (task.wakesItself ||
+              // A delegated task has already reported back to the one that started it.
+              (policy.autoResume && task.parentThreadId === null)) &&
             now - reset.getTime() <= MAX_USAGE_LIMIT_OVERDUE_ARM_MS &&
             (await this.#options.autoArm({ threadId, runId, resetAt }));
         if (!scheduled) continue;
