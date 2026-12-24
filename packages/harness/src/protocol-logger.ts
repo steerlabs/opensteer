@@ -229,15 +229,15 @@ export function createProviderProtocolLogger(
     await write();
   };
 
-  /** Writes what waits, after any write under way and with whatever arrives until then. */
+  /** Writes what waits, after any write under way. */
   const flush = (): void => {
     clearTimeout(timer);
     timer = undefined;
+    if (waiting.length === 0) return;
+    const lines = waiting;
+    waiting = [];
+    waitingBytes = 0;
     tail = tail.then(async () => {
-      const lines = waiting;
-      if (lines.length === 0) return;
-      waiting = [];
-      waitingBytes = 0;
       await append(lines).catch(() => undefined);
       queued -= lines.length;
     });
@@ -247,19 +247,14 @@ export function createProviderProtocolLogger(
     if (closed || queued >= maxQueuedLines) return;
     const text = serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets);
     const bytes = Buffer.byteLength(text, "utf8");
+    // Only traffic streams. Stderr, errors and the adapter's own notes (exits, timeouts) are rare,
+    // and are what explains a failure: they go at once, and not down with the frames before them.
+    const explains = dir === "stderr" || dir === "meta" || errorEventPattern.test(event);
+    if (explains) flush();
     waiting.push({ text, bytes });
     waitingBytes += bytes;
     queued += 1;
-    // Only traffic streams. Stderr, errors and the adapter's own notes (exits, timeouts) are rare,
-    // and are what explains a failure.
-    if (
-      dir === "stderr" ||
-      dir === "meta" ||
-      errorEventPattern.test(event) ||
-      waitingBytes >= fullBufferBytes ||
-      waiting.length >= fullBufferLines
-    )
-      flush();
+    if (explains || waitingBytes >= fullBufferBytes || waiting.length >= fullBufferLines) flush();
     // Holds the process until it is written, as a write under way does.
     else timer ??= setTimeout(flush, appendIntervalMs);
   };

@@ -8,8 +8,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    appendFile: ((...args: Parameters<typeof actual.appendFile>) => {
-      appendSpy(...args);
+    appendFile: (async (...args: Parameters<typeof actual.appendFile>) => {
+      await appendSpy(...args);
       return actual.appendFile(...args);
     }) as typeof actual.appendFile,
   };
@@ -139,6 +139,18 @@ describe("ProviderProtocolLogger", () => {
       interval: 10,
       timeout: 700,
     });
+  });
+
+  it("keeps what explains a failure when the frames before it cannot be written", async () => {
+    const { logger, events } = await streamLogger();
+    appendSpy.mockRejectedValueOnce(new Error("The disk is full"));
+    logger.logIncoming("frame-1");
+    logger.logIncoming("frame-2");
+    logger.logStderr("panic");
+    logger.logMeta("process.exited", { code: 1 });
+    logger.logIncoming("frame-3");
+    await logger.close();
+    expect(await events()).toEqual(["stderr", "process.exited", "frame-3"]);
   });
 
   it("writes a full buffer at once and keeps the bound on lines not yet written", async () => {
