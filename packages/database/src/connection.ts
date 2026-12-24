@@ -66,7 +66,33 @@ export function executePrepared<Schema, Row>(
 
 /** Named by its text: one name never stands for two statements. */
 function nameOf(text: string) {
-  return `prepared_${createHash("sha256").update(text).digest("hex")}`.slice(0, 63);
+  return `prepared_${createHash("sha256").update(`${plansOutdated}${text}`).digest("hex")}`.slice(
+    0,
+    63,
+  );
+}
+
+/** How often the schema changed under statements that connections still held prepared. */
+let plansOutdated = 0;
+
+/**
+ * Another process changed the schema, as a newer Host does while this one still runs: a statement
+ * that returns whole rows no longer fits what a connection prepared under its name, and fails there
+ * for good. From now on each is sent under a new name, which every connection prepares again.
+ */
+function isOutdatedPlan(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === "0A000" &&
+    error.message.includes("cached plan must not change result type")
+  );
+}
+
+function renamePrepared() {
+  plansOutdated += 1;
+  frequentNames.clear();
+  for (const text of preparedNames.keys()) preparedNames.set(text, nameOf(text));
 }
 
 const namingOften = new AsyncLocalStorage<true>();
@@ -125,9 +151,12 @@ class NamingClient implements PostgresPoolClient {
     if (typeof statement !== "string") throw new Error("This database has no cursors");
     const name = statementName(statement);
     const values = [...parameters];
-    return name
-      ? this.#client.query({ name, text: statement, values })
-      : this.#client.query(statement, values);
+    if (!name) return this.#client.query(statement, values);
+    return this.#client.query({ name, text: statement, values }).catch((error: unknown) => {
+      // The first to meet it renames; one sent under the old name may still fail after that.
+      if (isOutdatedPlan(error) && statementName(statement) === name) renamePrepared();
+      throw error;
+    });
   }
 
   release() {
@@ -318,13 +347,14 @@ export function createDatabase<Schema = DatabaseSchema>(
 }
 
 /**
- * Whether an error is a transaction that lost to a concurrent one: a deadlock
- * or a serialization failure. PostgreSQL rolled it back whole, so running it
- * again is safe and usually succeeds.
+ * Whether an error is a transaction that lost to a concurrent one: a deadlock,
+ * a serialization failure, or a schema change under a plan it had kept.
+ * PostgreSQL rolled it back whole, so running it again is safe and usually
+ * succeeds.
  */
 export function isTransactionConflict(error: unknown): boolean {
   const code = error instanceof Error && "code" in error ? error.code : undefined;
-  return code === "40P01" || code === "40001";
+  return code === "40P01" || code === "40001" || isOutdatedPlan(error);
 }
 
 /**

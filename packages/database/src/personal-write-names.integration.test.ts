@@ -64,6 +64,37 @@ describe("statements a Personal write sends often", () => {
     expect(await prepared("asked in a write")).toEqual(runs);
   });
 
+  it("are planned anew when another process changed the schema under them", async () => {
+    await sql`create table names_probe (first int)`.execute(database);
+    await sql`insert into names_probe values (1)`.execute(database);
+    const read = (tx: Kysely<DatabaseSchema>) =>
+      sql<{ first: number; second?: number }>`select * from names_probe`.execute(tx);
+    for (let sent = 0; sent < often; sent += 100)
+      await commitPersonalMutation(database, async (tx) => {
+        for (let index = 0; index < 100; index++) await read(tx);
+      });
+    expect(await prepared("names_probe")).toHaveLength(1);
+    // A newer Host migrates while this one still runs.
+    await sql`alter table names_probe add column second int default 2`.execute(fixture.database);
+    for (let write = 0; write < 3; write++)
+      expect((await commitPersonalMutation(database, read)).rows).toEqual([
+        { first: 1, second: 2 },
+      ]);
+  });
+
+  it("stay plain in a write that cannot run again, for what it sent may have left", async () => {
+    for (let write = 0; write < 12; write++)
+      await commitPersonalMutation(
+        database,
+        async (tx) => {
+          for (let index = 0; index < 100; index++) await ask(tx, index, "asked only once");
+        },
+        undefined,
+        "non-retrying",
+      );
+    expect(await prepared("asked only once")).toEqual([]);
+  });
+
   it("stay plain when they are rare, or sent outside a write", async () => {
     for (let index = 0; index < 5; index++)
       await commitPersonalMutation(database, (tx) => ask(tx, index, "asked seldom"));

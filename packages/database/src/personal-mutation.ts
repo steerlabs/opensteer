@@ -990,9 +990,9 @@ export async function commitPersonalMutation<Result>(
     inheritExecutionClock(database, tx);
     const state = await lockMutationState(tx);
     if (!state?.ready) throw new Error("Personal current state is unready");
-    const committed = await namingFrequentStatements(() =>
-      writePersonalMutation(tx, new Mutation(state), action),
-    );
+    const write = () => writePersonalMutation(tx, new Mutation(state), action);
+    // A kept plan can turn out outdated, which only running the write again cures.
+    const committed = await (mode === "non-retrying" ? write() : namingFrequentStatements(write));
     const { mutation } = committed;
     if (mutation.authorityScopes.size) {
       if (!listener?.suspend) throw new Error("Personal authority mutation has no dispatch fence");
