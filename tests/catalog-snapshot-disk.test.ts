@@ -419,6 +419,11 @@ describe("assembling a release", () => {
     const listing = [...(await readTree(snapshot)).keys()];
     const { staging, result } = await stage(snapshot);
     expect([...(await readTree(join(staging, "public"))).keys()].sort()).toEqual(listing.sort());
+    expect((await readdir(staging)).sort()).toEqual(["firebase.json", "package.json", "public"]);
+    expect(JSON.parse(await readFile(join(staging, "package.json"), "utf8"))).toEqual({
+      private: true,
+      packageManager: expect.stringMatching(/^pnpm@/u),
+    });
     const configuration = JSON.parse(await readFile(join(staging, "firebase.json"), "utf8"));
     expect(configuration.hosting).toMatchObject({ site: "s", public: "public", ignore: [] });
     expect(
