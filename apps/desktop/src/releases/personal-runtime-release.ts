@@ -532,15 +532,18 @@ async function readArtifacts(check: ArtifactCheck): Promise<ReadonlyMap<number, 
     import.meta.url,
   );
   const read = new Map<number, ReadArtifact>();
-  const workers = Array.from(
-    { length: Math.min(artifactWorkers, availableParallelism(), check.files.length) },
-    () => new Worker(entry, { execArgv: source ? ["--import", "tsx"] : [], workerData: check }),
-  );
+  const workers: Worker[] = [];
   try {
     await Promise.all(
-      workers.map(
-        (worker) =>
+      Array.from(
+        { length: Math.min(artifactWorkers, availableParallelism(), check.files.length) },
+        () =>
           new Promise<void>((resolve, reject) => {
+            const worker = new Worker(entry, {
+              execArgv: source ? ["--import", "tsx"] : [],
+              workerData: check,
+            });
+            workers.push(worker);
             worker.once("message", (report: ArtifactReport) => {
               if ("error" in report) return reject(reportedError(report));
               for (const artifact of report.read) read.set(artifact.index, artifact);
