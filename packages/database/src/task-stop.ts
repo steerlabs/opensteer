@@ -9,6 +9,7 @@ import {
 } from "@opensteer/core";
 import type { Command } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
+import { settleAssignmentAfterRun } from "./assignment-store.js";
 import { stopBackgroundWorkInTransaction } from "./background-work-store.js";
 import { applyAdmittedTaskStopInterrupt, pauseThreadQueueForStop } from "./command-store.js";
 import { TransactionScopeChanged } from "./connection.js";
@@ -180,16 +181,32 @@ export function stopTask(
       if (execution?.threadId) lockedThreadIds.add(execution.threadId);
       const threads = await tx
         .selectFrom("threads")
-        .select(["id", "purpose", "inputQueuePausedBy"])
+        .select(["id", "purpose", "inputQueuePausedBy", "limitRecovery"])
         .where("id", "in", [...lockedThreadIds])
         .where("removedAt", "is", null)
         .orderBy("id")
         .forNoKeyUpdate()
         .execute();
+      // Handed-out work that waits for its limit to reset: this Stop calls that off, so whoever
+      // handed it out hears now that it ended.
+      const scheduledRunIds = threads.flatMap(({ id, limitRecovery }) =>
+        limitRecovery?.autoResume && scope.threadIds.includes(id) ? [limitRecovery.runId] : [],
+      );
+      const calledOff = scheduledRunIds.length
+        ? await tx
+            .selectFrom("runs")
+            .select(["id", "threadId", "assignmentId"])
+            .where("id", "in", scheduledRunIds)
+            .orderBy("id")
+            .execute()
+        : [];
       await lockRunProjectionRows(tx, {
         threadIds: scope.threadIds,
         runIds,
-        assignmentIds: scope.edges.map(({ id }) => id),
+        assignmentIds: [
+          ...scope.edges.map(({ id }) => id),
+          ...calledOff.flatMap(({ assignmentId }) => assignmentId ?? []),
+        ],
       });
       // Delegation creation holds its parent thread. Its effects must precede this cut or follow Stop.
       const current = await discoverTaskStopScope(tx, input, await admitRoot(tx, input));
@@ -231,13 +248,22 @@ export function stopTask(
         if (
           !scope.threadIds.includes(thread.id) ||
           thread.purpose === "voice" ||
-          thread.inputQueuePausedBy !== null
+          (thread.inputQueuePausedBy !== null && !thread.limitRecovery?.autoResume)
         )
           continue;
         await pauseThreadQueueForStop(tx, thread.id, input.requestedBy);
         await projectThreadState(tx, thread.id, new Date());
         await publishThreadSummary(tx, thread.id);
       }
+      for (const { id, threadId, assignmentId } of calledOff)
+        if (assignmentId)
+          await settleAssignmentAfterRun(tx, {
+            assignmentId,
+            run: { id, threadId },
+            status: "interrupted",
+            failureSummary: null,
+            finishedAt: new Date(),
+          });
       await stopBackgroundWorkInTransaction(tx, scope.threadIds);
       const id = createId("command");
       const interrupted: StoppedRun[] = [];

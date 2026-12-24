@@ -210,11 +210,11 @@ async function stoppedTask(
 }
 
 /** The person's Stop on the task. */
-const stop = async (task: Awaited<ReturnType<typeof stoppedTask>>) => {
+const stop = async (task: Awaited<ReturnType<typeof stoppedTask>>, key = "stop") => {
   const input = {
     type: "thread.stop",
     threadId: task.thread.id,
-    idempotencyKey: `stop-${task.thread.id}`,
+    idempotencyKey: `${key}-${task.thread.id}`,
     requestedBy: task.userId,
     subject: { kind: "person" },
     authoritySource: { kind: "user-session", userId: task.userId },
@@ -726,6 +726,95 @@ describeStore("the schedule after a usage limit", (it) => {
     expect((await task.runs()).map(({ status }) => status)).toEqual(["failed"]);
   });
 
+  it("lets a later Stop call off the person's own schedule, and a later schedule count again", async ({
+    storeFixture,
+  }) => {
+    const task = await stoppedTask(storeFixture, Date.now() + hour, { held: ["Then test it"] });
+    await task.set(true, "resume-at-reset");
+    await stop(task);
+    expect(await task.read()).toMatchObject({
+      inputQueuePaused: true,
+      inputQueuePausedBy: task.userId,
+      limitRecovery: null,
+    });
+    // Asked for again after the Stop, it stands; the next Stop is the later word once more.
+    await task.set(true, "resume-after-stop");
+    expect((await task.read()).limitRecovery).toMatchObject({ autoResume: true });
+    await stop(task, "stop-again");
+    expect((await task.read()).limitRecovery).toBeNull();
+    expect(await task.admit()).toBe(false);
+    expect((await task.runs()).map(({ status }) => status)).toEqual(["failed"]);
+  });
+
+  it("tells whoever handed work out when a Stop calls off its schedule", async ({
+    storeFixture,
+  }) => {
+    const { database, startRunFixture, store } = storeFixture;
+    const parent = await startRunFixture("stopped-schedule-parent");
+    await store.notificationState.setUsageLimitRecoveryPolicy({
+      userId: parent.userId,
+      policy: { autoResume: true },
+    });
+    const child = await store.delegateThread({
+      accessMode: "full-access",
+      createdBy: parent.userId,
+      environmentId: parent.environmentId,
+      harnessInstanceId: parent.harnessInstance.id,
+      idempotencyKey: "stopped-schedule-child",
+      modelSelection: testModelSelection,
+      origin: {
+        kind: "run",
+        parentRunId: parent.run.id,
+        parentThreadId: parent.thread.id,
+      },
+      task: [{ type: "text", text: "Build it" }],
+      title: "Build it",
+      topLevel: true,
+    });
+    await database
+      .updateTable("runs")
+      .set({ status: "running" })
+      .where("id", "=", child.run.id)
+      .execute();
+    await database
+      .updateTable("threadInputs")
+      .set({ state: "delivered", runId: child.run.id })
+      .where("threadId", "=", child.thread.id)
+      .execute();
+    await commitPersonalMutation(database, (tx) =>
+      finalizeRunTransaction(tx, {
+        runId: child.run.id,
+        status: "failed",
+        source: "host",
+        links: threadPathLinks,
+        queuedInputCancellation: "seed-input",
+        completedAt: new Date(),
+        failure: {
+          code: harnessUsageLimitFailureCode,
+          message: "The usage limit has been reached",
+          retryable: false,
+          status: "failed",
+          usageLimitResetAt: iso(Date.now() + hour),
+        },
+      }),
+    );
+    const read = () =>
+      database
+        .selectFrom("delegations")
+        .innerJoin("threads", "threads.id", "delegations.childThreadId")
+        .select(["delegations.status", "delegations.resultText", "threads.limitRecovery"])
+        .where("delegations.id", "=", child.assignment.id)
+        .executeTakeFirstOrThrow();
+    // It goes on by itself at the reset, so its parent has heard nothing yet.
+    expect(await read()).toMatchObject({ status: "open", limitRecovery: { autoResume: true } });
+    await stop({ ...parent, database, thread: child.thread } as never);
+    expect(await read()).toEqual({
+      status: "cancelled",
+      resultText: "The task was stopped.",
+      limitRecovery: null,
+    });
+  });
+
   it("leaves an automation's own task stopped once the automation is paused", async ({
     storeFixture,
   }) => {
@@ -753,6 +842,21 @@ describeStore("the schedule after a usage limit", (it) => {
     ).toBe(false);
     expect(await area.read()).toMatchObject({ inputQueuePaused: true, limitRecovery: null });
     expect(await arm()).toBe(false);
+    // Switched on again, the recovery looks once more: the reset it missed lets the task go on.
+    storeFixture.reactions.length = 0;
+    await new TriggerStore(area.database).setStatus({
+      actorThreadId: null,
+      ownerId: area.userId,
+      status: "active",
+      triggerId: area.monitor!.id,
+    });
+    expect(storeFixture.reactions).toContainEqual({ type: "usageLimitRecoveryChanged" });
+    const missed = { ...target, resetAt: await passReset(area) };
+    expect(await autoArmUsageLimitRecovery(area.database, missed)).toBe(true);
+    expect(
+      await admitUsageLimitResume(area.database, { ...missed, requestedBy: area.userId }),
+    ).toBe(true);
+    expect(await area.read()).toMatchObject({ inputQueuePaused: false, limitRecovery: null });
   });
 
   it("resumes at the reset, once, however many ask", async ({ storeFixture }) => {

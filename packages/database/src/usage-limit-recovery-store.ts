@@ -585,15 +585,11 @@ export async function admitUsageLimitResume(
       return false;
     // Turning automatic recovery off after the pass listed candidates must stop an auto-armed
     // resume before it starts work; manual schedules remain independent of the standing preference.
-    // An automation paused meanwhile is no go-ahead for its own task any more, and a Stop holds
-    // against both.
+    // An automation paused meanwhile is no go-ahead for its own task any more. A Stop needs no
+    // question here: it took the schedule with it.
     const automatic = recovery.requestId === autoUsageLimitRecoveryRequestId;
     const own = recovery.requestId === automationUsageLimitRecoveryRequestId;
-    if (
-      ((automatic || own) && limited.thread.inputQueuePausedBy !== null) ||
-      (automatic && !policy.autoResume) ||
-      (own && !(await isOwnTask(tx, input)))
-    ) {
+    if ((automatic && !policy.autoResume) || (own && !(await isOwnTask(tx, input)))) {
       await settleCancelledRecovery(tx, limited);
       await tx
         .updateTable("threads")

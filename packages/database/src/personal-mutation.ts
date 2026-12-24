@@ -994,6 +994,13 @@ export function wakeTriggerSchedules(tx: PersonalMutationTransaction) {
   });
 }
 
+/** An automation became active: its own task may have waited out a usage limit without it. */
+export function wakeLimitRecovery(tx: PersonalMutationTransaction) {
+  return commitPersonalMutation(tx, async (_tx, mutation) => {
+    mutation.react({ type: "usageLimitRecoveryChanged" });
+  });
+}
+
 /** An automation was paused; the Host interrupts any running firing for it until settled (AA10). */
 export function wakePausedTriggerInterrupts(tx: PersonalMutationTransaction) {
   return commitPersonalMutation(tx, async (_tx, mutation) => {
