@@ -2480,6 +2480,8 @@ const hostApiGroup4 = defineRpc({
             messageId: MessageIdSchema,
             title: z.string(),
             excerpt: z.string(),
+            /** The task's name holds the words; this is its newest message. */
+            byTitle: z.literal(true).optional(),
           }),
         )
         .max(40),
