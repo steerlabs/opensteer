@@ -77,7 +77,7 @@ export function workerRecovery(
       stopRetries();
       return;
     }
-    const now = Date.now();
+    const now = performance.now();
     if (!available()) {
       for (const item of pending) {
         item.backoff = 0;
@@ -104,7 +104,7 @@ export function workerRecovery(
             item.dueAt = 0;
           } else {
             item.backoff = item.backoff ? Math.min(item.backoff * 2, 60_000) : socketPollMs;
-            item.dueAt = Date.now() + item.backoff;
+            item.dueAt = performance.now() + item.backoff;
           }
           item.reset = false;
         })
@@ -173,7 +173,7 @@ export function workerRecovery(
     pending.add({
       attempt,
       backoff,
-      dueAt: up ? Date.now() + backoff : 0,
+      dueAt: up ? performance.now() + backoff : 0,
       running: false,
       reset: false,
     });

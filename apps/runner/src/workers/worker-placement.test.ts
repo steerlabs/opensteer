@@ -2405,3 +2405,21 @@ it("shares one PCC socket check per interval across many unresolved releases and
     }
   });
 });
+
+it("does not stall unproven release recovery when the wall clock jumps backwards", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const run = await f.place();
+  f.close.mockResolvedValueOnce({ empty: false, oom: false });
+  const release = vi.mocked(f.client.release).mockResolvedValue({ state: "released" });
+  const { unproven } = await run!.finish(false);
+  expect(release).toHaveBeenCalledTimes(1);
+
+  // Set the wall clock back one hour; monotonic backoff must still retry after 2 s.
+  vi.setSystemTime(Date.now() - 60 * 60_000);
+  release.mockResolvedValueOnce({ state: "released", accessClosed: true });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(release).toHaveBeenCalledTimes(2);
+  await unproven;
+  await f.pool.shutdown();
+});
