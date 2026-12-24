@@ -1531,7 +1531,7 @@ export const DesktopCancelHostRequestInputSchema = z.strictObject({
 export type DesktopCancelHostRequestInput = z.infer<typeof DesktopCancelHostRequestInputSchema>;
 /** The routes whose bodies are file bytes: the Host API's binary requests. */
 export function isDesktopHostUploadPath(pathname: string): boolean {
-  return pathname === "/v1/rpc/attachment.upload";
+  return pathname === "/v1/rpc/attachment.upload" || pathname === "/v1/rpc/file.put";
 }
 
 export function desktopHostRouteUrl(

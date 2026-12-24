@@ -12,6 +12,10 @@ need updating if Opensteer did not record the original location. Other folders
 stay on the computer where the task ran. The computer holding the file must be
 online and the file must still be inside an authorized folder.
 
+A message carries files up to 25 MB each. A larger one added in the web or desktop app goes
+to the folder `Uploads` in the task's working folder instead, on the computer that works on the
+task, and the message names it there. The phone app refuses larger files.
+
 Published HTML visuals and the local images they include are saved with the
 conversation. They can be viewed while the task computer is offline, as long
 as Home is reachable. They use inline scripts and styles. External images in

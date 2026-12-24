@@ -63,6 +63,8 @@ import type {
   ComputerViewTarget,
   DeviceConnectedNotice,
   DurableWindow,
+  FilePutAnswer,
+  FilePutInput,
   FileSearchAnswer,
   HarnessAuthenticationState,
   HarnessInstanceCatalogView,
@@ -1720,6 +1722,12 @@ export interface HostClient extends TabsClient {
     query: string,
     signal: AbortSignal,
   ): Promise<FileSearchAnswer>;
+  /** One piece of a file for a task's folder; `bringFile` sends a whole one. */
+  putFile(
+    piece: Omit<FilePutInput, "place"> & { readonly place: FileSearchPlace },
+    bytes: Blob,
+    signal: AbortSignal,
+  ): Promise<FilePutAnswer>;
   sendBrowserCommand(sessionId: string, command: BrowserCommand): void;
   stopMachineAccessSession(sessionId: string): Promise<boolean>;
   /**

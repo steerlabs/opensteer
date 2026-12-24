@@ -284,6 +284,7 @@ export const HostCapabilitySchema = z.enum([
    */
   "message-execution-v1",
   "automation-reschedule-v1",
+  "file-pieces-v1",
   /**
    * Tasks and automations follow the main computer when it changes: `mainComputer.change.preview`
    * says how many, and `thread.continueOnMainComputer` takes one along that stayed.

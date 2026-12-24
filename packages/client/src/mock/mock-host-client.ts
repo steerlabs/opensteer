@@ -39,7 +39,12 @@ import {
   mockInputQueue,
 } from "./mock-scoped-personal.js";
 import type { ThreadViewSource, ThreadViewState } from "../host/scoped-thread-reader.js";
-import { FileSearchInputSchema, type FoundFile, type PluginChange } from "@opensteer/protocol";
+import {
+  FilePutInputSchema,
+  FileSearchInputSchema,
+  type FoundFile,
+  type PluginChange,
+} from "@opensteer/protocol";
 import type { FileSearchPlace } from "../host/client.js";
 import { nameConnectionFromHost } from "../host/host-connection.js";
 import { disposeMessageOutbox } from "../host/message-outbox.js";
@@ -790,6 +795,8 @@ const mockClaudeCommands = [
   { kind: "skill", name: "pdf", description: "Read, fill in, merge and create PDF files" },
 ];
 /** The one folder every task of this mock works in. */
+/** How much of each file brought in pieces is there, by its upload. */
+const mockBroughtFiles = new Map<string, number>();
 const mockFolder: readonly FoundFile[] = [
   { kind: "directory", path: "docs" },
   { kind: "directory", path: "src" },
@@ -2364,6 +2371,15 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       } catch {
         return rpcSuccess({ status: "unavailable" as const });
       }
+    },
+    "file.put": async ({ name, offset, sizeBytes, uploadId }, { binaryBody }) => {
+      const there = mockBroughtFiles.get(uploadId) ?? 0;
+      let bytes = 0;
+      for await (const chunk of binaryBody ?? []) bytes += chunk.byteLength;
+      const received = offset === there ? there + bytes : there;
+      mockBroughtFiles.set(uploadId, received);
+      const path = received === sizeBytes ? `Uploads/${name}` : null;
+      return rpcSuccess({ status: "ok" as const, path, received });
     },
     "file.search": async ({ place, query }) => {
       const { environments, threads } = client.getSnapshot();
@@ -5904,6 +5920,12 @@ export class MockHostClient implements HostClient {
       await this.rpc["thread.backgroundWork.get"]({ threadId }, { signal }),
     );
     return new Map(output.map(({ id, text }) => [id, text]));
+  }
+
+  async putFile(...[piece, body, signal]: Parameters<HostClient["putFile"]>) {
+    return unwrapRpcResult(
+      await this.rpc["file.put"](FilePutInputSchema.parse(piece), { body, signal }),
+    );
   }
 
   async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {

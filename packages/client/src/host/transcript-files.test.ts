@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createId, OpensteerError } from "@opensteer/core";
+import {
+  filePieceMaxBytes,
+  transcriptFileContentMaxBytes,
+  type TranscriptFileContentInput,
+} from "@opensteer/protocol";
 import type {
   FileSource,
   TranscriptFileOpen,
@@ -15,6 +20,38 @@ afterEach(() => {
   for (const controller of controllers) controller.dispose();
   controllers.length = 0;
 });
+it("brings a large file in pieces, and asks again for one the line lost", async () => {
+  vi.useFakeTimers();
+  try {
+    const size = transcriptFileContentMaxBytes + 5;
+    const { controller, readFile } = setup();
+    let lost = 1;
+    readFile.mockImplementation(async ({ range }: TranscriptFileContentInput) => {
+      if (range!.offset === filePieceMaxBytes && lost-- > 0) throw unreachable();
+      const bytes = new Uint8Array(range!.length).fill(range!.offset / filePieceMaxBytes);
+      return { bytes, metadata: { ...pieceMetadata, sizeBytes: size } };
+    });
+    const shares: number[] = [];
+    const file = { resource: { kind: "home", key: "k", revision: "1" }, sizeBytes: size } as const;
+    const whole = controller.whole(null, file, (share) => shares.push(share));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const result = await whole;
+    if (result.status !== "ok") throw new Error(result.status);
+    expect(result.bytes.size).toBe(size);
+    const last = new Uint8Array(await result.bytes.slice(-5).arrayBuffer());
+    expect([...last]).toEqual([4, 4, 4, 4, 4]);
+    expect(readFile).toHaveBeenCalledTimes(6);
+    expect(shares.at(-1)).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+const pieceMetadata = {
+  contentType: "application/octet-stream",
+  etag: "revision",
+  modifiedAt: null,
+  truncated: false,
+} as const;
 const source: FileSource = { kind: "path", path: "/home/report.txt" };
 function text(text = "Report", revision = "1"): TranscriptFileOpen {
   return {
@@ -41,16 +78,18 @@ function setup() {
     async (_input: TranscriptFileOpenInput, _signal?: AbortSignal): Promise<TranscriptFileOpen> =>
       text(),
   );
-  const readFile = vi.fn(async (): Promise<TranscriptFileContent> => ({
-    bytes: new Uint8Array([1, 2, 3]),
-    metadata: {
-      contentType: "application/octet-stream",
-      etag: "revision",
-      modifiedAt: null,
-      sizeBytes: 3,
-      truncated: false,
-    },
-  }));
+  const readFile = vi.fn(
+    async (_input: TranscriptFileContentInput): Promise<TranscriptFileContent> => ({
+      bytes: new Uint8Array([1, 2, 3]),
+      metadata: {
+        contentType: "application/octet-stream",
+        etag: "revision",
+        modifiedAt: null,
+        sizeBytes: 3,
+        truncated: false,
+      },
+    }),
+  );
   const owner = new AbortController();
   const controller = new TranscriptFileController({
     rpc: { openFile, readFile },

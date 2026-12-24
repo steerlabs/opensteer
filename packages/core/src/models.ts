@@ -154,6 +154,7 @@ export const RunnerCapabilitySchema = z.enum([
   "interface-update-v1",
   "task-files-v1",
   "file-search-v1",
+  "file-pieces-v1",
   // Reports computer power transitions (such as going to sleep) on the primary connection.
   "runner-power-state-v1",
   // Says it was asked to stop (update, quit, restart) before it starts stopping.

@@ -2,9 +2,12 @@ import { ThreadIdSchema } from "@opensteer/core";
 import {
   FileSourceSchema,
   FileResourceSchema,
+  filePieceMaxBytes,
+  transcriptFileContentMaxBytes,
   TranscriptFileOpenSchema,
   TranscriptFileContentSchema,
   type FileSource,
+  type FileRange,
   type FileResource,
   type TranscriptFileOpen,
   type TranscriptFileContent,
@@ -41,6 +44,8 @@ interface Operation<T> {
   users: number;
 }
 const textCacheLimit = 4 * 1024 * 1024;
+/** How long a lost piece of a download waits before each next try: about a minute in all. */
+const pieceWaitsMs = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 function cancelled() {
   const error = new Error("File view ended");
   error.name = "AbortError";
@@ -138,12 +143,14 @@ export class TranscriptFileController {
     threadId: string | null,
     resource: FileResource,
     signal?: AbortSignal,
+    range?: FileRange,
   ): Promise<TranscriptFileDownload> {
     const input = {
       threadId: threadId === null ? null : ThreadIdSchema.parse(threadId),
       resource: FileResourceSchema.parse(resource),
+      ...(range ? { range } : {}),
     };
-    const key = JSON.stringify([input.threadId, input.resource]);
+    const key = JSON.stringify([input.threadId, input.resource, range]);
     return this.#share(this.#downloads, key, signal, async (controller, generation) => {
       try {
         const content = TranscriptFileContentSchema.parse(
@@ -165,6 +172,42 @@ export class TranscriptFileController {
         return { status: clientEndpointUnavailable(failure) ? "unreachable" : "failed" };
       }
     });
+  }
+  /** The original of a file of any size, in pieces; one the line lost is asked for again. */
+  async whole(
+    threadId: string | null,
+    file: { readonly resource: FileResource; readonly sizeBytes: number },
+    onProgress: (share: number) => void,
+    signal?: AbortSignal,
+  ): Promise<
+    | { readonly status: "ok"; readonly bytes: Blob }
+    | Exclude<TranscriptFileDownload, { readonly status: "ok" }>
+  > {
+    const { resource, sizeBytes } = file;
+    const inPieces = sizeBytes > transcriptFileContentMaxBytes;
+    const parts: Blob[] = [];
+    let waits = 0;
+    for (let offset = 0; offset < sizeBytes || parts.length === 0;) {
+      const part = await this.download(
+        threadId,
+        resource,
+        signal,
+        inPieces ? { length: Math.min(filePieceMaxBytes, sizeBytes - offset), offset } : undefined,
+      );
+      if (part.status === "unreachable" && inPieces && waits < pieceWaitsMs.length) {
+        await new Promise((resolve) => setTimeout(resolve, pieceWaitsMs[waits]));
+        waits++;
+        continue;
+      }
+      if (part.status !== "ok") return part;
+      if (part.bytes.byteLength === 0 && offset < sizeBytes) return { status: "failed" };
+      waits = 0;
+      // A Blob each, which the browser may keep on the disk, not one array of the whole file.
+      parts.push(new Blob([part.bytes as Uint8Array<ArrayBuffer>]));
+      offset += part.bytes.byteLength;
+      if (inPieces) onProgress(offset / sizeBytes);
+    }
+    return { status: "ok", bytes: new Blob(parts) };
   }
   /** A file's original bytes when only its source is known, as a copy or save of it needs. */
   async original(

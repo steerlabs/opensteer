@@ -26,6 +26,7 @@ import {
   interfaceUpdateCapability,
   interfaceUpdateTimeoutMs,
   taskFilesCapability,
+  filePiecesCapability,
   fileSearchCapability,
   hostPluginsSyncMaxVersionsPerChunk,
   pluginServersCapability,
@@ -2676,7 +2677,9 @@ export class RunnerRegistry {
     if (
       (task && !connection.identity.capabilities.includes(taskFilesCapability)) ||
       (request.type === "host.home-files.search" &&
-        !connection.identity.capabilities.includes(fileSearchCapability))
+        !connection.identity.capabilities.includes(fileSearchCapability)) ||
+      ((request.type === "host.home-files.put" || ("range" in request && request.range)) &&
+        !connection.identity.capabilities.includes(filePiecesCapability))
     )
       throw new OpensteerError({
         code: "conflict",

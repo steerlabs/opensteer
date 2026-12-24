@@ -4327,6 +4327,7 @@ export function advertisedCapabilities(
     "restore-resume-v1",
     "message-execution-v1",
     "automation-reschedule-v1",
+    "file-pieces-v1",
     "work-follows-main-computer-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",

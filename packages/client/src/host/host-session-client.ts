@@ -144,6 +144,7 @@ import {
   type BrowserTabStillResult,
   type HostApiCommand,
   type HostApiCommandInput,
+  FilePutInputSchema,
   FileSearchInputSchema,
   fileSearchQueryMax,
   type HostApiCommandOutput,
@@ -4354,6 +4355,13 @@ export class HttpHostClient {
     if (!this.#flags.snapshot.messageExecutionAvailable)
       return { status: "update-required" as const };
     return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
+  }
+
+  async putFile(...[piece, body, signal]: Parameters<HostClient["putFile"]>) {
+    const result = await this.rpc["file.put"](FilePutInputSchema.parse(piece), { body, signal });
+    if (!result.ok && result.error.reason === "unsupported")
+      return { status: "update-required" as const };
+    return unwrapRpcResult(result);
   }
 
   async continueOnMainComputer(threadId: string): Promise<void> {

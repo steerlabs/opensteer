@@ -148,6 +148,7 @@ export function FileViewer({
                   client={client}
                   name={name}
                   resource={shown.resource}
+                  sizeBytes={shown.sizeBytes}
                   threadId={threadId}
                 />
               ) : null}
@@ -300,6 +301,7 @@ function FileBody({
               labelled
               name={name}
               resource={state.resource}
+              sizeBytes={state.sizeBytes}
               threadId={threadId}
             />
           }
@@ -489,15 +491,19 @@ function DownloadButton({
   labelled = false,
   name,
   resource,
+  sizeBytes,
   threadId,
 }: {
   readonly client: HostClient;
   readonly labelled?: boolean;
   readonly name: string;
   readonly resource: FileResource;
+  readonly sizeBytes: number;
   readonly threadId: ThreadId | null;
 }) {
   const [pending, setPending] = useState(false);
+  /** How much of a large file is here, in percent. */
+  const [share, setShare] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(
@@ -511,7 +517,9 @@ function DownloadButton({
     setPending(true);
     setError(null);
     void client.transcriptFiles
-      .download(threadId, resource)
+      .whole(threadId, { resource, sizeBytes }, (there) => {
+        if (mounted.current) setShare(Math.floor(there * 100));
+      })
       .then((result) => {
         if (result.status !== "ok") {
           if (mounted.current)
@@ -524,14 +532,16 @@ function DownloadButton({
             );
           return;
         }
-        saveFile(result.bytes as Uint8Array<ArrayBuffer>, name);
+        saveFile(result.bytes, name);
       })
       .catch(() => {
         if (mounted.current)
           setError(presentClientIssue({ code: "rejected", action: "download this file" }).title);
       })
       .finally(() => {
-        if (mounted.current) setPending(false);
+        if (!mounted.current) return;
+        setPending(false);
+        setShare(null);
       });
   };
   return (
@@ -547,7 +557,13 @@ function DownloadButton({
         type="button"
       >
         <Icon name="download" />
-        {labelled ? (pending ? "Downloading…" : "Download") : null}
+        {labelled || share !== null
+          ? share !== null
+            ? `${share}%`
+            : pending
+              ? "Downloading…"
+              : "Download"
+          : null}
       </button>
     </>
   );

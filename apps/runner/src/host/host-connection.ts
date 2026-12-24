@@ -35,6 +35,7 @@ import {
   agentHomeTreeContentType,
   automaticEngineUpdatesCapability,
   taskFilesCapability,
+  filePiecesCapability,
   fileSearchCapability,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
@@ -1337,6 +1338,7 @@ export class ReconnectingHostConnection {
               agentHomeTransferCapability,
               taskFilesCapability,
               fileSearchCapability,
+              filePiecesCapability,
             ]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
@@ -2177,6 +2179,7 @@ export const stoppedWorkAllowed = {
   "host.home-files.list": true,
   "host.home-files.interface": true,
   "host.home-files.pack": true,
+  "host.home-files.put": false,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
   "host.home-files.search": true,
@@ -2537,6 +2540,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.search":
       case "host.home-files.download":
       case "host.home-files.write":
+      case "host.home-files.put":
       case "host.home-files.instructions":
       case "host.home-files.interface":
       case "host.home-files.pack":
@@ -3438,6 +3442,7 @@ function reachOnlyWorkSession(
         case "host.home-files.search":
         case "host.home-files.download":
         case "host.home-files.write":
+        case "host.home-files.put":
         case "host.home-files.instructions":
         case "host.home-files.interface":
         case "host.home-files.pack":

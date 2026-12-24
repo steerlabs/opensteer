@@ -2398,17 +2398,18 @@ export async function createHostRuntime(
             request,
             signal,
             (binding, connectionSignal) => {
+              // Each of these carries bytes to or from that computer; `pack` binds its own.
               if (
-                request.type === "host.home-files.download" ||
-                request.type === "host.home-files.write"
-              ) {
+                "transfer" in request &&
+                request.transfer &&
+                request.type !== "host.home-files.pack"
+              )
                 runFileRelay.bind(
                   request.transfer,
                   request.type === "host.home-files.download" ? "PUT" : "GET",
                   binding,
                   connectionSignal,
                 );
-              }
             },
           ),
       },

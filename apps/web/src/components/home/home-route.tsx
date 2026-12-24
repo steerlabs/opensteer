@@ -253,8 +253,19 @@ function NewTaskComposer({
   const sendBlocked = outbox
     ? execution.accessReason
     : presentClientIssue({ code: "storage-unavailable" }).title;
+  /** Where the task would work, once it is started. */
+  const workPlace = activeEnvironmentId
+    ? { environmentId: activeEnvironmentId, ...(folder ? { folder } : {}) }
+    : null;
   const attachmentTarget =
-    draftKey && deploymentId ? { client: hostClient, scope: draftKey, deploymentId } : null;
+    draftKey && deploymentId
+      ? {
+          client: hostClient,
+          scope: draftKey,
+          deploymentId,
+          ...(workPlace ? { place: workPlace } : {}),
+        }
+      : null;
   const finishSuggestion = useEffectEvent((suggestion: ComposerSuggestion, applied: boolean) => {
     onSuggestionApplied(suggestion.key);
     if (!applied) return;
@@ -414,14 +425,11 @@ function NewTaskComposer({
               : undefined
           }
           files={
-            activeEnvironmentId
+            workPlace
               ? {
                   client: hostClient,
                   computer: activeComputer?.name ?? null,
-                  place: {
-                    environmentId: activeEnvironmentId,
-                    ...(folder ? { folder } : {}),
-                  },
+                  place: workPlace,
                 }
               : null
           }
