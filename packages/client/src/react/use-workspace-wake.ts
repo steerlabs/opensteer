@@ -50,6 +50,30 @@ export function useDraftComputer<Choice extends { readonly environmentId: string
   };
 }
 
+const askAgainMs = 30_000;
+
+/**
+ * Starts a sleeping computer as the person begins to write, so that it is there when they send.
+ * Opening a page or an old draft starts nothing.
+ */
+export function useWakeWhileWriting(
+  client: HostClient | null,
+  computer: ExecutionComputer | null,
+): () => void {
+  const asked = useRef({ environmentId: "", at: 0 });
+  return useCallback(() => {
+    if (!client || !computer || !wakesForTask(computer)) return;
+    const { environmentId } = computer;
+    const at = Date.now();
+    if (asked.current.environmentId === environmentId && at - asked.current.at < askAgainMs) return;
+    asked.current = { environmentId, at };
+    // Sending wakes it as well: a request lost here only loses the head start.
+    void client.rpc["machines.wakeWorkspace"]({
+      environmentId: EnvironmentIdSchema.parse(environmentId),
+    }).catch(() => undefined);
+  }, [client, computer]);
+}
+
 interface WakeAttempt {
   readonly client: HostClient;
   readonly scope: string;
@@ -206,7 +230,7 @@ export function useWorkspaceWake(
     message:
       failure +
       (sends
-        ? `${name} is asleep. Sending wakes it and can incur charges.`
+        ? `${name} is asleep. It wakes as you write, which can incur charges.`
         : `${name} is offline. Waking it can incur charges.`),
     action: { label: current ? "Try again" : personal ? "Wake computer" : "Wake Linux", run: wake },
   };

@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   holdDesktopRunnerIdle,
   runnerCgroupIdleHeader,
+  runnerOnlyLookedHeader,
   startDesktopRunnerControl,
 } from "./desktop-control.js";
 
@@ -50,6 +51,32 @@ it("observes idle only on opt-in workspaces and rechecks before a hold", async (
     } finally {
       control.close();
     }
+  }
+});
+
+it("says on /idle and /hold when only automation scripts have run", async () => {
+  let onlyLooked = false;
+  const control = await startDesktopRunnerControl(
+    () => true,
+    true,
+    true,
+    undefined,
+    () => onlyLooked,
+  );
+  const looked = async (path: "/idle" | "/hold") =>
+    (
+      await fetch("http://127.0.0.1:" + control.ready.port + path, {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      })
+    ).headers.get(runnerOnlyLookedHeader);
+  try {
+    expect(await looked("/idle")).toBeNull();
+    onlyLooked = true;
+    expect(await looked("/idle")).toBe("1");
+    expect(await looked("/hold")).toBe("1");
+  } finally {
+    control.close();
   }
 });
 

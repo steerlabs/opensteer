@@ -11,6 +11,12 @@ import { z } from "zod";
  */
 export const runnerCgroupIdleHeader = "x-opensteer-runner-cgroup-idle";
 
+/**
+ * Set on the same answers when automation scripts are all this Runner has run lately, as after a
+ * wake for a scheduled look that found nothing: the computer may sleep again sooner.
+ */
+export const runnerOnlyLookedHeader = "x-opensteer-runner-only-looked";
+
 export const DesktopRunnerReadySchema = z.strictObject({
   port: z.number().int().min(1).max(65535),
   token: z.uuid(),
@@ -26,12 +32,15 @@ export async function startDesktopRunnerControl(
   earlierBootsContained = true,
   allowIdleCheck = false,
   cgroupIdle?: () => boolean,
+  onlyLooked?: () => boolean,
 ) {
   const token = randomUUID();
   let until = 0;
   const held = () => performance.now() < until;
-  const idleHeaders = () =>
-    cgroupIdle?.() === true ? { [runnerCgroupIdleHeader]: "1" } : undefined;
+  const idleHeaders = () => ({
+    ...(cgroupIdle?.() === true ? { [runnerCgroupIdleHeader]: "1" } : {}),
+    ...(onlyLooked?.() === true ? { [runnerOnlyLookedHeader]: "1" } : {}),
+  });
   const server = createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}` || request.method !== "POST") {
       response.writeHead(403).end();

@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, readdir, rm, stat, unlink } from "node:fs/promises";
+import { writeFailureLasts } from "../main-computer/transfer-archive.js";
 import { archivedTreeDeletions } from "../transfer/archived-tree-deletions.js";
 import { join } from "node:path";
 import {
@@ -172,6 +173,15 @@ export class AttachmentService {
       });
       await this.#verifiedContent(completed);
       return attachmentView(completed);
+    } catch (error) {
+      if (writeFailureLasts(error) !== "disk-full") throw error;
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "disk-full",
+        message:
+          "There is no room for this file on the computer your Opensteer runs on. Free up space there, then try again.",
+        cause: error,
+      });
     } finally {
       await rm(temp, {
         force: true,

@@ -37,3 +37,19 @@ export async function checkAttachment(
   await expect(attachment.dispatch(open)).rejects.toThrow();
   expect(writes()).toBe(1);
 }
+
+/** The browser took the input, then its frame left without an acknowledgement. */
+export async function checkDepartedInput(attachment: Attachment, targetId: string) {
+  const { sessionId } = (await attachment.request({
+    method: "Target.attachToTarget",
+    parameters: { targetId, flatten: true },
+  })) as { sessionId: string };
+  const { result } = await attachment.dispatch(
+    { sessionId, method: "Input.dispatchKeyEvent", parameters: { type: "keyDown", key: "Enter" } },
+    { maxBytes: 65536, maxDepth: 16, maxEntries: 64 },
+  );
+  await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  await expect(
+    attachment.request({ method: "Runtime.evaluate", parameters: { expression: "1" }, sessionId }),
+  ).resolves.toEqual({});
+}

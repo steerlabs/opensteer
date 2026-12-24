@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,6 +144,26 @@ it("uses directory watch alone for missing or regular AGENTS.md and switches wat
   } finally {
     abort.abort();
     await rm(root, { force: true, recursive: true });
+  }
+});
+
+it("sees a symlink target created between the read that missed it and the start of the poll", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-between-")));
+  const abort = new AbortController();
+  const report = vi.fn(async (_result: Result) => undefined);
+  // Called just before the poll starts, so its first look already finds the file.
+  fsWatchFileSpy.mockImplementationOnce(() =>
+    writeFileSync(join(home, "rules.md"), "# Just in between\n"),
+  );
+  try {
+    await symlink("rules.md", join(home, "AGENTS.md"));
+    await watchAgentHomeInstructions(home, abort.signal, report);
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenLastCalledWith({ status: "present", text: "# Just in between\n" }),
+    );
+  } finally {
+    abort.abort();
+    await rm(home, { force: true, recursive: true });
   }
 });
 

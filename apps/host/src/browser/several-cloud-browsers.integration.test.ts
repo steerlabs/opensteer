@@ -1,4 +1,4 @@
-import { checkAttachment } from "./attachment-contract.test-support.js";
+import { checkAttachment, checkDepartedInput } from "./attachment-contract.test-support.js";
 import { once } from "node:events";
 import { createId } from "@opensteer/core";
 import { AgentConnectionStore, TriggerStore } from "@opensteer/database";
@@ -61,11 +61,21 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?:
         .mockResolvedValue(`ws://127.0.0.1:${address.port}/${browserId}`),
     ]),
   );
+  const inputs = vi.fn();
   door.on("connection", (socket, request) => {
     const pages = inventory[request.url!.slice(1)]!;
     socket.on("message", (data) => {
       const { id, method, params } = JSON.parse(data.toString());
       const answer = (result: unknown) => socket.send(JSON.stringify({ id, result }));
+      if (method === "Input.dispatchKeyEvent") {
+        inputs();
+        const targetInfo = { type: "iframe", targetId: "frame", parentId: pages[0]!.targetId };
+        socket.send(JSON.stringify({ method: "Target.targetCreated", params: { targetInfo } }));
+        socket.send(
+          JSON.stringify({ method: "Target.targetDestroyed", params: { targetId: "frame" } }),
+        );
+        return;
+      }
       if (method === "Target.createTarget") {
         if (holdCreate) return holdCreate();
         pages.push(target("made"));
@@ -102,6 +112,7 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?:
     personal,
     work,
     tickets,
+    inputs,
     inventory,
     make,
     authority,
@@ -126,6 +137,20 @@ const titles = (answer: unknown) =>
   (answer as { targetInfos: { targetId: string }[] }).targetInfos.map((t) => t.targetId);
 
 describeStore("Several cloud browsers of one Home", (it) => {
+  it("keeps the attachment contract for departed input in the cloud", async ({ storeFixture }) => {
+    const f = await twoBrowsers(storeFixture, "cloud-departed");
+    try {
+      const { sessionId } = f.work;
+      await f.browser.openAgentSession({ ...f.authority, sessionId });
+      const relay = await f.browser.attachCdpForAgent({ ...f.authority, sessionId }, () => {});
+      await checkDepartedInput(relay, "T-desk");
+      expect(f.inputs).toHaveBeenCalledTimes(1);
+      relay.close();
+    } finally {
+      await f.close();
+    }
+  });
+
   for (const end of ["disconnect", "close"])
     it("keeps the attachment contract in the cloud at " + end, async ({ storeFixture }) => {
       const writes = vi.fn();

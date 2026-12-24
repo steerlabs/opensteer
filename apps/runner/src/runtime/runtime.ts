@@ -789,6 +789,9 @@ export class RunnerRuntime {
   readonly #sessions: LiveSessionDirectory;
   readonly #threads = new Map<ThreadId, RunId>();
   readonly #triggerPrograms = new Map<TriggerOccurrenceId, ActiveTriggerProgram>();
+  #ranScripts = false;
+  /** When a Run last ended here, on the process's own clock. */
+  #lastRunAt: number | undefined;
   readonly #bootId: string;
   readonly #endedAttempts = new Map<string, ExecutionEndReport | "ended" | "never-seen">();
   readonly #unverifiedTriggerEnds = new Map<
@@ -1151,6 +1154,15 @@ export class RunnerRuntime {
 
   activeRunIds(): readonly RunId[] {
     return [...this.#runs.keys()];
+  }
+
+  /** Automation scripts are all it has run since it started, or since a Run ended five minutes ago. */
+  onlyLooked(): boolean {
+    return (
+      this.#ranScripts &&
+      this.#runs.size === 0 &&
+      (this.#lastRunAt === undefined || performance.now() - this.#lastRunAt >= 5 * 60_000)
+    );
   }
 
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
@@ -4760,6 +4772,7 @@ export class RunnerRuntime {
       sink,
     };
     this.#triggerPrograms.set(command.context.occurrenceId, active);
+    this.#ranScripts = true;
     active.task = new Promise<void>((resolvePromise) => {
       setImmediate(() => {
         void this.#executeTriggerProgram(active).then(resolvePromise, () => resolvePromise());
@@ -6016,6 +6029,8 @@ export class RunnerRuntime {
           force: true,
         });
       this.#runs.delete(context.runId);
+      this.#lastRunAt = performance.now();
+      this.#ranScripts = false;
       this.#activityChanged();
       if (this.#threads.get(context.threadId) === context.runId) {
         this.#threads.delete(context.threadId);
