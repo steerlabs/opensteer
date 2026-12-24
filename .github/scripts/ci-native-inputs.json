@@ -374,6 +374,7 @@
     "apps/host/src/browser/shadow-comparison.ts",
     "apps/host/src/browser/shadow-host.ts",
     "apps/host/src/browser/sign-in-admission.ts",
+    "apps/host/src/browser/site-storage-carry.ts",
     "apps/host/src/browser/standard-cdp-profile-leases.ts",
     "apps/host/src/browser/standard-cdp-route.ts",
     "apps/host/src/browser/standard-cdp-tickets.ts",
