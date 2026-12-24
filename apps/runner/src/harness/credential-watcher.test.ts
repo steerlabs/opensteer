@@ -192,4 +192,89 @@ describe("AmbientCredentialWatcher", () => {
       watcher.close();
     }
   });
+
+  describe("Claude Code's shared settings file", () => {
+    const signedIn = {
+      numStartups: 1,
+      oauthAccount: { accountUuid: "account-1", emailAddress: "a@example.com" },
+    };
+
+    async function claudeHome(works: boolean) {
+      const home = await mkdtemp(join(tmpdir(), "opensteer-claude-account-"));
+      cleanups.push(home);
+      const write = async (body: unknown) => {
+        const temporary = join(home, ".claude.json.tmp");
+        await writeFile(temporary, typeof body === "string" ? body : JSON.stringify(body));
+        await rename(temporary, join(home, ".claude.json"));
+      };
+      await write(signedIn);
+      // Asked only once a rewrite was found to leave the account as it was, just before the notice.
+      const accountWorks = vi.fn(() => works);
+      const seen: string[] = [];
+      const watcher = new AmbientCredentialWatcher({
+        accountWorks,
+        debounceMs: 40,
+        environment: { HOME: home },
+        homeDirectory: home,
+        onChanged: (driverKind) => seen.push(driverKind),
+      });
+      return { accountWorks, seen, watcher, write };
+    }
+
+    it("passes over counters and caches while the account works", async () => {
+      const { accountWorks, seen, watcher, write } = await claudeHome(true);
+      try {
+        for (let numStartups = 2; numStartups < 6; numStartups += 1) {
+          accountWorks.mockClear();
+          await write({ ...signedIn, numStartups, pluginUsage: { numStartups } });
+          await vi.waitFor(() => expect(accountWorks).toHaveBeenCalled(), { timeout: 2_000 });
+          expect(seen).toEqual([]);
+        }
+      } finally {
+        watcher.close();
+      }
+    });
+
+    it.each([
+      ["another account", { ...signedIn, oauthAccount: { accountUuid: "account-2" } }],
+      ["a sign-out", { numStartups: 2 }],
+      ["an API key", { ...signedIn, primaryApiKey: "key" }],
+      ["a file that cannot be read as JSON", '{"numStartups":'],
+      ["a file that holds something else", "null"],
+    ])("notices %s while the account works", async (_name, body) => {
+      const { seen, watcher, write } = await claudeHome(true);
+      try {
+        await write(body);
+        await vi.waitFor(() => expect(seen).toEqual(["claude"]), { timeout: 2_000 });
+      } finally {
+        watcher.close();
+      }
+    });
+
+    it("notices any rewrite while the account is not known to work, as signing in to it again may change nothing else", async () => {
+      const { seen, watcher, write } = await claudeHome(false);
+      try {
+        await write({ ...signedIn, numStartups: 2 });
+        await vi.waitFor(() => expect(seen).toEqual(["claude"]), { timeout: 2_000 });
+        await write({ ...signedIn, numStartups: 3 });
+        await vi.waitFor(() => expect(seen).toEqual(["claude", "claude"]), { timeout: 2_000 });
+      } finally {
+        watcher.close();
+      }
+    });
+
+    it("counts a rewrite it passed over once the account stops working", async () => {
+      const { accountWorks, seen, watcher, write } = await claudeHome(true);
+      try {
+        await write({ ...signedIn, numStartups: 2 });
+        await vi.waitFor(() => expect(accountWorks).toHaveBeenCalled(), { timeout: 2_000 });
+        expect(seen).toEqual([]);
+        accountWorks.mockReturnValue(false);
+        watcher.recheck("claude");
+        await vi.waitFor(() => expect(seen).toEqual(["claude"]), { timeout: 2_000 });
+      } finally {
+        watcher.close();
+      }
+    });
+  });
 });
