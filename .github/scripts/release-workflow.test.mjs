@@ -1734,6 +1734,8 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     [build, workflow.jobs.draft].flatMap((job) => job.steps.flatMap((step) => step.uses ?? [])),
   );
   trusted.add("azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6");
+  // As the Mac build pinned it until it took its machine's own Java.
+  trusted.add("actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1");
   for (const job of [phone, windows])
     for (const step of job.steps) if (step.uses) assert.ok(trusted.has(step.uses), step.uses);
   const setupGo = (job) => job.steps.find((step) => step.uses?.startsWith("actions/setup-go@"));
