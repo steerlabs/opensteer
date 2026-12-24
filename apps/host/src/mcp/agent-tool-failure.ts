@@ -1,9 +1,15 @@
 import { DeviceRefusalContextSchema } from "@opensteer/protocol";
 import type { AgentToolAccess, AgentToolFailure } from "@opensteer/agent-tools";
-import { ToolBlockedError, OpensteerError, hiddenTargetMessage } from "@opensteer/core";
+import {
+  ToolBlockedError,
+  OpensteerError,
+  hiddenTargetMessage,
+  isRaisedBeforeEffect,
+} from "@opensteer/core";
 import { formatIssues } from "@opensteer/shared/validationIssues";
 import { z } from "zod";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { isBrowserNotOpened } from "../browser/browser-not-opened.js";
 import { BrowserCdpConnectionEnded } from "../browser/browser-service.js";
 import { ComputerMcpSessionError } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseError } from "../computer-use/computer-use-service.js";
@@ -107,7 +113,11 @@ export function agentToolFailure(
       ...(visible ? { computerId: device.machineId, capability: device.capability } : {}),
       ...named,
       code: error.code,
-      message: error.message,
+      // Only of a call that is this one step. A script's earlier steps may have done something.
+      message:
+        isBrowserNotOpened(error) && isRaisedBeforeEffect(error)
+          ? error.message + " Nothing was done."
+          : error.message,
       next: error.next,
       reason: error.reason,
       retryable: error.retryable,

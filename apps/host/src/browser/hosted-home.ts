@@ -20,6 +20,7 @@ import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/brows
 import type { TabRecord, TabWrite } from "@opensteer/database";
 import type { BrowserPlacement } from "@opensteer/protocol";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
+import { browserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog } from "./hosted-catalog.js";
 
 /** The name a cloud profile gets from what somebody typed. */
@@ -274,15 +275,23 @@ export class HostedBrowser {
     if (this.missing || this.#ending.signal.aborted) throw unavailable();
   }
   async agent() {
-    const signal = AbortSignal.any([this.#ending.signal, AbortSignal.timeout(60000)]);
-    while (!signal.aborted) {
-      const answer = await this.#ticket(signal);
-      const grant = z.object({ url: z.url({ protocol: /^wss$/ }) }).safeParse(answer);
-      if (grant.success) return grant.data.url;
-      if (!z.object({ waiting: z.string() }).safeParse(answer).success) break;
-      await delay(1000, undefined, { signal });
+    const patience = AbortSignal.timeout(60000);
+    const signal = AbortSignal.any([this.#ending.signal, patience]);
+    let full = false;
+    try {
+      while (!signal.aborted) {
+        const answer = await this.#ticket(signal);
+        const grant = z.object({ url: z.url({ protocol: /^wss$/ }) }).safeParse(answer);
+        if (grant.success) return grant.data.url;
+        const wait = z.object({ waiting: z.string() }).safeParse(answer);
+        if (!wait.success) throw unavailable();
+        full = wait.data.waiting === "full";
+        await delay(1000, undefined, { signal });
+      }
+    } catch (error) {
+      if (!patience.aborted || this.#ending.signal.aborted) throw error;
     }
-    throw unavailable();
+    throw patience.aborted ? browserNotOpened(full) : unavailable();
   }
 }
 

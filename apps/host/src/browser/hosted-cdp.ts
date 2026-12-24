@@ -18,8 +18,9 @@ import {
   standardCdpMaxPending,
   standardCdpBufferedMaxBytes,
 } from "@opensteer/browser-core/session-cdp-router";
-import { TabIdSchema, type TabId, type TabOpenedBy } from "@opensteer/core";
+import { raisedBeforeEffect, TabIdSchema, type TabId, type TabOpenedBy } from "@opensteer/core";
 import { HostedHintSchema } from "@opensteer/protocol";
+import { isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
 import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
 
@@ -316,7 +317,11 @@ export class HostedCdp {
   }
   async #open() {
     const options = this.#options;
-    const url = await options.grant();
+    const url = await options.grant().catch(async (error: unknown) => {
+      // Whoever lost access while waiting hears of that, and nothing of the browser.
+      await options.authorize();
+      throw error;
+    });
     await options.authorize();
     if (this.#closed) throw lost();
     const socket = (this.#socket =
@@ -481,6 +486,13 @@ export class HostedCdp {
     await this.#options.authorize();
     return this.#router;
   }
+  /** Connects, and asks for nothing yet: if the browser does not open here, nothing was done. */
+  async open() {
+    await this.#ready().catch((error: unknown) => {
+      if (isBrowserNotOpened(error)) raisedBeforeEffect(error);
+      throw error;
+    });
+  }
   /** Keep command order up to the physical write. A pending browser reply must
    * not block later commands (for example, an answer to an open dialog). */
   async dispatch(command: CdpCommand, signal?: AbortSignal, eventBudget?: Budget) {
@@ -578,7 +590,7 @@ export class HostedCdp {
     return tab.id;
   }
   async closeTab(id: TabId) {
-    await this.#ready();
+    await this.open();
     const targetId = await this.#target(id);
     const answer = await this.request({ method: "Target.closeTarget", parameters: { targetId } });
     const closed = z.object({ success: z.boolean() }).safeParse(answer);
