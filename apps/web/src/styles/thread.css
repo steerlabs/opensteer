@@ -31,14 +31,30 @@
   margin-bottom: calc(-1 * var(--composer-overlap));
   scroll-padding-bottom: calc(var(--composer-overlap) + var(--space-56));
 
-  /* Fade through the top corners, independent of the height of the draft. */
-  mask-image: linear-gradient(
-    to top,
-    transparent,
-    rgb(0 0 0 / 18%) var(--composer-overlap),
-    rgb(0 0 0 / 94%) calc(var(--composer-overlap) + var(--space-16)),
-    var(--mask-ink) calc(var(--composer-overlap) + var(--space-24))
-  );
+  /* Fade through the top corners, independent of the height of the draft: the ground, laid over the
+     foot of whatever scrolls. A mask would look the same and have the GPU blend the whole window for
+     anything that moves in it. */
+  isolation: isolate;
+
+  &::after {
+    --fade: calc(var(--composer-overlap) + var(--space-24));
+    content: "";
+    position: sticky;
+    bottom: 0;
+    z-index: var(--layer-sticky);
+    flex: none;
+    height: var(--fade);
+    margin-top: calc(-1 * var(--fade));
+    background: linear-gradient(
+      to top,
+      var(--ground),
+      color-mix(in srgb, var(--ground) 82%, transparent) var(--composer-overlap),
+      color-mix(in srgb, var(--ground) 6%, transparent)
+        calc(var(--composer-overlap) + var(--space-16)),
+      transparent
+    );
+    pointer-events: none;
+  }
 
   & .transcript {
     padding-bottom: calc(var(--composer-overlap) + var(--space-24));
