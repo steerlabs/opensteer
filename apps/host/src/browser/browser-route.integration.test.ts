@@ -2,7 +2,7 @@ import { testResourceData } from "../server/test-host-api-request.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { hostApiVersion } from "@opensteer/deployment-authority";
-import { MachineAccessPolicyViewSchema, hostApiVersionHeader } from "@opensteer/protocol";
+import { hostApiVersionHeader } from "@opensteer/protocol";
 import { browserRows } from "./browser-rows.test-support.js";
 import {
   connectCallerMachine,
@@ -579,20 +579,17 @@ integration("Host browser broker vertical", () => {
           agentClosed = true;
         },
       );
-      const before = await runtime.store.database
-        .selectFrom("devices")
-        .select(["accessPolicy", "accessPolicyRevision"])
-        .where("id", "=", DeviceIdSchema.parse(browserRuntime.runnerId))
-        .executeTakeFirstOrThrow();
       await testRpcData(
         origin,
         "commands.dispatch",
         {
-          type: "machine.access.update",
-          idempotencyKey: "browser-off",
-          runnerId: browserRuntime.runnerId,
-          expectedRevision: before.accessPolicyRevision,
-          policy: { ...MachineAccessPolicyViewSchema.parse(before.accessPolicy), browser: false },
+          type: "access.set",
+          idempotencyKey: "device-off",
+          change: {
+            kind: "device",
+            deviceId: DeviceIdSchema.parse(browserRuntime.runnerId),
+            access: "none",
+          },
         },
         { headers: sessionHeaders },
       );

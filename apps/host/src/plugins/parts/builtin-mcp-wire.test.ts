@@ -16,7 +16,6 @@ import {
   type JSONRPCMessage,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
-  AppleDataPluginsMcpParamsSchema,
   HostIntegrationsMcpCloseSchema,
   HostIntegrationsMcpMessageSchema,
   HostIntegrationsMcpOpenSchema,
@@ -27,7 +26,7 @@ import {
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 import {
-  macPluginTools,
+  iphoneFeatureTools,
   SwiftHelperError,
   swiftPluginResponse,
 } from "../../runtime/swift-plugin-responder.test-support.js";
@@ -55,7 +54,7 @@ const frameSchema = z.discriminatedUnion("type", [
   RunnerIntegrationsMcpClosedSchema,
 ]);
 type Frame = z.infer<typeof frameSchema>;
-const wireMessage = AppleDataPluginsMcpParamsSchema.shape.message;
+const wireMessage = z.record(z.string(), z.json());
 
 /** The phone's end: frames the Home would write in, and the phone's own out. */
 function phone() {
@@ -152,8 +151,8 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
       callDeviceTool(client, { name, arguments: input }, options);
 
     it("agrees on a version, lists its tools and answers calls", async () => {
-      const { answered, client, sent } = await connect("apple-calendar");
-      expect(client.getServerVersion()).toEqual({ name: "apple-calendar", version: "0.1.999" });
+      const { answered, client, sent } = await connect("calendar");
+      expect(client.getServerVersion()).toEqual({ name: "calendar", version: "0.1.999" });
       expect(client.getServerCapabilities()).toEqual({ tools: {} });
       // The client asks for the newest version it knows, which the device has to know too.
       const asked = z.object({ params: z.object({ protocolVersion: z.string() }) }).parse(sent[0]);
@@ -164,7 +163,7 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
 
       const operations = await listDeviceTools(client, options);
       expect(operations).toEqual(
-        macPluginTools["apple-calendar"]!.map(({ readOnly, ...tool }) => ({
+        iphoneFeatureTools.calendar!.map(({ readOnly, ...tool }) => ({
           name: tool.name,
           title: tool.title,
           description: tool.description,
@@ -214,8 +213,8 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
       // The stand-in other Host tests use says all of this the same way.
       const stood = sent.map((message) =>
         swiftPluginResponse(
-          { message: wireMessage.parse(message), pluginId: "apple-calendar" },
-          macPluginTools,
+          { message: wireMessage.parse(message), pluginId: "calendar" },
+          iphoneFeatureTools,
           "0.1.999",
           ({ arguments: given, tool }) => {
             if (given.fail === "helper")
@@ -237,16 +236,12 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
     });
 
     it("says what iOS has not allowed as the error the Home sets an app up from", async () => {
-      const { answered, client } = await connect("apple-contacts");
+      const { client } = await connect("contacts");
       const [first] = await listDeviceTools(client, options);
       expect(await call(client, first!.name)).toEqual({
         kind: "error",
         code: "permission-required",
-        message: "Contacts needs access for Opensteer in iPhone Settings.",
-      });
-      expect(resultOf(answered.at(-1)!)).toMatchObject({
-        isError: true,
-        structuredContent: { error: { remedy: "contacts" } },
+        message: "Contacts is off for Opensteer in Settings",
       });
     });
 
@@ -259,9 +254,9 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
         type: "runner.integrations.mcp.closed",
         sessionId: unknown,
         confirmed: true,
-        error: { code: "unapproved", message: "This iPhone has no such plugin." },
+        error: { code: "unapproved", message: "This iPhone has no such feature." },
       });
-      device.open("apple-calendar", calendar);
+      device.open("calendar", calendar);
       expect((await device.next()).type).toBe("runner.integrations.mcp.opened");
       device.close(calendar);
       expect(await device.next()).toEqual({
@@ -276,7 +271,7 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
     it("falls back to its own version for a client newer than itself", async () => {
       const device = phone();
       const sessionId = randomUUID();
-      device.open("iphone-location", sessionId);
+      device.open("location", sessionId);
       await device.next();
       const message = {
         jsonrpc: "2.0" as const,

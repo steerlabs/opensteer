@@ -640,7 +640,8 @@ function FieldInput(props: {
       maxFontSizeMultiplier={controlFontScaleLimit}
       placeholderTextColor={color.muted}
       selectionColor={color.ember}
-      style={[type.body, props.style]}
+      // No line height: iOS sets a field's text low inside a fixed one, and cuts off its tails.
+      style={[{ fontSize: type.body.fontSize, fontWeight: type.body.fontWeight }, props.style]}
     />
   );
 }

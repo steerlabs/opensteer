@@ -2,7 +2,7 @@ import { Box, ModalBottomSheet, RNHostView, Row, Text, TextButton } from "@expo/
 import { fillMaxWidth, padding, weight } from "@expo/ui/jetpack-compose/modifiers";
 import { isProductIcon } from "@opensteer/shared/productIcons";
 import { SymbolView } from "expo-symbols";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { color } from "../theme.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { RowMarkIcon } from "../ui/integration-icon.js";
@@ -17,6 +17,8 @@ import {
   InputRow,
   LinkRow,
   MenuRow,
+  NoteRow,
+  PillRoom,
   PlaceholderRow,
   PrimaryButton,
   SectionHeader,
@@ -24,18 +26,23 @@ import {
   SettingsHost,
   SettingsList,
   StatusRow,
+  ThingToggleRow,
   ToggleRow,
   UnknownToggleRow,
 } from "./settings-form-primitives.android.js";
 
 export function NativeSettingsPage(props: NativeSettingsPageProps): ReactNode {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // A sheet here is away as soon as it is no longer drawn.
+  const onGone = props.sheet?.onGone;
+  useEffect(() => onGone?.(), [onGone]);
   const action = props.sections
     .filter((section) => !section.collapsed || expanded.has(section.key))
     .flatMap((section) => section.rows)
     .find((row) => row.kind === "primary" && row.pinned);
   const list = (
     <SettingsList footer={action ? <Row_ row={action} /> : null}>
+      {props.sheet ? null : <PillRoom />}
       {props.search ? (
         <InputRow
           label={props.search.prompt}
@@ -132,6 +139,13 @@ export function NativeSettingsSections(props: {
 function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
   // At the largest sizes a row's mark takes a line of its own (`stacked-layout.ts`).
   const stacked = useStackedLayout();
+  // As far in as a list item's own mark puts its name: a 24dp mark and the 16dp after it.
+  if (row.inside)
+    return (
+      <Box modifiers={[fillMaxWidth(), padding(40, 0, 0, 0)]}>
+        <Row_ row={{ ...row, inside: false }} />
+      </Box>
+    );
   switch (row.kind) {
     case "content":
       return (
@@ -175,10 +189,19 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
           multiple={row.multiple}
           onPress={row.onPress}
           selected={row.selected}
+          spoken={row.spoken}
           title={row.label}
         />
       );
     case "text":
+      if (row.role === "heading")
+        return (
+          <>
+            <SectionHeader title={row.label} />
+            {row.detail ? <NoteRow text={row.detail} /> : null}
+          </>
+        );
+      if (row.role === "note") return <NoteRow text={row.label} />;
       return (
         <LinkRow
           {...rowAddress(row.addressIn)}
@@ -209,17 +232,28 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
       return <PrimaryButton disabled={row.disabled} label={row.label} onPress={row.onPress} />;
     case "placeholder":
       return <PlaceholderRow label={row.label} />;
-    case "toggle":
+    case "toggle": {
       if (row.value === null) return <UnknownToggleRow detail={row.detail} title={row.label} />;
-      return (
-        <ToggleRow
-          detail={row.detail}
-          disabled={row.disabled}
-          onChange={row.onChange}
-          title={row.label}
-          value={row.value}
-        />
+      const shared = {
+        detail: row.detail,
+        disabled: row.disabled,
+        lead: row.mark ? (
+          <Box modifiers={[]}>
+            <RNHostView matchContents>
+              <RowMarkIcon mark={row.mark} size={28} />
+            </RNHostView>
+          </Box>
+        ) : null,
+        onChange: row.onChange,
+        title: row.label,
+        value: row.value,
+      };
+      return row.more ? (
+        <ThingToggleRow {...shared} {...row.more} />
+      ) : (
+        <ToggleRow {...shared} spoken={row.spoken} />
       );
+    }
     case "input":
       return (
         <InputRow label={row.label} onChange={row.onChange} secure={row.secure} value={row.value} />
@@ -252,6 +286,8 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
       if (
         row.expanded === undefined &&
         row.detail === undefined &&
+        row.value === undefined &&
+        row.acts === undefined &&
         row.opens !== true &&
         lead === null
       )
@@ -272,8 +308,19 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
           expanded={row.expanded}
           disabled={row.disabled}
           lead={lead}
+          oneLine={row.oneLine}
           onPress={row.onPress}
+          spoken={row.spoken}
           title={row.label}
+          trailing={
+            row.acts === undefined ? (
+              row.value
+            ) : (
+              <Text color={color.ember} style={{ typography: "labelLarge" }}>
+                {row.acts}
+              </Text>
+            )
+          }
         />
       );
     }

@@ -8,6 +8,7 @@ import {
   filesView,
   readAppPage,
   type AccessDeviceView,
+  type DeviceFeatureRow,
   type InstalledAppPage,
 } from "@opensteer/client/access";
 import { createClientRead } from "@opensteer/client/reads";
@@ -15,7 +16,7 @@ import { useClientRead, useDebouncedValue } from "@opensteer/client/react";
 import { canRespondToRequests } from "@opensteer/client/host";
 import { useShell } from "../app-shell.js";
 import { AppMark } from "../computer-apps/app-icons.js";
-import { ComputerUseSessionRow } from "../computer-apps/computer-use-section.js";
+import { ComputerUseSessionRow } from "../computer-apps/computer-use-session.js";
 import {
   TurnOnButton,
   useDesktopPermissions,
@@ -23,17 +24,19 @@ import {
   usePermissionsOf,
 } from "../devices/device-permissions.js";
 import { deviceRoute } from "../devices/device-routes.js";
-import { Dialog } from "../dialog.js";
+import { ConfirmDialog, Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
+import { IntegrationIcon } from "../integration-icon.js";
 import { LoadingRows } from "../loading-rows.js";
-import { pluginsPath } from "../plugins/plugin-paths.js";
+import { restoreFocus } from "../restore-focus.js";
+import { MachineActivity } from "../machine-access/machine-activity.js";
 import { SegmentedControl } from "../segmented-control.js";
 import {
   SectionHeader,
   SettingsError,
   SettingsRow,
   SettingsSelect,
-  SettingsSwitch,
+  SettingsSwitchRow,
   SettingsUnreadable,
 } from "../settings/primitives.js";
 import { act, failureWords, useDisposedWithView } from "../use-action.js";
@@ -43,10 +46,10 @@ import {
   Decision,
   RuleLink,
   RuleRow,
+  ToolPicker,
   accessPath,
   type Editor,
 } from "./editor.js";
-import { DevicePluginRules } from "./plugins.js";
 
 type DeviceProps = { editor: Editor; device: AccessDeviceView };
 
@@ -63,11 +66,12 @@ export function DeviceRules({ editor, device }: DeviceProps) {
     permissions: permissionsOf(device.deviceId),
   });
   const p = page.preset;
+  const [resetting, setResetting] = useState(false);
+  const presets = useRef<HTMLElement>(null);
   return (
     <>
-      {page.detail ? <p className="settings-footnote">{page.detail}</p> : null}
       {p ? (
-        <section className="rule-stack">
+        <section className="rule-stack" ref={presets}>
           <div className="rule-heading">
             <h2 className="settings-group__title">{words.deviceHeading}</h2>
             {p.reset ? (
@@ -75,7 +79,7 @@ export function DeviceRules({ editor, device }: DeviceProps) {
                 className="settings-link"
                 type="button"
                 disabled={editor.busy}
-                onClick={() => void editor.save(p.reset!.change)}
+                onClick={() => setResetting(true)}
               >
                 {p.reset.label}
               </button>
@@ -92,8 +96,32 @@ export function DeviceRules({ editor, device }: DeviceProps) {
             }}
           />
           <p className="settings-footnote">{p.note}</p>
+          {resetting && p.reset ? (
+            <ConfirmDialog
+              confirm={p.reset.confirm}
+              lines={p.reset.lines}
+              onClose={() => setResetting(false)}
+              onConfirm={() => {
+                setResetting(false);
+                void editor.save(p.reset!.change);
+                // Reset goes once nothing is changed, so the keyboard goes to what now holds.
+                restoreFocus(null, () =>
+                  presets.current?.querySelector<HTMLElement>('[aria-checked="true"]'),
+                );
+              }}
+              title={p.reset.title}
+            />
+          ) : null}
         </section>
       ) : null}
+      {page.features.length ? (
+        <div className="card">
+          {page.features.map((feature) => (
+            <FeatureRule key={feature.kind} feature={feature} editor={editor} />
+          ))}
+        </div>
+      ) : null}
+      {page.featuresNote ? <p className="settings-footnote">{page.featuresNote}</p> : null}
       {page.rows.length ? (
         <div className="card">
           {page.rows.map((row) => (
@@ -122,7 +150,50 @@ export function DeviceRules({ editor, device }: DeviceProps) {
 
 const rowIcons = { apps: "cursor", files: "folder", plugins: "puzzle" } as const;
 
-export function DeviceRulePage({ page }: { page: "apps" | "files" | "plugins" }) {
+/** One thing a phone has of its own: what agents may do with it, chosen where it is listed. */
+export function FeatureRule({ feature, editor }: { feature: DeviceFeatureRow; editor: Editor }) {
+  const { busy, save } = editor;
+  const [open, setOpen] = useState(false);
+  const { change, choices, decision, picker, title } = feature;
+  return (
+    <div className="rule-fold" id={feature.kind}>
+      <RuleRow
+        title={title}
+        detail={feature.detail}
+        summary={feature.summary}
+        mark={<IntegrationIcon id={feature.icon} name={title} />}
+      >
+        {choices.length ? (
+          <span className="rule-actions">
+            {picker ? (
+              <button
+                aria-expanded={open}
+                aria-label={`${picker.title} for ${title}`}
+                className="settings-link"
+                onClick={() => setOpen(!open)}
+                type="button"
+              >
+                {picker.summary}
+              </button>
+            ) : null}
+            <Decision title={title} value={decision} editor={editor} change={change} />
+          </span>
+        ) : null}
+      </RuleRow>
+      {open && picker ? (
+        <div className="rule-fold-body">
+          <ToolPicker
+            busy={busy}
+            picker={picker}
+            onChange={(tools) => void save(feature.changeTools(tools))}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function DeviceRulePage({ page }: { page: "apps" | "files" }) {
   const { deviceId } = useParams();
   const { hostClient, snapshot } = useShell();
   const isHere = useIsHere();
@@ -138,15 +209,6 @@ export function DeviceRulePage({ page }: { page: "apps" | "files" | "plugins" })
           {(editor) => {
             const device = editor.view.devices.find((d) => d.deviceId === deviceId);
             if (!device) return <p className="settings-footnote">{words.missing}</p>;
-            if (page === "plugins")
-              return (
-                <>
-                  <DevicePluginRules editor={editor} device={device} />
-                  <Link className="settings-link" to={pluginsPath}>
-                    {words.seePlugins}
-                  </Link>
-                </>
-              );
             return (
               <>
                 <SectionHeader
@@ -156,7 +218,16 @@ export function DeviceRulePage({ page }: { page: "apps" | "files" | "plugins" })
                 {page === "apps" ? (
                   <ComputerRules editor={editor} device={device} />
                 ) : (
-                  <FileRules editor={editor} device={device} local={isHere(deviceId)} />
+                  <>
+                    <FileRules editor={editor} device={device} local={isHere(deviceId)} />
+                    {machine ? (
+                      <MachineActivity
+                        client={hostClient}
+                        machine={machine}
+                        machineRevision={snapshot.machineRevision}
+                      />
+                    ) : null}
+                  </>
                 )}
               </>
             );
@@ -180,7 +251,7 @@ export function ComputerRules({
   const { busy, save } = editor;
   return (
     <>
-      <ScreenRule page={page} editor={editor} />
+      <PageNote {...page} />
       {page.choices.length ? (
         <Choices
           title={words.appQuestion}
@@ -251,6 +322,15 @@ export function ComputerRules({
     </>
   );
 }
+/** What a page says of itself, and the way to the setting that decides it. */
+function PageNote({ link, note }: Pick<ReturnType<typeof computerUseView>, "note" | "link">) {
+  return note ? (
+    <p className="settings-footnote">
+      {note} {link ? <RuleLink to={link.destination}>{link.label}</RuleLink> : null}
+    </p>
+  ) : null;
+}
+
 function Remove({
   title,
   disabled,
@@ -490,7 +570,7 @@ export function FileRules({
                       label,
                     }))}
                     value={row.mode}
-                    disabled={busy}
+                    busy={busy}
                     onChange={(v) => void save(row.change(v === "read" ? "read" : "read-write"))}
                   />
                   <Remove
@@ -559,50 +639,14 @@ export function FileRules({
         </section>
       ) : null}
       {runTasks ? (
-        <SettingsRow
-          title={runTasks.title}
-          action={
-            <SettingsSwitch
-              label={runTasks.title}
-              checked={runTasks.on}
-              disabled={busy}
-              onChange={(on) => void save(runTasks.change(on))}
-            />
-          }
+        <SettingsSwitchRow
+          label={runTasks.title}
+          checked={runTasks.on}
+          busy={busy}
+          onChange={(on) => void save(runTasks.change(on))}
         />
       ) : null}
-      {page.note ? <p className="settings-footnote">{page.note}</p> : null}
-    </>
-  );
-}
-
-export function ScreenRule({
-  page,
-  editor,
-}: {
-  page: ReturnType<typeof computerUseView>;
-  editor: Editor;
-}) {
-  const { busy, save } = editor;
-  const screen = page.screen;
-  return (
-    <>
-      {page.note ? <p className="settings-footnote">{page.note}</p> : null}
-      {screen && screen.choices.length ? (
-        <section className="rule-stack">
-          <h2 className="settings-group__title">{screen.title}</h2>
-          <SegmentedControl
-            ariaLabel={screen.title}
-            options={screen.choices}
-            value={screen.decision}
-            disabled={busy}
-            onChange={(value) => {
-              const choice = screen.choices.find((c) => c.value === value);
-              if (choice && value !== screen.decision) void save(choice.change);
-            }}
-          />
-        </section>
-      ) : null}
+      <PageNote {...page} />
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { isPhoneDisplayDefinitionId, type Request } from "@opensteer/core";
+import type { Request } from "@opensteer/core";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { barRadius, color, mix, space, touchTarget, type } from "../theme.js";
@@ -20,6 +20,8 @@ export function RequestTray(props: {
   readonly children: ReactNode;
   readonly docked: boolean;
   readonly highlighted?: boolean;
+  /** How high it may be: what scrolls in it gives way. */
+  readonly maxHeight?: number | undefined;
   readonly style?: StyleProp<ViewStyle>;
   readonly tone?: RequestTone;
 }): ReactNode {
@@ -33,6 +35,7 @@ export function RequestTray(props: {
         tone === "caution" && styles.caution,
         tone === "danger" && styles.danger,
         props.docked && styles.docked,
+        props.maxHeight !== undefined && { maxHeight: props.maxHeight },
         props.style,
       ]}
     >
@@ -40,6 +43,12 @@ export function RequestTray(props: {
     </View>
   );
 }
+
+/**
+ * How high a list in a tray may be on a screen of this height, before it scrolls: a headline over
+ * it and the lines under it still fit above the composer of a task, on the smallest phone too.
+ */
+export const trayListHeight = (screen: number) => Math.max(160, Math.min(screen * 0.32, 320));
 
 /** How much a Request risks, as the tray tints it. */
 export type RequestTone = "caution" | "danger" | null;
@@ -185,18 +194,10 @@ export function requestSymbol(request: Request): SFSymbolName | null {
   if (request.settlement?.subjectKind === "device-needs") return "laptopcomputer";
   if (request.settlement?.subjectKind === "home-auth") return "lock";
   if (request.kind === "harness.input" || request.kind === "person.question") return null;
-  if (
-    request.payload.kind === "computer.app.access" &&
-    isPhoneDisplayDefinitionId(request.payload.definitionId)
-  )
-    return "smartphone";
-  if (request.kind === "computer.app.access" || request.kind === "device.access")
-    return "laptopcomputer";
   if (request.kind === "browser.sign-in" || request.kind === "browser.password-sign-in")
     return "key";
   if (request.kind.startsWith("browser.")) return "globe";
-  if (request.kind.startsWith("integration.") || request.kind.startsWith("plugin."))
-    return "puzzlepiece.extension";
+  if (request.kind.startsWith("plugin.")) return "puzzlepiece.extension";
   return "shield";
 }
 

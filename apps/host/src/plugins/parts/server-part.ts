@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   hiddenTarget,
   AppIdSchema,
@@ -25,6 +26,7 @@ import {
   directDriverSlot,
   PluginServerStore,
   PluginStore,
+  serverDataKey,
   serverSnapshotDigest,
   withPersonalTransaction,
   type AuthoritySubject,
@@ -41,6 +43,7 @@ import {
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { standaloneToolSchema } from "@opensteer/integration-core/tool-schemas";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
+import { localToolMaterial } from "@opensteer/integration-core/tool-schemas";
 import { LocalMcpLaunchSchema } from "@opensteer/integration-core/local-mcp";
 import {
   appServerPreparedStartTimeoutMs,
@@ -76,7 +79,15 @@ import {
   type PluginRunnerConnection,
   type PluginTunnel,
 } from "../plugin-tunnel.js";
-import { ServerMcp, type ServerAttempt, type ServerToolCall } from "./server-mcp.js";
+import {
+  AppMismatch,
+  AppOutdated,
+  AppUpdating,
+  ServerMcp,
+  type AppOpening,
+  type ServerAttempt,
+  type ServerToolCall,
+} from "./server-mcp.js";
 import { serverInstallation } from "../server-provider.js";
 import { ServerSecrets } from "./server-secrets.js";
 import { serverSourceFolder, type ServerSources, type SnapshotClaims } from "./server-source.js";
@@ -85,6 +96,14 @@ export type ServerPublishInput = NonNullable<
   Extract<PluginCommand, { type: "plugins.publish" }>["parts"]["server"]
 >;
 export type ServerDescriptor = PluginServerDescriptor;
+type AppDescriptor = Extract<ServerDescriptor, { kind: "app" }>;
+/** A signed Mac app from the catalog, as its document has it. No command carries one. */
+export type AppServerInput = Pick<
+  AppDescriptor,
+  "kind" | "platforms" | "launch" | "tools" | "permissions"
+> & {
+  readonly targetDeviceId: DeviceId;
+};
 
 export interface ServerGeneration {
   readonly installationId: string;
@@ -127,11 +146,24 @@ export interface ServerPartOptions {
   readonly runnerForDevice: (deviceId: DeviceId) => Promise<RunnerId>;
   readonly deviceId: (runnerId: RunnerId) => Promise<DeviceId>;
   readonly runnerActivity?: (runnerId: RunnerId) => ServerComputerActivity | undefined;
+  readonly appIdleMs?: number;
+  /** A restored Home waits for its owner: nothing here starts, is asked or is removed until then. */
+  readonly restorePending?: () => boolean;
+  /** Has a Mac read again what macOS allows its apps, and say it whether or not it changed. */
+  readonly look?: (runnerId: RunnerId) => void;
+  /** A Mac is on another version of an app now: whatever else goes to that app is told which. */
+  readonly tookOver?: (runnerId: RunnerId) => void;
+  /** A Mac has a newer version of an app than this Home, and needs this Home to have it too. */
+  readonly outdated?: () => void;
 }
 
 type ServerCleanup = "prepared" | "data";
 
 const stoppedMessage = "The computer did not confirm the plugin server stopped.";
+/** How often a version that does not work once it is in place may end what the one before does. */
+const maximumSwitches = 3;
+/** How long a call an update cut off waits for the new version. */
+const updateWaitMs = 10_000;
 /** Ports one start tries before the computer's last refusal of a port in use stands. */
 const startPorts = 4;
 const notFound = () => hiddenTarget(commandNotFoundMessage, "not_found");
@@ -169,6 +201,19 @@ export class ServerPart {
   readonly #httpIds = new Map<string, { owner: UserId; installationId: string }>();
   readonly #staging = new Set<string>();
   readonly #unconfirmedMcpStops = new Map<string, string>();
+  /** The copies of apps being seen to, and whether to look at one again after. */
+  readonly #attending = new Map<string, { again: boolean; done: Promise<void> }>();
+  /** The version of an app its Mac refused, by installation; the one before still answers there. */
+  readonly #refusals = new Map<
+    string,
+    {
+      readonly version: number;
+      readonly reason: string;
+      /** How often it was in place before it was refused. */
+      readonly switched: number;
+    }
+  >();
+  #closed = false;
 
   constructor(options: ServerPartOptions) {
     this.#options = options;
@@ -186,8 +231,12 @@ export class ServerPart {
       runtimeSpec: (server) => this.#spec(server),
       beginHttpCall: (input) => this.#beginHttpCall(input),
       validateHandoff: (attempt, database) => this.#validateHandoff(attempt, database),
+      beginAppSession: (input) => this.#beginAppSession(input),
+      appSessionFailed: (server, attempt, error) => this.#appSessionFailed(server, attempt, error),
+      settled: (server, signal) => this.#updated(server, signal),
+      ...(options.appIdleMs === undefined ? {} : { appIdleMs: options.appIdleMs }),
       confirmStop: (attempt) => this.#confirmAttempt(attempt),
-      authorize: (tx, server) => this.#authorizeTool(tx, server),
+      authorize: async (tx, server) => void (await this.#authorizeTool(tx, server)),
       ended: (server, attempt, evidence, error) =>
         this.#sessionEnded(server, attempt, evidence, error),
     });
@@ -196,7 +245,7 @@ export class ServerPart {
   async stage(
     input: ServerCommand & {
       readonly version: number;
-      readonly server: ServerPublishInput;
+      readonly server: ServerPublishInput | AppServerInput;
       readonly sourceRoot?: ComputerFolder;
     },
   ): Promise<StagedServer> {
@@ -213,10 +262,11 @@ export class ServerPart {
         await this.#admit(store.database, input, runnerId, input.server);
         // Kept for 0.1.808: refuse before fencing or snapshotting Agent home.
         await this.assertServerSupported(runnerId, input.server.kind);
+        const app = input.server.kind === "app";
 
         const onTarget = await store.forComputer(input.owner, input.pluginId, runnerId);
         const sandbox = input.command.type === "plugins.publish" && !!input.command.parts.sandbox;
-        const single = input.server.kind === "start" || sandbox;
+        const single = input.server.kind === "start" || (sandbox && !app);
         const live = single ? await store.installations(input.owner, input.pluginId) : [];
         if (live.length > 1)
           throw refused(
@@ -233,11 +283,12 @@ export class ServerPart {
         const installationId =
           before?.installationId ?? (primary ? createIntegrationId("server") : input.pluginId);
         if (
-          input.server.kind === "start" ||
-          !before ||
-          before.retired ||
-          before.computerId !== runnerId ||
-          this.online(runnerId)
+          !app &&
+          (input.server.kind === "start" ||
+            !before ||
+            before.retired ||
+            before.computerId !== runnerId ||
+            this.online(runnerId))
         )
           await this.#fence(runnerId, input.server.kind, input.signal);
         const history =
@@ -246,7 +297,7 @@ export class ServerPart {
             (version) => version.server,
           )?.server;
         const descriptor = await this.#describe(input, runnerId);
-        if (descriptor.kind !== "start")
+        if (descriptor.kind === "launch" || descriptor.kind === "attach")
           descriptor.launch.pluginId = history?.dataKey ?? input.pluginId;
         prepared = {
           runnerId,
@@ -261,19 +312,20 @@ export class ServerPart {
       } catch (error) {
         throw raisedBeforeEffect(asFailure(error));
       }
-      const offline =
+      // A Mac whose app works keeps it until it has this one, and so does an offline computer.
+      const keeps =
         prepared.descriptor.kind !== "start" &&
         !!prepared.before &&
         !prepared.before.retired &&
         prepared.before.computerId === prepared.runnerId &&
-        !this.online(prepared.runnerId);
+        (prepared.descriptor.kind === "app" || !this.online(prepared.runnerId));
       return this.#stage(
         { ...input, installationId: prepared.installationId },
         prepared.before,
         prepared.runnerId,
         prepared.descriptor,
         input.version,
-        !offline,
+        !keeps,
       );
     });
   }
@@ -292,7 +344,8 @@ export class ServerPart {
     return this.#mutations.run(input.pluginId, async () => {
       const plugin = await this.#plugins.get(input.owner, input.pluginId);
       if (!plugin?.version?.server) throw raisedBeforeEffect(notFound());
-      if ((plugin.version.server.kind === "start" || plugin.version.sandbox) && plugin.placement)
+      const { kind } = plugin.version.server;
+      if ((kind === "start" || (plugin.version.sandbox && kind !== "app")) && plugin.placement)
         return this.#move(
           {
             ...input,
@@ -348,6 +401,7 @@ export class ServerPart {
         this.#staging.delete(installationId);
       }
       this.#changed(staged);
+      if (descriptor.kind === "app") this.#attend(input.owner, installationId);
       return { version };
     });
   }
@@ -365,6 +419,7 @@ export class ServerPart {
         await this.#admit(tx, input, runnerId, undefined, "stop");
       });
       this.#actual.delete(server.installationId);
+      this.#refusals.delete(server.installationId);
       this.#changed(server);
     });
     await this.deliverDataRemovals(runnerId);
@@ -406,7 +461,6 @@ export class ServerPart {
           name: plugin.name,
           callerKey,
           publishKey,
-          source: plugin.source,
           admit: async (tx) => {
             await this.#admit(tx, input, input.runnerId);
           },
@@ -467,6 +521,7 @@ export class ServerPart {
             pages: plugin.version!.pages,
             server: staged.descriptor,
             stagedServer: staged,
+            moved: true,
             binding: {
               originConnectionId: null,
               subject: { kind: "person" },
@@ -504,10 +559,11 @@ export class ServerPart {
         row.version !== row.activeVersion
           ? (await this.#plugins.get(row.ownerId, row.pluginId))?.version
           : undefined;
-      await this.#start(
-        active?.server ? { ...row, descriptor: active.server, version: active.version } : row,
-        input,
-      );
+      const placed = active?.server
+        ? { ...row, descriptor: active.server, version: active.version }
+        : row;
+      if (placed.descriptor?.kind === "app") return noAppSwitch(input);
+      await this.#start(placed, input);
     });
   }
 
@@ -522,6 +578,11 @@ export class ServerPart {
         throw raisedBeforeEffect(notFound());
       if (before!.staged)
         throw raisedBeforeEffect(refused("conflict", "A server publication is in flight."));
+      if (server.descriptor.kind === "app") {
+        noAppSwitch(input);
+        // The plugin's next version has no app: its session ends.
+        return this.#haltGeneration(server);
+      }
       await this.#stop(input, server);
     });
   }
@@ -550,7 +611,7 @@ export class ServerPart {
         if (
           server &&
           (server.descriptor.kind === "start" ||
-            (!row.retired && row.desiredState === "running") ||
+            (server.descriptor.kind !== "app" && !row.retired && row.desiredState === "running") ||
             pending.length)
         ) {
           await this.#stop(
@@ -560,27 +621,29 @@ export class ServerPart {
           );
         }
         const removals = new Map<RunnerId, Set<string>>();
-        const remember = (runnerId: RunnerId, dataKey: string) => {
+        const remember = (runnerId: RunnerId, descriptor: ServerDescriptor | null) => {
+          const dataKey = serverDataKey(descriptor, input.pluginId);
+          if (!dataKey) return;
           const keys = removals.get(runnerId) ?? new Set<string>();
           keys.add(dataKey);
           removals.set(runnerId, keys);
         };
-        if (server?.descriptor.kind === "launch")
-          remember(server.runnerId, server.descriptor.dataKey ?? server.pluginId);
+        if (server) remember(server.runnerId, server.descriptor);
         // Every version's data, read once the plugin is hidden: a removal runs on a deleting one.
         for (const version of await this.#plugins.versions(input.owner, input.pluginId, true))
-          if (version.server?.kind === "launch")
-            remember(row.computerId, version.server.dataKey ?? input.pluginId);
+          remember(row.computerId, version.server);
         await withPersonalTransaction(this.#options.store.database, async (tx) => {
           for (const [runnerId, keys] of removals)
             for (const key of keys) await this.#options.store.queueDataRemoval(tx, runnerId, key);
         });
         this.#actual.delete(row.installationId);
+        this.#refusals.delete(row.installationId);
       }
     });
   }
 
   async deliverDataRemovals(runnerId?: RunnerId): Promise<void> {
+    if (this.#options.restorePending?.()) return;
     for (const row of await this.#options.store.pendingDataRemovals(runnerId))
       await this.#options.computer.removePluginData(row.runnerId, row.pluginId);
   }
@@ -648,25 +711,40 @@ export class ServerPart {
       : null;
   }
 
+  async #updated(server: ServerGeneration, signal?: AbortSignal) {
+    const until = Date.now() + updateWaitMs;
+    for (;;) {
+      signal?.throwIfAborted();
+      const row = await this.#options.store.get(server.owner, server.installationId);
+      if (!takingOver(row) || Date.now() >= until)
+        return row && !row.retired ? currentGeneration(row) : null;
+      await delay(100, undefined, signal ? { signal } : {});
+    }
+  }
+
   online(runnerId: RunnerId): boolean {
     return Boolean(
       this.#computers.get(runnerId) || this.#options.computer.mcpServerFence(runnerId),
     );
   }
 
+  /** Our own signed app needs the device on for agents; any other program there, Run tasks too. */
   availability(
     runnerId: RunnerId,
+    kind: ServerDescriptor["kind"],
     tx = this.#options.store.database,
     /** As it would answer were the computer connected: what else keeps agents off it. */
     awake = false,
   ): Promise<void> {
     const activity = this.#options.runnerActivity?.(runnerId);
+    // A restored Home that waits for its person wakes nothing.
+    const there = awake && !this.#options.restorePending?.();
     return requireRunnerDeviceAccess(
       tx,
       runnerId,
-      "agents",
-      awake || this.online(runnerId),
-      awake ? { stopped: activity?.stopped === true } : activity,
+      kind === "app" ? "plugins" : "agents",
+      there || this.online(runnerId),
+      there ? { stopped: activity?.stopped === true } : activity,
     );
   }
 
@@ -684,16 +762,216 @@ export class ServerPart {
     return matched?.generation === generation ? matched.state : undefined;
   }
 
+  /** Has each connected computer a plugin is on look at that plugin, and at nothing else there. */
   async converge(owner: UserId, pluginId: string, version: number) {
     const rows = await this.#options.store.installations(owner, pluginId);
     await Promise.all(
       rows
-        .filter((row) => row.version !== version && this.online(row.computerId))
-        .map((row) => this.reconcile(row.computerId)),
+        .filter(
+          (row) =>
+            (row.version !== version || row.descriptor?.kind === "app") &&
+            this.online(row.computerId),
+        )
+        .map((row) => this.reconcile(row.computerId, pluginId)),
     );
   }
 
-  async reconcile(runnerId: RunnerId): Promise<boolean> {
+  /** The person chose this version: what a computer said of it before is over, and it tries again. */
+  async choose(owner: UserId, pluginId: string, version: number) {
+    for (const { installationId } of await this.#options.store.installations(owner, pluginId))
+      this.#refusals.delete(installationId);
+    this.#notice(owner, pluginId);
+    await this.converge(owner, pluginId, version);
+  }
+
+  /** The version of its app this computer could not take, and why. It kept the one it had. */
+  refusal(installationId: string) {
+    const refusal = this.#refusals.get(installationId);
+    return refusal && { version: refusal.version, reason: refusal.reason };
+  }
+
+  /** A Mac said what macOS allows its apps now: whoever shows one reads it again. */
+  async permissionsChanged(runnerId: RunnerId): Promise<void> {
+    for (const row of await this.#options.store.list(runnerId))
+      if (row.descriptor?.kind === "app" && !row.retired) this.#notice(row.ownerId, row.pluginId);
+  }
+
+  /**
+   * Has a Mac take over the plugin's version of an app and say what macOS allows it, in its own
+   * time: what asks for it, a commit or a connection, waits for no download. One at a time for each
+   * copy, and looked at again when something changed meanwhile.
+   */
+  #attend(owner: UserId, installationId: string): void {
+    const already = this.#attending.get(installationId);
+    if (already) {
+      already.again = true;
+      return;
+    }
+    const attending = { again: true, done: Promise.resolve() };
+    this.#attending.set(installationId, attending);
+    attending.done = (async () => {
+      while (attending.again && !this.#closed) {
+        attending.again = false;
+        await this.#seeTo(owner, installationId).catch((error: unknown) =>
+          console.warn("Could not see to a plugin's app", error),
+        );
+      }
+      this.#attending.delete(installationId);
+    })();
+  }
+
+  async #seeTo(owner: UserId, installationId: string): Promise<void> {
+    if (this.#options.restorePending?.()) return;
+    const { store } = this.#options;
+    const row = await store.get(owner, installationId);
+    const server = currentGeneration(row);
+    if (!row || !server || row.retired || row.staged) return;
+    const refusal = this.#refusals.get(installationId);
+    const given = refusal?.version === row.activeVersion && refusal.switched >= maximumSwitches;
+    if (row.version !== row.activeVersion && !given) {
+      const active = (await this.#plugins.get(owner, row.pluginId))?.version;
+      if (active?.server?.kind === "app")
+        await this.#takeOver(server, {
+          ...server,
+          version: active.version,
+          descriptor: active.server,
+        });
+    }
+    await this.#askPermissions(owner, installationId);
+  }
+
+  /**
+   * Opens an app once on a Mac where it never said what macOS allows it, so that this is known
+   * before an agent calls it: just installed, or here from before it was an app. Asking shows the
+   * person nothing. One that does not open says why, as it would to a call.
+   */
+  async #askPermissions(owner: UserId, installationId: string): Promise<void> {
+    const { store, computer, look } = this.#options;
+    const row = await store.get(owner, installationId);
+    const server = currentGeneration(row);
+    if (
+      this.#closed ||
+      server?.descriptor.kind !== "app" ||
+      row!.retired ||
+      row!.staged ||
+      !computer.mcpServerFence(server.runnerId) ||
+      (await store.permissionsSaid(server.runnerId, server.descriptor.launch.bundleId))
+    )
+      return;
+    const opened = await this.mcp.open(server).then(
+      () => true,
+      () => false,
+    );
+    if (opened) look?.(server.runnerId);
+  }
+
+  /**
+   * One Mac's step to another version of an app. The Mac downloads and checks it beside the one that
+   * answers. Only then does that one stop, once, and the new one opens and shows the tools its
+   * document says: never do both answer. Refused at any point, the one before goes on, and this
+   * version is tried again when the Mac connects, at the next look at the catalog, and when the
+   * person chooses it again. One that was in place and did not work ended somebody's session, so
+   * it gets three tries each time it is chosen. A Mac that went away refused nothing.
+   */
+  async #takeOver(from: ServerGeneration, to: ServerGeneration): Promise<void> {
+    const { store, computer } = this.#options;
+    const { installationId, owner, pluginId, runnerId } = from;
+    const connected = computer.mcpServerFence(runnerId);
+    if (!connected) return;
+    let switching = false;
+    try {
+      // Off for agents, nothing there uses it.
+      await this.availability(runnerId, "app");
+      await this.mcp.prepare(to);
+      const deviceId = await this.#options.deviceId(runnerId);
+      await this.#mutations.run(pluginId, async () => {
+        const before = await store.get(owner, installationId);
+        // Whoever moved it meanwhile asked for another look.
+        if (
+          before?.generation !== from.generation ||
+          before.retired ||
+          before.staged ||
+          before.activeVersion !== to.version
+        )
+          return;
+        switching = true;
+        const staged = await this.#stage(
+          {
+            owner,
+            pluginId,
+            installationId,
+            command: {
+              type: "plugins.server.install",
+              pluginId,
+              deviceId,
+              idempotencyKey: `take-over:${to.version}`,
+            },
+          },
+          before,
+          runnerId,
+          to.descriptor,
+          to.version,
+          true,
+        );
+        try {
+          await commitPersonalMutation(store.database, async (tx) => {
+            await store.commitPlacement(tx, {
+              ownerId: owner,
+              pluginId,
+              installationId,
+              version: to.version,
+              stagedServer: staged,
+            });
+          });
+        } catch (error) {
+          await this.#haltStaged(staged);
+          throw error;
+        } finally {
+          this.#staging.delete(installationId);
+        }
+        this.#refusals.delete(installationId);
+        this.#options.tookOver?.(runnerId);
+        // It may ask macOS for more than the one before.
+        this.#options.look?.(runnerId);
+      });
+    } catch (error) {
+      const now = computer.mcpServerFence(runnerId);
+      if (
+        this.#closed ||
+        error instanceof DeviceAccessRefusal ||
+        error instanceof OperationOutcomeUnknown ||
+        !now ||
+        !sameFence(now, connected)
+      )
+        return;
+      const current = await store.get(owner, installationId);
+      if (!current || current.retired || current.activeVersion !== to.version) return;
+      const earlier = this.#refusals.get(installationId);
+      this.#refusals.set(installationId, {
+        version: to.version,
+        switched: (earlier?.version === to.version ? earlier.switched : 0) + (switching ? 1 : 0),
+        reason: refusalReason(error, to.descriptor.kind === "app" ? to.descriptor.launch.name : ""),
+      });
+      console.warn("A Mac kept the version of a plugin's app it has", error);
+      // The app on the Mac may be the refused one now: the one that works is put back.
+      if (switching && from.descriptor.kind === "app")
+        await this.mcp.open(from).catch(() => undefined);
+    } finally {
+      this.#changed(from);
+    }
+  }
+
+  /** What waited while a restored Home did, on the computers that connected meanwhile. */
+  async resume(): Promise<void> {
+    const computers = new Set((await this.#options.store.list()).map((row) => row.computerId));
+    await Promise.all(
+      [...computers].filter((id) => this.online(id)).map((id) => this.reconcile(id)),
+    );
+    await this.deliverDataRemovals();
+  }
+
+  /** Brings a computer's plugins to what the Home wants of them, or the one that is named. */
+  async reconcile(runnerId: RunnerId, pluginId?: string): Promise<boolean> {
     const connection = this.#options.tunnels.connection(runnerId);
     let computer = this.#computers.get(runnerId);
     if (connection && computer?.connection.connectionId !== connection.connectionId) {
@@ -702,6 +980,7 @@ export class ServerPart {
       this.#computers.set(runnerId, computer);
     }
     const httpReady = computer ? await computer.ready : false;
+    if (this.#options.restorePending?.()) return httpReady;
     const mcpFence = this.#options.computer.mcpServerFence(runnerId);
     const staleMcp = mcpFence
       ? Map.groupBy(
@@ -712,6 +991,7 @@ export class ServerPart {
         )
       : undefined;
     for (const named of await this.#options.store.list(runnerId)) {
+      if (pluginId !== undefined && named.pluginId !== pluginId) continue;
       await this.#mutations.run(named.pluginId, async () => {
         let blocked = false;
         for (const attempt of staleMcp?.get(named.installationId) ?? []) {
@@ -761,14 +1041,24 @@ export class ServerPart {
         }
         if (
           !row.retired &&
+          row.computerId === runnerId &&
+          mcpFence &&
+          (row.descriptor?.kind === "app" || row.version !== row.activeVersion)
+        )
+          this.#attend(row.ownerId, row.installationId);
+        if (
+          !row.retired &&
           !row.staged &&
           row.computerId === runnerId &&
-          row.descriptor?.kind !== "start" &&
+          (row.descriptor?.kind === "launch" || row.descriptor?.kind === "attach") &&
           row.version !== row.activeVersion &&
           mcpFence
         ) {
           const active = (await this.#plugins.get(row.ownerId, row.pluginId))?.version;
-          if (active?.server && active.server.kind !== "start" && active.version !== row.version) {
+          if (
+            (active?.server?.kind === "launch" || active?.server?.kind === "attach") &&
+            active.version !== row.version
+          ) {
             if (row.desiredState === "running")
               await this.#start({
                 ...row,
@@ -808,6 +1098,8 @@ export class ServerPart {
           row.desiredState !== "running" ||
           lastError ||
           !row.descriptor ||
+          // An app opens at its first call.
+          row.descriptor.kind === "app" ||
           (row.descriptor.kind === "start"
             ? !httpReady
             : !this.#options.computer.mcpServerFence(runnerId))
@@ -833,15 +1125,17 @@ export class ServerPart {
         await this.#start(row).catch(() => undefined);
       });
     }
-    this.#reconciled.set(
-      runnerId,
-      new Set(
-        [httpReady ? connection?.connectionId : undefined, mcpFence?.runnerConnectionId].filter(
-          (id) => id !== undefined,
+    if (pluginId === undefined) {
+      this.#reconciled.set(
+        runnerId,
+        new Set(
+          [httpReady ? connection?.connectionId : undefined, mcpFence?.runnerConnectionId].filter(
+            (id) => id !== undefined,
+          ),
         ),
-      ),
-    );
-    await this.deliverDataRemovals(runnerId);
+      );
+      await this.deliverDataRemovals(runnerId);
+    }
     return httpReady || Boolean(this.#options.computer.mcpServerFence(runnerId));
   }
 
@@ -950,8 +1244,8 @@ export class ServerPart {
         const desc =
           staged?.generation === attempt.generation ? staged.descriptor : placement?.descriptor;
         if (
-          desc?.kind === "start" ||
           !desc ||
+          desc.kind === "start" ||
           localMcpLaunchDigest(desc.launch) !== claims.launchDigest
         )
           continue;
@@ -966,7 +1260,9 @@ export class ServerPart {
   }
 
   async close(): Promise<void> {
+    this.#closed = true;
     await this.mcp.close();
+    await Promise.all([...this.#attending.values()].map(({ done }) => done));
   }
 
   async #stage(
@@ -981,13 +1277,14 @@ export class ServerPart {
     const { store } = this.#options;
     let attempt: ServerAttempt | undefined;
     let placement: PluginPlacement;
+    const app = descriptor.kind === "app";
+    // An app put on a Mac starts at its first call. One that takes over opens before it does.
+    const opens = running && (!app || (!!before && !before.retired));
     const backend = descriptor.kind === "start" ? "http" : "mcp";
     try {
       // Kept for 0.1.808.
       await this.assertServerSupported(runnerId, descriptor.kind, descriptor.platforms);
-      const fence = running
-        ? await this.#fence(runnerId, descriptor.kind, input.signal)
-        : undefined;
+      const fence = opens ? await this.#fence(runnerId, descriptor.kind, input.signal) : undefined;
       let execution: Execution | undefined;
       placement = await store.stage({
         ownerId: input.owner,
@@ -1029,6 +1326,9 @@ export class ServerPart {
     let opening = false;
     let restore = false;
     try {
+      // Nothing starts: its document says its tools.
+      if (descriptor.kind === "app" && !opens)
+        return { ...server, computerId: runnerId, tools: localToolMaterial(descriptor.tools) };
       if (previous && !before!.retired && (running || moving)) {
         await this.#haltGeneration(previous, moving ? "prepared" : undefined);
         restore = true;
@@ -1115,6 +1415,7 @@ export class ServerPart {
       previous &&
       (!source || previous.generation === source.generation) &&
       previous.desiredState === "running" &&
+      previous.descriptor?.kind !== "app" &&
       !previous.lastError &&
       !previous.retired
     ) {
@@ -1201,7 +1502,7 @@ export class ServerPart {
           }
           // Device settings share this mutation fence. Temporary device refusals leave the
           // existing generation eligible for the next reconcile.
-          await this.availability(before.runnerId, tx);
+          await this.availability(before.runnerId, before.descriptor.kind, tx);
           if (this.#options.runnerActivity?.(before.runnerId)?.asleep) throw offline();
           try {
             const subject: AuthoritySubject = previous.connectionId
@@ -1559,7 +1860,7 @@ export class ServerPart {
     database: Kysely<DatabaseSchema>,
     input: ServerCommandContext,
     runnerId: RunnerId,
-    server?: ServerPublishInput,
+    server?: ServerPublishInput | AppServerInput,
     purpose?: "files" | "stop",
   ): Promise<Execution | undefined> {
     input.signal?.throwIfAborted();
@@ -1603,12 +1904,16 @@ export class ServerPart {
 
   async #describe(
     input: ServerCommand & {
-      readonly server: ServerPublishInput;
+      readonly server: ServerPublishInput | AppServerInput;
       readonly sourceRoot?: ComputerFolder;
     },
     runnerId: RunnerId,
   ): Promise<ServerDescriptor> {
     const { server } = input;
+    if (server.kind === "app") {
+      const { targetDeviceId: _device, ...descriptor } = server;
+      return descriptor;
+    }
     if (server.kind === "attach") {
       const url = new URL(server.url);
       if (url.username || url.password || url.hash)
@@ -1744,6 +2049,7 @@ export class ServerPart {
       );
   }
 
+  /** Every start, session and call asks here first; only a stop does not wait to be `ready`. */
   async #fence(
     runnerId: RunnerId,
     kind: ServerDescriptor["kind"],
@@ -1751,6 +2057,8 @@ export class ServerPart {
     ready = true,
   ): Promise<PluginServerFence> {
     signal?.throwIfAborted();
+    if (ready && this.#options.restorePending?.())
+      throw refused("conflict", "Resume this restored Home to start plugins.");
     if (kind !== "start") {
       const fence = this.#options.computer.mcpServerFence(runnerId);
       if (!fence) throw offline();
@@ -1814,19 +2122,81 @@ export class ServerPart {
     });
   }
 
+  /**
+   * The call that opens an app's session, admitted as every call is. The session is the Home's and
+   * outlives that call, so its attempt names no agent: one agent's end never stops another's work.
+   */
+  async #beginAppSession(input: AppOpening): Promise<ServerAttempt> {
+    const { server } = input;
+    const { store } = this.#options;
+    const fence = await this.#fence(server.runnerId, "app", input.signal);
+    // One session at a time on a Mac. An earlier one it has not confirmed ended may still write. A
+    // later one is a version taking over, which the transaction below refuses this session for.
+    for (const earlier of await this.#attempts({ pluginId: server.installationId })) {
+      if (earlier.generation > server.generation) continue;
+      if (!(await this.mcp.stopAttempt(earlier, fence)))
+        throw refused("conflict", "The Mac is still finishing an earlier call. Try again shortly.");
+      await this.#confirmAttempt(earlier);
+    }
+    let failed = false;
+    const attempt = await withPersonalTransaction(store.database, async (tx) => {
+      await input.authorize(tx);
+      await store.holdPlacement(tx, server.installationId);
+      ({ lastError: failed } = await this.#authorizeTool(tx, server));
+      input.signal?.throwIfAborted();
+      if (failed)
+        await new PluginServerStore(tx).setLastError(
+          server.installationId,
+          server.generation,
+          null,
+        );
+      return this.#record(tx, server, fence, "mcp");
+    });
+    if (failed) this.#changed(server);
+    return attempt;
+  }
+
+  async #appSessionFailed(server: ServerGeneration, attempt: ServerAttempt, error: unknown) {
+    if (error instanceof AppOutdated) this.#options.outdated?.();
+    const evidence = await this.mcp.stopAttempt(attempt);
+    await this.#sessionEnded(
+      server,
+      attempt,
+      evidence,
+      error instanceof ComputerMcpSessionError &&
+        error.code !== "offline" &&
+        error.code !== "outcome-unknown"
+        ? error
+        : null,
+    );
+  }
+
   async #authorizeTool(tx: Kysely<DatabaseSchema>, server: ServerGeneration) {
     const current = await new PluginServerStore(tx).get(server.owner, server.installationId);
+    const app = server.descriptor.kind === "app";
+    // Another version took over there since this call was taken: the call is looked at again.
+    if (
+      app &&
+      current &&
+      current.generation > server.generation &&
+      current.computerId === server.runnerId &&
+      current.desiredState === "running" &&
+      !current.retired
+    )
+      throw new AppUpdating();
     if (
       current?.generation !== server.generation ||
       current.version !== server.version ||
       current.computerId !== server.runnerId ||
       current.desiredState !== "running" ||
-      current.lastError ||
-      current.launchPending ||
+      // An app's last failure is said, never held against the next call.
+      (!app && (current.lastError || current.launchPending)) ||
       current.retired
     )
       throw notFound();
-    await this.availability(server.runnerId, tx);
+    if (app && takingOver(current)) throw new AppUpdating();
+    await this.availability(server.runnerId, server.descriptor.kind, tx);
+    return { lastError: current.lastError !== null };
   }
 
   async #validateHandoff(attempt: ServerAttempt, database = this.#options.store.database) {
@@ -1863,7 +2233,7 @@ export class ServerPart {
     const { store } = this.#options;
     if (evidence) await this.#confirmAttempt(attempt);
     if (!evidence) await store.fenceAttempt(attempt, "preserve");
-    else if (error)
+    if (error && (evidence || server.descriptor.kind === "app"))
       await store.setLastError(server.installationId, server.generation, error.message);
     if (this.#actual.get(server.installationId)?.generation === server.generation)
       this.#mark(server, attempt, evidence && error ? "failed" : "stopped");
@@ -1929,6 +2299,22 @@ function stagedGeneration(row: PluginPlacedServer): ServerGeneration {
   };
 }
 
+/** Another version is about to answer there. One that is only being published leaves this one alone. */
+function takingOver(row: PluginPlacedServer | null) {
+  return !!row?.staged && !row.staged.deferred;
+}
+
+/** An app runs only while it is used: its switch is the person's rule for agents. */
+function noAppSwitch({ command }: ServerCommand) {
+  if (command.type === "plugins.server.start" || command.type === "plugins.server.stop")
+    throw raisedBeforeEffect(
+      refused(
+        "bad_request",
+        "This plugin runs only while it is used. Change what agents may do with it instead.",
+      ),
+    );
+}
+
 function sameFence(left: PluginServerFence, right: PluginServerFence) {
   return (
     left.runnerId === right.runnerId &&
@@ -1971,8 +2357,18 @@ function asFailure(error: unknown) {
       reason: error.portInUse ? "port_in_use" : "app_start_failed",
     });
   }
-  return refused(
-    "conflict",
-    error instanceof Error ? error.message.slice(0, 2_000) : "The server failed.",
-  );
+  return new OpensteerError({
+    code: "conflict",
+    message: error instanceof Error ? error.message.slice(0, 2_000) : "The server failed.",
+    cause: error,
+  });
+}
+
+/** Why a Mac did not take a version of an app, for a person: in its own words, where it said why. */
+function refusalReason(error: unknown, name: string): string {
+  const cause = error instanceof OpensteerError ? error.cause : error;
+  if (cause instanceof AppMismatch) return `${name} can do other things than the catalog says.`;
+  return cause instanceof ComputerMcpSessionError && cause.code === "failed"
+    ? cause.message.slice(0, 2_000)
+    : `${name} did not open on this Mac.`;
 }

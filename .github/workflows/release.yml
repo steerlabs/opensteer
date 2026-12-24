@@ -97,6 +97,8 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: package.json
+      - name: Check the plugins and catalog keys every Host carries
+        run: node .github/scripts/release-plugins.mjs
       - id: discover
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,6 +133,17 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # As a Mac gets them from the catalog, at the addresses `discover` checked.
+      - name: Check Apple's ticket on the Mac plugins this release carries
+        run: |
+          apps=$(jq -r '.plugins[].document.server.launch.sha256 // empty' plugins/defaults.lock.json)
+          for sha256 in $apps; do
+            app="$RUNNER_TEMP/plugin-$sha256"
+            curl --fail --silent --show-error --retry 3 --output "$app.zip" "https://catalog.opensteer.com/blobs/$sha256.zip"
+            echo "$sha256  $app.zip" | shasum -a 256 --check
+            ditto -x -k "$app.zip" "$app"
+            xcrun stapler validate "$app"/*.app
+          done
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -225,12 +238,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-products/dictation/${{ steps.native-cache.outputs.dictation }}
           key: release-only-native-v2-dictation-${{ steps.native-cache.outputs.dictation }}
-      - name: Cache unsigned Apple Data compiler products
-        if: steps.native-cache.outputs.apple-data-helper != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/native-products/apple-data-helper/${{ steps.native-cache.outputs.apple-data-helper }}
-          key: release-only-native-v2-apple-data-helper-${{ steps.native-cache.outputs.apple-data-helper }}
       - name: Cache Gradle dependencies for releases
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

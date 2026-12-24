@@ -91,8 +91,7 @@ type Decision = "allow" | "decline" | "skip";
  * isn't. After an Allow the card never picks a Chrome by itself: it retries
  * only the Chrome the person allowed, once, when that Chrome turns signed in,
  * and only while the site is still allowed. The person can always switch to
- * another Chrome instead. An older Host that can't take Sign in another way
- * keeps its offline Allow instead.
+ * another Chrome instead.
  */
 export function BrowserSignInRequestBody({
   client,
@@ -127,8 +126,6 @@ export function BrowserSignInRequestBody({
   const latestInspection = useRef(inspection);
   latestInspection.current = inspection;
   const groupName = useId();
-  // Hosts that predate Sign in another way reject `skip` and a guarded `retry`.
-  const supportsSkip = inspection?.supportsSkip === true;
   // After a reconnect, the inspection read before it may still list the old
   // Chromes; nothing is allowed until one read after it arrives.
   const [reconnectedFrom, setReconnectedFrom] = useState<{
@@ -218,24 +215,21 @@ export function BrowserSignInRequestBody({
     allowedStatus.current = pinnedStatus;
     if (pinnedStatus !== "available" || before === "available") return;
     // Removing the site since the Allow withdraws it; retrying would add it back.
-    // This read skips a retry that can't land; a Host that can guards the
-    // retry itself, so a removal racing this read still stops it.
-    const guarded = latestInspection.current?.supportsSkip === true;
+    // This read skips a retry that can't land; the Host guards the retry
+    // itself, so a removal racing this read still stops it.
     let current = true;
     void client.rpc["browser.sources.get"]({})
       .then(unwrapRpcResult)
       .then((state) => {
         if (!current) return;
         if (browserSitePreferredSource(state, site) === pinned.sourceId) {
-          respondRef.current("allow", pinned.sourceId, guarded);
+          respondRef.current("allow", pinned.sourceId, true);
         } else {
           setRetryStopped(true);
         }
       })
       .catch(() => {
-        if (!current) return;
-        if (guarded) respondRef.current("allow", pinned.sourceId, true);
-        else setRetryStopped(true);
+        if (current) respondRef.current("allow", pinned.sourceId, true);
       });
     return () => {
       current = false;
@@ -362,7 +356,7 @@ export function BrowserSignInRequestBody({
     );
     actions = (
       <>
-        {supportsSkip ? anotherWay(false) : null}
+        {anotherWay(false)}
         {comeBack ? reconnect(comeBack, false) : null}
         {allow(pinned.sourceId, "Try again")}
       </>
@@ -391,7 +385,7 @@ export function BrowserSignInRequestBody({
         onConnected={(source) => reconnectedTo(source.id)}
       />
     );
-    actions = supportsSkip ? anotherWay(false) : null;
+    actions = anotherWay(false);
   } else if (availability.kind === "problem") {
     state = (
       <SignInProblem
@@ -403,7 +397,7 @@ export function BrowserSignInRequestBody({
         })}
       />
     );
-    actions = supportsSkip ? anotherWay(false) : null;
+    actions = anotherWay(false);
   } else {
     state =
       choices.length > 1 ? (
@@ -423,12 +417,6 @@ export function BrowserSignInRequestBody({
       ) : null;
     actions = !chosen ? null : chosen.online ? (
       allow(chosen.sourceId, agentAskAnswers.allow)
-    ) : !supportsSkip ? (
-      // An older Host finishes an offline Allow once that Chrome is back.
-      <>
-        {reconnect(chosen, false)}
-        {allow(chosen.sourceId, agentAskAnswers.allow)}
-      </>
     ) : chosen.reconnectReason ? (
       <>
         {anotherWay(false)}
@@ -467,7 +455,6 @@ export function BrowserSignInRequestBody({
             targetName={reconnecting.name}
           />
           <div className="sign-in-card__tray-actions">
-            {supportsSkip ? anotherWay(false, true) : null}
             <button
               className="btn btn--small btn--ghost"
               onClick={() => setReconnecting(null)}
@@ -475,6 +462,7 @@ export function BrowserSignInRequestBody({
             >
               Cancel
             </button>
+            {anotherWay(false, true)}
           </div>
         </div>
       ) : signedIn ? null : (

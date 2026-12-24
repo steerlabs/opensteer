@@ -56,11 +56,10 @@ export function usePluginConnect(input: {
     client,
     surface: input.surface,
     target,
-    providerName: provider,
     enabled: review?.signIn ?? false,
   });
-  const [screen, setScreen] = useState<"connect" | "create-app" | "app-codes">(
-    purpose === "own-app" ? "create-app" : "connect",
+  const [opened, setScreen] = useState<"connect" | "create-app" | "app-codes" | null>(
+    purpose === "own-app" ? null : "connect",
   );
   const [account, setAccount] = useState<string>();
   const [chosenWay, setWay] = useState<"sign-in" | "key">();
@@ -82,6 +81,8 @@ export function usePluginConnect(input: {
   const method = choices?.methods.find((entry) => entry.method === methodName);
   const signIn = method ?? choices?.methods[0];
   const setback = "setback" in state ? state.setback : undefined;
+  // An app the person has already needs only its codes; the step before is behind Back.
+  const screen = opened ?? (choices?.methods[0]?.app === "own" ? "app-codes" : "create-app");
 
   const done = finished ?? (state.step === "completed" ? { ...state, added: true } : undefined);
   const connected = done?.account ?? null;
@@ -169,6 +170,9 @@ export function usePluginConnect(input: {
     links: [],
   };
   if (!review) return { ...blank, loading: true };
+  // Which step is first is known once the choices are.
+  if (opened === null && !choices && state.step !== "unavailable")
+    return { ...blank, title: `Your ${provider} app`, loading: true };
   const ways =
     choices && choices.methods.length > 1 && signIn
       ? {
@@ -196,7 +200,6 @@ export function usePluginConnect(input: {
     const row = accounts?.find(({ id }) => id === connected);
     const several =
       done.added &&
-      client.pluginAccountAccessAvailable?.() === true &&
       row !== undefined &&
       accounts!.some((other) => other.provider === row.provider && other.id !== row.id);
     const next = name?.trim();
@@ -343,7 +346,7 @@ export function usePluginConnect(input: {
       screen: "app-codes",
       title: one ? `Paste the code from ${service}` : `Paste two codes from ${service}`,
       step: 2,
-      text: one ? "It's on your new app's page." : "They're on your new app's page.",
+      text: one ? "It's on your app's page." : "They're on your app's page.",
       fields: [
         {
           key: "client-id",
@@ -409,8 +412,12 @@ export function usePluginConnect(input: {
   const way =
     chosenWay ??
     (!review.signIn || (choices !== null && !usable && keys.length > 0) ? "key" : "sign-in");
+  const again = review.stale.length > 0;
   const view: PluginConnectView = {
     ...blank,
+    // A saved account is only agreed to again; adding one is signing in, or pasting a key.
+    ...(again && chosen ? { title: `Allow ${provider} again` } : {}),
+    ...(again && !chosen && way === "sign-in" ? { title: `Sign in to ${provider} again` } : {}),
     error,
     facts: pluginConsentLines({
       consent: review.consent,

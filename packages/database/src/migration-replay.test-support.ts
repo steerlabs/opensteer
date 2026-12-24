@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { onePluginMigrationName } from "./one-plugin-migration.js";
 import {
   IdentifierNode,
   OperationNodeTransformer,
@@ -283,6 +285,93 @@ export async function replayMigrations(
     await sql`insert into kysely_migration (name, timestamp) values (${row.name}, ${row.timestamp})`.execute(
       database,
     );
+}
+
+/** The last schema that held integration rows, for tests of their historical migrations. */
+export const beforePluginCutover: MigrationProvider = {
+  async getMigrations() {
+    const { [onePluginMigrationName]: _, ...previous } = await migrationProvider().getMigrations();
+    return previous;
+  },
+};
+
+/** One thing the person approved on a device, as the last schema before the plugin cutover held it. */
+export async function seedDeviceApproval(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly id: string;
+    readonly ownerUserId: string;
+    readonly deviceId: string;
+    readonly name: string;
+    /** A Mac app's identity; a phone screen names none. */
+    readonly app?: { readonly bundleId: string; readonly displayName: string };
+    readonly definitionId?: string;
+    readonly status?: "connected" | "revoked";
+    readonly blockedAt?: Date | null;
+  },
+) {
+  const installationId = `iin_${randomUUID()}`;
+  const serverId = `isv_${randomUUID()}`;
+  const definitionId = input.definitionId ?? "macos-app";
+  await database
+    .withTables<import("./schema.js").PrePluginTables>()
+    .insertInto("integrationInstallations")
+    .values({
+      id: installationId,
+      name: `approval-${randomUUID()}`,
+      title: input.name,
+      description: "",
+      sourceKind: "built-in",
+      trust: "built-in",
+      manifest: sql`'{}'::jsonb`,
+      provenance: sql`'{}'::jsonb`,
+      status: "active",
+      revision: 1,
+    } as never)
+    .execute();
+  await database
+    .withTables<import("./schema.js").PrePluginTables>()
+    .insertInto("integrationServers")
+    .values({
+      id: serverId,
+      installationId,
+      name: "device",
+      transport: sql`${JSON.stringify({ type: "computer", definitionId })}::jsonb`,
+      connectionRequirement: sql`${JSON.stringify({ kind: "computer", definitionId })}::jsonb`,
+      status: "active",
+      toolGeneration: 1,
+    } as never)
+    .execute();
+  await database
+    .withTables<import("./schema.js").PrePluginTables>()
+    .insertInto("integrationConnections")
+    .values({
+      id: input.id,
+      ownerUserId: input.ownerUserId,
+      deviceId: input.deviceId,
+      runnerId: null,
+      connectionKind: "computer",
+      computerAccess: "read-write",
+      computerRule: input.blockedAt ? "refuse" : "allow",
+      computerApp: input.app ? sql`${JSON.stringify({ ...input.app, teamId: null })}::jsonb` : null,
+      computerAppKey: input.app ? input.app.bundleId.toLowerCase() : null,
+      provider: definitionId,
+      integrationDefinitionId: definitionId,
+      displayName: input.name,
+      status: input.status ?? (input.blockedAt ? "paused" : "connected"),
+      connectionMethod: "computer",
+      capabilities: sql`'[]'::jsonb`,
+      accountIdentifier: null,
+      credentialId: null,
+      integrationServerId: serverId,
+      externalIdentityId: null,
+      externalTenantId: null,
+      statusDetail: null,
+      transportKind: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never)
+    .execute();
 }
 
 /** What `migrateToLatest` applied up to `last`; what came after is not that test's concern. */

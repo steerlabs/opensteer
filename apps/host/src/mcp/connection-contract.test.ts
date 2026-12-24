@@ -10,16 +10,15 @@ import { describe, expect, it } from "vitest";
 import { measureMcpContext } from "../agents/agent-context-budget.test-support.js";
 import { PluginServiceError } from "../plugins/plugin-service.js";
 import { agentToolFailure } from "./agent-tool-failure.js";
+import { macAppTarget, screenTarget } from "./device-things.test-support.js";
 
 const full = { scope: "everything" } as const;
 const profile = { kind: "browser-profile", profileId: createId("browserProfile") };
-const phone = {
-  kind: "computer-app",
-  deviceId: createId("device"),
-  approvalId: "con_9ff5456a-1a0a-4f3a-8624-ad2e56604518",
-  app: { kind: "phone-screen", definitionId: "iphone-screen" },
+const phone = { ...screenTarget(createId("device")), access: "read-write" };
+const mac = {
+  ...macAppTarget(createId("device"), "com.apple.Notes", "Notes"),
+  access: "read-write",
 };
-const mac = { ...phone, app: { kind: "mac-app", bundleId: "com.apple.Notes", teamId: null } };
 const plugin = {
   kind: "plugin",
   target: { kind: "installed", pluginId: "plg_9ff5456a-1a0a-4f3a-8624-ad2e56604518" },
@@ -228,7 +227,7 @@ describe("the connection's actual MCP listing", () => {
       const state = tools.find((tool) => tool.name === "opensteer_state")!;
       const areas = (state.inputSchema.properties?.area as { enum?: string[] } | undefined)?.enum;
       const selectedGrant = (grant as { scope: string }).scope === "selected";
-      const apps = /"(?:computer-app|device|device-apps|guest-browser)"/u.test(
+      const apps = /"(?:device-thing|device|device-apps|guest-browser)"/u.test(
         JSON.stringify(grant),
       );
       expect(areas?.sort()).toEqual(
@@ -246,11 +245,10 @@ describe("the connection's actual MCP listing", () => {
                 "sessions",
                 "browser-sources",
                 "remote-access",
-                "device-apps",
               ]),
           ...(!selectedGrant || apps ? ["devices"] : []),
           ...(!selectedGrant ||
-          /"(?:computer-app|device|device-apps|plugin)"/u.test(JSON.stringify(grant))
+          /"(?:device-thing|device|device-apps|plugin)"/u.test(JSON.stringify(grant))
             ? ["access"]
             : []),
         ].sort(),
@@ -356,8 +354,9 @@ describe("the connection's actual MCP listing", () => {
             maxLength: requestOperationCallsMaxLength,
           });
       const covering = grant.scope === "selected" ? grant.resources : [];
-      if (covering.some(({ kind }) => kind === "device-apps")) {
-        // Mac apps it may name; no phone screen unless one is held.
+      const kinds = new Set(covering.map(({ kind }) => kind));
+      if (kinds.has("device-apps") && !kinds.has("device")) {
+        // Mac apps it may name; no phone screen unless one is held, or a whole device, maybe a phone.
         expect(input("computer_use")?.required).toContain("app");
         expect(description("computer_use")).not.toMatch(/phone|\.observe\(\)/u);
       }
@@ -367,8 +366,8 @@ describe("the connection's actual MCP listing", () => {
         covering[0]!.kind === "guest-browser"
       )
         expect(visible).not.toMatch(/browser_use|Guest/u);
-      if (grant.scope === "selected" && grant.resources[0]?.kind === "computer-app") {
-        if (grant.resources[0].app.kind === "mac-app") {
+      if (grant.scope === "selected" && grant.resources[0]?.kind === "device-thing") {
+        if (grant.resources[0].app) {
           expect(input("computer_use")?.required).toContain("app");
           expect(input("computer_use")?.required).toContain("computerId");
           expect(description("computer_use")).not.toMatch(/phone|\.observe\(\)/u);

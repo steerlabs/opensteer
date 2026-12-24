@@ -1,8 +1,8 @@
 export {
-  IMessageHelperError,
+  IMessageAppError,
   createIMessageAdapter,
   decodeCursor,
   encodeCursor,
   type IMessageCursorStore,
-  type IMessageHelperPort,
+  type IMessageAppPort,
 } from "./adapter.js";

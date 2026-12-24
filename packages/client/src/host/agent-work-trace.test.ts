@@ -15,24 +15,22 @@ import { plainSentence } from "./sentence-parts.js";
 const studio = { id: "rnr_00000000-0000-4000-8000-0000000000c1", name: "Studio Mac" };
 const helium = {
   grant: {
-    kind: "computer-app",
-    approvalId: "approval_helium",
+    kind: "device-thing",
+    thing: "app:macos:net.imput.helium",
     deviceId: studio.id,
-    app: { kind: "mac-app", bundleId: "net.imput.helium", teamId: null },
   },
   name: "Helium",
   device: studio,
-} as AgentOperationTarget;
+} as unknown as AgentOperationTarget;
 const calendar = {
   grant: {
-    kind: "computer-app",
-    approvalId: "approval_calendar",
+    kind: "device-thing",
+    thing: "app:macos:com.apple.iCal",
     deviceId: studio.id,
-    app: { kind: "mac-app", bundleId: "com.apple.iCal", teamId: null },
   },
   name: "Calendar",
   device: studio,
-} as AgentOperationTarget;
+} as unknown as AgentOperationTarget;
 const personal = {
   grant: { kind: "browser-profile", profileId: "bpr_personal" },
   name: "Personal",
@@ -196,7 +194,7 @@ describe("a connected agent's work as a trace", () => {
     expect(workTrace([home]).current?.detailParts).toEqual([
       "The plugin call never left the Home.",
     ]);
-    // An older Home sends no reason: the headline alone says it.
+    // Recorded without a reason, the headline alone says it.
     expect(
       workTrace([operation(helium, 0, 2, { state: "failed", outcome: "failed" })]).current,
     ).toMatchObject({ headline: "Couldn’t use Helium", detail: null });

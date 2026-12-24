@@ -416,15 +416,8 @@
     "no-polling-loop-in-tests:1893c1f7e98f9f61710f": 1,
     "no-real-time-wait-in-tests:cf5d6134e051a86dba71": 1
   },
-  "apps/mobile/src/computers/computer-use-block.interaction.test.tsx": {
-    "no-real-time-wait-in-tests:cf5d6134e051a86dba71": 1
-  },
   "apps/mobile/src/iphone-apps/controller.test.ts": {
     "no-real-time-wait-in-tests:dcd002cab5d2bf10299c": 1
-  },
-  "apps/mobile/src/iphone-apps/iphone-apps.interaction.test.tsx": {
-    "no-polling-loop-in-tests:0c53ee986d0569030487": 1,
-    "no-real-time-wait-in-tests:cf5d6134e051a86dba71": 1
   },
   "apps/mobile/src/notifications/push-registration.test.ts": {
     "no-real-time-wait-in-tests:cf5d6134e051a86dba71": 3

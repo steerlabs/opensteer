@@ -2,33 +2,16 @@ import { AccessChangeSchema } from "@opensteer/protocol";
 import type { PrivateFilesystem } from "@opensteer/client/connections";
 import { z } from "zod";
 
-const LegacyAppSchema = z.enum([
-  "apple-calendar",
-  "apple-contacts",
-  "apple-reminders",
-  "iphone-location",
-  "iphone-photos",
-]);
-const OutcomeSchema = z.enum(["on", "off", "denied", "waiting", "unavailable"]);
 const ProgressSchema = z.strictObject({
-  rules: z.array(AccessChangeSchema).max(100).optional(),
-  draft: z.strictObject({
-    name: z.string().max(160),
-    browser: z.boolean(),
-    notifications: z.boolean(),
-    apps: z.partialRecord(LegacyAppSchema, z.boolean()),
-  }),
+  name: z.string().max(160),
+  /** What the person chose, saved before the phone joins so a restriction is never lost. */
+  rules: z.array(AccessChangeSchema).max(100),
+  /** The device the Home enrolled, once it has. */
   runnerId: z.string().min(1).max(255).nullable(),
-  completed: z.array(
-    z.union([z.literal("enrollment"), z.literal("notifications"), LegacyAppSchema]),
-  ),
   deferred: z.boolean(),
-  browser: OutcomeSchema,
-  notifications: OutcomeSchema,
-  apps: z.partialRecord(LegacyAppSchema, OutcomeSchema),
 });
 const SetupFileSchema = z.strictObject({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.literal(2),
   deployments: z.record(z.string().min(1).max(255), ProgressSchema),
 });
 
@@ -60,7 +43,7 @@ export function createPhoneSetupFile(options: {
     async write(deployments) {
       await options.privateFiles.writeFileAtomic(
         options.filePath,
-        JSON.stringify(SetupFileSchema.parse({ schemaVersion: 1, deployments })),
+        JSON.stringify(SetupFileSchema.parse({ schemaVersion: 2, deployments })),
       );
     },
   };

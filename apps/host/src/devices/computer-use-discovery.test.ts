@@ -1,4 +1,5 @@
 import { createId } from "@opensteer/core";
+import { thingSubject } from "../mcp/device-things.test-support.js";
 import { gatherComputerAccess } from "./computer-access.js";
 import type { DeviceService } from "./device-service.js";
 import { describe, expect, it } from "vitest";
@@ -10,16 +11,13 @@ import {
 } from "./computer-use-discovery.js";
 
 const phone: PhoneDiscoveryFacts = {
-  phone: { name: "Pixel", state: "ready", computerId: "rnr_pixel" },
-  connection: { access: "read-write" },
-  callable: false,
+  phone: { name: "Pixel", state: "ready", computerId: "dev_pixel" },
+  decision: "ask",
   canAct: false,
-  pendingPhoneAccess: false,
-  pendingPersonalGrant: false,
   heldByAnotherRun: false,
 };
 describe("computer access", () => {
-  it("reports a temporary lock after connectivity, version and grant checks", () => {
+  it("reports a temporary lock after connectivity and version checks, and Don't allow first", () => {
     const machine = { name: "Studio", state: "unavailable", macSession: "locked" as const };
     expect(computerMachineProblem(machine)?.blocked.message).toContain("locked");
     expect(computerMachineProblem({ ...machine, state: "offline" })?.blocked.code).toBe(
@@ -33,14 +31,12 @@ describe("computer access", () => {
     );
     expect(
       computerAppDiscovery({
-        machine: { ...machine, appApproval: "ask" },
+        machine,
         app: "Notes",
         computerId: "mac",
-        approval: { status: "blocked", access: "read" },
-        pendingOnMac: false,
-        pendingPersonalGrant: false,
+        decision: "refuse",
+        canAct: false,
         heldByAnotherRun: false,
-        callable: false,
       }),
     ).toMatchObject({ blocked: { code: "blocked_by_owner" } });
   });
@@ -48,35 +44,31 @@ describe("computer access", () => {
   it("ignores this Run's holding and reports a different Run's holding", async () => {
     const run = { runId: "run_this" } as Parameters<DeviceService["computerAccess"]>[1];
     let holdingRun = "run_this";
+    const deviceId = createId("device");
     const platform = {
-      computerAppApprovals: {
+      appResolver: {
         computerUseInventory: async () => ({
           machines: [],
           phones: [
             {
-              deviceId: "rnr_pixel",
+              deviceId,
               definitionId: "android-phone",
               name: "Pixel",
               state: "ready",
-              connection: { connectionId: "connection", access: "read-write" },
+              screen: thingSubject({
+                deviceId,
+                platform: "android",
+                thing: "screen",
+                rule: "allow",
+                access: "read",
+              }),
             },
           ],
         }),
         computerAppHolders: () =>
           new Map([["display:android-phone", { runId: holdingRun, threadTitle: "Calendar" }]]),
       },
-      store: {
-        requesterGrant: async () => null,
-        requesterShown: async () => null,
-        listDeviceComputerAppSetupRequests: async () => [],
-        integrationRequests: { listPendingIntegrationAccessRequests: async () => [] },
-      },
-      listCallableTools: async () => [
-        {
-          grant: { connectionId: "connection", id: "grant" },
-          tool: { name: "observe", id: "observe", schemaDigest: "digest" },
-        },
-      ],
+      requesterGrant: async () => null,
       computerToolEnabled: () => true,
       computerUseVersion: () => 2,
       localDeviceAccessBlocked: async () => undefined,
@@ -98,32 +90,21 @@ describe("computer access", () => {
       message: "Pixel is in use by another task.",
     });
   });
-  it("lists pending Mac apps without a bindable connection id and keeps version facts explicit", async () => {
+  it("answers for a Mac app nobody made a choice for, and keeps version facts explicit", async () => {
     let version: number | undefined = 2;
     let state = "ready";
+    const deviceId = createId("device");
+    const notes = { displayName: "Notes", bundleId: "com.apple.Notes", teamId: null };
+    const device = thingSubject({ deviceId, thing: notes });
     const platform = {
-      computerAppApprovals: {
+      appResolver: {
         computerUseInventory: async () => ({
-          machines: [{ deviceId: "rnr_mac", name: "Mac", state, appApproval: "ask", apps: [] }],
+          machines: [{ deviceId, name: "Mac", state, device, apps: [] }],
           phones: [],
         }),
         computerAppHolders: () => new Map(),
       },
-      store: {
-        requesterGrant: async () => null,
-        requesterShown: async () => null,
-        listDeviceComputerAppSetupRequests: async () => [
-          {
-            kind: "app",
-            definitionId: "macos-app",
-            deviceId: "rnr_mac",
-            app: { displayName: "Notes", bundleId: "com.apple.Notes" },
-            access: "read",
-          },
-        ],
-        integrationRequests: { listPendingIntegrationAccessRequests: async () => [] },
-      },
-      listCallableTools: async () => [],
+      requesterGrant: async () => null,
       computerUseVersion: () => version,
       localDeviceAccessBlocked: async () => undefined,
     } as unknown as DeviceService;
@@ -131,9 +112,10 @@ describe("computer access", () => {
       DeviceService["computerAccess"]
     >[0];
     const access = await gatherComputerAccess(platform, input);
-    expect(access.appEntries(access.machines[0]!)).toMatchObject([
-      { id: null, name: "Notes", blocked: { code: "access_pending" } },
-    ]);
+    expect(access.appEntries(access.machines[0]!)).toEqual([]);
+    expect(access.app(access.machines[0]!, notes)).toMatchObject({
+      blocked: { code: "access_required", message: "Notes on Mac asks first." },
+    });
     version = undefined;
     const outdated = await gatherComputerAccess(platform, input);
     expect(outdated.machine(outdated.machines[0]!)?.blocked.code).toBe("update_required");
@@ -141,7 +123,7 @@ describe("computer access", () => {
     const offline = await gatherComputerAccess(platform, input);
     expect(offline.machine(offline.machines[0]!)?.blocked.code).toBe("computer_offline");
   });
-  it("requires a personal grant even when the phone connection exists", () => {
+  it("says a phone asks first until the person allows it", () => {
     expect(phoneDiscovery(phone)).toEqual({
       blocked: {
         code: "access_required",
@@ -151,10 +133,9 @@ describe("computer access", () => {
     });
   });
   it.each([
-    [{ pendingPhoneAccess: true, phone: { ...phone.phone, state: "offline" } }, "computer_offline"],
     [{ phone: { ...phone.phone, state: "offline" }, heldByAnotherRun: true }, "computer_offline"],
-    [{ callable: true, heldByAnotherRun: true }, "in_use"],
-    [{ heldByAnotherRun: true, pendingPhoneAccess: true }, "access_pending"],
+    [{ decision: "allow" as const, heldByAnotherRun: true }, "in_use"],
+    [{ decision: "refuse" as const, heldByAnotherRun: true }, "blocked_by_owner"],
     [{ phone: { ...phone.phone, computerToolEnabled: false } }, "update_required"],
   ])("uses the most specific phone blocker", (overrides, code) => {
     expect(phoneDiscovery({ ...phone, ...overrides }).blocked?.code).toBe(code);
@@ -186,43 +167,28 @@ describe("computer access", () => {
   });
 
   it("reports usable read access when the task cannot act", () => {
-    expect(phoneDiscovery({ ...phone, callable: true, pendingPersonalGrant: true })).toEqual({
-      access: "read",
-    });
-    expect(phoneDiscovery({ ...phone, callable: true, canAct: true })).toEqual({
+    expect(phoneDiscovery({ ...phone, decision: "allow" })).toEqual({ access: "read" });
+    expect(phoneDiscovery({ ...phone, decision: "allow", canAct: true })).toEqual({
       access: "read-write",
     });
   });
-  it("prioritizes owner blocks and device problems before usable and pending access", () => {
+  it("prioritizes owner blocks and device problems before usable access", () => {
     const facts = {
       app: "Notes",
-      computerId: "rnr_mac",
-      machine: { name: "Mac", state: "offline", appApproval: "ask" as const },
-      approval: { status: "blocked" as const, access: "read" as const },
-      callable: true,
-      pendingOnMac: true,
-      pendingPersonalGrant: false,
+      computerId: "dev_mac",
+      machine: { name: "Mac", state: "offline" },
+      decision: "refuse" as const,
+      canAct: false,
       heldByAnotherRun: true,
     };
     expect(computerAppDiscovery(facts).blocked?.code).toBe("blocked_by_owner");
-    expect(computerAppDiscovery({ ...facts, approval: null }).blocked?.code).toBe(
-      "computer_offline",
-    );
+    const allowed = { ...facts, decision: "allow" as const };
+    expect(computerAppDiscovery(allowed).blocked?.code).toBe("computer_offline");
+    const ready = { ...allowed, machine: { ...facts.machine, state: "ready" } };
+    expect(computerAppDiscovery(ready).blocked?.code).toBe("in_use");
+    expect(computerAppDiscovery({ ...ready, heldByAnotherRun: false })).toEqual({ access: "read" });
     expect(
-      computerAppDiscovery({ ...facts, approval: null, pendingOnMac: false }).blocked?.code,
-    ).toBe("computer_offline");
-    const ready = {
-      ...facts,
-      approval: null,
-      machine: { ...facts.machine, state: "ready" },
-      heldByAnotherRun: false,
-    };
-    expect(computerAppDiscovery(ready)).toEqual({ access: "read" });
-    expect(computerAppDiscovery({ ...ready, callable: false }).blocked?.code).toBe(
-      "access_pending",
-    );
-    expect(
-      computerAppDiscovery({ ...ready, callable: false, heldByAnotherRun: true }).blocked?.code,
-    ).toBe("access_pending");
+      computerAppDiscovery({ ...ready, heldByAnotherRun: false, decision: "ask" }).blocked?.code,
+    ).toBe("access_required");
   });
 });

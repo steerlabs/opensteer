@@ -2,25 +2,11 @@ export { cancelDeviceSetup } from "@opensteer/client/computers";
 import type { MachineSummary } from "@opensteer/protocol";
 import {
   computerStatus,
-  deviceCapabilityName,
   deviceWords,
   hostsDeployment,
   deviceStoppedLabel,
-  type DeviceCapability,
 } from "@opensteer/client/computers";
 import { phoneHasApp, phoneScreenStatus } from "@opensteer/client/integrations";
-
-export type { DeviceCapability };
-
-export { deviceCapabilityName as capabilityName };
-
-/** An allowed capability that still waits for macOS's own permission on that Mac. */
-export function waitingForMacos(machine: MachineSummary, id: string): boolean {
-  if (machine.device?.platform !== "macos") return false;
-  if (id === "apps") return machine.computerUse?.state === "permission-required";
-  if (id === "files") return machine.fullDiskAccess === false;
-  return false;
-}
 
 /** "Awake", "Asleep · seen 2h", or that it runs your agents, in one line. */
 export function deviceStatusLine(machine: MachineSummary, now = new Date()): string {

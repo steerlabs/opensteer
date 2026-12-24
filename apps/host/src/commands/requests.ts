@@ -1,20 +1,28 @@
-import { accessChangeTarget, type AccessTarget } from "@opensteer/protocol";
-import { accessAudience, accessSubject, computerDefinitions } from "@opensteer/database";
+import { accessChangeTarget, type AccessChange, type AccessTarget } from "@opensteer/protocol";
+import { accessRuleChange, accessSubject } from "@opensteer/database";
 import { installedPluginSources } from "../plugins/engine-storage.js";
 import { createHash } from "node:crypto";
 import {
+  agentConnectionWidened,
+  agentGrantNarrowed,
+  AgentGrantSchema,
   commandRequestAnswers,
+  commandWordsMax,
   OpensteerError,
   raisedBeforeEffect,
   RequestJsonObjectSchema,
+  requestTextMaxLength,
   requestTitleMaxLength,
+  threadAccessModeAtMost,
   type CommandRequestOutcome,
   type CommandRequestPart,
   type Request,
   type RequestId,
   type RequestPresentation,
   type RequestResponse,
+  type AgentGrant,
   type HostRuntimeHomeKind,
+  type ThreadAccessMode,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
@@ -24,6 +32,9 @@ import {
   admitCommand,
   commandNotFoundMessage,
   AgentConnectionStore,
+  comparedDigest,
+  connectionCompared,
+  connectionGrantsAsHeld,
   automationLineageStands,
   commandSubject,
   commandRequestState,
@@ -34,6 +45,7 @@ import {
   stillReaches,
   storedProposal,
   withoutProposalFields,
+  type AccessStanding,
   type AuthoritySubject,
   type CommandRequestOrigin,
   type CommandRequestOpened,
@@ -41,7 +53,17 @@ import {
   type DatabaseSchema,
 } from "@opensteer/database";
 import { deviceAccess } from "@opensteer/protocol";
+import { foldedName, isPlainName, namedOrShown } from "@opensteer/protocol/plain-name";
 import type { HostApiCommand, HostApiCommandOutput } from "@opensteer/protocol";
+import {
+  accessChangeWords,
+  accessEffects,
+  accessLimitWords,
+  accessSubjectWords,
+  connectionWords,
+  grantBesideWords,
+} from "./grant-words.js";
+import { CardWords, Sent, type FoundThing, type NamedThing } from "./card-words.js";
 import { PersonalActions, type ActionReaders } from "./personal-actions.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
@@ -62,14 +84,16 @@ import {
   type CommandScriptPlace,
 } from "@opensteer/protocol/command-words";
 import {
+  alsoCoversWords,
   commandPath,
   commandReviewFields,
+  commandReviewRows,
   commandReviewText,
-  outsideName,
   outsideProse,
+  quotedName as quoted,
   type CommandReviewNote,
 } from "@opensteer/protocol/command-review";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import type { CommandAsk } from "./dispatch.js";
 import type { PersonActor } from "./actor.js";
@@ -180,7 +204,23 @@ const homeScriptPlaces: Readonly<Record<HostRuntimeHomeKind, CommandScriptPlace>
  * line, with nothing in it that closes the quotes or turns the text around. The shared cleaner,
  * at the shared limit, cuts only where a character starts, and nothing cuts it again.
  */
-const quotedName = (value: string | null | undefined) => (value ? `“${outsideName(value)}”` : null);
+const quotedName = (value: string | null | undefined) => (value ? quoted(value) : null);
+
+/** A thing of the person's as a card names it, with every id a command may name it by. */
+interface ThingName {
+  readonly ids: readonly string[];
+  readonly name: string;
+  /** Said with the name: a plugin that isn't from the catalog must not pass for one that is. */
+  readonly made?: string;
+  /** What else a person knows it by. */
+  readonly since?: FoundThing["since"];
+}
+const since = (did: "connected" | "added" | "started", at: Date) => ({
+  since: { did, at: at.toISOString() },
+});
+const thingName = ({ made, name }: ThingName) => `${quoted(name)}${made ?? ""}`;
+const fromElsewhere = (author: string | null | undefined) =>
+  author === "catalog" ? {} : { made: " (not from the catalog)" };
 /** What the proposer is told of a refusal: the Home's words, never the handler's. */
 export const commandRefusedWords = "Opensteer refused it, so nothing changed.";
 
@@ -356,25 +396,20 @@ export class CommandRequestService {
       ...(input.accessTarget ? [callId] : []),
     ]);
     const argumentsDigest = digest(stored);
-    const alsoCovers = input.accessTarget
-      ? (await accessAudience(this.#database, input.ownerUserId))(
-          input.accessTarget,
-          input.proposer.connectionId,
-        )
-      : undefined;
+    const fromCall = input.accessTarget ? { fromCall: true as const } : {};
     // The same call, the same ask, a remembered no and the proposer's waiting asks answer it
     // before the Home looks anything up for it.
     const early = await this.#store.answerBeforeAsking({
       ownerUserId: input.ownerUserId,
       callId,
-      part: { askKey, argumentsDigest, proposer: input.proposer, alsoCovers },
+      part: { askKey, argumentsDigest, proposer: input.proposer, ...fromCall },
     });
     if (early?.status === "answered" && early.outcome.status === "running") {
       await this.reconcile(early.requestId);
       const settled = await this.#store.answerBeforeAsking({
         ownerUserId: input.ownerUserId,
         callId,
-        part: { askKey, argumentsDigest, proposer: input.proposer, alsoCovers },
+        part: { askKey, argumentsDigest, proposer: input.proposer, ...fromCall },
       });
       if (settled && settled.status !== "pending") return settled;
     }
@@ -392,7 +427,6 @@ export class CommandRequestService {
       input.ownerUserId,
       this.#database,
       { origin: input.origin, proposerCallerKey: input.proposerCallerKey },
-      input.accessTarget,
     );
     const reason = input.reason?.trim().slice(0, 500) || null;
     const faceClass = row.faces[face]!.class;
@@ -406,8 +440,11 @@ export class CommandRequestService {
       face: faceClass,
       summary: words.summary,
       sentence: words.sentence,
-      ...(alsoCovers ? { alsoCovers } : {}),
+      ...(words.alsoCovers ? { alsoCovers: words.alsoCovers } : {}),
+      ...fromCall,
       gives: words.gives,
+      ...(words.words ? { words: words.words } : {}),
+      ...(words.compared === undefined ? {} : { compared: words.compared }),
       command: RequestJsonObjectSchema.parse(JSON.parse(JSON.stringify(stored))),
       ...(command !== input.command && command.type === "tab.group.close"
         ? { homeAdded: ["tabIds"] }
@@ -643,7 +680,8 @@ export class CommandRequestService {
         // nothing runs.
         stillAsks,
         // The Home's words as they are true now, read under the same lock: if they no longer read
-        // as the person reviewed them, the card is written anew and nothing is approved.
+        // as the person reviewed them, or were made by comparing with something else, the card is
+        // written anew and nothing is approved.
         checkWords: async (transaction, part) => {
           const words = await this.#words(
             command,
@@ -651,14 +689,13 @@ export class CommandRequestService {
             part.proposer as CommandProposer,
             actor.userId,
             transaction,
-            undefined,
-            part.alsoCovers && command.type === "access.set"
-              ? accessChangeTarget(command.change)
-              : undefined,
           );
           if (
+            words.compared === part.compared &&
+            canonicalJson(words.alsoCovers ?? null) === canonicalJson(part.alsoCovers ?? null) &&
             words.sentence === (part.sentence ?? part.summary) &&
             words.gives === part.gives &&
+            canonicalJson(words.words ?? null) === canonicalJson(part.words ?? null) &&
             canonicalJson(words.notes) === canonicalJson(part.notes ?? [])
           )
             return null;
@@ -667,6 +704,9 @@ export class CommandRequestService {
             summary: words.summary,
             sentence: words.sentence,
             gives: words.gives,
+            words: words.words,
+            alsoCovers: words.alsoCovers,
+            compared: words.compared,
             notes: words.notes,
           };
           return {
@@ -691,6 +731,7 @@ export class CommandRequestService {
           message: "This changed since you read it. Look at it again before approving.",
         });
       if (begun.closed) throw proposerGone();
+      const { compared } = stored.command;
       const connectionId = stored.command.proposer.connectionId;
       const standing = standingSubject({ ...stored, connectionId });
       const subject =
@@ -707,6 +748,8 @@ export class CommandRequestService {
         revision: input.expectedRevision,
         proposedBy: { ...stored.command.proposer },
         ...(subject ? { subject } : {}),
+        // The change runs in a transaction of its own, which compares again.
+        ...(compared === undefined ? {} : { compared }),
         readmit,
       });
       let outcome: CommandRequestOutcome;
@@ -868,7 +911,7 @@ export class CommandRequestService {
    * when the agent asks, and again inside the approval's transaction.
    */
   async #words(
-    command: HostApiCommand,
+    sent: HostApiCommand,
     face: number,
     proposer: CommandProposer,
     owner: UserId,
@@ -877,50 +920,21 @@ export class CommandRequestService {
       readonly origin?: CommandRequestOrigin | undefined;
       readonly proposerCallerKey?: string | undefined;
     },
-    target?: AccessTarget,
   ) {
+    // In one order: an agent sends its keys in any, and the stored command has another.
+    const command = JSON.parse(canonicalJson(sent)) as HostApiCommand;
     const row = commandRow(command.type) as CommandRow;
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
     const names = await this.name(governs, owner, database);
-    const notes = await this.#notes(command, proposedCommand(row, command), owner, database);
+    const access = await this.#accessWords(command, face, proposer, owner, database);
+    const notes = await this.#notes(
+      command,
+      proposedCommand(row, command),
+      owner,
+      !!access?.words?.paths.length,
+      database,
+    );
     let sentence = commandSentence(command, () => names);
-    if (target) {
-      const subject = await accessSubject(database, owner, target);
-      if (!subject) throw proposerGone();
-      const who =
-        proposer.kind === "connection"
-          ? outsideName(proposer.name)
-          : proposer.connectionName
-            ? outsideName(proposer.connectionName)
-            : "this task";
-      const name = outsideName(subject.name);
-      let what: string;
-      if (target.kind === "plugin") {
-        const source = target.source;
-        if (source.kind === "device")
-          what =
-            outsideName(computerDefinitions.find((d) => d.id === target.pluginId)!.name) +
-            " on " +
-            name;
-        else if (source.kind === "account") {
-          const [plugin] = await installedPluginSources(database, [target.pluginId]);
-          const account = plugin?.accounts.find((a) => a.accountId === source.accountId);
-          if (!account) throw proposerGone();
-          what = name + " on " + outsideName(account.label);
-        } else what = name;
-      } else {
-        const thing =
-          target.kind === "app"
-            ? outsideName(target.app.displayName)
-            : target.kind === "screen"
-              ? "the screen"
-              : target.kind === "files"
-                ? "files and commands"
-                : "all apps";
-        what = thing + " on " + name;
-      }
-      sentence = "Let " + who + " use " + what;
-    }
     if (command.type === "ui.activate") {
       const platform = command.platform === "web" ? "desktop and web" : "phones";
       sentence = command.buildId
@@ -949,27 +963,424 @@ export class CommandRequestService {
     }
     sentence = sentence.slice(0, requestTitleMaxLength);
     const asker = askedBy(proposer);
+    if (access?.question) sentence = access.question;
+    else if (access?.less)
+      sentence =
+        command.type === "access.set"
+          ? "Let agents use less"
+          : `Give ${names ?? "it"} less access`.slice(0, requestTitleMaxLength);
+    // What a person knows a thing by, beside each ID that is shown because its name does not tell.
+    for (const [path, { name, since }] of access?.notes ?? []) {
+      const at = notes.findIndex((note) => note.path === path);
+      const note = { ...notes[at], path, name, ...(since ? { since } : {}) };
+      if (at >= 0) notes[at] = note;
+      else if (path.length <= notePathLimit && notes.length < noteLimit) notes.push(note);
+    }
     return {
       sentence,
       asker,
       summary: titleFirst(sentence, ` · ${asker}`),
-      gives: commandGives(
-        command,
-        face,
-        await this.#scriptPlace(command, owner, database),
-        await this.#automationContext(
-          {
-            ownerUserId: owner,
-            command,
-            proposer,
-            proposerCallerKey: automation?.proposerCallerKey,
-            origin: automation?.origin,
-          },
-          database,
-        ),
-      ),
+      ...(access?.words ? { words: access.words } : {}),
+      gives:
+        access?.gives !== undefined
+          ? access.gives
+          : commandGives(
+              command,
+              face,
+              await this.#scriptPlace(command, owner, database),
+              await this.#automationContext(
+                {
+                  ownerUserId: owner,
+                  command,
+                  proposer,
+                  proposerCallerKey: automation?.proposerCallerKey,
+                  origin: automation?.origin,
+                },
+                database,
+              ),
+            ),
       notes,
+      alsoCovers: access?.alsoCovers,
+      compared: access?.compared,
     };
+  }
+
+  /**
+   * A change of access in words, made from the command as it is stored: what it gives, where its
+   * command says no more than that, the rest of it, and where each value is that these say.
+   * Undefined for any other command.
+   */
+  async #accessWords(
+    command: HostApiCommand,
+    face: number,
+    proposer: CommandProposer,
+    owner: UserId,
+    database: Kysely<DatabaseSchema>,
+  ): Promise<
+    | {
+        readonly gives?: string | null;
+        readonly words?: CommandRequestPart["words"] | undefined;
+        /** The one question, where the change allows one thing: the lines say what else changes. */
+        readonly question?: string | undefined;
+        /** By the comparison, it only takes away. */
+        readonly less?: boolean;
+        readonly notes?: CardWords["notes"];
+        readonly alsoCovers?: string[];
+        /** All it was compared with (`comparedDigest`): what the person says yes to. */
+        readonly compared?: string | undefined;
+      }
+    | undefined
+  > {
+    const connections = new AgentConnectionStore(database);
+    const card = new CardWords(this.#cardNames(owner, database));
+    const values = JSON.parse(
+      JSON.stringify(proposedCommand(commandRow(command.type) as CommandRow, command)),
+    ) as Record<string, unknown>;
+    const said = (lines: readonly string[]) => {
+      const { length, lines: most, paths } = commandWordsMax;
+      const fits = lines.length <= most && lines.every((line) => line.length <= length);
+      const words = {
+        lines: fits
+          ? [...lines]
+          : [
+              ...lines.slice(0, most - 1).map((line) => line.slice(0, length)),
+              "There is more than this card can show.",
+            ],
+        paths: fits ? card.paths(values).slice(0, paths) : [],
+      };
+      return {
+        ...(words.lines.length || words.paths.length ? { words } : {}),
+        notes: card.notes,
+      };
+    };
+    // As the store reads it: what that would keep in another form is not what is said here.
+    const asStored = (grant: unknown) => {
+      const parsed = AgentGrantSchema.safeParse(grant);
+      if (!parsed.success || canonicalJson(parsed.data) !== canonicalJson(grant)) card.showAll();
+    };
+    switch (command.type) {
+      case "connection.update": {
+        const [now] = await connections.list(owner, { ids: [command.connectionId] });
+        if (!now?.grant) return undefined;
+        const sent = new Sent(command, "");
+        if (command.grant) asStored(command.grant);
+        const id = sent.at("connectionId");
+        const agent = await card.entry(id, (words) =>
+          words.name({ kind: "connection", id: now.id }, "this connected agent", id),
+        );
+        // "Now" is this version of it: of any other, the card shows which.
+        card.say(sent.at("expectedRevision"), command.expectedRevision === now.grantRevision);
+        const [before, after] = await connectionGrantsAsHeld(database, owner, [
+          now.grant,
+          command.grant ?? now.grant,
+        ]);
+        const accessMode = command.accessMode ?? now.accessMode;
+        const { gives, lines } = await connectionWords(
+          "connected agent",
+          {
+            grant: command.grant && (sent.at("grant") as Sent<AgentGrant>),
+            accessMode: command.accessMode && (sent.at("accessMode") as Sent<ThreadAccessMode>),
+          },
+          {
+            before: { grant: before!, accessMode: now.accessMode },
+            after: { grant: after! },
+            stored: now.grant,
+          },
+          card,
+        );
+        if (command.label !== undefined) {
+          const at = sent.at("label") as Sent<string>;
+          const label = await card.entry(at, (words) => words.quoted(at));
+          lines.push(
+            command.label === now.label
+              ? `Its name stays ${label}.`
+              : `Its name would be ${label} instead of ${agent}.`,
+          );
+        }
+        const less =
+          gives === null &&
+          (command.label ?? now.label) === now.label &&
+          onlyTakes({ grant: before!, accessMode: now.accessMode }, { grant: after!, accessMode });
+        const compared = comparedDigest(connectionCompared(now, before!, after!));
+        return { gives, less, compared, ...said([...lines, ...card.laterLine()]) };
+      }
+      case "plugins.publish":
+      case "plugins.connection.set": {
+        if (!command.connection) return undefined;
+        const { connection } = command;
+        asStored(connection.grant);
+        const at = (
+          new Sent(command, "") as Sent<{ connection: typeof connection; pluginId?: string }>
+        ).at("connection");
+        if (command.type === "plugins.connection.set") {
+          const id = new Sent(command, "").at("pluginId");
+          await card.entry(id, (words) =>
+            words.name({ kind: "plugin", id: id.value }, "this plugin", id),
+          );
+        }
+        // As the store decides it: by what it holds under its agent now, which may have less since.
+        const { compared, ...change } = await connections.pluginConnectionChange({
+          userId: owner,
+          pluginId: command.pluginId,
+          connection,
+          agentId: proposer.connectionId,
+        });
+        const { gives, lines } = await connectionWords(
+          "plugin",
+          { grant: at.at("grant"), accessMode: at.at("accessMode") },
+          change,
+          card,
+        );
+        // New code is the first thing to know, whatever else changes.
+        const code = command.type === "plugins.publish" ? commandGives(command, 0) : null;
+        const all = [...lines, ...card.laterLine()];
+        if (code) return { gives: code, compared, ...said([...(gives ? [gives] : []), ...all]) };
+        const less =
+          gives === null && change.before !== undefined && onlyTakes(change.before, change.after);
+        return { gives, less, compared, ...said(all) };
+      }
+      case "channel.chat.create": {
+        asStored(command.grant);
+        const sent = new Sent(command, "");
+        const id = sent.at("accountId");
+        const account = await card.entry(id, (words) =>
+          words.name({ kind: "chat-account", id: id.value }, "a chat account (shown below)", id),
+        );
+        // `commandGives` says who may give it work.
+        const gives = commandGives(command, face);
+        card.say(sent.at("senders"), gives !== null);
+        const [grant] = await connectionGrantsAsHeld(database, owner, [command.grant]);
+        const uses = await connectionWords(
+          "chat",
+          { grant: sent.at("grant"), accessMode: sent.at("accessMode") },
+          { before: undefined, after: { grant: grant! } },
+          card,
+        );
+        const at = sent.at("conversation");
+        const listens = await card.entry(at, (words) => {
+          words.say(at);
+          if (!command.conversation) return `It listens to direct messages on ${account}.`;
+          const channel = at as Sent<typeof command.conversation>;
+          // The name is the agent's own word for it, so its ID stays beside it.
+          return `It listens in the channel the agent calls ${words.quoted(channel.at("name"))}, with the ID ${words.quoted(channel.at("id"))}, on ${account}.`;
+        });
+        return {
+          gives,
+          ...said([
+            listens,
+            ...(uses.gives ? [uses.gives] : []),
+            ...uses.lines,
+            ...card.laterLine(),
+          ]),
+        };
+      }
+      case "access.set": {
+        const sent = new Sent(command, "");
+        const saved = await accessRuleChange(database, owner, command.change);
+        const agent = proposer.connectionId;
+        const others = (saved?.agents ?? []).filter(({ id }) => id !== agent);
+        const alsoCovers = [...(agent ? ["your tasks"] : []), ...namedOrShown(others, "agents")];
+        const { besides, lines } = await accessChangeWords(sent.at("change"), saved, card);
+        card.say(sent.at("expectedRevision"), command.expectedRevision === saved?.revision);
+        const { changes, own } = accessEffects(command.change, saved);
+        const all = said(lines);
+        // It asks for the one thing, so only where that is allowed then and no value is left.
+        const question =
+          own?.decision === "allow" && !commandReviewRows(values, [], all.words?.paths).length
+            ? await this.#accessQuestion(command.change, own, proposer, card)
+            : undefined;
+        return {
+          gives:
+            saved?.gives && question === undefined
+              ? "It could let agents use or ask for more than you allow now."
+              : null,
+          less: changes.length > 0 && !saved!.gives,
+          ...(question === undefined ? all : said(besides)),
+          question,
+          alsoCovers,
+          compared: saved?.compared,
+        };
+      }
+      case "thread.access.update": {
+        const sent = new Sent(command, "");
+        const id = sent.at("threadId");
+        await card.entry(id, (words) => words.name({ kind: "task", id: id.value }, "", id));
+        // `commandGives` says the mode, where it says anything.
+        const gives = commandGives(command, face);
+        card.say(sent.at("accessMode"), gives !== null);
+        const now = await database
+          .selectFrom("threads")
+          .select("accessMode")
+          .where("id", "=", command.threadId)
+          .executeTakeFirst();
+        return { gives, compared: now && comparedDigest(now.accessMode), ...said([]) };
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** "Let “Claude” use “Calendar” on “Studio Mac”", for one thing to allow; none that is too long. */
+  async #accessQuestion(
+    change: AccessChange,
+    own: AccessStanding,
+    proposer: CommandProposer,
+    card: CardWords,
+  ): Promise<string | undefined> {
+    if (!allowsOneThing(change)) return undefined;
+    const agent = proposer.kind === "connection" ? proposer.name : proposer.connectionName;
+    if (agent !== undefined && !isPlainName(agent)) return undefined;
+    const words = card.aside();
+    const what = await accessSubjectWords(new Sent(accessChangeTarget(change)), words);
+    const limits = accessLimitWords(own.thing, own.tools, words);
+    const question = `Let ${agent === undefined ? "this task" : quoted(agent)} use ${what}${limits}`;
+    return question.length <= requestTitleMaxLength ? question : undefined;
+  }
+
+  /**
+   * What a card may call the person's things. A name does not tell which one it is where another of
+   * them has the same, or where it does not read as what it is (`isPlainName`). Each kind is read
+   * once.
+   */
+  #cardNames(
+    owner: UserId,
+    database: Kysely<DatabaseSchema>,
+  ): (thing: NamedThing) => Promise<FoundThing | null> {
+    const reads = new Map<string, Promise<readonly ThingName[]>>();
+    const sources = new Map<string, ReturnType<typeof installedPluginSources>>();
+    const plugin = async (id: string) => {
+      if (!sources.has(id)) sources.set(id, installedPluginSources(database, [id]));
+      return (await sources.get(id)!)[0];
+    };
+    const folded = ({ made, name }: ThingName) => `${foldedName(name)}${made ?? ""}`;
+    return async (thing) => {
+      if (thing.id === null) return null;
+      const { id } = thing;
+      const key = `${thing.kind}:${"pluginId" in thing ? thing.pluginId : thing.kind === "task" ? id : ""}`;
+      if (!reads.has(key))
+        reads.set(
+          key,
+          "pluginId" in thing
+            ? plugin(thing.pluginId).then((found) =>
+                (found?.accounts ?? []).map(({ accountId, label }) => ({
+                  ids: [accountId],
+                  name: label,
+                })),
+              )
+            : this.#thingNames(thing, owner, database),
+        );
+      const all = await reads.get(key)!;
+      const own = all.find(({ ids }) => ids.includes(id));
+      if (!own) return null;
+      const alone = all.every((other) => other === own || folded(other) !== folded(own));
+      const plain = isPlainName(own.name);
+      return {
+        name: thingName(own),
+        plain,
+        tells: alone && plain,
+        ...(alone || !own.since ? {} : { since: own.since }),
+        ...(thing.kind === "plugin"
+          ? { takesAccounts: (await plugin(id))?.takesAccounts ?? false }
+          : {}),
+      };
+    };
+  }
+
+  /** The person's things of this kind that are there now; of tasks, those whose title is like it. */
+  async #thingNames(
+    thing: CommandResource,
+    owner: UserId,
+    database: Kysely<DatabaseSchema>,
+  ): Promise<readonly ThingName[]> {
+    switch (thing.kind) {
+      case "task": {
+        const rows = await database
+          .selectFrom("threads")
+          .select(["id", "title", "createdAt"])
+          .where("createdBy", "=", owner)
+          // No fewer than `foldedName` takes for the same, which then compares these.
+          .where(
+            sql<boolean>`${foldedTitle("threads.title")} = (select ${foldedTitle("named.title")}
+              from threads named where named.id = ${thing.id})`,
+          )
+          .execute();
+        return rows.map(({ createdAt, id, title }) => ({
+          ids: [id],
+          name: title,
+          ...since("started", createdAt),
+        }));
+      }
+      case "connection": {
+        const rows = await database
+          .selectFrom("agentConnections")
+          .select(["id", "label", "createdAt", "connectedAt"])
+          .where("userId", "=", owner)
+          .where("pluginId", "is", null)
+          .where("revokedAt", "is", null)
+          .execute();
+        return rows.map(({ connectedAt, createdAt, id, label }) => ({
+          ids: [id],
+          name: label,
+          ...since("connected", connectedAt ?? createdAt),
+        }));
+      }
+      case "device": {
+        const rows = await database
+          .selectFrom("devices")
+          .select(["id", "name", "createdAt"])
+          .where((eb) => eb.or([eb("ownerUserId", "=", owner), eb("ownerKind", "=", "deployment")]))
+          .where("removedAt", "is", null)
+          .execute();
+        return rows.map(({ createdAt, id, name }) => ({
+          ids: [id],
+          name,
+          ...since("added", createdAt),
+        }));
+      }
+      case "browser-profile": {
+        const rows = await database
+          .selectFrom("browserProfiles")
+          .select(["id", "name", "createdAt"])
+          .where("ownerId", "=", owner)
+          .execute();
+        return rows.map(({ createdAt, id, name }) => ({
+          ids: [id],
+          name,
+          ...since("added", createdAt),
+        }));
+      }
+      case "plugin": {
+        const rows = await pluginNames(database, owner)
+          .where("plugins.deleting", "=", false)
+          .execute();
+        return rows.map(({ author, createdAt, id, name }) => ({
+          ids: [id],
+          name,
+          ...fromElsewhere(author),
+          ...since("added", createdAt),
+        }));
+      }
+      case "chat-account": {
+        const rows = await database
+          .selectFrom("channelAccounts")
+          .innerJoin("channelConnections", "channelConnections.id", "channelAccounts.connectionId")
+          .select([
+            "channelAccounts.id",
+            "connectionId",
+            "channelAccounts.displayName",
+            "channelAccounts.createdAt",
+          ])
+          .where("channelConnections.ownerUserId", "=", owner)
+          .execute();
+        return rows.map((row) => ({
+          ids: [row.id, row.connectionId],
+          name: row.displayName,
+          ...since("added", row.createdAt),
+        }));
+      }
+      default:
+        return [];
+    }
   }
 
   /**
@@ -994,7 +1405,7 @@ export class CommandRequestService {
     });
     if (!subject || !(await stillReaches(database, owner, subject, command))) return false;
     return (
-      !request.command?.alsoCovers ||
+      !request.command?.fromCall ||
       command.type !== "access.set" ||
       (await accessSubject(database, owner, accessChangeTarget(command.change)))?.rule.decision ===
         "ask"
@@ -1003,14 +1414,16 @@ export class CommandRequestService {
 
   /**
    * What the Home knows beside the proposed values, in its own words: what each id it can name
-   * names, and, for a connected agent's settings, what each changed value is now. A value itself
-   * is never copied: the card reads every value from the proposed command.
+   * names, and, for a connected agent's settings, what each changed value is now: of its access,
+   * where that is `inWords`, only what these can't say. A value itself is never copied: the card
+   * reads every value from the proposed command.
    */
   async #notes(
     command: HostApiCommand,
     stored: Readonly<Record<string, unknown>>,
     owner: UserId,
-    database: Kysely<DatabaseSchema> = this.#database,
+    inWords: boolean,
+    database: Kysely<DatabaseSchema>,
   ): Promise<CommandReviewNote[]> {
     // Within what the part holds (its bounds, checked before anything is looked up): a path the
     // part could not carry, or a note past its count, is left out, never failing the proposal.
@@ -1036,8 +1449,12 @@ export class CommandRequestService {
           if (proposed === undefined || canonicalJson(proposed) === canonicalJson(now[key]))
             continue;
           const path = commandPath([key]);
-          const current = commandReviewText(now[key]);
-          if (current.length > noteCurrentLimit || (!notes.has(path) && !room(path))) continue;
+          const current =
+            key === "grant" && now.grant && inWords
+              ? await grantBesideWords(now.grant, this.#cardNames(owner, database))
+              : commandReviewText(now[key]);
+          if (!current || current.length > noteCurrentLimit || (!notes.has(path) && !room(path)))
+            continue;
           notes.set(path, { ...notes.get(path), current });
         }
     }
@@ -1180,11 +1597,10 @@ export class CommandRequestService {
     database: Kysely<DatabaseSchema> = this.#database,
   ): Promise<string | null> {
     const id = resource.id;
-    const quoted = quotedName;
     if (id === null) return null;
     switch (resource.kind) {
       case "task":
-        return quoted(
+        return quotedName(
           (
             await database
               .selectFrom("threads")
@@ -1195,7 +1611,7 @@ export class CommandRequestService {
           )?.title,
         );
       case "connection":
-        return quoted(
+        return quotedName(
           (
             await database
               .selectFrom("agentConnections")
@@ -1206,7 +1622,7 @@ export class CommandRequestService {
           )?.label,
         );
       case "device":
-        return quoted(
+        return quotedName(
           (
             await database
               .selectFrom("devices")
@@ -1216,7 +1632,7 @@ export class CommandRequestService {
           )?.name,
         );
       case "browser-profile":
-        return quoted(
+        return quotedName(
           (
             await database
               .selectFrom("browserProfiles")
@@ -1226,20 +1642,15 @@ export class CommandRequestService {
               .executeTakeFirst()
           )?.name,
         );
-      case "plugin":
+      case "plugin": {
         // A plugin's name is its agent's words, marked as such.
-        return quoted(
-          (
-            await database
-              .selectFrom("plugins")
-              .select("name")
-              .where("id", "=", id)
-              .where("ownerId", "=", owner)
-              .executeTakeFirst()
-          )?.name,
-        );
+        const plugin = await pluginNames(database, owner)
+          .where("plugins.id", "=", id)
+          .executeTakeFirst();
+        return plugin ? thingName({ ids: [id], ...plugin, ...fromElsewhere(plugin.author) }) : null;
+      }
       case "automation":
-        return quoted(
+        return quotedName(
           (
             await database
               .selectFrom("triggers")
@@ -1251,7 +1662,7 @@ export class CommandRequestService {
         );
       case "engine":
         // An engine account belongs to its Home's work location; the rule admitted the caller on it.
-        return quoted(
+        return quotedName(
           (
             await database
               .selectFrom("harnessInstances")
@@ -1261,18 +1672,24 @@ export class CommandRequestService {
           )?.name,
         );
       case "chat-account":
-        return quoted(
+        return quotedName(
           (
             await database
               .selectFrom("channelAccounts")
               .innerJoin(
-                "integrationConnections",
-                "integrationConnections.id",
+                "channelConnections",
+                "channelConnections.id",
                 "channelAccounts.connectionId",
               )
               .select("channelAccounts.displayName")
-              .where("channelAccounts.connectionId", "=", id as never)
-              .where("integrationConnections.ownerUserId", "=", owner)
+              // A command names one by its account or by the connection it came with.
+              .where((eb) =>
+                eb.or([
+                  eb("channelAccounts.connectionId", "=", id as never),
+                  eb("channelAccounts.id", "=", id as never),
+                ]),
+              )
+              .where("channelConnections.ownerUserId", "=", owner)
               .executeTakeFirst()
           )?.displayName,
         );
@@ -1281,6 +1698,44 @@ export class CommandRequestService {
     }
   }
 }
+
+/** The person's plugins by name, with who wrote the version that is on. */
+const pluginNames = (database: Kysely<DatabaseSchema>, owner: UserId) =>
+  database
+    .selectFrom("plugins")
+    .leftJoin("pluginAgentSettings as settings", (join) =>
+      join
+        .onRef("settings.pluginId", "=", "plugins.id")
+        .onRef("settings.ownerUserId", "=", "plugins.ownerId"),
+    )
+    .select(["plugins.id", "plugins.name", "plugins.createdAt", "settings.author"])
+    .where("plugins.ownerId", "=", owner);
+
+/**
+ * What a title has of a–z and 0–9, without accents and in one case. It finds every title
+ * `foldedName` takes for the same, and more: two without any such letter are equal here. "C" keeps
+ * it so whatever this database's locale, since another may count vowel signs as letters.
+ */
+const foldedTitle = (column: "threads.title" | "named.title") =>
+  sql<string>`regexp_replace(translate(lower(normalize(${sql.ref(column)}, NFKD) collate "C"),
+    'ĐđŁłØøĦħŦŧ', 'ddlloohhtt'), '[^a-z0-9]+', '', 'g')`;
+
+/** Whether a change of what one holds only takes away, by the comparison that decides it. */
+const onlyTakes = (
+  before: Parameters<typeof agentConnectionWidened>[0],
+  after: Parameters<typeof agentConnectionWidened>[1],
+) =>
+  !agentConnectionWidened(before, after) &&
+  (agentGrantNarrowed(before.grant, after.grant) ||
+    !threadAccessModeAtMost(before.accessMode, after.accessMode));
+
+/** A rule that only allows one thing: the short question asks it whole. */
+const allowsOneThing = (change: AccessChange) =>
+  change.kind !== "device" &&
+  change.kind !== "apps" &&
+  change.rule === "allow" &&
+  !("tools" in change && change.tools) &&
+  !(change.kind === "files" && (change.folders ?? change.runTasks) !== undefined);
 
 /** What a part's notes may hold (`CommandRequestPartSchema`'s bounds). */
 const noteLimit = 200;
@@ -1295,6 +1750,7 @@ const idKinds: Readonly<Record<string, CommandResource["kind"]>> = {
   deviceId: "device",
   harnessInstanceId: "engine",
   machineId: "device",
+  pluginId: "plugin",
   profileId: "browser-profile",
   taskId: "task",
   threadId: "task",
@@ -1325,9 +1781,14 @@ export function commandPresentation(
   const lines = [
     `What changes: ${sentence}`,
     `${asker}.`,
-    `As proposed: ${JSON.stringify(part.command)}`.slice(0, 4_000),
+    ...(commandReviewRows(part.command, [], part.words?.paths).length
+      ? [`As proposed: ${JSON.stringify(part.command)}`.slice(0, 4_000)]
+      : []),
   ];
   if (part.gives) lines.push(part.gives);
+  lines.push(...(part.words?.lines ?? []));
+  const covers = alsoCoversWords(part.alsoCovers ?? []);
+  if (covers) lines.push(covers);
   if (part.agentReason)
     lines.push(
       `The agent's own reason (its words, not checked): ${outsideProse(part.agentReason).replace(/\n/gu, " ")}`,
@@ -1335,7 +1796,7 @@ export function commandPresentation(
   return {
     kind: "form",
     title: part.summary,
-    detail: lines.join("\n\n"),
+    detail: lines.join("\n\n").slice(0, requestTextMaxLength),
     detailFormat: "plain",
     fields: [
       {
@@ -1343,17 +1804,19 @@ export function commandPresentation(
         ...(part.secretPaths.length > 0 && !completedOnDevice(part)
           ? {
               prompt:
-                "It needs something only you type, so it is not approved here. Do it yourself on its own screen, then say so here, or decline.",
+                "It needs something only you type, so it is not allowed here. Do it yourself on its own screen, then say so here, or choose Not now.",
               choices: [
                 { label: "I did it myself", value: commandRequestAnswers.doneMyself },
-                { label: "Decline", value: commandRequestAnswers.decline },
+                { label: "Not now", value: commandRequestAnswers.decline },
               ],
             }
           : {
               prompt: completedOnDevice(part)
-                ? "Continue in Opensteer, or decline."
-                : "Approve runs it as you, exactly as shown. Decline tells the agent no.",
-              choices: [{ label: "Decline", value: commandRequestAnswers.decline }],
+                ? "Continue in Opensteer, or choose Not now."
+                : part.fromCall
+                  ? "Always allow saves this for next time. Not now tells the agent no."
+                  : "Allow runs it as you, exactly as shown. Not now tells the agent no.",
+              choices: [{ label: "Not now", value: commandRequestAnswers.decline }],
             }),
         // Fixed answers only: nothing typed here could reach the agent.
         custom: false,

@@ -12,7 +12,7 @@ final class IphoneLocationProviderTests: XCTestCase {
       ["maxAgeSeconds": .number(0.5)], ["maxAgeSeconds": .bool(true)], ["other": .null]]
     for args in invalidArguments {
       do { _ = try await provider.invoke(operation: "current_location", arguments: args, budget: .unlimited); XCTFail() }
-      catch { XCTAssertTrue(error is IphoneArgumentsError) }
+      catch { XCTAssertTrue(error is PluginArgumentsError) }
     }
     for permission in [IphonePermission.denied, .notDetermined, .restricted] {
       store.permission = permission

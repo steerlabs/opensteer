@@ -248,7 +248,8 @@ export interface HostSessionObservation {
   readonly attachmentKey: string;
   readonly deploymentId: string;
   readonly detail?: string;
-  readonly reason?: "client-too-old";
+  /** Which side is behind, when it is a version that keeps them apart. */
+  readonly reason?: HostVersionMismatchError["code"];
   readonly outcome: HostSessionOutcome;
 }
 
@@ -804,7 +805,7 @@ function observation(
   attachment: { readonly deploymentId: string; readonly key: string },
   outcome: HostSessionOutcome,
   detail?: string,
-  reason?: "client-too-old",
+  reason?: HostVersionMismatchError["code"],
 ): HostSessionObservation {
   return {
     attachmentKey: attachment.key,
@@ -886,10 +887,8 @@ function recoveryFailure(error: unknown): HostSessionRecoveryOutcome {
   return "unavailable";
 }
 
-function updateRequiredReason(error: unknown): "client-too-old" | undefined {
-  return error instanceof HostVersionMismatchError && error.code === "client-too-old"
-    ? "client-too-old"
-    : undefined;
+function updateRequiredReason(error: unknown): HostVersionMismatchError["code"] | undefined {
+  return error instanceof HostVersionMismatchError ? error.code : undefined;
 }
 
 function boundedRecoveryCooldown(value: number): number {

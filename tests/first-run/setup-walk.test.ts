@@ -17,6 +17,18 @@ const source = (file: string) => readFileSync(path.join(web, file), "utf8");
 /** Each setup step a Mac shows, its component, and how its move is drawn there. */
 const steps = [
   {
+    id: "permissions",
+    file: "devices/home-setup-step.tsx",
+    title: "What can agents use on this computer?",
+    draws: (move: string, text: string) => text.includes(`"${move}"`),
+  },
+  {
+    id: "permissions",
+    file: "first-run/computer-use-step.tsx",
+    title: "Allow Computer Use",
+    draws: (move: string, text: string) => text.includes(move),
+  },
+  {
     id: "ai",
     file: "first-run/setup-ai-step.tsx",
     title: "Which AI should your agents use?",
@@ -28,7 +40,7 @@ const steps = [
 
 describe("the first-run journey's walk through setup", () => {
   it("knows every step before Home, in a Mac's order", () => {
-    expect(setupSteps({ onThisComputer: true })).toEqual(["ai"]);
+    expect(setupSteps(true)).toEqual([...new Set(steps.map(({ id }) => id))]);
     expect(Object.keys(setupMoves)).toEqual(steps.map(({ title }) => title));
   });
 
@@ -48,7 +60,7 @@ describe("the first-run journey's walk through setup", () => {
   for (const step of steps)
     it(`waits for "${step.title}" and makes a move it draws`, () => {
       const text = source(step.file);
-      expect(text).toContain(`title="${step.title}"`);
+      expect(text).toMatch(new RegExp(`title ?= ?"${step.title.replace("?", "\\?")}"`, "u"));
       const move = setupMoves[step.title];
       expect(move).toBeDefined();
       expect(step.draws(move!, text), `"${step.title}" draws no "${move}"`).toBe(true);

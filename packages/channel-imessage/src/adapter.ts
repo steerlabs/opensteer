@@ -7,51 +7,40 @@ import {
   type ChannelAdapter,
   type ChannelConnectionIssue,
   type ChannelConnectionIssueKind,
+  type MacAppLaunch,
   type NormalizedChannelEvent,
 } from "@opensteer/channel-core";
 import type {
-  ComputerUseIMessagePollResult,
-  IMessageAccount,
+  IMessageParams,
   IMessagePosition,
+  IMessageResult,
   IMessageRow,
 } from "@opensteer/protocol";
 
-/** What the adapter needs of the Mac's Opensteer Apple Data helper. */
-export interface IMessageHelperPort {
-  account(): Promise<{
-    readonly account: IMessageAccount | null;
-    readonly end: IMessagePosition | null;
-  }>;
-  poll(params: {
-    readonly accountId: string;
-    readonly after: IMessagePosition;
-    readonly limit: number;
-    readonly owner: string;
-  }): Promise<ComputerUseIMessagePollResult>;
-  send(params: {
-    readonly accountId: string;
-    readonly key: string;
-    readonly owner: string;
-    readonly text: string;
-    readonly to: string;
-  }): Promise<{ readonly key: string; readonly sentAt: string }>;
+/** What the adapter needs of Opensteer Messages, the plugin's app on this Mac. */
+export interface IMessageAppPort {
+  /** Where to get the app if it is not on this Mac yet. */
+  use(app: MacAppLaunch | undefined): void;
+  account(): Promise<IMessageResult<"imessage/account">>;
+  poll(params: IMessageParams<"imessage/poll">): Promise<IMessageResult<"imessage/poll">>;
+  send(params: IMessageParams<"imessage/send">): Promise<IMessageResult<"imessage/send">>;
 }
 
-/** The helper's refusal, in the words the helper and every hop to it use. */
-export class IMessageHelperError extends Error {
+/** The app's refusal, in the words the app and every hop to it use. */
+export class IMessageAppError extends Error {
   readonly code:
     "busy" | "failed" | "outcome-unknown" | "delivery-unconfirmed" | "permission-required";
 
-  constructor(code: IMessageHelperError["code"], message: string) {
+  constructor(code: IMessageAppError["code"], message: string) {
     super(message);
-    this.name = "IMessageHelperError";
+    this.name = "IMessageAppError";
     this.code = code;
   }
 }
 
 /**
  * Where each channel is in its Mac's Messages history, kept by the Runner
- * beside its own identity: the helper keeps no position, so this is the
+ * beside its own identity: the app keeps no position, so this is the
  * channel's only memory of what it has already handed to the Host.
  */
 export interface IMessageCursorStore {
@@ -62,37 +51,38 @@ export interface IMessageCursorStore {
 const pageSize = 100;
 
 /**
- * iMessage through this Mac's Messages, read and sent by its helper.
+ * iMessage through this Mac's Messages, read and sent by Opensteer Messages.
  *
  * The transport polls: each poll asks for the rows after the cursor and
  * renews this channel's claim on the Apple account. The cursor moves past a
- * row only once the Host has recorded the text it held, or once the helper
+ * row only once the Host has recorded the text it held, or once the app
  * said it was not a text to answer, so a text the Host did not record is
  * asked for again and the Host's dedupe on the row's guid makes the repeat
  * harmless. A reply is sent under the delivery's id as its key, and the
- * helper sends a key once, so `reconcile` has nothing to look up: the send
+ * app sends a key once, so `reconcile` has nothing to look up: the send
  * that follows it is the lookup.
  */
 export function createIMessageAdapter(options: {
   readonly cursors: IMessageCursorStore;
-  readonly helper: IMessageHelperPort | null;
+  readonly messages: IMessageAppPort | null;
   readonly pollIntervalMs?: number;
 }): ChannelAdapter {
-  const { cursors, helper } = options;
+  const { cursors, messages } = options;
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
 
   return {
     manifest: imessageChannelProviderManifest,
 
     connection: {
-      async inspect() {
-        if (!helper)
+      async inspect({ app }) {
+        if (!messages)
           return notReady(issue("imessage.desktop_missing", "configuration", desktopMissing));
         let found;
         try {
-          found = await helper.account();
+          messages.use(app);
+          found = await messages.account();
         } catch (error) {
-          return notReady(helperIssue(error));
+          return notReady(appIssue(error));
         }
         if (!found.account)
           return notReady(issue("imessage.signed_out", "configuration", signedOut));
@@ -113,20 +103,22 @@ export function createIMessageAdapter(options: {
       },
 
       async run(input) {
-        if (!helper) throw stop(issue("imessage.desktop_missing", "configuration", desktopMissing));
+        if (!messages)
+          throw stop(issue("imessage.desktop_missing", "configuration", desktopMissing));
+        messages.use(input.app);
         let cursor = await startingCursor(cursors, input.accountId, input.initialCursor);
         let ready = false;
         while (!input.signal.aborted) {
-          let polled: ComputerUseIMessagePollResult;
+          let polled: IMessageResult<"imessage/poll">;
           try {
-            polled = await helper.poll({
+            polled = await messages.poll({
               accountId: input.expectedAccountExternalId,
               after: cursor,
               limit: pageSize,
               owner: input.accountId,
             });
           } catch (error) {
-            if (error instanceof IMessageHelperError && error.code === "permission-required") {
+            if (error instanceof IMessageAppError && error.code === "permission-required") {
               throw waitFor(issue("imessage.permission", "permissions", error.message));
             }
             throw error;
@@ -157,13 +149,13 @@ export function createIMessageAdapter(options: {
 
     outbound: {
       async send(input) {
-        if (!helper) throw new ChannelDeliveryError(desktopMissing, "retryable");
+        if (!messages) throw new ChannelDeliveryError(desktopMissing, "retryable");
         const text = input.delivery.content
           .map((part) => (part.type === "text" ? part.text : ""))
           .join("\n\n")
           .trim();
         try {
-          const receipt = await helper.send({
+          const receipt = await messages.send({
             accountId: input.lease.externalAccountId,
             key: input.delivery.id,
             owner: input.lease.accountId,
@@ -172,15 +164,15 @@ export function createIMessageAdapter(options: {
           });
           return { receipt: { key: receipt.key, sentAt: receipt.sentAt } };
         } catch (error) {
-          if (error instanceof IMessageHelperError) {
+          if (error instanceof IMessageAppError) {
             throw new ChannelDeliveryError(
               error.message,
-              // A send that may have happened is unknown: the helper's own record of
+              // A send that may have happened is unknown: the app's own record of
               // an unconfirmed attempt (`delivery-unconfirmed`, which it never repeats)
               // and a lost answer (`outcome-unknown`) alike, so Disconnect shows it
               // and nothing sends it again. `failed`, `busy` and
               // `permission-required` are said only before Messages was asked, or
-              // when it refused, and the helper keeps the key otherwise.
+              // when it refused, and the app keeps the key otherwise.
               error.code === "delivery-unconfirmed" || error.code === "outcome-unknown"
                 ? "unknown"
                 : "retryable",
@@ -286,7 +278,7 @@ async function startingCursor(
  * it on the Mac; a rebuilt history is not, because no fix brings the place
  * back.
  */
-function pollRefusal(polled: ComputerUseIMessagePollResult): ChannelConnectionError | null {
+function pollRefusal(polled: IMessageResult<"imessage/poll">): ChannelConnectionError | null {
   if (polled.claim === "busy") {
     return waitFor(
       issue(
@@ -336,8 +328,8 @@ export function decodeCursor(cursor: string): IMessagePosition | null {
   return { guid: guid.length > 0 ? guid : null, rowId };
 }
 
-function helperIssue(error: unknown): ChannelConnectionIssue {
-  if (error instanceof IMessageHelperError && error.code === "permission-required") {
+function appIssue(error: unknown): ChannelConnectionIssue {
+  if (error instanceof IMessageAppError && error.code === "permission-required") {
     return issue("imessage.permission", "permissions", error.message);
   }
   return issue(

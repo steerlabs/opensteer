@@ -17,7 +17,6 @@ import { projectMachines } from "../runtime/machines.js";
 import {
   apps,
   createWorld,
-  inventorySource,
   json,
   mac,
   observeMacWindow,
@@ -128,14 +127,10 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       const run = await world.startRun("Find calendar");
       const gateway = await world.gateway(run);
       await grantedPhone(world, gateway, "read-write");
-      const connection = await world.phoneConnection();
-      const grant = (await world.persistence.listGrants({ ownerUserId: world.owner.userId })).find(
-        (entry) => entry.connectionId === connection.id,
-      )!;
-      await world.platform.devices.revokeGrant({
-        grantId: grant.id,
-        ownerUserId: world.owner.userId,
-        requestId: "incident-revoke",
+      await world.setRule({
+        kind: "screen",
+        deviceId: DeviceIdSchema.parse(phoneId),
+        rule: "ask",
       });
       const row = (await phoneRow(gateway)).phones[0]!;
       expect(row).toMatchObject({
@@ -556,64 +551,28 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     const run = await world.startRun("Discover computers");
     const gateway = await world.gateway(run);
     const inventory = vi.spyOn(world.computerUse, "eligibleInventory");
-    // The inventory's one read of each device's policy, with its switches (deviceComputerUseFacts
-    // since the Mac-app listing took its Apps switch from it).
-    const policy = vi.spyOn(world.persistence, "deviceComputerUseFacts");
     await gateway.call("computer_apps", {});
     expect(inventory).toHaveBeenCalledTimes(1);
-    expect(policy).toHaveBeenCalledTimes(1);
-    expect(policy).toHaveBeenCalledWith({
-      deviceId: DeviceIdSchema.parse(world.macId),
-      ownerUserId: world.owner.userId,
-    });
     inventory.mockClear();
-    policy.mockClear();
     const invalidApp = await gateway.call("access_request", {
       ask: { kind: "app", computerId: world.phoneId!, app: "Messages", access: "read" },
       reason: "List messages",
     });
     expect(invalidApp.isError).toBe(true);
     expect(inventory).toHaveBeenCalledTimes(1);
-    expect(policy).toHaveBeenCalledTimes(1);
-    expect(policy).toHaveBeenCalledWith({
-      deviceId: DeviceIdSchema.parse(world.macId),
-      ownerUserId: world.owner.userId,
-    });
     inventory.mockClear();
-    policy.mockClear();
     const invalidPhone = await gateway.call("access_request", {
       ask: { kind: "phone", computerId: world.macId, access: "read" },
       reason: "See the screen",
     });
     expect(invalidPhone.isError).toBe(true);
     expect(inventory).toHaveBeenCalledTimes(1);
-    expect(policy).toHaveBeenCalledTimes(1);
-    expect(policy).toHaveBeenCalledWith({
-      deviceId: DeviceIdSchema.parse(world.macId),
-      ownerUserId: world.owner.userId,
-    });
     await world.close();
   });
 
-  it.each([
-    [
-      "unavailable",
-      "unavailable: tell the person it is not taking agent work (it may be paused)",
-      "Pixel 8 is paused on the phone. The person can resume it there.",
-    ],
-    [
-      "permission-required",
-      "permission-required: ask the person to enable its Opensteer accessibility service in phone settings",
-      "Pixel 8 needs its Opensteer accessibility service turned back on in the phone's settings.",
-    ],
-    [
-      "offline",
-      "state offline: wait for it to return",
-      "Pixel 8 is offline. It will work again when it is back.",
-    ],
-  ] as const)(
+  it.each(["unavailable", "permission-required", "offline"] as const)(
     "shows %s phone readiness through the gateway",
-    async (state, _sentence, readiness) => {
+    async (state) => {
       const world = await createWorld(database, { phone: true });
       const { fakePhone } = phoneOf(world);
       const run = await world.startRun("Readiness");
@@ -635,24 +594,6 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
                 : "paused",
         },
       });
-      const entries = await world.platform.listDiscoveryInventory({
-        ownerUserId: world.owner.userId,
-        threadId: run.threadId,
-      });
-      const entry = entries.find(
-        (entry) => entry.installation.provenance.definitionId === "android-phone",
-      );
-      expect(entry?.readiness.servers[0]).toMatchObject({
-        code: "INTEGRATION_UNAVAILABLE",
-        detail: readiness,
-      });
-      expect(
-        entry?.readiness.tools.every(
-          (tool) =>
-            tool.readiness.code === "INTEGRATION_UNAVAILABLE" &&
-            tool.readiness.detail === readiness,
-        ),
-      ).toBe(true);
       expect((await phoneRow(gateway)).phones[0]).not.toHaveProperty("toolRefs");
       expect(fakePhone.received("observe")).toBe(0);
       await world.close();
@@ -764,17 +705,13 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       }),
     );
     expect(pending).toMatchObject({ kind: "person.question", replayed: false, status: "pending" });
-    expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual([]);
+    const screenRules = () =>
+      database.selectFrom("deviceRules").select("rule").where("thing", "=", "screen").execute();
+    expect(await screenRules()).toEqual([]);
     expect((await world.requestById(pending.requestId)).command).toMatchObject({
       command: { change: { kind: "screen", deviceId: phoneId, rule: "allow" } },
       agentReason: "Text the driver the gate code.",
     });
-    expect(fakePhone.lists).toEqual([]);
-    expect(
-      (await world.connections.listConnections(world.owner.userId)).filter(
-        ({ definitionId }) => definitionId === "android-phone",
-      ),
-    ).toEqual([]);
     expect((await phoneRow(a)).phones[0]).toMatchObject({
       blocked: { code: "access_required", message: expect.stringContaining("asks first") },
     });
@@ -793,15 +730,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       definitionId: "android-phone",
     });
     expect(granted).not.toHaveProperty("toolRefs");
-    expect(await continuationMessage(fulfilled, inventorySource(world.platform))).toContain(
-      "access.set",
-    );
-    const [row] = await world.platform.listCallableTools({
-      ownerUserId: world.owner.userId,
-      threadId: runA.threadId,
-    });
-    if (!row) throw new Error("Missing callable authority row");
-
+    expect(continuationMessage(fulfilled)).toContain("access.set");
     // 4. Observe: the header a client titles the step with, the phone's
     // state line by line, then the tree.
     const observed = await phoneCode(a, "await p.observe()");
@@ -861,8 +790,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
         assertPagesUsable: async () => undefined,
       },
       computerUse: world.computerUse,
-      connections: world.connections,
-      integrations: world.platform,
+      devices: world.platform.devices,
       store: new OpensteerStore(database),
     }).assertUsable({
       ownerId: world.owner.userId,
@@ -993,7 +921,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     })();
     await phoneCode(other, "await p.observe()");
     const [session] = world.computerUse.sessionsForRunner(phoneId);
-    await world.platform.devices.computerAppApprovals.stopComputerUseSession({
+    await world.platform.devices.appResolver.stopComputerUseSession({
       actorUserId: world.owner.userId,
       sessionId: session!.sessionId,
     });
@@ -1005,8 +933,8 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     await world.close();
   });
 
-  it.each(["revoking the grant", "lowering the access", "turning the phone off"] as const)(
-    "ends the live session on %s",
+  it.each(["Ask first", "See only", "Don't allow", "No access"] as const)(
+    "ends the live session when the person chooses %s",
     async (change) => {
       const world = await createWorld(database, { phone: true });
       const { fakePhone, phoneId } = phoneOf(world);
@@ -1015,42 +943,14 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       await grantedPhone(world, gateway, "read-write");
       await phoneCode(gateway, "await p.observe()");
       expect(world.computerUse.sessionsForRunner(phoneId)).toHaveLength(1);
-      const connection = await world.phoneConnection();
-
-      switch (change) {
-        case "revoking the grant": {
-          const grant = (
-            await world.persistence.listGrants({
-              ownerUserId: world.owner.userId,
-            })
-          ).find(({ connectionId }) => connectionId === connection.id);
-          await world.platform.devices.revokeGrant({
-            grantId: grant!.id,
-            ownerUserId: world.owner.userId,
-            requestId: "revoke-phone-grant",
-          });
-          break;
-        }
-        case "lowering the access":
-          await world.platform.devices.computerAppApprovals.setComputerConnection({
-            access: "read",
-            actorUserId: world.owner.userId,
-            app: null,
-            definitionId: "android-phone",
-
-            kind: "app",
-            requestId: "lower-phone",
-            deviceId: DeviceIdSchema.parse(phoneId),
-          });
-          break;
-        case "turning the phone off":
-          await world.platform.devices.computerAppApprovals.disconnectComputerConnection({
-            connectionId: connection.id,
-            ownerUserId: world.owner.userId,
-            requestId: "phone-off",
-          });
-          break;
-      }
+      const deviceId = DeviceIdSchema.parse(phoneId);
+      await world.setRule(
+        change === "No access"
+          ? { kind: "device", deviceId, access: "none" }
+          : change === "See only"
+            ? { kind: "screen", deviceId, rule: "allow", tools: { kind: "readOnly" } }
+            : { kind: "screen", deviceId, rule: change === "Ask first" ? "ask" : "refuse" },
+      );
 
       expect(world.computerUse.sessionsForRunner(phoneId)).toEqual([]);
       await fakePhone.reached("close");
@@ -1061,28 +961,11 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
 
   it("refuses an act once the phone may only be looked at, and still lets the task let go", async () => {
     const world = await createWorld(database, { phone: true });
-    const { fakePhone, phoneId } = phoneOf(world);
+    const { fakePhone } = phoneOf(world);
     const run = await world.startRun("Text the driver");
     const gateway = await world.gateway(run);
     await grantedPhone(world, gateway, "read-write");
-    const actRow = (
-      await world.platform.listCallableTools({
-        ownerUserId: world.owner.userId,
-
-        threadId: run.threadId,
-      })
-    ).find((row) => row.tool.name === "act");
-    if (!actRow) throw new Error("Missing internal act authority");
-    await world.platform.devices.computerAppApprovals.setComputerConnection({
-      access: "read",
-      actorUserId: world.owner.userId,
-      app: null,
-      definitionId: "android-phone",
-
-      kind: "app",
-      requestId: "lower-phone",
-      deviceId: DeviceIdSchema.parse(phoneId),
-    });
+    await world.allowPhone("read");
 
     const lowered = (await phoneRow(gateway)).phones[0]!;
     expect(lowered).toMatchObject({ access: "read" });
@@ -1176,43 +1059,6 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     );
     fakePhone.detach();
     expect(json(await ask(phoneId))).toMatchObject({ kind: "person.question", status: "pending" });
-    expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual([]);
-    await world.close();
-  });
-
-  it("lets the owner turn phone access on, widen and lower it from any client, while automatic approval stays Mac-only", async () => {
-    const world = await createWorld(database, { phone: true });
-    const { fakePhone, phoneId } = phoneOf(world);
-    const set = (access: "read" | "read-write") =>
-      world.platform.devices.computerAppApprovals.setComputerConnection({
-        access,
-        actorUserId: world.owner.userId,
-        app: null,
-        definitionId: "android-phone",
-
-        kind: "app",
-        requestId: `owner-phone-${access}`,
-        deviceId: DeviceIdSchema.parse(phoneId),
-      });
-    await set("read");
-    expect(await world.phoneConnection()).toMatchObject({
-      computer: { access: "read", app: null, deviceId: phoneId },
-    });
-    await set("read-write");
-    expect(await world.phoneConnection()).toMatchObject({ computer: { access: "read-write" } });
-    await set("read");
-    expect(await world.phoneConnection()).toMatchObject({ computer: { access: "read" } });
-    expect(fakePhone.lists).toEqual([]);
-    await expect(
-      world.platform.devices.computerAppApprovals.requestComputerAppSetup({
-        actorUserId: world.owner.userId,
-        appApproval: "automatic",
-        kind: "policy",
-        deviceId: DeviceIdSchema.parse(phoneId),
-      }),
-    ).rejects.toThrow(
-      "Automatic approval is only for apps on a Mac. The owner allows phone access from any Opensteer app.",
-    );
     await world.close();
   });
 });

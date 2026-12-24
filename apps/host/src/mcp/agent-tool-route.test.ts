@@ -1,3 +1,4 @@
+import { macAppTarget } from "./device-things.test-support.js";
 import Fastify from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -338,12 +339,7 @@ it.each([
   "refuses %s replay once the grant withdraws %s, returning nothing it produced",
   async (stage, withdrawn) => {
     const app = (bundleId: string) =>
-      ({
-        kind: "computer-app",
-        approvalId: `con_${crypto.randomUUID()}`,
-        deviceId: createId("device"),
-        app: { kind: "mac-app", bundleId, teamId: null },
-      }) as const;
+      ({ ...macAppTarget(createId("device"), bundleId), access: "read-write" }) as const;
     const mail = app("com.apple.mail"),
       notes = app("com.apple.notes");
     const f = fixture({ scope: "selected", tasks: true, resources: [mail, notes] });

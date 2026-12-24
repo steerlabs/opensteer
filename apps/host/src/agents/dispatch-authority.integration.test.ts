@@ -1,4 +1,10 @@
-import { createId, OpensteerError, type AgentGrant, type ThreadAccessMode } from "@opensteer/core";
+import {
+  everythingAgentGrant,
+  createId,
+  OpensteerError,
+  type AgentGrant,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import {
   AgentConnectionStore,
   createDatabase,
@@ -129,7 +135,11 @@ describeStore("a connected agent's authority at the send", (it) => {
       const f = await storeFixture.startRunFixture(`steer-after-${change}-${boundary}`);
       const { database, store } = storeFixture;
       const url = await serveMcp(storeFixture);
-      const agent = await connection(store, url, { userId: f.userId, accessMode: "full-access" });
+      const agent = await connection(store, url, {
+        userId: f.userId,
+        accessMode: "full-access",
+        grant: everythingAgentGrant,
+      });
       const task = await createTask(agent, f, "steer-after-revoke");
       const run = await queuedRun(storeFixture, task);
       await startPersonalQueuedRunFixture(store, run.id);
@@ -215,6 +225,7 @@ describeStore("a connected agent's authority at the send", (it) => {
     const agent = await connection(store, await serveMcp(storeFixture), {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const task = await createTask(agent, f, "trigger-retry-ack");
     const triggers = new TriggerStore(database);
@@ -325,7 +336,7 @@ describeStore("a connected agent's authority at the send", (it) => {
       await sql`update channel_accounts set status = 'connected' where id = ${configured.account.id}`.execute(
         other,
       );
-      await sql`update integration_connections set status = 'connected' where id = ${configured.connection.id}`.execute(
+      await sql`update channel_connections set status = 'connected' where id = ${configured.connection.id}`.execute(
         other,
       );
     };
@@ -568,7 +579,7 @@ describeStore("a connected agent's authority at the send", (it) => {
         .where("id", "=", fixture.thread.id)
         .execute();
       const { externalTenantId: tenant } = await database
-        .selectFrom("integrationConnections")
+        .selectFrom("channelConnections")
         .select("externalTenantId")
         .where("id", "=", configured.connection.id)
         .executeTakeFirstOrThrow();
@@ -1743,7 +1754,11 @@ describeStore("a connected agent's authority at the send", (it) => {
     const f = await storeFixture.startRunFixture("revoke-before-handoff");
     const { database, store } = storeFixture;
     const url = await serveMcp(storeFixture);
-    const agent = await connection(store, url, { userId: f.userId, accessMode: "full-access" });
+    const agent = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: everythingAgentGrant,
+    });
     const task = await createTask(agent, f, "revoke-before-handoff");
     const run = await queuedRun(storeFixture, task);
     const command = await database
@@ -1813,6 +1828,7 @@ describeStore("a connected agent's authority at the send", (it) => {
     const agent = await connection(store, await serveMcp(storeFixture), {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const task = await createTask(agent, f, "handoff-before-revoke");
     const run = await queuedRun(storeFixture, task);
@@ -2011,6 +2027,7 @@ describeStore("a connected agent's authority at the send", (it) => {
     const agent = await connection(store, url, {
       userId: runningAgent.userId,
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
     });
     await database
       .updateTable("threads")

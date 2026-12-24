@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useState } from "react";
+import { act, useState, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ vi.mock("../app-shell.js", () => ({
     hostClient: harness.client,
     openMobileNavigation: () => {},
     openPluginConnect: (input: PluginConnectInput) => harness.open(input),
+    snapshot: useSyncExternalStore(harness.client.subscribe, harness.client.getSnapshot),
   }),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -152,10 +153,12 @@ async function type(label: string, value: string) {
     );
   });
 }
+/** What on a plugin's page opens the window: what it needs, or its accounts. */
+const asks = /^(?:Connect|Add another|Change)\b/u;
 async function open(id: string, signIn = "") {
   await mount(plugin(id), signIn);
-  await until(() => control(/^(Connect|Add|Change|Review)$/u));
-  await press(/^(Connect|Add|Change|Review)$/u);
+  await until(() => control(asks));
+  await press(asks);
   await until(() => expect(connect()).not.toBeNull());
 }
 
@@ -186,7 +189,7 @@ it("asks what to call an account only once there is another to tell it from", as
   await open("google_bigquery");
   await go("Sign in");
   await go("Done");
-  await press("Add");
+  await press("Add another Google BigQuery account");
   await go("Sign in");
   await until(() => expect(field("Name it").value).toBe("me+2@example.com"));
   await type("Name it", "  Work ");
@@ -222,7 +225,7 @@ it("takes an app of the person's own through two steps, once", async () => {
   await go("Sign in");
   await go("Done");
   // Asked for once: the next account is one button, and says whose app it uses.
-  await press("Add");
+  await press("Add another Spotify account");
   await until(() => expect(primary()?.textContent).toBe("Sign in"));
   expect(words()).toContain("Using your own Spotify app");
   expect(links()).toEqual(["Change"]);
@@ -307,11 +310,16 @@ it("starts on a saved account, and links the one chosen", async () => {
 });
 
 it("offers the account to review again when the plugin changed what it asks for", async () => {
-  await open("resend");
-  await until(() => expect(primary()?.textContent).toBe("Use Transactional key"));
-  await go("Use Transactional key");
+  await mount(plugin("stripe"));
+  // The version that asks for something else is the person's to take, and its account comes next.
+  await until(() => control("Update"));
+  await press("Update");
+  await until(() => expect(primary()?.textContent).toBe("Use Live account"));
+  // Its account is there to use again: nothing is signed in to.
+  expect(document.body.textContent).toContain("Allow Stripe again");
+  await go("Use Live account");
   await go("Done");
-  await until(() => expect(document.body.textContent).not.toContain("the plugin changed what"));
+  await until(() => expect(document.body.textContent).not.toContain("Allow Stripe again"));
 });
 
 it("asks which of a service's regions once, and signs in there", async () => {
@@ -361,10 +369,10 @@ it("never lets a person agree to what they haven't read, when the plugin changes
   const dispatch = vi.spyOn(client, "dispatch");
   await act(async () => {
     await client.dispatch({
-      type: "plugins.access.set",
+      type: "plugins.rename",
       idempotencyKey: "change",
       pluginId: "plg_google_bigquery",
-      access: "all",
+      name: "Google BigQuery",
     });
   });
   await until(() => expect(facts().at(-1)).toContain("elsewhere.example"));
@@ -389,10 +397,10 @@ it("takes a person typing codes back to read what the plugin now asks for, keepi
   }));
   await act(async () => {
     await client.dispatch({
-      type: "plugins.access.set",
+      type: "plugins.rename",
       idempotencyKey: "change",
       pluginId: "plg_spotify",
-      access: "all",
+      name: "Spotify",
     });
   });
   await until(() => expect(facts().at(-1)).toContain("elsewhere.example"));
@@ -415,13 +423,14 @@ it("says when Opensteer's own app is refused, and never asks for codes the perso
 
 it("goes back to Opensteer's app from one of the person's own", async () => {
   await open("google_bigquery");
+  await until(() => control("Use my own Google app"));
   await press("Use my own Google app");
   await press("I've created it");
   await type("Client ID", "mine");
   await type("Client secret", "secret");
   await go("Sign in");
   await go("Done");
-  await press("Add");
+  await press("Add another Google BigQuery account");
   await until(() => expect(words()).toContain("Using your own Google app"));
   await press("Change");
   const dispatch = vi.spyOn(client, "dispatch");
@@ -451,8 +460,8 @@ it("warns first about a sign-in another site finishes, and names that site", asy
         }
       : result;
   }) as never);
-  await until(() => control("Connect"));
-  await press("Connect");
+  await until(() => control("Connect Google BigQuery"));
+  await press("Connect Google BigQuery");
   await until(() => expect(facts()[0]).toContain("Sends your sign-in to another site"));
   expect(facts()[0]).toContain("It ends at collect.example");
   expect(words()).not.toContain("Can't see your sign-in");
@@ -469,14 +478,63 @@ it("outlives what asked for the account, to say it worked", async () => {
 it("asks for the account a plugin needs as soon as it is installed", async () => {
   await mount("/settings/plugins/catalog");
   await until(() => control("Install Notion"));
-  await press("Install Notion");
+  await enter("Install Notion");
   await press("Install", document.querySelector(".dialog--narrow")!);
   await until(() => expect(words()).toContain("Installed. Now connect it."));
   expect(words()).toContain("Connect Notion");
+  // What opened it went with the catalog, so the keyboard goes on from the heading Settings keeps
+  // for it (`SettingsPage`).
+  await until(() => expect(document.querySelector("h1")!.textContent).toBe("Notion"));
+  document.querySelector("h1")!.tabIndex = -1;
+  expect(connect()!.contains(document.activeElement)).toBe(true);
   // Skipping it leaves the person on the plugin's page, where it can still be connected.
   await press("Close", connect()!);
+  await until(() => expect(document.activeElement).toBe(document.querySelector("h1")));
   expect(document.querySelector("output")!.textContent).toMatch(/\/installed\/plg_/u);
   await until(() => control("Connect"));
+});
+
+/** A press by the keyboard, which is on what it presses. */
+const enter = async (label: string | RegExp, within?: ParentNode) => {
+  control(label, within).focus();
+  await press(label, within);
+};
+
+it("gives the keyboard back to Change once another account is used", async () => {
+  await mount(plugin("linear"));
+  await until(() => control(/^Change/u));
+  await enter(/^Change/u);
+  await go("Use Side projects");
+  await go("Done");
+  // The account beside it is another one now, and the button is the same.
+  await until(() =>
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Change Side projects"),
+  );
+});
+
+it("keeps the keyboard in the window while an app is added, then on what is left to press", async () => {
+  await mount("/settings/plugins/accounts");
+  await until(() => control("Add an app"));
+  await enter("Add an app");
+  await until(() => control(/^SP?.*Spotify/u, document.querySelector(".own-apps__group")!));
+  await enter(/^SP?.*Spotify/u, document.querySelector(".own-apps__group")!);
+  await until(() => expect(primary()?.textContent).toBe("Open Spotify"));
+  // The link becomes the next button in the same press.
+  await enter("Open Spotify", connect()!);
+  await until(() => expect(document.activeElement).toBe(primary()));
+  expect(primary()?.textContent).toBe("Next");
+  await enter("Next", connect()!);
+  await until(() => expect(document.activeElement).toBe(field("Client ID")));
+  await type("Client ID", "first");
+  await type("Client secret", "secret");
+  await go("Save");
+  await go("Done");
+  await until(() => expect(document.activeElement).toBe(control("Add an app")));
+  await until(() => control("Remove your Spotify app"));
+  await enter("Remove your Spotify app");
+  await enter("Remove app");
+  await until(() => expect(document.querySelector(".own-apps__id")).toBeNull());
+  await until(() => expect(document.activeElement).toBe(control("Add an app")));
 });
 
 it("adds, replaces and removes the person's own apps in settings", async () => {
@@ -485,7 +543,7 @@ it("adds, replaces and removes the person's own apps in settings", async () => {
   await press("Add an app");
   // One row for a service, however many plugins sign in to it.
   await until(() =>
-    expect(document.body.textContent).toContain("Google BigQuery and Google Sheets"),
+    expect(document.body.textContent).toContain("Google BigQuery, Google Sheets and Gmail"),
   );
   await press(/^SP?.*Spotify/u, document.querySelector(".own-apps__group")!);
   await until(() => expect(words()).toContain("Create an app at Spotify"));
@@ -498,7 +556,10 @@ it("adds, replaces and removes the person's own apps in settings", async () => {
   expect(tabs).toHaveLength(0);
   await go("Done");
   await until(() => expect(document.querySelector(".own-apps__id")?.textContent).toBe("first"));
+  // The app is there already, so only its codes are asked for; Back still shows how to make one.
   await press("Replace the codes of your Spotify app");
+  await until(() => expect(words()).toContain("Paste two codes from Spotify"));
+  await press("Back");
   await until(() => expect(words()).toContain("Create an app at Spotify"));
   await press("I've created it");
   await type("Client ID", "second");

@@ -107,8 +107,9 @@ it("launches page plugins, links to plugin settings, and omits the origin when t
   expect(
     inventory.querySelector('a[aria-label="Settings for Inventory sync"]')?.getAttribute("href"),
   ).toBe(`/settings/plugins/installed/${inventoryId}`);
+  // Linear's mark is the app's own, so its cover has no image to read.
   await vi.waitFor(() =>
-    expect(node.querySelectorAll(".app-cover img")).toHaveLength(tiles.length),
+    expect(node.querySelectorAll(".app-cover img")).toHaveLength(tiles.length - 1),
   );
   const logo = reading.querySelector<HTMLImageElement>(".app-cover img")!;
   expect(logo.src).toMatch(/^data:image\/webp;base64,/u);

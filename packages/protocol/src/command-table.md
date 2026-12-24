@@ -82,12 +82,12 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.authentication.browse` | sign-in opened as a tab | secret | nf | nf | nf | nf | Only the sign-in client can open a live challenge. Agents use harness.authentication.begin. |
 | `harness.authentication.logout` | engine sign-in | narrow | now | ask | now | nf | ambient CLI rule stays (`server.ts:2313`) |
 
-## Devices (18)
+## Devices (19)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `access.set` | one rule for what agents may use ← `change` (a device, its apps, its files, one app, a phone's screen, or a plugin on a device or account) vs stored | narrow / approve | ask | ask | ask | ask | the store compares both under the row lock |
-| `machine.access.update` | device switches ← `deviceId`\|`runnerId`, `policy` vs stored; all down/equal narrow / any up approve | narrow / approve | ask | ask | ask | nf | `server.ts:2339`; store already computes `changed` (`packages/database/src/machine-store.ts:396-400`) |
+| `access.set` | one rule for what agents may use ← `change` (a device, its apps, its files, one app, a phone's screen, photos, location, calendar, contacts or reminders, or a plugin on a computer or account) vs stored | narrow / approve | ask | ask | ask | ask | the store compares both under the row lock |
+| `machine.keepAwake.set` | whether a Mac stays awake while plugged in ← `deviceId`,`on` | preference | now | ask | now | nf | gives agents nothing they could not use while it is awake |
 | `machine.rename` | device ← `machineId` | preference | now | ask | now | nf | `admin-svc:545`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.revoke` | device ← `machineId` (deletes its profiles) | destroy | ask | ask | ask | nf | `admin-svc:532`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `machine.access.session.stop` | a device shell session ← `sessionId` | narrow | now | ask | now | nf | `admin-svc:577`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
@@ -102,24 +102,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `runner.enrollment.createLocal` | a new device; returns a one-use token | widen-other + secret | nf | nf | nf | nf | The new device must consume its own one-use enrollment material. |
 | `runner.enrollment.createPhone` | a new phone; returns token and pairing | widen-other + secret | nf | nf | nf | nf | The phone must consume its own one-use enrollment material. |
 | `runner.enrollment.retire` | a pending enrollment ← `enrollmentId` | narrow | now | ask | now | nf | `server.ts:2495` |
+| `computer.session.stop` | a computer-use session ← `sessionId` | narrow | now | ask | now | now | the person's app ends a session from its live view (AD10: was the RPC `computer.session.stop`); `computerUse.stop` unchanged |
 | `device.exit.enable` | a paired desktop | identity | ask | ask | ask | nf | The person approves the exit change |
 | `device.exit.disable` | a paired desktop | identity | nf | nf | nf | nf | Owner only |
-
-## Device apps, approvals, local servers (11)
-
-| Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `integration.computer.setup.request` | an app approval to set up ← `input.runnerId`, app | approve | ask | ask | ask | ask | today's `access_request` (kind `app`) is this ask (`h/devices.ts:180`) |
-| `integration.computer.setup.respond` | a setup Request ← `setupRequestId`; allow approve (+secrets) / decline narrow | approve / narrow | ask | ask | ask | ask | allow face points at the same Request; re-authenticates the session (`dev-routes:274-283`) |
-| `integration.computer.setup.set` | an approval's settings ← `input.connectionId` | approve | ask | ask | ask | ask |  |
-| `integration.computer.setup.cancel` | a pending setup ← `requestId` | narrow | now | ask | now | now |  |
-| `integration.computer.session.stop` | a computer-use session ← `sessionId` | narrow | now | ask | now | now | the person's app ends a session from its live view (AD10: was the RPC `integration.computer.session.stop`); `computerUse.stop` unchanged |
-| `integration.computer.policy.set` | a device's computer-use approval policy (`appApproval:"ask"` only) | narrow | now | ask | now | nf |  |
-| `integration.computer.app.block` | a Mac app approval ← `connectionId` | narrow | now | ask | now | now | store takes an identity already |
-| `integration.grant.create` | which installation may use a device-data account ← `input.connectionId`,`installationId` | approve | ask | ask | ask | ask | today's `access_request` (kind `data-app`) |
-| `integration.grant.revoke` | same ← `grantId` | narrow | now | ask | now | now | `dev-admin:42` takes an identity; only the tool whitelist (`h/administration.ts:43-53`) blocks it |
-| `integration.disconnect` | a device-app connection ← `connectionId` | narrow | now | ask | now | now | `dev-admin:50` |
-| `settings.plugin.enabled.set` | a plugin target ← `target`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask | store takes an identity; handler does not pass it (`server.ts:1746`) |
 
 ## Remote access, account link, sign-ins (14)
 
@@ -154,7 +139,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (37)
+## Plugins (38)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -174,9 +159,10 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.hosted.cancel` | same | narrow | now | ask | now | now | `app-service.ts` `cancelHosted`: cancels the plugin's publish in flight by its exact operation ID, fencing it if it has not arrived |
 | `plugins.hosted.remove` | same | destroy | now | ask | now | ask | `app-service.ts` `removeHosted`: ends any publish in flight and destroys the plugin's cloud copy, its persistent volume and its share links |
 | `plugins.install` | a plugin ← `source` | widen-self | now | ask | now | ask | An install creates a plugin in the installer's lineage, like a new publication. A selected grant asks because the new plugin is outside the grant. |
+| `plugins.update` | a plugin from the catalog ← `pluginId` | widen-self | now | ask | now | now | Takes the catalog's newest release over a changed version or one held for a sign-in. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11). |
 | `plugins.version.activate` | a plugin version ← `pluginId`,`version` | widen-self | now | ask | now | now | Changes the active version of an existing plugin. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11). |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; only Home-wide callers can replace the reviewed account selection | narrow / approve | ask | ask | ask | ask |  |
+| `skill.enabled.set` | a skill in Agent home ← `name`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask |  |
 | `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | nf | nf | nf | nf | Credentials are provided on the Connect screen. Agents request plugins.account.link. |
 | `plugins.account.update` | a saved plugin account ← `accountId` | preference | now | ask | now | nf | The name and description apply across plugins. Only Home-wide access covers these edits. Links and permissions stay the same. |
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |

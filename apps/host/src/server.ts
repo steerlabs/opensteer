@@ -28,11 +28,15 @@ import type { AuthSessionId, MessageId, UserId } from "@opensteer/core";
 import { createPersonalReads } from "./server/personal-reads.js";
 import { PersonalResources } from "./server/personal-resources.js";
 import {
-  IntegrationPlatformStore,
-  OpensteerStore,
-  listIntegrationConnections,
+  allowedLevel,
+  deviceRules,
   mainComputerStanding,
+  OpensteerStore,
+  type PluginSettingsStore,
+  setDeviceKeepAwake,
+  readDeviceRulebook,
   readMainComputer,
+  ruledDevice,
 } from "@opensteer/database";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
@@ -42,9 +46,9 @@ import { changeTaskHistory, readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
 import {
   androidPhoneDefinitionId,
+  deviceReachRule,
   iphoneScreenDefinitionId,
   isLoopbackHostname,
-  isPhoneDisplayDefinitionId,
 } from "@opensteer/core";
 import type { TabService } from "./tabs/tab-service.js";
 import type { TabPreviewService } from "./tabs/tab-preview-service.js";
@@ -65,7 +69,6 @@ import { resolvePersonalReferences } from "@opensteer/database";
 import { createTranscriptFileHandlers, type TranscriptFiles } from "./threads/transcript-files.js";
 import { describeSessionDevice } from "@opensteer/shared/sessionDevice";
 import type { AssetService } from "./assets/asset-service.js";
-import type { DeviceAccessService } from "./administration/device-access-service.js";
 import type { DeviceDriverManagementPort } from "./administration/device-driver-service.js";
 import { consumeAnonymousRateLimit } from "./identity/anonymous-rate-limit.js";
 import { installClientAddress, installTrustedProxy } from "./identity/anonymous-client-address.js";
@@ -369,12 +372,7 @@ import {
 import type { IntegrationAuthAttemptLifecycle } from "./access/integration-auth-attempt-service.js";
 import { registerIntegrationAuthorizationRoutes } from "./access/integration-authorization-routes.js";
 import type { DeviceService } from "./devices/device-service.js";
-import type { AccessRequests } from "./devices/access-requests.js";
-import {
-  createDeviceRpcHandlers,
-  deviceCommand,
-  type DeviceRpcOptions,
-} from "./devices/device-routes.js";
+import { createDeviceRpcHandlers } from "./devices/device-routes.js";
 import type { LocalBootstrapService } from "./runtime/local-bootstrap.js";
 import {
   projectDeviceDrivers,
@@ -525,6 +523,8 @@ export interface HostServerDependencies {
   /** Coarse telemetry relay to an attached Desktop supervisor; personal Hosts only. */
   readonly personalTelemetry?: PersonalTelemetryRelay;
   readonly pluginAgentWorkStoppedSince?: (runnerId: RunnerId) => string | undefined;
+  /** How each plugin from the catalog stands there, for the icons the access view shows. */
+  readonly pluginStanding?: Pick<import("./plugins/plugin-updater.js").PluginUpdater, "standing">;
   readonly pluginOAuth?: import("./plugins/plugin-oauth-service.js").PluginOAuthService;
   readonly pluginRequests?: Pick<
     import("./plugins/plugin-executions.js").PluginExecutions,
@@ -587,7 +587,6 @@ export interface HostServerDependencies {
   /** A plugin's own data notices, for its page's event stream. */
   readonly pluginData?: { observe(pluginId: string, listener: () => void): () => void };
   readonly authenticator: HostAuthenticator;
-  readonly deviceAccess: DeviceAccessService;
   readonly browser: BrowserService;
   readonly tabs: TabService;
   readonly tabPreviews?: TabPreviewService;
@@ -628,12 +627,10 @@ export interface HostServerDependencies {
   /** Signs with this Host's key, so a client can prove an address still answers as this Home. */
   readonly signHostProof?: (bytes: Uint8Array) => string;
   readonly integrations: {
-    readonly access: AccessRequests;
     readonly authAttempts: IntegrationAuthAttemptLifecycle;
     readonly continuations: ContinuationService;
-    readonly definitions: DeviceRpcOptions["definitions"];
     readonly devices: DeviceService;
-    readonly listConnections: DeviceRpcOptions["listConnections"];
+    readonly settings: Pick<PluginSettingsStore, "skills" | "setEnabled">;
     readonly skills: Pick<import("./plugins/parts/server-source.js").ServerSources, "stream">;
   };
   /** Shared with Runner registration so live sign-in attempts resume on reconnect. */
@@ -1129,16 +1126,6 @@ export async function createHostServer(
   });
   if (dependencies.pluginOAuth)
     registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
-  const deviceRpcOptions: DeviceRpcOptions = {
-    pluginsChanged: (viewers) => {
-      if (viewers.length)
-        dependencies.realtime.sendToUsers(viewers, { type: "host.plugins-changed" });
-    },
-    authenticator: dependencies.authenticator,
-    definitions: dependencies.integrations.definitions,
-    devices: dependencies.integrations.devices,
-    listConnections: dependencies.integrations.listConnections,
-  };
   registerTriggerRoutes(app, dependencies.authenticator, dependencies.triggers.service);
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
   registerWatchCdpBridge(app, dependencies.browser, dependencies.triggers.watchBrowserTokens);
@@ -1609,7 +1596,6 @@ export async function createHostServer(
     const computerUseSessions = new Map<string, readonly ComputerUseSessionSummary[]>();
     const computerUseDisplayStreamSupported = new Map<string, boolean>();
     const computerUsePolicies = new Map<string, { readonly appApproval: "ask" | "automatic" }>();
-    const policyStore = page && new IntegrationPlatformStore(store.database);
     for (const runner of manageable) {
       if (ownership.get(runner.id)?.effectiveOwner !== ownerId) continue;
       const reported = dependencies.computerApps.status(runner.id);
@@ -1636,12 +1622,15 @@ export async function createHostServer(
         runner.moduleDescriptors.shell?.platform !== "darwin"
       )
         continue;
-      // One policy read per Mac, in the page's own store when it has one.
-      const target = { deviceId: await store.requireSelfDeviceId(runner.id), ownerUserId: ownerId };
-      const policy = policyStore
-        ? await policyStore.getDeviceComputerUsePolicy(target)
-        : await dependencies.integrations.devices.computerAppApprovals.computerUsePolicy(target);
-      computerUsePolicies.set(runner.id, { appApproval: policy.appApproval });
+      computerUsePolicies.set(runner.id, {
+        appApproval:
+          deviceReachRule(
+            ruledDevice({ ...runner.accessPolicy, rules: runner.accessRules }),
+            "apps",
+          ) === "allow"
+            ? "automatic"
+            : "ask",
+      });
     }
     const access = new Map<string, MachineAccessView>(
       await Promise.all(
@@ -1657,6 +1646,7 @@ export async function createHostServer(
               activeSessions: stored.map((summary) => ({ ...summary, ...live.get(summary.id) })),
               ownerReachAvailable: ownership.get(runner.id)?.effectiveOwner !== null,
               policy: personDevicePolicy(runner.accessPolicy),
+              preset: runner.accessRules.preset,
               revision: runner.accessPolicyRevision,
             },
           ];
@@ -1781,9 +1771,7 @@ export async function createHostServer(
         asOf: page.asOf,
       },
     );
-    const connections = ids
-      ? await listIntegrationConnections(store.database, ownerId, ids)
-      : await dependencies.integrations.devices.deviceConnections(ownerId);
+    const rules = await readDeviceRulebook(store.database, ownerId);
     const access = new Map(registry.access);
     const computerViews = new Map(registry.computerViews);
     const computerUseSessions = new Map(registry.computerUseSessions);
@@ -1828,6 +1816,7 @@ export async function createHostServer(
             activeSessions: [],
             ownerReachAvailable: true,
             policy: personDevicePolicy(device.accessPolicy),
+            preset: deviceRules(device.accessPolicy).preset,
             revision: device.accessPolicyRevision,
           });
         if (dependencies.computerViews)
@@ -1843,13 +1832,6 @@ export async function createHostServer(
         computerUseDisplayStreamSupported.set(
           device.id,
           stream !== null && stream !== "unsupported",
-        );
-        const connection = connections.find(
-          (entry) =>
-            entry.computer?.deviceId === device.id &&
-            entry.status !== "revoked" &&
-            !entry.computer.blockedAt &&
-            isPhoneDisplayDefinitionId(entry.definitionId),
         );
         const screenGeneration = screenDriver && activeDrivers.get(screenDriver.runnerId);
         return {
@@ -1871,23 +1853,7 @@ export async function createHostServer(
                 ?.connectionGeneration === screenGeneration &&
               dependencies.computerApps.attached(device.id, iphoneScreenDefinitionId),
           ...(android ? { screenApps: dependencies.computerApps.status(device.id) } : {}),
-          phoneAccess: connection?.computer?.access ?? null,
-          approvals: connections.flatMap((entry) =>
-            entry.computer?.deviceId === device.id &&
-            entry.status !== "revoked" &&
-            !entry.computer.blockedAt &&
-            entry.definitionId !== "macos-app" &&
-            !isPhoneDisplayDefinitionId(entry.definitionId)
-              ? [
-                  {
-                    approvalId: entry.id,
-                    definitionId: entry.definitionId,
-                    displayName: entry.displayName,
-                    access: entry.computer.access,
-                  },
-                ]
-              : [],
-          ),
+          phoneAccess: allowedLevel(rules.thing(device.id, "screen")),
         };
       }),
     );
@@ -2138,7 +2104,14 @@ export async function createHostServer(
       return rpcSuccess(await followingWork(dependencies.store.database, ownerId));
     },
     "access.get": async (_input, context) =>
-      rpcSuccess(await accessView(dependencies.store.database, requireRpcSession(context).user.id)),
+      rpcSuccess(
+        await accessView(
+          dependencies.store.database,
+          requireRpcSession(context).user.id,
+          null,
+          dependencies.pluginStanding,
+        ),
+      ),
     "machines.wakeWorkspace": async ({ environmentId }, context) => {
       const ownerId = requireRpcSession(context).user.id;
       await requirePersonalOwner(dependencies.store.database, ownerId);
@@ -2317,7 +2290,7 @@ export async function createHostServer(
       const window = { byteCount: 0, hasMore: false, itemCount: 0, nextBefore: null };
       return rpcSuccess({ count, entries: [], window: { ...window, totalItems: count } });
     },
-    "tasks.list": async ({ active: _active, deviceAccessRequests: _requests, ...input }, context) =>
+    "tasks.list": async ({ active: _active, ...input }, context) =>
       personalReads.handlers["tasks.page"](input, context),
     ...personalReads.handlers,
   } satisfies Pick<
@@ -2381,19 +2354,15 @@ export async function createHostServer(
       readonly userId: UserId;
       readonly sessionId: AuthSessionId | null;
       readonly afterResponse?: ((effect: () => void) => void) | undefined;
+      /** What the person said yes to, where they allowed an agent's change. */
+      readonly compared?: string | undefined;
     },
     command: OwnerCoreCommand,
   ): Promise<HostApiCommandOutput> => {
     const userId = owner.userId;
     switch (command.type) {
-      case "settings.plugin.enabled.set": {
-        const result = await dependencies.integrations.devices.store.settings.setEnabled(
-          userId,
-          command,
-        );
-        if (command.enabled) dependencies.personalTelemetry?.emitFeature("plugin");
-        return result;
-      }
+      case "skill.enabled.set":
+        return dependencies.integrations.settings.setEnabled(userId, command);
       case "assignment.cancel": {
         const result = await dependencies.commands.cancelAssignment({
           assignmentId: command.assignmentId,
@@ -2447,6 +2416,7 @@ export async function createHostServer(
         const result = await dependencies.commands.updateThreadAccessMode({
           ...(owner.sessionId ? { person: true } : {}),
           accessMode: command.accessMode,
+          compared: owner.compared,
           requestedBy: userId,
           threadId: command.threadId,
         });
@@ -2727,58 +2697,14 @@ export async function createHostServer(
         harnessCatalogReconciliations.schedule(target.environment.id, [target.harness.id]);
         return { ...envelope, type: command.type };
       }
-      case "machine.access.update": {
-        // An older client names the device by its runner: an Android screen helper names its phone.
-        const deviceId =
-          "deviceId" in command
-            ? command.deviceId
-            : await dependencies.store.requireRunnerHomeDeviceId(command.runnerId);
-        const ownership = (await dependencies.store.effectiveDeviceOwners([deviceId])).get(
-          deviceId,
-        );
-        if (!ownership || !machineIsManagedBy(ownership, userId))
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Only this Device's owner can change access.",
-          });
-        const runnerId = await dependencies.store.getDeviceSelfRunnerId(deviceId);
-        const change = async () => {
-          const result = await dependencies.store.updateDeviceAccessPolicy({
-            deviceId,
-            ownerId: userId,
-            allowDeployment: true,
-            expectedRevision: command.expectedRevision,
-            policy: command.policy,
-            idempotency: { key: command.idempotencyKey, requestedBy: userId },
-            ...("runnerId" in command ? { legacyRunnerId: command.runnerId } : {}),
-            ...("requestReview" in command && command.requestReview
-              ? { requestReview: command.requestReview }
-              : {}),
-          });
-          if (result.outcome === "updated" && result.effects)
-            await applyDeviceAccessEffects(userId, deviceId, runnerId, result.effects);
-          return result;
-        };
-        const enterRunner = () =>
-          runnerId
-            ? dependencies.shellControl.withMachineAdmission(runnerId, () =>
-                dependencies.computerApps.withRunnerAdmission(runnerId, () =>
-                  dependencies.browser.withRunnerAdmission(runnerId, change),
-                ),
-              )
-            : change();
-        const result = await dependencies.computerApps.withDeviceAdmissions(
-          [deviceId],
-          enterRunner,
-        );
-        // "Let agents use this device" off: a Run already executing there stops, through the
-        // person's own Stop, which keeps its terminal evidence (an end it cannot prove is unknown).
-        if (result.outcome === "updated" && runnerId && tasksStopped(result.effects))
-          await stopPlacedTasks(runnerId, userId, command.idempotencyKey);
-        if (result.outcome === "conflict")
-          return { outcome: "conflict" as const, type: command.type };
-        return { outcome: "updated" as const, revision: result.revision, type: command.type };
-      }
+      case "machine.keepAwake.set":
+        return setDeviceKeepAwake(dependencies.store.database, { ...command, ownerId: userId });
+      case "computer.session.stop":
+        await dependencies.integrations.devices.appResolver.stopComputerUseSession({
+          actorUserId: userId,
+          sessionId: command.sessionId,
+        });
+        return { type: command.type };
       case "personal.remoteAccess.request": {
         const administration = dependencies.personalRemoteAccess?.service.administration;
         if (!administration)
@@ -2857,8 +2783,9 @@ export async function createHostServer(
   const executeCoreCommand = async (
     command: CoreCommand,
     context: HostApiServerContext,
-    readmit?: CommandProposal["readmit"],
+    proposal?: CommandProposal,
   ) => {
+    const readmit = proposal?.readmit;
     if (isConnectionCommand(command)) {
       if (!dependencies.connections)
         throw new OpensteerError({
@@ -2870,6 +2797,7 @@ export async function createHostServer(
         command,
         context,
         dependencies.connectionEffects,
+        proposal?.compared,
       );
       if (command.type === "connection.authorize" && command.decision.kind !== "deny") {
         dependencies.personalTelemetry?.emit({
@@ -2901,7 +2829,12 @@ export async function createHostServer(
       );
     if (isOwnerCoreCommand(command))
       return ownerCoreCommand(
-        { userId, sessionId: session.id, afterResponse: context.afterResponse },
+        {
+          userId,
+          sessionId: session.id,
+          afterResponse: context.afterResponse,
+          compared: proposal?.compared,
+        },
         command,
       );
     switch (command.type) {
@@ -3204,6 +3137,9 @@ export async function createHostServer(
               // longer be answered at all.
               case "browser.sign-in":
               case "browser.password-sign-in":
+              case "integration.access":
+              case "computer.app.access":
+              case "device.access":
                 throw new OpensteerError({
                   code: "conflict",
                   message:
@@ -3219,15 +3155,6 @@ export async function createHostServer(
                   dependencies.integrations.continuations.notify();
                 return;
               }
-              case "integration.access": {
-                const result = await dependencies.integrations.access.resolve(input);
-                if (result.request.status === "fulfilled")
-                  dependencies.integrations.continuations.notify();
-                return;
-              }
-              case "device.access":
-                await dependencies.deviceAccess.decline(input);
-                return;
               case "person.question": {
                 const answered = await dependencies.store.requests.answerPersonQuestion({
                   ...input,
@@ -3244,14 +3171,6 @@ export async function createHostServer(
                 }
                 return;
               }
-              // Allow uses integration.computer.setup.respond to consume exact
-              // owner-reviewed setup. This generic path only declines.
-              case "computer.app.access":
-                await dependencies.integrations.devices.computerAppApprovals.declineComputerAppAccess(
-                  input,
-                );
-                dependencies.integrations.continuations.notify();
-                return;
               case "harness.approval":
               case "harness.input":
                 throw new OpensteerError({
@@ -3654,8 +3573,9 @@ export async function createHostServer(
     }
     const runner = await dependencies.store.getDeviceSelfRunnerId(deviceId);
     const apply = async () => {
-      const { result, effects } = await save();
+      const { result, effects, plugin } = await save();
       if (effects) await applyDeviceAccessEffects(writer.ownerUserId, deviceId, runner, effects);
+      if (plugin) await dependencies.plugins?.ruleChanged(writer.ownerUserId, plugin);
       return { result, effects };
     };
     const { result, effects } = await dependencies.computerApps.withDeviceAdmissions(
@@ -3677,9 +3597,11 @@ export async function createHostServer(
   const handleCoreCommand = async (
     command: CoreCommand,
     context: HostApiServerContext,
-    readmit?: CommandProposal["readmit"],
+    proposal?: CommandProposal,
   ) =>
-    hostApi["commands.dispatch"].success.parse(await executeCoreCommand(command, context, readmit));
+    hostApi["commands.dispatch"].success.parse(
+      await executeCoreCommand(command, context, proposal),
+    );
 
   const identityRpcHandlers = createIdentityRpcHandlers(
     dependencies.authenticator,
@@ -3695,8 +3617,11 @@ export async function createHostServer(
       identityRpcHandlers,
       createTriggerRpcHandlers(dependencies.triggers.service),
       dependencies.triggers.service,
-      createDeviceRpcHandlers(deviceRpcOptions),
-      deviceRpcOptions,
+      createDeviceRpcHandlers({
+        devices: dependencies.integrations.devices,
+        computerViews: dependencies.computerViews,
+        settings: dependencies.integrations.settings,
+      }),
       createChannelRpcHandlers(dependencies.channels.service),
       dependencies.channels.service,
       createBrowserSourceRpcHandlers(browserSourceRpcOptions),
@@ -3783,7 +3708,6 @@ export async function createHostServer(
   // owner's ID. Session-bound operations stay on the authenticated app surface.
   dependencies.personReads?.({
     machines: listMachines,
-    deviceApps: (owner) => dependencies.integrations.devices.deviceAppState(owner),
     harnesses: async (owner) => {
       const { data } = await personalResources.detail(owner, { kind: "harness" });
       if (data.kind !== "harness") throw new Error("Expected the harness resource");
@@ -3807,17 +3731,12 @@ export async function createHostServer(
       : {}),
   });
   // The agents' command door runs the person's own code for these, as the owner (no session).
-  dependencies.ownerCommands?.(async (userId, command, idempotencyKey) => {
+  dependencies.ownerCommands?.(async (userId, command) => {
     const owner = { userId, sessionId: null };
     const output = await (async (): Promise<HostApiCommandOutput> => {
       switch (command.kind) {
         case "core":
           return ownerCoreCommand(owner, command.command);
-        case "device":
-          return deviceCommand(deviceRpcOptions, command.command, {
-            ...owner,
-            requestId: idempotencyKey,
-          });
         case "connection": {
           if (!dependencies.connections)
             throw new OpensteerError({
@@ -4367,13 +4286,7 @@ export function advertisedCapabilities(
   > & { browser?: Pick<BrowserService, "hosted"> },
 ): readonly HostCapability[] {
   return [
-    "devices-v1",
-    "access-rules-v1",
-    ...(dependencies.deviceDrivers
-      ? ["multi-mac-screen-drivers-v1" as const, "unified-phones-v1" as const]
-      : []),
     "automatic-models-v1",
-    "plugin-account-access-v1",
     "model-access-v1",
     ...(dependencies.notificationPreviews ? ["notification-preview-v1" as const] : []),
     "voice-run-v1",
@@ -4382,7 +4295,6 @@ export function advertisedCapabilities(
     "task-marks-v1",
     "task-family-v1",
     "transcript-deferred-work-v1",
-    "programmable-apps-v1",
     "person-show-v1",
     "workspace-v1",
     "quiet-tasks-v1",
@@ -4397,7 +4309,6 @@ export function advertisedCapabilities(
     "work-follows-main-computer-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
-    "iphone-apps-v1",
     "ownerViewWindows",
     "browser-target-control-v1",
     "browser-backend-v1",

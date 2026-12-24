@@ -16,6 +16,7 @@ import {
 } from "@opensteer/database";
 import { z } from "zod";
 import {
+  type UserId,
   EnvironmentIdSchema,
   OpensteerError,
   raisedBeforeEffect,
@@ -38,11 +39,9 @@ import type { HostServerDependencies } from "../server.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { harnessView, requireMachineAccessManagement } from "./authority.js";
-import {
-  executeDeviceAdministration,
-  isDeviceAdministrationCommand,
-  type AdministrationActor,
-} from "../devices/device-administration.js";
+export interface AdministrationActor {
+  readonly userId: UserId;
+}
 export type AdministrationCaller =
   | AgentCaller
   | ({
@@ -113,18 +112,15 @@ export type AdministrationCommand =
       {
         type: "browser.site.remove" | "channel.connection.status.set";
       }
-    >
-  | Parameters<typeof executeDeviceAdministration>[2];
+    >;
 /**
  * The commands this service runs for agents as well as the person: its own, the browser's site
- * removal, a chat account's status and the device administration it hands on.
+ * removal and a chat account's status.
  */
 export const agentAdministrationTypes: ReadonlySet<string> = new Set([
   ...coreTypes,
   "browser.site.remove",
   "channel.connection.status.set",
-  "integration.grant.revoke",
-  "integration.disconnect",
 ]);
 export function isAdministrationCommand(
   command: HostApiCommand,
@@ -285,11 +281,6 @@ export class AdministrationService {
           };
         if (command.type.startsWith("task.group."))
           fields = z.record(z.string(), z.unknown()).parse(result);
-        if (command.type === "integration.disconnect")
-          fields = {
-            notice: null,
-            revokedUpstream: false,
-          };
         if (command.type === "browser.profile.delete")
           fields = z
             .object({
@@ -319,16 +310,6 @@ export class AdministrationService {
   ): Promise<HostApiCommandOutput> {
     const { userId } = actor;
     const dependencies = this.dependencies;
-    if (isDeviceAdministrationCommand(command)) {
-      const result = await executeDeviceAdministration(
-        { devices: dependencies.integrations.devices },
-        actor,
-        command,
-        command.idempotencyKey,
-        administration,
-      );
-      return result;
-    }
     switch (command.type) {
       case "browser.site.remove": {
         const deployment = await dependencies.store.getDeployment();

@@ -910,10 +910,9 @@ describe("NewTaskPane Home suggestions", () => {
 
     await act(async () => {
       await host.dispatch({
-        access: "off",
+        change: { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" },
         idempotencyKey: crypto.randomUUID(),
-        pluginId,
-        type: "plugins.access.set",
+        type: "access.set",
       });
     });
     expect(container.querySelector('[data-testid="starters"]')).toBeNull();
@@ -1236,9 +1235,8 @@ async function workspacePicker(state: "sleeping" | "online" = "sleeping") {
   const { host, snapshot } = home;
   const environment = snapshot.environments.find((e) => e.name === "Alex's MacBook Pro")!;
   const { id } = environment;
-  if (state === "online") environment.managedWorkspace = true;
-  else {
-    // An older Home has only the wake capability, and only while disconnected.
+  environment.managedWorkspace = true;
+  if (state === "sleeping") {
     environment.can = { executeTasks: false, wakeWorkspace: true };
     host.setEnvironmentConnected(id, false);
   }
@@ -1307,7 +1305,7 @@ it.each(["ready", "slept after pick", "unlinked", "switch"] as const)(
       });
       await act(async () => pick());
       await act(async () => type());
-      expect((await saved())?.workspaceTarget).toBeUndefined();
+      expect((await saved())?.workspaceTarget?.environmentId).toBe(id);
       await act(async () => {
         host.getSnapshot().environments.find((env) => env.id === id)!.can = {
           executeTasks: false,

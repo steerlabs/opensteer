@@ -1,3 +1,4 @@
+import { lockGrantHolders, endGrantResource } from "./grant-end.js";
 import { accessAskAbout } from "./command-request-store.js";
 import { lockDeviceAccess, lockDeviceSettlement } from "./device-access-lock.js";
 import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
@@ -45,8 +46,8 @@ import { withPersonalTransaction } from "./personal-transaction.js";
 import { jsonValue } from "./store-primitives.js";
 import { requestSettlementActor } from "./request-settlement.js";
 import { cancelPending } from "./request-cancellation.js";
-import { computerConnectionDeviceId } from "./integration-connections.js";
-import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
+
+import { removeDeviceRules } from "./device-access-compiler.js";
 import { deviceSwitchAdmits } from "./resource-access.js";
 import {
   clearRemovedDeviceStopsInTransaction,
@@ -382,13 +383,11 @@ async function foldScreenPhoneInTransaction(
     .where("removedAt", "is", null)
     .execute();
   const screens = await transaction
-    .selectFrom("integrationConnections")
-    .select(["id", "deviceId", "status", "computerRule", "computerAccess"])
-    .where("connectionKind", "=", "computer")
-    .where("status", "!=", "revoked")
-    .where("integrationDefinitionId", "=", input.definitionId)
-    .where(computerConnectionDeviceId, "in", [input.from, input.into])
-    .orderBy("id")
+    .selectFrom("deviceRules")
+    .select(["deviceId", "rule as computerRule", "access as computerAccess", "tools"])
+    .where("thing", "=", "screen")
+    .where("deviceId", "in", [input.from, input.into])
+    .orderBy("deviceId")
     .forNoKeyUpdate()
     .execute();
   const moved = screens.find((row) => row.deviceId === input.from);
@@ -407,9 +406,10 @@ async function foldScreenPhoneInTransaction(
     moved !== undefined && !kept && !rises(active(moved, input.from), active(moved, input.into));
   if (moved && carried)
     await transaction
-      .updateTable("integrationConnections")
+      .updateTable("deviceRules")
       .set({ deviceId: input.into, updatedAt: now })
-      .where("id", "=", moved.id)
+      .where("deviceId", "=", input.from)
+      .where("thing", "=", "screen")
       .execute();
   // A connected agent's grant of that screen follows it, as the screen it named, nothing more. A
   // `computer-app` grant carries no level of its own: what it reaches is the approval it names,
@@ -426,8 +426,9 @@ async function foldScreenPhoneInTransaction(
       target === null ||
       rises(saved(moved), saved(target)) ||
       rises(active(moved, input.from), active(target, input.into));
-    await moveScreenGrantsInTransaction(transaction, input, moved.id, wider ? null : target.id);
+    await moveScreenGrantsInTransaction(transaction, input, !wider);
   }
+  await endGrantResource(transaction, input.ownerId, { kind: "device", deviceId: input.from });
   if (moved && kept) {
     const rank = { refuse: 0, ask: 1, allow: 2 };
     const rule =
@@ -444,36 +445,28 @@ async function foldScreenPhoneInTransaction(
             moved.computerAccess === "read" || kept.computerAccess === "read"
               ? "read"
               : "read-write",
-          names: null,
+          names:
+            moved.tools && kept.tools
+              ? moved.tools.filter((n) => kept.tools!.includes(n))
+              : (moved.tools ?? kept.tools),
         },
       ],
     });
   } else if (carried) await compileDeviceAccess(transaction, input.into, { forceRevision: true });
-  const revoked = await revokeComputerConnectionsInTransaction(transaction, {
-    deviceId: input.from,
-  });
+  await removeDeviceRules(transaction, [input.from]);
   await revokeDeviceBrowserSourcesInTransaction(transaction, [input.from], now);
   await clearRemovedDeviceStopsInTransaction(transaction, [input.from]);
   const pending = await transaction
     .selectFrom("requests")
     .select("id")
     .where("status", "=", "pending")
-    .where((eb) =>
-      eb.or([
-        eb.and([
-          eb("kind", "=", "device.access"),
-          eb(sql<string>`payload->>'machineId'`, "=", input.from),
-        ]),
-        accessAskAbout([input.from]),
-      ]),
-    )
+    .where(accessAskAbout([input.from]))
     .execute();
   await cancelPending(transaction, {
     requestIds: pending.map((r) => r.id),
     reason: "resource-deleted",
     resolvedAt: now,
   });
-  return revoked;
 }
 
 /**
@@ -487,30 +480,10 @@ async function lockScreenGrantHoldersInTransaction(
   fold: readonly DeviceId[],
 ): Promise<void> {
   if (!fold.length) return;
-  await transaction
-    .selectFrom("agentConnections")
-    .select("id")
-    .where("userId", "=", ownerId)
-    .where("revokedAt", "is", null)
-    .where(
-      sql<boolean>`exists (select 1
-        from jsonb_array_elements(coalesce(agent_connections."grant"->'resources', '[]'::jsonb)) as named(entry)
-        where named.entry->>'kind' in ('computer-app', 'device')
-          and named.entry->>'deviceId' in (${sql.join(fold)}))`,
-    )
-    .orderBy("id")
-    .forNoKeyUpdate()
-    .execute();
+  await lockGrantHolders(transaction, ownerId);
 }
 
-/**
- * Each grant of the folded row's screen approval (`approval` on `from`) now names the same screen
- * on the iPhone's row (`intoApprovalId` on `into`): the same app, the same scope, so the person
- * does not grant it again. A grant of the whole folded row held that screen and nothing else (a
- * screen-only row has no more), so it becomes a grant of that screen too, never of the whole
- * iPhone. With `intoApprovalId` null the entry is dropped instead (the phone's approval would
- * give more, or the phone has none). A grant of anything else is left as it was.
- */
+/** A whole screen-only device becomes just that screen. Drop entries that would gain access. */
 async function moveScreenGrantsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -519,8 +492,7 @@ async function moveScreenGrantsInTransaction(
     readonly ownerId: UserId;
     readonly definitionId: PhoneScreenDefinitionId;
   },
-  approvalId: string,
-  intoApprovalId: string | null,
+  mayMove: boolean,
 ): Promise<void> {
   const holders = await transaction
     .selectFrom("agentConnections")
@@ -532,24 +504,34 @@ async function moveScreenGrantsInTransaction(
   for (const holder of holders) {
     if (holder.grant.scope !== "selected") continue;
     let changed = false;
+    // What it names of the screen, at most, stands for the whole phone's too.
+    const named = holder.grant.resources.some(
+      (r) => r.kind === "device-thing" && r.deviceId === input.from && r.thing === "screen",
+    );
     const resources = holder.grant.resources.flatMap((resource): AgentGrantResource[] => {
       const screen =
-        resource.kind === "computer-app" &&
+        resource.kind === "device-thing" &&
         resource.deviceId === input.from &&
-        resource.approvalId === approvalId;
+        resource.thing === "screen";
       const wholeRow = resource.kind === "device" && resource.deviceId === input.from;
       if (!screen && !wholeRow) return [resource];
       changed = true;
-      return intoApprovalId === null
-        ? []
-        : [
-            {
-              kind: "computer-app",
-              approvalId: intoApprovalId,
-              deviceId: input.into,
-              app: { kind: "phone-screen", definitionId: input.definitionId },
-            },
-          ];
+      if (!mayMove || (wholeRow && named)) return [];
+      if (
+        holder.grant.scope === "selected" &&
+        holder.grant.resources.some(
+          (other) =>
+            other.kind === "device-thing" &&
+            other.deviceId === input.into &&
+            other.thing === "screen",
+        )
+      )
+        return [];
+      return [
+        screen
+          ? { ...resource, deviceId: input.into }
+          : { kind: "device-thing", thing: "screen", access: "read-write", deviceId: input.into },
+      ];
     });
     if (!changed) continue;
     const grant = {
@@ -1063,12 +1045,10 @@ async function turnOnPhoneScreenInTransaction(
     .executeTakeFirstOrThrow();
   const definitionId = screenDefinitionId(device.platform === "ios" ? "ios" : "android");
   const approval = await transaction
-    .selectFrom("integrationConnections")
-    .select(["computerRule", "computerAccess"])
-    .where("connectionKind", "=", "computer")
-    .where("status", "!=", "revoked")
-    .where("integrationDefinitionId", "=", definitionId)
-    .where(computerConnectionDeviceId, "=", input.deviceId)
+    .selectFrom("deviceRules")
+    .select(["rule", "access"])
+    .where("thing", "=", "screen")
+    .where("deviceId", "=", input.deviceId)
     .executeTakeFirst();
   const allowed = phoneScreenAllowed(approval);
   const access = input.access === null || allowed === "read-write" ? allowed : input.access;
@@ -1608,6 +1588,7 @@ export async function detachPhoneScreen(
       transaction,
       command(input, "phone.screen.detach", { deviceId: input.deviceId }),
       async (): Promise<PhoneScreenChange> => {
+        await lockGrantHolders(transaction, input.userId);
         const slots = await lockPhoneScreensInTransaction(transaction, [input.deviceId], []);
         const phone = await requireScreenPhone(
           transaction,
@@ -1641,15 +1622,20 @@ export async function detachPhoneScreen(
             await audit(transaction, input, "device.screen.detached", input.deviceId, generation);
           }
         }
-        const screen = await revokeComputerConnectionsInTransaction(transaction, {
+        await endGrantResource(transaction, input.userId, {
+          kind: "device-thing",
           deviceId: input.deviceId,
-          definitionId: screenDefinitionId(platform),
+          thing: "screen",
         });
-        if (screen.connectionIds.length)
+        const revokedComputerConnectionIds = await removeDeviceRules(
+          transaction,
+          [input.deviceId],
+          "screen",
+        );
+        if (revokedComputerConnectionIds.length)
           removal = mergeRemovalEffects(removal ?? noRemoval, {
             ...noRemoval,
-            cancelledRequestIds: screen.cancelledRequestIds,
-            revokedComputerConnectionIds: screen.connectionIds,
+            revokedComputerConnectionIds,
           });
         return { deviceId: input.deviceId, mergedDeviceIds: [], removal };
       },

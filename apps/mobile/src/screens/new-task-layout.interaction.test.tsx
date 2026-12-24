@@ -666,21 +666,25 @@ describe("Home's composer", () => {
       const phone = layoutPhones[0]!;
       const { container } = await home(phone, fontScale, { live: true, root: true });
       const field = container.querySelector("textarea")!;
-      const changeAccess = async (access: "off" | "all") => {
+      const changeAccess = async (rule: "refuse" | "allow") => {
         await act(async () => {
           await liveClient!.dispatch({
-            type: "plugins.access.set",
-            pluginId: "plg_suggestions",
-            access,
+            type: "access.set",
+            change: {
+              kind: "plugin",
+              pluginId: "plg_suggestions",
+              source: { kind: "plugin" },
+              rule,
+            },
             idempotencyKey: crypto.randomUUID(),
           });
         });
         return layout(container, phone.window);
       };
-      const empty = await changeAccess("off");
+      const empty = await changeAccess("refuse");
       expect(container.querySelector('[data-testid="starters"]')).toBeNull();
       const bar = empty.frame(byTestId(container, "composer-bar"));
-      const loaded = await changeAccess("all");
+      const loaded = await changeAccess("allow");
       expect(container.querySelector("textarea")).toBe(field);
       expect(loaded.frame(byTestId(container, "composer-bar"))).toEqual(bar);
       const starters = byTestId(container, "starters");

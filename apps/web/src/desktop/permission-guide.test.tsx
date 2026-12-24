@@ -98,8 +98,12 @@ const icon = () => document.querySelector<HTMLElement>("[draggable='true']");
 it.each([
   ["drag", "screen-recording", "Drag this icon into the list"],
   ["switch", "screen-recording", "Turn on Opensteer Computer Use"],
-  ["open", "full-disk-access", "Click Full Disk AccessThen click + under the list."],
-  ["choose", "messages", "Drag this icon into the windowThen click Add."],
+  [
+    "open",
+    "full-disk-access",
+    "Click Full Disk AccessThen click + under the list. Agents that run commands can then also read Messages and other private files.",
+  ],
+  ["choose", "full-disk-access", "Drag this icon into the windowThen click Add."],
   ["add", "accessibility", "Click + under the listThen choose Opensteer Computer Use."],
   [
     "allow",
@@ -118,7 +122,7 @@ it.each([
   ],
   [
     "confirm",
-    "messages",
+    "full-disk-access",
     "Click every red OKScroll down for the rest, then click Turn On Full Disk Access.",
   ],
 ] as const)("says what to do at %s for %s, and can be closed", async (step, permission, words) => {
@@ -169,22 +173,37 @@ it("says which of macOS's buttons reopens the app, with the permission shown as 
 });
 
 it.each([
-  ["messages", "confirm", undefined, "Click Quit Now"],
-  ["messages", "switch", true, "Click Quit Now"],
-  ["messages", "switch", undefined, "Click Quit & Reopen"],
+  ["Opensteer Messages", "confirm", undefined, "Click Quit Now"],
+  ["Opensteer Messages", "switch", true, "Click Quit Now"],
+  ["Opensteer Messages", "switch", undefined, "Click Quit & Reopen"],
   // Opensteer itself stays open: it has the access at once, and agents may be working.
-  ["full-disk-access", "confirm", undefined, "Click Quit LaterOpensteer can already use it."],
-  ["full-disk-access", "switch", true, "Click Quit LaterOpensteer can already use it."],
-  ["full-disk-access", "switch", undefined, "Click LaterOpensteer can already use it."],
+  ["Opensteer", "confirm", undefined, "Click Quit LaterOpensteer can already use it."],
+  ["Opensteer", "switch", true, "Click Quit LaterOpensteer can already use it."],
+  ["Opensteer", "switch", undefined, "Click LaterOpensteer can already use it."],
 ] as const)(
   "names the button to click for %s after %s (asksHowMuch=%s)",
-  async (permission, step, asksHowMuch, words) => {
-    const { show } = await open(guideFor(step, permission, [permission], [], asksHowMuch));
-    await show(guideFor("done", permission, [permission], [permission], asksHowMuch));
-    await show(guideFor("reopen", permission, [permission], [permission], asksHowMuch));
+  async (name, step, asksHowMuch, words) => {
+    const key = "full-disk-access";
+    const of = (guide: DesktopPermissionGuide): DesktopPermissionGuide =>
+      name === "Opensteer" ? guide : { ...guide, app: { iconPng: null, name }, plugin: true };
+    const { show } = await open(of(guideFor(step, key, [key], [], asksHowMuch)));
+    await show(of(guideFor("done", key, [key], [key], asksHowMuch)));
+    await show(of(guideFor("reopen", key, [key], [key], asksHowMuch)));
     expect(said()).toBe(words);
   },
 );
+
+it("names the plugin a permission is for, and warns only of Opensteer's own access", async () => {
+  const covers = ["full-disk-access", "contacts"] as const;
+  const messages = { app: { iconPng: null, name: "Opensteer Messages" }, plugin: true } as const;
+  const { show } = await open({ ...guideFor("switch", "full-disk-access", covers), ...messages });
+  expect(said()).toBe("Turn on Opensteer Messages");
+  expect(listed()).toEqual(["Full Disk Access", "Contacts"]);
+  await show({ ...guideFor("done", "contacts", covers, covers), ...messages });
+  expect(said()).toBe("Messages is on");
+  await show(guideFor("switch", "full-disk-access"));
+  expect(said()).toContain("Agents that run commands can then also read Messages");
+});
 
 it("doesn't count one the person refused as still to go", async () => {
   // macOS asked for Contacts in its own words and was told no; nothing comes after Automation.

@@ -1,10 +1,10 @@
+import { commandRequestView } from "@opensteer/client/host";
 import { AccessAsk } from "../access/access-ask.js";
-import { setAccessRule } from "@opensteer/database";
+import { connectionGrantsAsHeld, setAccessRule } from "@opensteer/database";
 import type { AccessChange } from "@opensteer/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
-import { seedDevice } from "@opensteer/database/test-support/device-approvals";
 import {
   agentWorkIdleMs,
   createId,
@@ -12,6 +12,7 @@ import {
   isRaisedBeforeEffect,
   OpensteerError,
   raisedBeforeEffect,
+  AgentGrantSchema,
   type AgentGrant,
   type AuthenticatedSession,
   type RequestResponse,
@@ -55,6 +56,8 @@ import { commandTable, type CommandType } from "@opensteer/protocol/command-tabl
 import { expect, vi } from "vitest";
 import { commandContinuation } from "../agents/continuation-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
+import { macAppTarget } from "../mcp/device-things.test-support.js";
+import { addMac, installMacPlugin } from "../plugins/parts/mac-app.test-support.js";
 import { personActor, type PersonActor } from "./actor.js";
 import {
   agentCommandAdmission,
@@ -68,7 +71,7 @@ import { commandActivity, reconcileCommandActivity } from "./activity.js";
 import type { ActionReaders } from "./personal-actions.js";
 import { everyFieldCommand, sampleCommand } from "@opensteer/protocol/test-support/command-samples";
 import { commandSentence } from "@opensteer/protocol/command-words";
-import { commandReviewFields, commandReviewText } from "@opensteer/protocol/command-review";
+import { commandReviewFields } from "@opensteer/protocol/command-review";
 
 const types = Object.keys(commandTable) as CommandType[];
 
@@ -240,11 +243,8 @@ describeStore("command Requests at the Home", (it) => {
       .set({ platform: "macos", name: "Studio Mac" })
       .where("id", "=", deviceId)
       .execute();
-    const target = {
-      kind: "plugin",
-      pluginId: "apple-calendar",
-      source: { kind: "device", deviceId },
-    } as const;
+    const { pluginId } = await installMacPlugin(database, { owner: f.userId, deviceId });
+    const target = { kind: "plugin", pluginId, source: { kind: "device", deviceId } } as const;
     const set = async (change: AccessChange, actor?: PersonActor, key = randomUUID().toString()) =>
       (
         await setAccessRule(
@@ -260,6 +260,7 @@ describeStore("command Requests at the Home", (it) => {
               authoritySource: { kind: "person" },
               ...(actor?.proposal?.readmit ? { admit: actor.proposal.readmit } : {}),
             },
+            compared: actor?.proposal?.compared,
           },
         )
       ).result;
@@ -291,8 +292,11 @@ describeStore("command Requests at the Home", (it) => {
     expect((await store.requests.get(proposal!.requestId))?.command).toMatchObject({
       type: "access.set",
       command: { type: "access.set", change: { ...target, rule: "allow" } },
-      sentence: "Let this task use Calendar on Studio Mac",
+      sentence: "Let this task use “Calendar” (not from the catalog) on “Studio Mac”",
+      // The question says it.
+      gives: null,
       alsoCovers: [],
+      fromCall: true,
       agentReason: "Find a free hour",
     });
     const connections = new AgentConnectionStore(storeFixture.database);
@@ -306,14 +310,21 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(other.id, { accessHash: randomUUID() });
-    expect((await store.requests.get(proposal!.requestId))?.command?.alsoCovers).toEqual([
-      "Claude Code",
-    ]);
+    // Who else it covers is part of what the person allows: more of them are read first.
+    await expect(approve(proposal!.requestId, {})).rejects.toMatchObject({
+      reason: "request-changed",
+    });
     const shown = await store.requests.referenceForOwner({
       ownerId: f.userId,
       requestId: proposal!.requestId,
     });
-    expect(shown?.request.command?.alsoCovers).toEqual(["Claude Code"]);
+    expect(shown?.request.command?.alsoCovers).toEqual(["“Claude Code”"]);
+    expect(commandRequestView(shown!.request)).toMatchObject({
+      sentence: "Let this task use “Calendar” (not from the catalog) on “Studio Mac”",
+      lines: [],
+      covers: "It also covers “Claude Code”.",
+      rows: [],
+    });
     expect(await approve(proposal!.requestId, {})).toMatchObject({ status: "done" });
     expect(await ask("next")).toBeNull();
   });
@@ -332,12 +343,7 @@ describeStore("command Requests at the Home", (it) => {
     storeFixture,
   }) => {
     const { access, set, f } = await accessFixture(storeFixture);
-    const deviceId = createId("device");
-    await seedDevice(storeFixture.database, {
-      id: deviceId,
-      name: "Studio",
-      ownerUserId: f.userId,
-    });
+    const { deviceId } = await addMac(storeFixture.database, f.runnerId, "Studio");
     const app = (name: string) => ({
       bundleId: `com.example.${name}`,
       teamId: null,
@@ -348,23 +354,27 @@ describeStore("command Requests at the Home", (it) => {
     const given = { kind: "app", deviceId, app: app("Given") } as const;
     const other = { kind: "app", deviceId, app: app("Other") } as const;
     const unseen = { kind: "app", deviceId, app: app("Unseen") } as const;
-    const calendar = plugin("apple-calendar");
-    const contacts = plugin("apple-contacts");
+    const install = async (name: string) =>
+      plugin(
+        (
+          await installMacPlugin(storeFixture.database, {
+            owner: f.userId,
+            deviceId,
+            name,
+            bundleId: `com.opensteer.plugin.${name.toLowerCase()}`,
+          })
+        ).pluginId,
+      );
+    const calendar = await install("Calendar");
+    const contacts = await install("Contacts");
     const nowhere = createId("device");
     const missing = [
       { ...given, deviceId: nowhere },
-      plugin("apple-calendar", nowhere),
+      plugin(calendar.pluginId, nowhere),
       { kind: "screen", deviceId: nowhere },
     ] as const;
     await set({ kind: "device", deviceId, access: "ask" });
     for (const thing of [given, other]) await set({ ...thing, rule: "ask" });
-    const rows = await storeFixture.database
-      .selectFrom("integrationConnections")
-      .select(["id", "integrationDefinitionId", "computerAppKey"])
-      .where("deviceId", "=", deviceId)
-      .execute();
-    const row = (definition: string, key: string | null = null) =>
-      rows.find((r) => r.integrationDefinitionId === definition && r.computerAppKey === key)!.id;
     const connection = (grant: AgentGrant) =>
       ({
         kind: "connection",
@@ -376,23 +386,24 @@ describeStore("command Requests at the Home", (it) => {
         grantRevision: 1,
       }) as AgentCaller;
     const everything = connection({ scope: "everything" });
-    const selected = connection({
-      scope: "selected",
-      tasks: false,
-      resources: [
-        {
-          kind: "computer-app",
-          deviceId,
-          approvalId: row("macos-app", "com.example.given"),
-          app: { kind: "mac-app", bundleId: "com.example.given", teamId: null },
-        },
-        {
-          kind: "plugin",
-          target: { kind: "device-account", integrationConnectionId: row("apple-calendar") },
-          access: "read",
-        },
-      ],
-    });
+    const [held] = await connectionGrantsAsHeld(storeFixture.database, f.userId, [
+      {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          {
+            ...macAppTarget(deviceId, "com.example.Given", "Given"),
+            access: "read-write",
+          },
+          {
+            kind: "plugin",
+            target: { kind: "installed", pluginId: calendar.pluginId, deviceId },
+            access: "read",
+          },
+        ],
+      },
+    ]);
+    const selected = connection(held!);
     const read = { name: "list_events", readOnly: true };
     const write = { name: "create_event", readOnly: false };
     const decide = async (
@@ -463,16 +474,15 @@ describeStore("command Requests at the Home", (it) => {
 
   it("closes an ask about a device that was removed", async ({ storeFixture }) => {
     const { access, caller, target, set, store, f } = await accessFixture(storeFixture);
-    const deviceId = createId("device");
-    await seedDevice(storeFixture.database, {
-      id: deviceId,
-      name: "MacBook Air",
-      ownerUserId: f.userId,
+    const { deviceId } = await addMac(storeFixture.database, f.runnerId, "MacBook Air");
+    const { pluginId } = await installMacPlugin(storeFixture.database, {
+      owner: f.userId,
+      deviceId,
     });
     await set({ kind: "device", deviceId, access: "ask" });
     const { requestId } = (await access.ask(
       caller,
-      { ...target, source: { kind: "device", deviceId } },
+      { ...target, pluginId, source: { kind: "device", deviceId } },
       { callKey: "there" },
     ))!;
     await store.removeDevice(deviceId, f.userId);
@@ -602,7 +612,21 @@ describeStore("command Requests at the Home", (it) => {
     const requestId = (proposed as { requestId: string }).requestId;
     const approve = () => fixture.approve(requestId, { accountId });
     expect(ran).toEqual([]);
-    expect((await store.requests.get(requestId as never))!.status).toBe("pending");
+    const request = (await store.requests.get(requestId as never))!;
+    expect(request.status).toBe("pending");
+    // Its senders, grant and mode are said. This fixture hasn't linked the chat account, which the
+    // words can't name, so its ID is shown.
+    const view = commandRequestView(request)!;
+    expect(view.gives).toBe("You could ask your agents to work from that conversation.");
+    expect(view.lines).toEqual([
+      "It listens to direct messages on a chat account (shown below).",
+      "It could use everything you allow.",
+      "It asks before direct changes, and approves routine actions in its tasks.",
+      "“Everything” includes things added later.",
+    ]);
+    expect(view.rows).toEqual([
+      expect.objectContaining({ path: "/accountId", value: JSON.stringify(accountId) }),
+    ]);
     expect(await approve()).toMatchObject({ status: "done" });
     expect(ran).toHaveLength(1);
     expect(ran[0]!.command).toMatchObject({
@@ -1104,7 +1128,7 @@ describeStore("command Requests at the Home", (it) => {
     const done = await settle("Done one", "hin_00000000-0000-4000-8000-000000000801");
     expect(done.status).toBe("fulfilled");
     expect(done.presentation.title).toMatch(/^Done: /u);
-    expect(done.presentation.detail).toContain("You approved this, and it was done.");
+    expect(done.presentation.detail).toContain("You allowed this, and it was done.");
     const failed = await settle(
       "Failed one",
       "hin_00000000-0000-4000-8000-000000000802",
@@ -1588,20 +1612,341 @@ describeStore("command Requests at the Home", (it) => {
         "/grant/resources/0/access",
       ].sort(),
     );
-    // Beside them, only the Home's words: what an id names, what a changed setting is now. The
-    // label it would keep has nothing beside it.
+    // Beside them, what the Home knows each id by. This grant is not as the Home would store it, so
+    // no words stand for any of it: what it has now is shown too. The label it would keep has
+    // nothing beside it.
+    expect(part.words?.paths).toEqual([]);
     expect(part.notes).toEqual([
       { path: "/connectionId", name: "“Research”" },
       { path: "/grant/resources/0/profileId", name: "“Work”" },
-      { path: "/grant", current: commandReviewText({ scope: "everything" }) },
+      { path: "/grant", current: 'Reach: "everything"' },
     ]);
+    expect(part.words?.lines).toContain("It would lose everything else you allow.");
     expect(part.agentReason).toBe("I need your work profile.");
     const request = (await store.requests.get(
       (proposed as { requestId: string }).requestId as never,
     ))!;
     expect(request.presentation.kind === "form" && request.presentation.fields[0]!.prompt).toBe(
-      "Approve runs it as you, exactly as shown. Decline tells the agent no.",
+      "Allow runs it as you, exactly as shown. Not now tells the agent no.",
     );
+  });
+
+  it("says a whole change of an agent's access in words, and asks anew when one of them changes", async ({
+    storeFixture,
+  }) => {
+    const { f, database, store, service, context } = await setup(storeFixture);
+    const connections = new AgentConnectionStore(database);
+    const { id } = await connections.create({
+      userId: f.userId,
+      label: "Research",
+      clientName: "Research client",
+      accessMode: "auto",
+      grant: { scope: "selected", tasks: true, resources: [] },
+      resource: "https://home.test/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await connections.connect(id, { accessHash: `research-${randomUUID()}` });
+    const profileId = `bpr_${randomUUID()}` as never;
+    await database
+      .insertInto("browserProfiles")
+      .values({
+        id: profileId,
+        ownerId: f.userId,
+        name: "Work",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .execute();
+    const proposed = (await service.propose({
+      ownerUserId: f.userId,
+      command: {
+        type: "connection.update",
+        idempotencyKey: randomUUID(),
+        connectionId: id,
+        expectedRevision: 1,
+        label: "Helper",
+        accessMode: "full-access",
+        grant: AgentGrantSchema.parse({
+          scope: "selected",
+          tasks: false,
+          resources: [{ kind: "browser-profile", profileId }],
+        }),
+      } as unknown as HostApiCommand,
+      ask: { status: "ask", reason: "approval" },
+      face: undefined,
+      proposer: {
+        kind: "run",
+        name: "Claude Code",
+        taskTitle: null,
+        key: `task:${randomUUID()}` as ProposerLineageKey,
+      },
+      origin: { runId: f.run.id, threadId: f.threadId },
+      callKey: randomUUID(),
+    })) as { requestId: string };
+    const requestId = proposed.requestId as never;
+    const card = async () => (await store.requests.get(requestId))!;
+    const gives = (profile: string) => `It could also use the browser profile “${profile}”.`;
+    const lines = [
+      "From now on it makes changes without asking you.",
+      "It would lose your tasks.",
+      "It keeps nothing else.",
+      "Its name would be “Helper” instead of “Research”.",
+    ];
+    const request = await card();
+    const { command: part, presentation } = request;
+    expect(part).toMatchObject({ gives: gives("Work"), words: { lines } });
+    expect(commandRequestView(request)).toMatchObject({
+      gives: gives("Work"),
+      lines,
+      rows: [],
+    });
+    expect(JSON.stringify(presentation)).not.toContain(profileId);
+
+    // The words are read again as the person allows it: what they name now is another thing.
+    await database
+      .updateTable("browserProfiles")
+      .set({ name: "Private" })
+      .where("id", "=", profileId)
+      .execute();
+    const act = vi.fn();
+    await expect(
+      service.approve(
+        personActor(context),
+        {
+          requestId,
+          expectedRevision: (await store.requests.revision(requestId))!,
+          idempotencyKey: randomUUID(),
+        },
+        act,
+        (proposal) => personActor(context, proposal),
+      ),
+    ).rejects.toMatchObject({ code: "conflict", reason: "request-changed" });
+    expect(act).not.toHaveBeenCalled();
+    expect((await card()).command).toMatchObject({ gives: gives("Private"), words: { lines } });
+  });
+
+  it("says what an agent's grant leaves out gives, and saves no more than the person said yes to", async ({
+    storeFixture,
+  }) => {
+    const { f, store, service, context } = await setup(storeFixture);
+    const connections = new AgentConnectionStore(storeFixture.database);
+    const mail = (terms: object) => ({
+      kind: "plugin",
+      target: { kind: "installed", pluginId: "app_mail" },
+      ...terms,
+    });
+    const grant = (terms: object): AgentGrant =>
+      AgentGrantSchema.parse({ scope: "selected", tasks: true, resources: [mail(terms)] });
+    const account = { accountId: "acc_home", access: "read-write", tools: ["read", "send"] };
+    const before = grant({ access: "read-write", accounts: [account] });
+    const { id } = await connections.create({
+      userId: f.userId,
+      label: "Research",
+      clientName: "Research client",
+      accessMode: "auto",
+      grant: before,
+      resource: "https://home.test/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await connections.connect(id, { accessHash: `research-${randomUUID()}` });
+    const now = async () => (await connections.list(f.userId, { ids: [id] }))[0]!;
+    const ask = async (sent: AgentGrant) => {
+      const proposed = (await service.propose({
+        ownerUserId: f.userId,
+        command: {
+          type: "connection.update",
+          idempotencyKey: randomUUID(),
+          connectionId: id,
+          expectedRevision: (await now()).grantRevision!,
+          grant: sent,
+        } as unknown as HostApiCommand,
+        ask: { status: "ask", reason: "approval" },
+        face: undefined,
+        proposer: {
+          kind: "run",
+          name: "Claude Code",
+          taskTitle: null,
+          // Each by another proposer: one may have only one open ask about the same thing.
+          key: `task:${randomUUID()}` as ProposerLineageKey,
+        },
+        origin: { runId: f.run.id, threadId: f.threadId },
+        callKey: randomUUID(),
+      })) as { requestId: string };
+      return proposed.requestId as never;
+    };
+    const approve = async (requestId: never, revision?: string) =>
+      service.approve(
+        personActor(context),
+        {
+          requestId,
+          expectedRevision: revision ?? (await store.requests.revision(requestId))!,
+          idempotencyKey: randomUUID(),
+        },
+        async (_person, approved) => {
+          const command = approved as Extract<HostApiCommand, { type: "connection.update" }>;
+          const { connection } = await connections.update(f.userId, {
+            connectionId: command.connectionId,
+            expectedRevision: command.expectedRevision,
+            grant: command.grant!,
+          });
+          return { type: "connection.update", connection } as never;
+        },
+        (proposal) => personActor(context, proposal),
+      );
+
+    // Neither its accounts nor their tools are in it, so it is every one, and the card says so.
+    const every = grant({ access: "read-write" });
+    const wider = await ask(every);
+    expect((await store.requests.get(wider))!.command!.gives).toBe(
+      "It could also use a plugin (shown below), every account: all tools.",
+    );
+    expect((await now()).grant).toEqual(before);
+
+    // A request that gives less says that it gives nothing more, and its yes saves exactly that.
+    const less = grant({ access: "read", accounts: [{ ...account, access: "read" }] });
+    const narrower = await ask(less);
+    expect((await store.requests.get(narrower))!.command).toMatchObject({
+      gives: null,
+      sentence: "Give “Research” less access",
+    });
+    await approve(narrower);
+    expect((await now()).grant).toEqual(less);
+
+    // The wider one was read against what the agent had then: its yes changes nothing now.
+    await expect(approve(wider)).rejects.toMatchObject({ code: "conflict" });
+    expect((await now()).grant).toEqual(less);
+    // Asked again, a yes saves what it showed.
+    await approve(await ask(every));
+    expect((await now()).grant).toEqual(every);
+  });
+
+  it("says what a plugin gets beyond what its agent leaves it now, and asks anew once that is less", async ({
+    storeFixture,
+  }) => {
+    const home = await setup(storeFixture);
+    const { f, database, store, service, context } = home;
+    const connections = new AgentConnectionStore(database);
+    const { id: agent } = await connections.create({
+      userId: f.userId,
+      label: "Research",
+      clientName: "Research client",
+      accessMode: "full-access",
+      grant: { scope: "everything" },
+      resource: "https://home.test/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await connections.connect(agent, { accessHash: `research-${randomUUID()}` });
+    const pluginId = `plg_${randomUUID()}`;
+    await seedMailPlugin(home, pluginId, agent);
+    const connection = { grant: { scope: "everything" }, accessMode: "full-access" } as const;
+    await connections.bindPlugin({
+      userId: f.userId,
+      pluginId,
+      subject: { kind: "connection", agentConnectionId: agent },
+      connection,
+      widening: "parent-delegation",
+    });
+    const stored = () =>
+      database
+        .selectFrom("agentConnections")
+        .select(["id", "grant", "accessMode", "parentConnectionId"])
+        .where("pluginId", "=", pluginId)
+        .where("revokedAt", "is", null)
+        .executeTakeFirstOrThrow();
+    const bound = await stored();
+    expect(bound).toMatchObject({ ...connection, parentConnectionId: agent });
+
+    // The person's own task asks for exactly what is stored, which is what it holds too. It has
+    // full access itself: no task gives a plugin a higher mode than its own.
+    for (const [table, id] of [
+      ["threads", f.threadId],
+      ["runs", f.run.id],
+    ] as const)
+      await database
+        .updateTable(table)
+        .set({ accessMode: "full-access" })
+        .where("id", "=", id as never)
+        .execute();
+    const ask = async () => {
+      const proposed = (await service.propose({
+        ownerUserId: f.userId,
+        command: {
+          type: "plugins.connection.set",
+          idempotencyKey: randomUUID(),
+          pluginId,
+          connection,
+        } as unknown as HostApiCommand,
+        ask: { status: "ask", reason: "approval" },
+        face: undefined,
+        proposer: {
+          kind: "run",
+          name: "Claude Code",
+          taskTitle: null,
+          key: `task:${randomUUID()}` as ProposerLineageKey,
+        },
+        origin: { runId: f.run.id, threadId: f.threadId },
+        callKey: randomUUID(),
+      })) as { requestId: string };
+      return proposed.requestId as never;
+    };
+    const gives = async (requestId: never) => (await store.requests.get(requestId))!.command!.gives;
+    const freed =
+      "This plugin would keep its access after you disconnect “Research”, which ends it now.";
+    const pending = await ask();
+    expect(await gives(pending)).toBe(freed);
+    // The words say each value of it, and just those, so the card shows none of it as data.
+    const shown = (await store.requests.get(pending))!;
+    const lines = [
+      "It still makes changes without asking you.",
+      "It keeps everything you allow.",
+      "“Everything” includes things added later.",
+    ];
+    expect(shown.command?.words).toEqual({
+      lines,
+      paths: ["/connection/accessMode", "/connection/grant/scope", "/pluginId"],
+    });
+    expect(commandRequestView(shown)).toMatchObject({ gives: freed, lines, rows: [] });
+
+    // Its agent has less now, and so has the plugin. What is stored for the plugin stays.
+    await connections.update(f.userId, {
+      connectionId: agent,
+      expectedRevision: 1,
+      grant: { scope: "selected", tasks: true, resources: [] },
+      accessMode: "auto",
+    });
+    expect(await stored()).toEqual(bound);
+    const restores = {
+      gives: "It could also use everything you allow.",
+      words: {
+        lines: [
+          "From now on it makes changes without asking you.",
+          freed,
+          "“Everything” includes things added later.",
+        ],
+      },
+    };
+    expect((await store.requests.get(await ask()))!.command).toMatchObject(restores);
+
+    // The one that waited says the old words: a yes to those does nothing, and it is written anew.
+    const act = vi.fn();
+    await expect(
+      service.approve(
+        personActor(context),
+        {
+          requestId: pending,
+          expectedRevision: (await store.requests.revision(pending))!,
+          idempotencyKey: randomUUID(),
+        },
+        act,
+        (proposal) => personActor(context, proposal),
+      ),
+    ).rejects.toMatchObject({ code: "conflict", reason: "request-changed" });
+    expect(act).not.toHaveBeenCalled();
+    expect(await store.requests.get(pending)).toMatchObject({
+      status: "pending",
+      command: restores,
+    });
+    expect(await stored()).toEqual(bound);
   });
 
   it("refuses an approval of anything but the Request as the person reviewed it, and runs nothing", async ({
@@ -2659,7 +3004,10 @@ describeStore("command Requests at the Home", (it) => {
     if (first.status !== "pending") throw new Error("Expected interface review");
     const id = RequestIdSchema.parse(first.requestId);
     expect(await store.requests.get(id)).toMatchObject({
-      presentation: { kind: "form", fields: [{ prompt: "Continue in Opensteer, or decline." }] },
+      presentation: {
+        kind: "form",
+        fields: [{ prompt: "Continue in Opensteer, or choose Not now." }],
+      },
       command: {
         secretPaths: ["confirmation"],
         editor: { screen: "general-settings" },
@@ -2711,6 +3059,7 @@ describeStore("command Requests at the Home", (it) => {
   async function seedMailPlugin(
     { f, database }: Awaited<ReturnType<typeof setup>>,
     pluginId: string,
+    originConnectionId: string | null = null,
   ) {
     const now = new Date();
     await database.transaction().execute(async (tx) => {
@@ -2728,7 +3077,7 @@ describeStore("command Requests at the Home", (it) => {
           creationKey: null,
           activeVersion: 1,
           activeVersionBase: null,
-          originConnectionId: null,
+          originConnectionId,
           latestVersion: 1,
           createdAt: now,
           updatedAt: now,

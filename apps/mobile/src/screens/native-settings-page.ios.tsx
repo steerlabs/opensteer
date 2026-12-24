@@ -47,8 +47,10 @@ import {
   onSubmit,
   onTapGesture,
   searchable,
+  navigationBarTitleDisplayMode,
   navigationTitle,
   opacity,
+  padding,
   shapes,
   tag,
   textSelection,
@@ -57,7 +59,7 @@ import {
 } from "@expo/ui/swift-ui/modifiers";
 import { useNavigation } from "@react-navigation/native";
 import { setStringAsync } from "expo-clipboard";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { color } from "../theme.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { addressWords } from "../ui/address-words.js";
@@ -74,6 +76,8 @@ import {
   LineFooter,
   Lines,
   linesAddress,
+  markSize,
+  PillRoom,
   PlaceholderRow,
   Tile,
 } from "./settings-form-primitives.ios.js";
@@ -85,8 +89,14 @@ const toneColor: Record<NativeSettingsTone, string> = {
   bad: color.red,
 };
 export function NativeSettingsPage(props: NativeSettingsPageProps) {
-  const query = useNativeState("");
+  const query = useNativeState(props.search?.value ?? "");
   const navigation = useNavigation();
+  const onGone = props.sheet?.onGone;
+  /** The sheet is away, swiped down maybe before it was asked to go. */
+  const away = useRef(false);
+  useEffect(() => {
+    if (away.current) onGone?.();
+  }, [onGone]);
   const content = (
     <List
       modifiers={[
@@ -101,14 +111,23 @@ export function NativeSettingsPage(props: NativeSettingsPageProps) {
           : []),
       ]}
     >
+      {props.sheet ? null : <PillRoom />}
       <NativeSettingsSections sections={props.sections} />
     </List>
   );
   return (
-    <Host style={{ flex: 1 }} useViewportSizeMeasurement>
+    // A sheet stands over the page it is drawn beside, so it takes no room from that page.
+    <Host
+      style={props.sheet ? { inset: 0, position: "absolute" } : { flex: 1 }}
+      useViewportSizeMeasurement
+    >
       {props.sheet ? (
         <BottomSheet
-          isPresented
+          isPresented={!onGone}
+          onDismiss={() => {
+            away.current = true;
+            onGone?.();
+          }}
           onIsPresentedChange={(open) => {
             if (!open) props.sheet?.onClose();
           }}
@@ -129,7 +148,13 @@ export function NativeSettingsPage(props: NativeSettingsPageProps) {
         // no back control of its own, so it draws the stack's, a chevron that names the page it
         // returns to.
         <NavigationStack>
-          <Toolbar modifiers={[navigationTitle(props.search.title)]}>
+          {/* In the bar, as on every other page: a large one stands where the pill floats. */}
+          <Toolbar
+            modifiers={[
+              navigationTitle(props.search.title),
+              navigationBarTitleDisplayMode("inline"),
+            ]}
+          >
             {content}
             <Toolbar.Content>
               <ToolbarItem placement="topBarLeading">
@@ -178,6 +203,12 @@ export function NativeSettingsSections(props: {
 function Row({ row }: { readonly row: NativeSettingsRow }) {
   // At the largest sizes a row's mark takes a line of its own (`stacked-layout.ts`).
   const stacked = useStackedLayout();
+  if (row.inside)
+    return (
+      <HStack modifiers={[padding({ leading: markSize + 12 })]}>
+        <Row row={{ ...row, inside: false }} />
+      </HStack>
+    );
   if (row.kind === "content")
     return <RNHostView matchContents={{ vertical: true }}>{row.content}</RNHostView>;
   if (row.kind === "chips") {
@@ -212,9 +243,28 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
     );
     // A plain button takes only its own taps, where a list's usual one takes the whole row's and
     // the menu's with them. Around both, the row opens the thing too.
-    const opens = [contentShape(shapes.rectangle()), onTapGesture(thing.onOpen)];
-    const open = (
-      <Button modifiers={[buttonStyle("plain")]} onPress={thing.onOpen}>
+    const { onOpen, expanded } = thing;
+    const opens = onOpen ? [contentShape(shapes.rectangle()), onTapGesture(onOpen)] : [];
+    const open = !onOpen ? (
+      <HStack modifiers={[frame({ maxWidth: Infinity, alignment: "leading" })]}>
+        <Lines detail={thing.detail} title={row.label} />
+      </HStack>
+    ) : (
+      <Button
+        modifiers={[
+          buttonStyle("plain"),
+          ...(expanded === undefined
+            ? []
+            : [
+                accessibilityLabel(
+                  [row.label, thing.detail, expanded ? "expanded" : "collapsed"]
+                    .filter(Boolean)
+                    .join(", "),
+                ),
+              ]),
+        ]}
+        onPress={onOpen}
+      >
         <HStack
           modifiers={[
             frame({ maxWidth: Infinity, alignment: "leading" }),
@@ -225,6 +275,11 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
         </HStack>
       </Button>
     );
+    const more = !onOpen ? null : expanded === undefined ? (
+      <Chevron />
+    ) : (
+      <Disclosure expanded={expanded} />
+    );
     return stacked ? (
       <HStack alignment="center" modifiers={opens} spacing={12}>
         <VStack alignment="leading" spacing={8}>
@@ -232,17 +287,18 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
           {open}
           {picker}
         </VStack>
-        <Chevron />
+        {more}
       </HStack>
     ) : (
       <HStack alignment="center" modifiers={opens} spacing={12}>
         {mark}
         {open}
         {picker}
-        <Chevron />
+        {more}
       </HStack>
     );
   }
+  if (row.kind === "text" && row.role) return <AsideRow row={row} />;
   if (row.kind === "text")
     return row.initial === undefined && row.lead === undefined ? (
       <Lines
@@ -307,8 +363,33 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
       </Button>
     );
   if (row.kind === "button") {
+    const lines = (
+      <Lines
+        detail={row.detail ?? null}
+        title={row.label}
+        {...linesAddress(row.addressIn)}
+        {...(row.tone === "attention" ? { detailColor: color.amber } : {})}
+        {...(row.oneLine ? { oneLine: true } : {})}
+      />
+    );
+    const said =
+      row.value === undefined && row.acts === undefined ? null : (
+        <Text
+          modifiers={[
+            foregroundStyle(row.acts === undefined ? color.muted : color.ember),
+            fixedSize(),
+          ]}
+        >
+          {row.acts ?? row.value ?? ""}
+        </Text>
+      );
+    const under = stacked && row.acts !== undefined;
     const plain =
-      row.detail === undefined && row.opens !== true ? (
+      row.detail === undefined &&
+      row.opens !== true &&
+      row.expanded === undefined &&
+      row.value === undefined &&
+      row.acts === undefined ? (
         <Button
           label={row.label}
           role={row.destructive ? "destructive" : "default"}
@@ -324,8 +405,9 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
             disabled(row.disabled ?? false),
             accessibilityLabel(
               [
-                row.label,
+                row.spoken ?? row.label,
                 row.detail,
+                row.value,
                 row.expanded === undefined ? null : row.expanded ? "expanded" : "collapsed",
               ]
                 .filter(Boolean)
@@ -336,20 +418,18 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
         >
           <HStack alignment="center" modifiers={[contentShape(shapes.rectangle())]} spacing={12}>
             {row.symbol === undefined ? null : <Tile symbol={row.symbol} />}
-            <Lines
-              detail={row.detail ?? null}
-              title={row.label}
-              {...linesAddress(row.addressIn)}
-              {...(row.tone === "attention" ? { detailColor: color.amber } : {})}
-            />
-            <Spacer />
-            {row.expanded === undefined ? null : (
-              <Image
-                systemName={row.expanded ? "chevron.up" : "chevron.down"}
-                size={14}
-                color={color.muted}
-              />
+            {/* Under the title at the largest sizes: beside it, "Turn on" breaks "Photos" in two. */}
+            {under ? (
+              <VStack alignment="leading" spacing={8}>
+                {lines}
+                {said}
+              </VStack>
+            ) : (
+              lines
             )}
+            <Spacer />
+            {under ? null : said}
+            {row.expanded === undefined ? null : <Disclosure expanded={row.expanded} />}
             {row.opens === true ? <Chevron /> : null}
           </HStack>
         </Button>
@@ -388,19 +468,17 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
   if (row.kind === "toggle") {
     const value = row.value;
     if (value === null) return <UnknownToggleRow row={row} />;
+    if (row.mark || row.more) return <ThingToggleRow row={row} value={value} />;
+    const modifiers = [
+      disabled(row.disabled ?? false),
+      ...(row.spoken
+        ? [accessibilityLabel([row.spoken, row.detail].filter(Boolean).join(", "))]
+        : []),
+    ];
     return row.detail === undefined ? (
-      <Toggle
-        label={row.label}
-        isOn={value}
-        modifiers={[disabled(row.disabled ?? false)]}
-        onIsOnChange={row.onChange}
-      />
+      <Toggle label={row.label} isOn={value} modifiers={modifiers} onIsOnChange={row.onChange} />
     ) : (
-      <Toggle
-        isOn={value}
-        modifiers={[disabled(row.disabled ?? false)]}
-        onIsOnChange={row.onChange}
-      >
+      <Toggle isOn={value} modifiers={modifiers} onIsOnChange={row.onChange}>
         <Lines detail={row.detail} title={row.label} />
       </Toggle>
     );
@@ -408,12 +486,90 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
   return <Input row={row} />;
 }
 
+/** A heading or a note between a card's rows: small and quiet, so it never reads as one to tap. */
+function AsideRow({ row }: { readonly row: Extract<NativeSettingsRow, { kind: "text" }> }) {
+  const heading = row.role === "heading";
+  return (
+    <VStack alignment="leading" spacing={2}>
+      <Text
+        modifiers={[
+          font({ textStyle: "footnote", weight: heading ? "semibold" : "regular" }),
+          foregroundStyle(color.muted),
+          ...(heading ? [accessibilityAddTraits(["isHeader"])] : []),
+        ]}
+      >
+        {row.label}
+      </Text>
+      {row.detail ? (
+        <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(color.muted)]}>
+          {row.detail}
+        </Text>
+      ) : null}
+    </VStack>
+  );
+}
+
+/** A thing with its switch: a tap beside the switch opens its other choices, never the switch. */
+function ThingToggleRow({
+  row,
+  value,
+}: {
+  readonly row: Extract<NativeSettingsRow, { kind: "toggle" }>;
+  readonly value: boolean;
+}) {
+  const { more } = row;
+  const lines = <Lines detail={row.detail ?? null} title={row.label} />;
+  const leading = frame({ maxWidth: Infinity, alignment: "leading" });
+  return (
+    <HStack alignment="center" spacing={12}>
+      {row.mark ? (
+        <RNHostView matchContents>
+          <RowMarkIcon mark={row.mark} size={28} />
+        </RNHostView>
+      ) : null}
+      {more ? (
+        <Button
+          modifiers={[
+            buttonStyle("plain"),
+            accessibilityLabel(
+              [row.label, row.detail, more.expanded ? "expanded" : "collapsed"]
+                .filter(Boolean)
+                .join(", "),
+            ),
+          ]}
+          onPress={more.onOpen}
+        >
+          <HStack modifiers={[leading, contentShape(shapes.rectangle())]} spacing={12}>
+            {lines}
+            <Spacer />
+            <Disclosure expanded={more.expanded} />
+          </HStack>
+        </Button>
+      ) : (
+        <HStack modifiers={[leading]}>{lines}</HStack>
+      )}
+      <Toggle
+        isOn={value}
+        label={row.label}
+        modifiers={[labelsHidden(), disabled(row.disabled ?? false)]}
+        onIsOnChange={row.onChange}
+      />
+    </HStack>
+  );
+}
+
+function Disclosure({ expanded }: { readonly expanded: boolean }) {
+  return (
+    <Image systemName={expanded ? "chevron.up" : "chevron.down"} size={14} color={color.muted} />
+  );
+}
+
 /** One choice among several, each with its own line; the chosen ones carry a checkmark. */
 function ChoiceRow({ row }: { readonly row: Extract<NativeSettingsRow, { kind: "choice" }> }) {
   return (
     <Button
       modifiers={[
-        accessibilityLabel(row.detail === undefined ? row.label : `${row.label}, ${row.detail}`),
+        accessibilityLabel([row.spoken ?? row.label, row.detail].filter(Boolean).join(", ")),
         accessibilityAddTraits(row.selected ? ["isSelected"] : []),
         disabled(row.disabled ?? false),
       ]}
@@ -502,7 +658,7 @@ function StatusRow({ row }: { readonly row: Extract<NativeSettingsRow, { kind: "
       ) : (
         <Text
           modifiers={[
-            font({ textStyle: "footnote", design: "monospaced" }),
+            font({ textStyle: "footnote" }),
             foregroundStyle(color.textSoft),
             textSelection(true),
           ]}

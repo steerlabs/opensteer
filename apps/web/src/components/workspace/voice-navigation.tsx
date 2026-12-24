@@ -139,13 +139,15 @@ function ObserveWorkspace({
   useEffect(() => {
     if (!live || !voice) return;
     const refresh = () => voice.refreshContext();
+    // A page can take the focus as it appears, before the shell commits the new route.
+    const refocus = () => queueMicrotask(refresh);
     document.addEventListener("visibilitychange", refresh);
-    document.addEventListener("focusin", refresh);
-    document.addEventListener("focusout", refresh);
+    document.addEventListener("focusin", refocus);
+    document.addEventListener("focusout", refocus);
     document.addEventListener("scrollend", refresh, true);
     window.addEventListener("resize", refresh);
     const unsubscribe = composerDrafts.subscribeContent(refresh);
-    const unsubscribeSidebar = sidebar.subscribe(() => queueMicrotask(refresh));
+    const unsubscribeSidebar = sidebar.subscribe(refocus);
     // Skip text streaming and controls like the voice meter. Only changed destinations,
     // overlays or fields can affect the current projection.
     const marker = [
@@ -176,8 +178,8 @@ function ObserveWorkspace({
       unsubscribeSidebar();
       observer.disconnect();
       document.removeEventListener("visibilitychange", refresh);
-      document.removeEventListener("focusin", refresh);
-      document.removeEventListener("focusout", refresh);
+      document.removeEventListener("focusin", refocus);
+      document.removeEventListener("focusout", refocus);
       document.removeEventListener("scrollend", refresh, true);
       window.removeEventListener("resize", refresh);
     };

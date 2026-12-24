@@ -1,4 +1,5 @@
-import { personalSettings } from "./personal-settings-store.js";
+import { personalOwner } from "./personal-settings-store.js";
+import { personalDeploymentOwner } from "./machine-store.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 
 import { isPlaceContentPart } from "@opensteer/core";
@@ -180,10 +181,10 @@ export class NotificationStore {
       return "Notification expired before it could be published";
     }
     const recipient = await this.#database
-      .selectFrom("personalSettings")
-      .innerJoin("users", "users.id", "personalSettings.ownerId")
+      .selectFrom("users")
       .select("users.id")
-      .where("personalSettings.ownerId", "=", entry.userId)
+      .where("users.id", "=", entry.userId)
+      .where("users.id", "=", personalOwner)
       .where("users.disabledAt", "is", null)
       .executeTakeFirst();
     if (!recipient) return "Recipient can no longer open this Thread";
@@ -466,7 +467,9 @@ async function requestCandidates(
   if (!found) return [];
   const { lineageConnectionId, ...row } = found;
   const request = requestFromRow(row);
-  const { ownerId } = await personalSettings(transaction);
+  const ownerId = await personalDeploymentOwner(transaction);
+  // Nobody hears of it while the Home has no owner who may act.
+  if (!ownerId) return [];
   const userIds = requestNotificationAudience({
     ownerId,
     requestedBy: request.requestedBy,
@@ -834,10 +837,10 @@ async function personalLinkSubjectForOwner(
   issuer?: string,
 ): Promise<string | null> {
   const owner = await transaction
-    .selectFrom("personalSettings")
-    .innerJoin("users", "users.id", "personalSettings.ownerId")
-    .select("ownerId")
-    .where("ownerId", "in", [...userIds])
+    .selectFrom("users")
+    .select("users.id")
+    .where("users.id", "in", [...userIds])
+    .where("users.id", "=", personalOwner)
     .where("users.disabledAt", "is", null)
     .executeTakeFirst();
   if (!owner) return null;

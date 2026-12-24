@@ -131,6 +131,7 @@ describe("an agent's sign-in, as the page that started it and the person's apps 
           kind: "approve",
           label: "Claude",
           accessMode: "approval-required",
+          grant: { scope: "everything" },
           ...(confirmationCode ? { confirmationCode } : {}),
         });
       expect(signInCodeRefusal(await approve().catch((error: unknown) => error))).toBe("required");

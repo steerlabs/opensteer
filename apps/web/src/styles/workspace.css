@@ -6083,6 +6083,39 @@ html[data-row-sorting] * {
   font-size: var(--text-sm);
 }
 
+/* The Home's words: a heading over its list, an account under its plugin. */
+.command-request__words {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.command-request__words:empty {
+  display: none;
+}
+
+.command-request__gives {
+  overflow-wrap: anywhere;
+}
+
+.command-request__gives[data-look="heading"] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.command-request__gives[data-look="heading"]:not(:first-child) {
+  margin-top: var(--space-6);
+}
+
+.command-request__gives[data-look="item"] {
+  padding-left: 1em;
+  text-indent: -1em;
+}
+
+.command-request__gives[data-look="under"] {
+  padding-left: 2.2em;
+  text-indent: -1em;
+}
+
 /* Everything but the sentence, who asked and the buttons scrolls, in one capped region. */
 .command-request__scroll {
   display: grid;

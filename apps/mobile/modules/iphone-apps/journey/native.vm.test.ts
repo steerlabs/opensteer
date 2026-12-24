@@ -9,20 +9,23 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { z } from "zod";
 import { createId } from "../../../../../packages/core/src/index.js";
+import {
+  iphoneIntegrationsProtocolVersion,
+  runnerDeviceFactsCapability,
+} from "../../../../../packages/protocol/src/index.js";
 import { testRpcData } from "../../../../host/src/server/test-host-api-request.js";
 import {
   connectCallerMachine,
   createMachineAccessDatabase,
   dispatchCallerRun,
   enrollmentToken,
-  startMachineAccessHost,
+  startMachineAccessWireHost,
   waitForCondition,
-} from "../../../../host/src/runtime/machine-access.test-support.js";
+} from "../../../../host/src/runtime/machine-access-protocol.test-support.js";
 import {
   integrationGateway,
   pluginCall,
   pluginPath,
-  requestComputerAppSetup,
 } from "../../../../host/src/runtime/computer-apps.test-support.js";
 
 const packagePath = fileURLToPath(new URL("../ios", import.meta.url));
@@ -98,14 +101,14 @@ class HostBridge {
   private heartbeats: ReturnType<typeof setInterval> | null = null;
   online = false;
   synchronized = false;
-  outcome: string | null = null;
   failure: Error | null = null;
   readonly observed: unknown[] = [];
   lastCall: Record<string, unknown> | null = null;
-  constructor(
-    private readonly native: NativeLines,
-    private readonly hostPort: number,
-  ) {
+  private readonly native: NativeLines;
+  private readonly hostPort: number;
+  constructor(native: NativeLines, hostPort: number) {
+    this.native = native;
+    this.hostPort = hostPort;
     this.primary = this.socket("primary", "/internal/v1/runners");
   }
   private socket(channel: "primary" | "auxiliary", path: string): WebSocket {
@@ -213,7 +216,7 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
       process.env.OPENSTEER_IPHONE_APPS_EVIDENCE_DIR ??
       (await mkdtemp(join(tmpdir(), "opensteer-iphone-native-journey-")));
     await mkdir(evidence, { recursive: true });
-    const host = await startMachineAccessHost(database.url, { signupPolicy: "open" });
+    const host = await startMachineAccessWireHost(database.url);
     const native = new NativeLines();
     let bridge: HostBridge | null = null;
     let caller: Awaited<ReturnType<typeof connectCallerMachine>> | null = null;
@@ -223,23 +226,26 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
     let stage = "enrollment";
     try {
       const runnerId = createId("runner");
-      const mintInput = {
-        idempotencyKey: `iphone-native:${randomUUID()}`,
-        name: "VM fake iPhone",
-        profile: "iphone" as const,
-        type: "runner.enrollment.createPhone" as const,
-      };
-      const target = await testRpcData(host.origin, "commands.dispatch", mintInput, {
-        headers: host.ownerHeaders,
-      });
+      const target = await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "runner.enrollment.createPhone",
+          idempotencyKey: `iphone-native:${randomUUID()}`,
+          name: "VM fake iPhone",
+          profile: "iphone",
+          access: { use: true, browser: true, apps: true, files: false },
+        },
+        { headers: host.ownerHeaders },
+      );
       if (target.type !== "runner.enrollment.createPhone")
         throw new Error("Wrong enrollment answer");
       const descriptor = {
         bootId: `rbt_${randomUUID()}`,
-        capabilities: ["builtin-plugins-v1"],
+        capabilities: ["builtin-plugins-v1", runnerDeviceFactsCapability],
         device: { form: "phone", platform: "ios" },
         modules: {
-          integrations: { platform: "ios", protocolVersion: 2 },
+          integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
         },
         name: "VM fake iPhone",
         runnerId,
@@ -262,87 +268,40 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
       await waitForCondition(async () => bridge!.synchronized || bridge!.failure !== null);
       if (bridge.failure) throw bridge.failure;
 
-      await waitForCondition(async () => {
-        const { machines } = await testRpcData(
-          host.origin,
-          "machines.legacy.list",
-          {},
-          { headers: host.ownerHeaders },
-        );
-        return (machines.find(({ id }) => id === runnerId)?.apps?.length ?? 0) >= 3;
+      stage = "facts";
+      const reported = async () =>
+        (
+          await testRpcData(host.origin, "machines.list", {}, { headers: host.ownerHeaders })
+        ).machines.find(({ id }) => id === runnerId)?.facts?.permissions;
+      await waitForCondition(async () => Object.keys((await reported()) ?? {}).length > 0);
+      const permissions = await reported();
+      expect(permissions).toMatchObject({
+        calendars: "granted",
+        contacts: "denied",
+        location: "limited",
+        photos: "limited",
+        reminders: "denied",
       });
-      const setup = await requestComputerAppSetup(
-        host,
-        runnerId,
-        "read-write",
-        `iphone-calendar:${randomUUID()}`,
-        "apple-calendar",
-      );
-      await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "integration.computer.setup.respond",
-          idempotencyKey: randomUUID(),
-          setupRequestId: setup.id,
-          decision: "allow",
-        },
-        { headers: host.ownerHeaders },
-      );
-      bridge.outcome = "allowed";
-      const connection = await host.store.database
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where("runnerId", "=", runnerId)
-        .where("integrationDefinitionId", "=", "apple-calendar")
-        .executeTakeFirstOrThrow();
 
-      const approvedApps: {
-        access: "read" | "read-write";
-        connectionId: string;
-        definitionId: string;
-        name: string;
-      }[] = [
-        {
-          access: "read-write",
-          connectionId: connection.id,
-          definitionId: "apple-calendar",
-          name: "Calendar",
-        },
-      ];
-      const metadataApprovals: Record<string, string | null> = {};
-      for (const app of [
-        { definitionId: "iphone-location", name: "Location" },
-        { definitionId: "iphone-photos", name: "Photos" },
-      ]) {
-        stage = `${app.definitionId}-approval`;
-        const request = await requestComputerAppSetup(
-          host,
-          runnerId,
-          "read",
-          `${app.definitionId}:${randomUUID()}`,
-          app.definitionId,
-        );
-        await testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            type: "integration.computer.setup.respond",
-            idempotencyKey: randomUUID(),
-            setupRequestId: request.id,
-            decision: "allow",
-          },
-          { headers: host.ownerHeaders },
-        );
-        metadataApprovals[app.definitionId] = "allowed";
-        const metadataConnection = await host.store.database
-          .selectFrom("integrationConnections")
-          .select("id")
-          .where("runnerId", "=", runnerId)
-          .where("integrationDefinitionId", "=", app.definitionId)
-          .executeTakeFirstOrThrow();
-        approvedApps.push({ ...app, access: "read", connectionId: metadataConnection.id });
-      }
+      stage = "features";
+      const deviceId = await host.store.requireSelfDeviceId(runnerId);
+      for (const [kind, tools] of [
+        ["calendar", "all"],
+        ["location", "readOnly"],
+        ["photos", "readOnly"],
+      ] as const)
+        expect(
+          await testRpcData(
+            host.origin,
+            "commands.dispatch",
+            {
+              type: "access.set",
+              idempotencyKey: randomUUID(),
+              change: { kind, deviceId, rule: "allow", tools: { kind: tools } },
+            },
+            { headers: host.ownerHeaders },
+          ),
+        ).toMatchObject({ outcome: "saved", decision: "allow" });
 
       stage = "caller-enrollment";
       caller = await connectCallerMachine(host, {
@@ -360,43 +319,6 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
       });
       stage = "gateway-open";
       gateway = await integrationGateway(run.integrationTools);
-      for (const app of approvedApps) {
-        stage = `${app.definitionId}-agent-access`;
-        await gateway.call("access_request", {
-          ask: {
-            kind: "data-app",
-            access: app.access,
-            dataApp: app.definitionId.replace(/^apple-/u, ""),
-          },
-          reason: `Exercise the native ${app.name} dispatcher`,
-        });
-        const pending = await host.store.integrationRequests.listPendingIntegrationAccessRequests(
-          host.ownerId,
-        );
-        const accessRequest = pending.at(-1);
-        if (!accessRequest) throw new Error(`${app.name} agent access request missing`);
-        await testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            idempotencyKey: `iphone-agent-access:${randomUUID()}`,
-            requestId: accessRequest.request.id,
-            expectedRevision: (await host.store.requests.revision(accessRequest.request.id))!,
-            response: {
-              kind: "external",
-              value: {
-                access: app.access,
-                alias: `${app.name} on VM fake iPhone`,
-                connectionId: app.connectionId,
-                decision: "fulfilled",
-                isDefault: true,
-              },
-            },
-            type: "request.respond",
-          },
-          { headers: host.ownerHeaders },
-        );
-      }
       stage = "plugin-search";
       const calendarListPath = await pluginPath(gateway, "Calendar", "list_calendars");
       const calendarCreatePath = await pluginPath(gateway, "Calendar", "create_event");
@@ -470,7 +392,6 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
       });
       expect(stale.kind).toBe("no-answer");
       expect((await native.command({ command: "snapshot" })).fakeCalendarSaveCount).toBe(2);
-      const approvalOutcome = bridge.outcome;
       const enrollmentFrames = bridge.observed;
       await bridge.close();
       expect((await native.command({ command: "resume" })).kind).toBe("resumed");
@@ -486,13 +407,11 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
       Object.assign(record, {
         kind: "passed",
         runnerId,
-        connectionId: connection.id,
-        approvedApps,
         listed,
         created,
         location,
+        permissions,
         photos,
-        metadataApprovals,
         providerEvidence: {
           calendar: { osPort: "fake Calendar", productionDispatch: true },
           location: {
@@ -510,10 +429,9 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
           },
           unverified: ["real CoreLocation", "real PhotoKit", "iOS consent dialogs"],
         },
-        lost: toolText(lost),
+        lost: lost.failure,
         fakeSaveCount: 2,
         reauthenticated: true,
-        approvalOutcome,
         observedFrames: [...enrollmentFrames, ...bridge.observed],
       });
     } catch (error) {

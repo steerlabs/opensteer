@@ -2,52 +2,37 @@ import type { HostClient } from "@opensteer/client/host";
 import {
   iphoneScreenKeepAwakeTip,
   phonePlatform,
-  phoneScreenAccess,
   phoneScreenKeeps,
-  phoneScreenChoices,
   phoneScreenSetupLine,
   phoneScreenStatus,
-  phoneUseView,
+  phoneScreenUse,
   screenControlAttached,
-  setPhoneScreenAccess,
   stopComputerUseSession,
-  type IntegrationConnectionSummary,
 } from "@opensteer/client/integrations";
-import type { IntegrationDefinitionSummaryView } from "@opensteer/integration-core";
-import type { MachineSummary } from "@opensteer/protocol";
+import type { ComputerUseSessionSummary, MachineSummary } from "@opensteer/protocol";
 import { useState, type ReactNode } from "react";
-import { act as owned, failureWords } from "../use-action.js";
+import { act, failureWords } from "../use-action.js";
 import { Icon } from "../icon.js";
-import { SegmentedControl } from "../segmented-control.js";
 import { InlineFailure } from "../notice.js";
 
 /**
  * A phone's screen control, on its page, for every phone: how to set it up when it has none,
- * and otherwise whether agents can use the screen now, what they may do on it, which task holds
- * it, and what its owner can do from here. Pause stays on the phone.
+ * and otherwise how its screen is now, which task holds it, and what its owner can do from here.
+ * What agents may do with it is chosen above, beside the rest the phone has. Pause stays on it.
  */
 export function PhoneSection({
-  apps,
   hostClient,
   hostConnected,
   machine,
-  onChanged,
   onFixSetup = null,
   onOpenScreen,
   onSetUp,
   onUpdate,
-  rules,
   wifiRow,
 }: {
-  /** The Home's apps and approvals, once read; what agents may do on the screen comes from them. */
-  readonly apps: {
-    readonly connections: readonly IntegrationConnectionSummary[];
-    readonly definitions: readonly IntegrationDefinitionSummaryView[];
-  } | null;
   readonly hostClient: HostClient;
   readonly hostConnected: boolean;
   readonly machine: MachineSummary;
-  readonly onChanged: () => Promise<void>;
   /**
    * Opens iPhone setup here for this phone: setting it up again once
    * disconnected, or fixing what its setup needs. Absent where this window
@@ -60,32 +45,29 @@ export function PhoneSection({
   readonly onSetUp: (() => void) | null;
   /** Plugs an Android phone in to update its screen control or finish setting it up. */
   readonly onUpdate: () => void;
-  /** Access rules decide what agents may do, elsewhere on the page. */
-  readonly rules: boolean;
   /** Same Wi‑Fi for an iPhone, where this window runs on the Mac that drives it. */
   readonly wifiRow?: ReactNode;
 }) {
-  const [busy, setBusy] = useState<"access" | "stop" | null>(null);
+  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = `phone-screen-title-${machine.id}`;
   const screen = phoneScreenStatus(machine);
-  const view = apps ? phoneUseView({ ...apps, hostConnected, machine }) : null;
+  const view = phoneScreenUse(machine, hostConnected);
   const ios = phonePlatform(machine) === "ios";
 
-  async function act(kind: "access" | "stop", action: () => Promise<void>) {
-    setBusy(kind);
+  async function stop(sessionId: ComputerUseSessionSummary["sessionId"]) {
+    setStopping(true);
     setError(null);
     try {
-      await owned(
+      await act(
         hostClient,
-        { label: "change this phone", done: "changed", happened: "this phone changed" },
-        action,
+        { label: "stop this task", done: "stopped", happened: "this task stopped" },
+        () => stopComputerUseSession(hostClient, sessionId),
       );
-      await onChanged();
     } catch (reason) {
       setError(failureWords(reason));
     } finally {
-      setBusy(null);
+      setStopping(false);
     }
   }
 
@@ -123,18 +105,15 @@ export function PhoneSection({
     );
 
   const display = machine.phoneDisplay;
-  const useOn = machine.access?.policy.use !== false;
   const detached = !screenControlAttached(machine);
-  const access = phoneScreenAccess(machine);
   const reason = display.control.reason?.kind;
-  const statusDetail = !useOn
-    ? "The screen stays off for agents while “Let agents use this phone” is off."
-    : (screen.fix ??
-      (screen.tone === "online" && display.driver?.attached
-        ? ios
-          ? `Agents use it through ${display.driver.runnerName}.`
-          : "Agents use it through Opensteer Screen Control on the phone."
-        : null));
+  const statusDetail =
+    screen.fix ??
+    (screen.tone === "online" && display.driver?.attached
+      ? ios
+        ? `Agents use it through ${display.driver.runnerName}.`
+        : "Agents use it through Opensteer Screen Control on the phone."
+      : null);
   // Android's screen control is updated or finished over USB only when it says it needs that.
   const usb =
     !ios && (reason === "driver-update-required" || screen.needsSetup)
@@ -151,7 +130,7 @@ export function PhoneSection({
   const setupRow = onFixSetup
     ? {
         label: detached ? "Set up again on this Mac" : "Fix setup on this Mac",
-        detail: `Plug ${machine.name} into this Mac with a cable and follow along. ${phoneScreenKeeps(machine)}`,
+        detail: `Plug ${machine.name} into this Mac with a cable and follow along. ${phoneScreenKeeps()}`,
         button: detached ? "Set up again" : "Fix setup",
       }
     : phoneScreenSetupLine(machine);
@@ -177,26 +156,7 @@ export function PhoneSection({
           </span>
         </div>
         {wifiRow}
-        {!rules && !detached && view ? (
-          <div className="card__row phone-section__access">
-            <span className="card__row-body">
-              <span className="card__row-title">Access</span>
-            </span>
-            <SegmentedControl
-              ariaLabel="Screen access"
-              disabled={busy !== null || !hostConnected}
-              onChange={(value) => {
-                if (value !== (access ?? "none"))
-                  void act("access", () =>
-                    setPhoneScreenAccess(hostClient, machine, view.connectionId, value),
-                  );
-              }}
-              options={phoneScreenChoices}
-              value={access ?? "none"}
-            />
-          </div>
-        ) : null}
-        {view?.session ? (
+        {view.session ? (
           <div className="card__row">
             <span className="card__row-glyph">
               <Icon name="bolt" />
@@ -215,20 +175,16 @@ export function PhoneSection({
               <button
                 aria-label={`Stop the task using ${machine.name}`}
                 className="btn btn--danger btn--small"
-                disabled={busy !== null}
-                onClick={() => {
-                  const session = view.session;
-                  if (!session) return;
-                  void act("stop", () => stopComputerUseSession(hostClient, session.sessionId));
-                }}
+                disabled={stopping}
+                onClick={() => view.session && void stop(view.session.sessionId)}
                 type="button"
               >
-                {busy === "stop" ? "Stopping…" : "Stop"}
+                {stopping ? "Stopping…" : "Stop"}
               </button>
             </span>
           </div>
         ) : null}
-        {onOpenScreen && view?.canView ? (
+        {onOpenScreen && view.canView ? (
           <div className="card__row">
             <span className="card__row-glyph">
               <Icon name="phone" />

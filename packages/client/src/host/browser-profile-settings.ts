@@ -76,8 +76,7 @@ export function browserProfileSettingsRows(
         snapshot,
         places,
         hereId,
-        // An older Host says nothing of homes, so its profiles are not "unopened".
-        profile.homeRunnerId === null && snapshot.browserProfileHomes !== undefined,
+        profile.homeRunnerId === null,
       ),
     );
 }

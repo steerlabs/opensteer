@@ -5,7 +5,7 @@ import Foundation
 /// The helper echoes a request's `id` back exactly as the peer sent it rather
 /// than re-typing it, and decodes typed `params` in a second pass, so the wire
 /// shape never depends on this process's idea of what a number is.
-public enum JSONValue: Codable, Equatable, Sendable {
+public enum JSONValue: Codable, Hashable, Sendable {
   case null
   case bool(Bool)
   case number(Double)

@@ -4,13 +4,21 @@ import {
   createChannelId,
   type ChannelConversationId,
 } from "@opensteer/channel-core";
-import { MessageAuthorSchema, ThreadSchema, type RequestPresentation } from "@opensteer/core";
+import {
+  everythingAgentGrant,
+  createId,
+  MessageAuthorSchema,
+  ThreadSchema,
+  type AgentConnectionId,
+  type RequestPresentation,
+} from "@opensteer/core";
 import { AgentConnectionSchema, BrowserProfileSchema } from "@opensteer/protocol";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { TriggerViewSchema } from "@opensteer/triggers/models";
 import { sql, type Kysely } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
+import { ChannelStore } from "./channel-store.js";
 import { migrateToLatest } from "./migrations.js";
 import { createBrowserProfile } from "./browser-session-store.js";
 import { PERSONAL_TEAM_BASELINE_SQL } from "./baseline-schema.js";
@@ -26,7 +34,9 @@ import { removePlatformVerificationMigrationName } from "./platform-verification
 import { chatEndedMessage, lineagePersonalContext } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 import { OpensteerStore } from "./store.js";
+import { jsonValue } from "./store-primitives.js";
 import {
+  createStoreFixture,
   describeStore,
   testChannelAccessPolicy,
   testMessagingRunnerId,
@@ -84,6 +94,36 @@ async function replayFromChatRoutesEnd(database: Kysely<DatabaseSchema>): Promis
   );
 }
 
+type StoreFixture = Awaited<ReturnType<typeof createStoreFixture>>;
+
+/**
+ * A connected provider account and the task its chat would start, in the tables the release
+ * before chats kept them in: today's stores read a channel from a table that came later.
+ */
+async function seedChannel(storeFixture: StoreFixture, suffix: string) {
+  const { database } = storeFixture;
+  const fixture = await storeFixture.createRunFixture(`channel-${suffix}`);
+  await storeFixture.enrollMessagingRunner(testMessagingRunnerId, "Test messaging service");
+  const credentialId = createId("credential");
+  const connection = { id: createChannelId("connection") };
+  const account = { id: createChannelId("account"), externalAccountId: `T-${suffix}` };
+  await sql`insert into credentials (id, owner_id, name, provider, encrypted_payload, encryption_key_version, metadata)
+    values (${credentialId}, ${fixture.userId}, ${suffix}, 'channel:slack', ${Buffer.from(suffix)}, 1, '{}')`.execute(
+    database,
+  );
+  await sql`insert into integration_connections (id, owner_user_id, credential_id, connection_kind,
+      provider, connection_method, status, display_name, external_identity_id, external_tenant_id,
+      capabilities, runner_id, transport_kind)
+    values (${connection.id}, ${fixture.userId}, ${credentialId}, 'channel', 'slack',
+      'bring-your-own', 'connected', ${suffix}, ${`U-${suffix}`}, ${account.externalAccountId},
+      '[]'::jsonb, ${testMessagingRunnerId}, 'socket')`.execute(database);
+  await sql`insert into channel_accounts (id, connection_id, provider, external_account_id,
+      display_name, routing_mode, status, metadata)
+    values (${account.id}, ${connection.id}, 'slack', ${account.externalAccountId}, ${suffix},
+      'dedicated', 'connected', '{}'::jsonb)`.execute(database);
+  return { configured: { account, connection }, fixture };
+}
+
 const describeHistory: typeof describeStore = (name, body) =>
   describeStore(name, body, initializePluginHistory);
 
@@ -94,9 +134,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     const { database } = storeFixture;
     const historical = historicalPluginReaders(database);
     const store = new OpensteerStore(historical);
-    const { configured, fixture } = await storeFixture.createChannelDeliveryFixture("routes-end", {
-      bridge: false,
-    });
+    const { configured, fixture } = await seedChannel(storeFixture, "routes-end");
     const create = (key: string, extra: Record<string, unknown> = {}) =>
       store.createThread({
         createdBy: fixture.userId,
@@ -429,9 +467,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
-    const { configured, fixture } = await storeFixture.createChannelDeliveryFixture("routes-me", {
-      bridge: false,
-    });
+    const { configured, fixture } = await seedChannel(storeFixture, "routes-me");
     const { upsertChannelIdentity } = await import("./channel-store.js");
     const { commitPersonalMutation } = await import("./personal-mutation.js");
     const identity = (externalUserId: string) =>
@@ -534,12 +570,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     const historical = historicalPluginReaders(database);
     const store = new OpensteerStore(historical);
     const running = await storeFixture.startRunFixture("routes-end-running");
-    const { configured } = await storeFixture.createChannelDeliveryFixture(
-      "routes-end-disconnect",
-      {
-        bridge: false,
-      },
-    );
+    const { configured } = await seedChannel(storeFixture, "routes-end-disconnect");
     // Re-home the running task and a second tied task under the same owner, tied to a non-personal route.
     const { thread: humanQueuedTask } = await store.createThread({
       createdBy: running.userId,
@@ -631,14 +662,6 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       cleanupCompletedAt: null,
       cleanupReason: "revoked",
     });
-    // The ended row appears in no list.
-    const connections = new AgentConnectionStore(historical);
-    expect(
-      (await connections.list(running.userId, { includeRevoked: true })).find(
-        ({ id }) => id === ended,
-      ),
-    ).toBeUndefined();
-
     // Every unfinished Run on a tied task (including one seeded by a human message) names the ended row.
     expect(
       await database
@@ -652,6 +675,13 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     );
     // The Home that starts after the update has every migration: its live code reads that schema.
     await migrateToLatest(database);
+    // The ended row appears in no list.
+    const connections = new AgentConnectionStore(database);
+    expect(
+      (await connections.list(running.userId, { includeRevoked: true })).find(
+        ({ id }) => id === ended,
+      ),
+    ).toBeUndefined();
     // Claiming the human-seeded queued Run refuses it with the chat's sentence (never authority mismatch).
     const humanCommand = await database
       .selectFrom("commands")
@@ -739,10 +769,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
   }) => {
     const { database, store } = storeFixture;
     const running = await storeFixture.startRunFixture("routes-end-names-run");
-    const { channels, configured, fixture } = await storeFixture.createChannelDeliveryFixture(
-      "routes-end-names",
-      { bridge: false },
-    );
+    const { configured, fixture } = await seedChannel(storeFixture, "routes-end-names");
     const connections = new AgentConnectionStore(historicalPluginReaders(database));
     const { upsertChannelIdentity } = await import("./channel-store.js");
     const { commitPersonalMutation } = await import("./personal-mutation.js");
@@ -760,6 +787,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       label: "Clean",
       clientName: "Clean",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() + 86_400_000),
     });
@@ -768,20 +796,33 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       label: "Emoji",
       clientName: "Emoji",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "https://home.example/mcp",
       expiresAt: new Date(Date.now() + 86_400_000),
     });
     // Both finished signing in: only a connected agent is listed.
     await connections.connect(fallbackAgent.id, { accessHash: "routes-end-names-fallback" });
     await connections.connect(emojiAgent.id, { accessHash: "routes-end-names-emoji" });
-    const bridgeAgent = await connections.createBridge({
-      userId: fixture.userId,
-      accountId: configured.account.id,
-      conversation: { id: "C-names", name: "#ops" },
-      senders: "anyone",
-      accessMode: "approval-required",
-      grant: { scope: "selected", tasks: true, resources: [] },
-    });
+    const bridgeAgent = { id: `mcn_${crypto.randomUUID()}` as AgentConnectionId };
+    await database
+      .insertInto("agentConnections")
+      .values({
+        id: bridgeAgent.id,
+        userId: fixture.userId,
+        label: "Slack: #ops",
+        clientName: "Slack",
+        accessMode: "approval-required",
+        resource: "opensteer:bridge",
+        createdAt: new Date(),
+        expiresAt: new Date("9999-01-01T00:00:00Z"),
+        grant: jsonValue({ scope: "selected", tasks: true, resources: [] }),
+        consentVersion: 2,
+        bridgeAccountId: configured.account.id,
+        bridgeConversationId: "C-names",
+        bridgeSenders: "anyone",
+        bridgeConversationName: "#ops",
+      })
+      .execute();
     const bridgeConvId = createChannelId("conversation") as ChannelConversationId;
     await database
       .insertInto("bridgeConversations")
@@ -808,43 +849,18 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     );
 
     // 3. channel_ingress_events
-    const { ingressId: dirtyIngressId } = await channels.commitIngress(configured.connection.id, {
-      accountExternalId: configured.account.externalAccountId,
-      actor: { displayName: "Sender", externalUserId: dirtyExternalId },
-      content: [{ type: "text", text: "hi" }],
-      conversation: {
-        displayName: "Conv",
-        externalConversationId: "C-names",
-        externalScopeId: null,
-        externalThreadId: null,
-        type: "channel",
-      },
-      eventId: "E-names-1",
-      occurredAt: new Date().toISOString(),
-      provider: "slack",
-      providerMessageId: "M-names-1",
-      trigger: "mention",
-    });
-    const { ingressId: fallbackIngressId } = await channels.commitIngress(
-      configured.connection.id,
-      {
-        accountExternalId: configured.account.externalAccountId,
-        actor: { displayName: "Sender", externalUserId: dirtyExternalId },
-        content: [{ type: "text", text: "hi2" }],
-        conversation: {
-          displayName: "Conv2",
-          externalConversationId: "C-names-2",
-          externalScopeId: null,
-          externalThreadId: null,
-          type: "channel",
-        },
-        eventId: "E-names-2",
-        occurredAt: new Date().toISOString(),
-        provider: "slack",
-        providerMessageId: "M-names-2",
-        trigger: "mention",
-      },
-    );
+    const ingressEvent = async (key: string) => {
+      const id = createChannelId("ingress");
+      await sql`insert into channel_ingress_events (id, account_id, provider_event_id, lane_key,
+          event, status, next_attempt_at)
+        values (${id}, ${configured.account.id}, ${key}, ${key}, ${JSON.stringify({
+          actor: { displayName: "Sender", externalUserId: dirtyExternalId },
+          conversation: { displayName: "Conv", externalConversationId: key },
+        })}::jsonb, 'pending', now())`.execute(database);
+      return id;
+    };
+    const dirtyIngressId = await ingressEvent("C-names");
+    const fallbackIngressId = await ingressEvent("C-names-2");
 
     // 4. apps + transcript_items (app card), triggers, browser_profiles, messages.author
     const appId = `app_${crypto.randomUUID()}` as const;
@@ -955,9 +971,24 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     await restoreRoutes(database);
     await replayFromChatRoutesEnd(database);
 
+    expect(
+      await historicalPluginSchema(database)
+        .selectFrom("apps")
+        .select("name")
+        .where("id", "=", appId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ name: outsideName(rloWithWriting, 160) });
+    const appCard = (
+      await sql<{ view: unknown }>`select view from transcript_items
+    where app_id = ${appId} and kind = 'app'`.execute(database)
+    ).rows[0]!;
+    expect((appCard.view as { title?: string }).title).toBe(outsideName(rloWithWriting, 160));
+    // The Home that starts after the update has every migration: its live code reads that schema.
+    await migrateToLatest(database);
+
     // Every stored value equals outsideName(old, cap) || fallback, preserving real writing joiners & flags.
     const listedAgents = AgentConnectionSchema.array().parse(
-      await connections.list(fixture.userId, { includeRevoked: true }),
+      await new AgentConnectionStore(database).list(fixture.userId, { includeRevoked: true }),
     );
     const cleanedFallback = listedAgents.find(({ id }) => id === fallbackAgent.id)!;
     expect(cleanedFallback.clientName).toBe(outsideName(rloWithWriting, 100));
@@ -989,7 +1020,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     ).toBe(outsideName(rloWithWriting, 240));
 
     const dashboard = ChannelDashboardSchema.parse(
-      await channels.dashboard(fixture.userId, channelProviderCatalog, [testMessagingRunnerId]),
+      await new ChannelStore(database).dashboard(fixture.userId, channelProviderCatalog, [
+        testMessagingRunnerId,
+      ]),
     );
     const account = dashboard.accounts.find(({ id }) => id === configured.account.id)!;
     expect(account.displayName).toBe(outsideName(dirtyExternalId, 160));
@@ -1025,19 +1058,6 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       await store.getThreadForOwner(running.threadId, running.userId),
     );
     expect(blankThread.title).toBe("Task");
-
-    expect(
-      await historicalPluginSchema(database)
-        .selectFrom("apps")
-        .select("name")
-        .where("id", "=", appId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ name: outsideName(rloWithWriting, 160) });
-    const appCard = (
-      await sql<{ view: unknown }>`select view from transcript_items
-    where app_id = ${appId} and kind = 'app'`.execute(database)
-    ).rows[0]!;
-    expect((appCard.view as { title?: string }).title).toBe(outsideName(rloWithWriting, 160));
 
     const triggerDetail = await triggers.getForOwner(
       trigger.id,
@@ -1092,10 +1112,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
-    const { configured, fixture } = await storeFixture.createChannelDeliveryFixture(
-      "routes-end-orphan-dm",
-      { bridge: false },
-    );
+    const { configured, fixture } = await seedChannel(storeFixture, "routes-end-orphan-dm");
     const { upsertChannelIdentity } = await import("./channel-store.js");
     const { commitPersonalMutation } = await import("./personal-mutation.js");
     const me = await commitPersonalMutation(database, (tx) =>
@@ -1229,10 +1246,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
-    const { configured, fixture } = await storeFixture.createChannelDeliveryFixture(
-      "routes-end-sweep",
-      { bridge: false },
-    );
+    const { configured, fixture } = await seedChannel(storeFixture, "routes-end-sweep");
     const makeTask = (key: string, parentThreadId?: string) =>
       store.createThread({
         createdBy: fixture.userId,
@@ -2211,18 +2225,21 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
-    const bridge = await storeFixture.createBridgeFixture("y4-cancelled-stranger", {
-      database: historicalPluginReaders(database),
-    });
-    const { configured, fixture } = bridge;
+    const { configured, fixture } = await seedChannel(storeFixture, "y4-cancelled-stranger");
     const { upsertChannelIdentity } = await import("./channel-store.js");
     const { commitPersonalMutation } = await import("./personal-mutation.js");
-    const me = await database
-      .selectFrom("channelIdentities")
-      .select(["id", "principalId"])
-      .where("accountId", "=", configured.account.id)
-      .where("linkedUserId", "=", fixture.userId)
-      .executeTakeFirstOrThrow();
+    const me = await commitPersonalMutation(database, (tx) =>
+      upsertChannelIdentity(tx, {
+        accountId: configured.account.id,
+        displayName: "Owner",
+        externalUserId: "U-Y4-OWNER",
+      }),
+    );
+    await database
+      .updateTable("channelIdentities")
+      .set({ status: "linked", linkedUserId: fixture.userId })
+      .where("id", "=", me.id)
+      .execute();
     const stranger = await commitPersonalMutation(database, (tx) =>
       upsertChannelIdentity(tx, {
         accountId: configured.account.id,
@@ -2323,10 +2340,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     storeFixture,
   }) => {
     const { database } = storeFixture;
-    const bridge = await storeFixture.createBridgeFixture("y5-json-batch-noop", {
-      database: historicalPluginReaders(database),
-    });
-    const { configured, fixture } = bridge;
+    const { configured, fixture } = await seedChannel(storeFixture, "y5-json-batch-noop");
     const bigInt = "9007199254740993";
 
     // 1. agent_connections.identity_at_consent with >2^53 integer + dirty clientName

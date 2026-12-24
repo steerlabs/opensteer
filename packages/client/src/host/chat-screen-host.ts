@@ -30,7 +30,6 @@ export const chatScreenReads = [
   "channels.get",
   "connections.list",
   "connections.activity",
-  "integration.computer.apps.approved",
   "channel.connection.check",
 ] as const;
 
@@ -42,7 +41,7 @@ export const chatScreenReads = [
 export const chatScreenHooks = {
   useAccessRead: "Reads what the person lets agents use (access.get); sends nothing.",
   useAgentEditor:
-    "The phone's editor of what one agent may use: reads what the person allows and which apps a grant may name; its screen sends the grant.",
+    "The phone's editor of what one agent may use: reads what the person allows (access.get); its screen sends the grant.",
   useConnectedAgents:
     "Sends and reads only what these lists hold (Stop and Resume are `agent.stop` and `agent.resume`): its client is typed from ChatScreenHost (`ConnectedAgentsHost`); it takes the whole client to hear that connections changed.",
   useConnectReach:
@@ -53,15 +52,15 @@ export const chatScreenHooks = {
     "Reads the connections and each agent's latest steps (connections.activity), again when the Home says that agent did more, for the list of agents; sends nothing.",
   useLiveTasks:
     "Reads the tasks' live state the Home pushes for every task (the snapshot's task directory), so a chat's Stop ends when its Run does; sends nothing.",
-  useAsksWithoutRow: "Reads the asks no task's row tells of, from the snapshot; sends nothing.",
-  useAgentAppOptions: "Reads which Mac apps and phone screens a grant may name; sends nothing.",
-  useAgentPluginOptions: "Reads which plugins a grant may name; sends nothing.",
   useAgentSignIns:
     "Reads the sign-ins waiting for an answer (connections.authorizations.list), again when connections change; sends nothing.",
   useConnectionAttempts:
     "Reads which apps reached the Home without signing in (connections.attempts.list) while Connect an agent waits for one; sends nothing.",
   usePersonalRemoteAccess:
     "Remote access to this Home, shown on the Connected agents list: its own page and its own tests, no chat or account.",
+  useAsksWithoutRow: "Reads the asks no task's row tells of, from the snapshot; sends nothing.",
+  usePluginsRevision:
+    "Hears that a plugin or a computer it is on changed, so where iMessage can be set up is read again; sends nothing.",
   useScreenAction:
     "Runs this screen's own sends, which go through ChatScreenHost; it takes the client for its connection state only.",
   useSettingsHost: "Reads the snapshot the phone's Settings draw; no call of its own.",

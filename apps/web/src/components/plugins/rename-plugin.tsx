@@ -4,6 +4,7 @@ import { AppNameSchema } from "@opensteer/core";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
+import { Icon } from "../icon.js";
 import { SettingsError } from "../settings/primitives.js";
 import { act, failureWords } from "../use-action.js";
 
@@ -25,7 +26,8 @@ export function RenamePlugin({
   return (
     <>
       <button
-        className="btn btn--small"
+        aria-label={`Rename ${plugin.name}`}
+        className="icon-btn computer-header__rename"
         onClick={() => {
           setName(plugin.name);
           setError(null);
@@ -33,7 +35,7 @@ export function RenamePlugin({
         }}
         type="button"
       >
-        Rename
+        <Icon name="pencil" />
       </button>
       {open ? (
         <Dialog

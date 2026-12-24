@@ -11,7 +11,7 @@ import {
   type LoginReceiverKey,
   SealedLoginEnvelopeSchema,
 } from "@opensteer/protocol";
-import { openAuxiliaryStream } from "../computer-apps/computer-apps.test-support.js";
+import { openAuxiliaryStream } from "../runtime/computer-apps.test-support.js";
 import {
   closed,
   waitForMessage,

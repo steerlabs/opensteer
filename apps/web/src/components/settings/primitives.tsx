@@ -3,6 +3,7 @@ import {
   createContext,
   use,
   useCallback,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -224,6 +225,7 @@ export function SettingsSelect({
   value,
   options,
   onChange,
+  busy = false,
   disabled = false,
   quiet = false,
 }: {
@@ -231,17 +233,22 @@ export function SettingsSelect({
   readonly value: string;
   readonly options: readonly { readonly value: string; readonly label: string }[];
   readonly onChange: (value: string) => void;
+  /** A change is saving: nothing acts until it has, and the keyboard keeps its place. */
+  readonly busy?: boolean;
   readonly disabled?: boolean;
   /** It holds the usual answer, one of many in a list: drawn without its box until pointed at. */
   readonly quiet?: boolean;
 }) {
   return (
     <select
+      aria-disabled={busy}
       aria-label={label}
       className={`select-input settings-select${quiet ? " settings-select--quiet" : ""}`}
       disabled={disabled}
       value={value}
-      onChange={(event) => onChange(event.currentTarget.value)}
+      onChange={(event) => {
+        if (!busy) onChange(event.currentTarget.value);
+      }}
     >
       {options.map((option) => (
         <option key={option.value} value={option.value}>
@@ -272,6 +279,13 @@ export function SettingsSearchField({
         autoFocus={autoFocus}
         maxLength={200}
         onChange={(event) => onChange(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          // Escape empties the search first; with nothing in it, it closes Settings.
+          if (event.key !== "Escape" || !value || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onChange("");
+        }}
         placeholder={label}
         type="search"
         value={value}
@@ -362,31 +376,73 @@ export function formatWhen(value: string): string {
 }
 
 /** Shared, labelled on/off control with a generous hit area. */
-export function SettingsSwitch({
-  label,
-  checked,
-  describedBy,
-  disabled,
-  onChange,
-}: {
+interface SwitchProps {
   readonly label: string;
   readonly checked: boolean;
   readonly describedBy?: string;
   readonly disabled?: boolean;
+  /** A change is saving: nothing acts until it has, and the keyboard keeps its place. */
+  readonly busy?: boolean;
   readonly onChange: (checked: boolean) => void;
-}) {
+}
+
+function Switch({
+  busy = false,
+  checked,
+  describedBy,
+  disabled,
+  id,
+  label,
+  onChange,
+}: SwitchProps & { readonly id?: string }) {
+  return (
+    <input
+      id={id}
+      className="switch"
+      type="checkbox"
+      role="switch"
+      aria-label={label}
+      aria-describedby={describedBy}
+      aria-disabled={busy}
+      checked={checked}
+      disabled={disabled}
+      onChange={(event) => {
+        if (!busy) onChange(event.currentTarget.checked);
+      }}
+    />
+  );
+}
+
+export function SettingsSwitch(props: SwitchProps) {
   return (
     <label className="settings-switch-target">
-      <input
-        className="switch"
-        type="checkbox"
-        role="switch"
-        aria-label={label}
-        aria-describedby={describedBy}
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => onChange(event.currentTarget.checked)}
-      />
+      <Switch {...props} />
+    </label>
+  );
+}
+
+/** One thing that is on or off, changed by pressing anywhere on its row. */
+export function SettingsSwitchRow({
+  detail,
+  menu,
+  ...props
+}: SwitchProps & {
+  readonly detail?: ReactNode;
+  /** A choice that goes with it, beside the switch. */
+  readonly menu?: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <label
+      className={`card__row settings-switch-row${menu ? " settings-switch-row--menu" : ""}`}
+      htmlFor={id}
+    >
+      <span className="card__row-body">
+        <span className="card__row-title">{props.label}</span>
+        {detail ? <span className="card__row-detail">{detail}</span> : null}
+      </span>
+      {menu}
+      <Switch {...props} id={id} />
     </label>
   );
 }

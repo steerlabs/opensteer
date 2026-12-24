@@ -11,13 +11,21 @@ import {
   type DesktopDeploymentSummary,
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MemoryRouter, Outlet, Route, Routes } from "react-router";
+import { MemoryRouter, Outlet, Route, Routes, useNavigate } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { ShellContext, useShell } from "../app-shell.js";
 import { defaultSettingsSection, settingsSectionForPath } from "./copy.js";
-import { SettingsNotFound, SettingsSectionRoute, SettingsShell } from "./settings-shell.js";
+import {
+  SettingsNotFound,
+  SettingsPage,
+  SettingsSectionRoute,
+  SettingsShell,
+} from "./settings-shell.js";
 
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const noOp = () => undefined;
 
 /** The address a seeded Personal Host uses internally. It is never a person. */
@@ -228,6 +236,55 @@ describe("Where the agents run, at the foot of Settings", () => {
     const html = renderSettings({ ...context, deploymentAccess }, "/settings/general");
     expect(html).not.toContain("settings-navigation__where");
     expect(html).not.toContain("Running on");
+  });
+});
+
+describe("The keyboard on a Settings page", () => {
+  it("goes to each page's heading, but stays in a window open over it", async () => {
+    let go: (path: string) => void = noOp;
+    function Page() {
+      const navigate = useNavigate();
+      go = (path) => void navigate(path);
+      return (
+        <SettingsPage>
+          <h1>Plugin</h1>
+          <div role="dialog">
+            <button type="button">Connect</button>
+          </div>
+        </SettingsPage>
+      );
+    }
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryRouter initialEntries={["/settings/plugins"]}>
+            <ShellContext value={{ openMobileNavigation: noOp } as unknown as ShellContext}>
+              <div role="dialog">
+                <Page />
+              </div>
+            </ShellContext>
+          </MemoryRouter>,
+        ),
+      );
+      const heading = container.querySelector("h1")!;
+      expect(document.activeElement).toBe(heading);
+
+      const connect = [...container.querySelectorAll("button")].find(
+        ({ textContent }) => textContent === "Connect",
+      )!;
+      connect.focus();
+      await act(async () => go("/settings/plugins/installed/plg_notion"));
+      expect(document.activeElement).toBe(connect);
+
+      container.querySelector<HTMLElement>(".settings__list")!.focus();
+      await act(async () => go("/settings/plugins"));
+      expect(document.activeElement).toBe(heading);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 });
 

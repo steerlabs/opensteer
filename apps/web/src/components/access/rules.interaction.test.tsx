@@ -7,6 +7,8 @@ import {
   accessCopy,
   accessRead,
   draftFromGrant,
+  grantFromDraft,
+  type AgentGrantDraft,
   setupAccessDraft,
   previewAccessChange,
   type AccessChange,
@@ -16,21 +18,23 @@ import { mockAccessResults } from "@opensteer/client/test-support";
 import { MockHostClient, mockCoveringDevices } from "@opensteer/client/mock";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
-  allTools,
-  decideAccess,
   deviceThingDecision,
   type DevicePermissionsMap,
   type RuledDevice,
   type ThreadAccessMode,
 } from "@opensteer/core";
-import { commandRequestView, type RequestView } from "@opensteer/client/host";
+import {
+  commandRequestView,
+  HostClientRequestError,
+  type RequestView,
+} from "@opensteer/client/host";
 import { HostTransportError } from "@opensteer/client/connections";
 import { CommandRequestPanel } from "../command-request-panel.js";
 import { ShellContext } from "../app-shell.js";
 import { AccessEditor, type Editor } from "./editor.js";
 import { DeviceRules, ComputerRules, FileRules } from "./device.js";
 import { AgentRules } from "./agent.js";
-import { DevicePluginRules, PluginRules, PluginRulesList } from "./plugins.js";
+import { PluginRules } from "./plugins.js";
 import { AlreadyOn, applySetupRules } from "./setup.js";
 import * as here from "../computers/here.js";
 import { desktopWithPermissions } from "../devices/device-permissions.test-support.js";
@@ -51,8 +55,19 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
-function start() {
-  client = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 });
+const slack = { bundleId: "com.example.slack", displayName: "Slack", teamId: null };
+const messages = { bundleId: "com.example.messages", displayName: "Messages", teamId: null };
+/** The Mac mini the tasks run on, with two apps set apart, and a MacBook with none of its own. */
+async function start(laptop: "allow" | "ask" = "allow") {
+  client = new MockHostClient({ accessAsks: "seeded", latencyMs: 0 });
+  for (const [deviceId, access] of [
+    [macMini, "allow"],
+    [macBook, laptop],
+  ] as const)
+    await client.setAccess({ kind: "device", deviceId, access, reset: true });
+  await client.setAccess({ kind: "files", deviceId: macBook, rule: null, folders: [] });
+  await client.setAccess({ kind: "app", deviceId: macMini, app: slack, rule: "ask" });
+  await client.setAccess({ kind: "app", deviceId: macMini, app: messages, rule: "refuse" });
   return client;
 }
 async function mount(view: ReactNode, shown?: ShownIn) {
@@ -103,7 +118,7 @@ async function edit(content: (editor: Editor) => ReactNode) {
   await mount(<AccessEditor client={client}>{content}</AccessEditor>);
 }
 it("previews a preset immediately, then restores the server answer on conflict", async () => {
-  start();
+  await start();
   const answer = Promise.withResolvers<Awaited<ReturnType<MockHostClient["setAccess"]>>>();
   const save = vi.spyOn(client, "setAccess").mockReturnValueOnce(answer.promise);
   await edit((editor) => <DeviceRules editor={editor} device={air(editor.view)} />);
@@ -126,17 +141,17 @@ it("previews a preset immediately, then restores the server answer on conflict",
   await wait(accessCopy.conflict);
   expect(find("Full access").getAttribute("aria-checked")).toBe("true");
 });
-it("keeps a failed read separate from an empty list and retries", async () => {
-  start();
+it("keeps a failed read separate from what it reads and retries", async () => {
+  await start();
   vi.spyOn(client, "getAccess").mockRejectedValueOnce(new Error("Offline"));
-  await edit((editor) => <PluginRulesList view={editor.view} />);
+  await edit((editor) => <DeviceRules editor={editor} device={air(editor.view)} />);
   await wait("Try again");
-  expect(document.body.textContent).not.toContain("No plugins yet");
+  expect(document.body.textContent).not.toContain("Computer Use");
   await click("Try again");
-  await wait("Calendar");
+  await wait("Computer Use");
 });
-it("keeps the main computer on, offers reset and keeps the phone's screen separate from files", async () => {
-  start();
+it("keeps the main computer on, offers reset, and gives a phone no files", async () => {
+  await start();
   await edit((editor) => (
     <>
       <DeviceRules editor={editor} device={editor.view.devices.find((d) => d.main)!} />
@@ -154,10 +169,11 @@ it("keeps the main computer on, offers reset and keeps the phone's screen separa
       .find((b) => b.textContent?.startsWith("Reset"))!
       .click(),
   );
+  await click("Reset");
   expect((await client.getAccess()).devices.find((d) => d.main)?.changed).toBe(0);
 });
 it("shows only exceptions on Computer Use and lets the person remove one", async () => {
-  start();
+  await start();
   await edit((editor) => (
     <ComputerRules editor={editor} device={editor.view.devices.find((d) => d.main)!} />
   ));
@@ -168,29 +184,45 @@ it("shows only exceptions on Computer Use and lets the person remove one", async
     (await client.getAccess()).devices.find((d) => d.main)?.apps?.set.map((a) => a.app.displayName),
   ).not.toContain("Slack");
 });
-it("changes a plugin from a device’s list, beside the link that opens it", async () => {
-  start();
-  await edit((editor) => <DevicePluginRules editor={editor} device={air(editor.view)} />);
-  await wait("Comes with this Mac");
-  const choice = () => document.querySelector<HTMLSelectElement>('select[aria-label="Calendar"]')!;
-  expect(choice().closest("a")).toBeNull();
-  expect(choice().parentElement!.querySelector("a")!.getAttribute("href")).toContain(
-    "apple-calendar?device=" + macBook,
-  );
-  expect(choice().classList).toContain("settings-select--quiet");
+it("chooses what an iPhone has of its own in place, with only some of its tools", async () => {
+  await start();
+  const phone = async () =>
+    (await client.getAccess()).devices.find((d) => d.features.some((f) => f.kind === "calendar"))!;
+  const { deviceId } = await phone();
+  await edit((editor) => (
+    <DeviceRules
+      editor={editor}
+      device={editor.view.devices.find((d) => d.deviceId === deviceId)!}
+    />
+  ));
+  await wait("Reminders");
+  for (const title of ["Photos", "Location", "Calendar", "Contacts", "Reminders"])
+    expect(row(title)).toBeDefined();
+  // A computer's own rows are not a phone's.
+  expect(document.body.textContent).not.toContain("Plugins on");
+  const choice = row("Calendar").querySelector("select")!;
   await act(async () => {
-    choice().value = "ask";
-    choice().dispatchEvent(new Event("change", { bubbles: true }));
+    choice.value = "ask";
+    choice.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  await vi.waitFor(() => expect(choice()).toMatchObject({ value: "ask", disabled: false }));
-  expect(choice().classList).not.toContain("settings-select--quiet");
-  const calendar = (await client.getAccess()).plugins.find((p) => p.name === "Calendar")!;
-  expect(
-    calendar.sources.find((s) => s.source.kind === "device" && s.source.deviceId === macBook),
-  ).toMatchObject({ decision: "ask", own: "ask" });
+  const calendar = async () => (await phone()).features.find(({ kind }) => kind === "calendar");
+  await vi.waitFor(async () => expect(await calendar()).toMatchObject({ decision: "ask" }));
+  await click("Tools for Calendar");
+  await click("Read-only tools");
+  await vi.waitFor(async () =>
+    expect(await calendar()).toMatchObject({ own: "ask", tools: { kind: "readOnly" } }),
+  );
+});
+it("leads from a computer to the plugins on it", async () => {
+  await start();
+  await edit((editor) => <DeviceRules editor={editor} device={air(editor.view)} />);
+  await wait("Plugins on this Mac");
+  expect(document.querySelector('a[href^="/settings/plugins"]')?.getAttribute("href")).toBe(
+    `/settings/plugins?device=${macBook}`,
+  );
 });
 it("adds local folders with the desktop picker, rejects overlap, and hides Run tasks here", async () => {
-  start();
+  await start();
   await edit((editor) => <FileRules editor={editor} device={air(editor.view)} local />);
   await wait("Specific folders");
   await click("Specific folders");
@@ -208,18 +240,112 @@ it("adds local folders with the desktop picker, rejects overlap, and hides Run t
   expect(document.body.querySelector('[role="alert"]')).toBeTruthy();
 });
 it("keeps the other account's tool scope when one account changes", async () => {
-  start();
+  await start();
   await edit((editor) => (
     <PluginRules plugin={editor.view.plugins.find((p) => p.name === "Gmail")!} editor={editor} />
   ));
-  await wait("Specific tools");
+  await wait("alex@example.com");
+  await act(async () => row("alex@example.com").click());
   await click("Specific tools");
   const gmail = (await client.getAccess()).plugins.find((p) => p.name === "Gmail")!;
   expect(gmail.sources.map((s) => s.tools.kind)).toEqual(["selected", "readOnly"]);
   await wait("Write draft");
 });
+it("saves no list with nothing in it, only the first tool picked after Clear all", async () => {
+  await start();
+  await edit((editor) => (
+    <PluginRules plugin={editor.view.plugins.find((p) => p.name === "Gmail")!} editor={editor} />
+  ));
+  await wait("alex@example.com");
+  await act(async () => row("alex@example.com").click());
+  await click("Specific tools");
+  const save = vi.spyOn(client, "setAccess");
+  await click("Clear all");
+  await wait("Pick at least one tool. Nothing changes until you do.");
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>(".rule-check input")];
+  expect(boxes().some(({ checked }) => checked)).toBe(false);
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => boxes()[0]!.click());
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]![0]).toMatchObject({
+    kind: "plugin",
+    tools: { kind: "selected", names: ["read_mail"] },
+  });
+  expect(document.body.textContent).not.toContain("Nothing changes until you do.");
+});
+it("sets a plugin on every computer, looser or stricter", async () => {
+  await start("ask");
+  await edit((editor) => (
+    <PluginRules plugin={editor.view.plugins.find((p) => p.name === "Messages")!} editor={editor} />
+  ));
+  await wait("Every computer");
+  await act(async () => row("Every computer").click());
+  // They differ, so nothing is chosen for them all, and the keyboard can still get in.
+  const radios = () => [...document.querySelectorAll<HTMLElement>('.segmented [role="radio"]')];
+  expect(radios().filter((r) => r.getAttribute("aria-checked") === "true")).toHaveLength(1);
+  expect(find("Allow").tabIndex).toBe(0);
+  const decisions = async () =>
+    (await client.getAccess()).plugins
+      .find((p) => p.name === "Messages")!
+      .sources.map((s) => s.decision);
+  find("Allow").focus();
+  await click("Allow");
+  expect(await decisions()).toEqual(["allow", "allow"]);
+  expect(document.activeElement).toBe(find("Allow"));
+  await click("Don’t allow");
+  expect(await decisions()).toEqual(["refuse", "refuse"]);
+});
+it("leads from one computer to the tools every computer is limited to", async () => {
+  await start();
+  await edit((editor) => (
+    <PluginRules plugin={editor.view.plugins.find((p) => p.name === "Messages")!} editor={editor} />
+  ));
+  await wait("Every computer");
+  await act(async () => row("Every computer").click());
+  await click("Read-only tools");
+  const messages = async () =>
+    (await client.getAccess()).plugins.find((p) => p.name === "Messages")!;
+  expect((await messages()).limit).toEqual({ kind: "readOnly" });
+  await act(async () => row("Mac mini").click());
+  await wait("Every computer is limited to read-only tools.");
+  expect(document.querySelector('[data-value="all"]')).toBeNull();
+  await click("Specific tools");
+  await act(async () => {
+    await vi.waitFor(() =>
+      expect(
+        [...document.querySelectorAll(".rule-check > span")].map((tool) => tool.textContent),
+      ).toEqual(["Export attachments", "Search messages"]),
+    );
+  });
+  await click("Change it for every computer");
+  expect(document.activeElement).toBe(row("Every computer"));
+  expect(row("Every computer").getAttribute("aria-expanded")).toBe("true");
+  await click("All tools");
+  expect(await messages()).toMatchObject({
+    limit: { kind: "all" },
+    sources: [{ tools: { kind: "all" } }, { tools: { kind: "all" } }],
+  });
+});
+it("asks before a reset, naming what it puts back, and keeps the keyboard there", async () => {
+  await start();
+  const messages = (await client.getAccess()).plugins.find((p) => p.name === "Messages")!;
+  const source = { kind: "device", deviceId: macBook } as const;
+  await client.setAccess({ kind: "plugin", pluginId: messages.pluginId, source, rule: "refuse" });
+  await edit((editor) => <DeviceRules editor={editor} device={air(editor.view)} />);
+  await wait("Reset 1 setting");
+  await click("Reset 1 setting");
+  await wait("Plugins: Messages");
+  const own = async () =>
+    (await client.getAccess()).plugins
+      .find((p) => p.name === "Messages")!
+      .sources.map((s) => s.own);
+  expect(await own()).toEqual([null, "refuse"]);
+  await click("Reset");
+  expect(await own()).toEqual([null, null]);
+  await vi.waitFor(() => expect(document.activeElement).toBe(find("Full access")));
+});
 it("preserves an existing Auto until the person picks a new mode", async () => {
-  start();
+  await start();
   function Connected() {
     const [draft, setDraft] = useState(() => draftFromGrant({ scope: "everything" }));
     const [mode, setMode] = useState<ThreadAccessMode>("auto");
@@ -244,8 +370,67 @@ it("preserves an existing Auto until the person picks a new mode", async () => {
   expect(document.querySelector('[data-value="auto"]')).toBeNull();
   expect(find("Ask me").getAttribute("aria-checked")).toBe("true");
 });
+it("saves read-only for an agent where the person's own limit already leaves no more", async () => {
+  await start();
+  const chosen: AgentGrantDraft[] = [];
+  function Connected() {
+    const [draft, setDraft] = useState(() =>
+      draftFromGrant({ scope: "selected", tasks: false, resources: [] }),
+    );
+    return (
+      <AgentRules
+        client={client}
+        browser={{ homes: null, defaultHome: null, profiles: [] }}
+        draft={draft}
+        onChange={(next) => {
+          chosen.push(next);
+          setDraft(next);
+        }}
+        disabled={false}
+        mode="full-access"
+        onMode={() => undefined}
+      />
+    );
+  }
+  await mount(<Connected />);
+  await wait("Gmail");
+  await act(async () => row("Gmail").click());
+  const account = (name: string) =>
+    [...document.querySelectorAll<HTMLElement>(".rule-check")]
+      .find(({ textContent }) => textContent?.startsWith(name))!
+      .querySelector("input")!;
+  // Which of its accounts is meant, a switch could not say: none is ticked, and each is by itself.
+  await wait("Choose which accounts it can use.");
+  expect(document.querySelector('input[role="switch"][aria-label="Use Gmail"]')).toBeNull();
+  expect(account("alex@example.com").checked || account("alex@work.example").checked).toBe(false);
+  const listed = () =>
+    [...document.querySelectorAll('[role="group"] .rule-check > span')].map((e) => e.textContent);
+  const accounts = listed();
+  await act(async () => account("alex@work.example").click());
+  // Ticking one moves nothing: the same words and boxes, still without a switch.
+  expect(account("alex@example.com").checked).toBe(false);
+  expect(listed()).toEqual(accounts);
+  await wait("Choose which accounts it can use.");
+  expect(document.querySelector('input[role="switch"][aria-label="Use Gmail"]')).toBeNull();
+  // The row says what holds; the choice is the agent's own, and still every tool.
+  expect(row("Gmail").textContent).toContain("Read-only tools");
+  expect(find("All tools you allow").getAttribute("aria-checked")).toBe("true");
+  await wait("You allow only read-only tools for alex@work.example.");
+  await click("Read-only tools");
+  expect(find("Read-only tools").getAttribute("aria-checked")).toBe("true");
+  const given = grantFromDraft(chosen.at(-1)!);
+  expect(given).toMatchObject({
+    resources: [{ accounts: [{ accountId: "acc_gmail_work", access: "read" }] }],
+  });
+  // Off and on again is the whole grant as it was.
+  await click("Turn off Gmail");
+  expect(grantFromDraft(chosen.at(-1)!)).toMatchObject({ resources: [] });
+  expect(listed()).toEqual(accounts);
+  await click("Bring back Gmail");
+  expect(grantFromDraft(chosen.at(-1)!)).toEqual(given);
+});
 it("clears app choices one at a time on the computer the tasks run on, and keeps its plugins'", async () => {
-  start();
+  await start();
   await client.setAccess({ kind: "device", deviceId: macMini, access: "ask" });
   await client.setAccess({ kind: "apps", deviceId: macMini, rule: "selected" });
   const save = vi.spyOn(client, "setAccess");
@@ -262,27 +447,25 @@ it("clears app choices one at a time on the computer the tasks run on, and keeps
   ]);
   const after = await client.getAccess();
   expect(mainOf(after)).toMatchObject({ access: "allow", apps: { own: null, set: [] } });
-  // Setup doesn't show its plugins' choices, so it keeps them.
+  // A plugin's choices are its own, so setup leaves them.
   const own = (view: AccessView) =>
     view.plugins.map((plugin) => plugin.sources.map(({ own, tools }) => ({ own, tools })));
   expect(own(after)).toEqual(own(before));
-  expect(mainOf(after).changed).toBe(2);
+  expect(mainOf(after).changed).toBe(0);
 });
 it("keeps a refusal the draft keeps on the computer the tasks run on at every step", async () => {
-  start();
+  await start();
   const current = await client.getAccess();
   const draft = { devices: [mainOf(current)], plugins: [] };
   const { saved, states } = recordSaves();
   await applySetupRules(client, draft, macMini, await client.getAccess());
   expect(saved).not.toContainEqual(expect.objectContaining({ reset: true }));
   expect(states).toHaveLength(saved.length);
-  for (const state of states)
-    expect(state).toMatchObject({ app: { Messages: "refuse" }, plugin: { messages: "refuse" } });
+  for (const state of states) expect(state).toMatchObject({ app: { Messages: "refuse" } });
 });
 it("clears a choice the person dropped from the draft for the computer the tasks run on", async () => {
-  start();
+  await start();
   const current = await client.getAccess();
-  const slack = mainOf(current).apps!.set.find((row) => row.app.displayName === "Slack")!.app;
   const dropped: AccessChange[] = [{ kind: "app", deviceId: macMini, app: slack, rule: null }];
   const draft = dropped.reduce<AccessView>(previewAccessChange, {
     devices: [mainOf(current)],
@@ -292,16 +475,14 @@ it("clears a choice the person dropped from the draft for the computer the tasks
   expect(opened(await client.getAccess())).toEqual({
     device: "allow",
     app: { Slack: "allow", Messages: "refuse" },
-    plugin: { calendar: "ask", messages: "refuse" },
   });
   expect(mainOf(await client.getAccess()).apps!.set.map((row) => row.app.displayName)).toEqual([
     "Messages",
   ]);
 });
 it("never leaves the computer the tasks run on more open than both before and as chosen, wherever setup stops", async () => {
-  start();
+  await start();
   const before = await client.getAccess();
-  const messages = mainOf(before).apps!.set.find((row) => row.app.displayName === "Messages")!.app;
   // Narrower now: Ask first, with its Messages app's refusal dropped to follow that.
   const narrower: AccessChange[] = [
     { kind: "device", deviceId: macMini, access: "ask" },
@@ -317,24 +498,22 @@ it("never leaves the computer the tasks run on more open than both before and as
   expect(chosen).toEqual({
     device: "ask",
     app: { Slack: "ask", Messages: "ask" },
-    plugin: { calendar: "ask", messages: "refuse" },
   });
   const bound = opened(before);
   const within = (state: Opened) => {
     expect(rank[state.device]).toBeLessThanOrEqual(
       Math.max(rank[bound.device], rank[chosen.device]),
     );
-    for (const kind of ["app", "plugin"] as const)
-      for (const [name, decision] of Object.entries(state[kind]))
-        expect(rank[decision]).toBeLessThanOrEqual(
-          Math.max(rank[bound[kind][name]!], rank[chosen[kind][name]!]),
-        );
+    for (const [name, decision] of Object.entries(state.app))
+      expect(rank[decision]).toBeLessThanOrEqual(
+        Math.max(rank[bound.app[name]!], rank[chosen.app[name]!]),
+      );
   };
   for (const state of states) within(state);
   // A save that fails at any step stops there, and leaves nothing more open either.
   for (let failAt = 0; failAt < saved.length; failAt += 1) {
     client.dispose();
-    start();
+    await start();
     const save = client.setAccess;
     let calls = 0;
     vi.spyOn(client, "setAccess").mockImplementation(async (change, revision) => {
@@ -349,7 +528,7 @@ it("never leaves the computer the tasks run on more open than both before and as
   }
 });
 it("stops setup before enabling the device if any narrower rule fails", async () => {
-  start();
+  await start();
   await client.setAccess({ kind: "device", deviceId: macBook, access: "none", reset: true });
   const draft = previewAccessChange(
     setupAccessDraft({ deviceId: macBook, main: false, platform: "macos", name: "Mac" }),
@@ -362,7 +541,7 @@ it("stops setup before enabling the device if any narrower rule fails", async ()
   expect(save.mock.calls.map(([c]) => c.kind)).toEqual(["apps"]);
 });
 it("finds an app, folder, tool, legacy name, and access rules from Settings", async () => {
-  start();
+  await start();
   const view = previewAccessChange(await client.getAccess(), {
     kind: "files",
     deviceId: macBook,
@@ -377,15 +556,17 @@ it("finds an app, folder, tool, legacy name, and access rules from Settings", as
     );
   expect(search("Slack").map((r) => r.suffix)).toContain("/" + macMini + "/apps");
   expect(search("messages don't allow")[0]?.suffix).toBe("/" + macMini + "/apps");
-  expect(search("full access studio")[0]?.suffix).toBe("/" + macMini);
+  expect(search("full access mac mini")[0]?.suffix).toBe("/" + macMini);
+  expect(search("photos")[0]?.suffix).toMatch(/#photos$/u);
   expect(search("specific folders read only")[0]?.suffix).toBe("/" + macBook + "/files");
   expect(search("Taxes")[0]?.suffix).toBe("/" + macBook + "/files");
   expect(search("Write draft")[0]?.label).toBe("Gmail");
+  expect(search("imessage").map((r) => r.label)).toContain("Messages");
   expect(search("external agents")[0]?.label).toBe("Connected agents");
   expect(search("rules").length).toBeGreaterThan(0);
 });
 it("reports an offline app list separately from an empty result and lets the person retry", async () => {
-  start();
+  await start();
   const localApps = vi
     .fn()
     .mockResolvedValueOnce({ apps: [], total: 0, unavailableReason: "offline" })
@@ -399,38 +580,34 @@ it("reports an offline app list separately from an empty result and lets the per
       .find((b) => b.textContent?.startsWith("Choose apps"))!
       .click(),
   );
-  await wait("MacBook Air is offline.");
+  await wait("Alex's MacBook Pro is offline.");
   await click("Try again");
   await wait("No apps yet.");
   expect(localApps).toHaveBeenCalledTimes(2);
 });
 it("keeps a Cloud Computer's files always on with no app or preset choice", async () => {
-  start();
+  await start();
   await edit((editor) => {
     const main = editor.view.devices.find((d) => d.main)!;
-    return (
-      <DeviceRules
-        editor={editor}
-        device={{ ...main, apps: null, plugins: [], name: "Cloud Computer" }}
-      />
-    );
+    return <DeviceRules editor={editor} device={{ ...main, apps: null, name: "Cloud Computer" }} />;
   });
   await wait("Always on");
   expect(document.querySelector('[role="radiogroup"]')).toBeNull();
   expect(document.body.textContent).not.toContain("Computer Use");
 });
 it("updates Run tasks here only with all files and commands allowed", async () => {
-  start();
+  await start();
   await edit((editor) => <FileRules editor={editor} device={air(editor.view)} local={false} />);
   await wait("Run tasks here");
   await act(async () => document.querySelector<HTMLInputElement>('[role="switch"]')!.click());
-  expect(air(await client.getAccess()).files?.runTasks).toBe(true);
+  expect(air(await client.getAccess()).files?.runTasks).toBe(false);
   await click("Specific folders");
   expect(document.querySelector('[role="switch"]')).toBeNull();
 });
 it("keeps the Mac off until a retried setup has replaced partially saved choices", async () => {
-  start();
+  await start();
   await client.setAccess({ kind: "device", deviceId: macBook, access: "none" });
+  await client.setAccess({ kind: "app", deviceId: macBook, app: slack, rule: "refuse" });
   await client.setAccess({ kind: "apps", deviceId: macBook, rule: "allow" });
   const save = vi.spyOn(client, "setAccess");
   const draft = previewAccessChange(
@@ -440,7 +617,7 @@ it("keeps the Mac off until a retried setup has replaced partially saved choices
   await applySetupRules(client, draft, macBook);
   // What turns it on comes last, after everything the earlier attempt left is replaced.
   expect(save.mock.calls.map(([change]) => change)).toMatchObject([
-    { kind: "app", app: { displayName: "Keynote" }, rule: null },
+    { kind: "app", app: { displayName: "Slack" }, rule: null },
     { kind: "apps", rule: null },
     { kind: "device", access: "ask" },
   ]);
@@ -456,7 +633,8 @@ it("finishes setup when the reply to turning the Mac on is lost but it was turne
     { from: "allow", lands: true, finishes: false },
   ] as const) {
     client?.dispose();
-    start();
+    await start();
+    await client.setAccess({ kind: "app", deviceId: macBook, app: slack, rule: "refuse" });
     await client.setAccess({ kind: "device", deviceId: macBook, access: from });
     // One that narrows the Mac is set up over the access the person saw, as Home setup is.
     const seen = from === "allow" ? await client.getAccess() : undefined;
@@ -479,10 +657,9 @@ it("finishes setup when the reply to turning the Mac on is lost but it was turne
 });
 
 it("changes nothing on a Mac it finds already on, and says so", async () => {
-  start();
+  await start();
   // Turned on from Devices, or by an earlier setup whose last answers were lost.
   await client.setAccess({ kind: "apps", deviceId: macBook, rule: "selected" });
-  const slack = { bundleId: "com.tinyspeck.slackmacgap", displayName: "Slack", teamId: null };
   await client.setAccess({ kind: "app", deviceId: macBook, app: slack, rule: "refuse" });
   await client.setAccess({ kind: "device", deviceId: macBook, access: "allow" });
   const before = air(await client.getAccess());
@@ -501,10 +678,7 @@ type Opened = ReturnType<typeof opened>;
 function mainOf(view: AccessView) {
   return view.devices.find((d) => d.deviceId === macMini)!;
 }
-/**
- * What agents may use on the computer the tasks run on, each decided as admission decides it: an
- * app under its device's rule for apps, and a plugin for a tool that writes, so fewer tools count.
- */
+/** What agents may use on the computer the tasks run on, each app decided as admission decides it. */
 function opened(view: AccessView) {
   const device = mainOf(view);
   const ruled: RuledDevice = {
@@ -520,23 +694,9 @@ function opened(view: AccessView) {
       "app",
       device.apps!.set.find((row) => row.app.displayName === name)?.rule ?? null,
     );
-  const plugin = (pluginId: string) => {
-    const source = view.plugins
-      .find((p) => p.pluginId === pluginId)!
-      .sources.find((s) => s.source.kind === "device" && s.source.deviceId === macMini)!;
-    return decideAccess({
-      given: allTools,
-      rule: { decision: deviceThingDecision(ruled, "plugin", source.own), tools: source.tools },
-      tool: { name: "write", readOnly: false },
-    }).answer;
-  };
   return {
     device: device.access,
     app: { Slack: app("Slack"), Messages: app("Messages") } as Record<string, keyof typeof rank>,
-    plugin: {
-      calendar: plugin("apple-calendar"),
-      messages: plugin("apple-messages"),
-    } as Record<string, keyof typeof rank>,
   };
 }
 /** Saves through the mock Home, keeping what agents may use there after each saved change. */
@@ -556,8 +716,11 @@ function recordSaves() {
 function review(ask: RequestView) {
   return <CommandRequestPanel request={ask} view={commandRequestView(ask)!} disabled={false} />;
 }
-async function showAccess() {
-  const host = start();
+async function showAccess(asks: "seeded" | "files" | "plugin" = "seeded") {
+  const host =
+    asks === "seeded"
+      ? await start("ask")
+      : (client = new MockHostClient({ accessAsks: asks, latencyMs: 0 }));
   await host.load();
   await accessRead(host).refresh();
   const ask = host
@@ -580,9 +743,16 @@ it.each(["Always allow", "Not now"])(
     const send = vi
       .spyOn(host, "dispatch")
       .mockResolvedValue({ outcome: { status: "done" } } as never);
-    expect(node.textContent).toContain("Let this task use Keynote on MacBook Air?");
+    expect(node.textContent).toContain(
+      "Let this task use “Keynote” (com.example.keynote, no team ID) on “Alex's MacBook Pro”?",
+    );
     expect(node.textContent).toContain("The agent says");
-    expect(node.textContent).toContain("It also covers Codex.");
+    expect(node.textContent).toContain("It also covers “Codex”.");
+    // As on every card that asks: no first, and what allows it last.
+    expect([...node.querySelectorAll(".access-request button")].map((b) => b.textContent)).toEqual([
+      "Not now",
+      "Always allow",
+    ]);
     const action = find(label);
     await act(async () => {
       action.click();
@@ -595,11 +765,120 @@ it.each(["Always allow", "Not now"])(
     expect(node.textContent).not.toContain("Always allow");
     if (label === "Not now") expect(node.textContent).toContain(accessCopy.declined);
     else {
-      expect(node.textContent).toContain("Keynote on MacBook Air is now set to Allow.");
+      expect(node.textContent).toContain("Keynote on Alex's MacBook Pro is now set to Allow.");
       expect(node.querySelector("a")?.getAttribute("href")).toContain("/apps");
     }
   },
 );
+it("shows what else would change between the question and its answers, each thing once", async () => {
+  const { node } = await showAccess("files");
+  const card = node.querySelector(".access-request")!;
+  const text = card.textContent!;
+  const parts = [
+    "Let this task use files and commands on “Alex's MacBook Pro”?",
+    "I need the slides in your Documents folder.",
+    "This would change too",
+    "• Running tasks on “Alex's MacBook Pro” would be allowed without asking",
+    "Not now",
+    "Always allow",
+    "It also covers “Codex”.",
+  ];
+  expect(parts.map((part) => text.indexOf(part))).toEqual(
+    parts.map((part) => text.indexOf(part)).toSorted((a, b) => a - b),
+  );
+  for (const part of parts) expect(text, part).toContain(part);
+  for (const part of [...parts.slice(0, 4), parts.at(-1)!])
+    expect(text.split(part), part).toHaveLength(2);
+  expect(
+    [...card.querySelectorAll<HTMLElement>(".command-request__gives")].map(
+      ({ dataset }) => dataset.look,
+    ),
+  ).toEqual(["heading", "item"]);
+  expect(find("Always allow").hasAttribute("disabled")).toBe(false);
+});
+it("asks for a whole plugin that has accounts as for any other thing", async () => {
+  const { host, node } = await showAccess("plugin");
+  const card = node.querySelector(".access-request")!;
+  expect(card.querySelector(".action-panel__title")?.textContent).toBe(
+    "Let this task use “Gmail”?",
+  );
+  expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+    "Not now",
+    "Always allow",
+  ]);
+  vi.spyOn(host, "dispatch").mockResolvedValue({ outcome: { status: "done" } } as never);
+  await click("Always allow");
+  expect(node.textContent).toContain("Gmail is now set to Allow.");
+});
+const requestChanged = new HostClientRequestError({
+  code: "conflict",
+  reason: "request-changed",
+  status: 409,
+  message: "This changed since you read it.",
+});
+it("says on the card written anew why the last yes was refused, until the next press", async () => {
+  const { host, ask, node } = await showAccess();
+  const why = "This changed since you read it. Look at it again before allowing.";
+  const send = vi.spyOn(host, "dispatch").mockRejectedValueOnce(requestChanged);
+  await click("Always allow");
+  expect(node.textContent).toContain(why);
+  // The same words under another revision: without the reason the press seems to have done nothing.
+  const anew = { ...ask, reviewedRevision: "anew" } as RequestView;
+  await render(review(anew));
+  expect(node.textContent!.split(why)).toHaveLength(2);
+  expect(find("Always allow").hasAttribute("disabled")).toBe(true);
+  await act(async () => {
+    vi.advanceTimersByTime(1000);
+  });
+  expect(node.textContent).toContain(why);
+  // A question of its own never says it.
+  await render(review({ ...anew, id: "req_00000000-0000-4000-8000-0000000000aa" } as RequestView));
+  expect(node.textContent).not.toContain(why);
+  await render(review(anew));
+  await act(async () => {
+    vi.advanceTimersByTime(1000);
+  });
+  const answer = Promise.withResolvers<never>();
+  send.mockReturnValueOnce(answer.promise);
+  await click("Always allow");
+  expect(node.textContent).not.toContain(why);
+  await act(async () => answer.resolve({ outcome: { status: "done" } } as never));
+  expect(node.textContent).toContain("Keynote on Alex's MacBook Pro is now set to Allow.");
+});
+it("keeps an answer that got lost to the revision it was for", async () => {
+  const { host, ask, node } = await showAccess();
+  vi.spyOn(host, "dispatch").mockRejectedValueOnce(
+    new HostTransportError("unreachable", { outcomeUnknown: true }),
+  );
+  await click("Always allow");
+  expect(node.textContent).toContain("Couldn't confirm");
+  await render(review({ ...ask, reviewedRevision: "anew" } as RequestView));
+  expect(node.textContent).not.toMatch(/Couldn't confirm|changed since/u);
+});
+it("keeps Always allow back until the end of a long question was seen", async () => {
+  // Both are the browser's own; here others stand in for them, and they are put back after it.
+  const sizes = { scrollHeight: 1_000, clientHeight: 100 };
+  const own = Object.keys(sizes).map(
+    (key) => [key, Object.getOwnPropertyDescriptor(HTMLElement.prototype, key)] as const,
+  );
+  for (const [key, value] of Object.entries(sizes))
+    Object.defineProperty(HTMLElement.prototype, key, { configurable: true, get: () => value });
+  try {
+    const { node } = await showAccess("files");
+    expect(find("Always allow").hasAttribute("disabled")).toBe(true);
+    expect(node.textContent).toContain(accessCopy.requestMore);
+    const scroller = node.querySelector<HTMLElement>(".command-request__scroll")!;
+    await act(async () => {
+      scroller.scrollTop = 900;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(find("Always allow").hasAttribute("disabled")).toBe(false);
+  } finally {
+    for (const [key, descriptor] of own)
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, key);
+  }
+});
 it("drops the answers when settled elsewhere and keeps a broader command in full review", async () => {
   const { ask, node } = await showAccess();
   const results = mockAccessResults(ask);
@@ -611,8 +890,8 @@ it("drops the answers when settled elsewhere and keeps a broader command in full
   }
   const updated = { ...ask, command: { ...ask.command!, secretPaths: ["/secret"] } } as RequestView;
   await render(review(updated));
-  expect(node.textContent).toContain("Proposed by the agent");
-  expect(node.textContent).toContain("Not now");
+  expect(node.textContent).toContain("Asked by the agent");
+  expect([...node.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Not now"]);
   expect(node.textContent).toContain("/secret");
 });
 it("keeps the access request visible offline and never sends an approval", async () => {
@@ -657,7 +936,7 @@ const row = (title: string) =>
   [...document.querySelectorAll<HTMLElement>(".rule-row")].find(
     (el) => el.querySelector(".card__row-title")?.textContent === title,
   )!;
-/** MacBook Air as its Home last heard it. */
+/** The MacBook as its Home last heard it. */
 function airSaid(permissions: DevicePermissionsMap) {
   const snapshot = client.getSnapshot();
   return {
@@ -674,7 +953,7 @@ const airOff = {
 } satisfies DevicePermissionsMap;
 
 it("turns on what macOS keeps off from this Mac's own rows, which still open their rules", async () => {
-  start();
+  await start();
   vi.spyOn(here, "useHereId").mockReturnValue(macBook);
   const desktop = desktopWithPermissions(airOff);
   const at = vi.fn();
@@ -708,7 +987,7 @@ it("turns on what macOS keeps off from this Mac's own rows, which still open the
 });
 
 it("says where to turn it on from any other computer, and offers no button for it", async () => {
-  start();
+  await start();
   const desktop = desktopWithPermissions({});
   await mount(
     <AccessEditor client={client}>
@@ -717,71 +996,7 @@ it("says where to turn it on from any other computer, and offers no button for i
     { desktopBridge: desktop.bridge, snapshot: airSaid(airOff) },
   );
   await wait("Computer Use");
-  expect(row("Computer Use").textContent).toContain("Turn it on from MacBook Air.");
-  expect(row("Files and commands").textContent).toContain("Allow them from MacBook Air.");
+  expect(row("Computer Use").textContent).toContain("Turn it on from Alex's MacBook Pro.");
+  expect(row("Files and commands").textContent).toContain("Allow them from Alex's MacBook Pro.");
   expect(turnOns()).toEqual([]);
-});
-
-it("turns on what a plugin needs of this Mac, and only says what else it needs", async () => {
-  start();
-  vi.spyOn(here, "useHereId").mockReturnValue(macBook);
-  const desktop = desktopWithPermissions({ calendars: "denied" });
-  const title = "Update Opensteer on this Mac";
-  const get = client.getAccess.bind(client);
-  vi.spyOn(client, "getAccess").mockImplementation(async (signal) => {
-    const view = await get(signal);
-    return {
-      ...view,
-      plugins: view.plugins.map((plugin) => ({
-        ...plugin,
-        sources: plugin.sources.map((source) =>
-          plugin.pluginId === "apple-calendar" &&
-          source.source.kind === "device" &&
-          source.source.deviceId === macMini
-            ? { ...source, needs: { title, detail: null } }
-            : source,
-        ),
-      })),
-    };
-  });
-  const calendar = (deviceId: string) => (
-    <AccessEditor client={client} key={deviceId}>
-      {(editor) => (
-        <PluginRules
-          plugin={editor.view.plugins.find((p) => p.pluginId === "apple-calendar")!}
-          editor={editor}
-          initial={deviceId}
-        />
-      )}
-    </AccessEditor>
-  );
-  await mount(calendar(macBook), { desktopBridge: desktop.bridge });
-  await wait("Off in macOS");
-  await click("Turn on Calendar");
-  expect(desktop.turnOnPermissions).toHaveBeenCalledWith({ permissions: ["calendars"] });
-
-  await render(calendar(macMini), { desktopBridge: desktop.bridge });
-  await wait(title);
-  expect(turnOns()).toEqual([]);
-});
-
-it("turns a plugin on from its own row, beside the choice it keeps", async () => {
-  start();
-  vi.spyOn(here, "useHereId").mockReturnValue(macBook);
-  const desktop = desktopWithPermissions({ calendars: "denied" });
-  await mount(
-    <AccessEditor client={client}>
-      {(editor) => <DevicePluginRules editor={editor} device={air(editor.view)} />}
-    </AccessEditor>,
-    { desktopBridge: desktop.bridge },
-  );
-  await wait("Calendar");
-  expect(turnOns()).toEqual(["Calendar"]);
-  expect(row("Calendar").textContent).toContain("Off in macOS");
-  expect(row("Calendar").querySelector("select")!.value).toBe("allow");
-  await click("Turn on Calendar");
-  expect(desktop.turnOnPermissions).toHaveBeenCalledWith({ permissions: ["calendars"] });
-  await desktop.say({ calendars: "granted" });
-  expect(turnOns()).toEqual([]);
-  expect(row("Calendar").textContent).not.toContain("Off in macOS");
 });

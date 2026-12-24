@@ -1,3 +1,6 @@
+import { lockPluginChannels, endPluginChannels } from "./channel-deliveries.js";
+import { getSelfDeviceId } from "./device-inventory-store.js";
+import { lockGrantHolders, endGrantResource } from "./grant-end.js";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
   OpensteerError,
@@ -14,11 +17,13 @@ import type {
   IntegrationToolCatalog,
   IntegrationToolMaterial,
   LocalMcpLaunch,
+  LocalMcpTool,
 } from "@opensteer/integration-core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { machineOwnershipIn } from "./machine-ownership.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { prepareToolCatalog, toolIdentity } from "./integration-platform-stores.js";
+import { arrivingRule, ruledTools } from "./plugin-rule-store.js";
+import { prepareToolCatalog, toolIdentity } from "./plugin-tool-catalog.js";
 import { lockPlugin, pluginMissing, type PluginAdmission } from "./plugin-store.js";
 import {
   confirmPluginServerStop,
@@ -33,6 +38,15 @@ export type PluginServerDescriptor = {
   readonly transportId?: string;
   readonly dataKey?: string | null;
 } & (
+  | {
+      readonly kind: "app";
+      readonly platforms: readonly ["macos"];
+      readonly launch: Extract<LocalMcpLaunch, { type: "mac-app" }>;
+      /** Its document's tools: nothing is started to ask, on another Mac or for a rollback. */
+      readonly tools: readonly LocalMcpTool[];
+      /** The macOS permissions its document says this version asks for, by name. */
+      readonly permissions: readonly string[];
+    }
   | { readonly kind: "start"; readonly spec: AppServerSpec }
   | {
       readonly kind: "launch";
@@ -64,12 +78,19 @@ export type PluginInstallation = PluginPlacement &
   Pick<
     Selectable<DatabaseSchema["pluginServers"]>,
     "accessRule" | "accessLevel" | "accessTools"
-  > & { readonly deviceId: DeviceId | null };
+  > & {
+    readonly deviceId: DeviceId | null;
+    readonly deviceName: string | null;
+    readonly accessPolicy: import("@opensteer/protocol").StoredDevicePolicy | null;
+  };
 
 export interface PluginServerStage {
   /** A move onto a retained installation retires its source only on promotion. */
   readonly replaces?: Pick<PluginPlacement, "installationId" | "generation">;
-  /** An offline target keeps its current generation and starter until reconnect. */
+  /**
+   * The target keeps its generation, its version and starter: it is offline, or it is a Mac whose
+   * app takes the version over once that Mac has it.
+   */
   readonly deferred?: true;
   readonly computerId: RunnerId;
   readonly generation: number;
@@ -127,8 +148,14 @@ const placementConflict = () =>
 
 export function serverSnapshotDigest(descriptor: PluginServerDescriptor): string | null {
   if (descriptor.kind === "start") return descriptor.spec.snapshotDigest ?? null;
-  if (descriptor.kind === "attach") return null;
+  if (descriptor.kind !== "launch") return null;
   return descriptor.snapshotDigest ?? descriptor.launch.packageDigest ?? null;
+}
+
+/** What a removal names on the computer: a program's data folder, or the Mac app itself. */
+export function serverDataKey(descriptor: PluginServerDescriptor | null, pluginId: string) {
+  if (descriptor?.kind === "app") return descriptor.launch.bundleId;
+  return descriptor?.kind === "launch" ? (descriptor.dataKey ?? pluginId) : null;
 }
 
 const placementColumns = [
@@ -189,6 +216,7 @@ function placedServers(database: Kysely<DatabaseSchema>) {
     .select([
       "plugin.ownerId",
       "placement.staged",
+      "placement.suspended",
       "plugin.activeVersion",
       "placement.accessRule",
       "placement.accessLevel",
@@ -197,6 +225,20 @@ function placedServers(database: Kysely<DatabaseSchema>) {
     .select(
       sql<DeviceId | null>`(select device_id from device_drivers where runner_id = placement.computer_id and role = 'self' and detached_at is null)`.as(
         "deviceId",
+      ),
+    )
+    .select(
+      sql<
+        string | null
+      >`(select d.name from devices d join device_drivers driver on driver.device_id=d.id where driver.runner_id=placement.computer_id and driver.role='self' and driver.detached_at is null)`.as(
+        "deviceName",
+      ),
+    )
+    .select(
+      sql<
+        import("@opensteer/protocol").StoredDevicePolicy | null
+      >`(select d.access_policy from devices d join device_drivers driver on driver.device_id=d.id where driver.runner_id=placement.computer_id and driver.role='self' and driver.detached_at is null and d.removed_at is null)`.as(
+        "accessPolicy",
       ),
     )
     .select("version.server as descriptor");
@@ -338,7 +380,7 @@ export class PluginServerStore {
     return row ? { ...row, generation: Number(row.generation) } : null;
   }
 
-  async get(ownerId: UserId, installationId: string): Promise<PluginPlacedServer | null> {
+  async get(ownerId: UserId, installationId: string) {
     const row = await placedServers(this.database)
       .where("plugin.ownerId", "=", ownerId)
       .where("placement.installationId", "=", installationId)
@@ -402,12 +444,18 @@ export class PluginServerStore {
       const previous = target ?? source;
       const installationId = previous?.installationId ?? requested;
       if (
-        input.descriptor.kind === "launch" &&
+        (input.descriptor.kind === "launch" || input.descriptor.kind === "app") &&
         (await tx
           .selectFrom("runnerPluginDataRemovals")
           .select("pluginId")
           .where("runnerId", "=", input.computerId)
-          .where("pluginId", "=", input.descriptor.dataKey ?? input.pluginId)
+          .where(
+            "pluginId",
+            "=",
+            input.descriptor.kind === "app"
+              ? input.descriptor.launch.bundleId
+              : (input.descriptor.dataKey ?? input.pluginId),
+          )
           .executeTakeFirst())
       )
         throw new OpensteerError({
@@ -560,15 +608,15 @@ export class PluginServerStore {
     version: number,
     staged: PluginStagedServer,
   ): Promise<PluginPlacement> {
-    const sourceId = tx
-      .selectFrom("pluginServers")
-      .select(sql<string>`staged->'replaces'->>'installationId'`.as("source"))
-      .where("installationId", "=", installationId);
+    // Every copy, in one order: what they hold decides what this one starts with.
     const rows = await tx
       .selectFrom("pluginServers")
       .selectAll()
-      .where((eb) =>
-        eb.or([eb("installationId", "=", installationId), eb("installationId", "=", sourceId)]),
+      .where("pluginId", "=", (eb) =>
+        eb
+          .selectFrom("pluginServers")
+          .select("pluginId")
+          .where("installationId", "=", installationId),
       )
       .orderBy("installationId")
       .forNoKeyUpdate()
@@ -583,12 +631,13 @@ export class PluginServerStore {
       stage.version !== version
     )
       throw placementConflict();
+    if (!row.retired && row.computerId !== stage.computerId) await endInstallationGrants(tx, row);
     const { replaces } = stage;
+    const source =
+      replaces && rows.find((other) => other.installationId === replaces.installationId);
     if (replaces) {
-      const source = rows.find((placement) => placement.installationId === replaces.installationId);
       if (
         !source ||
-        source.pluginId !== row.pluginId ||
         source.retired ||
         source.staged ||
         Number(source.generation) !== replaces.generation
@@ -605,8 +654,8 @@ export class PluginServerStore {
       .where("version.version", "=", version)
       .where((eb) =>
         eb.or([
-          eb("version.sandbox", "is not", null),
           sql<boolean>`version.server->>'kind' = 'start'`,
+          sql<boolean>`version.sandbox is not null and version.server->>'kind' <> 'app'`,
         ]),
       )
       .where("other.retired", "=", false)
@@ -623,11 +672,17 @@ export class PluginServerStore {
         .execute();
       return pluginPlacement(row);
     }
+    const arrives = row.retired || row.computerId !== stage.computerId;
     const changed = await tx
       .updateTable("pluginServers")
       .set({
-        ...(row.computerId !== stage.computerId
-          ? { accessRule: null, accessTools: null, accessLevel: null }
+        ...(arrives
+          ? await arrivingRule(tx, {
+              copies: rows.filter((copy) => !copy.retired || copy.suspended),
+              from: source ?? row,
+              computerId: stage.computerId,
+              tools: ruledTools(staged.tools),
+            })
           : {}),
         computerId: stage.computerId,
         port: stage.port,
@@ -635,6 +690,7 @@ export class PluginServerStore {
         version,
         staged: null,
         retired: false,
+        suspended: false,
         desiredState: staged.desiredState ?? "running",
         launchPending: false,
         launchDigest: serverSnapshotDigest(stage.descriptor),
@@ -649,7 +705,7 @@ export class PluginServerStore {
 
   async activatePlacement(
     tx: Transaction<DatabaseSchema>,
-    prior: PluginPlacedServer,
+    prior: Pick<PluginPlacement, "installationId">,
     version: number,
     descriptor: PluginServerDescriptor,
   ): Promise<void> {
@@ -672,6 +728,7 @@ export class PluginServerStore {
         launchPending: false,
         launchDigest: serverSnapshotDigest(descriptor),
         retired: false,
+        suspended: false,
         updatedAt: new Date(),
       })
       .where("installationId", "=", current.installationId)
@@ -838,7 +895,9 @@ export class PluginServerStore {
 
   async uninstall(prior: PluginPlacedServer, admit: PluginAdmission) {
     await commitPersonalMutation(this.database, async (tx) => {
+      await lockGrantHolders(tx, prior.ownerId);
       await admit(tx);
+      await lockPluginChannels(tx, prior.pluginId);
       await lockPlugin(tx, prior.ownerId, prior.pluginId);
       const id = prior.installationId;
       const row = await lockedPlacement(tx, id);
@@ -856,6 +915,7 @@ export class PluginServerStore {
 
   async #uninstall(tx: Transaction<DatabaseSchema>, prior: PluginPlacement) {
     const id = prior.installationId;
+    await endInstallationGrants(tx, prior);
     // Keep the generation floor and pending stop evidence across a reinstall.
     await tx
       .updateTable("pluginServers")
@@ -907,12 +967,8 @@ export class PluginServerStore {
       .select("server")
       .where("pluginId", "=", prior.pluginId)
       .execute();
-    const dataKeys = new Set(
-      versions.flatMap(({ server }) =>
-        server?.kind === "launch" ? [server.dataKey ?? prior.pluginId] : [],
-      ),
-    );
-    for (const key of dataKeys) await this.queueDataRemoval(tx, prior.computerId, key);
+    const dataKeys = new Set(versions.map(({ server }) => serverDataKey(server, prior.pluginId)));
+    for (const key of dataKeys) if (key) await this.queueDataRemoval(tx, prior.computerId, key);
   }
 
   async pendingDataRemovals(runnerId?: RunnerId) {
@@ -932,7 +988,7 @@ export class PluginServerStore {
               .whereRef("placement.computerId", "=", "removal.runnerId")
               .where("placement.retired", "=", false)
               .where(
-                sql<boolean>`coalesce(version.server->>'dataKey', placement.plugin_id) = removal.plugin_id`,
+                sql<boolean>`coalesce(version.server->'launch'->>'bundleId', version.server->>'dataKey', placement.plugin_id) = removal.plugin_id`,
               ),
           ),
         ),
@@ -941,7 +997,38 @@ export class PluginServerStore {
     return query.orderBy("removal.pluginId").execute();
   }
 
+  /** Whether an app has ever said, on this Mac, what macOS allows it. */
+  async permissionsSaid(runnerId: RunnerId, bundleId: string): Promise<boolean> {
+    const device = await this.database
+      .selectFrom("devices as device")
+      .innerJoin("deviceDrivers as driver", "driver.deviceId", "device.id")
+      .select(
+        sql<boolean>`coalesce(device.facts->'plugins'->${bundleId}::text, '{}'::jsonb) <> '{}'::jsonb`.as(
+          "said",
+        ),
+      )
+      .where("driver.runnerId", "=", runnerId)
+      .where("driver.role", "=", "self")
+      .where("driver.detachedAt", "is", null)
+      .executeTakeFirst();
+    return device?.said ?? false;
+  }
+
+  /** The computer deleted it. What macOS allowed a Mac app went with it, so nobody goes by that. */
   async confirmDataRemoval(runnerId: RunnerId, pluginId: string): Promise<void> {
+    await this.database
+      .updateTable("devices")
+      .set({ facts: sql`facts #- array['plugins', ${pluginId}::text]` })
+      .where("id", "in", (eb) =>
+        eb
+          .selectFrom("deviceDrivers")
+          .select("deviceId")
+          .where("runnerId", "=", runnerId)
+          .where("role", "=", "self")
+          .where("detachedAt", "is", null),
+      )
+      .where(sql<boolean>`facts->'plugins' ? ${pluginId}::text`)
+      .execute();
     await this.database
       .deleteFrom("runnerPluginDataRemovals")
       .where("runnerId", "=", runnerId)
@@ -1043,6 +1130,11 @@ export class PluginServerStore {
       .where("terminalEvidenceAt", "is", null)
       .orderBy("id")
       .execute();
+  }
+
+  /** Until this transaction ends, no other version is staged here: whichever is first is seen. */
+  async holdPlacement(tx: Transaction<DatabaseSchema>, installationId: string): Promise<void> {
+    await lockedPlacement(tx, installationId);
   }
 
   /** The caller admits the command under its connection row lock before staging or starting. */
@@ -1233,13 +1325,18 @@ export class PluginServerStore {
     });
   }
 
+  /** Tools of what answers: the active version, and a Mac's app at the version that Mac has. */
   #visibleTools() {
     return this.database
       .selectFrom("pluginServers as placement")
       .innerJoin("plugins as plugin", "plugin.id", "placement.pluginId")
       .where("plugin.deleting", "=", false)
       .where("placement.retired", "=", false)
-      .whereRef("placement.version", "=", "plugin.activeVersion");
+      .where(
+        sql<boolean>`(placement.version = plugin.active_version or exists (
+          select 1 from plugin_versions placed where placed.plugin_id = placement.plugin_id
+            and placed.version = placement.version and placed.server->>'kind' = 'app'))`,
+      );
   }
 
   async tools(ownerId: UserId, installationId?: string): Promise<PluginServerTool[]> {
@@ -1386,4 +1483,19 @@ async function replaceRunnerPluginTools(
         .doUpdateSet({ definitions: jsonValue(material.definitions), updatedAt: input.now }),
     )
     .execute();
+}
+
+export async function endInstallationGrants(
+  tx: Transaction<DatabaseSchema>,
+  prior: PluginPlacement,
+) {
+  await endPluginChannels(tx, prior.pluginId, prior.installationId);
+  const deviceId = await getSelfDeviceId(tx, prior.computerId);
+  if (!deviceId) return;
+  const { ownerId } = await tx
+    .selectFrom("plugins")
+    .select("ownerId")
+    .where("id", "=", prior.pluginId)
+    .executeTakeFirstOrThrow();
+  await endGrantResource(tx, ownerId, { kind: "plugin", pluginId: prior.pluginId, deviceId });
 }

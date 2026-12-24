@@ -9,14 +9,30 @@ export function noFollowFlag(): number {
   return typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 }
 
+/** `noFollow` is the flag that refuses a link: at the end of the path unless a caller says more. */
 export async function ensurePrivateDirectory(
   directory: string,
   invalidMessage = "Private data path must be a real directory.",
+  noFollow = noFollowFlag(),
 ): Promise<void> {
   await mkdir(directory, { mode: 0o700, recursive: true });
-  const metadata = await lstat(directory);
-  assertRealDirectory(metadata, invalidMessage);
-  if (process.platform !== "win32") await chmod(directory, 0o700);
+  if (process.platform === "win32") {
+    assertRealDirectory(await lstat(directory), invalidMessage);
+    return;
+  }
+  // Closed to others through what was opened, which no name put in its place since can change.
+  const opened = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | noFollow).catch(
+    (cause: unknown) => {
+      if (isNodeError(cause) && (cause.code === "ELOOP" || cause.code === "ENOTDIR"))
+        throw new Error(invalidMessage, { cause });
+      throw cause;
+    },
+  );
+  try {
+    await setPrivateHandleMode(opened, 0o700);
+  } finally {
+    await opened.close();
+  }
 }
 
 export function ensurePrivateDirectorySync(

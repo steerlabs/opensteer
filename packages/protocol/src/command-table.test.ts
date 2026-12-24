@@ -17,6 +17,7 @@ import {
   commandAskedWords,
   commandDoneWords,
   commandEditor,
+  commandGives,
   commandPastTenseKnown,
   commandSentence,
   commandTitles,
@@ -95,7 +96,7 @@ describe("the command table", () => {
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(191);
+    expect(types).toHaveLength(182);
   });
 
   it("says what the data file says, row by row and face by face", () => {
@@ -140,8 +141,8 @@ describe("the command table", () => {
     expect(may({ type: "session.revoke", sessionId: "s" })).toBe(true);
     expect(may({ type: "machine.revoke", machineId: "m" })).toBe(true);
     expect(may({ type: "connection.authorize", decision: { kind: "deny" } })).toBe(true);
-    // Only the stored policy can tell a switch turned off from one turned on: it may narrow.
-    expect(may({ type: "machine.access.update", machineId: "m", policy: {} })).toBe(true);
+    // Only the stored rules can tell a choice that takes away from one that gives: it may narrow.
+    expect(may({ type: "access.set", change: { kind: "files", deviceId: "d" } })).toBe(true);
     expect(may({ type: "connection.authorize", decision: { kind: "approve" } })).toBe(false);
     expect(may({ type: "thread.rename", threadId: "t", title: "x" })).toBe(false);
     expect(may({ type: "thread.sendMessage", threadId: "t" })).toBe(false);
@@ -189,9 +190,6 @@ describe("the command table", () => {
     const defaults = "execution.preferences.remember";
     expect(classOf(defaults, {})).toBe("preference");
     expect(classOf(defaults, { allowedModels: null })).toBe("the store decides");
-    expect(classOf("plugins.access.set", { access: "off", accountAccess: null })).toBe(
-      "the store decides",
-    );
     expect(classOf(defaults, { accessMode: "approval-required" })).toBe("preference");
     expect(classOf(defaults, { accessMode: "full-access" })).toBe("the store decides");
     const schedule = "plugins.schedule.configure";
@@ -272,6 +270,57 @@ describe("the command table", () => {
     expect(commandSentence({ type: "harness.default.set" } as never, () => null)).toBe(
       "Make an AI engine account the default",
     );
+  });
+
+  it("says what a command gives only where its own input makes that true", () => {
+    const gives = (type: CommandType, input: object) => {
+      const command = { type, ...input } as never;
+      return commandGives(command, commandTable[type].face?.(command) ?? 0);
+    };
+    // Turning a thing off gives nothing, whatever turning it on would give.
+    expect(gives("skill.enabled.set", { enabled: true })).toBe("Agents could use it again.");
+    expect(gives("skill.enabled.set", { enabled: false })).toBeNull();
+    expect(gives("plugins.schedule.configure", { enabled: true })).toBe(
+      "Its scheduled runs would start by themselves.",
+    );
+    expect(gives("plugins.schedule.configure", { enabled: false })).toBeNull();
+    expect(gives("channel.connection.status.set", { status: "connected" })).toBe(
+      "Its chats reach your agents again.",
+    );
+    for (const status of ["paused", "revoked"])
+      expect(gives("channel.connection.status.set", { status })).toBeNull();
+    const remote = (intent: object) => gives("personal.remoteAccess.request", { intent });
+    expect(remote({ action: "configure", mode: "connect" })).toMatch(/over the internet\.$/u);
+    expect(remote({ action: "configure", mode: "private" })).toMatch(
+      /over your private network\.$/u,
+    );
+    for (const intent of [
+      { action: "configure", mode: "off" },
+      { action: "unlink" },
+      { action: "repair" },
+      { action: "rotate" },
+      { action: "recover" },
+    ])
+      expect(remote(intent), JSON.stringify(intent)).toBeNull();
+    // A favorite chooses no model for new tasks.
+    expect(gives("execution.preferences.remember", { favorite: {} })).toBeNull();
+    expect(gives("execution.preferences.remember", { selection: {} })).toBe(
+      "New tasks would use the selected model.",
+    );
+    expect(gives("plugins.share.grant", { kind: "link" })).toMatch(
+      /, until you turn the link off\.$/u,
+    );
+    expect(
+      gives("plugins.share.grant", { kind: "link", expiresAt: "2027-01-01T00:00:00Z" }),
+    ).toMatch(/, until the link expires or you turn the link off\.$/u);
+    // Only the Home can compare these with what is stored, and it says them itself.
+    for (const type of ["access.set", "connection.update"] as const)
+      for (const face of commandTable[type].faces.keys())
+        expect(commandGives({ type } as never, face)).toBeNull();
+    // None of these is about who the person is.
+    expect(gives("harness.install", {})).toBeNull();
+    expect(gives("device.exit.enable", {})).toMatch(/internet address\.$/u);
+    expect(gives("thread.input.edit", {})).toBe("The changed message would be sent as yours.");
   });
 
   it("says for every command whether a throw can mean it happened, from its handler (X1)", () => {
@@ -667,30 +716,6 @@ describe("the command table", () => {
         keyId: Buffer.alloc(16, 1).toString("base64url"),
         key: Buffer.alloc(32, 2).toString("base64url"),
       }),
-      "machine.access.update": (c) => ({
-        ...c,
-        policy: { ...(c.policy as Record<string, unknown>), shares: [] },
-      }),
-      "integration.computer.setup.request": (c) => ({
-        ...c,
-        input: {
-          ...(c.input as Record<string, unknown>),
-          app: {
-            ...((c.input as Record<string, unknown>).app as Record<string, unknown>),
-            teamId: "AB12CD34EF",
-          },
-        },
-      }),
-      "integration.computer.setup.set": (c) => ({
-        ...c,
-        input: {
-          ...(c.input as Record<string, unknown>),
-          app: {
-            ...((c.input as Record<string, unknown>).app as Record<string, unknown>),
-            teamId: "AB12CD34EF",
-          },
-        },
-      }),
       "personal.accountLink.approve": (c) => {
         const challenge = c.challenge as Record<string, unknown>;
         const env = challenge.authorityEnvelope as Record<string, unknown>;
@@ -855,13 +880,12 @@ describe("the command table", () => {
     expect(governs("tab.close", { tabIds: ["b", "a", "a"] })).toBe(
       governs("tab.close", { tabIds: ["a", "b"] }),
     );
+    expect(governs("skill.enabled.set", { name: "invoices" })).toBe(
+      JSON.stringify(["skill", "invoices", null, null, null]),
+    );
     expect(governs("tab.syncLocal", { closedTabs: [{ tabId: "b", generation: 3 }] })).toBe(
       governs("tab.syncLocal", { closedTabIds: ["b"] }),
     );
-    const target = governs("settings.plugin.enabled.set", {
-      target: { kind: "plugin", pluginId: "github" },
-    });
-    expect(target).toBe(JSON.stringify(["plugin-setting", "plugin:github", null, null, null]));
     // A connected agent is stopped and resumed as its connection, with no task; a delegation is
     // not a Request.
     for (const type of ["agent.stop", "agent.resume"] as const)
@@ -900,8 +924,8 @@ describe("the command table", () => {
     const create = { type: "task.group.create", idempotencyKey: "k", name: "Sales" } as const;
     expect(group.face?.({ ...create } as never)).toBe(0);
     expect(group.face?.({ ...create, threadId: "thr_x" } as never)).toBe(1);
-    // Only the stored policy says whether a switch goes up.
-    expect(commandTable["machine.access.update"].face?.({} as never)).toBeUndefined();
+    // Only what is stored says whether a rule gives more.
+    expect(commandTable["access.set"].face?.({} as never)).toBeUndefined();
     expect(commandTable["connection.update"].face?.({} as never)).toBeUndefined();
   });
 

@@ -3,15 +3,11 @@ import { randomUUID } from "node:crypto";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import { stateAreas } from "../packages/agent-tools/src/tools/index.js";
 import type { AgentGrant } from "../packages/core/src/index.js";
+import type { LocalMcpTool } from "../packages/integration-core/src/index.js";
 import { localNamespace } from "../apps/host/src/plugins/provider-names.js";
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
-import { seedDeviceApproval } from "../apps/host/src/mcp/device-approvals.test-support.js";
-import {
-  connectComputerAppMachine,
-  requestComputerAppSetup,
-  scriptedHelper,
-  setComputerApp,
-} from "../apps/host/src/runtime/computer-apps.test-support.js";
+import { chooseAccess, macAppTarget } from "../apps/host/src/mcp/device-things.test-support.js";
+import { connectPluginMac } from "../apps/host/src/runtime/plugin-mac.test-support.js";
 
 import {
   connectCallerMachine,
@@ -20,12 +16,11 @@ import {
 
 export type Agent = Awaited<ReturnType<typeof connectAgent>>;
 /** A value standing in for an id that each grant names differently: resolved per grant. */
-export type Named = "calendar" | "notes" | "device" | "app" | "namespace";
+export type Named = "calendar" | "device" | "app" | "namespace";
 export type Value = string | { readonly named: Named; readonly form?: (value: string) => string };
 export type Args = Record<string, unknown>;
 
 export const notesBundle = "com.apple.notes";
-export const calendarSlug = "calendar-studio-mac";
 export const calendarTools = ["list_calendars", "list_events", "create_event"] as const;
 export const dentist = { title: "Dentist", start: "2026-10-01T09:00", end: "2026-10-01T10:00" };
 export const day = { start: "2026-11-26", end: "2026-11-27" };
@@ -35,9 +30,9 @@ export const inputOf = (tool: string) =>
 /** A discover id for a Mac app, as discover makes it. */
 export const appId = (deviceId: string, bundleId: string) =>
   `app:${Buffer.from(JSON.stringify([deviceId, bundleId])).toString("base64url")}`;
-/** The engine's namespace for a data app approval. */
-export const namespaceOf = (approvalId: string) =>
-  localNamespace(calendarSlug, `app_device_${approvalId}`);
+/** The engine's namespace for a Calendar plugin on its first Mac. */
+export const namespaceOf = (pluginId: string) =>
+  localNamespace("calendar", `app_server_${pluginId}`);
 /** A tool's path in each form the engine takes: dot, bracket, and with its name escaped. */
 export const pathForms = (namespace: string, tool: string) => [
   `tools[${JSON.stringify(namespace)}].${tool}`,
@@ -142,10 +137,10 @@ export const sweep: Record<string, (ids: readonly Value[]) => Args[]> = {
   opensteer_task_interrupt: () => [{}],
 };
 
-/** What a grant names of the person's approvals, resolved to ids and the ids derived from them. */
+/** What a grant names: the Calendar plugin, and Notes on a device. */
 export interface Naming {
   readonly calendar?: string;
-  readonly notes?: { readonly id: string; readonly device: string; readonly teamId?: string };
+  readonly notes?: { readonly device: string };
 }
 
 /** Names a connection is no longer listed: each reads as unknown, whatever it names. */
@@ -169,9 +164,21 @@ export function createConnectionShownHarness(
       return databaseUrl();
     },
   };
+  const tool = (name: string): LocalMcpTool => ({
+    name,
+    title: name,
+    description: `${name} of the person's own.`,
+    inputSchema: {
+      type: "object",
+      properties: Object.fromEntries(
+        Object.keys(inputOf(name)).map((key) => [key, { type: "string" }]),
+      ),
+    },
+    annotations: { readOnlyHint: name.startsWith("list_") },
+  });
   /**
-   * The Home's own computer, which homes a browser profile; Studio Mac with Calendar (a data app,
-   * through the helper) and Notes (a Mac app), each approved by the person.
+   * The Home's own computer, which homes a browser profile; Studio Mac with Calendar (a plugin)
+   * and Notes (a Mac app), each allowed by the person, and Reminders, which nothing here names.
    */
   async function world() {
     // Public entries can share a device definition's ID (for example, apple-calendar).
@@ -181,9 +188,9 @@ export function createConnectionShownHarness(
       await startMachineAccessWireHost(database!.url, {
         remoteAccess: true,
         manualRunner: true,
+        pluginCatalog: { url: `${registry.origin}/catalog` },
         pluginEngine: {
           npmRegistry: registry.origin,
-          catalogUrl: `${registry.origin}/catalog`,
           selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
         },
       }),
@@ -194,42 +201,35 @@ export function createConnectionShownHarness(
         token: host.hostingRunnerEnrollmentToken,
       }),
     );
-    const helper = scriptedHelper();
-    helper.grants.calendars = "granted";
-    const computer = keep(
-      await connectComputerAppMachine(
-        host,
-        // Reminders is on the Mac too, never approved, its macOS permission not given: what an
-        // agent holding something else there must learn nothing of.
-        [helper.provider("apple-calendar"), helper.provider("apple-reminders")],
-        { statusIntervalMs: 200 },
-      ),
-    );
-    const approveCalendar = async (key: string) => {
-      const setup = await requestComputerAppSetup(
-        host,
-        computer.runnerId,
-        "read-write",
-        key,
-        "apple-calendar",
-      );
-      return (await setComputerApp(host, computer, setup, setup.id)).connection.id;
-    };
-    const calendar = await approveCalendar("calendar");
-    const mac = await host.store.requireSelfDeviceId(computer.runnerId as never);
+    const computer = keep(await connectPluginMac(host));
+    const mac = computer.deviceId;
     const callerDevice = await host.store.requireSelfDeviceId(caller.runnerId as never);
-    const seedNotes = async () => {
-      const id = `con_${randomUUID()}`;
-      await seedDeviceApproval(host.store.database, {
-        id,
-        ownerUserId: host.ownerId,
-        deviceId: mac,
-        name: "Notes",
-        app: { bundleId: notesBundle, displayName: "Notes" },
-      });
-      return id;
+    const choose = (change: Parameters<typeof chooseAccess>[2]) =>
+      chooseAccess(host.store.database, host.ownerId, change);
+    const installCalendar = async () => {
+      const { pluginId } = await computer.install({ tools: calendarTools.map(tool) });
+      await setCalendar(pluginId, "allow");
+      return pluginId;
     };
-    const notes = await seedNotes();
+    const setCalendar = (pluginId: string, rule: "allow" | "ask" | "refuse") =>
+      choose({
+        kind: "plugin",
+        pluginId,
+        source: { kind: "device", deviceId: mac },
+        rule,
+        tools: { kind: "all" },
+      });
+    const calendar = await installCalendar();
+    const { pluginId: reminders } = await computer.install({
+      name: "Reminders",
+      tools: [tool("list_reminder_lists")],
+    });
+    await choose({
+      kind: "app",
+      deviceId: mac,
+      app: { bundleId: notesBundle, displayName: "Notes", teamId: null },
+      rule: "allow",
+    });
     const profileId = `bpr_${randomUUID()}`;
     await host.store.database
       .insertInto("browserProfiles")
@@ -249,48 +249,36 @@ export function createConnectionShownHarness(
     return {
       host,
       caller,
-      helper,
       computer,
       calendar,
-      notes,
+      reminders,
       mac,
       callerDevice,
       profileId,
-      approveCalendar,
-      seedNotes,
+      choose,
+      installCalendar,
+      setCalendar,
       waitingRequests,
     };
   }
 
+  const calendarGrant = (pluginId: string, access: "read" | "read-write" = "read-write") => ({
+    kind: "plugin" as const,
+    target: { kind: "installed" as const, pluginId },
+    access,
+  });
+  const notesOn = (device: string) => ({
+    ...macAppTarget(device, notesBundle, "Notes"),
+    access: "read-write" as const,
+  });
   const grantOf = (profileId: string, naming: Naming): AgentGrant =>
     ({
       scope: "selected",
       tasks: false,
       resources: [
         { kind: "browser-profile", profileId },
-        ...(naming.notes
-          ? [
-              {
-                kind: "computer-app",
-                approvalId: naming.notes.id,
-                deviceId: naming.notes.device,
-                app: {
-                  kind: "mac-app",
-                  bundleId: notesBundle,
-                  teamId: naming.notes.teamId ?? null,
-                },
-              },
-            ]
-          : []),
-        ...(naming.calendar
-          ? [
-              {
-                kind: "plugin",
-                target: { kind: "device-account", integrationConnectionId: naming.calendar },
-                access: "read-write",
-              },
-            ]
-          : []),
+        ...(naming.notes ? [notesOn(naming.notes.device)] : []),
+        ...(naming.calendar ? [calendarGrant(naming.calendar)] : []),
       ],
     }) as AgentGrant;
   /** Each id a grant names, and each id derived from one, with the placeholder it reads as. */
@@ -300,7 +288,6 @@ export function createConnectionShownHarness(
       : {}),
     ...(naming.notes
       ? {
-          notes: naming.notes.id,
           device: naming.notes.device,
           app: appId(naming.notes.device, notesBundle),
         }
@@ -351,7 +338,17 @@ export function createConnectionShownHarness(
     return value;
   };
 
-  return { world, grantOf, namedValues, normalised, parting, reply, resolve };
+  return {
+    world,
+    calendarGrant,
+    notesOn,
+    grantOf,
+    namedValues,
+    normalised,
+    parting,
+    reply,
+    resolve,
+  };
 }
 
 export type ConnectionShownWorld = Awaited<

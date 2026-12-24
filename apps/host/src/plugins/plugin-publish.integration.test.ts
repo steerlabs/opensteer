@@ -5,11 +5,12 @@ import { dirname, join } from "node:path";
 import { AgentConnectionStore, PluginHostingStore, PluginStore } from "@opensteer/database";
 import { RunnerRegistry } from "@opensteer/orchestration";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import {
+  allowPlugin,
   fileFixtures,
   pluginFixture,
   runnerHome,
@@ -46,9 +47,9 @@ async function publishingHome(owner: FixtureOwner) {
   const registry = await pluginFixtureRegistry(undefined, pluginFixtureFiles(1));
   owner.onTestFinished(() => registry.close());
   const home = await runnerHome(owner, {
+    pluginCatalog: { url: `${registry.origin}/catalog` },
     pluginEngine: {
       npmRegistry: registry.origin,
-      catalogUrl: `${registry.origin}/catalog`,
       selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     },
   });
@@ -161,6 +162,18 @@ beforeAll(async () => {
   home = await publishingHome(file);
 });
 afterAll(() => file.close());
+// A Home has one copy of a catalog plugin: the next case that installs the fixture finds none.
+afterEach(async () => {
+  const { host, db } = home;
+  for (const { id: pluginId } of await new PluginStore(db).fromCatalog(host.ownerId))
+    expect(
+      await host.api["commands.dispatch"]({
+        type: "plugins.remove",
+        pluginId,
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ ok: true });
+});
 
 /** While `work` runs, how many `plugins` rows of that name any moment showed. */
 async function mostRows<T>(home: Home, name: string, work: () => Promise<T>) {
@@ -546,10 +559,12 @@ it("keeps the earlier version when the sandbox does not build after the server s
     generation: staged + 1,
     staged: { generation: staged + 2, version: 2, fenced: true },
   });
-  await vi.waitFor(async () =>
-    expect(await attempts(staged + 2)).toEqual([
-      { backend: "http", terminalEvidenceAt: null, contactLostAt: expect.any(Date) },
-    ]),
+  await vi.waitFor(
+    async () =>
+      expect(await attempts(staged + 2)).toEqual([
+        { backend: "http", terminalEvidenceAt: null, contactLostAt: expect.any(Date) },
+      ]),
+    { timeout: 30_000 },
   );
 }, 480_000);
 
@@ -659,13 +674,15 @@ it.for(["remove", "disable"] as const)(
       { timeout: 5_000 },
     );
     const prior = manifests().length;
-    const result = await host.api["commands.dispatch"]({
-      pluginId,
-      idempotencyKey: randomUUID(),
-      ...(action === "remove"
-        ? { type: "plugins.remove" as const }
-        : { type: "plugins.access.set" as const, access: "off" as const }),
-    });
+    const result = await host.api["commands.dispatch"](
+      action === "remove"
+        ? { type: "plugins.remove", pluginId, idempotencyKey: randomUUID() }
+        : {
+            type: "access.set",
+            idempotencyKey: randomUUID(),
+            change: { kind: "plugin", pluginId, source: { kind: "plugin" }, rule: "refuse" },
+          },
+    );
     expect(result.ok, JSON.stringify(result)).toBe(true);
     await vi.waitFor(
       () => {
@@ -722,6 +739,193 @@ it("lets a Full-access connection install a catalog plugin and roll back its ver
   });
   expect(await plugin()).toEqual({ originConnectionId: agent.id, activeVersion: 1 });
 }, 240_000);
+
+it("refuses an agent's switch of its own sandbox when the person gives the plugin a connection on the way to the engine", async (test) => {
+  const { host, db } = home;
+  const agent = await connectAgent(host, { scope: "everything" });
+  test.onTestFinished(() => agent.close());
+  const call = async (command: object) =>
+    (
+      await agent.call("opensteer_command", {
+        command: { idempotencyKey: randomUUID(), ...command },
+      })
+    ).structuredContent;
+  const name = "Switched on the way";
+  const publish = (pluginId?: string) =>
+    call({
+      type: "plugins.publish",
+      name,
+      parts: home.parts({ sandbox: "plain" }),
+      ...(pluginId ? { pluginId } : {}),
+    });
+  expect(await publish()).toMatchObject({ status: "done", result: { version: 1 } });
+  const pluginId = (await home.rows(name))[0]!.id;
+  expect(await publish(pluginId)).toMatchObject({ status: "done", result: { version: 2 } });
+
+  // Admitted while the plugin is the agent's alone. Before the engine commits the switch, the
+  // person gives the plugin a connection of its own, which its maker may not run new code with.
+  const activate = host.runtime.plugins.activate.bind(host.runtime.plugins);
+  const given = vi.fn();
+  const switching = vi
+    .spyOn(host.runtime.plugins, "activate")
+    .mockImplementationOnce(async (...input) => {
+      given(
+        // Straight to the store: this Home's queue holds the person's command until the switch ends.
+        await new AgentConnectionStore(db).bindPlugin({
+          userId: host.ownerId,
+          pluginId,
+          subject: { kind: "person" },
+          connection: { grant: { scope: "everything" }, accessMode: "full-access" },
+          widening: "person",
+        }),
+      );
+      // The Host's own second look is let through: the engine's transaction decides.
+      const [command, context, signal] = input;
+      return activate(command, context, signal);
+    });
+  test.onTestFinished(() => switching.mockRestore());
+  const refused = await call({ type: "plugins.version.activate", pluginId, version: 1 });
+  expect(given).toHaveBeenCalledOnce();
+  expect(refused, JSON.stringify(refused)).toHaveProperty("error");
+  expect(await home.rows(name)).toEqual([{ id: pluginId, activeVersion: 2 }]);
+  expect(
+    await db
+      .selectFrom("agentConnections")
+      .select(["parentConnectionId", "pluginVersion"])
+      .where("pluginId", "=", pluginId)
+      .where("revokedAt", "is", null)
+      .execute(),
+  ).toEqual([{ parentConnectionId: null, pluginVersion: 2 }]);
+}, 240_000);
+
+it("holds a yes to a sandbox and its connection to what the card compared, until the engine commits", async (test) => {
+  const { host, db } = home;
+  const agent = await connectAgent(host, { scope: "everything" }, "approval-required");
+  test.onTestFinished(() => agent.close());
+  const name = "Held to the card";
+  const connection = {
+    grant: { scope: "selected" as const, tasks: true, resources: [] },
+    accessMode: "approval-required" as const,
+  };
+  const more = { ...connection, grant: { scope: "everything" as const } };
+  /** The agent asks to publish it with `asked`, and the person says yes to the card as it is. */
+  const allowed = async (asked: typeof connection | typeof more, pluginId?: string) => {
+    void agent
+      .call("opensteer_command", {
+        command: {
+          type: "plugins.publish",
+          idempotencyKey: randomUUID(),
+          name,
+          parts: home.parts({ sandbox: "plain" }),
+          connection: asked,
+          ...(pluginId ? { pluginId } : {}),
+        },
+      })
+      .catch(() => undefined);
+    const request = await vi.waitFor(
+      () =>
+        db
+          .selectFrom("requests")
+          .select("id")
+          .where("status", "=", "pending")
+          .where(sql<boolean>`command->>'type' = 'plugins.publish'`)
+          .executeTakeFirstOrThrow(),
+      { timeout: 30_000 },
+    );
+    return host.api["commands.dispatch"]({
+      type: "request.command.approve",
+      requestId: request.id,
+      expectedRevision: (await host.store.requests.revision(request.id))!,
+      idempotencyKey: randomUUID(),
+    });
+  };
+  const held = (pluginId: string) =>
+    db
+      .selectFrom("agentConnections")
+      .select(["grant", "pluginVersion", "parentConnectionId"])
+      .where("pluginId", "=", pluginId)
+      .where("revokedAt", "is", null)
+      .execute();
+
+  // Nothing changes in between: a new plugin, then one that has a connection already.
+  expect(await allowed(connection)).toMatchObject({
+    ok: true,
+    data: { outcome: { status: "done" } },
+  });
+  const pluginId = (await home.rows(name))[0]!.id;
+  const first = { grant: connection.grant, pluginVersion: 1, parentConnectionId: agent.id };
+  expect(await held(pluginId)).toEqual([first]);
+  expect(await allowed(connection, pluginId)).toMatchObject({
+    ok: true,
+    data: { outcome: { status: "done" } },
+  });
+  const second = { ...first, pluginVersion: 2 };
+  expect(await held(pluginId)).toEqual([second]);
+
+  // While the sandbox builds, something the card compared changes; each is put back after it.
+  const install = host.runtime.plugins.install.bind(host.runtime.plugins);
+  const changes = [
+    async () => {
+      await db
+        .updateTable("agentConnections")
+        .set({ accessMode: "auto" })
+        .where("id", "=", agent.id)
+        .execute();
+      return async () => {
+        await db
+          .updateTable("agentConnections")
+          .set({ accessMode: "approval-required" })
+          .where("id", "=", agent.id)
+          .execute();
+      };
+    },
+    async () => {
+      const own = { ...connection.grant, tasks: false };
+      const set = (grant: object) =>
+        db
+          .updateTable("agentConnections")
+          .set({ grant: sql`${JSON.stringify(grant)}::jsonb` })
+          .where("pluginId", "=", pluginId)
+          .where("revokedAt", "is", null)
+          .execute();
+      await set(own);
+      return async () => void (await set(connection.grant));
+    },
+    async () => {
+      const move = (by: number) =>
+        sql`update plugins set activation_generation = activation_generation + ${by} where id = ${pluginId}`.execute(
+          db,
+        );
+      await move(1);
+      return async () => void (await move(-1));
+    },
+  ];
+  for (const change of changes) {
+    let undo: (() => Promise<void>) | undefined;
+    const building = vi
+      .spyOn(host.runtime.plugins, "install")
+      .mockImplementationOnce(async (...input) => {
+        undo = await change();
+        return install(...input);
+      });
+    const refused = await allowed(more, pluginId).finally(() => building.mockRestore());
+    expect(undo, change.toString()).toBeDefined();
+    await undo!();
+    expect(refused, change.toString()).toMatchObject({
+      data: { outcome: { status: "failed", code: "forbidden" } },
+    });
+    expect(await home.rows(name)).toEqual([{ id: pluginId, activeVersion: 2 }]);
+    expect(await held(pluginId)).toEqual([second]);
+  }
+  // And with nothing changed, the same ask goes through.
+  expect(await allowed(more, pluginId)).toMatchObject({
+    ok: true,
+    data: { outcome: { status: "done" } },
+  });
+  expect(await held(pluginId)).toEqual([
+    { grant: more.grant, pluginVersion: 3, parentConnectionId: agent.id },
+  ]);
+}, 480_000);
 
 it("gives a key to one command: a publish under the key of an install in flight is refused, and neither is answered as the other", async () => {
   const { host } = home;
@@ -949,6 +1153,21 @@ it("lets a connection granted only the computer use a plugin's server tools, and
   const { pluginId } = await home.published("Composite", { sandbox: "plain", server: "start" });
   expect(await home.call(pluginId, "ping")).toMatchObject(pinged);
   expect(await home.call(pluginId, "count")).toMatchObject(counted(7));
+  await allowPlugin(host, pluginId, device.id);
+
+  // Its computer asks first, so the person allows the plugin there.
+  expect(
+    await host.api["commands.dispatch"]({
+      type: "access.set",
+      idempotencyKey: randomUUID(),
+      change: {
+        kind: "plugin",
+        pluginId,
+        source: { kind: "device", deviceId: device.id },
+        rule: "allow",
+      },
+    }),
+  ).toMatchObject({ ok: true });
 
   const whole = await connectAgent(host, { scope: "everything" });
   test.onTestFinished(() => whole.close());

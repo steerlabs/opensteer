@@ -170,7 +170,7 @@ export class DesktopActivity {
       }
       // A Runner the Home does not list is one whose work this read cannot see.
       if (!target.runnerId || !read.value.machine) known = false;
-      machines.set(target.deploymentId, { machine: read.value.machine, devicesAvailable: true });
+      machines.set(target.deploymentId, { machine: read.value.machine });
       runningTasks.push(...read.value.runningTasks);
     }
     let local: ReturnType<DesktopActivityOptions["local"]>;

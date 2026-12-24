@@ -12,6 +12,7 @@ const isUndiciModule = (specifier) =>
 export const runnerRawNetworkAllowlist = new Set([
   "apps/runner/src/runtime/desktop-control.ts",
   "apps/runner/src/computer-apps/computer-use-bridge-client.ts",
+  "apps/runner/src/computer-apps/plugin-app-session.ts",
   "apps/runner/src/computer-apps/computer-use-handler.ts",
 ]);
 export const isRunnerRawNetworkCheckedPath = (file) =>

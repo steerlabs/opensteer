@@ -100,7 +100,7 @@ export function computerViewMethods(
     },
     listApprovedComputerApps: async () => {
       const started = authority();
-      const result = unwrapRpcResult(await rpc["integration.computer.apps.approved"]({}));
+      const result = unwrapRpcResult(await rpc["computer.apps.approved"]({}));
       requireAuthority(started);
       return result.apps;
     },

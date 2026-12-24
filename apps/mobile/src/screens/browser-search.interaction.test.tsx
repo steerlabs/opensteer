@@ -503,7 +503,7 @@ it("shows Recent, then every place with how many it holds, and what lives where 
   // The person's own apps, each ready computer (the one at hand first), the phones, then each
   // computer that can't show its apps now, saying why.
   expect(places()).toEqual([
-    "Your apps, 5 apps",
+    "Your apps, 6 apps",
     "Mac mini, 2 apps",
     "Studio Mac, 1 app",
     "Phones, 2 phones",

@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 import { tokenDigest } from "../packages/core/src/crypto.js";
 
 import {
+  iphoneIntegrationsProtocolVersion,
+  runnerDescriptorProfileRefusal,
+  runnerDeviceFactsCapability,
   RunnerChallengeSchema,
   RunnerDescriptorSchema,
   RunnerAuxiliaryChallengeSchema,
@@ -13,7 +16,7 @@ import {
   RunnerIntegrationsMcpClosedSchema,
   RunnerIntegrationsMcpMessageSchema,
   RunnerIntegrationsMcpOpenedSchema,
-  RunnerIntegrationsStatusSchema,
+  RunnerDeviceFactsSchema,
   RunnerOperationalMessageSchema,
   RunnerAuxiliaryAuthenticateSchema,
 } from "../packages/protocol/src/index.js";
@@ -65,9 +68,11 @@ const auxiliaryChallenge = RunnerAuxiliaryChallengeSchema.parse({
 });
 const descriptor = {
   bootId: "rbt_33333333-3333-4333-8333-333333333333",
-  capabilities: ["builtin-plugins-v1"],
+  capabilities: ["builtin-plugins-v1", runnerDeviceFactsCapability],
   device: { form: "phone", platform: "ios" },
-  modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+  modules: {
+    integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+  },
   name: "iPhone — Calendar ✓",
   runnerId: "rnr_44444444-4444-4444-8444-444444444444",
   runnerKind: "local",
@@ -205,23 +210,17 @@ describe.runIf(process.env.OPENSTEER_IPHONE_APPS_NATIVE_TESTS === "1")(
       expect(RunnerOperationalMessageSchema.parse(output.frames.modules).type).toBe(
         "runner.modules.report",
       );
-      expect(
-        RunnerIntegrationsStatusSchema.parse(output.frames.status).apps.map(
-          ({ definitionId }) => definitionId,
-        ),
-      ).toEqual([
-        "apple-calendar",
-        "apple-contacts",
-        "apple-reminders",
-        "iphone-location",
-        "iphone-photos",
-      ]);
-      const parsedDescriptor = RunnerDescriptorSchema.parse(output.descriptor);
-      expect(parsedDescriptor.capabilities).toEqual(["builtin-plugins-v1"]);
-      expect(parsedDescriptor.modules.integrations).toEqual({
-        platform: "ios",
-        protocolVersion: 2,
+      expect(RunnerDeviceFactsSchema.parse(output.frames.facts).facts.permissions).toEqual({
+        photos: "requestable",
+        location: "requestable",
+        calendars: "write-only",
+        contacts: "limited",
+        reminders: "denied",
       });
+      const parsedDescriptor = RunnerDescriptorSchema.parse(output.descriptor);
+      expect(parsedDescriptor.capabilities).toEqual(descriptor.capabilities);
+      expect(parsedDescriptor.modules.integrations).toEqual(descriptor.modules.integrations);
+      expect(runnerDescriptorProfileRefusal("iphone", parsedDescriptor)).toBeNull();
       expect(RunnerIntegrationsMcpOpenedSchema.parse(output.frames.mcpOpened).type).toBe(
         "runner.integrations.mcp.opened",
       );

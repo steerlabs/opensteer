@@ -47,7 +47,10 @@ const DeviceMembershipFieldsSchema = z.strictObject({
   confirmingSession: z.boolean().default(false),
   prepared: z.boolean().default(false),
   issuanceStarted: z.boolean().default(true),
-  devicesAvailable: z.boolean().nullable().default(null),
+  /**
+   * Removals an earlier version started at a Home that took no signed leave, and could not finish:
+   * each still needs the person's session there. Nothing adds one any more.
+   */
   legacyLeaves: z
     .array(
       z.strictObject({
@@ -137,7 +140,6 @@ export function membershipIntent(runnerName: string): DeviceMembership {
     confirmingSession: false,
     prepared: false,
     issuanceStarted: false,
-    devicesAvailable: null,
     legacyLeaves: [],
     erasePending: false,
     leaveProof: null,
@@ -155,7 +157,10 @@ export async function readMemberships(filePath: string): Promise<DeviceMembershi
   });
   if (contents === undefined) return { runners: {}, version: 6 };
   try {
-    const decoded: unknown = JSON.parse(contents);
+    // Earlier versions also saved whether the Home had devices. Every Home has them now.
+    const decoded: unknown = JSON.parse(contents, (key, value: unknown) =>
+      key === "devicesAvailable" ? undefined : value,
+    );
     const previous = v5.safeParse(decoded);
     if (previous.success) {
       return DeviceMembershipsSchema.parse({

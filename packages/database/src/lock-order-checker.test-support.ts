@@ -744,6 +744,19 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
         )
       )
         orderedDeferredTables.add("plugin_servers");
+      if (procedure === "opensteer_check_plugin_placement") {
+        const placements = byName.get("opensteer_flush_plugin_placement_checks") ?? "";
+        if (
+          !/perform opensteer_flush_plugin_placement_checks\(\);/u.test(
+            byName.get(procedure) ?? "",
+          ) ||
+          !/order by placement\.plugin_id, placement\.installation_id for no key update of placement\s*\)\s*update plugin_servers placement[\s\S]*?from locked where placement\.installation_id = locked\.installation_id;/u.test(
+            placements,
+          )
+        )
+          throw new Error("Placement flush no longer locks installations in order");
+        orderedDeferredTables.add("plugin_servers");
+      }
       // This cursor is the generation-row ordering contract in migration 0078.
       // Check the installed body so a changed implementation cannot retain the ordering claim.
       if (procedure === "opensteer_flush_integration_authority") {

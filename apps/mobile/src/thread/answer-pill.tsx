@@ -59,9 +59,11 @@ export function AnswerPill(props: {
             <AppText
               maxFontSizeMultiplier={controlFontScaleLimit}
               role="secondaryMedium"
-              style={
-                primary ? styles.primaryLabel : props.tone === "danger" ? styles.dangerLabel : null
-              }
+              style={[
+                styles.label,
+                primary && styles.primaryLabel,
+                props.tone === "danger" && styles.dangerLabel,
+              ]}
             >
               {props.label}
             </AppText>
@@ -109,6 +111,8 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.45 },
   face: { alignItems: "center", flexDirection: "row", gap: space[6] },
   hidden: { opacity: 0 },
+  // Large text can take a label two lines, which then sits in the middle like any other.
+  label: { flexShrink: 1, textAlign: "center" },
   leading: { flexShrink: 0 },
   pill: {
     alignItems: "center",
@@ -126,7 +130,8 @@ const styles = StyleSheet.create({
   secondary: { ...material.control },
   secondaryPressed: { ...material.platePressed },
   // A docked card's corner less the face's inset: 20 + 4 is its 24.
-  pillFill: { minHeight: touchTarget - space[4] },
+  // Beside a label of two lines, the other answer is as high.
+  pillFill: { flexGrow: 1, minHeight: touchTarget - space[4] },
   spinner: { position: "absolute" },
   target: { justifyContent: "center", maxWidth: "100%", minHeight: touchTarget },
   targetFill: { flex: 1 },

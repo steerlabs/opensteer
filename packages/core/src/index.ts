@@ -40,6 +40,7 @@ export * from "./person-show.js";
 
 export * from "./resource-access.js";
 export * from "./access-rule.js";
+export * from "./tool-limit.js";
 export * from "./agent-grants.js";
 export * from "./agent-work.js";
 export * from "./work-owner.js";
@@ -73,3 +74,5 @@ export * from "./phone-screen-proof.js";
 export * from "./acp-agents.js";
 export * from "./turn-replies.js";
 export * from "./continuation-history.js";
+export * from "./device-thing.js";
+export * from "./plugin-source.js";

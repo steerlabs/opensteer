@@ -185,6 +185,18 @@ export function ConnectWindow({
   const { accounts, back, copy, fields, primary, ways } = view;
   const waiting = view.screen === "waiting" && primary?.busy === true;
   const scroll = useRef<ScrollViewInstance>(null);
+  /** Where the fields stand, the one typed in, and what the keyboard leaves to read them in. */
+  const typing = useRef({ at: null as number | null, room: 0, top: 0, fields: [] as Place[] });
+  const reveal = () => {
+    const { at, fields: places, room, top } = typing.current;
+    const here = at === null ? undefined : places[at];
+    if (at === null || !here) return;
+    const next = (at + 1 < fields.length ? places[at + 1] : undefined) ?? here;
+    const y = typingOffset(top + here.y, top + next.y + next.height, room);
+    scroll.current?.scrollTo({ animated: false, y });
+  };
+  /** An account was picked, and what it asks for may stand below where the screen ends. */
+  const picked = useRef(false);
   // Each screen starts at its own top.
   useEffect(() => scroll.current?.scrollTo({ animated: false, y: 0 }), [view.screen]);
   useSaid(view);
@@ -248,6 +260,16 @@ export function ConnectWindow({
           contentContainerStyle={[styles.content, column]}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
+          onContentSizeChange={() => {
+            if (!picked.current) return;
+            picked.current = false;
+            scroll.current?.scrollToEnd({ animated: true });
+          }}
+          // The keyboard comes up under it, and what is left for the fields gets shorter.
+          onLayout={({ nativeEvent }) => {
+            typing.current.room = nativeEvent.layout.height;
+            reveal();
+          }}
           ref={scroll}
           style={styles.scroll}
         >
@@ -260,7 +282,12 @@ export function ConnectWindow({
               </Animated.View>
             ) : null}
           </View>
-          <Animated.View entering={enter} key={mark ? view.screen : "reading"} style={styles.parts}>
+          <Animated.View
+            entering={enter}
+            key={mark ? view.screen : "reading"}
+            onLayout={({ nativeEvent }) => (typing.current.top = nativeEvent.layout.y)}
+            style={styles.parts}
+          >
             <View style={styles.head}>
               {view.step ? (
                 <View
@@ -305,17 +332,36 @@ export function ConnectWindow({
                 ))}
               </View>
             ) : null}
-            {accounts ? <AccountPick pick={accounts} /> : null}
+            {accounts ? (
+              <AccountPick
+                pick={{
+                  ...accounts,
+                  pick: (value) => {
+                    picked.current = true;
+                    accounts.pick(value);
+                  },
+                }}
+              />
+            ) : null}
             {ways ? <MenuField pick={ways} /> : null}
             {copy ? <CopyValue label={copy.label} value={copy.value} /> : null}
             {view.permissions.length ? <Permissions permissions={view.permissions} /> : null}
             {fields.map((field, index) => (
-              <ConnectField
-                field={field}
+              <View
                 key={field.key}
-                last={index === fields.length - 1}
-                onSubmit={submit}
-              />
+                onLayout={({ nativeEvent }) => (typing.current.fields[index] = nativeEvent.layout)}
+              >
+                <ConnectField
+                  field={field}
+                  last={index === fields.length - 1}
+                  onSubmit={submit}
+                  onTyping={(on) => {
+                    if (on) typing.current.at = index;
+                    else if (typing.current.at === index) typing.current.at = null;
+                    reveal();
+                  }}
+                />
+              </View>
             ))}
             {/* With what it is about, not at the foot, where a long one would move the button. */}
             {view.error ? (
@@ -337,6 +383,17 @@ export function ConnectWindow({
     </KeyboardAvoidingView>
   );
 }
+
+interface Place {
+  readonly height: number;
+  readonly y: number;
+}
+/**
+ * How far to scroll in `room` for the field typed in, from its `top`, and the next, to its `end`.
+ * Where there is no room for both, it is the one typed in.
+ */
+export const typingOffset = (top: number, end: number, room: number) =>
+  Math.max(0, Math.min(top, end + space[12] - room));
 
 /** What changed is said aloud and felt: the control that led here may be gone. */
 function useSaid({ error, screen, text, title }: PluginConnectView): void {
@@ -492,10 +549,12 @@ function ConnectField({
   field,
   last,
   onSubmit,
+  onTyping,
 }: {
   readonly field: PluginConnectField;
   readonly last: boolean;
   readonly onSubmit: () => void;
+  readonly onTyping: (on: boolean) => void;
 }): ReactNode {
   const label = field.optional ? `${field.label} (optional)` : field.label;
   if (field.choices)
@@ -518,7 +577,9 @@ function ConnectField({
         autoComplete: "off",
         autoCorrect: false,
         keyboardType: field.numeric ? "decimal-pad" : "default",
+        onBlur: () => onTyping(false),
         onChangeText: field.change,
+        onFocus: () => onTyping(true),
         // The keyboard's own key goes on to the next field, and from the last does what the
         // button does.
         onSubmitEditing: last ? onSubmit : () => KeyboardController.setFocusTo("next"),

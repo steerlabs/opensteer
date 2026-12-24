@@ -18,6 +18,7 @@ export {
   searchCatalog,
   describeCatalog,
   resolveCatalogTools,
+  unknownPath,
 } from "./implementation/execute.ts";
 
 export * from "./contracts/browser.ts";

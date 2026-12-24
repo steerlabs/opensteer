@@ -2,7 +2,7 @@
 export interface AgentToolFailure {
   readonly access?: ToolError["access"];
   readonly computerId?: string | undefined;
-  /** The device capability refused, by its open id ("browser", "files", "apple-calendar", …). */
+  /** What the device refused: "apps", "files", "commands", "agents", "plugins" or "browser". */
   readonly capability?: string | undefined;
   readonly code: string;
   readonly message: string;
@@ -21,6 +21,7 @@ export {
   type ToolFailure,
 } from "@opensteer/core";
 import { hiddenTargetMessage, type ToolError, type ToolFailureReceipt } from "@opensteer/core";
+import { accessRequestCall } from "./tools/access.js";
 import { agentTools } from "./tools/index.js";
 const legacyErrorCodes = new Map<string, string>([
   ["bad_request", "invalid_input"],
@@ -220,6 +221,13 @@ export function normalizeToolError(failure: AgentToolFailure, context?: FailureC
     !next?.includes(failure.computerId)
   ) {
     const target = `computerId=${failure.computerId}, access=${failure.capability}.`;
+    // Files and commands are one choice; the browser and tasks there follow the device's own.
+    const askable =
+      failure.capability === "apps"
+        ? "apps"
+        : failure.capability === "files" || failure.capability === "commands"
+          ? "files"
+          : null;
     next = `${target} ${
       next ??
       (underGrant
@@ -230,7 +238,9 @@ export function normalizeToolError(failure: AgentToolFailure, context?: FailureC
             ? "Check computer_list; wait until it wakes and do not request access."
             : failure.reason === "device-offline"
               ? "Check computer_list; do not request access while it is offline."
-              : "Use access_request if needed.")
+              : askable
+                ? `Call ${accessRequestCall({ kind: "computer", computerId: failure.computerId, access: askable })} if this task needs it.`
+                : "The person can change it in Opensteer.")
     }`.trim();
   }
   return {

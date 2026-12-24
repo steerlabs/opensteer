@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  DeviceIdSchema,
   ModelSelectionSchema,
   WindowIdSchema,
   ThreadAccessModeSchema,
@@ -105,29 +106,13 @@ describe("real-engine computer use", () => {
       if (!machines.ok) throw new Error(machines.error.message);
       const mac = machines.data.machines.find((machine) => machine.ownership === "deployment");
       if (!mac) throw new Error("Personal Main Mac was not listed");
-      const requested = await stack.api["commands.dispatch"]({
-        type: "integration.computer.setup.request",
+      const allowed = await stack.api["commands.dispatch"]({
+        type: "access.set",
         idempotencyKey: randomUUID(),
-        input: {
-          kind: "app",
-          runnerId: mac.id,
-          app: notes,
-          definitionId: "macos-app",
-          access: "read-write",
-        },
+        change: { kind: "app", deviceId: DeviceIdSchema.parse(mac.id), app: notes, rule: "allow" },
       });
-      if (!requested.ok) throw new Error(requested.error.message);
-      if (requested.data.type !== "integration.computer.setup.request")
-        throw new Error("Expected Notes approval request");
-      const request = requested.data.request;
-      const approval = await stack.api["commands.dispatch"]({
-        type: "integration.computer.setup.respond",
-        idempotencyKey: randomUUID(),
-        setupRequestId: request.id,
-        decision: "allow",
-      });
-      if (!approval.ok) throw new Error(approval.error.message);
-      expect(approval.data.type).toBe("integration.computer.setup.respond");
+      if (!allowed.ok) throw new Error(allowed.error.message);
+      expect(allowed.data).toMatchObject({ outcome: "saved", decision: "allow" });
       const model = stack.catalog.models.find((candidate) => candidate.isDefault);
       if (!model) throw new Error("The signed-in engine has no default model");
       evidence.model = model;

@@ -5,6 +5,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./macPluginApps": "./src/macPluginApps.ts",
     "./mentionHandles": "./src/mentionHandles.ts",
     "./homeRelativePath": "./src/homeRelativePath.ts",
     "./outsideName": "./src/outsideName.ts",

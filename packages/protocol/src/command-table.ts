@@ -8,12 +8,7 @@ import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import { z } from "zod";
 import { UiBuildSchema } from "./ui-builds.js";
 import { accessChangeTarget, accessTargetKey } from "./access.js";
-import {
-  PluginAccessSwitchSchema,
-  PluginAccountEditSchema,
-  PluginLinkProposalSchema,
-  PluginWebhookProposalSchema,
-} from "./plugins.js";
+import { PluginLinkProposalSchema, PluginWebhookProposalSchema } from "./plugins.js";
 import {
   hostApi,
   AccountUnlinkSchema,
@@ -45,7 +40,6 @@ export const commandFamilies = [
   "settings",
   "engines",
   "devices",
-  "device-apps",
   "home",
   "connections",
   "plugins",
@@ -81,8 +75,8 @@ export type EffectClass = (typeof effectClasses)[number];
  * How the rule reads the resource a command governs:
  * - `task`: work of a task (its inputs, Runs, Requests, tabs, automations). Your own agent below
  *   Full access may change it when it is its own task work; a connection, in its lineage.
- * - `nameable`: something a selected grant can name (a browser profile, a paired Chrome, a device
- *   app approval, a plugin, a local server, a device-data account).
+ * - `nameable`: something a selected grant can name (a browser profile, a paired Chrome, a plugin, a
+ *   device with what belongs to it).
  * - `new`: a new nameable thing; outside any selected grant until the person grants it.
  * - `home`: Home-wide (engines, defaults, devices as such, Remote access); a selected grant never
  *   names it.
@@ -125,7 +119,6 @@ export const commandResourceKinds = [
   "tabs",
   "tab-group",
   "assignment",
-  "device-setup",
   "app",
   "engine",
   "device",
@@ -139,11 +132,7 @@ export const commandResourceKinds = [
   "plugin",
   "plugin-account",
   "plugin-sign-in",
-  "device-app",
-  "device-data",
-  "local-server",
-  "device-plugin",
-  "plugin-setting",
+  "skill",
   "access",
   "chat-account",
   "home",
@@ -176,7 +165,7 @@ export function commandResourceKey(resource: CommandResource): string {
 
 /** Which existing ask the person already has, when this command is the answer to it. */
 export interface CommandAnsweredAsk {
-  readonly kind: "request" | "consent" | "device-setup";
+  readonly kind: "request" | "consent";
   readonly id: string;
 }
 
@@ -880,15 +869,12 @@ export const commandTable: CommandTable = {
   },
 
   // Devices
-  "machine.access.update": {
+  "machine.keepAwake.set": {
     family: "devices",
     scope: "home",
-    // Narrow only if no switch goes up against the stored policy.
-    faces: two({ class: "narrow" }, { class: "approve" }),
-    face: stored,
+    faces: one("preference"),
     governsKinds: ["device"],
-    governs: (c) => resource("device", "deviceId" in c ? c.deviceId : c.runnerId),
-    requiresHumanApproval: true,
+    governs: (c) => resource("device", c.deviceId),
   },
   "machine.rename": {
     family: "devices",
@@ -1008,98 +994,12 @@ export const commandTable: CommandTable = {
     effect: "database",
   },
 
-  // Device apps, approvals, local servers
-  "integration.computer.setup.request": {
-    family: "device-apps",
-    scope: "nameable",
-    faces: one("approve"),
-    governsKinds: ["device-app"],
-    governs: () => resource("device-app"),
-  },
-  "integration.computer.setup.respond": {
-    family: "device-apps",
-    scope: "task",
-    faces: two({ class: "approve" }, { class: "narrow" }),
-    face: (c) => (c.decision === "allow" ? 0 : 1),
-    governsKinds: ["device-setup"],
-    governs: (c) => resource("device-setup", c.setupRequestId),
-    secretFields: ["secrets"],
-    answersAsk: { faces: [0, 1], of: (c) => ({ kind: "device-setup", id: c.setupRequestId }) },
-    requiresHumanApproval: true,
-  },
-  "integration.computer.setup.set": {
-    family: "device-apps",
-    scope: "nameable",
-    faces: one("approve"),
-    governsKinds: ["device-app"],
-    governs: () => resource("device-app"),
-    requiresHumanApproval: true,
-  },
-  "integration.computer.setup.cancel": {
-    family: "device-apps",
-    scope: "nameable",
-    faces: one("narrow"),
-    governsKinds: ["device-setup"],
-    governs: (c) => resource("device-setup", c.requestId),
-  },
-  "integration.computer.session.stop": {
-    family: "device-apps",
+  "computer.session.stop": {
+    family: "devices",
     scope: "nameable",
     faces: one("narrow"),
     governsKinds: ["device-session"],
     governs: (c) => resource("device-session", c.sessionId),
-  },
-  "integration.computer.policy.set": {
-    family: "device-apps",
-    scope: "home",
-    faces: one("narrow"),
-    governsKinds: ["device"],
-    governs: (c) => resource("device", c.input.runnerId),
-  },
-  "integration.computer.app.block": {
-    family: "device-apps",
-    scope: "nameable",
-    faces: one("narrow"),
-    governsKinds: ["device-app"],
-    governs: (c) => resource("device-app", c.connectionId),
-  },
-  "integration.grant.create": {
-    family: "device-apps",
-    scope: "nameable",
-    faces: one("approve"),
-    requiresHumanApproval: true,
-    governsKinds: ["device-data"],
-    governs: (c) => resource("device-data", c.input.connectionId),
-  },
-  "integration.grant.revoke": {
-    family: "device-apps",
-    scope: "nameable",
-    faces: one("narrow"),
-    governsKinds: ["device-data"],
-    governs: (c) => resource("device-data", c.grantId),
-  },
-  "integration.disconnect": {
-    family: "device-apps",
-    scope: "nameable",
-    faces: one("narrow"),
-    governsKinds: ["device-app"],
-    governs: (c) => resource("device-app", c.connectionId),
-  },
-  "settings.plugin.enabled.set": {
-    family: "device-apps",
-    scope: "nameable",
-    faces: two({ class: "narrow" }, { class: "approve" }),
-    face: (c) => (c.enabled ? 1 : 0),
-    governsKinds: ["plugin-setting"],
-    governs: (c) =>
-      resource(
-        "plugin-setting",
-        c.target.kind === "device-app"
-          ? `device-app:${c.target.definitionId}`
-          : c.target.kind === "plugin"
-            ? `plugin:${c.target.pluginId}`
-            : `skill:${c.target.fullName}`,
-      ),
   },
 
   // Remote access, account link, sign-ins
@@ -1306,6 +1206,14 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin"],
     governs: () => resource("plugin"),
   },
+  "plugins.update": {
+    family: "plugins",
+    scope: "nameable",
+    // As an install: the catalog's code, which the plugin's schedules and workflows run from now on.
+    faces: one("widen-self", { lineage: true }),
+    governsKinds: ["plugin"],
+    governs: (c) => resource("plugin", c.pluginId),
+  },
   "plugins.version.activate": {
     family: "plugins",
     // It names a plugin that exists: what a selected grant holds of it, as admission reaches it.
@@ -1371,14 +1279,14 @@ export const commandTable: CommandTable = {
     family: "plugins",
     scope: "nameable",
     faces: one("narrow"),
-    governsKinds: ["plugin", "local-server"],
+    governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
   },
   "plugins.server.stop": {
     family: "plugins",
     scope: "nameable",
     faces: one("narrow"),
-    governsKinds: ["plugin", "local-server"],
+    governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
   },
   "plugins.hosted.exec": {
@@ -1423,18 +1331,13 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin"],
     governs: (c) => resource("plugin", c.pluginId),
   },
-  "plugins.access.set": {
+  "skill.enabled.set": {
     family: "plugins",
     scope: "nameable",
-    // Selected agents only see some links and cannot replace the Home's account list.
-    agentSchemas: (selected) =>
-      selected ? [PluginAccessSwitchSchema] : [PluginAccessSwitchSchema, PluginAccountEditSchema],
-    // Lower than the stored access narrows; higher lifts a gate.
     faces: two({ class: "narrow" }, { class: "approve" }),
-    face: (c) => (c.access === "off" && c.accountAccess === undefined ? 0 : undefined),
-    governsKinds: ["plugin"],
-    governs: (c) => resource("plugin", c.pluginId),
-    requiresHumanApproval: true,
+    face: (c) => (c.enabled ? 1 : 0),
+    governsKinds: ["skill"],
+    governs: (c) => resource("skill", c.name),
   },
   "plugins.account.create": {
     family: "plugins",

@@ -29,17 +29,43 @@ extension KeyedDecodingContainer {
   }
 }
 
-/// An operation's arguments, which the Host validated against the catalog's
-/// schema; each app checks again what it relies on.
+/// An operation's arguments. Nobody held them to the tool's schema before, so one that is missing or
+/// wrong is named: whoever called can call again.
 public enum DataArguments {
   public static func decode<T: Decodable>(_ type: T.Type, from arguments: [String: JSONValue]) throws -> T {
     do {
       return try JSONValue.object(arguments).decoded(as: type)
     } catch let error as HelperError {
       throw error
+    } catch let error as DecodingError {
+      throw PluginArgumentsError(sentence(error))
     } catch {
-      throw HelperError(.failed, "These arguments could not be read.")
+      throw PluginArgumentsError("These arguments are not valid.")
     }
+  }
+
+  private static func sentence(_ error: DecodingError) -> String {
+    switch error {
+    case .keyNotFound(let key, let context):
+      return "\(name(context.codingPath + [key])) is required."
+    case .valueNotFound(_, let context):
+      return "\(name(context.codingPath)) is required."
+    case .typeMismatch(_, let context):
+      return "\(name(context.codingPath)) is not the kind of value this tool takes."
+    case .dataCorrupted(let context):
+      return "\(name(context.codingPath)) is not a value this tool takes."
+    @unknown default:
+      return "These arguments are not valid."
+    }
+  }
+
+  /// As a caller writes it: `to.address`, `files[0]`.
+  private static func name(_ path: [any CodingKey]) -> String {
+    let name = path.reduce("") { name, key in
+      if let index = key.intValue { return "\(name)[\(index)]" }
+      return name.isEmpty ? key.stringValue : "\(name).\(key.stringValue)"
+    }
+    return name.isEmpty ? "The arguments object" : name
   }
 
   static func title(_ text: String) throws -> String {

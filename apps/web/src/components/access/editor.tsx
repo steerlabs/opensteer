@@ -1,7 +1,8 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router";
 import {
   accessRead,
+  picksNothing,
   previewAccessChange,
   saveAccess,
   accessCopy as words,
@@ -10,16 +11,17 @@ import {
   type AccessDestination,
   type AccessView,
   type ToolScope,
-  type toolPickerView,
+  type ToolPickerView,
 } from "@opensteer/client/access";
 import { useClientRead } from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
 import { deviceRoute } from "../devices/device-routes.js";
-import { pluginPath } from "../plugins/plugin-paths.js";
+import { pluginPath, pluginsPath } from "../plugins/plugin-paths.js";
 import { act, failureWords } from "../use-action.js";
 import { SettingsUnreadable, SettingsError, SettingsSelect } from "../settings/primitives.js";
 import { LoadingRows } from "../loading-rows.js";
 import { OptionRow } from "../option-row.js";
+import { restoreFocus } from "../restore-focus.js";
 import { SegmentedControl } from "../segmented-control.js";
 import { Icon } from "../icon.js";
 import "./rules.css";
@@ -27,7 +29,7 @@ import "./rules.css";
 export function accessPath(to: AccessDestination) {
   switch (to.page) {
     case "device":
-      return deviceRoute(to.deviceId);
+      return deviceRoute(to.deviceId) + (to.focus ? "#" + to.focus : "");
     case "apps":
       return (
         deviceRoute(to.deviceId) + "/apps" + (to.focus ? "#" + encodeURIComponent(to.focus) : "")
@@ -35,7 +37,7 @@ export function accessPath(to: AccessDestination) {
     case "files":
       return deviceRoute(to.deviceId) + "/files";
     case "plugins":
-      return deviceRoute(to.deviceId) + "/plugins";
+      return pluginsPath + "?device=" + encodeURIComponent(to.deviceId);
     case "plugin":
       return (
         pluginPath(to.pluginId) +
@@ -47,12 +49,6 @@ export function accessPath(to: AccessDestination) {
       );
     case "agents":
       return "/settings/external-agents";
-    case "agent":
-      return (
-        "/settings/external-agents/" +
-        encodeURIComponent(to.connectionId) +
-        (to.pluginId ? "?plugin=" + encodeURIComponent(to.pluginId) : "")
-      );
   }
 }
 export function RuleLink({ to, children }: { to: AccessDestination; children: ReactNode }) {
@@ -69,7 +65,7 @@ export function RuleLink({ to, children }: { to: AccessDestination; children: Re
 }
 
 export function useAccessRead(client: HostClient) {
-  return useClientRead(client.accessRulesAvailable?.() ? accessRead(client) : null);
+  return useClientRead(accessRead(client));
 }
 /**
  * What to show in place of anything the access read decides, once refreshing it has failed and
@@ -92,6 +88,39 @@ export interface Editor {
   error: string | null;
   save: (change: AccessChange) => Promise<boolean>;
 }
+/** Saves one change at a time against `view`, showing it at once and again as the Home holds it. */
+export function useAccessSave(
+  client: HostClient,
+  view: AccessView | null,
+  blocked: boolean,
+  refresh: () => void,
+): Editor | null {
+  const [pending, setPending] = useState<AccessView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!view) return null;
+  async function save(change: AccessChange) {
+    if (!view || pending || blocked) return false;
+    setPending(previewAccessChange(view, change));
+    setError(null);
+    try {
+      const result = await act(
+        client,
+        { label: "save access", done: "saved", happened: "access changed" },
+        () => saveAccess(client, view, change),
+      );
+      setError(result.message);
+      return !result.message;
+    } catch (reason) {
+      setError(failureWords(reason));
+      return false;
+    } finally {
+      refresh();
+      setPending(null);
+    }
+  }
+  return { view: pending ?? view, busy: !!pending || blocked, error, save };
+}
+
 export function AccessEditor({
   client,
   children,
@@ -100,39 +129,15 @@ export function AccessEditor({
   children: (editor: Editor) => ReactNode;
 }) {
   const read = useAccessRead(client);
-  const [pending, setPending] = useState<AccessView | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const data = read.data;
-  if (!data && !read.issue) return <LoadingRows rows={4} label="Loading access settings" />;
-  async function save(change: AccessChange) {
-    if (!data || pending || read.issue) return false;
-    setPending(previewAccessChange(data, change));
-    setError(null);
-    try {
-      const result = await act(
-        client,
-        { label: "save access", done: "saved", happened: "access changed" },
-        () => saveAccess(client, data, change),
-      );
-      setError(result.message);
-      return !result.message;
-    } catch (reason) {
-      setError(failureWords(reason));
-      read.refresh();
-      return false;
-    } finally {
-      setPending(null);
-    }
-  }
+  const editor = useAccessSave(client, read.data ?? null, !!read.issue, read.refresh);
+  if (!editor && !read.issue) return <LoadingRows rows={4} label="Loading access settings" />;
   return (
     <>
       {read.issue ? (
-        <SettingsUnreadable label={words.read} held={!!data} onRetry={read.refresh} />
+        <SettingsUnreadable label={words.read} held={!!editor} onRetry={read.refresh} />
       ) : null}
-      <SettingsError message={error} />
-      {data
-        ? children({ view: pending ?? data, busy: !!pending || !!read.issue, error, save })
-        : null}
+      <SettingsError message={editor?.error ?? null} />
+      {editor ? children(editor) : null}
     </>
   );
 }
@@ -192,7 +197,7 @@ export function Decision({
       options={words.decisions}
       value={value}
       quiet={value === "allow"}
-      disabled={editor.busy}
+      busy={editor.busy}
       onChange={(next) => void editor.save(change(next as AccessDecision))}
     />
   );
@@ -263,30 +268,53 @@ export function RuleRow({
 }
 
 export function ToolPicker({
-  picker,
+  picker: saved,
   busy,
-  onChange,
+  onChange: save,
 }: {
-  picker: ReturnType<typeof toolPickerView>;
+  picker: ToolPickerView;
   busy: boolean;
   onChange: (tools: ToolScope) => void;
 }) {
+  // No tools at all is not a rule to save: it stays here until one is picked.
+  const [cleared, setCleared] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  const picker = cleared && saved.cleared ? saved.cleared() : saved;
+  const onChange = (tools: ToolScope) => {
+    const nothing = saved.cleared !== null && picksNothing(tools);
+    setCleared(nothing);
+    if (!nothing) save(tools);
+  };
   return (
-    <div className="rule-stack">
-      {picker.choices.length ? (
-        <>
+    <div className="rule-stack" ref={list} tabIndex={-1}>
+      {picker.choices.length || picker.rows.length ? (
+        <div className="rule-heading">
           <h3 className="settings-group__title">{picker.title}</h3>
-          <SegmentedControl
-            ariaLabel={picker.title}
-            options={picker.choices}
-            disabled={busy}
-            value={picker.scope.kind}
-            onChange={(value) => {
-              const next = picker.choices.find((c) => c.value === value);
-              if (next && value !== picker.scope.kind) onChange(next.scope);
-            }}
-          />
-        </>
+          {picker.every ? (
+            <button
+              aria-disabled={busy}
+              className="settings-link"
+              onClick={() => {
+                if (!busy) onChange(picker.every!.scope);
+              }}
+              type="button"
+            >
+              {picker.every.label}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {picker.choices.length ? (
+        <SegmentedControl
+          ariaLabel={picker.title}
+          options={picker.choices}
+          disabled={busy}
+          value={picker.scope?.kind ?? null}
+          onChange={(value) => {
+            const next = picker.choices.find((c) => c.value === value);
+            if (next && value !== picker.scope?.kind) onChange(next.scope);
+          }}
+        />
       ) : null}
       {picker.rows.map((row) => (
         <label className="rule-check" key={row.name}>
@@ -295,15 +323,21 @@ export function ToolPicker({
             checked={row.checked}
             disabled={row.disabled}
             aria-disabled={busy || row.disabled}
-            onChange={() => {
-              if (!busy) onChange(row.toggle);
+            onChange={(event) => {
+              if (busy) return;
+              // A tool that isn't allowed leaves the list with its tick.
+              restoreFocus(event.currentTarget, () => list.current);
+              onChange(row.toggle);
             }}
           />
           <span>{row.title || row.name}</span>
           <small>{row.detail}</small>
         </label>
       ))}
-      <p className="settings-footnote">
+      <p
+        className="settings-footnote"
+        role={picker.scope && picksNothing(picker.scope) ? "status" : undefined}
+      >
         {picker.note} {picker.limit}
       </p>
     </div>

@@ -6,9 +6,7 @@ import {
   passwordsSettingsLabel,
   passwordsSettingsSubtitle,
 } from "@opensteer/client/host";
-import { otherDeviceLine, type OtherDeviceLine } from "@opensteer/client/settings";
 import { maximumNotificationDevicesPerAccount } from "@opensteer/core";
-import type { OtherDevice } from "@opensteer/protocol";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { deploymentStatusLabel, type DeploymentRow } from "../client/deployment-rows.js";
 import type {
@@ -290,44 +288,5 @@ export const computerSymbols: Readonly<Record<ComputerGlyph, ComputerSymbol>> = 
   phone: "smartphone",
   server: "server.rack",
 };
-
-/** One row of Settings → Devices → Other devices: a device a plugin's server reaches. */
-export interface OtherDeviceSettingsRow {
-  readonly detail: string;
-  readonly key: string;
-  readonly name: string;
-  readonly opens: OtherDeviceLine["opens"];
-  readonly symbol: OtherDeviceSymbol;
-}
-
-export type OtherDeviceSymbol = "camera" | "hifispeaker" | "lightbulb" | "powerplug" | "tv";
-
-const otherDeviceSymbols: Readonly<Record<OtherDevice["kind"], OtherDeviceSymbol>> = {
-  camera: "camera",
-  light: "lightbulb",
-  other: "powerplug",
-  speaker: "hifispeaker",
-  tv: "tv",
-};
-
-/** `waiting` holds the Threads with a pending Request; a setup task there needs the person. */
-export function otherDevicesSettingsRows(
-  devices: readonly OtherDevice[],
-  waiting: ReadonlySet<string>,
-): readonly OtherDeviceSettingsRow[] {
-  return devices.map((device) => {
-    const line = otherDeviceLine(
-      device,
-      device.setupThreadId !== null && waiting.has(device.setupThreadId),
-    );
-    return {
-      detail: line.detail,
-      key: device.pluginId,
-      name: device.name,
-      opens: line.opens,
-      symbol: otherDeviceSymbols[device.kind],
-    };
-  });
-}
 
 /** Where a signed-in device was last seen, in words a person reads at a glance. */

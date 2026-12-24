@@ -2,8 +2,8 @@ import { createClientRead, type ClientRead } from "../reads/client-read.js";
 import { createClientActionFamily, type ClientAction } from "../actions/client-action.js";
 import { presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import {
+  BrowserProfileIdSchema,
   RunnerIdSchema,
-  pluginGrantResource,
   type AgentConnectionId,
   type AgentGrant,
   type IdentityConfig,
@@ -23,7 +23,11 @@ import {
 import { accessModeOptions } from "./access-modes.js";
 import { agentActivityRevision } from "./agent-live.js";
 import { connectAgent, type ConnectAgent } from "./agent-setup.js";
-import { connectionStateEnded } from "./connected-agent-view.js";
+import {
+  connectionStateEnded,
+  toggleDraftResource,
+  type AgentGrantDraft,
+} from "./connected-agent-view.js";
 import type { HostClient } from "./client.js";
 import type { ChatScreenHost } from "./chat-screen-host.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "./host-session-client.js";
@@ -47,7 +51,6 @@ export interface ConnectedAgentsSnapshot {
   readonly revoked: ReadonlySet<string>;
   /** The connection whose edit lost to a newer change; the list was read again. */
   readonly conflict: string | null;
-  readonly grantsAvailable: boolean;
 }
 export type ConnectedAgentAction = "revoke" | "update" | "remove" | "stop" | "resume";
 
@@ -90,14 +93,11 @@ async function readConnectedAgents(client: Pick<ConnectedAgentsHost, "rpc">, sig
   const { connections, endedConnections } = unwrapRpcResult(
     await client.rpc["connections.list"]({}, signal ? { signal } : undefined),
   );
-  return {
-    connections: endedConnections?.length
-      ? [...connections, ...endedConnections].sort(
-          (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
-        )
-      : connections,
-    grantsAvailable: endedConnections !== undefined,
-  };
+  return endedConnections.length
+    ? [...connections, ...endedConnections].sort(
+        (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
+      )
+    : connections;
 }
 
 /** Each agent's live history revision (`agentActivityRevision`), for those the Home has told of. */
@@ -145,7 +145,6 @@ export class ConnectedAgentsClient {
       pendingAction: null,
       revoked: noRevokes,
       conflict: null,
-      grantsAvailable: false,
     };
     this.read = createClientRead(client, {
       key: "connected-agents",
@@ -181,7 +180,7 @@ export class ConnectedAgentsClient {
         });
       },
       reconcile: async (connectionId) => {
-        const { connections } = await readConnectedAgents(client);
+        const connections = await readConnectedAgents(client);
         const row = connections.find((candidate) => candidate.id === connectionId);
         // Only an ended state proves it: a paused chat, or a state this app does not know, is
         // not a Disconnect.
@@ -196,23 +195,8 @@ export class ConnectedAgentsClient {
       happened: "this change was saved",
       execute: async ({ connectionId, update }): Promise<ConnectedAgentUpdateResult> => {
         try {
-          const prior = this.#state.connections?.find((row) => row.id === connectionId)?.grant;
-          // Only a Home that sent account selections can receive a reset. Other edits
-          // keep the original command shape, including those sent to an older Home.
-          const resets =
-            prior && update.grant?.scope === "selected"
-              ? update.grant.resources.flatMap((row) =>
-                  row.kind === "plugin" &&
-                  row.target.kind === "installed" &&
-                  !row.accounts &&
-                  pluginGrantResource(prior, row.target)?.accounts
-                    ? [row.target.pluginId]
-                    : [],
-                )
-              : [];
           const result = await client.dispatch({
             type: "connection.update",
-            ...(resets.length ? { resetPluginAccounts: resets } : {}),
             connectionId,
             idempotencyKey: mutationIdempotencyKey("connection-update"),
             ...update,
@@ -242,8 +226,7 @@ export class ConnectedAgentsClient {
     // Stop and Resume are level states on the connection: pressing either again changes nothing,
     // and the list says which holds, so a press whose answer was lost is confirmed by reading it.
     const stoppedNow = async (connectionId: string) =>
-      (await readConnectedAgents(client)).connections.find(({ id }) => id === connectionId)
-        ?.stoppedAt ?? null;
+      (await readConnectedAgents(client)).find(({ id }) => id === connectionId)?.stoppedAt ?? null;
     this.#stops = createClientActionFamily(client, {
       label: "stop this agent",
       done: "stopped",
@@ -280,8 +263,7 @@ export class ConnectedAgentsClient {
     const read = this.read.getSnapshot(),
       action = this.#action?.getSnapshot();
     const issue = action?.issue ?? read.issue;
-    const data = read.status === "ready" ? read.data : null;
-    const connections = data?.connections ?? null;
+    const connections = read.status === "ready" ? read.data : null;
     // A revoke stays this client's own fact only until the Home lists its outcome.
     if (connections && this.#revoked.size) {
       for (const id of this.#revoked) {
@@ -297,7 +279,6 @@ export class ConnectedAgentsClient {
       pending: action?.running ? this.#state.pending : null,
       pendingAction: action?.running ? this.#state.pendingAction : null,
       revoked: this.#revoked.size ? new Set(this.#revoked) : noRevokes,
-      grantsAvailable: data?.grantsAvailable === true,
     });
   };
   start(): () => void {
@@ -747,7 +728,7 @@ export async function answerAgentConnection(
         readonly kind: "approve";
         readonly label: string;
         readonly accessMode: ThreadAccessMode;
-        readonly grant?: AgentGrant;
+        readonly grant: AgentGrant;
         /**
          * The code shown where the sign-in started: the starting page reads it itself
          * (`agentSignInStatus`), every other device has the person type it.
@@ -769,7 +750,7 @@ export async function answerAgentConnection(
             ...(consent.verificationSnapshot
               ? { verificationSnapshot: consent.verificationSnapshot }
               : {}),
-            ...(consent.grantsAvailable && decision.grant ? { grant: decision.grant } : {}),
+            grant: decision.grant,
             ...(decision.confirmationCode !== undefined
               ? { confirmationCode: decision.confirmationCode }
               : {}),
@@ -797,6 +778,25 @@ export function connectionAccessLabel(mode: AgentConnection["accessMode"]): stri
  * profiles uses, and returns its id. The caller keeps the id so a retried approval
  * reuses it rather than creating a second profile.
  */
+/** What a profile made for an agent is called: the agent's own name. */
+export const dedicatedProfileName = (agent: string) => agent.trim().slice(0, 120);
+
+/** Makes the profile a draft asks for, and gives it in the draft: only the grant is left to save. */
+export async function makeDraftProfile(
+  client: Pick<ChatScreenHost, "dispatch">,
+  agent: string,
+  draft: AgentGrantDraft,
+): Promise<AgentGrantDraft> {
+  if (draft.scope !== "selected" || !draft.newProfile) return draft;
+  const { homeRunnerId } = draft.newProfile;
+  const profileId = await createDedicatedProfile(client, { name: agent, homeRunnerId });
+  return toggleDraftResource(
+    { ...draft, newProfile: null },
+    { kind: "browser-profile", profileId: BrowserProfileIdSchema.parse(profileId) },
+    true,
+  );
+}
+
 export async function createDedicatedProfile(
   client: Pick<ChatScreenHost, "dispatch">,
   input: {
@@ -809,7 +809,7 @@ export async function createDedicatedProfile(
     type: "browser.profile.create",
     idempotencyKey: input.idempotencyKey ?? mutationIdempotencyKey("agent-profile"),
     input: {
-      name: input.name.trim().slice(0, 120),
+      name: dedicatedProfileName(input.name),
       ...(input.homeRunnerId ? { homeRunnerId: RunnerIdSchema.parse(input.homeRunnerId) } : {}),
     },
   });

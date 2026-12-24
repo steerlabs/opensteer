@@ -34,15 +34,6 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
   const continuations = new ContinuationService({
     requests: store.requests,
     commands: { enqueueThreadInput: (input) => store.enqueueThreadInput(input) },
-    integrations: {
-      listDiscoveryInventory: async () => [],
-      listCallableTools: async () => [],
-      computerAccess: async () => {
-        throw new Error("No computer access fixture");
-      },
-      computerUseMachines: async () => [],
-      computerUsePhones: async () => [],
-    },
     onError: (error) => {
       throw error;
     },

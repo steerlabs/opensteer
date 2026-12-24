@@ -45,10 +45,6 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.taskMarksAvailable === next.taskMarksAvailable &&
       previous.messageExecutionAvailable === next.messageExecutionAvailable &&
       previous.harnessUpdateAvailable === next.harnessUpdateAvailable &&
-      previous.iphoneAppsAvailable === next.iphoneAppsAvailable &&
-      previous.devicesAvailable === next.devicesAvailable &&
-      previous.multiMacScreenDriversAvailable === next.multiMacScreenDriversAvailable &&
-      previous.unifiedPhonesAvailable === next.unifiedPhonesAvailable &&
       sameThreadsIgnoringActivityTime(previous.threads, next.threads))
   );
 }

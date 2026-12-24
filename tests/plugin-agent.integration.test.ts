@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
 import {
+  everythingAgentGrant,
   hiddenTargetMessage,
   createId,
   RequestIdSchema,
@@ -35,7 +36,6 @@ import {
   setPluginRule,
   PluginStore,
   type PluginExecutionRecord,
-  type PluginRuleEffect,
   TriggerStore,
   AgentConnectionStore,
   recordWorkflowStart,
@@ -46,7 +46,10 @@ import {
   ownTestDatabaseProducer,
 } from "../packages/database/src/test-database.test-support.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
-import { recordPluginAuthor } from "../packages/database/src/plugin-agent-store.test-support.js";
+import {
+  recordPluginAuthor,
+  savePluginRule,
+} from "../packages/database/src/plugin-agent-store.test-support.js";
 import { seedRetainedPackage } from "../packages/database/src/plugin-publication.test-support.js";
 import { traceQueries } from "../apps/host/src/runtime/trace-queries.test-support.js";
 import { jsonValue } from "../packages/database/src/store-primitives.js";
@@ -60,10 +63,16 @@ import {
   testNativeFsHelperBinary,
 } from "../apps/host/src/threads/home-files.test-support.js";
 import { withFolderPluginPackage } from "../apps/host/src/plugins/folder-plugin-package.js";
-import { EngineHome, sandboxHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import {
+  choosePlugin,
+  EngineHome,
+  sandboxHome,
+} from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import type { SandboxPublication } from "../apps/host/src/plugins/engine-protocol.js";
 import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
+import { PluginCatalog } from "../apps/host/src/plugins/plugin-catalog.js";
+import { CatalogFeed } from "@opensteer/plugin-engine-catalog/feed";
 import { hasUnfinishedPluginWorkflows } from "../apps/host/src/plugins/engine-storage.js";
 import * as engineProcess from "../apps/host/src/plugins/engine-process.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
@@ -258,7 +267,6 @@ function createPluginService(dataDirectory = directory) {
     credentialKey: new Uint8Array(32).fill(2),
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
-    catalogUrl: registry.origin + "/catalog",
     selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
     bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
@@ -309,6 +317,7 @@ function pluginOwnerApi() {
       database,
       service,
       agentHome: async () => personal.agentHome,
+      catalogUrl: `${registry.origin}/catalog`,
       cancelPlugin: (owner, plugin) => executions.cancelPlugin(owner, plugin),
     }),
     settings: records,
@@ -371,6 +380,7 @@ function createPluginMcp(pluginService = service) {
     store,
     settings: records,
     owner: () => pluginOwner(),
+    catalog: new PluginCatalog(new CatalogFeed({ url: `${registry.origin}/catalog` }), []),
     exportFiles: async (_c, d, f, authorize, signal) => {
       await exportWait?.();
       return exportPluginSource(homeFiles, d, f.files, authorize, signal);
@@ -542,7 +552,7 @@ beforeAll(async () => {
   mcp = createPluginMcp();
 }, 60000);
 afterEach(async () => {
-  await records.setAccess(personal.userId, plugin, "all");
+  await savePluginRule(database, personal.userId, plugin, "allow");
   await executions.settled();
   expect(errors.splice(0)).toEqual([]);
 });
@@ -822,7 +832,6 @@ const ruleFor = (
   rule: "allow" | "refuse" | "ask",
   tools: ToolScope,
   accountId?: string,
-  pluginChanged?: (effect: PluginRuleEffect) => void,
 ) =>
   setPluginRule(
     database,
@@ -837,7 +846,7 @@ const ruleFor = (
         tools,
       },
     },
-    { ownerUserId: personal.userId, pluginChanged },
+    { ownerUserId: personal.userId },
   );
 
 // Each combination gets fresh runs. Their execution bindings expire after one minute.
@@ -933,7 +942,12 @@ test("a program's own tool call asks, refuses or runs by the plugin's rule, for 
         );
         const detail = JSON.stringify({ decision, name, result }).slice(0, 800);
         expect(JSON.stringify(result).includes('"value":2'), detail).toBe(decision === "allow");
-        expect(await asks(), detail).toHaveLength(decision === "ask" ? 1 : 0);
+        // Nobody watches an automation's own program, so it is refused instead, and told so.
+        const alone = name === "automation";
+        expect(await asks(), detail).toHaveLength(decision === "ask" && !alone ? 1 : 0);
+        expect(JSON.stringify(result).includes("nobody is there to ask"), detail).toBe(
+          decision === "ask" && alone,
+        );
         // Settings answering Allow settles the waiting card.
         await ruleFor(plugin, "allow", { kind: "all" });
         expect(await asks(), detail).toEqual([]);
@@ -2188,11 +2202,7 @@ test.each(["background", "voice"] as const)(
 
 test("an Off plugin keeps its tools visible and refuses every call, read or write", async () => {
   const caller = await run();
-  // A plugin's agent access is Off or All; Read-only is no longer a choice the person makes.
-  await expect(
-    records.setAccess(personal.userId, plugin, "read-only" as never),
-  ).rejects.toMatchObject({ code: "bad_request" });
-  await records.setAccess(personal.userId, plugin, "off");
+  await savePluginRule(database, personal.userId, plugin, "refuse");
   const blocked = {
     code: "access_denied",
     message: expect.stringContaining("Off"),
@@ -2475,7 +2485,6 @@ test("hold handoff wakes the task; a later Run can resume and another task canno
   const queued: unknown[] = [];
   const continuations = new ContinuationService({
     requests: store.requests,
-    integrations: {} as never,
     commands: {
       enqueueThreadInput: async (input) => {
         const delivered = await store.enqueueThreadInput(input);
@@ -2739,7 +2748,7 @@ test("task and plugin settings commit while source export is in flight", async (
         requestedBy: personal.userId,
         accessMode: "approval-required",
       }),
-      records.setAccess(personal.userId, plugin, "off"),
+      savePluginRule(database, personal.userId, plugin, "refuse"),
     ]);
     await withTimeout(changed, 3000, {
       timeoutError: () => new Error("A person's setting change waited for plugin export"),
@@ -3243,7 +3252,7 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
     const key = { pluginId, idempotencyKey: randomUUID() };
     const changeCommand =
       change === "off"
-        ? { ...key, type: "plugins.access.set" as const, access: "off" as const }
+        ? null
         : change === "remove"
           ? { ...key, type: "plugins.remove" as const }
           : change === "delete account"
@@ -3267,7 +3276,8 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
     });
     expect(pending).toMatchObject({ status: "pending" });
     const requestId = RequestIdSchema.parse(pending.requestId);
-    await api.command(changeCommand, ownerCommandContext());
+    if (changeCommand) await api.command(changeCommand, ownerCommandContext());
+    else await choosePlugin(database, api, personal.userId, pluginId, "refuse");
     expect(await store.requests.get(requestId)).toMatchObject({
       status: "cancelled",
       cancellationReason: "plugin-interrupted",
@@ -3542,7 +3552,7 @@ async function linkedCalendars(name: string) {
   return { installed, id, slug, link, shared, work, personalId };
 }
 
-test("a task told Not now during plugin execution is not told to ask again", async ({
+test("a task told Not now, before a plugin call or in the middle of a program, is not told to ask again", async ({
   onTestFinished,
 }) => {
   const { id, slug, work, personalId } = await linkedCalendars("Later");
@@ -3555,36 +3565,46 @@ test("a task told Not now during plugin execution is not told to ask again", asy
     onError: (error) => errors.push(error),
     onStopped: () => {},
   });
-  authority.options.access = () => new AccessAsk(database, () => commandRequests, hold);
-  onTestFinished(() => {});
+  // A Home has one of these for what asks before a call and what asks in the middle of a program.
+  const access = new AccessAsk(database, () => commandRequests, hold);
+  const before = [authority.options.access, handlers.options.access] as const;
+  authority.options.access = () => access;
+  handlers.options.access = () => access;
   onTestFinished(async () => {
+    [authority.options.access, handlers.options.access] = [before[0]!, before[1]!];
     await service.remove({ plugin: id }, ownerContext);
   });
-  // The app itself is available. The engine discovers that the only writable
-  // account asks first when it resolves the call.
+  // The app itself is available, and the only writable account asks first.
   await ruleFor(id, "allow", { kind: "readOnly" }, work);
   await ruleFor(id, "ask", { kind: "all" }, personalId);
-  const caller = await run("full-access");
-  const pending = call(
-    caller,
-    "plugin_call",
-    { calls: { path: `tools.${slug}.write`, input: {} } },
-    true,
-  );
-  const request = await pendingRequest(caller);
-  expect(request.command).toMatchObject({
-    type: "access.set",
-    command: { change: { source: { kind: "account", accountId: personalId } } },
-  });
-  await commandRequests.decline({
-    requestId: request.id,
-    expectedRevision: (await store.requests.revision(request.id))!,
-    resolvedBy: caller.userId,
-    response: { kind: "external", value: { decision: "declined" } },
-  });
-  expect(await pending).toMatchObject({
-    error: { code: "access_denied", next: "The person declined. Continue without this access." },
-  });
+  const path = `tools.${slug}.write`;
+  const declined = "The person declined. Continue without this access.";
+  for (const [tool, input] of [
+    ["plugin_call", { calls: { path, input: {} } }],
+    ["plugin_execute", { code: `return await ${path}({});` }],
+  ] as const) {
+    const caller = await run("full-access");
+    const pending = call(caller, tool, input, true);
+    const request = await pendingRequest(caller);
+    expect(request.command).toMatchObject({
+      type: "access.set",
+      command: { change: { source: { kind: "account", accountId: personalId } } },
+    });
+    await commandRequests.decline({
+      requestId: request.id,
+      expectedRevision: (await store.requests.revision(request.id))!,
+      resolvedBy: caller.userId,
+      response: { kind: "external", value: { decision: "declined" } },
+    });
+    const told = await pending;
+    expect(JSON.stringify(told), tool).toContain(declined);
+    expect(JSON.stringify(told), tool).not.toContain("opensteer_request_read");
+    if (tool === "plugin_call") expect(told).toMatchObject({ status: "declined" });
+    else
+      expect(told).toMatchObject({
+        result: { execution: { ok: false, error: { response: { code: "access_denied" } } } },
+      });
+  }
 });
 
 test("a new version's tools are listed with just the accounts agents may use without asking", async ({
@@ -3632,14 +3652,13 @@ test("a new version's tools are listed with just the accounts agents may use wit
   await finds();
   expect(discoveryWrites).toEqual([]);
 
-  // An account allowed again: the tools are listed with it before an agent looks for them.
-  const effects: PluginRuleEffect[] = [];
-  await ruleFor(id, "allow", all, work, (effect) => effects.push(effect));
-  await pluginOwnerApi().ruleChanged(personal.userId, effects[0]!);
-  const allowed = [work, third].sort().join("+");
-  await vi.waitFor(() => expect(ran()).toEqual([allowed]), { timeout: 10_000 });
-  await vi.waitFor(finds, { timeout: 10_000 });
-  expect(ran()).toEqual([allowed]);
+  // An account allowed again: once the Home has listed the tools with it, the agent finds them.
+  await ruleFor(id, "allow", all, work);
+  const list = (...accounts: string[]) =>
+    service.prepareTools({ plugin: id, accounts: [accounts] }, ownerContext);
+  expect(await list(work, third)).toEqual([true]);
+  await finds();
+  expect(ran()).toEqual([[work, third].sort().join("+")]);
 
   // A rule saved after the Home chose the accounts, and before it runs the plugin with them.
   for (const [rule, tools] of [
@@ -3652,12 +3671,7 @@ test("a new version's tools are listed with just the accounts agents may use wit
     let saved = false;
     const authorize = vi.spyOn(authority, "authorize").mockImplementation(async (input, signal) => {
       const answer = await original(input, signal);
-      if (
-        !saved &&
-        input.plugin === id &&
-        input.operation === "background" &&
-        !input.userAccounts
-      ) {
+      if (!saved && input.plugin === id && input.operation === "prepareTools") {
         saved = true;
         await ruleFor(id, rule, tools, personalId);
       }
@@ -3665,7 +3679,7 @@ test("a new version's tools are listed with just the accounts agents may use wit
     });
     discoveryWrites = [];
     try {
-      await service.prepareTools({ plugin: id }, ownerContext);
+      expect(await list(work, third, personalId)).toEqual([false]);
     } finally {
       authorize.mockRestore();
     }
@@ -3840,19 +3854,16 @@ test("an account can allow what its plugin asks about or limits to reads", async
     result: { execution: { value: { ok: true, value: [work] } } },
   });
   const api = pluginOwnerApi();
-  const legacy = (access: "off" | "all") =>
-    api.command(
-      { type: "plugins.access.set", pluginId: id, idempotencyKey: randomUUID(), access },
-      ownerCommandContext(),
-    );
-  await legacy("off");
+  const choose = (rule: "refuse" | "allow") =>
+    choosePlugin(database, api, personal.userId, id, rule);
+  await choose("refuse");
   expect(JSON.stringify(await invoke(workOnly, "write"))).not.toContain(work);
-  await legacy("all");
+  await choose("allow");
   expect(await invoke(both, "write")).toMatchObject({
     result: { execution: { value: { ok: true, value: [work] } } },
   });
   const third = await link("Third");
-  await legacy("off");
+  await choose("refuse");
   await ruleFor(id, "allow", all, personalId);
   const view = (await pluginAccessView(database, personal.userId, null)).find(
     (row) => row.pluginId === id,
@@ -3975,8 +3986,6 @@ test("account selections reach discovery, direct calls and programs before plugi
     (row) => row.pluginId === id,
   );
   expect(cut?.sources.map((row) => row.name).sort()).toEqual(["Personal", "Work"]);
-  for (const source of cut!.sources)
-    expect(source.grantTarget).toEqual({ kind: "installed", pluginId: id });
   expect(cut?.tools?.map((row) => row.name)).toEqual(["list", "write"]);
   expect(view?.tools).toEqual(
     expect.arrayContaining([
@@ -4045,7 +4054,9 @@ test("account selections reach discovery, direct calls and programs before plugi
   });
   expect(JSON.stringify(program)).toContain(personalId);
   expect(JSON.stringify(program)).not.toContain(work);
-  await records.setAccess(personal.userId, id, "all", [{ accountId: work, access: "read-write" }]);
+  await savePluginRule(database, personal.userId, id, "refuse", other);
+  await savePluginRule(database, personal.userId, id, "refuse", personalId);
+  await savePluginRule(database, personal.userId, id, "allow", work);
   expect(await invoke(caller, "list")).toMatchObject({
     result: { execution: { value: { ok: true, value: [work] } } },
   });
@@ -4053,10 +4064,10 @@ test("account selections reach discovery, direct calls and programs before plugi
   const detail = await call(wholeHome, "discover", { id: `tools.${slug}` });
   expect(detail.item).toMatchObject({
     pluginId: id,
-    accountAccess: [{ accountId: work, access: "read-write" }],
     accounts: [{ accountId: work, access: "read-write" }],
   });
   expect(JSON.stringify(detail)).not.toContain(personalId);
+  expect(JSON.stringify(detail)).not.toContain(other);
   const scoped = await connectedRun(
     await connect("full-access", "read-write", id, true, selection),
   );
@@ -4120,10 +4131,9 @@ test("account selections reach discovery, direct calls and programs before plugi
   });
   const resume = { executionId: read.executionId };
   expect(await call(native, "plugin_resume", resume)).toEqual(read);
-  expect(await records.setAccess(personal.userId, id, "all", [])).toEqual({
-    narrowed: true,
-    accessChanged: false,
-  });
+  expect(
+    (await savePluginRule(database, personal.userId, id, "refuse", work)).plugin,
+  ).toMatchObject({ narrowed: true });
   expect(await call(native, "opensteer_plugin_list", { pluginId: id })).toMatchObject({
     plugins: [{ status: "active", access: "all", links: [{ scope: "app", account: shared }] }],
   });
@@ -4134,20 +4144,20 @@ test("account selections reach discovery, direct calls and programs before plugi
   expect(await invoke(native, "list")).toMatchObject({
     result: { execution: { value: { ok: true, value: [] } } },
   });
-  expect(
-    await records.setAccess(personal.userId, id, "all", [
-      { accountId: work, access: "read-write" },
-    ]),
-  ).toEqual({ narrowed: false, accessChanged: false });
+  expect((await savePluginRule(database, personal.userId, id, "allow", work)).plugin).toMatchObject(
+    { narrowed: false },
+  );
   // The actual Request is open. The grant remains intact until the person acts.
   await expect(
     call(native, "opensteer_command", {
       command: {
-        type: "plugins.access.set",
-        pluginId: id,
-        access: "off",
-        accountAccess: null,
-        expectedAccountAccess: [{ accountId: work, access: "read-write" }],
+        type: "access.set",
+        change: {
+          kind: "plugin",
+          pluginId: id,
+          source: { kind: "account", accountId: personalId },
+          rule: "allow",
+        },
       },
     }),
   ).resolves.toMatchObject({ status: "pending", waitingFor: "approval" });
@@ -4158,8 +4168,8 @@ test("account selections reach discovery, direct calls and programs before plugi
       accountAccess: [{ accountId: work, access: "read-write" }],
     }),
   );
-  await records.setAccess(personal.userId, id, "off");
-  await records.setAccess(personal.userId, id, "all");
+  await savePluginRule(database, personal.userId, id, "refuse");
+  await savePluginRule(database, personal.userId, id, "allow");
   expect(await records.settings(personal.userId)).toContainEqual(
     expect.objectContaining({
       pluginId: id,
@@ -4586,7 +4596,7 @@ test("native plugin completion is reserved before IPC and replays only data stil
   await expect(call(await run("full-access"), "plugin_resume", input)).rejects.toThrow(
     "unavailable",
   );
-  await records.setAccess(personal.userId, plugin, "off");
+  await savePluginRule(database, personal.userId, plugin, "refuse");
   const receipt = await call(caller, "plugin_resume", input);
   expect(receipt).toMatchObject({ ...input, status: "completed" });
   expect(receipt).not.toHaveProperty("result");
@@ -4837,7 +4847,7 @@ test("resource updates respect plugin settings and schedule run operations repla
       ownerContext,
     ),
   ).rejects.toThrow("Schedule enabler is required.");
-  await records.setAccess(personal.userId, plugin, "off");
+  await savePluginRule(database, personal.userId, plugin, "refuse");
   // An Off plugin refuses every agent command about it at the door, a narrowing included.
   const off = { code: "forbidden", message: "This plugin is Off for agents." };
   await expect(
@@ -5020,7 +5030,7 @@ test("workflow history projects metadata when a plugin turns off before the engi
   const original = authority.authorize.bind(authority);
   const authorize = vi.spyOn(authority, "authorize").mockImplementation(async (input, signal) => {
     if (input.operation === "resourcesRead" && input.plugin === plugin)
-      await records.setAccess(personal.userId, plugin, "off");
+      await savePluginRule(database, personal.userId, plugin, "refuse");
     return original(input, signal);
   });
   try {
@@ -5041,6 +5051,7 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
     label: "Matrix",
     clientName: "Fixture",
     accessMode: "full-access",
+    grant: everythingAgentGrant,
     resource: "http://127.0.0.1/mcp",
     expiresAt: new Date(Date.now() + 60000),
   });
@@ -5069,7 +5080,7 @@ test("new plugin tools enforce their caller and standing-access matrix", async (
     { timeout: 10000 },
   );
   for (const access of ["all", "off"] as const) {
-    await records.setAccess(personal.userId, plugin, access);
+    await savePluginRule(database, personal.userId, plugin, access === "all" ? "allow" : "refuse");
     for (const caller of callers) {
       if (caller.kind === "connection") {
         expect(

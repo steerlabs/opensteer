@@ -1,4 +1,8 @@
-import { historicalPluginParts, resultsThrough } from "./migration-replay.test-support.js";
+import {
+  beforePluginCutover,
+  historicalPluginParts,
+  resultsThrough,
+} from "./migration-replay.test-support.js";
 import { AppHostedDeploymentIdSchema, createId } from "@opensteer/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
@@ -70,7 +74,6 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginHostingStore } from "./plugin-hosting-store.js";
 import { PluginServerStore, type PluginServerDescriptor } from "./plugin-server-store.js";
-import { PluginSettingsStore, pluginTargetKey } from "./plugin-settings-store.js";
 import { PluginStore, type PluginParts } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -330,7 +333,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     ])
     .execute();
 
-  const upgrade = await migrateToLatest(database);
+  const upgrade = await migrateToLatest(database, beforePluginCutover);
   await database
     .insertInto("pluginServerAttempts")
     .values([
@@ -428,7 +431,10 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     database,
   );
   expect(
-    resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+    resultsThrough(
+      runStartProofMigrationName,
+      (await migrateToLatest(database, beforePluginCutover)).results,
+    ),
   ).toEqual([
     { migrationName: pluginAccessOffOrAllMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
@@ -477,9 +483,10 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: restorePauseMigrationName, direction: "Up", status: "Success" },
     { migrationName: runStartProofMigrationName, direction: "Up", status: "Success" },
   ]);
-  expect((await migrateToLatest(database)).results).toEqual([]);
+  expect((await migrateToLatest(database, beforePluginCutover)).results).toEqual([]);
   expect(
     await database
+      .withTables<import("./schema.js").PrePluginTables>()
       .selectFrom("integrationInstallations")
       .select("id")
       .where("id", "in", ["iin_skills_only", "iin_built_in"] as never)
@@ -504,20 +511,36 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
       .whereRef("pluginId", "!=", "installationId")
       .execute(),
   ).toEqual([]);
+  for (const [id, { kind }] of estate) {
+    const { source } = await database
+      .selectFrom("plugins")
+      .select("source")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(source.origin).toBe(
+      kind === "http" ? "files" : kind === "composite" ? "catalog" : "package",
+    );
+  }
+  // The current stores need the installation schema. None of these fixtures has a catalog digest.
+  await migrateToLatest(database);
   const stores = new PluginStore(database);
   const servers = new PluginServerStore(database);
   expect(await stores.owner(staging)).toBeNull();
-  const rows = await stores.inventoryPage(home.userId, { limit: 10 });
-  expect(rows.items).toHaveLength(estate.size);
+  expect(
+    await database
+      .selectFrom("plugins")
+      .select("id")
+      .where("ownerId", "=", home.userId)
+      .where("deleting", "=", false)
+      .execute(),
+  ).toHaveLength(estate.size);
   for (const [id, { kind, transportId, dataKey }] of estate) {
     const plugin = await stores.get(home.userId, id);
     expect(plugin).toBeTruthy();
     expect(plugin?.source).not.toHaveProperty("kind");
     expect(plugin?.source).not.toHaveProperty("computerId");
     expect(plugin?.source).not.toHaveProperty("installation");
-    expect(plugin?.source.origin).toBe(
-      kind === "http" ? "files" : kind === "composite" ? "catalog" : "package",
-    );
+    expect(plugin?.source.origin).toBe("agent");
     if (kind === "package") {
       expect(plugin?.version?.packageManifest).toEqual({ name: "skills", skills: ["sample"] });
       expect(plugin?.version?.server).toBeNull();
@@ -539,9 +562,11 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     if (kind === "attach")
       expect(plugin?.placement?.lastError).toBe("The previous server start failed.");
     if (kind === "composite")
+      // It was called the catalog's, but nothing here says what was installed, so its code counts
+      // as an agent's.
       expect(plugin).toMatchObject({
-        author: "catalog",
-        version: { sandbox, pages, author: "catalog" },
+        author: "agent",
+        version: { sandbox, pages, author: "agent" },
       });
     const sealed = await servers.readSecrets(
       home.userId,
@@ -645,7 +670,7 @@ it.each([
     .selectAll()
     .orderBy("pluginId")
     .execute();
-  await expect(migrateToLatest(database)).rejects.toMatchObject({
+  await expect(migrateToLatest(database, beforePluginCutover)).rejects.toMatchObject({
     cause: { message: `Plugin parts: ${message}` },
   });
   expect(await database.selectFrom("plugins").selectAll().orderBy("id").execute()).toEqual(before);
@@ -680,7 +705,6 @@ async function publication(
   const reserve = await store.reserve({
     ...selection,
     ...(pluginId ? { pluginId } : {}),
-    source: { origin: "files" },
   });
   if (reserve.kind === "replay") return reserve.receipt;
   const staged = parts.server
@@ -1154,39 +1178,27 @@ it("moves a package skill switch to the canonical plugin ID and keeps its disabl
   const packageId = createIntegrationId("installation");
   const previous = { kind: "plugin", pluginId: packageId } as const;
   const target = { kind: "plugin", pluginId } as const;
+  const key = (id: string) => JSON.stringify(["plugin", id]);
   await sql`update plugins set source = source || jsonb_build_object('packageId', ${packageId}::text)
     where id = ${pluginId}`.execute(database);
+  // Before the one plugin system, a package's switch was kept beside the skills'.
   await database
+    .withTables<{ pluginOwnerSettings: Record<string, unknown> }>()
     .insertInto("pluginOwnerSettings")
     .values({
       ownerUserId: owner,
-      targetKey: pluginTargetKey(previous),
+      targetKey: key(packageId),
       target: previous,
       enabled: false,
       revision: 4,
     })
     .execute();
 
-  await migrateToLatest(database);
-  expect((await migrateToLatest(database)).results).toEqual([]);
-  const settings = new PluginSettingsStore(database);
-  const pluginStore = new PluginStore(database);
-  expect(await settings.row(owner, target)).toMatchObject({
-    target,
-    placement: { enabled: false, revision: 4 },
-  });
-  expect(await pluginStore.packages(owner)).toEqual([]);
+  await migrateToLatest(database, beforePluginCutover);
+  expect((await migrateToLatest(database, beforePluginCutover)).results).toEqual([]);
   expect(await database.selectFrom("pluginOwnerSettings").selectAll().execute()).toEqual([
-    { ownerUserId: owner, targetKey: pluginTargetKey(target), target, enabled: false, revision: 4 },
+    { ownerUserId: owner, targetKey: key(pluginId), target, enabled: false, revision: 4 },
   ]);
-  await settings.setEnabled(owner, {
-    type: "settings.plugin.enabled.set",
-    enabled: true,
-    target,
-    expectedRevision: 4,
-    idempotencyKey: "enable-migrated-skills",
-  });
-  expect(await pluginStore.packages(owner)).toEqual([{ id: pluginId, name: pluginId, digest }]);
 });
 
 it("pins a migrated package by its plugin ID while its manifest is active and enabled", async () => {
@@ -1413,7 +1425,6 @@ it("reads 300 placed plugins in a single SQL statement, pages by keyset and caps
       name: "Too many",
       callerKey: "inventory",
       publishKey: "overflow",
-      source: { origin: "package" },
     }),
   ).rejects.toMatchObject({ code: "resource_exhausted" });
 });

@@ -2,6 +2,7 @@ import { isNodeError } from "@opensteer/shared/nodeError";
 import { assertPluginDataId, removePluginData } from "@opensteer/shared/privateFiles";
 import { mergeEnvironment, selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { mkdir, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { launchPluginPackage, readComputerPluginPackage } from "../skills/plugin-cache.js";
 import { packageRegisteredServer, type LocalServerPackageServer } from "@opensteer/agent-plugins";
@@ -12,9 +13,10 @@ import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/s
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { isLoopbackHostname } from "@opensteer/core";
-import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
+import { MacAppBundleIdSchema, type LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import {
   computerAppFrameFits,
+  computerAppMaxTimeoutMs,
   computerMcpLastOutputLabel,
   computerMcpMaxSessions,
   type HostIntegrationsMcpClose,
@@ -27,11 +29,11 @@ import {
 } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
 
-import {
-  BuiltinPluginTransport,
-  type BuiltinPlugins,
-  type BuiltinSessionOptions,
-} from "./builtin-plugins.js";
+import { macPluginAppFilesFolder } from "@opensteer/shared/macPluginApps";
+import type { PluginFileFolders, RunFiles } from "../attachments/run-files.js";
+import { MacAppTransport } from "./mac-app-transport.js";
+import type { PluginAppBridge } from "./plugin-app-session.js";
+import { PluginCallTransport } from "./plugin-call-transport.js";
 
 export type LocalMcpFrame =
   | { readonly type: "runner.integrations.plugin-data.removed"; readonly pluginId: string }
@@ -56,7 +58,10 @@ const tooLargeSentence =
 const notReadingSentence = "The MCP server stopped taking what it was sent, so its session ended.";
 
 interface Session {
+  /** Whose session it is: a plugin's ID, or the bundle identifier of one that is a Mac app. */
   readonly pluginId: string | undefined;
+  /** Its server is an app of its own, which this Runner neither started nor ends. */
+  readonly app: boolean;
   /** Removes the private copy of its package this session runs from. */
   readonly releasePackage?: (() => Promise<void>) | undefined;
   closing: boolean;
@@ -66,10 +71,14 @@ interface Session {
   unsent: number;
 }
 
-const noBuiltinOptions: BuiltinSessionOptions = {
-  files: undefined,
-  permissionRequired: () => undefined,
-};
+/** The plugins on this Mac that are apps of their own, which its desktop puts in place and removes. */
+export interface MacPluginApps {
+  readonly bridge: PluginAppBridge;
+  /** This person's, unless a test keeps to one of its own. */
+  readonly homeDirectory?: string | undefined;
+  /** Quits a plugin's app and deletes what it kept here. */
+  remove(bundleId: string): Promise<void>;
+}
 
 interface Opening {
   readonly pluginId: string | undefined;
@@ -82,13 +91,15 @@ interface Opening {
  *
  * The Host is each server's MCP client; this carries the JSON-RPC messages of
  * one session to and from the program it started — or the server on its own
- * loopback — without reading them. A plugin that comes with the computer has
- * no program: its messages go to the app that serves it (`builtin-plugins.ts`).
+ * loopback, or a signed app of its own on a Mac — reading only what a call's
+ * `_meta` asks of this computer (`plugin-call-transport.ts`).
  * The authenticated Host admits the launch.
  * The executor checks that a packaged launch matches the package it runs.
  */
 export class LocalMcpServers {
   readonly #stateDirectory: string | undefined;
+  /** Where a program is given copies of the files it is sent. */
+  readonly #filesDirectory: string;
   readonly #hostTransport: HostTransport | undefined;
   readonly #sessions = new Map<string, Session>();
   readonly #opening = new Map<string, Opening>();
@@ -96,29 +107,32 @@ export class LocalMcpServers {
   /** Bumped by every attach and detach; work begun under another one stops. */
   #generation = 0;
   #send: ((frame: LocalMcpFrame) => Promise<void>) | undefined;
-  readonly #builtin: BuiltinPlugins | undefined;
-  #builtinOptions: BuiltinSessionOptions = noBuiltinOptions;
+  readonly #macApps: MacPluginApps | undefined;
+  #files: RunFiles | undefined;
   #attachedHostTransport: HostTransport | undefined;
 
   constructor(
     options: {
       readonly stateDirectory?: string;
+      readonly filesDirectory?: string;
       readonly hostTransport?: HostTransport;
-      /** The plugins that come with this computer, where it has any. */
-      readonly builtin?: BuiltinPlugins;
+      /** Present on a Mac beside its Opensteer app. */
+      readonly macApps?: MacPluginApps;
     } = {},
   ) {
-    this.#builtin = options.builtin;
+    this.#macApps = options.macApps;
     this.#stateDirectory = options.stateDirectory;
+    this.#filesDirectory =
+      options.filesDirectory ?? path.join(tmpdir(), `opensteer-files-${process.pid}`);
     this.#hostTransport = options.hostTransport;
   }
   attach(
     send: (frame: LocalMcpFrame) => Promise<void>,
     hostTransport?: HostTransport,
-    builtinOptions: BuiltinSessionOptions = noBuiltinOptions,
+    files?: RunFiles,
   ): void {
     this.detach();
-    this.#builtinOptions = builtinOptions;
+    this.#files = files;
     this.#send = send;
     this.#attachedHostTransport = hostTransport;
   }
@@ -148,7 +162,7 @@ export class LocalMcpServers {
       return;
     }
     const opening = {
-      pluginId: frame.launch.type === "builtin" ? undefined : frame.launch.pluginId,
+      pluginId: frame.launch.type === "mac-app" ? frame.launch.bundleId : frame.launch.pluginId,
       cancelled: false,
       done: Promise.resolve(),
     };
@@ -165,18 +179,27 @@ export class LocalMcpServers {
     const generation = this.#generation;
     const cancelled = () => opening.cancelled || generation !== this.#generation;
     let releasePackage: (() => Promise<void>) | undefined;
-    if (frame.launch.type === "builtin") {
-      const { pluginId } = frame.launch;
-      if (!this.#builtin?.has(pluginId)) {
-        await this.#closed(frame.sessionId, "unapproved", "No such plugin is available.");
-        return;
-      }
-      const transport = new BuiltinPluginTransport(pluginId, this.#builtin, this.#builtinOptions);
-      // No package and no data folder: removing a plugin never concerns it.
-      await this.#run(frame.sessionId, transport, generation, undefined, undefined);
+    // A plugin that comes with the device is an iPhone's.
+    if (frame.launch.type === "builtin" || (frame.launch.type === "mac-app" && !this.#macApps)) {
+      await this.#closed(frame.sessionId, "unapproved", "No such plugin is available.");
+      return;
+    }
+    if (frame.launch.type === "mac-app") {
+      const { bundleId } = frame.launch;
+      const { bridge, homeDirectory } = this.#macApps!;
+      const files = macPluginAppFilesFolder(bundleId, homeDirectory);
+      await this.#run(
+        frame.sessionId,
+        new MacAppTransport(bridge, frame.launch, frame.prepare),
+        generation,
+        bundleId,
+        undefined,
+        { given: files, taken: files },
+      );
       return;
     }
     let launch: ProgramLaunch = frame.launch;
+    let data: string | null = null;
     if (launch.packageDigest) {
       try {
         if (!this.#stateDirectory || !launch.pluginId)
@@ -194,7 +217,7 @@ export class LocalMcpServers {
           await releasePackage();
           return;
         }
-        const data = path.join(this.#stateDirectory, "plugin-data", launch.pluginId);
+        data = path.join(this.#stateDirectory, "plugin-data", launch.pluginId);
         await mkdir(data, { recursive: true, mode: 0o700 });
         const root = await realpath(copy.root);
         launch = resolvePluginLaunch(launch, root, data);
@@ -221,18 +244,22 @@ export class LocalMcpServers {
       generation,
       frame.launch.pluginId,
       releasePackage,
+      { given: this.#filesDirectory, taken: data },
     );
   }
 
   /** Starts one session over its transport and says it opened. */
   async #run(
     sessionId: string,
-    transport: Session["transport"],
+    server: Session["transport"],
     generation: number,
     pluginId: string | undefined,
     releasePackage: (() => Promise<void>) | undefined,
+    folders: PluginFileFolders,
   ): Promise<void> {
+    const transport = new PluginCallTransport(server, { files: this.#files, folders });
     const session: Session = {
+      app: server instanceof MacAppTransport,
       pluginId,
       releasePackage,
       closing: false,
@@ -308,24 +335,34 @@ export class LocalMcpServers {
   }
 
   async removePluginData(pluginId: string): Promise<void> {
-    if (!this.#stateDirectory) throw new Error("Plugin data is unavailable");
-    assertPluginDataId(pluginId);
-    const open = new Map<string, Opening | Session>([...this.#opening, ...this.#sessions]);
-    for (const [sessionId, session] of open) {
-      if (session.pluginId === pluginId) await this.close({ sessionId });
+    const app = MacAppBundleIdSchema.safeParse(pluginId).success;
+    // Only this Mac's Opensteer app removes one. Unconfirmed, it is asked for again as this computer
+    // next connects, which is how it comes back with that app beside it.
+    if (app && !this.#macApps) return;
+    if (!app) {
+      if (!this.#stateDirectory) throw new Error("Plugin data is unavailable");
+      assertPluginDataId(pluginId);
     }
-    await Promise.all(
-      [...this.#closing.values()]
+    const open = new Map<string, Opening | Session>([...this.#opening, ...this.#sessions]);
+    const ending = [...open]
+      .filter(([, session]) => session.pluginId === pluginId)
+      .map(([sessionId]) => this.close({ sessionId }));
+    ending.push(
+      ...[...this.#closing.values()]
         .filter(({ session }) => session.pluginId === pluginId)
         .map(({ done }) => done),
     );
-    let stateDirectory: string | undefined;
-    try {
-      stateDirectory = await realpath(this.#stateDirectory);
-    } catch (error) {
-      if (!isNodeError(error) || error.code !== "ENOENT") throw error;
+    const ended = await Promise.allSettled(ending);
+    // An app finishes what is under way before it goes, whatever its sessions said.
+    if (!app) for (const each of ended) if (each.status === "rejected") throw each.reason;
+    if (app) await this.#macApps!.remove(pluginId);
+    else {
+      const stateDirectory = await realpath(this.#stateDirectory!).catch((error: unknown) => {
+        if (!isNodeError(error) || error.code !== "ENOENT") throw error;
+      });
+      if (stateDirectory)
+        await removePluginData(path.join(stateDirectory, "plugin-data"), pluginId);
     }
-    if (stateDirectory) await removePluginData(path.join(stateDirectory, "plugin-data"), pluginId);
     await this.#emit({ type: "runner.integrations.plugin-data.removed", pluginId });
   }
 
@@ -338,6 +375,9 @@ export class LocalMcpServers {
         await session.releasePackage?.();
         this.#closing.delete(sessionId);
       } catch (error) {
+        // An app's calls are over by their deadline; a program that will not end stays counted.
+        if (session.app)
+          setTimeout(() => this.#closing.delete(sessionId), computerAppMaxTimeoutMs).unref();
         throw new Error("The MCP session did not confirm it closed.", { cause: error });
       }
     })();
@@ -366,7 +406,7 @@ export class LocalMcpServers {
     sessionId: string,
     session: Session,
     code: McpSessionCloseCode,
-    message: string,
+    message: string | null,
   ): Promise<void> {
     if (this.#sessions.get(sessionId) !== session) return;
     this.#sessions.delete(sessionId);
@@ -380,7 +420,7 @@ export class LocalMcpServers {
     session: Session,
     generation: number,
     code: McpSessionCloseCode,
-    message: string,
+    message: string | null,
   ) {
     const confirmed = await this.#closeSession(sessionId, session).then(
       () => true,
@@ -389,15 +429,16 @@ export class LocalMcpServers {
     if (generation === this.#generation) await this.#closed(sessionId, code, message, confirmed);
   }
 
+  /** `message` is why it failed, or null for an app that ended with nothing under way. */
   async #closed(
     sessionId: string,
     code: McpSessionCloseCode,
-    message: string,
+    message: string | null,
     confirmed = true,
   ): Promise<void> {
     await this.#emit({
       confirmed,
-      error: { code, message: message.slice(0, 4_096) },
+      error: message === null ? null : { code, message: message.slice(0, 4_096) },
       sessionId,
       type: "runner.integrations.mcp.closed",
     });
@@ -408,8 +449,8 @@ export class LocalMcpServers {
   }
 }
 
-/** A launch this computer starts or reaches itself, as against a plugin that comes with it. */
-type ProgramLaunch = Exclude<LocalMcpLaunch, { readonly type: "builtin" }>;
+/** A launch this computer starts or reaches itself, as against an app its desktop does. */
+type ProgramLaunch = Exclude<LocalMcpLaunch, { readonly type: "builtin" | "mac-app" }>;
 
 export function resolvePluginLaunch(
   launch: ProgramLaunch,
@@ -616,8 +657,9 @@ class ProgramTransport implements Transport {
   }
 }
 
-function stoppedSentence(session: Session): string {
+function stoppedSentence(session: Session): string | null {
   const reason = session.error?.message ?? null;
+  if (session.app) return reason;
   const stderr = (session.transport.stderrTail ?? "").trim();
   return [
     reason ? `The MCP server stopped: ${reason}` : "The MCP server stopped.",

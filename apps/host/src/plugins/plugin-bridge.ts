@@ -13,6 +13,7 @@ import {
   type AppId,
   type AuthSessionId,
   type UserId,
+  DeviceIdSchema,
 } from "@opensteer/core";
 import {
   PluginStore,
@@ -88,6 +89,11 @@ const kvListParamsSchema = z.strictObject({
 const toolCallParamsSchema = z.strictObject({
   name: z.string().min(1).max(240),
   input: z.record(z.string(), z.unknown()),
+});
+
+/** `deviceId`: the computer that answers, for a plugin on several. */
+const ownToolCallParamsSchema = toolCallParamsSchema.extend({
+  deviceId: DeviceIdSchema.optional(),
 });
 
 const connectionActivityParamsSchema = z.strictObject({
@@ -278,7 +284,7 @@ export class AppBridgeService {
       case "tools.call": {
         const ownerTools = this.#ownerTools;
         if (!ownerTools) throw unavailable();
-        const { name, input } = parseOrBadRequest(toolCallParamsSchema, params);
+        const { deviceId, name, input } = parseOrBadRequest(ownToolCallParamsSchema, params);
         return callOwnPluginTool(
           {
             call: (call, signal, generation) =>
@@ -289,6 +295,7 @@ export class AppBridgeService {
           input,
           {
             version: plugin.version,
+            ...(deviceId ? { deviceId } : {}),
             generation: binding.generation,
             operationKey,
             ...(options?.signal ? { signal: options.signal } : {}),

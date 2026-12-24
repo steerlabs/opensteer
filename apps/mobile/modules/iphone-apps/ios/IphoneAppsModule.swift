@@ -40,15 +40,6 @@ private struct EnrollInput: Record {
   @Field var expiresAt: String = ""
   @Field var name: String = ""
 }
-private struct ApprovalExpectedInput: Record {
-  @Field var definitionId: String = ""
-  @Field var access: String = ""
-}
-private struct ApprovalAnswerInput: Record {
-  @Field var setupRequestId: String = ""
-  @Field var decision: String = ""
-  @Field var expected: ApprovalExpectedInput = ApprovalExpectedInput()
-}
 
 public final class IphoneAppsModule: Module {
   public func definition() -> ModuleDefinition {
@@ -82,10 +73,6 @@ public final class IphoneAppsModule: Module {
     Function("getSnapshot") { () -> [String: Any?] in
       guard #available(iOS 17, *) else { return Self.unsupported("ios-version") }
       return IphoneExecutorRuntime.shared.snapshot()
-    }
-    Function("disconnect") { () -> [String: String?] in
-      guard #available(iOS 17, *) else { return ["deploymentId": nil, "runnerId": nil] }
-      return IphoneExecutorRuntime.shared.disconnect()
     }
     Function("leave") { () throws -> [String: String?] in
       guard #available(iOS 17, *) else { return ["deploymentId": nil, "runnerId": nil] }
@@ -140,19 +127,19 @@ public final class IphoneAppsModule: Module {
       do { try IphoneExecutorRuntime.shared.retarget(pairing.dictionary) }
       catch { throw Self.map(error) }
     }
-    AsyncFunction("requestPermission") { (app: String) async throws -> String in
+    AsyncFunction("requestPermission") { (feature: String) async throws -> Void in
       guard #available(iOS 17, *) else { throw Self.refusal("unsupported") }
-      do { return try await IphoneExecutorRuntime.shared.requestPermission(app) }
+      do { try await IphoneExecutorRuntime.shared.requestPermission(feature) }
       catch { throw Self.map(error) }
     }
-    AsyncFunction("chooseContacts") { () async throws -> String in
+    AsyncFunction("chooseContacts") { () async throws -> Void in
       guard #available(iOS 18, *) else { throw Self.refusal("unsupported") }
-      do { return try await IphoneExecutorRuntime.shared.chooseContacts() }
+      do { try await IphoneExecutorRuntime.shared.chooseContacts() }
       catch { throw Self.map(error) }
     }
-    AsyncFunction("choosePhotos") { () async throws -> String in
+    AsyncFunction("choosePhotos") { () async throws -> Void in
       guard #available(iOS 17, *) else { throw Self.refusal("unsupported") }
-      return try await IphoneExecutorRuntime.shared.choosePhotos()
+      try await IphoneExecutorRuntime.shared.choosePhotos()
     }
 
     Function("fenceBrowser") { (_ reason: String) throws -> Int in
@@ -245,8 +232,7 @@ public final class IphoneAppsModule: Module {
     ["revision": 0, "supported": false, "unsupportedReason": reason,
       "deviceName": UIDevice.current.name, "enrollment": nil, "connection": "none",
       "retryAt": nil, "issue": nil, "issueMessage": nil,
-      "permissions": Dictionary(uniqueKeysWithValues: PluginRules.apps.map { ($0, "not-determined") }),
-      "locationAccuracy": nil,
+      "permissions": [String: String](),
       "working": 0]
   }
 }

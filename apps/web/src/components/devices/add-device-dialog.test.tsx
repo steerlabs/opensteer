@@ -36,13 +36,8 @@ function heading() {
   return document.querySelector(".dialog__title, [role=dialog] h2")?.textContent;
 }
 
-async function openAddDevice(
-  options: { readonly portalOrigin?: string; readonly unified?: boolean } = {},
-) {
-  client = new MockHostClient({
-    latencyMs: 0,
-    ...(options.unified === false ? { unifiedPhonesAvailable: false } : {}),
-  });
+async function openAddDevice(options: { readonly portalOrigin?: string } = {}) {
+  client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   const snapshot = client.getSnapshot();
   shell = {
@@ -144,14 +139,6 @@ it("asks which phone is plugged in, listing only phones without screen control",
   await click("Back");
   await click("Back");
   expect(heading()).toBe("Add a phone");
-});
-
-it("lists no Android phone of its own from a Home that keeps screen control apart", async () => {
-  await openAddDevice({ unified: false });
-  await act(async () => client!.seedUnifiedPhones());
-  await click("Phone");
-  await click("Set up screen control by cable");
-  expect(titles()).toEqual(["iPhone", "Android phone"]);
 });
 
 async function openAddMac(

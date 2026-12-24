@@ -4,6 +4,7 @@ import {
   HStack,
   Image,
   RNHostView,
+  Section,
   Spacer,
   Text,
   VStack,
@@ -19,7 +20,12 @@ import {
   font,
   foregroundStyle,
   frame,
+  listRowBackground,
+  listRowInsets,
+  listSectionSpacing,
   shapes,
+  lineLimit,
+  truncationMode,
 } from "@expo/ui/swift-ui/modifiers";
 import { isProductIcon } from "@opensteer/shared/productIcons";
 import type { ReactNode } from "react";
@@ -27,6 +33,7 @@ import { color, deploymentPaint } from "../theme.js";
 import { addressWords, isAddress } from "../ui/address-words.js";
 import { plainSentence, type SentencePart } from "../ui/sentence-parts.js";
 import type { DeploymentMark } from "../threads/deployment-identity.js";
+import { pillHeight, usePillFloats } from "../ui/pill-room.js";
 import { Symbol, type SymbolName } from "../ui/symbol.js";
 import type { NativeSettingsFooter } from "./native-settings-page.types.js";
 import { type SettingsActionModel } from "./settings-model.js";
@@ -34,8 +41,25 @@ import { type SettingsActionModel } from "./settings-model.js";
 const secondary = foregroundStyle({ type: "hierarchical", style: "secondary" });
 const footnote = font({ textStyle: "footnote" });
 const error = foregroundStyle(color.red);
-const markSize = 30;
+export const markSize = 30;
 const tileShape = shapes.roundedRectangle({ cornerRadius: 7, roundedCornerStyle: "continuous" });
+
+/** First in a page's list: a row of its own for the connection pill, while it floats there. */
+export function PillRoom(): ReactNode {
+  if (!usePillFloats()) return null;
+  return (
+    <Section modifiers={[listSectionSpacing(0)]}>
+      <Spacer
+        modifiers={[
+          frame({ height: pillHeight }),
+          listRowBackground("clear"),
+          listRowInsets({ bottom: 0, leading: 0, top: 0, trailing: 0 }),
+          accessibilityHidden(true),
+        ]}
+      />
+    </Section>
+  );
+}
 
 /** A name and the line under it, the shape every row in Settings shares. */
 export function Lines(props: {
@@ -49,6 +73,8 @@ export function Lines(props: {
   readonly addressIn?: "title" | "detail" | undefined;
   /** The title as a sentence holding addresses among its words: each drawn as one. */
   readonly titleParts?: readonly SentencePart[] | undefined;
+  /** The detail is an ID: one line, its middle cut out where it is too long. */
+  readonly oneLine?: boolean;
 }): ReactNode {
   const words = (value: string, place: "title" | "detail") =>
     props.addressIn === place
@@ -75,6 +101,7 @@ export function Lines(props: {
             foregroundStyle(props.detailColor ?? color.muted),
             footnote,
             ...detail.modifiers,
+            ...(props.oneLine ? [lineLimit(1), truncationMode("middle")] : []),
           ]}
         >
           {detail.text}

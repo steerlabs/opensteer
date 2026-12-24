@@ -80,6 +80,14 @@ export type PluginAnswer = {
   action: "accept" | "decline" | "cancel";
   content?: Record<string, PluginJson> | undefined;
 };
+const changesTools: ReadonlySet<PluginOperation> = new Set([
+  "install",
+  "activate",
+  "linkAccount",
+  "unlinkAccount",
+  "removeAccount",
+  "completeOAuth",
+]);
 export interface PluginServiceOptions {
   readonly restorePending?: () => boolean;
   readonly databaseUrl: string;
@@ -95,7 +103,6 @@ export interface PluginServiceOptions {
   readonly bridge?: string;
   readonly processEntry?: URL;
   readonly processSupervisorPath?: string;
-  readonly catalogUrl?: string;
   readonly npmRegistry?: string;
   readonly selfOrigin?: { origin: string; address: string };
   readonly limits?: Partial<EngineInit["limits"]>;
@@ -107,7 +114,7 @@ export interface PluginServiceOptions {
   ) => Promise<PluginAuthorizationResult>;
   readonly providers?: (caller: PluginCaller, signal: AbortSignal) => Promise<PluginHostProvider[]>;
   readonly providerCall?: (
-    input: PluginCaller & { execution: string; plugin: string; tool: string; input: PluginJson },
+    input: z.infer<typeof callbackOperations.providerCall.input>,
     signal: AbortSignal,
     elicit: PluginElicit,
   ) => Promise<HostToolResult>;
@@ -115,6 +122,9 @@ export interface PluginServiceOptions {
   readonly homeCall?: (input: HomeCallInput, signal: AbortSignal) => Promise<HomeCallResult>;
   /** `ctx.opensteer.changed()`: the plugin's data changed. */
   readonly dataChanged?: (plugin: string) => Promise<void>;
+  /** A version, a link or a sign-in changed: a plugin's tools may be other ones now. */
+  readonly toolsChanged?: () => void;
+  readonly toolsDropped?: (plugin: string, at: number) => Promise<void>;
   readonly oauthConfiguration?: (linked: boolean) => Promise<PluginOAuthConfiguration>;
   readonly oauthBroker?: <K extends PluginBrokerOperation>(
     operation: K,
@@ -278,7 +288,6 @@ export class PluginService {
         interactionTtlMs: 24 * 60 * 60_000,
         ...options.limits,
       },
-      ...(options.catalogUrl === undefined ? {} : { catalogUrl: options.catalogUrl }),
       ...(options.npmRegistry === undefined ? {} : { npmRegistry: options.npmRegistry }),
       ...(options.selfOrigin === undefined ? {} : { selfOrigin: options.selfOrigin }),
     };
@@ -938,6 +947,10 @@ export class PluginService {
         const { plugin } = callbackOperations.changed.input.parse(message.input);
         await this.#options.dataChanged?.(plugin);
         result = null;
+      } else if (message.operation === "toolsDropped") {
+        const { plugin, at } = callbackOperations.toolsDropped.input.parse(message.input);
+        await this.#options.toolsDropped?.(plugin, at);
+        result = null;
       } else if (message.operation === "providers")
         result = await this.#devices.providers(
           callbackOperations.providers.input.parse(message.input),
@@ -1020,6 +1033,7 @@ export class PluginService {
             ? operations.remove.input.parse(input).plugin
             : undefined;
     if (plugin !== undefined) await this.reconcileSkills([plugin], signal);
+    if (changesTools.has(operation)) this.#options.toolsChanged?.();
     return result;
   }
   /**
@@ -1225,8 +1239,6 @@ export class PluginService {
     return this.#executionChildren.has(id) || this.#devices.owns(id);
   }
   readonly health = this.#method("health");
-  readonly catalogList = this.#method("catalogList");
-  readonly catalogDetail = this.#method("catalogDetail");
   readonly icons = this.#method("icons");
   readonly list = this.#method("list", "apps");
   readonly installed = this.#method("installed", "apps");
@@ -1253,8 +1265,8 @@ export class PluginService {
   readonly export = this.#method("export");
   readonly versions = this.#method("versions");
   readonly activate = this.#method("activate");
-  readonly prepareTools = this.#method("prepareTools");
   readonly remove = this.#method("remove");
+  readonly prepareTools = this.#method("prepareTools");
   readonly accounts = this.#method("accounts", "accounts");
   readonly pinOAuth = this.#method("pinOAuth");
   readonly prepareOAuth = this.#method("prepareOAuth");
@@ -1264,7 +1276,7 @@ export class PluginService {
   readonly cancelOAuth = this.#method("cancelOAuth");
   readonly oauthStatus = this.#method("oauthStatus");
   readonly scheduleApprovals = this.#method("scheduleApprovals");
-  readonly detailSection = this.#method("detailSection");
+  readonly skillsPage = this.#method("skillsPage");
   readonly saveOAuthApp = this.#method("saveOAuthApp");
   readonly removeOAuthApp = this.#method("removeOAuthApp");
   readonly oauthApps = this.#method("oauthApps", "signInApps");

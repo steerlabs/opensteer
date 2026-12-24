@@ -30,11 +30,10 @@ interface NativePhoneConnection extends Omit<PhoneConnectionPort, "onEvent" | "s
   prepare: IphoneAppsBridge["prepare"];
   discardPendingEnrollment: IphoneAppsBridge["discardPendingEnrollment"];
   retarget: IphoneAppsBridge["retarget"];
-  disconnect: IphoneAppsBridge["disconnect"];
-  leave?: IphoneAppsBridge["leave"];
-  clearRemoved?: IphoneAppsBridge["clearRemoved"];
-  completeLeave?: IphoneAppsBridge["completeLeave"];
-  signSessionBinding?: IphoneAppsBridge["signSessionBinding"];
+  leave: IphoneAppsBridge["leave"];
+  clearRemoved: IphoneAppsBridge["clearRemoved"];
+  completeLeave: IphoneAppsBridge["completeLeave"];
+  signSessionBinding: IphoneAppsBridge["signSessionBinding"];
   signPresence?: IphoneAppsBridge["signPresence"];
   enrollFromHost(input: {
     readonly devicesV1: boolean;
@@ -136,49 +135,43 @@ export async function enrollAndroidPhone(input: {
   const host = await phoneEnrollmentHost(input.hostClient, input.deploymentId);
   return connection().enrollFromHost({
     ...host,
-    devicesV1: input.hostClient.getSnapshot().devicesAvailable === true,
+    devicesV1: true,
     deploymentId: input.deploymentId,
     name: input.name,
     ...(input.access === undefined ? {} : { access: input.access }),
   });
 }
 
-// The native snapshot still carries the iPhone's app slots; this phone shares none.
-const withoutApps = (snapshot: IphoneAppsSnapshot): IphoneAppsSnapshot => ({
+// The native snapshot still carries the iPhone's features; this phone shares none.
+const withoutFeatures = (snapshot: IphoneAppsSnapshot): IphoneAppsSnapshot => ({
   ...snapshot,
   permissions: {},
 });
 
 const unsupported = async (): Promise<never> => {
-  throw new Error("This phone does not share iPhone apps.");
+  throw new Error("Only an iPhone does this.");
 };
 
 export const androidPhoneBridge: IphoneAppsBridge | null =
   native === null
     ? null
     : {
-        getSnapshot: () => withoutApps(connection().getSnapshot()),
+        getSnapshot: () => withoutFeatures(connection().getSnapshot()),
         subscribe: (listener) => {
           const subscription = connection().addListener("onChange", (snapshot) =>
-            listener(withoutApps(snapshot)),
+            listener(withoutFeatures(snapshot)),
           );
           return () => subscription.remove();
         },
-        clearRemoved: () => connection().clearRemoved?.() ?? Promise.resolve(),
+        clearRemoved: () => connection().clearRemoved(),
         prepare: (input) => connection().prepare(input),
+        beginIssuance: unsupported,
         enroll: unsupported,
         discardPendingEnrollment: () => connection().discardPendingEnrollment(),
         retarget: (input) => connection().retarget(input),
-        disconnect: () => connection().disconnect(),
-        leave: () => (connection().leave ?? connection().disconnect)(),
-        completeLeave: async (input) => {
-          await connection().completeLeave?.(input);
-        },
-        signSessionBinding: async (input) => {
-          const sign = connection().signSessionBinding;
-          if (sign === undefined) throw new Error("This build cannot bind its session.");
-          return sign(input);
-        },
+        leave: () => connection().leave(),
+        completeLeave: (input) => connection().completeLeave(input),
+        signSessionBinding: (input) => connection().signSessionBinding(input),
         signPresence: async (input) => {
           const sign = connection().signPresence;
           if (sign === undefined) throw new Error("This build cannot confirm it's you.");

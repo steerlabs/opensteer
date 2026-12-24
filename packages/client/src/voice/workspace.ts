@@ -226,7 +226,7 @@ export class WorkspaceControl {
       const result = await this.#client.rpc["connections.list"]({}, { signal });
       if (
         !result.ok ||
-        ![...result.data.connections, ...(result.data.endedConnections ?? [])].some(
+        ![...result.data.connections, ...result.data.endedConnections].some(
           (connection) => connection.id === agent.data,
         )
       )

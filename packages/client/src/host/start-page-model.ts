@@ -311,7 +311,7 @@ export function startPageIndex(
       groups[held] = {
         ...group,
         items: [...group.items, app].sort(
-          (a, b) => a.name.localeCompare(b.name) || a.connectionId.localeCompare(b.connectionId),
+          (a, b) => a.name.localeCompare(b.name) || a.thingId.localeCompare(b.thingId),
         ),
       };
     }
@@ -633,7 +633,7 @@ export function startPageResults(
       const phone = app.app.target.kind === "phone";
       const readiness = app.group.readiness;
       const result: StartPageResult = {
-        key: `open:${app.app.connectionId}`,
+        key: `open:${app.app.thingId}`,
         kind: phone ? "phone" : "app",
         title: app.app.name,
         fillText: app.app.name,

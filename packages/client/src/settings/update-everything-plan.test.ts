@@ -1,6 +1,6 @@
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
-import { mockAgentPhoneRunnerId } from "../mock/mock-integration-fixtures.js";
+import { mockAgentPhoneRunnerId } from "../mock/mock-device-ids.js";
 import {
   mockLabPixelScreenRunnerId,
   mockPhone,

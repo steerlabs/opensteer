@@ -11,10 +11,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Readable } from "node:stream";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { runFileMaxBytes } from "@opensteer/protocol";
 import { RunFiles, stagedFileName } from "./run-files.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -88,15 +88,8 @@ it("publishes only complete, bounded bytes and removes partial copies", async ()
   }
   expect(await readdir(access.directory)).toEqual([]);
 });
-it("cancel prevents publication and scratch is removed on failure", async () => {
+it("cancel prevents publication", async () => {
   const { files, controller, access } = await fixture();
-  await expect(
-    files.scratch(async (directory) => {
-      await writeFile(join(directory, "sensitive"), "bytes");
-      throw new Error("helper failed");
-    }),
-  ).rejects.toThrow("helper failed");
-  expect(await readdir(files.scratchRoot)).toEqual([]);
   async function* body() {
     yield Buffer.from("a");
     controller.abort();
@@ -141,51 +134,91 @@ it("keeps exports unpublished until fsync and the full declared size arrive", as
   expect(await readFile(await publishing, "utf8")).toBe("ab");
 });
 
-it("stages same-Runner sends and exports through private scratch and removes it afterward", async () => {
-  const { files: base, workspace, access } = await fixture();
+const sentFiles = (
+  paths: string[],
+  files: object = { run: { runId: "run", bindingGeneration: 1 } },
+) =>
+  ({ arguments: { files: paths, text: "hi" }, files }) as unknown as Parameters<
+    RunFiles["callPlugin"]
+  >[0];
+
+it("gives a plugin copies of a task's files by path, and takes the ones it hands over", async () => {
+  const { files: base, root, workspace, access } = await fixture();
   const files = new RunFiles({
     ...base.options,
     port: { withRunFiles: async (_execution, _signal, work) => await work(access) },
   });
-  const invocation = {
-    access: "read-write" as const,
-    effect: "write" as const,
-    contract: "contract",
-    deadline: Date.now() + 30_000,
-  };
-  const message = {
-    arguments: { files: ["input.txt"] },
-    files: { run: { runId: "run", bindingGeneration: 1 } },
-  } as unknown as import("@opensteer/protocol").HostIntegrationsInvoke;
+  const own = join(root, "plugin");
+  const folders = { given: join(root, "given"), taken: own };
   await writeFile(join(workspace, "input.txt"), "send bytes");
   expect(
-    await files.invoke(message, "send", invocation, access.signal, async (args, _signal, call) => {
-      const names = args.files as string[];
-      expect(names).toHaveLength(1);
-      expect(names[0]).not.toContain("/");
-      expect(await readFile(join(call.scratchDirectory!, names[0]!), "utf8")).toBe("send bytes");
-      return { accepted: true };
-    }),
+    await files.callPlugin(
+      sentFiles(["input.txt", "input.txt"]),
+      "send",
+      folders,
+      access.signal,
+      async (args) => {
+        expect(args.text).toBe("hi");
+        const paths = args.files as string[];
+        expect(paths.map((path) => relative(folders.given, path).split("/")[1])).toEqual([
+          "input.txt",
+          "input 2.txt",
+        ]);
+        expect((await stat(dirname(paths[0]!))).mode & 0o777).toBe(0o700);
+        expect(await readFile(paths[0]!, "utf8")).toBe("send bytes");
+        return { accepted: true };
+      },
+    ),
   ).toEqual({ accepted: true });
-  expect(await readdir(files.scratchRoot)).toEqual([]);
-  const result = await files.invoke(
-    message,
-    "export",
-    invocation,
-    access.signal,
-    async (_args, _signal, call) => {
-      await writeFile(join(call.scratchDirectory!, "export"), "photo");
-      return { file: "export", name: "photo.jpg", mediaType: "image/jpeg", sizeBytes: 5 };
-    },
-  );
-  const output = result as { path: string };
-  expect(output.path).toContain(join(access.directory, "exports"));
-  expect(await readFile(output.path, "utf8")).toBe("photo");
-  expect(await readdir(files.scratchRoot)).toEqual([]);
+  expect(await readdir(folders.given)).toEqual([]);
+
+  const handOver = async (file: string, sizeBytes = 5) =>
+    (await files.callPlugin(sentFiles([]), "receive", folders, access.signal, async () => ({
+      file,
+      name: "photo.jpg",
+      mediaType: "image/jpeg",
+      sizeBytes,
+    }))) as { path: string };
+  await mkdir(join(own, "call"), { recursive: true });
+  const photo = join(own, "call", "export");
+  await writeFile(photo, "photo");
+  const taken = await handOver(photo);
+  expect(taken).toMatchObject({ mediaType: "image/jpeg", name: "photo.jpg", sizeBytes: 5 });
+  expect(taken.path).toContain(join(access.directory, "exports"));
+  expect(await readFile(taken.path, "utf8")).toBe("photo");
+  // Handed over is handed over: nothing stays behind.
+  expect(await readdir(own)).toEqual([]);
+
+  // Only its own folder, whatever its answer points at, and never through a link.
+  const outside = join(root, "outside");
+  await writeFile(outside, "photo");
+  await symlink(outside, join(own, "link"));
+  await symlink(root, join(own, "parent"));
+  await writeFile(join(own, "short"), "photo");
+  for (const [file, size] of [
+    [outside, 5],
+    [join(own, "..", "outside"), 5],
+    [join(own, "link"), 5],
+    [join(own, "parent", "outside"), 5],
+    ["export", 5],
+    [own, 5],
+    [join(own, "short"), 6],
+  ] as const)
+    await expect(handOver(file, size), file).rejects.toMatchObject({ code: "failed" });
+  expect(await readFile(outside, "utf8")).toBe("photo");
+  await expect(
+    files.callPlugin(
+      sentFiles([]),
+      "receive",
+      { ...folders, taken: null },
+      access.signal,
+      async () => ({}),
+    ),
+  ).rejects.toMatchObject({ code: "failed" });
 });
 
-it("keeps an accepted send accepted when the Run ends while Messages sends", async () => {
-  const { files: base, workspace, access } = await fixture();
+it("keeps an accepted send accepted when the Run ends while the plugin sends", async () => {
+  const { files: base, root, workspace, access } = await fixture();
   let run = new AbortController();
   const files = new RunFiles({
     ...base.options,
@@ -194,31 +227,34 @@ it("keeps an accepted send accepted when the Run ends while Messages sends", asy
         await work({ ...access, signal: run.signal }),
     },
   });
-  const invocation = {
-    access: "read-write" as const,
-    effect: "write" as const,
-    contract: "contract",
-    deadline: Date.now() + 30_000,
-  };
-  const message = {
-    arguments: { files: ["chart.png"] },
-    files: { run: { runId: "run", bindingGeneration: 1 } },
-  } as unknown as import("@opensteer/protocol").HostIntegrationsInvoke;
+  const folders = { given: join(root, "given"), taken: null };
   await writeFile(join(workspace, "chart.png"), "png");
   const send = (outcome: () => Promise<{ accepted: true }>) =>
-    files.invoke(message, "send", invocation, new AbortController().signal, outcome);
+    files.callPlugin(
+      sentFiles(["chart.png"]),
+      "send",
+      folders,
+      new AbortController().signal,
+      outcome,
+    );
   await expect(
     send(async () => {
       run.abort();
       return { accepted: true };
     }),
   ).resolves.toEqual({ accepted: true });
+  // What a failure after the plugin was asked did is not known; before, nothing.
   run = new AbortController();
   await expect(
     send(async () => {
-      throw new Error("Messages stopped answering");
+      throw new Error("The session dropped.");
     }),
   ).rejects.toMatchObject({ code: "outcome-unknown" });
+  run.abort();
+  const never = vi.fn(async () => ({ accepted: true as const }));
+  await expect(send(never)).rejects.toMatchObject({ code: "failed" });
+  expect(never).not.toHaveBeenCalled();
+  expect(await readdir(folders.given)).toEqual([]);
 });
 
 it("keeps a long file name under the helper's limit and the person's extension", () => {
@@ -229,15 +265,16 @@ it("keeps a long file name under the helper's limit and the person's extension",
   expect(stagedFileName("chart.png", ["chart.png"])).toBe("chart 2.png");
 });
 
-it("removes stale helper scratch at integration startup", async () => {
+it("empties what a call that never finished left when the Runner starts", async () => {
   const { files } = await fixture();
-  await mkdir(join(files.scratchRoot, "old"), { recursive: true });
-  await writeFile(join(files.scratchRoot, "old", "photo"), "bytes");
+  const given = join(files.options.dataDirectory, "private", "app-files");
+  await mkdir(join(given, "old"), { recursive: true });
+  await writeFile(join(given, "old", "photo"), "bytes");
   const { prepareIntegrationsModule } = await import("../computer-apps/prepare.js");
   const prepared = await prepareIntegrationsModule({
     dataDirectory: files.options.dataDirectory,
     platform: "linux",
   });
   await prepared?.close?.();
-  await expect(stat(files.scratchRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(given)).rejects.toMatchObject({ code: "ENOENT" });
 });

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { MemoryRouter } from "react-router";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
-import { unwrapRpcResult } from "@opensteer/client/host";
+import { mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
 import { ChannelDashboardSchema, createChannelId } from "@opensteer/channel-core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -484,6 +484,39 @@ describe("Messaging", () => {
     } finally {
       client.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it("sets iMessage up on a Mac as soon as Messages is allowed in another window", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    try {
+      const { computers } = unwrapRpcResult(await client.rpc["channels.get"]({}));
+      const pluginId = computers[0]!.pluginId;
+      const allow = (rule: "allow" | "refuse") =>
+        client.dispatch({
+          type: "access.set",
+          change: { kind: "plugin", pluginId, source: { kind: "plugin" }, rule },
+          idempotencyKey: mutationIdempotencyKey("messages-rule"),
+        });
+      await allow("refuse");
+      const page = await mount(client);
+      await vi.waitFor(() => button(page, "Add an account"));
+      await act(async () => button(page, "Add an account").click());
+      const row = [...page.querySelectorAll(".card__row")].find((candidate) =>
+        candidate.textContent?.includes("iMessage"),
+      ) as HTMLElement;
+      await act(async () => button(row, "Connect").click());
+      await vi.waitFor(() => expect(page.textContent).toContain("Messages is off on"));
+      expect(button(page, "Connect iMessage").disabled).toBe(true);
+
+      await act(async () => void (await allow("allow")));
+      await vi.waitFor(() => expect(button(page, "Connect iMessage").disabled).toBe(false));
+      await act(async () => button(page, "Connect iMessage").click());
+      // The steps after it are the same as for any account.
+      await vi.waitFor(() => expect(page.textContent).toContain("iMessage account added"));
+      expect(page.textContent).toContain("Link your own account, then add a chat.");
+    } finally {
+      client.dispose();
     }
   });
 

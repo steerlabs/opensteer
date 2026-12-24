@@ -34,6 +34,13 @@ export const homeSetupStarter: TaskStarter & {
   home: true,
 };
 
+/** The same way in for someone who began and did not finish: nothing else leads back to it. */
+export const unfinishedHomeSetupStarter: typeof homeSetupStarter = {
+  ...homeSetupStarter,
+  title: "Finish setting up my Home",
+  text: "Finish setting up my Home. Load opensteer:home-setup and follow it.",
+};
+
 function record(raw: unknown): Record<string, unknown> | undefined {
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw))
     return raw as Record<string, unknown>;
@@ -90,11 +97,8 @@ export async function suggestionsPluginOn(
   const { plugins } = unwrapRpcResult(
     await client.rpc["plugins.installed.list"]({ pluginId }, signal ? { signal } : undefined),
   );
-  return (
-    plugins?.some(
-      ({ id, access, version }) =>
-        id === pluginId && access !== "off" && typeof version === "number",
-    ) ?? false
+  return plugins.some(
+    ({ id, decision, version }) => id === pluginId && decision !== "refuse" && version !== null,
   );
 }
 
@@ -145,8 +149,11 @@ export function buildHomeStarters(
   if (data.setup === "offered") return [homeSetupStarter];
   if (data.setup === null) return [];
   const nowMs = options?.nowMs ?? Date.now();
-  return data.items
+  const items = data.items
     .filter(({ expiresAt }) => unexpired(expiresAt, nowMs))
-    .slice(0, Math.max(0, options?.maxItems ?? 3))
     .map(({ id, title, detail, text }) => ({ id, title, detail, text }));
+  return [...(data.setup === "started" ? [unfinishedHomeSetupStarter] : []), ...items].slice(
+    0,
+    Math.max(0, options?.maxItems ?? 3),
+  );
 }

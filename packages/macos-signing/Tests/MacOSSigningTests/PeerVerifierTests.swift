@@ -40,6 +40,40 @@ final class PeerVerifierTests: XCTestCase {
     XCTAssertTrue(verify(.sameUser, user: getuid()))
   }
 
+  func testARunningProcessIsKnownByTheTokenOfItsOwnSockets() throws {
+    var descriptors: [Int32] = [-1, -1]
+    XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors), 0)
+    defer { descriptors.forEach { close($0) } }
+    var own = audit_token_t()
+    var size = socklen_t(MemoryLayout<audit_token_t>.size)
+    XCTAssertEqual(getsockopt(descriptors[0], 0, 0x006, &own, &size), 0)
+    let token = try XCTUnwrap(PeerVerifier.token(of: getpid()))
+    XCTAssertEqual(withUnsafeBytes(of: token) { Data($0) }, withUnsafeBytes(of: own) { Data($0) })
+    XCTAssertTrue(PeerVerifier(rule: try ownRequirement()).verify(processIdentifier: getpid()))
+    XCTAssertFalse(
+      PeerVerifier(rule: .codeRequirement(#"identifier "com.opensteer.opensteer""#))
+        .verify(processIdentifier: getpid()))
+    XCTAssertFalse(
+      PeerVerifier(rule: .sameUser, user: getuid() + 1).verify(processIdentifier: getpid()))
+  }
+
+  func testAProcessThatIsGoneIsNobody() throws {
+    let gone = try Process.run(URL(fileURLWithPath: "/usr/bin/true"), arguments: [])
+    gone.waitUntilExit()
+    XCTAssertFalse(PeerVerifier(rule: .sameUser).verify(processIdentifier: gone.processIdentifier))
+  }
+
+  func testARequirementNamesOneBuild() throws {
+    func requirement(_ build: String) -> String? {
+      MacCodeIdentity.requirement(teamId: "AAAAAAAAAA", identifiers: ["com.a.b"], build: build)
+    }
+    let text = try XCTUnwrap(requirement("12"))
+    XCTAssertTrue(text.hasSuffix(#"(identifier "com.a.b") and info [CFBundleVersion] = "12""#))
+    var compiled: SecRequirement?
+    XCTAssertEqual(SecRequirementCreateWithString(text as CFString, [], &compiled), errSecSuccess)
+    for build in ["", "1.2", "1\" or identifier \"com.c.d"] { XCTAssertNil(requirement(build)) }
+  }
+
   /// SecurityAgent, which macOS runs as a user of its own.
   func testAPartOfMacOSIsKnownByItsCodeAlone() throws {
     XCTAssertTrue(verify(try ownRequirement(), user: nil))

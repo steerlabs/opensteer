@@ -65,11 +65,21 @@ export function ChatFactsSection({
         </Notice>
       ) : null}
       <SettingsGroup heading={agentWords("chat.where.title")} headingId="chat-where">
-        <SettingsRow title={<SentenceText parts={facts.whereParts} />} />
+        <SettingsRow
+          title={
+            <span>
+              <SentenceText parts={facts.whereParts} />
+            </span>
+          }
+        />
       </SettingsGroup>
       <SettingsGroup heading={agentWords("chat.speakers.title")} headingId="chat-speakers">
         <SettingsRow
-          title={<SentenceText parts={facts.speakers.titleParts} />}
+          title={
+            <span>
+              <SentenceText parts={facts.speakers.titleParts} />
+            </span>
+          }
           detail={<SentenceText parts={facts.speakers.detailParts} />}
         />
         <SettingsRow title={facts.fixed} />

@@ -41,9 +41,9 @@ export interface DeviceSetupPorts {
   readonly remoteAccessMode: () => Promise<"off" | "connect" | "private" | null>;
   readonly prepare: (name: string) => Promise<DevicePreparedIdentity>;
   readonly mint: (input: {
-    readonly preparedIdentity?: DevicePreparedIdentity;
+    readonly preparedIdentity: DevicePreparedIdentity;
     readonly name: string;
-    readonly access: DeviceInitialAccess | null;
+    readonly access: DeviceInitialAccess;
   }) => Promise<{ readonly token: string }>;
   readonly setUp: (input: { readonly token: string; readonly name: string }) => Promise<{
     readonly runnerId: string | null;
@@ -51,20 +51,19 @@ export interface DeviceSetupPorts {
     readonly sessionDetail?: string | undefined;
   }>;
   /** A retry can reach an already-joined Runner whose enrollment applied older choices. */
-  readonly applyAccess: (runnerId: string, access: DeviceInitialAccess) => Promise<void>;
+  readonly applyAccess: (runnerId: string) => Promise<void>;
 }
 
 type DeviceSetupResult =
   | { readonly ok: true; readonly runnerId: string }
   | { readonly ok: false; readonly cause: FinishSetupCause; readonly runnerId: string | null };
 
-/** A Host without device switches gets the old enrollment, with the Host's default switches. */
+/** Adds this computer to its Opensteer, then sets what agents may use on it. */
 export async function setUpThisDevice(
   ports: DeviceSetupPorts,
   input: {
     readonly name: string;
     readonly access: DeviceInitialAccess;
-    readonly devicesAvailable: boolean;
     readonly homeName: string;
     /** Already enrolled on this Mac: apply choices and bind without minting another enrollment. */
     readonly enrolledRunnerId?: string | null;
@@ -86,13 +85,10 @@ export async function setUpThisDevice(
       done: "added",
       happened: "this computer was added",
       execute: async () => {
-        const preparedIdentity = input.devicesAvailable
-          ? await ports.prepare(input.name)
-          : undefined;
         const { token } = await ports.mint({
-          ...(preparedIdentity ? { preparedIdentity } : {}),
+          preparedIdentity: await ports.prepare(input.name),
           name: input.name,
-          access: input.devicesAvailable ? input.access : null,
+          access: input.access,
         });
         return ports.setUp({ token, name: input.name });
       },
@@ -114,12 +110,11 @@ export async function setUpThisDevice(
         runnerId: null,
       };
   }
-  if (!input.devicesAvailable) return { ok: true, runnerId };
   const applied = await runAction(null, {
     label: "set what this computer allows",
     done: "set",
     happened: "what this computer allows was set",
-    execute: () => ports.applyAccess(runnerId, input.access),
+    execute: () => ports.applyAccess(runnerId),
   });
   if (applied.kind !== "confirmed")
     return { ok: false, cause: { kind: "failed", detail: outcomeWords(applied) ?? "" }, runnerId };

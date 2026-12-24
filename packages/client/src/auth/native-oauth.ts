@@ -176,7 +176,8 @@ interface AccountSession {
   readonly credential: AccountCredential;
 }
 
-type HostOAuthStateListener = (state: HostOAuthState) => void;
+/** `failure`: why the sign-in this state ends never came back from the browser. */
+type HostOAuthStateListener = (state: HostOAuthState, failure?: unknown) => void;
 
 const OAuthTokenResponseSchema = z
   .object({
@@ -641,11 +642,12 @@ export class NativeOAuthManager implements HostCredentialProvider {
     const entry = this.hostEntryFence(deploymentId, true);
     let stop = () => {};
     let stopAbort = () => {};
-    const ended = new Promise<HostOAuthState>((resolve) => {
+    const ended = new Promise<HostOAuthState>((resolve, reject) => {
       let authorizing = false;
-      stop = this.subscribeHostCredentials((state) => {
+      stop = this.subscribeHostCredentials((state, failure) => {
         if (state.connection.authority.document.deploymentId !== deploymentId) return;
         if (state.status === "authorizing") authorizing = true;
+        else if (authorizing && failure !== undefined) reject(failure);
         else if (authorizing) resolve(state);
       });
     });
@@ -1455,7 +1457,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
         else this.#hostDetails.set(hostAttachmentKey(flow.connection), detail);
       }
       if (flow.kind === "account") await this.#emitAccount();
-      else this.#emitHost(flow.connection);
+      else this.#emitHost(flow.connection, error);
       throw error;
     }
   }
@@ -1886,12 +1888,12 @@ export class NativeOAuthManager implements HostCredentialProvider {
     }
   }
 
-  #emitHost(connection: DeploymentConnection): void {
+  #emitHost(connection: DeploymentConnection, failure?: unknown): void {
     if (this.#hostListeners.size === 0) return;
     const state = this.hostCredentialState(connection);
     for (const listener of this.#hostListeners) {
       try {
-        listener(state);
+        listener(state, failure);
       } catch {
         // A consumer can disappear between state calculation and delivery.
       }

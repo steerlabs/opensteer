@@ -55,6 +55,7 @@
           "updatedAt": "2026-01-01T00:00:00.000Z"
         }
       ],
+      "computers": [],
       "connections": [
         {
           "capabilities": [],
@@ -214,7 +215,7 @@
             "everything": true,
             "resources": [
               "browser-profile",
-              "computer-app",
+              "device-thing",
               "plugin",
               "device",
               "device-apps",
@@ -307,7 +308,7 @@
           "everything": true,
           "resources": [
             "browser-profile",
-            "computer-app",
+            "device-thing",
             "plugin",
             "device",
             "device-apps",
@@ -432,7 +433,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -560,7 +561,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -685,7 +686,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -811,7 +812,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -939,7 +940,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1025,7 +1026,7 @@
             "tasks": "required",
             "resources": [
               "browser-profile",
-              "computer-app",
+              "device-thing",
               "plugin",
               "device",
               "device-apps",
@@ -1093,7 +1094,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1125,7 +1126,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1211,7 +1212,7 @@
             "tasks": "required",
             "resources": [
               "browser-profile",
-              "computer-app",
+              "device-thing",
               "plugin",
               "device",
               "device-apps",
@@ -1279,7 +1280,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1311,7 +1312,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1343,7 +1344,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1429,7 +1430,7 @@
             "tasks": "required",
             "resources": [
               "browser-profile",
-              "computer-app",
+              "device-thing",
               "plugin",
               "device",
               "device-apps",
@@ -1497,7 +1498,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1529,7 +1530,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1561,7 +1562,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1593,7 +1594,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1708,7 +1709,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1740,7 +1741,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1772,7 +1773,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1804,7 +1805,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1919,7 +1920,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1951,7 +1952,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -1983,7 +1984,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2015,7 +2016,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2122,7 +2123,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2154,7 +2155,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2186,7 +2187,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2218,7 +2219,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2338,7 +2339,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2370,7 +2371,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2402,7 +2403,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2434,7 +2435,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2543,7 +2544,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2575,7 +2576,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2607,7 +2608,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2639,7 +2640,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2751,7 +2752,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2783,7 +2784,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2815,7 +2816,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -2847,7 +2848,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3004,7 +3005,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3036,7 +3037,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3068,7 +3069,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3100,7 +3101,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3223,7 +3224,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3255,7 +3256,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3287,7 +3288,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3319,7 +3320,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3440,7 +3441,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3472,7 +3473,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3504,7 +3505,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3536,7 +3537,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3688,7 +3689,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3720,7 +3721,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3752,7 +3753,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3784,7 +3785,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3905,7 +3906,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3937,7 +3938,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -3969,7 +3970,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4001,7 +4002,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4120,7 +4121,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4152,7 +4153,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4184,7 +4185,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4216,7 +4217,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4332,7 +4333,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4364,7 +4365,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4396,7 +4397,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4428,7 +4429,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4544,7 +4545,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4576,7 +4577,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4608,7 +4609,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4640,7 +4641,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4756,7 +4757,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4788,7 +4789,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4820,7 +4821,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4938,7 +4939,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -4970,7 +4971,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5002,7 +5003,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5120,7 +5121,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5152,7 +5153,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5184,7 +5185,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5302,7 +5303,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5334,7 +5335,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5366,7 +5367,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5481,7 +5482,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5513,7 +5514,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5545,7 +5546,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5660,7 +5661,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5692,7 +5693,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5724,7 +5725,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5843,7 +5844,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5875,7 +5876,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -5907,7 +5908,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6026,7 +6027,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6058,7 +6059,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6090,7 +6091,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6214,7 +6215,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6246,7 +6247,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6278,7 +6279,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6405,7 +6406,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6437,7 +6438,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6469,7 +6470,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6595,7 +6596,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6627,7 +6628,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6659,7 +6660,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6785,7 +6786,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6817,7 +6818,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6849,7 +6850,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -6976,7 +6977,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -7008,7 +7009,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -7040,7 +7041,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -7164,7 +7165,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -7196,7 +7197,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -7228,7 +7229,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -7355,7 +7356,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -7387,7 +7388,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",
@@ -7419,7 +7420,7 @@
               "everything": true,
               "resources": [
                 "browser-profile",
-                "computer-app",
+                "device-thing",
                 "plugin",
                 "device",
                 "device-apps",

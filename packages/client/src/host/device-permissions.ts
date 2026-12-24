@@ -1,15 +1,9 @@
 import {
   computerUseMacPermissions,
-  type DevicePermissionKey,
   type DevicePermissionsMap,
   type MacPermission,
 } from "@opensteer/core";
-import {
-  ComputerUseDataAppIdSchema,
-  computerUseDataApps,
-  computerUseDataGrantPermission,
-  type MachineSummary,
-} from "@opensteer/protocol";
+import type { MachineSummary } from "@opensteer/protocol";
 
 /** Takes the person to what a device's own system still keeps off, on that device. */
 export const turnOnLabel = "Turn on";
@@ -28,6 +22,10 @@ export const goesOnWhenAwake = "The task goes on when it wakes.";
 
 /** What macOS keeps from files and commands until Full Disk Access is on. */
 export const macBlocksFolders = "macOS blocks some folders";
+
+/** Said wherever Opensteer itself is given Full Disk Access: a plugin reads only what is its own. */
+export const fullDiskAccessMeans =
+  "Agents that run commands can then also read Messages and other private files.";
 
 /** Where those folders are allowed, for someone who isn't at that device. */
 export const allowFoldersFrom = (deviceName: string) => `Allow them from ${deviceName}.`;
@@ -51,17 +49,3 @@ export const appsPermissions: readonly MacPermission[] = computerUseMacPermissio
 
 /** What files and commands take of macOS to reach everything its person can. */
 export const filesPermissions: readonly MacPermission[] = ["full-disk-access"];
-
-/** What one of the plugins that come with a device takes of its system. */
-export function pluginPermissions(
-  pluginId: string,
-  readOnly = false,
-): readonly DevicePermissionKey[] {
-  if (pluginId === "iphone-location") return ["location"];
-  if (pluginId === "iphone-photos") return ["photos"];
-  const app = ComputerUseDataAppIdSchema.safeParse(pluginId);
-  if (!app.success) return [];
-  const { read, write } = computerUseDataApps[app.data];
-  const grants = new Set([...read, ...(readOnly ? [] : write)]);
-  return [...grants].map((grant) => computerUseDataGrantPermission[grant]);
-}

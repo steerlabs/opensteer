@@ -157,7 +157,7 @@ function LiveApp({
     observer.observe(card.current);
     return () => observer.disconnect();
   }, [card, near]);
-  const pluginOff = plugin?.plugin.access === "off";
+  const pluginOff = plugin?.plugin.decision === "refuse";
   const { view, failed, reason, retry, reopen } = useAppView(
     client,
     entry.pluginId,

@@ -119,7 +119,7 @@ it("reports dispatch failures and allows an idempotent retry", async () => {
   expect(dispatch.mock.calls.map(([command]) => command)).toEqual([sent, sent]);
   expect(f.platform.complete).toHaveBeenCalledOnce();
 });
-it("only restarts for a confirmed refusal, including a legacy Home's conflict", async () => {
+it("only restarts for a confirmed refusal, never for one whose outcome is unknown", async () => {
   const f = fixture();
   const dispatch = vi
     .fn()
@@ -133,13 +133,6 @@ it("only restarts for a confirmed refusal, including a legacy Home's conflict", 
     )
     .mockRejectedValueOnce(
       new HostClientRequestError({
-        code: "conflict",
-        message: "A different iPhone is connected. Plug in Duo.",
-        status: 409,
-      }),
-    )
-    .mockRejectedValueOnce(
-      new HostClientRequestError({
         code: "internal",
         reason: "different-phone",
         message: "A different iPhone is connected.",
@@ -148,7 +141,6 @@ it("only restarts for a confirmed refusal, including a legacy Home's conflict", 
     );
   const port = createIphoneSetupPort(f.platform, dispatch);
   const input = { setupId: f.status.setupId };
-  expect((await port.attach(input)).reason).toBe("different-phone");
   expect((await port.attach(input)).reason).toBe("different-phone");
   expect((await port.attach(input)).reason).toBe("attach-failed");
 });

@@ -5,25 +5,16 @@ import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { mockConnectedAgents } from "@opensteer/client/mock";
-import { HostClientRequestError, type HostSnapshot } from "@opensteer/client/host";
-import { MockHostClient, mockDeviceMachine } from "@opensteer/client/mock";
-import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
+import { HostClientRequestError } from "@opensteer/client/host";
+import { MockHostClient } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAuthorizationFormProps } from "./agent-authorization-form.types.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
 type Ready = Extract<AgentAuthorizationFormProps, { kind: "ready" }>;
-interface SheetProps {
-  readonly sheet: string;
-  readonly draft: unknown;
-  readonly onChange: (draft: unknown) => void;
-  readonly onClose: () => void;
-}
-
 const state = vi.hoisted(() => ({
   host: null as unknown,
   form: null as AgentAuthorizationFormProps | null,
-  sheet: null as SheetProps | null,
   openURL: vi.fn(async () => undefined),
   goBack: vi.fn(),
   navigate: vi.fn(),
@@ -43,36 +34,6 @@ vi.mock("./agent-authorization-form.js", () => ({
     return props.kind === "ready" ? <span>{props.title}</span> : null;
   },
 }));
-vi.mock("./agent-grant-sheet.js", async () => {
-  const sections = await import("./agent-grant-sections.js");
-  const { useEffect } = await import("react");
-  return {
-    AgentGrantSheetPage: (
-      props: SheetProps & { context: never; onOpenDevices: (() => void) | null },
-    ) => {
-      useEffect(
-        () => () => {
-          state.sheet = null;
-        },
-        [],
-      );
-      state.sheet = {
-        ...props,
-        sections: sections.agentGrantSheetSections(
-          props.sheet as never,
-          {
-            ...(props.context as object),
-            draft: props.draft,
-            onChange: props.onChange,
-            onOpenDevices: props.onOpenDevices,
-          } as never,
-        ),
-      } as SheetProps;
-      return null;
-    },
-  };
-});
-
 const { AgentAuthorizationScreen } = await import("./agent-authorization.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -83,65 +44,23 @@ afterEach(() => {
   host?.dispose();
   document.body.replaceChildren();
   state.form = null;
-  state.sheet = null;
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
 const requestId = "g".repeat(43);
-const cloudRunner = "rnr_00000000-0000-4000-8000-0000000000c1";
-const macRunner = "rnr_00000000-0000-4000-8000-0000000000c2";
-const shopping = "bpr_00000000-0000-4000-8000-000000000003";
+const macMini = "rnr_11111111-1111-4111-8111-111111111111";
 const created = "bpr_00000000-0000-4000-8000-0000000000aa";
-const macDevice = "dev_00000000-0000-4000-8000-0000000000d2";
-const cloudDevice = "dev_00000000-0000-4000-8000-0000000000d1";
-
-/** One of the person's devices, as the snapshot lists it. */
-function machine(input: {
-  readonly id: string;
-  readonly name: string;
-  readonly kind: "home" | "computer";
-  readonly selfRunnerId: string;
-  readonly online: boolean;
-}): MachineSummary {
-  return mockDeviceMachine({
-    ...MachineSummarySchema.parse({
-      id: input.id,
-      kind: input.kind,
-      name: input.name,
-      ownership: input.kind === "home" ? "deployment" : "mine",
-      allowedModules: input.kind === "home" ? ["agents", "browser", "shell"] : ["browser", "shell"],
-      modules: {
-        browser: { checkedAt: null, detail: null, readiness: "ready" },
-        integrations: { checkedAt: null, detail: null, readiness: "ready" },
-      },
-      access: null,
-      detail: null,
-      enrollmentId: null,
-      expiresAt: null,
-      lastSeenAt: "2026-11-20T11:00:00.000Z",
-      revocable: input.kind !== "home",
-      status: input.online ? "online" : "offline",
-    }),
-    selfRunnerId: input.selfRunnerId,
-  } as MachineSummary);
-}
 
 function consentHost(
   options: {
-    readonly homes?: readonly string[];
-    readonly macOnline?: boolean;
     readonly consent?: Partial<AgentConnectionConsent>;
-    readonly grants?: boolean;
-    readonly rules?: boolean;
     /** The code its starting page shows; without one the preview takes any. */
     readonly code?: string;
   } = {},
 ) {
   const client = new MockHostClient({
     latencyMs: 0,
-    grantsAvailable: options.grants ?? true,
-    accessRulesAvailable: options.rules ?? false,
     ...(options.code ? { connectionConsentCode: options.code } : {}),
     connectionConsent: {
       requestId,
@@ -151,39 +70,6 @@ function consentHost(
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       ...options.consent,
     },
-  });
-  const machines = [
-    machine({
-      id: cloudDevice,
-      name: "Cloud Computer",
-      kind: "home",
-      selfRunnerId: cloudRunner,
-      online: true,
-    }),
-    machine({
-      id: macDevice,
-      name: "MacBook Pro",
-      kind: "computer",
-      selfRunnerId: macRunner,
-      online: options.macOnline !== false,
-    }),
-  ];
-  const real = client.getSnapshot.bind(client);
-  type Snapshot = ReturnType<typeof real>;
-  const patched = new WeakMap<HostSnapshot, Snapshot>();
-  vi.spyOn(client, "getSnapshot").mockImplementation(() => {
-    const base = real();
-    let next = patched.get(base);
-    if (!next) {
-      next = {
-        ...base,
-        machines,
-        browserProfiles: [{ id: shopping, name: "Shopping", homeRunnerId: macRunner }],
-        browserProfileHomes: [...(options.homes ?? [cloudRunner, macRunner])],
-      } as Snapshot;
-      patched.set(base, next);
-    }
-    return next;
   });
   return client;
 }
@@ -210,13 +96,13 @@ function ready(): Ready {
   if (state.form?.kind !== "ready") throw new Error(`form is ${state.form?.kind}`);
   return state.form;
 }
-function section(key: string, sections = ready().sections): NativeSettingsSection {
-  const found = sections?.find((candidate) => candidate.key === key);
+function section(key: string): NativeSettingsSection {
+  const found = ready().sections?.find((candidate) => candidate.key === key);
   if (!found) throw new Error(`no section ${key}`);
   return found;
 }
-function row(sectionKey: string, key: string, sections?: readonly NativeSettingsSection[]) {
-  const found = section(sectionKey, sections).rows.find((candidate) => candidate.key === key);
+function row(sectionKey: string, key: string) {
+  const found = section(sectionKey).rows.find((candidate) => candidate.key === key);
   if (!found) throw new Error(`no row ${key}`);
   return found;
 }
@@ -225,9 +111,17 @@ function press(target: NativeSettingsRow) {
     return act(async () => target.onPress());
   throw new Error(`${target.kind} can't be pressed`);
 }
-const detail = (target: NativeSettingsRow) => ("detail" in target ? target.detail : undefined);
-const sheetSections = () =>
-  (state.sheet as unknown as { sections: readonly NativeSettingsSection[] }).sections;
+/** The row of a plugin that is on, whose other choices open beside its switch. */
+function more(key: string): NativeSettingsRow {
+  const found = row("plugins", key);
+  if (found.kind !== "toggle" || !found.more) throw new Error(`${key} has nothing more`);
+  return { key, kind: "button", label: found.label, onPress: found.more.onOpen };
+}
+/** Chooses only what is picked, then opens the main computer in place. */
+async function pickOnMac() {
+  await press(row("scope", "selected"));
+  await press(row("devices", `device:${macMini}`));
+}
 function turn(target: NativeSettingsRow, on: boolean) {
   if (target.kind !== "toggle") throw new Error(`${target.kind} is not a switch`);
   return act(async () => target.onChange(on));
@@ -237,7 +131,6 @@ describe("agent consent on the phone", () => {
   it.each([390, 1440])("keeps the name as a claim at %d px", async (width) => {
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
     const client = consentHost({
-      homes: [],
       consent: {
         // The preview, as the Home, cleans the name where the client registers it.
         clientName: "Grok\u202e\nVerified",
@@ -274,7 +167,7 @@ describe("agent consent on the phone", () => {
     });
   });
 
-  it("opens on Choose what it can use, with a new dedicated profile on the Home", async () => {
+  it("opens on everything the person allows, and says who asks and what it can never do", async () => {
     await open(consentHost());
     const form = ready();
     expect(form.title).toBe("An agent wants to connect");
@@ -289,156 +182,58 @@ describe("agent consent on the phone", () => {
         "You didn’t start connecting “Grok” from Opensteer. Only allow it if you started it yourself.",
     });
     expect(form.destination).toBe("Access goes to grok.com. Anyone who runs that service gets it.");
-    expect(form.sections?.map(({ key }) => key)).toEqual([
-      "scope",
-      "devices",
-      "unplaced",
-      "accounts",
-      "tasks",
-      "mode",
-    ]);
-    // A local server is a plugin now, granted as one: none is offered here as device data.
-    expect(section("unplaced").rows.map(({ label }) => label)).not.toContain("Notes search");
-    expect(row("scope", "selected")).toMatchObject({ kind: "choice", selected: true });
-    expect(section("scope").footer?.text).toBe("Shared: New dedicated profile");
-    // Each device opens as a sheet of what is on it, the Home's computer first.
-    expect(section("devices").rows.map(({ key, label }) => [key, label])).toEqual([
-      [cloudDevice, "Cloud Computer"],
-      [macDevice, "MacBook Pro"],
-    ]);
-    expect(row("devices", cloudDevice)).toMatchObject({
-      kind: "button",
-      opens: true,
-      symbol: "desktopcomputer",
-    });
-    expect(row("tasks", "tasks")).toMatchObject({ kind: "toggle", value: false });
-    expect(section("tasks").footer).toBeUndefined();
-    expect(row("mode", "approval-required")).toMatchObject({
-      selected: true,
-      detail: "Asks you before anything that changes something.",
-    });
-    // Supervised, Auto or Full access: a connected agent is never offered Auto-accept edits.
-    expect(section("mode").rows.map(({ key }) => key)).toEqual([
-      "approval-required",
-      "auto",
-      "full-access",
-    ]);
-    // Saved passwords stay closed to it; a filled one is readable in the page, so never "can't see".
-    expect(form.finePrint).toBe(
-      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
-    );
-  });
-
-  it("keeps the simple consent on a Home without grants", async () => {
-    const client = consentHost({ grants: false });
-    const dispatch = vi.spyOn(client, "dispatch");
-    await open(client);
-    expect(ready()).toMatchObject({
-      sections: null,
-      mark: null,
-      title: "An agent wants to connect",
-    });
-    // Each mode reads as it does for a connection: its work never runs with
-    // the person's own engine settings.
-    const modes = ready().modes;
-    expect(modes.find(({ mode }) => mode === "approval-required")?.description).toBe(
-      "Asks you before anything that changes something.",
-    );
-    expect(modes.map(({ mode }) => mode)).toEqual(["approval-required", "auto", "full-access"]);
-    expect(JSON.stringify(modes)).not.toContain("a rule you set in the engine");
-    expect(ready().finePrint).toBe(
-      "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",
-    );
-    await allow();
-    expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["connection.authorize"]);
-    expect(dispatch.mock.calls[0]![0]).toMatchObject({
-      decision: { kind: "approve", label: "Grok", accessMode: "approval-required" },
-    });
-    expect(dispatch.mock.calls[0]![0]).not.toHaveProperty("decision.grant");
-  });
-
-  it("lists each profile in the sheet of the device it lives on, and warns about shared sign-ins", async () => {
-    await open(consentHost());
-    await press(row("devices", macDevice));
-    expect(state.sheet?.sheet).toBe(`device:${macDevice}`);
-    expect(sheetSections().map(({ key }) => key)).toEqual(["master", "profiles", "apps"]);
-    expect(row("master", `device:${macDevice}`, sheetSections())).toMatchObject({
-      kind: "toggle",
-      label: "Everything on this computer",
-      value: false,
-    });
-    expect(row("profiles", shopping, sheetSections())).toMatchObject({
-      kind: "toggle",
-      label: "Shopping",
-      value: false,
-    });
-    // The new profile is kept on one device: turned on here, it moves from the Home's computer.
-    expect(row("profiles", `new-profile:${macDevice}`, sheetSections())).toMatchObject({
-      label: "New dedicated profile · Recommended",
-      value: false,
-    });
-    expect(section("profiles", sheetSections()).footer?.text).toBe(
-      "This connected agent gets full control of each profile you pick, including every site signed in there. It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in; once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.",
-    );
-    await turn(row("profiles", shopping, sheetSections()), true);
-    expect(section("scope").footer?.text).toBe("Shared: New dedicated profile · Shopping profile");
-    expect(detail(row("devices", macDevice))).toContain("1 thing chosen");
-    expect(section("grant-note").footer?.text).toBe(
-      "This connected agent can use every site you’re signed in to in Shopping, as you. A new profile starts signed out.",
-    );
-    await act(async () => state.sheet!.onClose());
-    expect(state.sheet).toBeNull();
-  });
-
-  it("reads approved apps once, and says in a computer's sheet when none are approved", async () => {
-    const client = consentHost();
-    const approved = vi.fn(async () => ({ ok: true as const, data: { apps: [] } }));
-    Object.defineProperty(client.rpc, "integration.computer.apps.approved", {
-      value: approved,
-      configurable: true,
-    });
-    await open(client);
-    await press(row("devices", cloudDevice));
     await vi.waitFor(() =>
-      expect(row("apps", "none", sheetSections())).toMatchObject({
-        label: "No apps are approved for agents on this computer yet.",
-      }),
+      expect(ready().sections?.map(({ key }) => key)).toEqual(["scope", "mode"]),
     );
-    expect(approved).toHaveBeenCalledOnce();
-    // The flow opens no page over itself: All apps, and the line, are all it says.
-    expect(section("apps", sheetSections()).rows.map(({ key }) => key)).toEqual([
-      `device-apps:${cloudDevice}`,
-      "none",
-    ]);
-    expect(state.navigate).not.toHaveBeenCalled();
-  });
-
-  it("says when a list could not be read, with Try again", async () => {
-    const client = consentHost();
-    const approved = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValue({ ok: true, data: { apps: [] } });
-    Object.defineProperty(client.rpc, "integration.computer.apps.approved", {
-      value: approved,
-      configurable: true,
+    expect(row("scope", "everything")).toMatchObject({
+      kind: "choice",
+      label: "Everything I’ve allowed",
+      selected: true,
     });
-    await open(client);
-    await press(row("devices", cloudDevice));
-    await vi.waitFor(() => expect(section("apps", sheetSections()).footer?.tone).toBe("danger"));
-    await act(async () => section("apps", sheetSections()).footer!.link!.onPress());
-    await vi.waitFor(() => expect(row("apps", "none", sheetSections()).kind).toBe("text"));
+    expect(section("mode").rows.map(({ label }) => label)).toEqual(["Ask me", "Don’t ask"]);
+    expect(row("mode", "approval-required")).toMatchObject({ selected: true });
+    expect(section("mode").footer?.text).toContain("It can never do more than you allow.");
+    // Saved passwords stay closed to it; a filled one is readable in the page, so never "can't see".
+    expect(ready().finePrint).toContain("open your saved passwords or cards");
   });
 
-  it("turns Tasks on with its plain warning", async () => {
+  it("chooses things device by device in place, and warns about shared sign-ins", async () => {
     await open(consentHost());
-    const tasks = row("tasks", "tasks");
-    if (tasks.kind !== "toggle") throw new Error("Tasks is a switch");
-    await act(async () => tasks.onChange(true));
-    expect(section("tasks").footer).toEqual({
-      text: "This is the most powerful choice. Work it starts can change anything on Cloud Computer that Opensteer can, inside the safety mode below. Opensteer can stop what happens next, but can’t undo what an agent already did.",
-      tone: "danger",
-    });
+    await pickOnMac();
+    const mac = `device:${macMini}`;
+    expect(row("devices", mac)).toMatchObject({ label: "Mac mini", expanded: true });
+    const profile = section("devices").rows.find(
+      (candidate) =>
+        candidate.kind === "toggle" &&
+        candidate.detail === "Browser profile. It can use every site you’re signed in to there.",
+    );
+    if (profile?.kind !== "toggle") throw new Error("no browser profile on the Mac");
+    expect(profile.value).toBe(false);
+    await turn(profile, true);
+    expect(row("devices", mac)).toMatchObject({ detail: profile.label });
+    expect(section("scope").footer?.text).toBe("1 device");
+    expect(section("shared").footer?.text).toContain(`signed in to in ${profile.label}`);
+    // A phone's own features are given one by one, as its page lists them.
+    await press(section("devices").rows.find(({ label }) => label === "Alex's iPhone")!);
+    expect(section("devices").rows.map(({ label }) => label)).toEqual(
+      expect.arrayContaining(["Photos", "Location", "Calendar", "Contacts", "Reminders"]),
+    );
+    // They stand under the phone they are on, never as devices of their own.
+    const listed = section("devices").rows;
+    expect(listed.find(({ label }) => label === "Photos")?.inside).toBe(true);
+    expect(listed.find(({ label }) => label === "Alex's iPhone")?.inside).toBeUndefined();
+  });
+
+  it("says when what the person allows could not be read, with Try again", async () => {
+    const client = consentHost();
+    vi.spyOn(client, "getAccess").mockRejectedValueOnce(
+      new HostClientRequestError({ code: "internal", message: "failed", status: 503 }),
+    );
+    await open(client);
+    await vi.waitFor(() => expect(section("access-read").footer?.link?.label).toBe("Try again"));
+    expect(ready().selectionInvalid).toBe(true);
+    await act(async () => section("access-read").footer!.link!.onPress());
+    await vi.waitFor(() => expect(row("scope", "everything").kind).toBe("choice"));
   });
 
   it("approves with exactly the chosen grant, creating the dedicated profile once across a retry", async () => {
@@ -448,7 +243,7 @@ describe("agent consent on the phone", () => {
       if (command.type === "browser.profile.create")
         return {
           type: "browser.profile.create",
-          profile: { id: created, name: "Grok", homeRunnerId: cloudRunner },
+          profile: { id: created, name: "Grok", homeRunnerId: macMini },
         } as never;
       if (command.type === "connection.authorize" && ++attempts === 1)
         throw new HostClientRequestError({ code: "bad_request", message: "no", status: 400 });
@@ -458,7 +253,9 @@ describe("agent consent on the phone", () => {
       } as never;
     });
     await open(client);
-    await press(row("mode", "auto"));
+    await pickOnMac();
+    await turn(row("devices", `device:${macMini}/new`), true);
+    await press(row("mode", "full-access"));
     await allow();
     expect(ready().error).toBe("The connection couldn’t be approved. Try again.");
     await allow();
@@ -468,13 +265,13 @@ describe("agent consent on the phone", () => {
       "connection.authorize",
     ]);
     expect(dispatch.mock.calls[0]![0]).toMatchObject({
-      input: { name: "Grok", homeRunnerId: cloudRunner },
+      input: { name: "Grok", homeRunnerId: macMini },
     });
     expect(dispatch.mock.calls[2]![0]).toMatchObject({
       decision: {
         kind: "approve",
         label: "Grok",
-        accessMode: "auto",
+        accessMode: "full-access",
         confirmationCode: "482913",
         grant: {
           scope: "selected",
@@ -493,13 +290,35 @@ describe("agent consent on the phone", () => {
     expect(state.goBack).not.toHaveBeenCalled();
   });
 
-  it("gives everything without creating a profile, and says what settings also need", async () => {
+  it("gives nothing of a plugin whose tools were all unticked", async () => {
+    const client = consentHost();
+    const dispatch = vi.spyOn(client, "dispatch");
+    const linear = "plugin:plg_linear";
+    await open(client);
+    await press(row("scope", "selected"));
+    await turn(row("plugins", linear), true);
+    await press(more(linear));
+    expect(row("plugins", `${linear}:selected`)).toMatchObject({
+      spoken: "Specific tools, Linear",
+    });
+    await press(row("plugins", `${linear}:selected`));
+    await press(row("plugins", `${linear}:every`));
+    expect(row("plugins", linear)).toMatchObject({ value: false });
+    const tools = section("plugins").rows.filter(({ key }) => key.startsWith(`${linear}:tool:`));
+    expect(tools.length).toBeGreaterThan(1);
+    expect(tools.every((tool) => tool.kind === "choice" && !tool.selected)).toBe(true);
+    await allow();
+    expect(dispatch.mock.calls[0]![0]).toMatchObject({
+      type: "connection.authorize",
+      decision: { grant: { scope: "selected", tasks: false, resources: [] } },
+    });
+  });
+
+  it("gives everything the person allows without creating a profile", async () => {
     const client = consentHost();
     const dispatch = vi.spyOn(client, "dispatch");
     await open(client);
-    await press(row("scope", "everything"));
     expect(ready().sections?.map(({ key }) => key)).toEqual(["scope", "mode"]);
-    expect(section("scope").footer?.text).toBe("Changing your settings also needs Full access.");
     // The fine print says what the choice allows: below Full access it asks first, at Full access
     // it and its tasks can change settings.
     expect(ready().finePrint).toContain(
@@ -527,32 +346,6 @@ describe("agent consent on the phone", () => {
     ]);
   });
 
-  it("says when nothing is chosen, without blocking Allow", async () => {
-    await open(consentHost());
-    await press(row("devices", cloudDevice));
-    await turn(row("profiles", `new-profile:${cloudDevice}`, sheetSections()), false);
-    expect(section("scope").footer?.text).toBe("Nothing is shared yet.");
-    expect(section("grant-note").footer?.text).toBe(
-      "This connected agent can connect, but can’t use anything until you choose something.",
-    );
-  });
-
-  it("asks for Browser on a Device first when no Device can keep a profile", async () => {
-    await open(consentHost({ homes: [] }));
-    expect(section("scope").footer?.text).toBe("Nothing is shared yet.");
-    // Leaving for Devices would leave the consent: the line is all it says.
-    expect(section("devices").footer?.text).toMatch(/^Turn on Browser on a device first\. /u);
-    await press(row("devices", cloudDevice));
-    expect(sheetSections().map(({ key }) => key)).not.toContain("profiles");
-  });
-
-  it("says the new profile waits for its Device when that Device is offline", async () => {
-    await open(consentHost({ homes: [macRunner], macOnline: false }));
-    expect(section("grant-note").footer?.text).toBe(
-      "None of your devices are online. This connected agent can use its profile once MacBook Pro is back.",
-    );
-  });
-
   it("says a request expired, and never offers Allow", async () => {
     await open(consentHost(), "x".repeat(43));
     expect(state.form).toMatchObject({
@@ -576,7 +369,6 @@ describe("agent consent on the phone", () => {
       redirectUri: "https://claude.ai/api/mcp/auth_callback",
       resource: "https://home.example/internal/v1/mcp",
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      grantsAvailable: true as const,
     };
     const reads = [
       {
@@ -601,7 +393,7 @@ describe("agent consent on the phone", () => {
       if (command.type === "browser.profile.create")
         return {
           type: "browser.profile.create",
-          profile: { id: created, name: "Mine", homeRunnerId: cloudRunner },
+          profile: { id: created, name: "Mine", homeRunnerId: macMini },
         } as never;
       if (command.type === "connection.authorize" && ++attempts === 1)
         throw new HostClientRequestError({
@@ -618,10 +410,10 @@ describe("agent consent on the phone", () => {
       who: { heading: "Verified", verified: true },
     });
     await act(async () => ready().onLabel("Mine"));
-    const tasks = row("tasks", "tasks");
-    if (tasks.kind !== "toggle") throw new Error("Tasks is a switch");
-    await act(async () => tasks.onChange(true));
-    await press(row("mode", "auto"));
+    await pickOnMac();
+    await turn(row("devices", `device:${macMini}/new`), true);
+    await turn(row("tasks", "tasks"), true);
+    await press(row("mode", "full-access"));
     expect(ready().notice).toBeNull();
 
     await allow();
@@ -633,9 +425,9 @@ describe("agent consent on the phone", () => {
       notice: "This agent’s verification changed. Review it again.",
       error: null,
       label: "Mine",
-      mode: "auto",
       busy: null,
     });
+    expect(row("mode", "full-access")).toMatchObject({ kind: "choice", selected: true });
     expect(row("tasks", "tasks")).toMatchObject({ kind: "toggle", value: true });
 
     await allow();
@@ -649,7 +441,7 @@ describe("agent consent on the phone", () => {
       decision: {
         kind: "approve",
         label: "Mine",
-        accessMode: "auto",
+        accessMode: "full-access",
         verificationSnapshot: "b".repeat(64),
         grant: {
           scope: "selected",
@@ -671,6 +463,7 @@ describe("agent consent on the phone", () => {
 
   it("offers every choice, none of them ruled out", async () => {
     await open(consentHost());
+    await press(row("scope", "selected"));
     for (const key of ["scope", "tasks", "mode"])
       for (const candidate of section(key).rows)
         expect("disabled" in candidate ? candidate.disabled : false).toBe(false);
@@ -682,7 +475,7 @@ describe("agent consent on the phone", () => {
       if (command.type === "browser.profile.create")
         return {
           type: "browser.profile.create",
-          profile: { id: created, name: "Grok", homeRunnerId: cloudRunner },
+          profile: { id: created, name: "Grok", homeRunnerId: macMini },
         } as never;
       throw new HostClientRequestError({ code: "conflict", message: "answered", status: 409 });
     });
@@ -706,7 +499,7 @@ describe("agent consent on the phone", () => {
   });
 
   it("never opens the completion of a request another request has replaced", async () => {
-    const client = consentHost({ grants: false });
+    const client = consentHost();
     host = client;
     state.host = client;
     Object.defineProperty(client.rpc, "connections.authorization.get", {
@@ -738,7 +531,7 @@ describe("agent consent on the phone", () => {
         />,
       );
     await act(async () => render("a".repeat(43)));
-    await vi.waitFor(() => expect(state.form?.kind).toBe("ready"));
+    await vi.waitFor(() => expect(ready().selectionInvalid).toBe(false));
     await allow();
     expect(finish).toBeTypeOf("function");
     await act(async () => render("b".repeat(43)));
@@ -753,8 +546,6 @@ describe("agent consent on the phone", () => {
   it("asks for the code on the number pad, and goes to the agent's page once it has signed in", async () => {
     const client = consentHost({ code: "482913" });
     await open(client);
-    // Everything needs no new profile made first: the code is all this is about.
-    await press(row("scope", "everything"));
     expect(ready().code).toMatchObject({
       value: "",
       prompt: "Enter the code shown where you started connecting “Grok”.",
@@ -787,8 +578,6 @@ describe("agent consent on the phone", () => {
   it("says a wrong code doesn't match, and that too many ended the sign-in", async () => {
     const client = consentHost({ code: "482913" });
     await open(client);
-    // Everything needs no new profile made first: the code is all this is about.
-    await press(row("scope", "everything"));
     await allow("111111");
     expect(ready().code.error).toBe(
       "That code doesn’t match. Check the page where you started and try again.",
@@ -817,8 +606,6 @@ describe("agent consent on the phone", () => {
       });
     });
     await open(client);
-    // Everything needs no new profile made first: the code is all this is about.
-    await press(row("scope", "everything"));
     await allow();
     expect(state.form).toMatchObject({
       kind: "failed",
@@ -883,7 +670,7 @@ describe("agent consent on the phone", () => {
 });
 
 it("uses the same two modes and chosen plugin sources when authorizing a sign-in", async () => {
-  const client = consentHost({ rules: true });
+  const client = consentHost();
   const dispatch = vi.spyOn(client, "dispatch");
   await open(client);
   await vi.waitFor(() =>
@@ -891,12 +678,10 @@ it("uses the same two modes and chosen plugin sources when authorizing a sign-in
   );
   expect(section("mode").rows.map((r) => r.label)).toEqual(["Ask me", "Don’t ask"]);
   await press(row("scope", "selected"));
-  await press(row("plugin:plg_gmail", "plugin:plg_gmail"));
-  await turn(row("plugin:plg_gmail", "use"), true);
-  await press(row("plugin:plg_gmail", "plugin:plg_gmail:0"));
-  await press(row("plugin:plg_gmail:tools", "readOnly"));
-  await press(row("plugin:plg_gmail:tools", "selected"));
-  await press(row("plugin:plg_gmail:tools", "tool:read_mail"));
+  // Two accounts: one is chosen, and has only its reading tools.
+  await press(row("plugins", "plugin:plg_gmail"));
+  await turn(row("plugins", "plugin:plg_gmail:0"), true);
+  await press(row("plugins", "plugin:plg_gmail:readOnly"));
   await press(row("mode", "full-access"));
   await allow();
   expect(
@@ -912,7 +697,7 @@ it("uses the same two modes and chosen plugin sources when authorizing a sign-in
           {
             kind: "plugin",
             target: { kind: "installed", pluginId: "plg_gmail" },
-            accounts: [{ accountId: "acc_work", tools: ["search_mail"] }],
+            accounts: [{ accountId: "acc_gmail_home", access: "read" }],
           },
         ],
       },

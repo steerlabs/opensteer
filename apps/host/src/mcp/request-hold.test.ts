@@ -87,20 +87,17 @@ describe("Request hold", () => {
     expect(f.outcome).not.toHaveBeenCalled();
   });
 
-  it("leaves device fulfillment for a new Run instead of delivering it to stale routes", async () => {
+  it("leaves allowed files and commands for a new Run instead of delivering it to stale routes", async () => {
     const f = fixture();
     f.snapshot.request = {
       ...f.snapshot.request,
-      kind: "device.access",
       status: "fulfilled",
-      payload: {
-        kind: "device.access",
-        machineId: createId("device"),
-        machineName: "Laptop",
-        access: "files",
-        reason: "Read project",
+      command: {
+        type: "access.set",
+        command: { change: { kind: "files", deviceId: createId("device"), rule: "allow" } },
+        outcome: { status: "done" },
       },
-    } as Request;
+    } as unknown as Request;
     await expect(f.hold.wait({ ...f.input, tool: "access_request" })).rejects.toThrow();
     expect(f.stopHeldRun).toHaveBeenCalledWith(f.input.caller.claims, "device-access");
     expect(f.markToolDelivered).not.toHaveBeenCalled();

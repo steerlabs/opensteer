@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 /**
  * A Home with one real Runner process and the server fixtures it runs: a stdio server (launch)
  * and an HTTP one (start), each with a read, a write whose answer can be lost, and a question.
  */
 import { execFileSync, spawn } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +13,7 @@ import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { integrationBundleEntry } from "@opensteer/shared/test-support/integrationRunnerBuild";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { sql } from "kysely";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { ownChild } from "../../agents/owned-child.test-support.js";
 import {
   enrollmentToken,
@@ -33,7 +35,13 @@ interface PluginFixture {
   pluginFixtureRegistry(
     waiting?: () => void,
     catalogFiles?: readonly { readonly path: string; readonly content: string }[],
-  ): Promise<{ readonly origin: string; readonly address: string; close(): Promise<void> }>;
+    handle?: (request: IncomingMessage, response: ServerResponse) => boolean,
+  ): Promise<{
+    readonly origin: string;
+    readonly address: string;
+    readonly requests: string[];
+    close(): Promise<void>;
+  }>;
 }
 const repository = fileURLToPath(new URL("../../../../../", import.meta.url));
 
@@ -181,7 +189,10 @@ export function fileFixtures(): FixtureOwner & { close(): Promise<void> } {
 /** A Host, one real Runner attached to it, and the HTTP server's source in Agent home. */
 export async function runnerHome(
   test: FixtureOwner,
-  options: Pick<NonNullable<Parameters<typeof startPrivateMachineHost>[1]>, "pluginEngine"> = {},
+  options: Pick<
+    NonNullable<Parameters<typeof startPrivateMachineHost>[1]>,
+    "pluginCatalog" | "pluginEngine"
+  > = {},
 ) {
   const platform = process.platform === "win32" ? "windows" : process.platform;
   const architecture = process.arch === "x64" ? "amd64" : process.arch;
@@ -314,4 +325,24 @@ export async function startRunner(
     .execute();
 
   return { ...device, dataDirectory, close, logs: () => logs };
+}
+
+/** The person lets agents use a plugin on the computer it is on. */
+export async function allowPlugin(
+  { api }: Awaited<ReturnType<typeof runnerHome>>["host"],
+  pluginId: string,
+  deviceId: Awaited<ReturnType<typeof runnerHome>>["device"]["id"],
+) {
+  expect(
+    await api["commands.dispatch"]({
+      type: "access.set",
+      idempotencyKey: randomUUID(),
+      change: {
+        kind: "plugin",
+        pluginId,
+        source: { kind: "device", deviceId },
+        rule: "allow",
+      },
+    }),
+  ).toMatchObject({ ok: true });
 }

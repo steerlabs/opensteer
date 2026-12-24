@@ -19,7 +19,7 @@ export const ComputerAppTeamIdSchema = z.string().regex(/^[A-Z0-9]{10}$/u);
 const DisplayNameSchema = z.string().min(1).max(255);
 
 /**
- * Which app one computer-app connection names.
+ * Which app a choice on a device, a grant or a session names.
  *
  * The bundle identifier is the durable key; the process id and the window are
  * never part of it, so an app that quits and relaunches is still the app the
@@ -229,13 +229,13 @@ export function parseDesktopAppKey(key: string): ParsedDesktopAppKey | null {
 }
 
 /**
- * The key an app is stored under in `integration_connections.computer_app_key`
- * and every other `app_key` column.
+ * The key an app goes by while it is used: in a computer use session, its input
+ * seat and its watchers.
  *
- * For a Mac app it is the lowercased bundle identifier, byte-for-byte the key
- * every existing row, unique index and grant was written with, so no Mac row
- * moves. Windows and Linux apps are stored under their {@link desktopAppKey},
- * whose `windows:` / `linux:` prefix is never a bundle identifier.
+ * For a Mac app it is the lowercased bundle identifier, as macOS resolves it.
+ * Windows and Linux apps go by their {@link desktopAppKey}, whose `windows:` /
+ * `linux:` prefix is never a bundle identifier. What a person chose for an app,
+ * and what a grant gives of it, is kept under `deviceThingKey` instead.
  */
 export function desktopAppStorageKey(identity: DesktopAppIdentity): string {
   const mac = macAppIdentityOf(identity);

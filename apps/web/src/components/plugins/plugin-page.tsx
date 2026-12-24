@@ -1,51 +1,45 @@
-import { PluginRules, PluginBack } from "../access/plugins.js";
-import type { Editor } from "../access/editor.js";
-import { useSearchParams } from "react-router";
+import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { pluginNoPageReason, pluginOffReason } from "@opensteer/shared/appFrame";
+import { PluginRules } from "../access/plugins.js";
+import { accessPath, useAccessSave } from "../access/editor.js";
 import { act, failureWords, readWords } from "../use-action.js";
-import { useId, useState } from "react";
-import { Link, useNavigate } from "react-router";
 import {
   activatePluginVersion,
-  pluginEmptyToolsText,
   configurePluginSchedule,
   pluginAccountDetail,
-  pluginAccessChoices,
-  accountAccessRows,
-  linkedUserAccounts,
-  selectedAccountsNote,
-  allAccountsNote,
-  type AccountChoice,
   pluginAuthorText,
   pluginBackgroundNotice,
   pluginEngineRefusal,
   pluginInputContent,
   pluginInputForm,
-  pluginRequirementIssue,
   pluginScheduleSkipped,
   pluginScheduleText,
   pluginScheduledRunLabel,
-  pluginStatusView,
   pluginWebhookSetupCompletion,
   pluginWebhookSetupForm,
   pluginWebhookStatusText,
   pluginWorkflowRunLabel,
   pluginWorkflowRunLive,
   pluginSkillsReader,
-  pluginToolsReader,
   pluginVersionsReader,
   readPluginWebhookSetup,
   removePlugin,
   removePluginWebhook,
   completePluginWebhookSetup,
   confirmPluginWebhookRemoval,
-  setPluginAccess,
-  setPluginAccountAccess,
   startPluginWorkflow,
   stopPluginWorkflow,
   unlinkPluginAccount,
+  pluginRemoval,
+  pluginVersionView,
+  pluginView,
+  updatePlugin,
   type InstalledPluginView,
+  type PluginNeed,
+  type PluginRequirementTarget,
 } from "@opensteer/client/plugins";
+import { mutationIdempotencyKey } from "@opensteer/client/host";
 import {
   useAppView,
   usePlugin,
@@ -55,26 +49,27 @@ import {
 } from "@opensteer/client/react";
 import { AppFrame, AppLoading, AppLoadFailure, useAppTheme } from "../apps/app-frame.js";
 import { useShell } from "../app-shell.js";
+import { TurnOnButton } from "../devices/device-permissions.js";
 import { CopyBlock } from "../copy-block.js";
-import { Dialog } from "../dialog.js";
+import { ConfirmDialog, Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { PluginIcon } from "../integration-icon.js";
 import { LoadingRows } from "../loading-rows.js";
+import { restoreFocus } from "../restore-focus.js";
 import {
   SectionHeader,
   SettingsError,
   SettingsRow,
-  SettingsSegmented,
   SettingsSwitch,
   formatWhen,
 } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { PluginSharing } from "./plugin-sharing.js";
-import { PluginServer } from "./plugin-server.js";
+import { PluginServer, pluginPlaceId } from "./plugin-server.js";
 import { RenamePlugin } from "./rename-plugin.js";
 import { PluginFormFields } from "./plugin-form-fields.js";
 import { AccountEditButton } from "./plugin-accounts.js";
-import { EngineNotice, pluginAccountsPath, pluginsPath, usePluginEngine } from "./plugins-area.js";
+import { EngineNotice, pluginsPath, usePluginEngine, usePluginView } from "./plugins-area.js";
 import { InlineFailure, Notice } from "../notice.js";
 import { feedbackActions } from "@opensteer/client/feedback";
 
@@ -94,7 +89,7 @@ function usePluginAction() {
   return { pending, error, run };
 }
 
-export function PluginPage({ pluginId, editor }: { readonly pluginId: string; editor?: Editor }) {
+export function PluginPage({ pluginId }: { readonly pluginId: string }) {
   const { hostClient } = useShell();
   const { plugin: data, error, retry } = usePlugin(hostClient, pluginId);
   const scheduled = usePluginScheduleRuns(hostClient, pluginId);
@@ -108,44 +103,13 @@ export function PluginPage({ pluginId, editor }: { readonly pluginId: string; ed
     ) : null;
   const refused = data ? null : pluginEngineRefusal(error);
   const engine = usePluginEngine(refused);
-  const [params] = useSearchParams();
-  const target = editor?.view.plugins.find((p) => p.pluginId === pluginId);
-
   return (
     <div className="plugins-area plugin-page">
       <PluginBack />
-      {editor && target && !data && error ? (
-        <>
-          <SectionHeader title={target.name} />
-          <PluginRules
-            editor={editor}
-            plugin={target}
-            initial={params.get("device") ?? params.get("account")}
-          />
-        </>
-      ) : null}
       <EngineNotice engine={data ? null : engine} />
       <SettingsError message={!refused ? readWords(error) : null} />
       {data ? (
-        <PluginContent
-          access={
-            editor ? (
-              target ? (
-                <PluginRules
-                  editor={editor}
-                  plugin={target}
-                  initial={params.get("device") ?? params.get("account")}
-                />
-              ) : null
-            ) : (
-              <AccessSection data={data} />
-            )
-          }
-          data={data}
-          reload={retry}
-          runs={runs}
-          schedules={schedules}
-        />
+        <PluginContent data={data} reload={retry} runs={runs} schedules={schedules} />
       ) : !error ? (
         <LoadingRows label="Loading plugin" rows={4} />
       ) : null}
@@ -159,10 +123,25 @@ export function PluginPage({ pluginId, editor }: { readonly pluginId: string; ed
   );
 }
 
+/** Back to the list as it was opened: every plugin, or those on one computer. */
+function PluginBack() {
+  const [search] = useSearchParams();
+  const deviceId = search.get("device");
+  return (
+    <Link
+      className="plugins-back"
+      to={deviceId ? accessPath({ page: "plugins", deviceId }) : pluginsPath}
+    >
+      <Icon name="arrow-left" />
+      Plugins
+    </Link>
+  );
+}
+
 type WorkflowRuns = ReturnType<typeof usePluginWorkflowRuns>;
 
+/** What it is, whether it works, what it needs, what agents may do with it, and how it goes. */
 function PluginContent({
-  access,
   data,
   reload,
   runs,
@@ -172,36 +151,60 @@ function PluginContent({
   readonly reload: () => void;
   readonly runs: WorkflowRuns;
   readonly schedules: React.ReactNode;
-  access: React.ReactNode;
 }) {
+  const { hostClient } = useShell();
   const { plugin } = data;
-  const status = pluginStatusView(plugin);
-  const active = data.versions.find((version) => version.active);
+  const [params] = useSearchParams();
+  const view = usePluginView(plugin);
+  const access = useMemo(() => ({ devices: [], plugins: [data.access] }), [data.access]);
+  const editor = useAccessSave(hostClient, access, false, reload)!;
   const [pageOpen, setPageOpen] = useState(false);
+  // What it needs goes once the person did it, and the button they pressed with it: the keyboard
+  // goes on from the next thing it needs, else from the line that says how it is now.
+  const facts = useRef<HTMLParagraphElement>(null);
+  const needed = useRef<HTMLElement>(null);
+  const answered = useRef(false);
+  const goOn = () =>
+    restoreFocus(null, () => needed.current?.querySelector("button") ?? facts.current);
+  const needs = view.needs.map(({ key }) => key).join(" ");
+  useLayoutEffect(() => {
+    if (!answered.current) return;
+    answered.current = false;
+    goOn();
+  }, [needs]);
   return (
     <>
       <div className="settings-add-hero">
-        <PluginIcon iconRef={plugin.iconRef} id={plugin.slug} name={plugin.name} size="lg" />
+        <PluginIcon iconRef={plugin.iconRef} id={view.icon} name={plugin.name} size="lg" />
         <SectionHeader
-          title={plugin.name}
-          lead={[
-            pluginAuthorText(plugin.author),
-            active?.createdAt ? `version from ${formatWhen(active.createdAt)}` : null,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
+          title={view.title}
+          lead={view.description}
           action={<RenamePlugin key={plugin.name} plugin={plugin} reload={reload} />}
         />
       </div>
-      {plugin.status === "not-built" ? (
-        <InlineFailure>
-          This plugin has no working version. Its last build failed, so agents can't use it. Ask
-          your agent to fix it, or roll back to an earlier version below.
-        </InlineFailure>
-      ) : status.tone === "attention" ? (
-        <Notice live tone="caution">
-          Connect an account below before agents can use {plugin.name}.
-        </Notice>
+      <p className="plugin-page__facts" ref={facts} tabIndex={-1}>
+        <span className={`plugins-status plugins-status--${view.state.tone}`} role="status">
+          <span aria-hidden className="plugins-status__dot" />
+          {view.state.label}
+        </span>
+        {view.facts.map((fact) => (
+          <span key={fact}>{fact}</span>
+        ))}
+      </p>
+      {view.note ? (
+        <p className="settings-footnote" role="status">
+          {view.note}
+        </p>
+      ) : null}
+      {view.needs.length ? (
+        <NeedsCard
+          card={needed}
+          data={data}
+          needs={view.needs}
+          onAnswer={() => (answered.current = true)}
+          onClosed={goOn}
+          reload={reload}
+        />
       ) : null}
       {pluginBackgroundNotice(data) ? (
         <Notice live tone="caution">
@@ -241,19 +244,109 @@ function PluginContent({
           onClose={() => setPageOpen(false)}
         />
       ) : null}
-      {access}
+      <SettingsError message={editor.error} />
+      <PluginRules
+        editor={editor}
+        initial={params.get("device") ?? params.get("account")}
+        plugin={editor.view.plugins[0]!}
+      />
       <AccountsSection data={data} reload={reload} />
-      <ToolsSection data={data} />
+      {plugin.server ? (
+        <PluginServer plugin={plugin} server={plugin.server} reload={reload} />
+      ) : null}
       {schedules}
       {data.workflows?.length || runs.visible.length || runs.error ? (
         <WorkflowsSection data={data} runs={runs} />
       ) : null}
       {data.webhooks.length ? <WebhooksSection data={data} reload={reload} /> : null}
-      {data.server ? <PluginServer plugin={plugin} server={data.server} reload={reload} /> : null}
       {data.share || data.hosted ? <PluginSharing data={data} reload={reload} /> : null}
+      <SkillsSection data={data} />
       <VersionsSection data={data} reload={reload} />
       <RemoveSection data={data} />
     </>
+  );
+}
+
+/** What only the person can do for it, each with the one button that does it. */
+function NeedsCard({
+  card,
+  data,
+  needs,
+  onAnswer,
+  onClosed,
+  reload,
+}: {
+  readonly card: React.Ref<HTMLElement>;
+  readonly data: InstalledPluginView;
+  readonly needs: readonly PluginNeed[];
+  /** Something in it, or in what it opened, was pressed. */
+  readonly onAnswer: () => void;
+  /** The window it opened to connect an account went. */
+  readonly onClosed: () => void;
+  readonly reload: () => void;
+}) {
+  const { hostClient, openPluginConnect } = useShell();
+  const action = usePluginAction();
+  const connect = (target: PluginRequirementTarget) =>
+    openPluginConnect({ target, onChanged: reload, onClosed });
+  const pluginId = data.plugin.id;
+  const button = ({ action: need, key }: PluginNeed) => {
+    if (!need) return null;
+    if (need.kind === "permissions")
+      return (
+        <TurnOnButton
+          className="btn btn--small btn--primary"
+          name={data.plugin.name}
+          permissions={need.permissions}
+          plugin={need.app.bundleId}
+        />
+      );
+    return (
+      <button
+        aria-disabled={action.pending !== null}
+        className="btn btn--small btn--primary"
+        onClick={() => {
+          if (action.pending !== null) return;
+          if (need.kind === "account") connect(need.target);
+          else if (need.kind === "computer") document.getElementById(pluginPlaceId)?.focus();
+          else if (need.kind === "update")
+            action.run(key, async () => {
+              const signIn = await updatePlugin(hostClient, pluginId);
+              reload();
+              if (signIn) connect(signIn);
+            });
+          else
+            action.run(key, () =>
+              hostClient
+                .dispatch({
+                  type: "plugins.server.start",
+                  idempotencyKey: mutationIdempotencyKey(`${key}:${pluginId}`),
+                  pluginId,
+                  deviceId: need.deviceId,
+                })
+                .then(reload),
+            );
+        }}
+        type="button"
+      >
+        {need.kind === "update" && action.pending === key ? "Updating…" : need.label}
+      </button>
+    );
+  };
+  return (
+    <section aria-label="What it needs" className="settings-group" onClick={onAnswer} ref={card}>
+      <div className="card plugin-page__needs">
+        {needs.map((need) => (
+          <SettingsRow
+            action={button(need)}
+            detail={need.detail ?? undefined}
+            key={need.key}
+            title={need.title}
+          />
+        ))}
+      </div>
+      <SettingsError message={action.error} />
+    </section>
   );
 }
 
@@ -300,82 +393,6 @@ export function PluginPageView({
   );
 }
 
-function AccessSection({ data }: { readonly data: InstalledPluginView }) {
-  const { hostClient } = useShell();
-  const action = usePluginAction();
-  const [chosen, setChosen] = useState(data.plugin.access);
-  const current = action.pending ? chosen : data.plugin.access;
-  const choice = pluginAccessChoices.find(({ value }) => value === current)!;
-  const selected = data.plugin.accountAccess;
-  const accounts = accountAccessRows(linkedUserAccounts(data), selected);
-  const saveAccounts = (next: NonNullable<typeof selected> | null) =>
-    action.run("accounts", () => setPluginAccountAccess(hostClient, data, next));
-  return (
-    <section className="settings-group">
-      <h2 className="settings-group__title">Agent access</h2>
-      <div className="card plugin-page__access">
-        <SettingsSegmented
-          disabled={action.pending !== null}
-          label="Agent access"
-          onChange={(access) => {
-            setChosen(access);
-            action.run("access", () => setPluginAccess(hostClient, data.plugin.id, access));
-          }}
-          options={pluginAccessChoices}
-          value={current}
-        />
-        <p className="settings-footnote">{choice.detail}</p>
-        {current === "all" &&
-        hostClient.pluginAccountAccessAvailable?.() &&
-        (accounts.length > 0 || selected) ? (
-          <>
-            <p className="settings-footnote">{selected ? selectedAccountsNote : allAccountsNote}</p>
-            {accounts.map((row) => (
-              <SettingsRow
-                key={row.id}
-                title={row.label}
-                action={
-                  <select
-                    className="agent-grant__level"
-                    aria-label={`Agent access to ${row.label}`}
-                    value={row.value}
-                    disabled={action.pending !== null}
-                    onChange={(e) =>
-                      saveAccounts(row.change(e.currentTarget.value as AccountChoice))
-                    }
-                  >
-                    {row.choices.map((c) => (
-                      <option key={c.value} value={c.value}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                }
-              />
-            ))}
-            {selected ? (
-              <button
-                type="button"
-                className="btn btn--small"
-                disabled={action.pending !== null}
-                onClick={() => saveAccounts(null)}
-              >
-                Allow all current and future accounts
-              </button>
-            ) : null}
-          </>
-        ) : null}
-        {current === "all" && data.requirements.some((r) => r.scope === "app") ? (
-          <p className="settings-footnote">
-            Accounts used by the plugin itself are shared with anyone who can run it.
-          </p>
-        ) : null}
-        <SettingsError message={action.error} />
-      </div>
-    </section>
-  );
-}
-
 function AccountsSection({
   data,
   reload,
@@ -385,79 +402,85 @@ function AccountsSection({
 }) {
   const { hostClient, openPluginConnect } = useShell();
   const action = usePluginAction();
-  if (!data.requirements.length) return null;
+  // One the plugin can't work without is what it needs, said above.
+  const shown = data.requirements.filter(
+    ({ links, readiness }) => links.length > 0 || readiness === "usable",
+  );
+  if (!shown.length) return null;
   return (
     <section className="settings-group">
       <h2 className="settings-group__title">Connected accounts</h2>
       <div className="card">
-        {data.requirements.map((requirement) => {
+        {shown.map((requirement) => {
           const target = {
             pluginId: data.plugin.id,
             requirement: requirement.name,
             scope: requirement.scope,
           };
-          const issue = pluginRequirementIssue(requirement);
+          const many = requirement.cardinality === "many";
           const connect = () => openPluginConnect({ target, onChanged: reload });
           return (
-            <div className="plugin-requirement" key={`${requirement.scope}:${requirement.name}`}>
-              <SettingsRow
-                title={requirement.providerName}
-                detail={
-                  issue ??
-                  (requirement.cardinality === "many" ? "Any number of accounts" : "One account")
-                }
-                action={
-                  requirement.links.length === 0 || requirement.cardinality === "many" || issue ? (
-                    <button
-                      className={`btn btn--small${issue ? " btn--primary" : ""}`}
-                      disabled={!requirement.consent}
-                      onClick={connect}
-                      type="button"
-                    >
-                      {requirement.links.length ? (issue ? "Review" : "Add") : "Connect"}
-                    </button>
-                  ) : (
-                    <button className="btn btn--small" onClick={connect} type="button">
-                      Change
-                    </button>
-                  )
-                }
-              />
-              {requirement.links.map((link) => (
+            <Fragment key={`${requirement.scope}:${requirement.name}`}>
+              {requirement.links.map(({ account }) => (
                 <SettingsRow
-                  className="plugin-requirement__link"
-                  key={link.account.id}
-                  title={link.account.label}
-                  detail={
-                    link.current
-                      ? pluginAccountDetail(link.account) || "Linked"
-                      : "Needs review: the plugin changed what it asks for"
-                  }
+                  // Changed to another account it is the same row, so Change keeps the keyboard.
+                  key={many ? account.id : "account"}
+                  title={account.label}
+                  detail={[requirement.providerName, pluginAccountDetail(account)]
+                    .filter(Boolean)
+                    .join(" · ")}
                   action={
-                    <span className="card__row-actions">
+                    <>
                       <AccountEditButton
-                        account={link.account}
+                        account={account}
                         onSaved={reload}
                         disabled={action.pending !== null}
                       />
+                      {many ? null : (
+                        <button
+                          aria-label={`Change ${account.label}`}
+                          className="btn btn--small btn--ghost"
+                          onClick={connect}
+                          type="button"
+                        >
+                          Change
+                        </button>
+                      )}
                       <button
-                        aria-label={`Unlink ${link.account.label}`}
+                        aria-label={`Unlink ${account.label}`}
                         className="btn btn--small btn--ghost"
                         disabled={action.pending !== null}
                         onClick={() =>
-                          action.run(`unlink:${link.account.id}`, () =>
-                            unlinkPluginAccount(hostClient, target, link.account.id),
+                          action.run(`unlink:${account.id}`, () =>
+                            unlinkPluginAccount(hostClient, target, account.id),
                           )
                         }
                         type="button"
                       >
-                        {action.pending === `unlink:${link.account.id}` ? "Unlinking…" : "Unlink"}
+                        {action.pending === `unlink:${account.id}` ? "Unlinking…" : "Unlink"}
                       </button>
-                    </span>
+                    </>
                   }
                 />
               ))}
-            </div>
+              {many ? (
+                <button
+                  className="card__row plugins-link-row"
+                  disabled={!requirement.consent}
+                  onClick={connect}
+                  type="button"
+                >
+                  <span className="card__row-body">
+                    <span className="card__row-title">
+                      {requirement.links.length
+                        ? `Add another ${requirement.providerName} account`
+                        : `Connect ${requirement.providerName}`}
+                    </span>
+                  </span>
+                  <Icon name="plus" />
+                </button>
+              ) : null}
+            </Fragment>
           );
         })}
       </div>
@@ -521,18 +544,9 @@ function SectionPages({
   );
 }
 
-function ToolsSection({ data }: { readonly data: InstalledPluginView }) {
-  const emptyText = pluginEmptyToolsText(data);
+function SkillsSection({ data }: { readonly data: InstalledPluginView }) {
   const { hostClient } = useShell();
-  const id = data.plugin.id;
-  const version = data.plugin.activeVersion;
-  const tools = usePluginSection(
-    data.tools ?? [],
-    data.toolCount,
-    pluginToolsReader(hostClient, id),
-    `tools:${id}:${version}`,
-    hostClient,
-  );
+  const { id, version } = data.plugin;
   const skills = usePluginSection(
     data.skills ?? [],
     data.skillCount,
@@ -540,55 +554,21 @@ function ToolsSection({ data }: { readonly data: InstalledPluginView }) {
     `skills:${id}:${version}`,
     hostClient,
   );
+  if (!data.skills?.length) return null;
   return (
-    <>
-      <section className="settings-group">
-        <h2 className="settings-group__title">
-          Tools
-          {data.toolCount ? <span className="plugin-page__count">{data.toolCount}</span> : null}
-        </h2>
-        {emptyText ? (
-          <p className="settings-footnote">{emptyText}</p>
-        ) : (
-          <div className="card">
-            {tools.items.map((tool) => (
-              <SettingsRow
-                key={tool.name}
-                title={<code className="plugin-page__tool">{tool.name}</code>}
-                detail={tool.description || undefined}
-                action={
-                  tool.readOnly ? (
-                    <span className="chip">Reads</span>
-                  ) : (
-                    <span className="chip chip--warn">Writes</span>
-                  )
-                }
-              />
-            ))}
-            <SectionPages label={`Show all ${data.toolCount} tools`} noun="tools" section={tools} />
-          </div>
-        )}
-      </section>
-      {data.skills?.length ? (
-        <section className="settings-group">
-          <h2 className="settings-group__title">Skills</h2>
-          <div className="card">
-            {skills.items.map((skill) => (
-              <SettingsRow
-                key={skill.name}
-                title={skill.name}
-                detail={skill.description || undefined}
-              />
-            ))}
-            <SectionPages
-              label={`Show all ${data.skillCount} skills`}
-              noun="skills"
-              section={skills}
-            />
-          </div>
-        </section>
-      ) : null}
-    </>
+    <section className="settings-group">
+      <h2 className="settings-group__title">Skills</h2>
+      <div className="card">
+        {skills.items.map((skill) => (
+          <SettingsRow
+            key={skill.name}
+            title={skill.name}
+            detail={skill.description || undefined}
+          />
+        ))}
+        <SectionPages label={`Show all ${data.skillCount} skills`} noun="skills" section={skills} />
+      </div>
+    </section>
   );
 }
 
@@ -739,7 +719,7 @@ function WorkflowsSection({
       <h2 className="settings-group__title">Workflows</h2>
       {data.workflows === null ? (
         <p className="settings-footnote">
-          {data.plugin.status === "ready"
+          {pluginView(data.plugin).needs.every(({ blocks }) => !blocks)
             ? "This version's workflows couldn't be read, so none can be started. Runs already under way are below."
             : "Workflows can be started once its accounts are connected and a version builds. Runs already under way are below."}
         </p>
@@ -1123,46 +1103,74 @@ function VersionsSection({
 }) {
   const { hostClient } = useShell();
   const action = usePluginAction();
-  const [confirming, setConfirming] = useState<number | null>(null);
+  const [confirming, setConfirming] = useState<{
+    readonly version: number;
+    readonly label: string;
+    readonly text: string;
+  } | null>(null);
   const versions = usePluginSection(
     data.versions,
     data.versionCount,
     pluginVersionsReader(hostClient, data.plugin.id),
-    `versions:${data.plugin.id}:${data.plugin.version}`,
+    `versions:${data.plugin.id}:${data.plugin.version}:${data.versionCount}`,
     hostClient,
   );
   const titleId = useId();
-  if (!data.versions.length) return null;
+  // The button that chose a version goes from its row once it is chosen, and the keyboard with it.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const chose = useRef(false);
+  const standing = `${data.plugin.version}:${data.plugin.chosenVersion}`;
+  useLayoutEffect(() => {
+    if (!chose.current) return;
+    chose.current = false;
+    restoreFocus(null, () => heading.current);
+  }, [standing]);
+  // One version is no choice: the plugin says where it came from at the top.
+  if (data.versionCount < 2) return null;
+  const activate = (version: number, done: () => void) =>
+    action.run("activate", () =>
+      activatePluginVersion(hostClient, data.plugin.id, version).then(() => {
+        done();
+        reload();
+      }),
+    );
   return (
     <section className="settings-group">
-      <h2 className="settings-group__title">Versions</h2>
+      <h2 className="settings-group__title" ref={heading} tabIndex={-1}>
+        Versions
+      </h2>
       <div className="card">
-        {versions.items.map((version) => (
-          <SettingsRow
-            key={version.version}
-            title={`Version ${version.version}`}
-            detail={[
-              pluginAuthorText(version.author),
-              version.createdAt ? formatWhen(version.createdAt) : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            action={
-              version.active ? (
-                <span className="chip chip--ok">In use</span>
-              ) : (
-                <button
-                  className="btn btn--small"
-                  disabled={action.pending !== null}
-                  onClick={() => setConfirming(version.version)}
-                  type="button"
-                >
-                  Use this version
-                </button>
-              )
-            }
-          />
-        ))}
+        {versions.items.map(({ active, author, createdAt, version }) => {
+          const { choice, note } = pluginVersionView(data.plugin, { active, version });
+          return (
+            <SettingsRow
+              key={version}
+              title={`Version ${version}`}
+              detail={[pluginAuthorText(author), createdAt ? formatWhen(createdAt) : null, note]
+                .filter(Boolean)
+                .join(" · ")}
+              action={
+                <>
+                  {active ? <span className="chip chip--ok">In use</span> : null}
+                  {choice ? (
+                    <button
+                      className="btn btn--small"
+                      disabled={action.pending !== null}
+                      onClick={() =>
+                        choice.confirm
+                          ? setConfirming({ version, label: choice.label, text: choice.confirm })
+                          : activate(version, () => restoreFocus(null, () => heading.current))
+                      }
+                      type="button"
+                    >
+                      {choice.label}
+                    </button>
+                  ) : null}
+                </>
+              }
+            />
+          );
+        })}
         <SectionPages
           label={`Show all ${data.versionCount} versions`}
           noun="versions"
@@ -1176,7 +1184,7 @@ function VersionsSection({
           labelledBy={titleId}
           narrow
           onClose={() => setConfirming(null)}
-          title={<span id={titleId}>Use this version?</span>}
+          title={<span id={titleId}>{confirming.label}?</span>}
           footer={
             <>
               <button className="btn btn--ghost" onClick={() => setConfirming(null)} type="button">
@@ -1185,24 +1193,18 @@ function VersionsSection({
               <button
                 className="btn btn--primary"
                 disabled={action.pending !== null}
-                onClick={() =>
-                  action.run("activate", () =>
-                    activatePluginVersion(hostClient, data.plugin.id, confirming).then(() => {
-                      setConfirming(null);
-                      reload();
-                    }),
-                  )
-                }
+                onClick={() => {
+                  chose.current = true;
+                  activate(confirming.version, () => setConfirming(null));
+                }}
                 type="button"
               >
-                {action.pending ? "Switching…" : "Use this version"}
+                {action.pending ? "Switching…" : confirming.label}
               </button>
             </>
           }
         >
-          <p>
-            {data.plugin.name} will run version {confirming} using its existing data.
-          </p>
+          <p>{confirming.text}</p>
         </Dialog>
       ) : null}
     </section>
@@ -1214,61 +1216,27 @@ function RemoveSection({ data }: { readonly data: InstalledPluginView }) {
   const navigate = useNavigate();
   const action = usePluginAction();
   const [confirming, setConfirming] = useState(false);
-  const titleId = useId();
+  const removal = pluginRemoval(data);
   return (
-    <section className="settings-group">
-      <div className="card">
-        <SettingsRow
-          title={`Remove ${data.plugin.name}`}
-          detail={
-            <>
-              Agents lose its tools. Connected accounts stay saved;{" "}
-              <Link to={pluginAccountsPath}>remove them in Connected accounts</Link>.
-            </>
-          }
-          action={
-            <button
-              className="btn btn--small btn--danger"
-              onClick={() => setConfirming(true)}
-              type="button"
-            >
-              Remove
-            </button>
-          }
-        />
-      </div>
+    <section aria-label="Remove" className="device-remove">
+      <button className="btn btn--danger" onClick={() => setConfirming(true)} type="button">
+        {removal.label}
+      </button>
       {confirming ? (
-        <Dialog
-          labelledBy={titleId}
-          narrow
+        <ConfirmDialog
+          busy={action.pending ? "Removing…" : null}
+          confirm={removal.confirm}
+          lines={removal.lines}
           onClose={() => setConfirming(false)}
-          title={<span id={titleId}>Remove {data.plugin.name}?</span>}
-          footer={
-            <>
-              <button className="btn btn--ghost" onClick={() => setConfirming(false)} type="button">
-                Cancel
-              </button>
-              <button
-                className="btn btn--danger"
-                disabled={action.pending !== null}
-                onClick={() =>
-                  action.run("remove", () =>
-                    removePlugin(hostClient, data.plugin.id).then(() => navigate(pluginsPath)),
-                  )
-                }
-                type="button"
-              >
-                {action.pending ? "Removing…" : "Remove"}
-              </button>
-            </>
+          onConfirm={() =>
+            action.run("remove", () =>
+              removePlugin(hostClient, data.plugin.id).then(() => navigate(pluginsPath)),
+            )
           }
+          title={removal.title}
         >
-          <p>
-            This removes the plugin and its version history.
-            {data.hosted ? " Its cloud copy and share links are also removed." : null}
-          </p>
           <SettingsError message={action.error} />
-        </Dialog>
+        </ConfirmDialog>
       ) : null}
     </section>
   );

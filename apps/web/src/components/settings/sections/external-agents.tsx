@@ -1,10 +1,4 @@
-import { useAccessRead } from "../../access/editor.js";
-import {
-  accessCopy as words,
-  agentAccessView,
-  draftFromGrant,
-  connectionGrant,
-} from "@opensteer/client/access";
+import { accessCopy as words } from "@opensteer/client/access";
 import { requestOrigin } from "@opensteer/core";
 import { useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router";
@@ -48,6 +42,8 @@ import {
 import { AgentRowContent, AgentRowState, type AgentRowLineTone } from "../../agent-row.js";
 import { ConnectAgentDialog, ConnectHero, ReachStrip } from "./connect-agent-dialog.js";
 import { ConnectedAgentPage } from "./connected-agent-page.js";
+import { agentViewPath } from "../../workspace/navigation.js";
+import { useOptionalWorkspace } from "../../workspace/workspace-context.js";
 
 const notReading = { status: null, error: null } as const;
 /** `?connect=<agent>` opens Connect an agent, preset to that agent; `any` opens it plain. */
@@ -242,16 +238,6 @@ function ConnectedAgentsList({
     profiles: shell.snapshot.browserProfiles,
     devices: grantDevices(shell.snapshot.machines),
   };
-  const access = useAccessRead(client);
-  function accessLine(id: string) {
-    const c = agents.connections?.find((item) => item.id === id);
-    if (!c || !access.data) return null;
-    const page = agentAccessView(access.data, draftFromGrant(connectionGrant(c)), c.accessMode, {
-      profiles: [],
-      apps: [],
-    });
-    return page.summary + " · " + page.mode.detail;
-  }
   const list = connectedAgentsView(agents.connections ?? [], names, agents.revoked);
   // The roster leaves chats out: they keep their own line, in the same list.
   const chats = list.connected.filter((row) => row.connection.bridge);
@@ -265,7 +251,7 @@ function ConnectedAgentsList({
     <>
       <SectionHeader
         title={agentWords("agents.settings.label")}
-        lead={client.accessRulesAvailable?.() ? (empty ? words.noAgents : words.agentsNote) : null}
+        lead={empty ? words.noAgents : words.agentsNote}
         action={
           agents.connections !== null && !empty ? (
             <button
@@ -330,7 +316,6 @@ function ConnectedAgentsList({
               {(roster ?? []).map((line) => (
                 <RosterRow
                   key={line.connectionId}
-                  access={accessLine(line.connectionId)}
                   line={line}
                   uses={
                     list.connected.find(({ id }) => id === line.connectionId)?.lineParts ?? null
@@ -413,26 +398,33 @@ export function rosterLineShape(
 }
 
 /**
- * A connected agent in the person's own list: the row the Agents door draws, opening its page.
+ * A connected agent in the person's own list: the row the Agents door draws, opening its page, or
+ * what it asks while it asks something.
  * One that has done nothing this app knows of says what it can use instead.
  */
 function RosterRow({
-  access,
   line,
   uses,
 }: {
   readonly line: ConnectedAgentRosterLine;
-  readonly access: string | null;
   readonly uses: ConnectedAgentRow["lineParts"] | null;
 }) {
   const now = useMinuteClock(line.state === "quiet" || line.state === "failed");
   const shape = rosterLineShape(line, { lastStep: true });
+  const workspace = useOptionalWorkspace();
+  // What it asks is answered in its view, which opens beneath Settings and keeps its place.
+  const asks = line.state === "asking" ? agentViewPath(line.connectionId) : null;
   return (
     <li>
       <Link
         className="card__row connected-agents__row agent-row"
         data-connection-id={line.connectionId}
-        to={line.connectionId}
+        onClick={(event) => {
+          if (!asks || !workspace) return;
+          event.preventDefault();
+          workspace.nav.openConversation(asks);
+        }}
+        to={asks ?? line.connectionId}
       >
         <AgentRowContent
           distinction={line.distinction}
@@ -446,20 +438,9 @@ function RosterRow({
             </>
           }
           identity={line.agent}
-          line={
-            shape.line ??
-            (access
-              ? { parts: [access], tone: "quiet" }
-              : uses
-                ? { parts: uses, tone: "quiet" }
-                : null)
-          }
+          line={shape.line ?? (uses ? { parts: uses, tone: "quiet" } : null)}
           nameParts={line.nameParts}
-          placeParts={
-            access && shape.line
-              ? [...shape.placeParts, ...(shape.placeParts.length ? [" · "] : []), access]
-              : shape.placeParts
-          }
+          placeParts={shape.placeParts}
           working={line.state === "working"}
         />
       </Link>

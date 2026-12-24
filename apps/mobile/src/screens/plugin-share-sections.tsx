@@ -20,8 +20,8 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
 import { usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
 
-type SharedPlugin = Pick<InstalledPluginView, "share" | "hosted" | "server"> & {
-  readonly plugin: Pick<InstalledPluginView["plugin"], "id" | "name" | "version">;
+type SharedPlugin = Pick<InstalledPluginView, "share" | "hosted"> & {
+  readonly plugin: Pick<InstalledPluginView["plugin"], "id" | "name" | "version" | "server">;
 };
 
 /**
@@ -132,7 +132,7 @@ export function usePluginShareSections(input: {
     });
   }
   if (hosted && input.cloud !== false) {
-    const server = hosted.kind ? hosted.kind === "server" : plugin.server?.kind === "start";
+    const server = hosted.kind ? hosted.kind === "server" : plugin.plugin.server?.kind === "start";
     const archived = hosted.status === "archived";
     const current = hosted.releases?.current;
     const rows: NativeSettingsRow[] = [];

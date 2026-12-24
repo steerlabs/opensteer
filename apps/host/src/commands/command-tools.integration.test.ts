@@ -43,6 +43,7 @@ import { registeredHostRoutes } from "../server.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { injectRpcRequest, testRpcData } from "../server/test-host-api-request.js";
 import { seedDeviceApproval } from "../mcp/device-approvals.test-support.js";
+import { macAppTarget } from "../mcp/device-things.test-support.js";
 import { commandHome } from "./command-home.test-support.js";
 
 it("keeps unsupported commands out of discovery and refuses them before parsing", async () => {
@@ -62,7 +63,7 @@ it("keeps unsupported commands out of discovery and refuses them before parsing"
       };
       expect(await list("devices")).toEqual([
         "access.set",
-        "machine.access.update",
+        "machine.keepAwake.set",
         "machine.rename",
         "machine.revoke",
         "machine.access.session.stop",
@@ -71,6 +72,7 @@ it("keeps unsupported commands out of discovery and refuses them before parsing"
         "phone.screen.attach",
         "phone.screen.detach",
         "runner.enrollment.retire",
+        "computer.session.stop",
       ]);
       expect(await list("browser")).toEqual([
         "browser.session.start",
@@ -697,7 +699,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       "settings",
       "connections",
       "devices",
-      "device-apps",
+      "access",
       "chats",
       "engines",
       "requests",
@@ -706,26 +708,6 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       const read = await call(full, "opensteer_state", { area });
       expect(read.isError, `${area}: ${JSON.stringify(read.content)}`).not.toBe(true);
       expect(read.structuredContent).toMatchObject({ area });
-      if (area === "device-apps") {
-        expect(read.structuredContent).toMatchObject({
-          view: {
-            installations: expect.any(Array),
-            connections: expect.any(Array),
-            setupRequests: expect.any(Array),
-            grants: expect.any(Array),
-            placements: expect.any(Array),
-          },
-        });
-        const setting = await call(full, "opensteer_commands", {
-          type: "settings.plugin.enabled.set",
-        });
-        expect(setting.structuredContent).toMatchObject({
-          sources: {
-            expectedRevision: "opensteer_state device-apps → placements[].revision",
-            target: "opensteer_state device-apps → placements[].target",
-          },
-        });
-      }
     }
     // A selected grant sees the devices of the apps it holds, and no other.
     const devicesSeen = async (client: Client) =>
@@ -736,53 +718,36 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       ).machines.map(({ id }) => id);
     const everyDevice = await devicesSeen(full);
     expect(everyDevice.length).toBeGreaterThan(0);
-    // The devices of what the one rule lends the grant now: an approval held shows its device;
-    // one blocked, one removed and made again as a new row, and one never made show none, byte
-    // for byte alike.
+    // The devices of what the grant is lent now: an app the person allows shows its device, and so
+    // does one they never chose, which follows the device; one they refuse and one on no device
+    // show none, byte for byte alike.
     const mac = everyDevice[0]!;
-    const [heldApp, blockedApp, staleApp, renewedApp] = [0, 1, 2, 3].map(
-      () => `con_${randomUUID()}`,
-    );
-    const approve = (
-      id: string,
-      name: string,
-      bundleId: string,
-      more: { status?: "revoked"; blockedAt?: Date } = {},
-    ) =>
+    const approve = (name: string, bundleId: string, rule: "allow" | "refuse") =>
       seedDeviceApproval(host.store.database, {
-        id,
+        id: randomUUID(),
         ownerUserId: host.ownerId,
         deviceId: mac,
         name,
         app: { bundleId, displayName: name },
-        ...more,
+        blockedAt: rule === "refuse" ? new Date() : null,
       });
-    await approve(heldApp!, "Notes", "com.apple.Notes");
-    await approve(blockedApp!, "Mail", "com.apple.mail", { blockedAt: new Date() });
-    await approve(staleApp!, "Safari", "com.apple.Safari", { status: "revoked" });
-    await approve(renewedApp!, "Safari", "com.apple.Safari");
-    const devicesState = async (approvalId: string, bundleId: string) => {
+    await approve("Notes", "com.apple.Notes", "allow");
+    await approve("Mail", "com.apple.mail", "refuse");
+    const devicesState = async (bundleId: string, deviceId = mac) => {
       const holder = await connect({
         scope: "selected",
         tasks: false,
-        resources: [
-          {
-            kind: "computer-app",
-            approvalId,
-            deviceId: mac,
-            app: { kind: "mac-app", bundleId, teamId: null },
-          },
-        ],
-      } as unknown as AgentGrant);
+        resources: [{ ...macAppTarget(deviceId, bundleId), access: "read-write" }],
+      });
       return JSON.stringify(
         (await call(holder.client, "opensteer_state", { area: "devices" })).structuredContent,
       );
     };
-    expect(await devicesState(heldApp!, "com.apple.Notes")).toContain(mac);
-    const never = await devicesState(`con_${randomUUID()}`, "com.apple.mail");
+    expect(await devicesState("com.apple.Notes")).toContain(mac);
+    const never = await devicesState("com.apple.mail", createId("device"));
     expect(never).not.toContain(mac);
-    expect(await devicesState(blockedApp!, "com.apple.mail")).toBe(never);
-    expect(await devicesState(staleApp!, "com.apple.Safari")).toBe(never);
+    expect(await devicesState("com.apple.mail")).toBe(never);
+    expect(await devicesState("com.apple.Safari")).toContain(mac);
     // Engine accounts as the person's own snapshot reads them, with the work location their
     // commands name, and none of the source fields the person typed (ruling 3).
     const engines = await call(full, "opensteer_state", { area: "engines" });
@@ -998,7 +963,6 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       "sessions",
       "browser-sources",
       "remote-access",
-      "device-apps",
     ])
       // Area names are public: the refusal names the connection's own limit, not a missing item.
       expect(
@@ -1520,7 +1484,14 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     // a plain GET of the same session shows.
     const readTask = await task("Read only", "full-access");
     const reads: readonly (readonly [string, Record<string, unknown>])[] = [
-      ["asset.urls", { assets: [{ path: "/tmp/opensteer-read-only.png", variant: "preview" }] }],
+      [
+        "asset.urls",
+        {
+          assets: [
+            { source: { kind: "path", path: "/tmp/opensteer-read-only.png" }, variant: "preview" },
+          ],
+        },
+      ],
       ["attention.get", {}],
       ["browser.password-sign-in.get", { requestId: `req_${randomUUID()}` }],
       ["browser.sources.inspect", { url: "https://example.com" }],
@@ -1532,11 +1503,10 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
           app: { bundleId: "com.apple.notes", displayName: "Notes", teamId: null },
         },
       ],
+      ["computer.apps.installed", { runnerId: machine.runnerId }],
       ["file.open", { threadId: readTask, source: { kind: "path", path: "/tmp/none.txt" } }],
       ["file.search", { place: { threadId: readTask }, query: "notes" }],
       ["harness.modelServers.discover", { environmentId: machine.environmentId }],
-      ["integration.computer.apps.installed", { runnerId: machine.runnerId }],
-      ["integration.computer.setup.review", { setupRequestId: randomUUID() }],
       ["needsYou.get", {}],
       ["references.resolve", { ids: [readTask] }],
       ["thread.browserUsage.get", { threadId: readTask, runIds: [] }],
@@ -2018,6 +1988,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
   [
+    "POST /v1/rpc/computer.apps.installed",
+    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
+  ],
+  [
     "POST /v1/rpc/file.open",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
@@ -2027,14 +2001,6 @@ const doorRoutes = new Map<string, DoorRoute>([
   ],
   [
     "POST /v1/rpc/harness.modelServers.discover",
-    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
-  ],
-  [
-    "POST /v1/rpc/integration.computer.apps.installed",
-    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
-  ],
-  [
-    "POST /v1/rpc/integration.computer.setup.review",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
   [
@@ -2130,9 +2096,9 @@ it.each(["everything", "selected"] as const)(
     );
     const host = await startPrivateMachineHost(database.url, {
       logger: false,
+      pluginCatalog: { url: `${registry.origin}/catalog` },
       pluginEngine: {
         npmRegistry: registry.origin,
-        catalogUrl: `${registry.origin}/catalog`,
         selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
       },
     });
@@ -2228,7 +2194,7 @@ it.each(["everything", "selected"] as const)(
         presentation: {
           title: expect.stringMatching(/^Did not happen/u),
           detail: expect.stringContaining(
-            `You approved this, but the plugin did not build: ${message}`,
+            `You allowed this, but the plugin did not build: ${message}`,
           ),
         },
       });

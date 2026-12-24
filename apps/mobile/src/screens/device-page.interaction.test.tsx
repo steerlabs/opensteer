@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, type ReactElement, type ReactNode } from "react";
+import { act, useState, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -14,9 +14,10 @@ import { MockHostClient } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
-import { RunnerIdSchema } from "@opensteer/core";
+import { RunnerIdSchema, type DevicePermissionsMap } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
+import { homeOff } from "./home-off.test-support.js";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 
 /*
@@ -24,14 +25,17 @@ import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settin
  * - a device shows something twice — two statuses, two Removes, two Stops or Opens — because
  *   two pages that each had it were joined;
  * - what is using the device now is buried under its settings, or Remove is not last;
- * - a kind of device loses one of its parts: its apps and approvals, an
- *   iPhone's data apps, Terminal and folders, a phone's screen;
+ * - a kind of device loses one of its parts: what agents may use on it, a phone's own features,
+ *   its screen;
+ * - iOS is asked from anywhere but the phone itself, or keeps something off and nobody is told;
  * - a session's task or a phone's screen is presented over the page rather than pushed.
  */
 
 const state = vi.hoisted(() => ({
   host: null as HostClient | null,
   page: null as NativeSettingsPageProps | null,
+  /** The gate stands in the page's place. */
+  gate: false,
   home: null as {
     kind: import("@opensteer/client/computers").HomeKindFact;
     computer: import("@opensteer/control-plane-protocol").CloudComputerView | null;
@@ -44,10 +48,15 @@ const state = vi.hoisted(() => ({
   focused: true,
   openThread: vi.fn(),
   openOwner: vi.fn(),
+  settings: vi.fn(async () => undefined),
+  asked: vi.fn(async () => undefined),
+  chosen: vi.fn(async () => undefined),
+  permissions: {} as DevicePermissionsMap,
+  issue: null as string | null,
 }));
 vi.mock("react-native", () => ({
   Alert: { alert: state.alert },
-  Linking: {},
+  Linking: { openSettings: state.settings },
   Platform: { OS: "android" },
   StyleSheet: { create: <T,>(styles: T) => styles },
   View: ({ children }: { children?: ReactNode }) => <>{children}</>,
@@ -64,7 +73,10 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => state.host,
-  DeploymentGate: () => null,
+  DeploymentGate: () => {
+    state.gate = true;
+    return null;
+  },
 }));
 vi.mock("../ui/mobile-client-context.js", () => {
   const snapshot = () => ({ rows: [{ deploymentId: "dep_fixture", name: "Alex's Mac" }] });
@@ -81,15 +93,14 @@ vi.mock("../computers/home-kind.js", () => ({
   usePhoneHome: () => state.home ?? { kind: { kind: "mac", from: "exposure" }, computer: null },
 }));
 vi.mock("../iphone-apps/context.js", () => ({
-  useIphoneApps: () => ({}),
+  useIphoneApps: () => ({ requestPermission: state.asked, chooseShared: state.chosen }),
   useIphoneAppsState: () => ({
-    changes: {},
-    queued: [],
     snapshot: {
       connection: "online",
       enrollment: state.enrollment,
-      issue: null,
+      issue: state.issue,
       issueMessage: null,
+      permissions: state.permissions,
     },
   }),
 }));
@@ -108,20 +119,14 @@ vi.mock("./open-task.js", () => ({
     openNewTask: async () => undefined,
   }),
 }));
-// The React Native blocks a native section holds, named by the page's own words for them.
-vi.mock("../computers/computer-use-block.js", () => ({
-  ComputerUseBlock: () => null,
+// The live session rows a native section holds.
+vi.mock("../computers/session-row.js", () => ({
   ComputerUseSessionRow: () => null,
   computerSessionOwnerTitle: (session: { threadTitle: string | null }) =>
     session.threadTitle ?? "Untitled thread",
-  useComputerSessionOwners: () => null,
+  // A hook of its own, as the real one is: a render that skips it is the crash it was.
+  useComputerSessionOwners: () => useState(null)[0],
 }));
-vi.mock("../computers/computer-app-approval.js", () => ({ ComputerSetupApprovals: () => null }));
-vi.mock("../iphone-apps/iphone-apps-block.js", () => ({ IphoneAppsBlock: () => null }));
-vi.mock("../iphone-apps/remote-iphone-apps-block.js", () => ({
-  RemoteIphoneAppsBlock: () => null,
-}));
-vi.mock("./settings-device-capabilities.js", () => ({ SettingsDeviceCapabilities: () => null }));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     state.page = props;
@@ -138,10 +143,16 @@ afterEach(() => {
   state.openThread.mockClear();
   state.openOwner.mockClear();
   state.page = null;
+  state.gate = false;
   state.host = null;
   state.home = null;
   state.enrollment = null;
   state.focused = true;
+  state.permissions = {};
+  state.issue = null;
+  state.settings.mockClear();
+  state.asked.mockClear();
+  state.chosen.mockClear();
 });
 
 const homeMac = "rnr_11111111-1111-4111-8111-111111111111";
@@ -153,35 +164,18 @@ const alexIphone = "rnr_55555555-5555-4555-8555-555555555555";
 const rows = (): readonly NativeSettingsRow[] => state.page!.sections.flatMap(({ rows }) => rows);
 const keys = (): readonly string[] => state.page!.sections.map(({ key }) => key);
 const row = (key: string): NativeSettingsRow | undefined => rows().find((row) => row.key === key);
-/** The React Native blocks on the page, by name, in order, through any view that groups them. */
-const blocks = (): readonly string[] =>
-  rows().flatMap((row) => (row.kind === "content" ? named(row.content) : []));
-function named(node: ReactNode): readonly string[] {
-  if (Array.isArray(node)) return node.flatMap(named);
-  if (typeof node !== "object" || node === null || !("type" in node)) return [];
-  const element = node as ReactElement<{ children?: ReactNode }>;
-  const name = typeof element.type === "function" ? element.type.name : "";
-  return name in blockNames
-    ? [blockNames[name as keyof typeof blockNames]]
-    : named(element.props.children);
-}
-const blockNames = {
-  ComputerUseBlock: "computer-use",
-  ComputerUseSessionRow: "session",
-  ComputerSetupApprovals: "setup-approvals",
-  IphoneAppsBlock: "this-iphone-apps",
-  RemoteIphoneAppsBlock: "remote-iphone-apps",
-  SettingsDeviceCapabilities: "capabilities",
-} as const;
-
+/** The live sessions drawn on the page. */
+const live = () => rows().filter((row) => row.kind === "content").length;
 /**
- * The page of one of the mock Home's devices, once its apps and approvals are read. `serve`
+ * The page of one of the mock Home's devices, once its access is read. `serve`
  * changes what the Home says, such as listing its phones as a Home that unifies them would.
  */
 async function open(
   machineId: string,
   run: (host: MockHostClient) => Promise<void>,
   serve?: Serve,
+  /** What the device last said its own system allows. */
+  permissions?: DevicePermissionsMap,
 ) {
   const host = new MockHostClient({ latencyMs: 0 });
   host.connection.start();
@@ -189,6 +183,10 @@ async function open(
     timeout: 2000,
   });
   if (serve) serveAs(host, serve);
+  if (permissions) {
+    const machine = host.getSnapshot().machines.find(({ id }) => id === machineId)!;
+    Object.assign(machine, { facts: { ...machine.facts, permissions } });
+  }
   state.host = host;
   const root = createRoot(document.createElement("div"));
   try {
@@ -199,7 +197,8 @@ async function open(
     );
     await vi.waitFor(async () => {
       await act(async () => undefined);
-      expect(row("placeholder"), "its apps were never read").toBeUndefined();
+      expect(row("0"), "its access was never read").toBeUndefined();
+      expect(rows().length).toBeGreaterThan(0);
     });
     await run(host);
   } finally {
@@ -255,33 +254,30 @@ describe("one page for every kind of device", () => {
       expect(keys()).toEqual([
         "name",
         "live",
-        "agent",
-        "apps",
-        "reach",
+        "preset",
+        "access",
+        "profiles",
         "power",
         "home-remote",
         "cloud-computer",
       ]);
-      expect(state.page!.sections.find(({ key }) => key === "live")?.rows).toHaveLength(2);
+      expect(live()).toBe(2);
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
         "Runs your agents",
       );
-      expect(blocks()).toEqual([
-        "session",
-        "session",
-        "setup-approvals",
-        "computer-use",
-        "capabilities",
-      ]);
       expectOnce();
     });
   });
 
-  it("shows a Mac device its switches, apps and approvals, Terminal and folders, then Remove last", async () => {
+  it("shows a Mac device one choice, its apps, files and plugins, then Remove last", async () => {
     await open(macBook, async () => {
-      expect(keys()).toEqual(["name", "agent", "apps", "reach", "power", "remove"]);
-      expect(blocks()).toEqual(["setup-approvals", "computer-use", "capabilities"]);
-      expect(row("details"), "the old way to a second page").toBeUndefined();
+      expect(keys()).toEqual(["name", "preset", "access", "power", "remove"]);
+      expect(state.page!.sections.find(({ key }) => key === "access")?.rows).toMatchObject([
+        { key: "apps", kind: "button" },
+        { key: "files", kind: "button" },
+        { key: "plugins", kind: "button" },
+      ]);
+      expect(live()).toBe(0);
       expectOnce();
     });
   });
@@ -307,8 +303,8 @@ describe("one page for every kind of device", () => {
 
   it("shows an Android phone its live session, its screen once with Open, and Remove", async () => {
     await open(agentPhone, async (host) => {
-      expect(keys()).toEqual(["name", "live", "agent", "screen", "reach", "remove"]);
-      expect(blocks()).toEqual(["session", "capabilities"]);
+      expect(keys()).toEqual(["name", "live", "preset", "features", "screen", "remove"]);
+      expect(live()).toBe(1);
       expectOnce();
 
       const opened = row("open");
@@ -352,34 +348,17 @@ describe("one page for every kind of device", () => {
     });
   });
 
-  it("shows a Mac-driven phone its Agents section, screen control and two ways out, and nothing a computer has", async () => {
+  it("shows a Mac-driven phone its one choice, its screen and two ways out, and nothing a computer has", async () => {
     await open(workIphone, async () => {
-      expect(keys()).toEqual(["name", "agent", "screen", "remove"]);
-      expect(blocks()).toEqual([]);
+      expect(keys()).toEqual(["name", "preset", "features", "screen", "remove"]);
+      expect(state.page!.sections.find(({ key }) => key === "features")).toMatchObject({
+        rows: [{ key: "screen", label: "Screen", value: "allow" }],
+      });
+      // Its screen goes through a Mac: nothing on it waits for the Opensteer app.
+      expect(state.page!.sections.find(({ key }) => key === "features")?.footer).toBeUndefined();
       expect(
         state.page!.sections.find(({ key }) => key === "remove")!.rows.map(({ key }) => key),
       ).toEqual(["disconnect", "remove"]);
-      expectOnce();
-    });
-  });
-
-  it("shows another iPhone the apps that can only be narrowed from here", async () => {
-    await open(alexIphone, async () => {
-      expect(keys()).toEqual(["name", "agent", "screen", "apps", "reach", "remove"]);
-      expect(blocks()).toEqual(["remote-iphone-apps", "capabilities"]);
-      expectOnce();
-    });
-  });
-
-  it("shows this iPhone its own apps, its notifications, and Sign out once", async () => {
-    state.enrollment = { state: "enrolled", runnerId: alexIphone, deploymentId: "dep_fixture" };
-    await open(alexIphone, async () => {
-      expect(keys()).toEqual(["name", "agent", "screen", "apps", "here", "remove"]);
-      expect(blocks()).toEqual(["this-iphone-apps"]);
-      expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
-        "This device · Awake · Agents can use its apps while Opensteer is open",
-      );
-      expect(row("remove")).toMatchObject({ label: "Sign out" });
       expectOnce();
     });
   });
@@ -395,34 +374,225 @@ describe("one page for every kind of device", () => {
       } as unknown as CloudComputerView,
     };
     await open(homeMac, async () => {
-      expect(keys()).toEqual(["name", "live", "agent", "apps", "reach", "home-cloud"]);
+      expect(keys()).toEqual(["name", "live", "preset", "access", "profiles", "home-cloud"]);
       expectOnce();
     });
   });
 });
 
-it("shows the requested Let agents use value while saving and the Home's answer afterward", async () => {
-  await open(macBook, async (host) => {
-    const saved = Promise.withResolvers<void>();
-    const update = host.updateMachineAccess.bind(host);
-    vi.spyOn(host, "updateMachineAccess").mockImplementation(async (input) => {
-      await saved.promise;
-      return update(input);
-    });
-    const apps = () => {
-      const found = row("use");
-      if (found?.kind !== "toggle") throw new Error("Missing Let agents use switch");
-      return found;
+/*
+ * An iPhone's own features, in place on its page. On that phone each says what iOS allows and has
+ * the one button that changes it; on any other device it says so with no button.
+ */
+describe("what an iPhone has of its own", () => {
+  const features = () => state.page!.sections.find(({ key }) => key === "features")!;
+  const feature = (kind: string) => {
+    const found = row(kind);
+    if (found?.kind !== "chips") throw new Error(`${kind} was not listed`);
+    return found;
+  };
+  const press = async (key: string) => {
+    const found = row(key);
+    if (found?.kind !== "button") throw new Error(`${key} was not offered`);
+    await act(async () => found.onPress());
+  };
+
+  it("chooses each on another iPhone, and says where iOS has to turn one on", async () => {
+    await open(
+      alexIphone,
+      async (host) => {
+        expect(keys()).toEqual(["name", "preset", "features", "profiles", "screen", "remove"]);
+        expect(features().rows.map(({ label }) => label)).toEqual([
+          "Photos",
+          "Location",
+          "Calendar",
+          "Contacts",
+          "Reminders",
+        ]);
+        expect(features().footer?.text).toBe(
+          "These work only while Opensteer is open on the iPhone.",
+        );
+        expect(feature("photos").thing?.detail).toBe("Only the photos you picked");
+        expect(feature("calendar").thing?.detail).toBe(
+          "Open Opensteer on Alex's iPhone to turn it on.",
+        );
+        await act(async () => feature("contacts").onChange("refuse"));
+        await vi.waitFor(() =>
+          expect(feature("contacts")).toMatchObject({ value: "refuse", disabled: false }),
+        );
+        const phone = (await host.getAccess()).devices.find((d) => d.deviceId === alexIphone);
+        expect(phone?.features.find(({ kind }) => kind === "contacts")?.own).toBe("refuse");
+        expectOnce();
+      },
+      undefined,
+      { photos: "limited", calendars: "requestable", contacts: "granted" },
+    );
+  });
+
+  it("asks iOS, opens its picker or its Settings from this phone alone", async () => {
+    state.enrollment = { state: "enrolled", runnerId: alexIphone, deploymentId: "dep_fixture" };
+    state.permissions = {
+      photos: "limited",
+      location: "requestable",
+      calendars: "write-only",
+      contacts: "denied",
+      reminders: "granted",
     };
-    try {
-      const before = apps().value;
-      await act(async () => apps().onChange(!before));
-      expect(apps()).toMatchObject({ value: !before, disabled: true, detail: "Saving…" });
-      await act(async () => saved.resolve());
-      expect(apps()).toMatchObject({ value: !before, disabled: false });
-    } finally {
-      saved.resolve();
-    }
+    await open(alexIphone, async () => {
+      expect(keys()).toEqual([
+        "name",
+        "preset",
+        "features",
+        "profiles",
+        "screen",
+        "here",
+        "remove",
+      ]);
+      expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
+        "This device · Awake",
+      );
+      // One row each: what iOS keeps off says only that, and what it limits is in the same menu.
+      expect(features().rows.map(({ label }) => label)).toEqual([
+        "Photos",
+        "Location",
+        "Calendar",
+        "Contacts",
+        "Reminders",
+      ]);
+      expect(row("location")).toMatchObject({ acts: "Turn on", spoken: "Turn on Location" });
+      expect(row("location")).not.toHaveProperty("detail");
+      expect(row("contacts")).toMatchObject({
+        detail: "Off in iPhone Settings",
+        acts: "Open Settings",
+        spoken: "Open Settings for Contacts",
+      });
+      expect(feature("photos").choices.at(-1)?.label).toBe("Choose photos");
+      expect(feature("calendar").thing?.detail).toBe("Agents can add, not read");
+      expect(feature("reminders").thing?.detail).toBeNull();
+      await act(async () => feature("photos").onChange("choose"));
+      expect(state.chosen).toHaveBeenCalledWith("photos");
+      await press("location");
+      expect(state.asked).toHaveBeenCalledExactlyOnceWith("location");
+      await press("contacts");
+      expect(state.settings).toHaveBeenCalledOnce();
+      expect(row("remove")).toMatchObject({ label: "Sign out" });
+      expectOnce();
+
+      // Refused by the person, it asks nothing of iOS.
+      const contacts = row("contacts");
+      if (contacts?.kind !== "button") throw new Error("Contacts is off in iOS");
+      await act(async () => contacts.actions![0]!.onPress());
+      await vi.waitFor(() => expect(feature("contacts").value).toBe("refuse"));
+    });
+  });
+
+  it("offers the update this phone needs, and nothing else needs", async () => {
+    state.enrollment = { state: "enrolled", runnerId: alexIphone, deploymentId: "dep_fixture" };
+    await open(alexIphone, async () => expect(row("update")).toBeUndefined());
+    state.issue = "needs-update";
+    await open(alexIphone, async () => {
+      expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
+        `This device · Update Opensteer on this ${thisPhoneNoun}`,
+      );
+      expect(row("update")).toMatchObject({ kind: "primary", label: "Update" });
+    });
+  });
+
+  it("limits a feature to its reading tools in place", async () => {
+    await open(alexIphone, async () => {
+      expect(feature("location").thing?.onOpen, "one tool is no choice").toBeUndefined();
+      await act(async () => feature("calendar").thing!.onOpen!());
+      expect(feature("calendar").thing?.expanded).toBe(true);
+      const reading = row("calendar:readOnly");
+      if (reading?.kind !== "choice") throw new Error("no tool choice");
+      await act(async () => reading.onPress());
+      await vi.waitFor(() => expect(feature("calendar").thing?.detail).toBe("Read-only tools"));
+      await act(async () => feature("calendar").thing!.onOpen!());
+      expect(row("calendar:readOnly")).toBeUndefined();
+    });
+  });
+
+  it("keeps the choices of a phone set to No access, and offers nothing to change", async () => {
+    state.enrollment = { state: "enrolled", runnerId: alexIphone, deploymentId: "dep_fixture" };
+    await open(alexIphone, async () => {
+      const off = row("none");
+      if (off?.kind !== "choice") throw new Error("no preset");
+      await act(async () => off.onPress());
+      await vi.waitFor(() => expect(keys()).not.toContain("features"));
+      expect(state.page!.sections.find(({ key }) => key === "preset")?.footer?.text).toMatch(
+        /^Agents can’t use this iPhone or ask to\./u,
+      );
+    });
+  });
+});
+
+it("says why with the gate when nothing of a device was read and its Home can't be reached", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  vi.spyOn(host.connection, "getSnapshot").mockReturnValue({
+    ...host.connection.getSnapshot(),
+    phase: "connecting",
+    showInterruption: true,
+  });
+  state.host = host;
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () =>
+      root.render(
+        <DevicePageScreen
+          route={{ params: { deploymentId: "dep_fixture", machineId: macBook } }}
+        />,
+      ),
+    );
+    expect(state.gate).toBe(true);
+    expect(state.page, "loading bars that never end").toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.dispose();
+  }
+});
+
+it("says why while its Home is off, never that the device is gone, and opens once it is back", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  const { back } = homeOff(host);
+  state.host = host;
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () =>
+      root.render(
+        <DevicePageScreen
+          route={{ params: { deploymentId: "dep_fixture", machineId: macBook } }}
+        />,
+      ),
+    );
+    expect(state.gate).toBe(true);
+    expect(state.page).toBeNull();
+    await act(back);
+    await vi.waitFor(async () => {
+      await act(async () => undefined);
+      expect(keys()).toContain("preset");
+    });
+  } finally {
+    act(() => root.unmount());
+    host.dispose();
+  }
+});
+
+it("says a device is gone when it goes away while its page is open", async () => {
+  await open(macBook, async (host) => {
+    expect(keys()).toContain("preset");
+    await act(async () => {
+      await host.dispatch({
+        type: "machine.revoke",
+        machineId: RunnerIdSchema.parse(macBook),
+        idempotencyKey: "gone",
+      });
+    });
+    await vi.waitFor(() =>
+      expect(rows()).toEqual([
+        { key: "gone", kind: "text", label: "This device is no longer part of this Opensteer." },
+      ]),
+    );
   });
 });
 
@@ -480,30 +650,6 @@ it("keeps native Cancel setup on the device page when redemption won", async () 
     act(() => root.unmount());
     host.dispose();
   }
-});
-
-it("refreshes and explains a conflicting device-page switch without retrying the edit", async () => {
-  await open(macBook, async (host) => {
-    const update = vi.spyOn(host, "updateMachineAccess").mockResolvedValue({ outcome: "conflict" });
-    const refresh = vi.spyOn(host, "refresh");
-    const toggle = rows().find((row) => row.kind === "toggle");
-    if (toggle?.kind !== "toggle") throw new Error("Device switch was not offered");
-    await act(async () => toggle.onChange(!toggle.value));
-    await vi.waitFor(
-      async () => {
-        await act(async () => undefined);
-        expect(
-          state.page!.sections.some(({ footer }) =>
-            footer?.text.includes("changed on another device"),
-          ),
-          "The policy conflict notice never appeared",
-        ).toBe(true);
-      },
-      { timeout: 1000 },
-    );
-    expect(update).toHaveBeenCalledOnce();
-    expect(refresh).toHaveBeenCalled();
-  });
 });
 
 it("shows the Temporary marker and one-sentence notice on a temporary computer's page", async () => {
@@ -615,9 +761,7 @@ describe("a phone's screen control", () => {
     return vi
       .spyOn(host, "dispatch")
       .mockImplementation(async (command) =>
-        command.type === "phone.screen.detach" || command.type === "integration.disconnect"
-          ? ({ ...command } as never)
-          : send(command),
+        command.type === "phone.screen.detach" ? ({ ...command } as never) : send(command),
       );
   };
 
@@ -629,18 +773,10 @@ describe("a phone's screen control", () => {
         expect(row("screen-status")).toMatchObject({
           kind: "status",
           tone: "good",
-          label: "Agents can see and control this screen",
+          label: "Awake",
         });
-        expect(row("access")).toMatchObject({
-          kind: "chips",
-          value: "read-write",
-          choices: [
-            expect.objectContaining({ value: "none", label: "Off" }),
-            expect.objectContaining({ value: "read", label: "View only" }),
-            expect.objectContaining({ value: "read-write", label: "View and control" }),
-          ],
-        });
-        expect(row("pause"), "Pause is the phone's own").toBeUndefined();
+        // What agents may do with it is chosen once, with the phone's other things.
+        expect(section("features")?.rows).toMatchObject([{ key: "screen", value: "allow" }]);
         expect(screenWords()).not.toMatch(/Mac/u);
         expect(screenWords()).toContain("Opensteer Screen Control");
         expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["turn-off", "remove"]);
@@ -716,8 +852,7 @@ describe("a phone's screen control", () => {
           detail:
             "Let agents see and tap this phone’s screen. Set it up in Opensteer on a computer with this phone plugged in.",
         });
-        for (const key of ["access", "pause", "open", "turn-off"])
-          expect(row(key), key).toBeUndefined();
+        for (const key of ["open", "turn-off"]) expect(row(key), key).toBeUndefined();
         expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["remove"]);
         expect(row("remove")).toMatchObject({ label: "Sign out" });
         expectOnce();
@@ -737,20 +872,13 @@ describe("a phone's screen control", () => {
     );
   });
 
-  it("signs this phone out, never removing it while its screen control stays on, and Pause turns access off", async () => {
+  it("signs this phone out, never removing it while its screen control stays on", async () => {
     state.enrollment = { state: "enrolled", runnerId: pixelApp, deploymentId: "dep_fixture" };
     await open(
       agentPhone,
       async (host) => {
         expect(section("name")?.footer?.text).toMatch(/^This device/u);
         const dispatch = answering(host);
-
-        await act(async () => press("pause"));
-        await vi.waitFor(() =>
-          expect(dispatch).toHaveBeenCalledWith(
-            expect.objectContaining({ type: "integration.disconnect" }),
-          ),
-        );
 
         expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["turn-off", "remove"]);
         expect(row("remove")).toMatchObject({ label: "Sign out" });
@@ -771,49 +899,6 @@ describe("a phone's screen control", () => {
     );
   });
 
-  it("offers no Turn off where the Home would remove the phone with its screen control", async () => {
-    await open(
-      agentPhone,
-      async () => {
-        expect(row("turn-off")).toBeUndefined();
-        expect(row("remove")).toMatchObject({ label: "Remove phone" });
-      },
-      (snapshot) => ({
-        ...listed(agentPhone, pixel)(snapshot),
-        unifiedPhonesAvailable: false,
-      }),
-    );
-  });
-
-  it("sets what agents may do on the screen in one write where the Home serves phones whole", async () => {
-    await open(
-      agentPhone,
-      async (host) => {
-        const update = vi.spyOn(host, "updateMachineAccess");
-        const dispatch = answering(host);
-        const access = row("access");
-        if (access?.kind !== "chips") throw new Error("No Access chips");
-        await act(async () => access.onChange("none"));
-        await vi.waitFor(() =>
-          expect(dispatch).toHaveBeenCalledWith(
-            expect.objectContaining({ type: "integration.disconnect" }),
-          ),
-        );
-        await act(async () => access.onChange("read"));
-        await vi.waitFor(() =>
-          expect(dispatch).toHaveBeenCalledWith(
-            expect.objectContaining({
-              type: "integration.computer.setup.set",
-              input: expect.objectContaining({ access: "read" }),
-            }),
-          ),
-        );
-        expect(update).not.toHaveBeenCalled();
-      },
-      listed(agentPhone, pixel),
-    );
-  });
-
   /** Alex's Work iPhone with the Opensteer app signed in beside the Mac it goes through. */
   const iphoneWithApp = (machine: MachineSummary): MachineSummary => ({
     ...machine,
@@ -822,6 +907,20 @@ describe("a phone's screen control", () => {
       { ...app, runnerId: RunnerIdSchema.parse("rnr_c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2") },
       ...(machine.drivers ?? []),
     ],
+  });
+
+  it("says nothing of how a device is once the Home can't be reached", async () => {
+    await open(
+      workIphone,
+      async (host) => {
+        expect(section("name")?.footer?.text).toBe("Awake");
+        expect(section("screen")).toBeDefined();
+        await act(async () => host.connection.stop());
+        expect(section("name")?.footer).toBeUndefined();
+        expect(section("screen")).toBeUndefined();
+      },
+      listed(workIphone, iphoneWithApp),
+    );
   });
 
   it("turns an iPhone's screen control off on every Mac in one command, in Android's words", async () => {
@@ -848,25 +947,12 @@ describe("a phone's screen control", () => {
     );
   });
 
-  it("lets an iPhone with its app go through its one Mac on an older Home", async () => {
-    await open(
-      workIphone,
-      async () => {
-        expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["disconnect", "remove"]);
-      },
-      (snapshot) => ({
-        ...listed(workIphone, iphoneWithApp)(snapshot),
-        unifiedPhonesAvailable: false,
-      }),
-    );
-  });
-
   it("shows an iPhone's screen control through its Mac", async () => {
     await open(workIphone, async () => {
       expect(section("screen")?.title).toBe("Screen control");
       expect(row("screen-status")).toMatchObject({
         tone: "good",
-        label: "Agents can see and control this screen",
+        label: "Awake",
         detail: "Through Alex’s MacBook Pro",
       });
       expect(screenWords()).not.toContain("Opensteer Screen Control");

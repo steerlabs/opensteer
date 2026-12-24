@@ -143,8 +143,16 @@ integration("Personal configuration conformance", () => {
       runnerKind: "managed",
       runtimeVersion: "integration",
     });
+    // The person's devices are the computers agents work on: never this service, in any state.
+    const devices = async () =>
+      (
+        await testRpcData(host.origin, "machines.list", {}, { headers: host.ownerHeaders })
+      ).machines.map(({ name }) => name);
+    const own = await devices();
+    expect(own).toHaveLength(1);
     let primary = await connectPrimary(host.hostPort, descriptor, { token: messagingToken });
     try {
+      expect(await devices()).toEqual(own);
       const record = await host.store.runnerForAuthentication(descriptor.runnerId);
       expect(record).toMatchObject({
         allowedModules: ["integrations", "messaging"],
@@ -173,6 +181,7 @@ integration("Personal configuration conformance", () => {
       primary.socket.close();
       await closed;
     }
+    expect(await devices()).toEqual(own);
   });
 
   it("does not serve the retired pairing-code route or accept pairing-code exchange", async () => {

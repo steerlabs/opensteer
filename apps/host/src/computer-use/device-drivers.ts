@@ -1,6 +1,5 @@
 import {
   OpensteerError,
-  DeviceIdSchema,
   androidPhoneDefinitionId,
   computerUseDefinitionId,
   deviceDriverRouting,
@@ -337,14 +336,6 @@ export class DeviceDriverResolver {
   }
 }
 
-export type DeviceComputerConnection =
-  | import("@opensteer/integration-core").DeviceIntegrationConnectionSummary
-  | import("@opensteer/integration-core").IntegrationConnectionSummary;
-export function computerConnectionDeviceId(connection: DeviceComputerConnection): DeviceId | null {
-  const computer = connection.computer;
-  if (!computer) return null;
-  return "deviceId" in computer ? computer.deviceId : DeviceIdSchema.parse(computer.runnerId);
-}
 export interface DeviceDisplayAuthorization {
   readonly deviceId: DeviceId;
   readonly route?: DeviceDriverRoute | undefined;

@@ -8,6 +8,7 @@ import {
   HostClientRequestError,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { RunnerIdSchema } from "@opensteer/core";
 import { accessCopy as words } from "@opensteer/client/access";
 import type { NativeSettingsPageProps } from "./native-settings-page.types.js";
 const state = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   back: vi.fn(),
 }));
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ setOptions: vi.fn(), navigate: state.navigate, goBack: state.back }),
 }));
@@ -24,6 +26,7 @@ vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => state.host,
   DeploymentGate: () => null,
 }));
+vi.mock("./confirm.js", () => ({ confirmDestructive: vi.fn() }));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     if (props.sheet) state.sheet = props;
@@ -31,7 +34,7 @@ vi.mock("./native-settings-page.js", () => ({
     return null;
   },
 }));
-const { AccessScreen, ChooseAppsScreen, DevicePluginsScreen } = await import("./access-page.js");
+const { AccessScreen, ChooseAppsScreen } = await import("./access-page.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 afterEach(() => {
@@ -72,14 +75,29 @@ async function mount(element: ReactElement) {
 }
 async function setup() {
   const host = (state.host = new MockHostClient({
-    accessRulesAvailable: true,
     latencyMs: 0,
     iphoneScreen: "ready",
   }));
   await host.load();
   root = createRoot(document.createElement("div"));
   const { devices } = await host.getAccess();
-  const [studio, air, phone] = devices;
+  const [studio, air] = devices;
+  // One app the person refused on the main Mac, and everything allowed on the other.
+  const listed = await host.rpc["computer.apps.installed"]({
+    runnerId: RunnerIdSchema.parse(studio!.deviceId),
+    query: "Messages",
+    offset: 0,
+    limit: 50,
+    icons: false,
+  });
+  if (!listed.ok) throw new Error("The mock Mac lists no apps");
+  await host.setAccess({
+    kind: "app",
+    deviceId: studio!.deviceId,
+    app: listed.data.apps[0]!.identity,
+    rule: "refuse",
+  });
+  await host.setAccess({ kind: "device", deviceId: air!.deviceId, access: "allow", reset: true });
   const open = (page: string, deviceId = air!.deviceId) =>
     mount(
       <AccessScreen
@@ -92,12 +110,10 @@ async function setup() {
         route={{ params: { deploymentId: "home", deviceId: studio!.deviceId } } as never}
       />,
     );
-  const plugins = (deviceId = air!.deviceId) =>
-    mount(<DevicePluginsScreen route={{ params: { deploymentId: "home", deviceId } } as never} />);
-  return { host, open, picker, plugins, studio: studio!, air: air!, phone: phone! };
+  return { host, open, picker, studio: studio!, air: air! };
 }
 function installed(host: MockHostClient) {
-  const key = "integration.computer.apps.installed";
+  const key = "computer.apps.installed";
   const read = vi.fn(host.rpc[key]);
   Object.defineProperty(host.rpc, key, { value: read, configurable: true });
   return read;
@@ -106,7 +122,7 @@ const shows = async (label: string) => vi.waitFor(() => expect(get(label)).toBeD
 it("edits exceptions, removes them and opens the installed app picker", async () => {
   const { open, studio } = await setup();
   await open("apps", studio.deviceId);
-  await shows("Slack");
+  await shows("Messages");
   expect(get("Allow all apps")).toMatchObject({ selected: true });
   expect(get("Messages")).toMatchObject({ kind: "chips", value: "refuse" });
   await change("Messages", "remove");
@@ -158,22 +174,9 @@ it("checks only specific apps and handles an offline Mac", async () => {
     data: { apps: [], total: 0, unavailableReason: "offline" },
   });
   await act(async () => state.page?.search?.onChange("a"));
-  await shows("Studio Mac is offline.");
+  await shows(`${studio.name} is offline.`);
   await tap("Try again");
   await shows("Arc");
-});
-it("offers only the three screen decisions and closes editing when the phone is off", async () => {
-  const { host, open, phone } = await setup();
-  await open("apps", phone.deviceId);
-  await shows("Ask first");
-  expect(rows().map((r) => r.label)).toEqual(["Allow", "Ask first", "Don’t allow"]);
-  await tap("Allow");
-  await vi.waitFor(() => expect(get("Allow")).toMatchObject({ selected: true, disabled: false }));
-  await act(async () => {
-    await host.setAccess({ kind: "device", deviceId: phone.deviceId, access: "none" });
-  });
-  expect(rows()).toHaveLength(0);
-  expect(state.page?.sections.at(-1)?.footer?.text).toContain("No access");
 });
 it("checks folder overlaps and persists modes, removal and where tasks run", async () => {
   const { open, host } = await setup();
@@ -213,9 +216,13 @@ it("checks folder overlaps and persists modes, removal and where tasks run", asy
   await act(async () => state.sheet?.sheet?.onClose());
   await change("/Users/tim/Documents", "remove");
   await vi.waitFor(async () =>
-    expect((await host.getAccess()).devices[1]?.files?.folders).toEqual([]),
+    expect(
+      (await host.getAccess()).devices[1]?.files?.folders.some(
+        ({ path }) => path === "/Users/tim/Documents",
+      ),
+    ).toBe(false),
   );
-  expect(state.page?.sections.at(-1)?.footer?.text).toContain("Tasks run on Studio Mac");
+  expect(state.page?.sections.at(-1)?.footer?.text).toContain("Tasks run on Mac mini");
 });
 it("shows held access after a conflict, without silently resubmitting", async () => {
   const { open, host } = await setup();
@@ -235,52 +242,6 @@ it("shows held access after a conflict, without silently resubmitting", async ()
   expect(get("All files and commands")).toMatchObject({ selected: true });
   expect(save).toHaveBeenCalledTimes(1);
 });
-it("changes, finds and opens the plugins on the device in view", async () => {
-  const { host, plugins, air } = await setup();
-  await plugins();
-  await shows("Calendar");
-  expect(state.page?.search).toMatchObject({ title: "Plugins", returnsTo: air.name });
-  expect(state.page?.sections.map((s) => s.title)).toContain("Comes with this Mac");
-  await change("Calendar", "ask");
-  await vi.waitFor(() => expect(get("Calendar")).toMatchObject({ value: "ask", disabled: false }));
-  await act(async () => state.page?.search?.onChange("calen"));
-  expect(rows().map((r) => r.label)).toEqual(["Calendar", "See all plugins"]);
-  await act(async () => state.page?.search?.onChange("nothing like it"));
-  expect(rows()[0]?.label).toBe("No plugins match your search.");
-  await act(async () => state.page?.search?.onChange(""));
-  const calendar = get("Calendar");
-  if (calendar?.kind !== "chips") throw new Error("Calendar has no choice");
-  await act(async () => calendar.thing!.onOpen());
-  expect(state.navigate).toHaveBeenCalledWith("PluginDetail", {
-    deploymentId: "home",
-    pluginId: "apple-calendar",
-    source: { kind: "device", deviceId: air.deviceId },
-  });
-  await tap("See all plugins");
-  expect(state.navigate).toHaveBeenCalledWith("SettingsPlugins", { deploymentId: "home" });
-  // Where the device is off there is nothing to choose, and a plugin still opens.
-  await act(async () => {
-    await host.setAccess({ kind: "device", deviceId: air.deviceId, access: "none" });
-  });
-  await vi.waitFor(() =>
-    expect(get("Calendar")).toMatchObject({ kind: "button", detail: "Don’t allow" }),
-  );
-});
-
-it("says which plugins macOS keeps off, and where to turn them on", async () => {
-  const { host, plugins, air } = await setup();
-  const machine = host.getSnapshot().machines.find(({ id }) => id === air.deviceId)!;
-  Object.assign(machine, { facts: { permissions: { calendars: "denied", contacts: "granted" } } });
-  await plugins();
-  await shows("Calendar");
-  expect(get("Calendar")).toMatchObject({
-    value: "allow",
-    thing: { detail: "Off in macOS. Turn it on from MacBook Air." },
-  });
-  for (const on of ["Contacts", "Reminders"])
-    expect(get(on)).toMatchObject({ value: "allow", thing: { detail: null } });
-});
-
 it("rolls back a cancelled presence check, and says when sign-in is required", async () => {
   const { host, open } = await setup();
   await open("files");

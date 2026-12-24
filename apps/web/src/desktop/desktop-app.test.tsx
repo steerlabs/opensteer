@@ -2642,6 +2642,91 @@ it("offers an Update button on pre-shell client-too-old blocks instead of a dead
   }
 });
 
+it("updates a Home that is older than this app from here instead of a dead-end screen", async () => {
+  const olderMac: DeploymentAccessDeployment = {
+    ...accessDeployment("offline"),
+    name: "Studio Mac",
+    onThisComputer: false,
+    source: "account",
+    failure: {
+      code: "host-too-old",
+      detail: "This Opensteer is older than this app. Update Opensteer on its computer.",
+      retryable: false,
+    },
+  };
+  const access = snapshot({
+    account: { available: true, status: "signed-in", email: "alex@example.com" },
+    deployments: [olderMac],
+    selectedDeploymentId: olderMac.id,
+  });
+  const request = vi.fn(async () => ({ ok: false, failure: "conflict" }) as const);
+  let reads = 0;
+  const bridge = {
+    cancel: async () => undefined,
+    checkDeployments: async () => undefined,
+    deploymentUpdates: {
+      cancel: async () => undefined,
+      request,
+      status: () =>
+        reads++ > 0
+          ? new Promise(() => undefined)
+          : Promise.resolve({
+              ok: true,
+              data: {
+                supported: true,
+                operation: null,
+                revision: "1",
+                state: {
+                  availableVersion: "0.1.825",
+                  channel: "stable",
+                  currentVersion: "0.1.800",
+                  downloadPercent: null,
+                  failed: null,
+                  latestVersion: "0.1.825",
+                  status: "available",
+                  unavailableReason: null,
+                },
+              },
+            }),
+    },
+    getDeploymentAccessSnapshot: async () => access,
+    getLocalExecutionStatus: async () => ({
+      deploymentId: olderMac.id,
+      membership: null,
+      runner: { detail: null, status: "stopped" },
+    }),
+    onDeploymentAccessSnapshotChanged: () => () => undefined,
+    onHostWebSocketEvent: () => () => undefined,
+    onLocalExecutionStatusChanged: () => () => undefined,
+    onNotificationActivated: () => () => undefined,
+    signOut: async () => undefined,
+  } as unknown as OpensteerDesktopBridge;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const press = async (label: string) => {
+    const button = [...container.querySelectorAll("button")].find((b) => b.textContent === label);
+    if (!button) throw new Error(`No ${label} in ${container.textContent}`);
+    await act(async () => button.click());
+  };
+  try {
+    await act(async () => root.render(<DesktopApp bridge={bridge} />));
+    await vi.waitFor(() => expect(container.textContent).toContain("Update to 0.1.825"));
+    expect(container.querySelector("h1")?.textContent).toBe("Update Opensteer");
+    expect(container.textContent).toContain("Studio Mac runs an older Opensteer than this app.");
+    expect(container.textContent).not.toContain("couldn’t start");
+    await press("Update to 0.1.825");
+    await press("Update");
+    expect(request).toHaveBeenCalledWith({
+      deploymentId: olderMac.id,
+      request: expect.objectContaining({ intent: { action: "update" } }),
+    });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("wires mainComputerAsleep into the remote Host connection (true vs false)", async () => {
   vi.useFakeTimers();
   const remoteId = createId("deployment");

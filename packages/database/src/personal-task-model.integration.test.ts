@@ -24,23 +24,6 @@ const adapters = vi.hoisted(() => ({
     throw new Error("This personal task fixture has no private-resource adapter");
   },
 }));
-vi.mock("./computer-app-approvals.js", () => ({
-  askForComputerAppApprovalInTransaction: adapters.unexpected,
-  computerUsePolicyInTransaction: adapters.unexpected,
-  lockComputerApprovalScopeInTransaction: adapters.unexpected,
-}));
-vi.mock("./computer-app-setup.js", () => ({
-  computerAppAccessPresentation: adapters.unexpected,
-  computerAppScopeOf: adapters.unexpected,
-  computerAppSetupRequestFromRow: adapters.unexpected,
-}));
-vi.mock("./integration-platform-stores.js", () => ({
-  IntegrationGrantStore: adapters.unexpected,
-  approveComputerAppAutomaticallyInTransaction: adapters.unexpected,
-  installIntegrationInTransaction: adapters.unexpected,
-  lockIntegrationCatalogDefinitionInTransaction: adapters.unexpected,
-  lockIntegrationInstallationIdentityInTransaction: adapters.unexpected,
-}));
 vi.mock("./browser-home-store.js", () => ({ lockBrowserHomeRunner: adapters.unexpected }));
 vi.mock("./browser-session-store.js", () => ({
   insertBrowserProfileOnLockedHome: adapters.unexpected,

@@ -177,7 +177,7 @@ describe("Slack on bridges, end to end", () => {
     await vi.waitFor(async () => {
       expect(
         await storeFixture.database
-          .selectFrom("integrationConnections")
+          .selectFrom("channelConnections")
           .select("status")
           .where("id", "=", connectionId)
           .executeTakeFirstOrThrow(),
@@ -589,7 +589,7 @@ describe("Slack on bridges, end to end", () => {
     await vi.waitFor(async () => {
       expect(
         await storeFixture.database
-          .selectFrom("integrationConnections")
+          .selectFrom("channelConnections")
           .select("status")
           .where("id", "=", connectionId)
           .executeTakeFirstOrThrow(),

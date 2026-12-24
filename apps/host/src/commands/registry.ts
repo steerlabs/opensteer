@@ -12,11 +12,6 @@ import { commandTable, type Command, type CommandType } from "@opensteer/protoco
 import type { ChannelService } from "../channels/channel-service.js";
 import { handleChannelCommand, type ChannelCommand } from "../channels/channel-handlers.js";
 import type { ComputerViewService } from "../computer-use/computer-view-service.js";
-import {
-  handleDeviceCommand,
-  type DeviceCommand,
-  type DeviceRpcOptions,
-} from "../devices/device-routes.js";
 import { handlePluginOAuthCommand, isPluginOAuthCommand } from "../plugins/plugin-oauth-routes.js";
 import type { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
 import {
@@ -82,7 +77,6 @@ export type CoreCommand = Exclude<
   | Extract<HostApiCommand, { type: `computer.view.${string}` }>
   | Extract<HostApiCommand, { type: "access.set" }>
   | TriggerCommand
-  | DeviceCommand
   | ChannelCommand
   | BrowserSourceCommand
   | PluginCommand
@@ -104,14 +98,13 @@ export interface CommandFamilies {
     context: HostApiServerContext,
   ) => Promise<HostApiCommandOutput>;
   readonly triggers: TriggerService;
-  readonly devices: DeviceRpcOptions;
   readonly channels: ChannelService;
   readonly browserSources: BrowserSourceRpcOptions;
   readonly access?: AccessCommand | undefined;
   readonly handleCoreCommand: (
     command: CoreCommand,
     context: HostApiServerContext,
-    readmit?: CommandProposal["readmit"],
+    proposal?: CommandProposal,
   ) => Promise<HostApiCommandOutput>;
   readonly computerViews?: ComputerViewService | undefined;
   readonly plugins?: PluginOwnerApi | undefined;
@@ -145,6 +138,7 @@ export function createCommandRegistry(families: CommandFamilies): CommandRegistr
           authoritySource: { kind: "person", ...actor.proposal?.proposedBy },
           ...(actor.proposal?.readmit ? { admit: actor.proposal.readmit } : {}),
         },
+        compared: actor.proposal?.compared,
       });
     },
   };
@@ -240,30 +234,9 @@ function familyHandler(
         actor,
         families.secretDigestKey,
       );
-  if (isDeviceCommand(type))
-    return (_actor, command, context) =>
-      handleDeviceCommand(families.devices, command as DeviceCommand, context);
   if (type.startsWith("channel."))
     return (_actor, command, context) =>
       handleChannelCommand(families.channels, command as ChannelCommand, context);
   return (actor, command, context) =>
-    families.handleCoreCommand(command as CoreCommand, context, actor.proposal?.readmit);
-}
-
-function isDeviceCommand(type: CommandType): boolean {
-  switch (type) {
-    case "integration.disconnect":
-    case "integration.computer.setup.request":
-    case "integration.computer.setup.cancel":
-    case "integration.computer.session.stop":
-    case "integration.computer.setup.set":
-    case "integration.computer.setup.respond":
-    case "integration.computer.policy.set":
-    case "integration.computer.app.block":
-    case "integration.grant.create":
-    case "integration.grant.revoke":
-      return true;
-    default:
-      return false;
-  }
+    families.handleCoreCommand(command as CoreCommand, context, actor.proposal);
 }

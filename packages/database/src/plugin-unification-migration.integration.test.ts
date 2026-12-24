@@ -1,5 +1,5 @@
 import {
-  historicalPluginReaders,
+  beforePluginCutover,
   historicalPluginSchema,
   resultsThrough,
 } from "./migration-replay.test-support.js";
@@ -75,7 +75,7 @@ import { emptyPublicSchema } from "./released-home.test-support.js";
 import { admitExecution, agentOperationGrantTarget, authorizeTarget } from "./resource-access.js";
 import { enrollTestRunner } from "./store.integration.test-support.js";
 import { OpensteerStore, personalComputerGrant } from "./store.js";
-import type { DatabaseSchema } from "./schema.js";
+import type { DatabaseSchema, PrePluginTables } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 import { templateDatabasePool } from "./test-database-admin.test-support.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
@@ -347,6 +347,7 @@ async function legacyPackage(name: string) {
 async function legacyInstallation(packageId: string | null) {
   const id = createIntegrationId("installation");
   await database
+    .withTables<import("./schema.js").PrePluginTables>()
     .insertInto("integrationInstallations")
     .values({
       id,
@@ -394,6 +395,7 @@ async function legacyServer(
           ...(packageId ? { pluginId: packageId, packageDigest: sha } : {}),
         };
   await historicalPluginSchema(database)
+    .withTables<import("./schema.js").PrePluginTables>()
     .insertInto("integrationServers")
     .values({
       id,
@@ -932,6 +934,7 @@ it("preserves app, engine and runner estates and their backend identities across
   expect(await historicalPlugin(canonical(missing))).toBeUndefined();
   expect(
     await database
+      .withTables<PrePluginTables>()
       .selectFrom("computerAppSetupRequests")
       .select(["withdrawnAt", "withdrawalReason"])
       .where("id", "=", reviewId)
@@ -971,6 +974,7 @@ it("preserves app, engine and runner estates and their backend identities across
   // A discovery publishes its tool rows and generation in the same legacy transaction.
   await database.transaction().execute(async (tx) => {
     await tx
+      .withTables<import("./schema.js").PrePluginTables>()
       .selectFrom("integrationServers")
       .select("id")
       .where("id", "=", approved.id)
@@ -989,11 +993,13 @@ it("preserves app, engine and runner estates and their backend identities across
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     await tx
+      .withTables<import("./schema.js").PrePluginTables>()
       .updateTable("integrationTools")
       .set({ description: "Updated notes" })
       .where("id", "=", tool)
       .execute();
     await tx
+      .withTables<import("./schema.js").PrePluginTables>()
       .updateTable("integrationServers")
       .set({ toolGeneration: 5 })
       .where("id", "=", approved.id)
@@ -1033,7 +1039,11 @@ it("preserves app, engine and runner estates and their backend identities across
       )
     ).rows,
   ).toEqual(before);
-  await database.deleteFrom("integrationServers").where("id", "=", waiting.id).execute();
+  await database
+    .withTables<import("./schema.js").PrePluginTables>()
+    .deleteFrom("integrationServers")
+    .where("id", "=", waiting.id)
+    .execute();
   expect(await historicalPlugin(waitingPlugin)).toBeUndefined();
   expect(await historicalPlugin(approvedPlugin)).toBeDefined();
   expect(
@@ -1406,6 +1416,7 @@ it("migrates only approved active app pages to person-owned Supervised connectio
       "credential",
       "grant",
       "accessMode",
+      "revokedAt",
     ])
     .where("userId", "=", home.userId)
     .where("principalKind", "=", "plugin")
@@ -1421,20 +1432,8 @@ it("migrates only approved active app pages to person-owned Supervised connectio
         credential: null,
         grant: { scope: "everything" },
         accessMode: "approval-required",
+        revokedAt: null,
       })),
-    ),
-  );
-  expect(
-    await new AgentConnectionStore(historicalPluginReaders(database)).list(home.userId),
-  ).toEqual(
-    expect.arrayContaining(
-      [read, readWrite].map((pluginId) =>
-        expect.objectContaining({
-          state: "active",
-          expiresAt: null,
-          plugin: { pluginId, version: 2, parentConnectionId: null },
-        }),
-      ),
     ),
   );
 });
@@ -1525,7 +1524,10 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     .values({ pluginId: id, key: "newer", value: 3, sizeBytes: 1, updatedAt: publishedAt })
     .execute();
   expect(
-    resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+    resultsThrough(
+      runStartProofMigrationName,
+      (await migrateToLatest(database, beforePluginCutover)).results,
+    ),
   ).toEqual([
     { migrationName: pluginFinalCutoverMigrationName, direction: "Up", status: "Success" },
     { migrationName: "0190_plugin_access_off_or_all", direction: "Up", status: "Success" },
@@ -1602,7 +1604,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     select to_regclass('public.apps')::text as legacy, to_regclass('public.plugins')::text as canonical
   `.execute(database);
   expect(tables).toEqual({ legacy: null, canonical: "plugins" });
-  expect((await migrateToLatest(database)).results).toEqual([]);
+  expect((await migrateToLatest(database, beforePluginCutover)).results).toEqual([]);
 });
 
 async function seedFinalCutoverFixture() {
@@ -1867,7 +1869,7 @@ it.each(["operation", "request copy"] as const)(
       sessionId,
       kind === "request copy" ? invalid : target,
     );
-    await expect(migrateToLatest(database)).rejects.toHaveProperty(
+    await expect(migrateToLatest(database, beforePluginCutover)).rejects.toHaveProperty(
       "cause.message",
       expect.stringContaining("grant or operation names a legacy plugin"),
     );
@@ -1920,7 +1922,7 @@ it("retains Runner secrets and catalogue data, and migrates the schedule enabler
     values (${attemptId}, ${connectionId}, 1, 'auto', 'mcp', ${runner.id}, 4, ${home.runnerId}, 'old-boot', 'old-stream')`.execute(
     database,
   );
-  await migrateToLatest(database);
+  await migrateToLatest(database, beforePluginCutover);
   const canonicalTarget = {
     grant: { kind: "plugin", target: { kind: "installed", pluginId } },
     serverId: pluginId,
@@ -2010,7 +2012,7 @@ it("carries active Runner grants to plugin access, keeps Off, and turns Read-onl
   await sql`insert into plugin_agent_settings (owner_user_id, plugin_id, access, author, version_authors)
     values (${home.userId}, ${id}, 'off', 'agent', '{}')
     on conflict (owner_user_id, plugin_id) do update set access = 'off'`.execute(database);
-  await migrateToLatest(database);
+  await migrateToLatest(database, beforePluginCutover);
   expect(
     await database.selectFrom("pluginAgentSettings").select(["pluginId", "decision"]).execute(),
   ).toEqual(
@@ -2021,8 +2023,20 @@ it("carries active Runner grants to plugin access, keeps Off, and turns Read-onl
       { pluginId: id, decision: "refuse" },
     ]),
   );
-  expect(await database.selectFrom("integrationGrants").select("id").execute()).toEqual([]);
-  expect(await database.selectFrom("integrationInstallations").select("id").execute()).toEqual([]);
+  expect(
+    await database
+      .withTables<import("./schema.js").PrePluginTables>()
+      .selectFrom("integrationGrants")
+      .select("id")
+      .execute(),
+  ).toEqual([]);
+  expect(
+    await database
+      .withTables<import("./schema.js").PrePluginTables>()
+      .selectFrom("integrationInstallations")
+      .select("id")
+      .execute(),
+  ).toEqual([]);
 });
 
 it("turns a plugin the person set to Read-only into All, and holds Off or All after (0190_plugin_access_off_or_all)", async () => {
@@ -2040,7 +2054,10 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     values (${home.userId}, ${id}, 'read-only', 'catalog')
     on conflict (owner_user_id, plugin_id) do update set access = 'read-only'`.execute(database);
   expect(
-    resultsThrough(runStartProofMigrationName, (await migrateToLatest(database)).results),
+    resultsThrough(
+      runStartProofMigrationName,
+      (await migrateToLatest(database, beforePluginCutover)).results,
+    ),
   ).toEqual([
     { migrationName: "0190_plugin_access_off_or_all", direction: "Up", status: "Success" },
     { migrationName: pluginPartsContractMigrationName, direction: "Up", status: "Success" },
@@ -2118,9 +2135,10 @@ it("removes a rebuildable Runner connection and detaches an independently retain
   await sql`update integration_connections set computer_access = 'read' where id = ${retained}`.execute(
     database,
   );
-  await migrateToLatest(database);
+  await migrateToLatest(database, beforePluginCutover);
   expect(
     await database
+      .withTables<import("./schema.js").PrePluginTables>()
       .selectFrom("integrationConnections")
       .select(["id", "integrationServerId", "computerAccess"])
       .execute(),
@@ -2140,18 +2158,28 @@ it("removes a duplicate Runner account only after proving its secret was carried
      capabilities, integration_server_id, runner_id, credential_id, account_identifier)
     values (${connection}, ${home.userId}, 'computer', 'mcp', 'computer', 'connected', 'Runner',
       '[]', ${runner.id}, ${home.runnerId}, ${credential}, 'local-account')`.execute(database);
-  await expect(migrateToLatest(database)).rejects.toHaveProperty(
+  await expect(migrateToLatest(database, beforePluginCutover)).rejects.toHaveProperty(
     "cause.message",
     expect.stringContaining("a Runner integration still has a dependent record"),
   );
-  expect(await database.selectFrom("integrationConnections").select("id").execute()).toEqual([
-    { id: connection },
-  ]);
+  expect(
+    await database
+      .withTables<import("./schema.js").PrePluginTables>()
+      .selectFrom("integrationConnections")
+      .select("id")
+      .execute(),
+  ).toEqual([{ id: connection }]);
   await sql`update credentials set encrypted_payload = ${encrypted} where id = ${credential}`.execute(
     database,
   );
-  await migrateToLatest(database);
-  expect(await database.selectFrom("integrationConnections").select("id").execute()).toEqual([]);
+  await migrateToLatest(database, beforePluginCutover);
+  expect(
+    await database
+      .withTables<import("./schema.js").PrePluginTables>()
+      .selectFrom("integrationConnections")
+      .select("id")
+      .execute(),
+  ).toEqual([]);
   expect(await database.selectFrom("pluginServerSecrets").selectAll().execute()).toMatchObject([
     { pluginId, sealedRecordId: runner.id, encryptedPayload: encrypted },
   ]);
@@ -2196,7 +2224,7 @@ it("retargets a pending Runner access Request and detaches the terminal Request'
   const { installationId, pluginId, runner } = await finalCutoverFixture();
   const pending = await seedRunnerAccessRequest(installationId, runner.id, "pending");
   const terminal = await seedRunnerAccessRequest(installationId, runner.id, "declined");
-  await migrateToLatest(database);
+  await migrateToLatest(database, beforePluginCutover);
   const requests = new OpensteerStore(database).requests;
   expect(await requests.get(pending)).toMatchObject({
     id: pending,
@@ -2217,7 +2245,11 @@ it("retargets a pending Runner access Request and detaches the terminal Request'
     resolvedAt: publishedAt.toISOString(),
   });
   expect(
-    await database.selectFrom("integrationRequestDetails").selectAll().execute(),
+    await database
+      .withTables<import("./schema.js").PrePluginTables>()
+      .selectFrom("integrationRequestDetails")
+      .selectAll()
+      .execute(),
   ).toMatchObject([
     { installationId: null, requestedServerId: null },
     { installationId: null, requestedServerId: null },
@@ -2232,7 +2264,7 @@ it("keeps a pending installation-wide request answerable when its servers become
     select ${sibling}, installation_id, 'other', transport, connection_requirement, 'active', tool_generation
     from integration_servers where id = ${runner.id}`.execute(database);
   const pending = await seedRunnerAccessRequest(installationId, null, "pending");
-  await migrateToLatest(database);
+  await migrateToLatest(database, beforePluginCutover);
   const requests = new OpensteerStore(database).requests;
   const request = await requests.get(pending);
   const siblingPlugin = await migratedServerId(sibling);
@@ -2289,9 +2321,13 @@ it("discards expired and unexpired server-only prompts while retaining a device 
       select ${id}, ${kind}, id, ${home.userId}, ${home.runnerId}, ${provider}, ${sha}, 'read-write',
         ${server}::jsonb, ${expiry} from deployments`.execute(database);
   }
-  await migrateToLatest(database);
+  await migrateToLatest(database, beforePluginCutover);
   expect(
-    await database.selectFrom("computerAppSetupRequests").select(["id", "kind"]).execute(),
+    await database
+      .withTables<PrePluginTables>()
+      .selectFrom("computerAppSetupRequests")
+      .select(["id", "kind"])
+      .execute(),
   ).toEqual([{ id: app, kind: "app" }]);
 });
 
@@ -2416,7 +2452,7 @@ it.each([
         '{"title":"Lost page","version":1}', ${publishedAt})`.execute(database);
     }
     await damage(fixture).execute(database);
-    await expect(migrateToLatest(database)).rejects.toHaveProperty(
+    await expect(migrateToLatest(database, beforePluginCutover)).rejects.toHaveProperty(
       "cause.message",
       expect.stringContaining(reason),
     );

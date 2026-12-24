@@ -3,12 +3,10 @@ import { useAccessReceipt } from "./use-access-request.js";
 import type { AgentConnectionId, AgentOperationView } from "@opensteer/core";
 import { useCallback, useMemo, useState, useEffect, useRef } from "react";
 import { agentActivityRevision, agentLiveOf } from "../host/agent-live.js";
-import { requestAgentId } from "../host/agent-work.js";
+import { requestAgentId, shownTarget } from "../host/agent-work.js";
 import { agentDock, agentHistory } from "../host/agent-view.js";
-import { shownOperations } from "../host/approved-app-names.js";
 import type { HostClient, HostSnapshot, WaitingRequestView } from "../host/client.js";
 import { connectedAgentPhase } from "../host/connected-agent-view.js";
-import { useApprovedAppNames } from "./use-approved-app-names.js";
 import { useConnectedAgentHistory } from "./use-connected-agent-history.js";
 import { useConnectedAgents } from "./use-connected-agents.js";
 import { useHostSelector } from "./use-host-snapshot.js";
@@ -66,11 +64,6 @@ export function useAgentView(
     connectionId,
   );
   const read = useConnectedAgentHistory(client, connectionId, agentActivityRevision(live));
-  const targets = useMemo(
-    () => read.page?.operations.map(({ target }) => target) ?? [],
-    [read.page],
-  );
-  const names = useApprovedAppNames(client, targets);
   const { sharedDeviceName } = options;
   const history = useMemo(
     () =>
@@ -78,10 +71,11 @@ export function useAgentView(
         page: read.page,
         loadingMore: read.loadingMore,
         failed: read.failed,
-        shown: (operations: readonly AgentOperationView[]) => shownOperations(operations, names),
+        shown: (operations: readonly AgentOperationView[]) =>
+          operations.map((operation) => ({ ...operation, target: shownTarget(operation.target) })),
         sharedDeviceName: sharedDeviceName ?? null,
       }),
-    [names, read.failed, read.loadingMore, read.page, sharedDeviceName],
+    [read.failed, read.loadingMore, read.page, sharedDeviceName],
   );
   const phase = connection ? connectedAgentPhase(connection, agents.revoked) : null;
   const dock = useMemo(

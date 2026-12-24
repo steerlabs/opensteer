@@ -5,11 +5,7 @@ import type { MachineSummary } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computerGlyph,
-  computerRole,
-  computersOverview,
   computerStatus,
-  computerUses,
-  computerUsesPhrase,
   deviceBrowser,
   deviceBrowserDetail,
   deviceElsewhere,
@@ -18,7 +14,6 @@ import {
   isServiceMachine,
   orderDevices,
   phoneNoun,
-  type ComputerAppsData,
 } from "./computers.js";
 
 afterEach(() => {
@@ -77,40 +72,17 @@ it("limits Linux removal advice to the exact managed Runner, even after a rename
   const disabled = { ...environment, connected: false, can: { executeTasks: false } };
   expect(deviceRemovalImpact(computer, [], [disabled])).toContain("incur charges");
 
-  // Older Homes only identify a managed workspace when it can wake.
-  const sleeping = {
-    kind: "local",
-    connected: false,
-    runnerId: macId,
-    can: { executeTasks: false, wakeWorkspace: true },
-  } as const;
-  expect(deviceRemovalImpact(computer, [], [sleeping])).toContain("incur charges");
   const ordinary = machine({ name: "Linux workspace" });
   const unchanged = "Browser profiles kept on it are deleted.";
   expect(deviceRemovalImpact(ordinary, [], [])).toBe(unchanged);
   expect(deviceRemovalImpact(ordinary, [], [{ ...environment, runnerId: "another" }])).toBe(
     unchanged,
   );
-  expect(deviceRemovalImpact(ordinary, [], [{ ...sleeping, connected: true }])).toBe(unchanged);
+  expect(deviceRemovalImpact(ordinary, [], [{ kind: "local", runnerId: macId }])).toBe(unchanged);
   expect(deviceRemovalImpact(ordinary, [], [{ ...environment, kind: "main" }])).toBe(unchanged);
   const missing = { ...ordinary, selfRunnerId: null };
   expect(deviceRemovalImpact(missing, [], [environment])).toBe(unchanged);
 });
-
-/** One folder open to the owner's agents. */
-function reachable(commands = false): NonNullable<MachineSummary["access"]> {
-  return {
-    activeSessions: [],
-    ownerReachAvailable: true,
-    policy: {
-      commands,
-      forwarding: false,
-      reach: "owner",
-      shares: [{ mode: "read", path: "/Users/person/Projects" }],
-    },
-    revision: 1,
-  };
-}
 
 describe("isServiceMachine", () => {
   it("is a machine the Deployment owns that runs no agents, whatever its grant", () => {
@@ -137,205 +109,15 @@ describe("isServiceMachine", () => {
   });
 });
 
-describe("computersOverview", () => {
-  const home = machine({
-    allowedModules: ["agents", "browser", "integrations", "shell"],
-    id: "rnr_home",
-    name: "Mac mini",
-    ownership: "deployment",
-  });
-  const service = machine({
-    allowedModules: ["integrations", "messaging", "shell"],
-    id: "rnr_slack",
-    ownership: "deployment",
-  });
-
-  it("puts the Mac a Personal Opensteer runs on at the top, never among the others", () => {
-    const overview = computersOverview({
-      deploymentName: "Mac mini",
-      hereId: null,
-      machines: [machine({ id: "rnr_laptop" }), home, service],
-      publicOrigin: null,
-    });
-
-    expect(overview.home).toEqual({ kind: "mac", machine: home, name: "Mac mini" });
-    expect(overview.groups.map(({ id, machines }) => [id, machines.map(({ id: m }) => m)])).toEqual(
-      [["others", ["rnr_laptop"]]],
-    );
-    expect(overview.services).toEqual([service]);
-  });
-
-  it("names a Personal Opensteer whose Mac has not connected by the Opensteer's name", () => {
-    expect(
-      computersOverview({
-        deploymentName: "Studio",
-        hereId: null,
-        machines: [],
-        publicOrigin: null,
-      }).home,
-    ).toEqual({ kind: "mac", machine: null, name: "Studio" });
-  });
-});
-
-describe("what agents can use on a computer", () => {
-  const notes = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: "APPLECOMP1" };
-  const safari = { bundleId: "com.apple.Safari", displayName: "Safari", teamId: "APPLECOMP1" };
-  const definitions = [
-    {
-      computerApp: {
-        accessLabels: { read: "Read only", readWrite: "Read and send" },
-        accessLevels: ["read", "read-write"],
-        accessSummaries: { read: "Reads.", readWrite: "Reads and sends." },
-        operations: [{ effect: "read", name: "query_messages" }],
-        platforms: ["darwin"],
-      },
-      id: "apple-messages",
-      name: "Apple Messages",
-    },
-    {
-      computerApp: {
-        accessLabels: { read: "Can see", readWrite: "Can see and control" },
-        accessLevels: ["read", "read-write"],
-        accessSummaries: { read: "Sees.", readWrite: "Sees and controls." },
-        kind: "gui",
-        operations: [{ effect: "read", name: "observe" }],
-        platforms: ["darwin"],
-      },
-      id: "macos-app",
-      name: "Computer use",
-    },
-  ] as unknown as ComputerAppsData["definitions"];
-  const connection = (
-    id: string,
-    definitionId: string,
-    app: typeof notes | null,
-    blockedAt: string | null = null,
-  ) =>
-    ({
-      computer: { access: "read", app, blockedAt, policyRevision: null, runnerId: macId },
-      definitionId,
-      id,
-      status: blockedAt ? "paused" : "connected",
-    }) as unknown as ComputerAppsData["connections"][number];
-  const apps: ComputerAppsData = {
-    connections: [
-      connection("con_1", "apple-messages", null),
-      connection("con_2", "macos-app", notes),
-      connection("con_3", "macos-app", safari, "2026-09-21T00:00:00.000Z"),
-    ],
-    definitions,
-  };
-
-  it("names apps that are on, apps agents may operate but not blocked ones, then folders and commands", () => {
-    const uses = computerUses(
-      machine({ kind: "computer", access: reachable(true), modules: { integrations: ready } }),
-      apps,
-    );
-
-    expect(uses).toEqual([
-      { definitionId: "apple-messages", kind: "app", name: "Apple Messages" },
-      { kind: "screen-app", name: "Notes" },
-      { count: 1, kind: "folders" },
-      { kind: "commands" },
-    ]);
-    expect(computerUsesPhrase(uses)).toBe("Apple Messages, Notes and 2 more");
-    expect(computerUsesPhrase(uses.slice(1))).toBe("Notes, 1 folder and commands");
-  });
-
-  it("counts folders only while other computers may reach it", () => {
-    const closed = reachable();
-    expect(
-      computerUses(
-        machine({ access: { ...closed, policy: { ...closed.policy, reach: "nobody" } } }),
-        null,
-      ),
-    ).toEqual([]);
-  });
-
-  it("says what a computer does for agents, and nothing it cannot know", () => {
-    expect(computerRole(machine({ status: "pending" }), [], true)).toBe("waiting");
-    expect(
-      computerRole(
-        machine({ modules: { agents: { checkedAt: null, detail: null, readiness: "ready" } } }),
-        [],
-        true,
-      ),
-    ).toBe("works");
-    expect(computerRole(machine(), [{ kind: "commands" }], true)).toBe("uses");
-    expect(computerRole(machine(), [], true)).toBe("idle");
-    // Its browser is lent with no app on: it has shared something.
-    const browser = machine({ modules: { browser: ready }, access: reachable() });
-    expect(computerRole(browser, [], true)).toBe("uses");
-    const closed = {
-      ...browser,
-      access: { ...browser.access!, policy: { ...browser.access!.policy, browser: false } },
-    };
-    expect(computerRole(closed, [], true)).toBe("idle");
-    // Its apps have not loaded: saying "nothing shared" would be a guess.
-    expect(computerRole(machine(), [], false)).toBeNull();
-    // A teammate's sharing is theirs, and nobody else is told it.
-    expect(computerRole(machine({ ownership: "mine" }), [], true)).toBe("idle");
-  });
-});
-
-/*
- * A phone in the list fails when it is drawn as a plain computer, when the
- * screen it lends reads as "Nothing shared yet", or when a phone that has
- * lent nothing claims to be used.
- */
-describe("an Android phone in the list", () => {
-  const pixelId = "rnr_22222222-2222-4222-8222-222222222222";
+it("draws an Android phone as a phone", () => {
   const pixel = machine({
     kind: "agent-phone",
     allowedModules: ["integrations"],
     modules: { integrations: ready },
     device: { form: "phone", platform: "android" },
-    id: pixelId,
     name: "Pixel",
   });
-  const display = {
-    computerApp: {
-      accessLabels: { read: "Can see", readWrite: "Can see and control" },
-      accessLevels: ["read", "read-write"],
-      accessSummaries: { read: "Sees.", readWrite: "Sees and operates." },
-      kind: "display",
-      operations: [{ effect: "read", name: "observe" }],
-      platforms: ["android"],
-    },
-    id: "android-phone",
-    name: "Android phone",
-  } as unknown as ComputerAppsData["definitions"][number];
-  const screen = (status: "connected" | "revoked") =>
-    ({
-      computer: {
-        access: "read-write",
-        app: null,
-        blockedAt: null,
-        policyRevision: null,
-        runnerId: pixelId,
-      },
-      definitionId: "android-phone",
-      id: "con_phone",
-      status,
-    }) as unknown as ComputerAppsData["connections"][number];
-
-  it("is drawn as a phone", () => {
-    expect(computerGlyph(pixel)).toBe("phone");
-  });
-
-  it("lends agents its screen once access is approved, and nothing before", () => {
-    const uses = computerUses(pixel, {
-      connections: [screen("connected")],
-      definitions: [display],
-    });
-    expect(uses).toEqual([{ kind: "screen" }]);
-    expect(computerUsesPhrase(uses)).toBe("its screen");
-    expect(computerRole(pixel, uses, true)).toBe("uses");
-
-    const none = computerUses(pixel, { connections: [screen("revoked")], definitions: [display] });
-    expect(none).toEqual([]);
-    expect(computerRole(pixel, none, true)).toBe("idle");
-  });
+  expect(computerGlyph(pixel)).toBe("phone");
 });
 
 describe("computerStatus", () => {
@@ -471,7 +253,7 @@ describe("a device, as what lives on it names it", () => {
   });
 });
 
-it("distinguishes a detached phone from an offline driver and keeps files on the Mac", () => {
+it("distinguishes a detached phone from an offline driver, and gives neither a browser", () => {
   expect(computerStatus(mockIphoneScreenDevice("detached"))).toMatchObject({
     label: "Not connected",
     tone: "offline",
@@ -480,23 +262,5 @@ it("distinguishes a detached phone from an offline driver and keeps files on the
     label: "Its Mac is offline",
     tone: "offline",
   });
-  const phone = mockIphoneScreenDevice();
-  expect(deviceBrowser(phone, [])).toBeNull();
-  expect(
-    computerUses(
-      {
-        ...phone,
-        access: {
-          ...phone.access!,
-          policy: {
-            ...phone.access!.policy,
-            reach: "owner",
-            commands: true,
-            shares: [{ path: "/tmp/project", mode: "read" }],
-          },
-        },
-      },
-      null,
-    ),
-  ).toEqual([]);
+  expect(deviceBrowser(mockIphoneScreenDevice(), [])).toBeNull();
 });

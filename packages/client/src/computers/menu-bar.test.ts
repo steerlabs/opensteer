@@ -31,6 +31,7 @@ const thisMac = (input: { readonly home?: boolean; readonly sessions?: number } 
           threadTitle: `Task ${index}`,
         })),
         ownerReachAvailable: true,
+        preset: "allow",
         revision: 3,
         policy: { apps: true, reach: "nobody", commands: true, forwarding: true, shares: [] },
       },
@@ -328,7 +329,7 @@ describe("Right now", () => {
             threadTitle: "Friday dinner",
             agent: { clientName: "Grok", redirect: "https://grok.com", ...grok },
           },
-          // An older Home sends no presentation: the name it gave itself, marked as such.
+          // Nothing recorded of who asked: the name it gave itself, marked as such.
           {
             sessionId: "bsn_2",
             profile: false,
@@ -413,7 +414,7 @@ describe("This Mac and Stop everything", () => {
     const status = menuBarStatus({
       ...base,
       deviceHomes: [office()],
-      thisMac: { deploymentId: "dep_office", machine: thisMac(), devicesAvailable: true },
+      thisMac: { deploymentId: "dep_office", machine: thisMac() },
     });
     expect(status.thisMac).toMatchObject({
       deploymentId: "dep_office",
@@ -426,7 +427,7 @@ describe("This Mac and Stop everything", () => {
           label: "Let agents use this Mac",
           on: true,
           fixed: false,
-          detail: "Agents can use Browser, Screen & apps",
+          detail: "Full access",
         },
       ],
     });
@@ -440,7 +441,6 @@ describe("This Mac and Stop everything", () => {
       thisMac: {
         deploymentId: "dep_home",
         machine: thisMac({ home: true }),
-        devicesAvailable: true,
       },
     });
     const fixed = status.thisMac?.switches.filter((item) => item.fixed);
@@ -487,14 +487,14 @@ describe("This Mac and Stop everything", () => {
       ...base,
       deviceHomes: [office()],
       stop,
-      thisMac: { deploymentId: "dep_office", machine: reported, devicesAvailable: true },
+      thisMac: { deploymentId: "dep_office", machine: reported },
     });
     expect(confirmed.stop.confirmed).toBe("Office Mini shows this Mac as stopped too.");
     const unconfirmed = menuBarStatus({
       ...base,
       deviceHomes: [office()],
       stop,
-      thisMac: { deploymentId: "dep_office", machine: thisMac(), devicesAvailable: true },
+      thisMac: { deploymentId: "dep_office", machine: thisMac() },
     });
     expect(unconfirmed.stop.confirmed).toBeNull();
   });
@@ -570,7 +570,6 @@ it("says macOS blocks something allowed on this Mac only once this Mac has said 
       thisMac: {
         deploymentId: "dep_office",
         machine: { ...machine, access, fullDiskAccess },
-        devicesAvailable: true,
       },
     }).thisMac?.switches[0]?.detail;
   };
@@ -585,9 +584,7 @@ it("says macOS blocks something allowed on this Mac only once this Mac has said 
 it("keeps quit's activity lines for its question", () => {
   expect(
     menuBarActivity({
-      machines: new Map([
-        ["dep_office", { machine: thisMac({ sessions: 1 }), devicesAvailable: true }],
-      ]),
+      machines: new Map([["dep_office", { machine: thisMac({ sessions: 1 }) }]]),
       runningTasks: ["Book flights"],
       local: { appSessions: 1, browserTabs: 2 },
     }),

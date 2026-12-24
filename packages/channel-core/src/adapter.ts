@@ -1,3 +1,4 @@
+import type { MacAppLaunch } from "@opensteer/integration-core/local-mcp";
 import type {
   ChannelConnectionInspection,
   ChannelConnectionIssue,
@@ -83,6 +84,8 @@ interface ChannelOutboundAdapter {
 
 interface ChannelConnectionAdapter {
   inspect(input: {
+    /** As `run`'s. */
+    readonly app?: MacAppLaunch | undefined;
     readonly credentials: Readonly<Record<string, string>>;
     readonly transportKind: ChannelTransportKind;
   }): Promise<ChannelConnectionInspection>;
@@ -104,6 +107,8 @@ interface ChannelConnectionAdapter {
   run(input: {
     /** This channel account: the key an adapter keeps any position of its own under. */
     readonly accountId: string;
+    /** For a transport that goes through a plugin's Mac app: the version that Mac is on. */
+    readonly app?: MacAppLaunch | undefined;
     readonly credentials: Readonly<Record<string, string>>;
     readonly expectedAccountExternalId: string;
     /**

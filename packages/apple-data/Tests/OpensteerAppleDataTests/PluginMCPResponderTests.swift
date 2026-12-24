@@ -1,4 +1,5 @@
 @testable import OpensteerAppleData
+@testable import OpensteerHelperWire
 import Foundation
 import XCTest
 
@@ -7,13 +8,13 @@ final class PluginMCPResponderTests: XCTestCase {
 
   private actor RecordingHost: PluginHost {
     let tables: [String: [PluginTool]]
-    var lastCall: (pluginId: String, tool: String, arguments: [String: JSONValue], scratchDirectory: URL?)?
-    var handler: @Sendable (String, String, [String: JSONValue], URL?) async throws -> JSONValue
+    var lastCall: (pluginId: String, tool: String, arguments: [String: JSONValue])?
+    var handler: @Sendable (String, String, [String: JSONValue]) async throws -> JSONValue
 
     init(
       tables: [String: [PluginTool]],
-      handler: @escaping @Sendable (String, String, [String: JSONValue], URL?) async throws -> JSONValue = {
-        _, _, _, _ in .object(["ok": .bool(true)])
+      handler: @escaping @Sendable (String, String, [String: JSONValue]) async throws -> JSONValue = {
+        _, _, _ in .object(["ok": .bool(true)])
       }
     ) {
       self.tables = tables
@@ -27,11 +28,10 @@ final class PluginMCPResponderTests: XCTestCase {
     func call(
       pluginId: String,
       tool: String,
-      arguments: [String: JSONValue],
-      scratchDirectory: URL?
+      arguments: [String: JSONValue]
     ) async throws -> JSONValue {
-      lastCall = (pluginId, tool, arguments, scratchDirectory)
-      return try await handler(pluginId, tool, arguments, scratchDirectory)
+      lastCall = (pluginId, tool, arguments)
+      return try await handler(pluginId, tool, arguments)
     }
   }
 
@@ -207,11 +207,10 @@ final class PluginMCPResponderTests: XCTestCase {
       "count": .number(2),
       "items": .array([.string("alpha"), .string("beta")]),
     ])
-    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _, _ in
+    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _ in
       expectedResult
     }
     let responder = PluginMCPResponder(host: host, serverVersion: "1.0.0")
-    let scratch = URL(fileURLWithPath: "/tmp/opensteer-scratch-test")
 
     let reply = await responder.respond(
       pluginId: "apple-calendar",
@@ -223,15 +222,13 @@ final class PluginMCPResponderTests: XCTestCase {
           "name": .string("list_items"),
           "arguments": .object(["limit": .number(5)]),
         ]),
-      ]),
-      scratchDirectory: scratch
+      ])
     )
 
     let recorded = await host.lastCall
     XCTAssertEqual(recorded?.pluginId, "apple-calendar")
     XCTAssertEqual(recorded?.tool, "list_items")
     XCTAssertEqual(recorded?.arguments, ["limit": .number(5)])
-    XCTAssertEqual(recorded?.scratchDirectory, scratch)
 
     let envelope = try object(reply)
     XCTAssertEqual(envelope["id"], .string("call-1"))
@@ -255,7 +252,7 @@ final class PluginMCPResponderTests: XCTestCase {
       items, cursor: nil, limit: nil, defaultLimit: 2_000, maxLimit: 2_000, listing: [])
     XCTAssertNotNil(page.nextCursor, "the page is full")
     let value = JSONValue.object(["items": .array(page.items.map(JSONValue.string))])
-    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _, _ in value }
+    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _ in value }
 
     let reply = await PluginMCPResponder(host: host, serverVersion: "1.0.0").respond(
       pluginId: "apple-calendar",
@@ -270,7 +267,7 @@ final class PluginMCPResponderTests: XCTestCase {
   }
 
   func testToolsCallMapsPermissionHelperErrorWithRemedy() async throws {
-    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _, _ in
+    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _ in
       throw HelperError(
         .permissionRequired,
         "Calendar needs full access for Opensteer in Settings.",
@@ -314,7 +311,7 @@ final class PluginMCPResponderTests: XCTestCase {
   }
 
   func testToolsCallMapsWrongArgumentsToTheWiresOwnCode() async throws {
-    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _, _ in
+    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _ in
       throw PluginArgumentsError("Use a valid calendar date.")
     }
     let reply = await PluginMCPResponder(host: host, serverVersion: "1.0.0").respond(
@@ -340,7 +337,7 @@ final class PluginMCPResponderTests: XCTestCase {
   }
 
   func testToolsCallMapsHelperErrorWithoutRemedyAndOmitsRemedyKey() async throws {
-    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _, _ in
+    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _ in
       throw HelperError(.failed, "No calendar matches that id.")
     }
     let responder = PluginMCPResponder(host: host, serverVersion: "1.0.0")
@@ -366,7 +363,7 @@ final class PluginMCPResponderTests: XCTestCase {
   func testToolsCallMapsUnexpectedErrorByReadOnlyFlag() async throws {
     let host = RecordingHost(tables: [
       "apple-calendar": [Self.readTool, Self.writeToolNoOutputSchema]
-    ]) { _, _, _, _ in
+    ]) { _, _, _ in
       throw UnexpectedBoom()
     }
     let responder = PluginMCPResponder(host: host, serverVersion: "1.0.0")
@@ -476,6 +473,37 @@ final class PluginMCPResponderTests: XCTestCase {
       XCTAssertEqual(envelope["id"], .string("id-\(method)"))
       XCTAssertEqual(try object(envelope["error"])["code"], .number(-32602))
     }
+  }
+
+  /// A Mac plugin's `tools.json` is its `tools/list`, so reading a definition and saying it again
+  /// changes nothing.
+  func testADefinitionIsSaidExactlyAsItWasRead() throws {
+    for tool in [
+      Self.readTool, Self.writeToolNoOutputSchema,
+      PluginTool(
+        name: "send", title: "Send", description: "Send it.", inputSchema: .object([:]),
+        readOnly: false, files: "send"),
+    ] {
+      let definition = tool.definition
+      XCTAssertEqual(try PluginTool(definition: definition), tool)
+      XCTAssertEqual(try PluginTool(definition: definition).definition, definition)
+    }
+    XCTAssertThrowsError(try PluginTool(definition: .object(["name": .string("half")])))
+  }
+
+  func testAPermissionRefusalNamesThePermission() throws {
+    let refusal = PluginMCPResponder.refusal(
+      id: .number(1), HelperError(.permissionRequired, "Needs it.", permission: "calendars"))
+    let result = try object(try object(refusal)["result"])
+    XCTAssertEqual(result["isError"], .bool(true))
+    XCTAssertEqual(
+      result["structuredContent"],
+      .object([
+        "error": .object([
+          "code": .string("permission-required"), "message": .string("Needs it."),
+          "permission": .string("calendars"),
+        ])
+      ]))
   }
 
   func testGeneratedSharedPluginToolListsLoadWithExpectedNamesAndReadOnlyFlags() throws {

@@ -26,7 +26,9 @@ export interface HomeSuggestionsView {
 
 /**
  * Home's starters from the Suggestions plugin the Home installed, read again on every plugin
- * change and data notice. Nothing shows without it, or while the person has it switched off.
+ * change and data notice. Nothing shows without it, or while the person has it switched off. A
+ * read that failed, as while the Home starts after an update, keeps what was shown and is tried
+ * again once plugins answer.
  */
 export function useHomeSuggestions(client: HostClient | null): HomeSuggestionsView {
   const subscribe = useCallback(
@@ -54,18 +56,37 @@ export function useHomeSuggestions(client: HostClient | null): HomeSuggestionsVi
     readonly ids: ReadonlySet<string>;
   } | null>(null);
 
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!client || !failed) return;
+    // Once at first, as they may answer again by now; then only when they had stopped.
+    let again = true;
+    return client.subscribePluginEngine(({ status }) => {
+      if (status !== "ready" && status !== "idle") again = true;
+      else if (again) {
+        again = false;
+        setAttempt((count) => count + 1);
+      }
+    });
+  }, [client, failed]);
+
   useEffect(() => {
     if (!client || !pluginId) return;
     const controller = new AbortController();
     const { signal } = controller;
     const settle = (data: HomeSuggestionsData) => {
-      if (!signal.aborted) setRead({ client, pluginId, data });
+      if (signal.aborted) return;
+      setFailed(false);
+      setRead({ client, pluginId, data });
     };
     void suggestionsPluginOn(client, pluginId, signal)
       .then((on) => (on ? readHomeSuggestions(client, pluginId, signal) : emptyData))
-      .then(settle, () => settle(emptyData));
+      .then(settle, () => {
+        if (!signal.aborted) setFailed(true);
+      });
     return () => controller.abort();
-  }, [client, pluginId, revision, dataVersion]);
+  }, [client, pluginId, revision, dataVersion, attempt]);
 
   const dismiss = useCallback(
     (id: string) => {
@@ -92,7 +113,10 @@ export function useHomeSuggestions(client: HostClient | null): HomeSuggestionsVi
   const { data } = read;
   return {
     starters: buildHomeStarters({
-      setup: data.setup === "offered" && ids.has(homeSetupStarter.id) ? "dismissed" : data.setup,
+      setup:
+        (data.setup === "offered" || data.setup === "started") && ids.has(homeSetupStarter.id)
+          ? "dismissed"
+          : data.setup,
       items: data.items.filter(({ id }) => !ids.has(id)),
     }),
     dismiss,

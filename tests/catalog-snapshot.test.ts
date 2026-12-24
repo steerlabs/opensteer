@@ -1,11 +1,5 @@
 import { describe, expect, test } from "vitest";
-import {
-  buildSnapshot,
-  iconPath,
-  serialize,
-  sha256,
-  snapshotProblems,
-} from "../scripts/catalog-snapshot/core.ts";
+import { iconPath, serialize, sha256 } from "../scripts/catalog-snapshot/core.ts";
 import {
   firstPartyDocument,
   normalizeCatalogName,
@@ -24,6 +18,7 @@ import {
   type Source,
 } from "../scripts/catalog-snapshot/rewrite.ts";
 import names from "../packages/plugin-engine/upstream-names.json" with { type: "json" };
+import { buildFiles, macPlugin, snapshotProblems } from "./catalog-snapshot.test-support.ts";
 
 // The engine's shared rewrite renames what a build or a run reads; its old strings come from the
 // rules data, so this file names none itself. "acme" stands in for the upstream name in prose.
@@ -72,7 +67,7 @@ async function build(options: {
     chat: source(`${pkg.from}chat`),
   };
   const icons = options.icons ?? { "icons/mail.svg": "<svg/>" };
-  return buildSnapshot({
+  return buildFiles({
     feed: JSON.stringify({ apps, version: 1 }),
     readSource: async (id) => (id in sources ? JSON.stringify(sources[id]) : undefined),
     readIcon: async (path) => (path in icons ? new TextEncoder().encode(icons[path]) : undefined),
@@ -123,7 +118,7 @@ describe("catalog snapshot layout", () => {
       ].sort(),
     );
     expect(manifest).toMatchObject({ version: 2, entries: 2, documents: 2, icons: 1, rules: null });
-    expect(snapshotProblems(files)).toEqual([]);
+    expect(await snapshotProblems(files)).toEqual([]);
   });
 
   test("is byte-identical across runs and independent of the served formatting", async () => {
@@ -170,7 +165,7 @@ describe("catalog snapshot layout", () => {
     });
     expect(failures.map((failure) => [failure.document, failure.reason.slice(0, 30)])).toEqual([
       ["apps/mail.json", `package.json names ${pkg.to}ma`.slice(0, 30)],
-      ["apps/chat.json", "not a catalog source: Missing "],
+      ["apps/chat.json", "not a catalog source: files: I"],
       ["apps/gone.json", "the feed has no source documen"],
       ["index.json#/apps/3", 'id "../up" cannot name a file'],
       ["index.json#/apps/4", "icon https://cdn.example/a.svg"],
@@ -213,7 +208,7 @@ describe("icons", () => {
     };
     const apps = Object.keys(icons).map((src, index) => entry(`app${index}`, [{ src }]));
     const sources = Object.fromEntries(apps.map((app) => [app.id, source(`${pkg.from}${app.id}`)]));
-    const { failures } = await buildSnapshot({
+    const { failures } = await buildFiles({
       feed: JSON.stringify({ apps, version: 1 }),
       readSource: async (id) => JSON.stringify(sources[id]),
       // Binary signatures byte for byte; SVG as UTF-8 text.
@@ -304,12 +299,93 @@ describe("snapshot relationships", () => {
     const files = new Map((await build({})).files);
     files.set("apps/extra.json", new Uint8Array([1]));
     files.delete("apps/chat.json");
-    expect(snapshotProblems(files)).toEqual(
+    expect(await snapshotProblems(files)).toEqual(
       expect.arrayContaining([
         "apps/chat.json is missing",
         "apps/extra.json is not in the manifest",
       ]),
     );
+  });
+});
+
+describe("plugins that run on a computer", () => {
+  const archive = new TextEncoder().encode("a signed app");
+
+  test("are listed with their document, icon and app, each at its content address", async () => {
+    const mac = macPlugin(archive);
+    const { files, failures, manifest } = await buildFiles({
+      feed: JSON.stringify({ version: 1, apps: [] }),
+      readSource: async () => undefined,
+      readIcon: async () => undefined,
+      local: [mac],
+      archive,
+      epoch: 7,
+    });
+    expect(failures).toEqual([]);
+    const index = JSON.parse(text(files.get("index.json")));
+    expect(index).toEqual({
+      version: 1,
+      epoch: 7,
+      apps: [],
+      local: [
+        {
+          ...mac.plugin.entry,
+          icons: [{ src: `icons/${sha256("<svg/>")}.svg` }],
+          source: `local/demo-mac/${mac.plugin.entry.sha256}.json`,
+        },
+      ],
+    });
+    // The document as the lock holds it, tool metadata included, and the app it names.
+    expect(JSON.parse(text(files.get(index.local[0].source)))).toEqual(mac.plugin.document);
+    expect(files.get(`blobs/${sha256(archive)}.zip`)).toEqual(archive);
+    expect(manifest).toMatchObject({ entries: 1, documents: 1, icons: 1 });
+    expect(await snapshotProblems(files)).toEqual([]);
+    const missing = new Map(files);
+    missing.delete(`blobs/${sha256(archive)}.zip`);
+    expect(await snapshotProblems(missing)).toContain("demo-mac: its app is not in the snapshot");
+  });
+
+  test("leave their earlier apps behind for whoever goes back to one", async () => {
+    const earlier = new TextEncoder().encode("the app before");
+    const blob = (bytes: Uint8Array) => `blobs/${sha256(bytes)}.zip`;
+    const { files, failures, manifest } = await buildFiles({
+      feed: JSON.stringify({ version: 1, apps: [] }),
+      readSource: async () => undefined,
+      readIcon: async () => undefined,
+      local: [macPlugin(archive)],
+      archive,
+      shipped: new Map([earlier, archive].map((bytes) => [blob(bytes), bytes])),
+    });
+    expect(failures).toEqual([]);
+    // The manifest is the list of every app ever shipped, the one the index names included.
+    expect(Object.keys(manifest.files).filter((path) => path.startsWith("blobs/"))).toEqual(
+      [blob(archive), blob(earlier)].sort(),
+    );
+    expect(files.get(blob(earlier))).toEqual(earlier);
+    expect(await snapshotProblems(files)).toEqual([]);
+  });
+
+  test("are refused without a real app, with another app, without an icon or with an app's id", async () => {
+    const mac = macPlugin(archive);
+    const local = [
+      { ...mac, plugin: { ...mac.plugin, fixture: true as const } },
+      { ...mac, icon: undefined },
+      macPlugin(new TextEncoder().encode("another app")),
+      mac,
+    ];
+    const { failures } = await buildFiles({
+      feed: JSON.stringify({ version: 1, apps: [entry("demo-mac")] }),
+      readSource: async () => JSON.stringify(source(`${pkg.from}demo-mac`)),
+      readIcon: async () => undefined,
+      local,
+      archive,
+    });
+    expect(failures.map(({ reason }) => reason)).toEqual([
+      "demo-mac: its app was never built (pnpm plugins:lock --artifacts)",
+      "demo-mac: it has no icon.svg or icon.png",
+      "demo-mac: its app is not the one it names",
+      "demo-mac is also the id of an app; rename one in scripts/catalog-snapshot/first-party.json",
+    ]);
   });
 });
 
@@ -715,7 +791,6 @@ function preparedFirstParty(
   ]);
   return {
     id,
-    directory: `experiments/${id}`,
     auth: [{ method: "oauth", kind: "oauth2" }],
     ...(options.category ? { category: options.category } : {}),
     ...(options.replaces ? { replaces: options.replaces } : {}),
@@ -734,11 +809,11 @@ describe("first-party overlay and catalog invariants", () => {
       apps: [
         {
           id: "google-calendar-mcp",
-          directory: "experiments/google-calendar-review",
           auth: [{ kind: "oauth2", method: "oauth" }],
           replaces: "google-calendar",
         },
       ],
+      rename: [{ id: "apple-calendar", to: "icloud-calendar", name: "iCloud Calendar" }],
       remove: [{ id: "youcom", keep: "yousearch", reason: "broken spec" }],
     };
     expect(parseFirstParty(JSON.stringify(valid))).toEqual(valid);
@@ -795,8 +870,10 @@ describe("first-party overlay and catalog invariants", () => {
           { id: "yousearch", reason: "b" },
         ],
       }),
-      JSON.stringify({ ...valid, apps: [{ ...valid.apps[0], directory: "../outside" }] }),
-      JSON.stringify({ ...valid, apps: [{ ...valid.apps[0], directory: "/etc/passwd" }] }),
+      JSON.stringify({ ...valid, apps: [{ ...valid.apps[0], id: "../outside" }] }),
+      JSON.stringify({ ...valid, rename: [{ id: "a", to: "a", name: "A" }] }),
+      JSON.stringify({ ...valid, rename: [{ id: "a", to: "google-calendar-mcp", name: "A" }] }),
+      JSON.stringify({ ...valid, rename: [{ id: "youcom", to: "you", name: "You" }] }),
     ])
       expect(() => parseFirstParty(invalid)).toThrow();
   });
@@ -836,11 +913,12 @@ describe("first-party overlay and catalog invariants", () => {
 
     const first = await build({ apps, sources, icons, firstParty: overlay });
     expect(first.failures).toEqual([]);
-    expect(snapshotProblems(first.files)).toEqual([]);
+    expect(await snapshotProblems(first.files)).toEqual([]);
     expect(first.firstParty).toEqual({
       added: [],
       replaced: [{ id: "google-calendar-mcp", replaces: "google-calendar" }],
       refreshed: [],
+      renamed: [],
       removed: ["youcom"],
     });
     const index = JSON.parse(text(first.files.get("index.json")));
@@ -861,7 +939,7 @@ describe("first-party overlay and catalog invariants", () => {
     expect(first.files.has("apps/google-calendar.json")).toBe(false);
     expect(first.files.has("apps/youcom.json")).toBe(false);
 
-    const second = await buildSnapshot({
+    const second = await buildFiles({
       feed: text(first.files.get("index.json")),
       readSource: async (id) =>
         first.files.has(`apps/${id}.json`) ? text(first.files.get(`apps/${id}.json`)) : undefined,
@@ -873,6 +951,7 @@ describe("first-party overlay and catalog invariants", () => {
       added: [],
       replaced: [],
       refreshed: ["google-calendar-mcp"],
+      renamed: [],
       removed: [],
     });
     expect([...second.files]).toEqual([...first.files]);
@@ -998,7 +1077,7 @@ describe("first-party overlay and catalog invariants", () => {
       },
     ]);
     // Historical snapshots with duplicate display names remain valid for `--previous` retention.
-    expect(snapshotProblems(dupNames.files)).toEqual([]);
+    expect(await snapshotProblems(dupNames.files)).toEqual([]);
 
     const dupPackages = await build({
       apps: [
@@ -1050,6 +1129,39 @@ describe("first-party overlay and catalog invariants", () => {
         document: "apps/fresh.json",
         reason:
           "first-party source was modified by upstream rewrite rules; fix the source in the repository instead",
+      },
+    ]);
+  });
+
+  test("lists an upstream entry under another id and name, from its own document", async () => {
+    const overlay: FirstPartyOverlay = {
+      apps: [],
+      rename: [{ id: "apple-calendar", to: "icloud-calendar", name: "iCloud Calendar" }],
+      remove: [],
+    };
+    const first = await build({
+      apps: [{ ...entry("apple-calendar"), name: "Apple Calendar" }],
+      sources: { "apple-calendar": source(`${pkg.from}apple-calendar`) },
+      firstParty: overlay,
+    });
+    expect(first.failures).toEqual([]);
+    expect(await snapshotProblems(first.files)).toEqual([]);
+    expect(JSON.parse(text(first.files.get("index.json"))).apps).toMatchObject([
+      { id: "icloud-calendar", name: "iCloud Calendar", package: `${pkg.to}apple-calendar` },
+    ]);
+    // Built again from its own output, it is already renamed; from neither, it is a stale rename.
+    const again = await buildFiles({
+      feed: text(first.files.get("index.json")),
+      readSource: async (id) => text(first.files.get(`apps/${id}.json`)),
+      readIcon: async () => undefined,
+      firstParty: overlay,
+    });
+    expect(again.failures).toEqual([]);
+    const stale = await build({ firstParty: overlay });
+    expect(stale.failures).toEqual([
+      {
+        document: "first-party.json#/rename/apple-calendar",
+        reason: "apple-calendar is not in the feed",
       },
     ]);
   });

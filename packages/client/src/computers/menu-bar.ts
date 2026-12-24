@@ -1,12 +1,14 @@
 import { z } from "zod";
-import type {
-  DesktopPersonalDeploymentState,
-  DesktopRunnerStateSchema,
-  MachineSummary,
+import {
+  deviceAccess,
+  type DesktopPersonalDeploymentState,
+  type DesktopRunnerStateSchema,
+  type MachineSummary,
 } from "@opensteer/protocol";
 import { agentWho, agentWhoName } from "../host/agent-identity.js";
 import { computerPresence } from "./computers.js";
-import { deviceCapabilitiesView, isHomeDevice } from "./devices.js";
+import { accessCopy } from "../access/copy.js";
+import { deviceChoice, deviceNoun, isHomeDevice } from "./devices.js";
 import { menuBarComputer, menuBarWords } from "./menu-bar-copy.js";
 
 export const menuBarMaxHomes = 3;
@@ -154,7 +156,6 @@ export interface MenuBarRecordFacts {
 
 export interface MenuBarMachine {
   readonly machine: MachineSummary | null;
-  readonly devicesAvailable: boolean;
 }
 
 export interface MenuBarInput {
@@ -588,8 +589,7 @@ function switchesFor(
 ): MenuBarStatus["thisMac"] {
   const machine = entry?.machine;
   if (!entry || !machine) return null;
-  const view = deviceCapabilitiesView(machine);
-  const detail = (text: string) => (text.length > 120 ? `${text.slice(0, 119)}…` : text);
+  const choice = deviceChoice(machine);
   const switches: MenuBarSwitch[] = isHomeDevice(machine)
     ? [
         {
@@ -600,18 +600,16 @@ function switchesFor(
           detail: menuBarWords("menubar.switch.fixedHome"),
         },
       ]
-    : view.use
+    : choice
       ? [
           {
             capability: "use",
-            label: view.use.label,
-            on: view.use.on,
+            label: `Let agents use this ${deviceNoun(machine)}`,
+            on: choice !== "none",
             fixed: false,
-            detail: detail(
-              view.use.on && needsMacos(machine)
-                ? menuBarWords("menubar.switch.needsMacos")
-                : view.summary,
-            ),
+            detail: needsMacos(machine)
+              ? menuBarWords("menubar.switch.needsMacos")
+              : accessCopy.preset[choice],
           },
         ]
       : [];
@@ -624,12 +622,11 @@ function switchesFor(
   };
 }
 
-/** Something allowed on this Mac is still off in macOS. */
-function needsMacos(machine: MachineSummary): boolean {
-  if (machine.device?.platform !== "macos") return false;
-  const allowed = new Set(deviceCapabilitiesView(machine).allowed.map(({ id }) => id));
+/** Something agents may use on this Mac is still off in macOS. */
+function needsMacos({ access, computerUse, device, fullDiskAccess }: MachineSummary): boolean {
+  if (device?.platform !== "macos" || !access) return false;
+  const { apps, files } = deviceAccess(access.policy);
   return (
-    (allowed.has("apps") && machine.computerUse?.state === "permission-required") ||
-    (allowed.has("files") && machine.fullDiskAccess === false)
+    (apps && computerUse?.state === "permission-required") || (files && fullDiskAccess === false)
   );
 }

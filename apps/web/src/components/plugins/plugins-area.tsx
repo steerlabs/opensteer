@@ -1,19 +1,17 @@
-import { accessCopy as words } from "@opensteer/client/access";
-import { accessPath, useAccessRead, AccessEditor } from "../access/editor.js";
-import { PluginRulesList, PluginAccessPage } from "../access/plugins.js";
+import { accessCopy } from "@opensteer/client/access";
+import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import {
+  computersOff,
   installPlugin,
-  pluginCatalogInstalled,
   pluginCatalogListView,
   pluginCatalogReader,
   subscribePluginCatalogInvalidation,
   pluginEngineNotice,
-  pluginInstalledGroups,
-  pluginServerCountLabel,
-  pluginStatusView,
+  pluginInstallView,
+  pluginView,
   type PluginCatalogEntryView,
   type PluginEngineStateView,
   type PluginSummaryView,
@@ -25,19 +23,21 @@ import {
   usePluginEngine as usePluginEngineState,
 } from "@opensteer/client/react";
 import { useShell } from "../app-shell.js";
+import { useHereDeviceId } from "../devices/device-permissions.js";
+import { deviceRoute, devicesRoute } from "../devices/device-routes.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { PluginIcon } from "../integration-icon.js";
 import { LoadingRows } from "../loading-rows.js";
+import { OptionRow } from "../option-row.js";
 import {
   SectionHeader,
   SettingsError,
   SettingsSearchField,
   SettingsSegmented,
-  SettingsSelect,
-  SettingsUnreadable,
 } from "../settings/primitives.js";
 import { AgentHomeSkills } from "./agent-home-skills.js";
+import { MacAppsNote } from "./mac-apps-note.js";
 import { PluginAccounts } from "./plugin-accounts.js";
 import { PluginPage } from "./plugin-page.js";
 import { pluginAccountsPath, pluginPath, pluginsPath } from "./plugin-paths.js";
@@ -50,6 +50,12 @@ const skillsPath = `${pluginsPath}/skills`;
 /** The plugin engine's state for this Host. */
 export function usePluginEngine(initial: PluginEngineStateView | null) {
   return usePluginEngineState(useShell().hostClient, initial);
+}
+
+/** A plugin as it is shown to the person here, or as it is on the one computer listed. */
+export function usePluginView(plugin: PluginSummaryView, deviceId?: DeviceId) {
+  const { machines } = useShell().snapshot;
+  return pluginView(plugin, { hereId: useHereDeviceId(), off: computersOff(machines), deviceId });
 }
 
 export function EngineNotice({ engine }: { readonly engine: PluginEngineStateView | null }) {
@@ -68,26 +74,9 @@ export function EngineNotice({ engine }: { readonly engine: PluginEngineStateVie
  * catalog loads only when opened, and a plugin's page only when chosen.
  */
 export function PluginsArea() {
-  const { hostClient } = useShell();
-  const rules = hostClient.accessRulesAvailable?.();
   const { pathname } = useLocation();
   const suffix = pathname.slice(pluginsPath.length).split("/").filter(Boolean);
   if (suffix[0] === "catalog" || suffix[0] === "add") return <PluginCatalog />;
-  if (rules && suffix[0] === "installed" && suffix[1]) {
-    const id = decodeURIComponent(suffix[1]);
-    return (
-      <AccessEditor client={hostClient} key={id}>
-        {(editor) => {
-          const plugin = editor.view.plugins.find((item) => item.pluginId === id);
-          return plugin?.fromDevice ? (
-            <PluginAccessPage editor={editor} plugin={plugin} />
-          ) : (
-            <PluginPage pluginId={id} editor={editor} />
-          );
-        }}
-      </AccessEditor>
-    );
-  }
   if (suffix[0] === "installed" && suffix[1])
     return <PluginPage key={suffix[1]} pluginId={decodeURIComponent(suffix[1])} />;
   if (suffix[0] === "skills") return <AgentHomeSkills />;
@@ -95,30 +84,31 @@ export function PluginsArea() {
   return <InstalledPlugins />;
 }
 
+/** Every installed plugin, or with `?device=` those on one computer, as its page links to them. */
 function InstalledPlugins() {
-  const { hostClient } = useShell();
+  const { hostClient, snapshot } = useShell();
+  const [params] = useSearchParams();
+  const deviceId = DeviceIdSchema.safeParse(params.get("device")).data;
+  const device = deviceId && snapshot.machines.find(({ id }) => id === deviceId);
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim());
-  const filter = query ? { query } : {};
-  const { list, state: installed } = usePluginsList(hostClient, filter);
+  const { list, state: installed } = usePluginsList(hostClient, {
+    ...(query ? { query } : {}),
+    ...(deviceId ? { deviceId } : {}),
+  });
   const engine = usePluginEngine(installed.engine);
-  const [installing, setInstalling] = useState(false);
-  const nav = useNavigate();
-  const rules = hostClient.accessRulesAvailable?.();
-  const access = useAccessRead(hostClient);
-  const plugins =
-    installed.plugins?.filter(
-      (p) => !access.data?.plugins.some((item) => item.pluginId === p.id),
-    ) ?? null;
+  const { plugins } = installed;
   return (
     <div className="plugins-area">
+      {device ? (
+        <Link className="plugins-back" to={deviceRoute(device.id)}>
+          <Icon name="arrow-left" />
+          {device.name}
+        </Link>
+      ) : null}
       <SectionHeader
-        title="Plugins"
-        lead={
-          rules
-            ? words.pluginsNote
-            : "Manage the plugins your agents can use and the pages they publish."
-        }
+        title={device ? `Plugins on ${device.name}` : "Plugins"}
+        lead={null}
         action={
           <Link className="btn btn--primary btn--small" to={`${pluginsPath}/catalog`}>
             <Icon name="plus" />
@@ -126,36 +116,18 @@ function InstalledPlugins() {
           </Link>
         }
       />
-      <SettingsSearchField label="Search plugins" value={search} onChange={setSearch} />
-      {access.issue ? <SettingsUnreadable label={words.read} onRetry={access.refresh} /> : null}
-      {access.data ? (
-        <>
-          <SettingsSelect
-            label="Filter plugins by device"
-            value=""
-            options={[
-              { label: "All devices and accounts", value: "" },
-              ...access.data.devices
-                .filter(
-                  (d) =>
-                    d.plugins.length > 0 ||
-                    access.data!.plugins.some(
-                      (p) =>
-                        !p.fromDevice &&
-                        p.sources.some(
-                          (s) => s.source.kind === "device" && s.source.deviceId === d.deviceId,
-                        ),
-                    ),
-                )
-                .map((d) => ({ value: d.deviceId, label: d.name })),
-            ]}
-            onChange={(deviceId) => void nav(accessPath({ page: "plugins", deviceId }))}
-          />
-          <PluginRulesList view={access.data} query={query} />
-        </>
-      ) : rules && !access.issue ? (
-        <LoadingRows rows={4} label="Loading plugins" />
+      {query || (plugins && plugins.length > 5) ? (
+        <SettingsSearchField label="Search plugins" value={search} onChange={setSearch} />
       ) : null}
+      {device && computersOff([device]).size ? (
+        <p className="settings-footnote">
+          {accessCopy.sourceOff(device.name)}{" "}
+          <Link className="settings-link" to={deviceRoute(device.id)}>
+            {accessCopy.open(device.name)}
+          </Link>
+        </p>
+      ) : null}
+      {query ? null : <MacAppsNote deviceId={deviceId} plugins={plugins} />}
       <EngineNotice engine={engine} />
       <SettingsError message={installed.error} />
       {installed.error && !plugins ? (
@@ -163,43 +135,35 @@ function InstalledPlugins() {
           Try again
         </button>
       ) : plugins === null ? (
-        engine?.status === "unavailable" ? null : (
-          <LoadingRows label="Loading plugins" rows={3} />
-        )
-      ) : rules && !plugins.length && access.data?.plugins.length ? null : query &&
-        plugins.length === 0 ? (
-        <p className="settings-catalog__empty">No plugins match your search.</p>
+        <LoadingRows label="Loading plugins" rows={3} />
       ) : plugins.length === 0 ? (
-        <div className="plugins-empty">
-          <span aria-hidden className="plugins-empty__glyph">
-            <Icon name="puzzle" />
-          </span>
-          <p className="plugins-empty__title">No plugins yet</p>
-          <p className="plugins-empty__detail">
-            Add one from the catalog, or ask your agent to build one for you.
-          </p>
-          <Link className="btn btn--primary" to={`${pluginsPath}/catalog`}>
-            Browse the catalog
-          </Link>
-        </div>
+        query ? (
+          <p className="settings-catalog__empty">No plugins match your search.</p>
+        ) : (
+          <div className="plugins-empty">
+            <span aria-hidden className="plugins-empty__glyph">
+              <Icon name="puzzle" />
+            </span>
+            <p className="plugins-empty__title">
+              {device ? `No plugins on ${device.name}` : "No plugins yet"}
+            </p>
+            <p className="plugins-empty__detail">
+              Add one from the catalog, or ask your agent to build one for you.
+            </p>
+            <Link className="btn btn--primary" to={`${pluginsPath}/catalog`}>
+              Browse the catalog
+            </Link>
+          </div>
+        )
       ) : (
         <>
-          {pluginInstalledGroups(plugins).map((group) => (
-            <section className="settings-group" key={group.id}>
-              <h2 className="settings-group__title">{group.title}</h2>
-              <ul
-                aria-label={group.title}
-                className={`card plugins-installed-list${group.id === "attention" ? " settings-plugin-attention" : ""}`}
-                role="list"
-              >
-                {group.plugins.map((plugin) => (
-                  <li key={plugin.id}>
-                    <InstalledRow plugin={plugin} />
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))}
+          <ul aria-label="Installed plugins" className="card plugins-installed-list" role="list">
+            {plugins.map((plugin) => (
+              <li key={plugin.id}>
+                <InstalledRow deviceId={deviceId} plugin={plugin} />
+              </li>
+            ))}
+          </ul>
           <SettingsError message={readWords(installed.moreError)} />
           {installed.cursor ? (
             <button
@@ -213,8 +177,7 @@ function InstalledPlugins() {
           ) : null}
         </>
       )}
-      <section className="settings-group">
-        <h2 className="settings-group__title">{rules ? "Accounts and skills" : "Your agent"}</h2>
+      {device ? null : (
         <div className="card">
           <Link className="card__row plugins-link-row" to={pluginAccountsPath}>
             <span aria-hidden className="plugins-link-row__glyph">
@@ -222,9 +185,7 @@ function InstalledPlugins() {
             </span>
             <span className="card__row-body">
               <span className="card__row-title">Connected accounts</span>
-              <span className="card__row-detail">
-                The sign-ins and keys your plugins use, and removing them
-              </span>
+              <span className="card__row-detail">The sign-ins and keys your plugins use</span>
             </span>
             <Icon name="chevron-right" />
           </Link>
@@ -233,72 +194,41 @@ function InstalledPlugins() {
               <Icon name="code" />
             </span>
             <span className="card__row-body">
-              <span className="card__row-title">Skills in Agent home</span>
-              <span className="card__row-detail">
-                Turn the skills in your agent's folder on or off
-              </span>
+              <span className="card__row-title">Skills</span>
+              <span className="card__row-detail">Instructions your agent keeps in its folder</span>
             </span>
             <Icon name="chevron-right" />
           </Link>
         </div>
-      </section>
-      <section className="settings-group">
-        <h2 className="settings-group__title">Add more</h2>
-        <div className="card">
-          <Link className="card__row plugins-link-row" to={`${pluginsPath}/catalog`}>
-            <span aria-hidden className="plugins-link-row__glyph">
-              <Icon name="search" />
-            </span>
-            <span className="card__row-body">
-              <span className="card__row-title">Browse the catalog</span>
-              <span className="card__row-detail">Hundreds of services, ready to connect</span>
-            </span>
-            <Icon name="chevron-right" />
-          </Link>
-          <button
-            className="card__row plugins-link-row"
-            onClick={() => setInstalling(true)}
-            type="button"
-          >
-            <span aria-hidden className="plugins-link-row__glyph">
-              <Icon name="link" />
-            </span>
-            <span className="card__row-body">
-              <span className="card__row-title">Install from an address</span>
-              <span className="card__row-detail">
-                An MCP server, OpenAPI document or GraphQL API
-              </span>
-            </span>
-            <Icon name="chevron-right" />
-          </button>
-        </div>
-      </section>
-      {installing ? <InstallFromAddress onClose={() => setInstalling(false)} /> : null}
+      )}
     </div>
   );
 }
 
-function InstalledRow({ plugin }: { readonly plugin: PluginSummaryView }) {
-  const status = pluginStatusView(plugin);
-  const computers = pluginServerCountLabel(plugin.server);
+/** What it is, and at the end whether it works or the first thing it needs. */
+function InstalledRow({
+  deviceId,
+  plugin,
+}: {
+  readonly deviceId: DeviceId | undefined;
+  readonly plugin: PluginSummaryView;
+}) {
+  const { title, description, facts, icon, summary } = usePluginView(plugin, deviceId);
   return (
-    <Link className="card__row plugins-row" to={pluginPath(plugin.id)}>
-      <PluginIcon iconRef={plugin.iconRef} id={plugin.slug} name={plugin.name} />
+    <Link
+      className="card__row plugins-row"
+      to={pluginPath(plugin.id) + (deviceId ? `?device=${encodeURIComponent(deviceId)}` : "")}
+    >
+      <PluginIcon iconRef={plugin.iconRef} id={icon} name={title} />
       <span className="card__row-body">
-        <span className="card__row-title">{plugin.name}</span>
-        <span className="card__row-detail">
-          <span className={`plugins-status plugins-status--${status.tone}`}>{status.label}</span>
-          {computers ? <span className="plugins-author"> · {computers}</span> : null}
-          {plugin.author === "agent" ? (
-            <span className="plugins-author"> · Written by an agent</span>
-          ) : null}
-        </span>
+        <span className="card__row-title">{title}</span>
+        <span className="card__row-detail plugins-row__description">{description ?? facts[0]}</span>
       </span>
-      {plugin.status !== "ready" ? (
-        <span className="btn btn--small">{plugin.status === "not-built" ? "Fix" : "Connect"}</span>
-      ) : (
-        <Icon name="chevron-right" />
-      )}
+      <span className={`plugins-status plugins-status--${summary.tone}`}>
+        <span aria-hidden className="plugins-status__dot" />
+        {summary.label}
+      </span>
+      <Icon name="chevron-right" />
     </Link>
   );
 }
@@ -320,11 +250,10 @@ function useOpenInstalled() {
 function PluginCatalog() {
   const { hostClient } = useShell();
   const openInstalled = useOpenInstalled();
+  const [fromAddress, setFromAddress] = useState(false);
   const [query, setQuery] = useState("");
   // Each pause in typing is one read of the Host, not each keystroke.
   const search = useDebouncedValue(query.trim());
-  const { state: installed } = usePluginsList(hostClient);
-  const engine = usePluginEngine(installed.engine);
   const list = usePagedList(
     pluginCatalogReader(hostClient, search),
     `catalog:${search}`,
@@ -339,12 +268,8 @@ function PluginCatalog() {
         <Icon name="arrow-left" />
         Plugins
       </Link>
-      <SectionHeader
-        title="Plugin catalog"
-        lead="Browse plugins reviewed for the catalog. Connect an account to give a plugin access to it."
-      />
+      <SectionHeader title="Catalog" lead={null} />
       <SettingsSearchField autoFocus label="Search the catalog" value={query} onChange={setQuery} />
-      <EngineNotice engine={list.loading ? engine : null} />
       <SettingsError
         message={
           view.kind === "failed"
@@ -372,32 +297,42 @@ function PluginCatalog() {
         <p className="settings-catalog__empty">{view.text}</p>
       ) : (
         <div className="card plugins-catalog" role="list">
-          {list.items.map((entry) => {
-            const already = pluginCatalogInstalled(entry, installed.plugins ?? []);
-            return (
-              <div className="card__row plugins-catalog__row" key={entry.id} role="listitem">
-                <PluginIcon iconRef={entry.iconRef} id={entry.id} name={entry.name} />
-                <span className="card__row-body">
-                  <span className="card__row-title">{entry.name}</span>
-                  <span className="card__row-detail plugins-catalog__description">
-                    {entry.description}
-                  </span>
+          {list.items.map((entry) => (
+            <div className="card__row plugins-catalog__row" key={entry.id} role="listitem">
+              <PluginIcon iconRef={entry.iconRef} id={entry.id} name={entry.name} />
+              <span className="card__row-body">
+                <span className="card__row-title">
+                  {entry.name}
+                  {entry.runsOn ? (
+                    <span className="chip plugins-catalog__needs">
+                      {pluginInstallView(entry, [], null).needs}
+                    </span>
+                  ) : null}
                 </span>
-                {already ? (
-                  <span className="chip chip--ok">Installed</span>
-                ) : (
-                  <button
-                    aria-label={`Install ${entry.name}`}
-                    className="btn btn--small"
-                    onClick={() => setAdding(entry)}
-                    type="button"
-                  >
-                    Install
-                  </button>
-                )}
-              </div>
-            );
-          })}
+                <span className="card__row-detail plugins-row__description">
+                  {entry.description}
+                </span>
+              </span>
+              {entry.pluginId ? (
+                <Link
+                  aria-label={`Open ${entry.name}`}
+                  className="btn btn--small btn--ghost"
+                  to={pluginPath(entry.pluginId)}
+                >
+                  Installed
+                </Link>
+              ) : (
+                <button
+                  aria-label={`Install ${entry.name}`}
+                  className="btn btn--small"
+                  onClick={() => setAdding(entry)}
+                  type="button"
+                >
+                  Install
+                </button>
+              )}
+            </div>
+          ))}
         </div>
       )}
       {list.nextCursor ? (
@@ -410,6 +345,23 @@ function PluginCatalog() {
           Start the list again
         </button>
       ) : null}
+      <div className="card">
+        <button
+          className="card__row plugins-link-row"
+          onClick={() => setFromAddress(true)}
+          type="button"
+        >
+          <span aria-hidden className="plugins-link-row__glyph">
+            <Icon name="link" />
+          </span>
+          <span className="card__row-body">
+            <span className="card__row-title">Add by address</span>
+            <span className="card__row-detail">An MCP server, OpenAPI document or GraphQL API</span>
+          </span>
+          <Icon name="chevron-right" />
+        </button>
+      </div>
+      {fromAddress ? <InstallFromAddress onClose={() => setFromAddress(false)} /> : null}
       {adding ? (
         <InstallCatalogEntry
           entry={adding}
@@ -430,7 +382,9 @@ function InstallCatalogEntry({
   readonly onClose: () => void;
   readonly onInstalled: (installed: Installed) => void;
 }) {
-  const { hostClient } = useShell();
+  const { hostClient, snapshot } = useShell();
+  const view = pluginInstallView(entry, snapshot.machines, useHereDeviceId());
+  const [place, setPlace] = useState(view.places[0]?.deviceId);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
@@ -439,7 +393,7 @@ function InstallCatalogEntry({
       labelledBy={titleId}
       narrow
       onClose={onClose}
-      title={<span id={titleId}>Install {entry.name}?</span>}
+      title={<span id={titleId}>{view.title}</span>}
       footer={
         <>
           <button className="btn btn--ghost" disabled={pending} onClick={onClose} type="button">
@@ -447,7 +401,7 @@ function InstallCatalogEntry({
           </button>
           <button
             className="btn btn--primary"
-            disabled={pending}
+            disabled={pending || view.blocked !== null}
             onClick={() => {
               setPending(true);
               setError(null);
@@ -458,7 +412,7 @@ function InstallCatalogEntry({
                   done: "installed",
                   happened: "the plugin was installed",
                 },
-                () => installPlugin(hostClient, { kind: "catalog", catalogId: entry.id }),
+                () => installPlugin(hostClient, { kind: "catalog", catalogId: entry.id }, place),
               )
                 .then((result) => {
                   if (result.status === "installed") onInstalled(result);
@@ -479,9 +433,41 @@ function InstallCatalogEntry({
           <PluginIcon iconRef={entry.iconRef} id={entry.id} name={entry.name} size="lg" />
           <p>{entry.description}</p>
         </div>
-        <p className="settings-footnote">
-          It runs sandboxed with no access to your accounts until you connect one.
-        </p>
+        {view.lines.map((line) => (
+          <p className="settings-footnote" key={line}>
+            {line}
+          </p>
+        ))}
+        {view.places.length > 1 ? (
+          <fieldset className="settings-group rule-choices">
+            <legend className="settings-group__title">Install it on</legend>
+            <div className="card">
+              {view.places.map(({ away, deviceId, name }) => (
+                <OptionRow
+                  as="radio"
+                  checked={place === deviceId}
+                  detail={away}
+                  disabled={pending}
+                  key={deviceId}
+                  name="plugin-place"
+                  onSelect={() => setPlace(deviceId)}
+                  title={name}
+                  value={deviceId}
+                />
+              ))}
+            </div>
+          </fieldset>
+        ) : null}
+        {view.blocked ? (
+          <Notice tone="caution">
+            <p>
+              {view.blocked}{" "}
+              <Link className="settings-link" to={devicesRoute}>
+                Open Devices
+              </Link>
+            </p>
+          </Notice>
+        ) : null}
         <SettingsError message={error} />
       </div>
     </Dialog>
@@ -508,7 +494,7 @@ function InstallFromAddress({ onClose }: { readonly onClose: () => void }) {
     <Dialog
       labelledBy={titleId}
       onClose={onClose}
-      title={<span id={titleId}>Install from an address</span>}
+      title={<span id={titleId}>Add by address</span>}
       footer={
         <>
           <button className="btn btn--ghost" disabled={pending} onClick={onClose} type="button">
@@ -576,8 +562,7 @@ function InstallFromAddress({ onClose }: { readonly onClose: () => void }) {
           />
         </label>
         <p className="settings-footnote">
-          Opensteer generates the plugin's code from the address. Nobody reviews that code, so it's
-          listed as written by an agent.
+          Opensteer makes the plugin from this address. Nobody has checked it.
         </p>
         <SettingsError message={error} />
       </div>

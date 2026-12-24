@@ -1,4 +1,5 @@
 import { plugin_call, plugin_resume } from "@opensteer/agent-tools/tools";
+import { projectRefusedProgram, unansweredPaths } from "./engine-tool-results.js";
 import { PluginExecutions } from "./plugin-executions.js";
 import { expect, it } from "vitest";
 import {
@@ -153,4 +154,51 @@ it.each([
     executionId: "continuation",
   });
   if (state !== "waiting") expect(record.next).not.toContain("Waiting");
+});
+
+const refusal = (pluginId: string, message = "The person's settings do not allow this.") => ({
+  code: "access_denied",
+  message,
+  next: "Continue without it.",
+  access: { because: "rule", target: { kind: "plugin", pluginId, source: { kind: "plugin" } } },
+});
+const failed = (kind: string, message: string) => ({
+  status: "completed",
+  execution: { ok: false, error: { kind, message, suggestions: ["Use search."] }, toolCalls: [] },
+});
+
+it("asks only about paths no tool answered at", () => {
+  const unknown = { path: "tools.a.x", ok: false, error: { kind: "UnknownTool", message: "" } };
+  const broken = { path: "tools.a.y", ok: false, error: { kind: "ToolFailure", message: "" } };
+  const batch = { execution: { ok: true, value: [unknown, broken, { path: "z", ok: true }] } };
+  expect(unansweredPaths(batch, true)).toEqual(["tools.a.x"]);
+  // What a program returns is its own data, whatever it looks like.
+  expect(unansweredPaths(batch, false)).toEqual([]);
+  expect(unansweredPaths(failed("UnknownTool", "Unknown tool 'local-a.x'."), false)).toEqual([
+    "local-a.x",
+  ]);
+  expect(unansweredPaths(failed("ToolFailure", "Unknown tool 'local-a.x'."), false)).toEqual([]);
+});
+
+it("fails a program as the setting it ended on, keeping what it did before", () => {
+  const quoted = refusal("app_b", 'Notes on "Studio" is off.');
+  const told = [refusal("app_a"), quoted];
+  const by = (result: object, at: (path: string) => ReturnType<typeof refusal> | undefined) =>
+    presentPluginToolResult({ executionId: "x", result: projectRefusedProgram(result, at, told) });
+  const unlisted = by(failed("UnknownTool", "Unknown tool 'local-a.x'."), () => told[0]);
+  expect(unlisted).toMatchObject({
+    isError: true,
+    structuredContent: { executionId: "x", error: told[0], result: { execution: { ok: false } } },
+  });
+  expect(JSON.stringify(unlisted)).not.toContain("Use search.");
+  // A tool's failure reaches the program as a JSON text.
+  expect(
+    by(failed("ToolFailure", JSON.stringify({ description: quoted.message })), () => undefined),
+  ).toMatchObject({ isError: true, structuredContent: { error: quoted } });
+  for (const other of [
+    failed("UnknownTool", "Unknown tool 'local-a.x'."),
+    failed("ToolFailure", "The service is down."),
+    failed("ExecutionFailure", quoted.message),
+  ])
+    expect(by(other, () => undefined).isError).not.toBe(true);
 });

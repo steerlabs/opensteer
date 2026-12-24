@@ -41,7 +41,11 @@ it("answers plugin commands identically for missing and ungranted targets withou
     await testRpcData(
       host.origin,
       "commands.dispatch",
-      { type: "plugins.access.set", idempotencyKey: randomUUID(), pluginId: off, access: "off" },
+      {
+        type: "access.set",
+        idempotencyKey: randomUUID(),
+        change: { kind: "plugin", pluginId: off, source: { kind: "plugin" }, rule: "refuse" },
+      },
       { headers: host.ownerHeaders },
     );
     const missing = `app_${randomUUID()}`;
@@ -141,17 +145,16 @@ it("answers plugin commands identically for missing and ungranted targets withou
         ["everything", everything],
         ["selected", selected],
       ] as const)
-        for (const access of ["off", "all"] as const) {
+        for (const rule of ["refuse", "allow"] as const) {
           const answered = JSON.stringify(
             await answer(agent, {
-              type: "plugins.access.set",
+              type: "access.set",
               idempotencyKey: randomUUID(),
-              pluginId,
-              access,
+              change: { kind: "plugin", pluginId, source: { kind: "plugin" }, rule },
             }),
           );
           if (answered !== JSON.stringify(notFound))
-            wrong.push(`${label} / plugins.access.set ${access} ${pluginId}: ${answered}`);
+            wrong.push(`${label} / access.set ${rule} ${pluginId}: ${answered}`);
         }
     expect(wrong).toEqual([]);
     expect(await requests()).toBe(before);

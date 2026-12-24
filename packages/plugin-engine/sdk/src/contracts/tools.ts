@@ -103,6 +103,11 @@ export interface ToolListOptions extends CatalogReadOptions {
   /** Read retained metadata without evaluating the plugin or resolving its credentials. */
   readonly storedOnly?: true;
   /**
+   * Serve no kept listing evaluated at or before this time, such as the one a renewal of search
+   * rows evaluated then replaces: the read evaluates the app unless a newer listing is kept.
+   */
+  readonly newerThan?: number;
+  /**
    * Report a listing that another request started at least this long ago, and that is still
    * running, as `ToolListingTimedOut` at once instead of waiting for it. A caller that gives up
    * after this long, such as MCP discovery, would not get it in time. Such a caller is also told

@@ -133,17 +133,17 @@ public struct IphonePhotosProvider: DataProvider {
     if let next { let data = try JSONEncoder().encode(next); let text = data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: ""); guard text.count <= 2048 else { throw HelperError(.failed, "This photo identifier is too long to page safely.") }; nextText = .string(text) } else { nextText = .null }
     return .object(["scope": .string(initialScope), assets ? "assets" : "albums": .array(rows), "nextCursor": nextText])
   }
-  private func invalid() -> IphoneArgumentsError { IphoneArgumentsError("These Photos arguments or cursor are invalid.") }
+  private func invalid() -> PluginArgumentsError { PluginArgumentsError("These Photos arguments or cursor are invalid.") }
   private static func date(_ value: Date) -> String { let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return formatter.string(from: value) }
   private static func parseDate(_ text: String) throws -> Date {
     let pattern = #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$"#
-    guard text.range(of: pattern, options: .regularExpression) != nil else { throw IphoneArgumentsError("Use an ISO date and time with a timezone.") }
+    guard text.range(of: pattern, options: .regularExpression) != nil else { throw PluginArgumentsError("Use an ISO date and time with a timezone.") }
     let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     let value = formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
-    guard let value else { throw IphoneArgumentsError("Use a valid ISO date and time.") }
+    guard let value else { throw PluginArgumentsError("Use a valid ISO date and time.") }
     // ISO8601DateFormatter normalizes invalid calendar days; validate that day independently.
     let day = String(text.prefix(10)); let dateFormatter = DateFormatter(); dateFormatter.locale = Locale(identifier: "en_US_POSIX"); dateFormatter.dateFormat = "yyyy-MM-dd"; dateFormatter.isLenient = false
-    guard let parsed = dateFormatter.date(from: day), dateFormatter.string(from: parsed) == day else { throw IphoneArgumentsError("Use a valid calendar date.") }
+    guard let parsed = dateFormatter.date(from: day), dateFormatter.string(from: parsed) == day else { throw PluginArgumentsError("Use a valid calendar date.") }
     return value
   }
 }

@@ -1,84 +1,27 @@
-import { gatherComputerAccess } from "../devices/computer-access.js";
-import type { DeviceService } from "../devices/device-service.js";
-import { localTargetBlocked } from "../devices/target-blocked.js";
-import { DeviceIdSchema } from "@opensteer/core";
 import type { BrowserSignInRequestResponse } from "@opensteer/protocol/browser-sources";
 import { createBrowserSessionId } from "@opensteer/protocol";
 import { createHash } from "node:crypto";
-import { OpensteerError, PendingRequestSchema, RequestSchema, createId } from "@opensteer/core";
+import {
+  DeviceIdSchema,
+  OpensteerError,
+  PendingRequestSchema,
+  RequestSchema,
+  createId,
+} from "@opensteer/core";
 import type { Request } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
-import { createIntegrationId } from "@opensteer/integration-core/ids";
-import type { IntegrationReadiness } from "@opensteer/integration-core/models";
 import type { CommandService } from "@opensteer/orchestration";
 import { describe, expect, it, vi } from "vitest";
 import {
   ContinuationService,
   answerAttachments,
   continuationMessage,
-  type IntegrationInventorySource,
 } from "./continuation-service.js";
 const now = "2026-08-22T12:00:00.000Z";
 const ownerId = createId("user");
 const threadId = createId("thread");
 
-const definitionId = "google-gmail";
-const installationId = createIntegrationId("installation");
-const serverId = createIntegrationId("server");
-const accountConnectionId = createIntegrationId("connection");
-type InventoryEntry = Awaited<
-  ReturnType<IntegrationInventorySource["listDiscoveryInventory"]>
->[number];
 describe("ContinuationService", () => {
-  it("continues device fulfillment with fresh routes and preserves a task decline", async () => {
-    const base = fulfilledRequest("browser.access");
-    const fulfilled = RequestSchema.parse({
-      ...base,
-      kind: "device.access",
-      payload: {
-        kind: "device.access",
-        machineId: createId("runner"),
-        machineName: "Phone",
-        access: "browser",
-        reason: "Read the task's page",
-      },
-    });
-    const fixture = makeService([fulfilled]);
-    fixture.service.notify();
-    await fixture.service.close();
-    expect(fixture.enqueueThreadInput).toHaveBeenCalledOnce();
-    expect(fixture.enqueueThreadInput.mock.calls[0]![0].content[0].text).toContain(
-      "rebuilds computer routes",
-    );
-    expect(
-      await continuationMessage(fulfilled, {
-        listDiscoveryInventory: async () => [],
-        listCallableTools: async () => [],
-        computerAccess: async () => {
-          throw new Error("No computer access fixture");
-        },
-        computerUseMachines: async () => [],
-        computerUsePhones: async () => [],
-      }),
-    ).toContain("Per-app, profile or OS authorization");
-    const declined = RequestSchema.parse({
-      ...fulfilled,
-      status: "declined",
-      response: { kind: "external", value: { decision: "declined" } },
-    });
-    expect(
-      await continuationMessage(declined, {
-        listDiscoveryInventory: async () => [],
-        listCallableTools: async () => [],
-        computerAccess: async () => {
-          throw new Error("No computer access fixture");
-        },
-        computerUseMachines: async () => [],
-        computerUsePhones: async () => [],
-      }),
-    ).toContain("do not request it again in this task");
-  });
-
   it("uses a human-settled reference and a different key when later outcomes from the same Run arrive", async () => {
     const answered = RequestSchema.parse({
       ...fulfilledRequest("browser.access"),
@@ -405,13 +348,14 @@ describe("continuationMessage", () => {
   });
 });
 describe("continuationMessage", () => {
-  it("derives a held continuation as the originating Run, without exposing other task titles", async () => {
-    const request = computerAppAccessRequest("fulfilled");
-    const own = await continuationMessage(request, withMacs(true, request.originatingRunId!));
-    expect(own).toContain("Notes on Alex's Mac is ready.");
-    const other = await continuationMessage(request, withMacs(true, createId("run")));
-    expect(other).toContain("in use by another task");
-    expect(other).not.toContain("Private holder title");
+  it("says how a kind of Request no longer asked was settled", () => {
+    for (const kind of ["integration.access", "device.access", "computer.app.access"] as const) {
+      const settled = fulfilledRequest("integration.access");
+      const former = (status: "declined" | "fulfilled") =>
+        continuationMessage(RequestSchema.parse({ ...settled, kind, payload: { kind }, status }));
+      expect(former("fulfilled")).toContain("was allowed. Check what you can use now");
+      expect(former("declined")).toContain("was declined. Check what you can use now");
+    }
   });
   it("tells the agent each answer to its question, chosen or typed", async () => {
     const question = PendingRequestSchema.parse({
@@ -457,15 +401,6 @@ describe("continuationMessage", () => {
       status: "pending",
     });
     const settled = { resolvedAt: now, resolvedBy: ownerId };
-    const inventory = {
-      listDiscoveryInventory: async () => [],
-      listCallableTools: async () => [],
-      computerAccess: async () => {
-        throw new Error("No computer access fixture");
-      },
-      computerUseMachines: async () => [],
-      computerUsePhones: async () => [],
-    };
     const answered = RequestSchema.parse({
       ...question,
       ...settled,
@@ -475,7 +410,7 @@ describe("continuationMessage", () => {
         answers: { question_1: ["Wait until Friday"], question_2: ["Thank her"] },
       },
     });
-    expect(await continuationMessage(answered, inventory)).toBe(
+    expect(continuationMessage(answered)).toBe(
       [
         `The person answered your question "Reply to Sarah?" (Request ${question.id}):`,
         "- Send this reply?",
@@ -509,7 +444,7 @@ describe("continuationMessage", () => {
         attachments: { question_2: [passport] },
       },
     });
-    expect(await continuationMessage(withFiles, inventory)).toBe(
+    expect(continuationMessage(withFiles)).toBe(
       [
         `The person answered your question "Reply to Sarah?" (Request ${question.id}):`,
         "- Send this reply?",
@@ -550,25 +485,19 @@ describe("continuationMessage", () => {
       status: "declined",
       response: { kind: "external", value: { decision: "declined" } },
     });
-    expect(await continuationMessage(dismissed, inventory)).toContain(
+    expect(continuationMessage(dismissed)).toContain(
       'dismissed your question "Reply to Sarah?" without answering',
     );
   });
 
   it("says a Chrome Request found nothing to copy without steering the agent", async () => {
-    const message = await continuationMessage(
-      browserSignInRequest({ outcome: "not-signed-in" }),
-      inventory(),
-    );
+    const message = continuationMessage(browserSignInRequest({ outcome: "not-signed-in" }));
     expect(message).toContain("did not decline");
     expect(message).toContain("nothing was copied");
   });
 
   it("tells the agent to try another sign-in path when the person skips an unreachable Chrome", async () => {
-    const message = await continuationMessage(
-      browserSignInRequest({ outcome: "chrome-unreachable" }),
-      inventory(),
-    );
+    const message = continuationMessage(browserSignInRequest({ outcome: "chrome-unreachable" }));
     expect(message).toContain("did not decline");
     expect(message).toContain("saved_login_request");
   });
@@ -589,7 +518,7 @@ describe("continuationMessage", () => {
           },
         },
       });
-      expect(await continuationMessage(request, inventory())).toBe(
+      expect(continuationMessage(request)).toBe(
         kind === "browser.access"
           ? String.raw`Request ${request.id} was fulfilled. The person chose browser profile "Owner \"renamed\" work" (${profile.id}). Open a page with tab_open({target:{kind:"page",url,profileId:"${profile.id}"}}).`
           : `Request ${request.id} is historical. Open a named browser profile before signing in, or ask for one with access_request; Guest sign-ins cannot be saved.`,
@@ -600,7 +529,7 @@ describe("continuationMessage", () => {
     "does not guess the profile for historical %s rows",
     async (kind) => {
       const request = fulfilledRequest(kind);
-      expect(await continuationMessage(request, inventory())).toBe(
+      expect(continuationMessage(request)).toBe(
         kind === "browser.access"
           ? `Request ${request.id} was fulfilled. Profile access is approved. Check available profiles with browser_profile_list.`
           : `Request ${request.id} is historical. Open a named browser profile before signing in, or ask for one with access_request; Guest sign-ins cannot be saved.`,
@@ -618,7 +547,7 @@ describe("continuationMessage", () => {
       },
       status: "declined",
     });
-    expect(await continuationMessage(request, inventory())).toBe(
+    expect(continuationMessage(request)).toBe(
       kind === "browser.access"
         ? `Request ${request.id} was declined by the user. Existing profile access is unchanged. Check available profiles with browser_profile_list.`
         : `Request ${request.id} is historical. Open a named browser profile before signing in, or ask for one with access_request; Guest sign-ins cannot be saved.`,
@@ -656,7 +585,7 @@ describe("continuationMessage", () => {
         value,
       },
     });
-    const message = await continuationMessage(request, inventory());
+    const message = continuationMessage(request);
     expect(message).not.toContain("open a fresh Browser Session");
     expect(message).not.toContain("because Opensteer Passwords stopped answering");
     expect(message).not.toContain("the user did not sign in another way");
@@ -686,92 +615,14 @@ describe("continuationMessage", () => {
       },
     });
     const loginRef = "lgn_" + "1".repeat(32);
-    const message = await continuationMessage(request, inventory(), loginRef);
+    const message = continuationMessage(request, loginRef);
     expect(message).toContain(loginRef);
     expect(message).toContain("type");
     expect(message).toContain("fillLogin");
     expect(message).not.toContain("Browser Session undefined");
-    expect(await continuationMessage(request, inventory())).toContain("saved_login_request again");
-  });
-  it("does not claim access when the Mac has been removed", async () => {
-    await expect(
-      continuationMessage(computerAppAccessRequest("fulfilled"), withMacs(false)),
-    ).resolves.toContain("is unavailable. Use computer_apps");
-  });
-  it("reports a missing personal grant after fulfillment", async () => {
-    const request = fulfilledRequest("integration.access");
-    expect(
-      await continuationMessage(
-        request,
-        inventory(
-          entry({
-            code: "ACCESS_GRANT_REQUIRED",
-            detail: "No personal grant",
-          }),
-        ),
-      ),
-    ).toBe(
-      `Request ${request.id} was fulfilled. Gmail read access was granted for connectionless operations. ${blockedText("ACCESS_GRANT_REQUIRED")}`,
-    );
-  });
-  it("names the connected account once the access grant is verified", async () => {
-    const request = fulfilledRequest("integration.access", {
-      accountIdentifier: "alex@example.com",
-      displayName: "Alex",
-    });
-    expect(
-      await continuationMessage(
-        request,
-        inventory(
-          entry({
-            code: "READY",
-            connectionId: accountConnectionId,
-          }),
-        ),
-      ),
-    ).toBe(
-      `Request ${request.id} was fulfilled. Gmail read access was granted for connection ${accountConnectionId}. Granted account: Alex (alex@example.com). Its read access is active.`,
-    );
-  });
-  it("reports an unusable fulfilled target", async () => {
-    const request = fulfilledRequest("integration.access");
-    expect(
-      await continuationMessage(
-        request,
-        inventory(
-          entry({
-            code: "REAUTHORIZATION_REQUIRED",
-            detail: "Missing gmail.modify",
-          }),
-        ),
-      ),
-    ).toBe(
-      `Request ${request.id} was fulfilled. Gmail read access was granted for connectionless operations. ${blockedText("REAUTHORIZATION_REQUIRED")}`,
-    );
-  });
-  it("never claims access to an installation that has left the inventory", async () => {
-    const request = fulfilledRequest("integration.access");
-    expect(await continuationMessage(request, inventory())).toBe(
-      `Request ${request.id} was fulfilled. ${installationId} read access was granted for connectionless operations. The integration is no longer in the inventory this Run can see.`,
-    );
+    expect(continuationMessage(request)).toContain("saved_login_request again");
   });
 });
-function inventory(...entries: readonly InventoryEntry[]): IntegrationInventorySource {
-  return {
-    listDiscoveryInventory: async () => [...entries],
-    computerAccess: async () => {
-      throw new Error("No computer access fixture");
-    },
-    computerUseMachines: async () => [],
-    computerUsePhones: async () => [],
-    listCallableTools: async () => [],
-  };
-}
-const macRunnerId = createId("runner");
-const macConnectionId = createIntegrationId("connection");
-const macGrantId = createIntegrationId("grant");
-const macObserveId = createIntegrationId("tool");
-const macActId = createIntegrationId("tool");
 function browserSignInRequest(value: BrowserSignInRequestResponse) {
   return RequestSchema.parse({
     ...fulfilledRequest("browser.access"),
@@ -787,188 +638,6 @@ function browserSignInRequest(value: BrowserSignInRequestResponse) {
       value,
     },
   });
-}
-function computerAppAccessRequest(status: "declined" | "fulfilled") {
-  const pending = PendingRequestSchema.parse({
-    callId: crypto.randomUUID(),
-    cancellationReason: null,
-    createdAt: now,
-    id: createId("request"),
-    kind: "computer.app.access",
-    mode: "durable",
-    originatingOccurrenceId: null,
-    originatingRunId: createId("run"),
-    originatingThreadId: threadId,
-    payload: {
-      access: "read-write",
-      app: {
-        bundleId: "com.apple.Notes",
-        displayName: "Notes",
-        teamId: null,
-      },
-      definitionId: "macos-app",
-      kind: "computer.app.access",
-      reason: "Read my notes",
-      runnerId: macRunnerId,
-      setupRequestId: crypto.randomUUID(),
-    },
-    presentation: {
-      kind: "external",
-      subject: {
-        id: crypto.randomUUID(),
-        kind: "computer-app-setup",
-      },
-      title: "Wants to use Notes on Alex's Mac",
-    },
-    requestedBy: ownerId,
-    requiredActor: "owner",
-    resolvedAt: null,
-    resolvedBy: null,
-    response: null,
-    status: "pending",
-  });
-  return RequestSchema.parse({
-    ...pending,
-    resolvedAt: now,
-    resolvedBy: ownerId,
-    response: {
-      kind: "external",
-      value: {
-        decision: status,
-      },
-    },
-    status,
-  });
-}
-function withMacs(
-  named: boolean,
-  holdingRunId?: Request["originatingRunId"],
-): IntegrationInventorySource {
-  return {
-    ...inventory(),
-    async computerAccess(input, run) {
-      return gatherComputerAccess(
-        {
-          computerAppApprovals: {
-            computerUseInventory: async () => ({
-              machines: await this.computerUseMachines(input.ownerUserId),
-              phones: await this.computerUsePhones(input.ownerUserId),
-            }),
-            computerAppHolders: () =>
-              new Map(
-                holdingRunId
-                  ? [
-                      [
-                        "com.apple.notes",
-                        { runId: holdingRunId, threadTitle: "Private holder title" },
-                      ],
-                    ]
-                  : [],
-              ),
-          },
-          store: {
-            requesterGrant: async () => null,
-            requesterShown: async () => null,
-            listDeviceComputerAppSetupRequests: async () => [],
-            integrationRequests: { listPendingIntegrationAccessRequests: async () => [] },
-          },
-          listCallableTools: this.listCallableTools,
-          computerToolEnabled: () => true,
-          computerUseVersion: () => 2,
-          localDeviceAccessBlocked: async () => undefined,
-        } as unknown as DeviceService,
-        input,
-        run,
-      );
-    },
-    computerUseMachines: async () =>
-      named
-        ? [
-            {
-              name: "Alex's Mac",
-              ready: true,
-              state: "ready",
-              appApproval: "ask",
-              apps: [
-                {
-                  bundleId: "com.apple.Notes",
-                  teamId: null,
-                  name: "Notes",
-                  access: "read-write",
-                  status: "approved",
-                  connectionId: macConnectionId,
-                },
-              ],
-              deviceId: DeviceIdSchema.parse(macRunnerId),
-              definitionId: "macos-app",
-            },
-          ]
-        : [],
-    listCallableTools: async () =>
-      ["observe", "act"].map(
-        (name) =>
-          ({
-            grant: {
-              id: macGrantId,
-              connectionId: macConnectionId,
-            },
-            tool: {
-              name,
-              id: name === "observe" ? macObserveId : macActId,
-              schemaDigest: "digest",
-            },
-          }) as unknown as Awaited<
-            ReturnType<IntegrationInventorySource["listCallableTools"]>
-          >[number],
-      ),
-  };
-}
-function entry(
-  input: {
-    readonly code?: IntegrationReadiness["code"];
-    readonly connectionId?: IntegrationReadiness["connectionId"];
-    readonly detail?: string;
-    readonly provenance?: Readonly<Record<string, string>>;
-    readonly servers?: readonly IntegrationReadiness[];
-    readonly sourceKind?: "built-in" | "plugin";
-    readonly status?: "active" | "needs-attention";
-    readonly title?: string;
-  } = {},
-): InventoryEntry {
-  return {
-    accounts: [],
-    installation: {
-      createdAt: now,
-      description: "Gmail",
-      id: installationId,
-      manifest: {},
-      name: "google-gmail",
-      provenance: input.provenance ?? {
-        definitionId,
-      },
-      revision: 1,
-      sourceKind: input.sourceKind ?? "built-in",
-      status: input.status ?? "active",
-      title: input.title ?? "Gmail",
-      trust: "built-in",
-      updatedAt: now,
-      version: "1.0.0",
-    },
-    readiness: {
-      servers: input.servers ?? [
-        {
-          code: input.code ?? "READY",
-          connectionId: input.connectionId ?? null,
-          detail: input.detail ?? null,
-          requiredAccess: (input.code ?? "READY") === "ACCESS_GRANT_REQUIRED" ? "read" : null,
-          serverId,
-        },
-      ],
-      tools: [],
-    },
-    servers: [],
-    tools: [],
-  };
 }
 function makeService(
   requests: readonly Request[],
@@ -997,7 +666,6 @@ function makeService(
     commands: {
       enqueueThreadInput,
     } as unknown as Pick<CommandService, "enqueueThreadInput">,
-    integrations: inventory(),
     ...(options.passwordSignIn
       ? {
           passwordSignIn: options.passwordSignIn,
@@ -1053,13 +721,7 @@ const fullDiskAccessNeeded = {
     },
   ],
 };
-function fulfilledRequest(
-  kind: "browser.access" | "integration.access" | "person.question",
-  account?: {
-    readonly accountIdentifier: string | null;
-    readonly displayName: string;
-  },
-) {
+function fulfilledRequest(kind: "browser.access" | "integration.access" | "person.question") {
   const pending = PendingRequestSchema.parse({
     callId: crypto.randomUUID(),
     cancellationReason: null,
@@ -1091,8 +753,7 @@ function fulfilledRequest(
     response: {
       kind: "external",
       value: {
-        ...(account ? { account } : {}),
-        connectionId: account ? accountConnectionId : null,
+        connectionId: null,
         decision: "fulfilled",
       },
     },
@@ -1110,22 +771,7 @@ function payloadFor(kind: "browser.access" | "integration.access" | "person.ques
         },
       };
     case "integration.access":
-      return {
-        access: "read" as const,
-        installationId,
-        kind,
-        manifest: null,
-        reason: "Need records",
-        requestedConnectionId: null,
-        requestedServerId: null,
-      };
     case "person.question":
       return { kind };
   }
-}
-
-function blockedText(code: IntegrationReadiness["code"], detail?: string) {
-  const current = entry({ code, ...(detail === undefined ? {} : { detail }) });
-  const blocked = localTargetBlocked(current.readiness.servers[0], current.installation.name)!;
-  return `${blocked.message} ${blocked.next}`;
 }

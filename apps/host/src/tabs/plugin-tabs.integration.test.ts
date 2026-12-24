@@ -1,3 +1,4 @@
+import { chooseAccess } from "../mcp/device-things.test-support.js";
 import { PluginAgentStore, PluginStore } from "@opensteer/database";
 import { workOwnerKey } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
@@ -91,12 +92,19 @@ integration("a plugin's tab opens from its canonical page record", () => {
       pageSource: "server",
       server: { kind: "start", page: true },
     });
-    await new PluginAgentStore(f.database).setAccess(f.ownerId, off, "off");
+    await chooseAccess(f.database, f.ownerId, {
+      kind: "plugin",
+      pluginId: off,
+      source: { kind: "plugin" },
+      rule: "refuse",
+    });
     // The stopped server is on a computer that is online and has reported nothing running.
     const catalogue = new PluginCatalogue({
       plugins: new PluginStore(f.database),
-      server: { online: () => true, observed: () => undefined },
+      server: { online: () => true, observed: () => undefined, refusal: () => undefined },
       hosting: { detail: async () => ({ share: null, hosted: null }) },
+      settings: new PluginAgentStore(f.database),
+      accounts: async () => new Map(),
     });
     const unused = async (): Promise<never> => {
       throw new Error("Unexpected native work");
@@ -176,7 +184,12 @@ integration("a plugin's tab opens from its canonical page record", () => {
         state: "off",
       });
       expect(await catalogue.pageState(f.ownerId, pageless)).toBeNull();
-      await new PluginAgentStore(f.database).setAccess(f.ownerId, sandbox, "off");
+      await chooseAccess(f.database, f.ownerId, {
+        kind: "plugin",
+        pluginId: sandbox,
+        source: { kind: "plugin" },
+        rule: "refuse",
+      });
       tabs.pluginsChanged([sandbox]);
       expect(
         (await tabs.list(actor, {})).tabs.find((tab) => tab.tabId === opened.tab.tabId),
@@ -187,7 +200,12 @@ integration("a plugin's tab opens from its canonical page record", () => {
       });
 
       // Turning it back on and dropping its page projects `plugin-no-page`.
-      await new PluginAgentStore(f.database).setAccess(f.ownerId, sandbox, "all");
+      await chooseAccess(f.database, f.ownerId, {
+        kind: "plugin",
+        pluginId: sandbox,
+        source: { kind: "plugin" },
+        rule: "allow",
+      });
       await f.database
         .updateTable("pluginVersions")
         .set({ pageSource: null })

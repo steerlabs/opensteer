@@ -1,7 +1,6 @@
 import {
   archiveDownloadPresenceAction,
   encodePresenceProof,
-  isPhoneDisplayDefinitionId,
   presenceInputDigest,
   presenceRequiredReason,
   type PresenceProof,
@@ -127,11 +126,6 @@ export function presenceReason(
     }
     case "session.revoke":
       return "sign out another device";
-    case "machine.access.update": {
-      const id = subject.input.deviceId ?? subject.input.runnerId;
-      const name = id === undefined ? null : deviceName(String(id));
-      return name ? `let agents use more on ${name}` : "let agents use more on this device";
-    }
     case "mainComputer.change.start": {
       const target = subject.input.target as
         | { readonly kind: "device"; readonly deviceId: string }
@@ -151,15 +145,9 @@ export function presenceReason(
     case "connection.update":
       return "let an agent do more";
     case "channel.chat.create":
-      return "start a chat others can write in";
-    case "integration.computer.setup.set": {
-      const setup = fields(subject.input.input);
-      if (!isPhoneDisplayDefinitionId(setup.definitionId)) return "let agents use an app";
-      const id = setup.deviceId ?? setup.runnerId;
-      return useScreen(typeof id === "string" ? deviceName(id) : null);
-    }
-    case "integration.computer.setup.respond":
-    case "integration.grant.create":
+      return subject.input.senders === "owner"
+        ? "start a chat with your agents"
+        : "start a chat others can write in";
     // Answering a Request asks only when allowing an agent's ask for an app's data.
     case "request.respond":
       return "let agents use an app";
@@ -181,8 +169,6 @@ export function presenceReason(
       const target = PhoneScreenTargetSchema.safeParse(subject.input.target).data;
       return addScreenControl(target?.kind === "phone" ? deviceName(target.deviceId) : null);
     }
-    case "plugins.access.set":
-      return accessCopy.confirmPlugin;
     case archiveDownloadPresenceAction:
       return "download a copy of your Opensteer";
     case "runner.enrollment.createLocal":
@@ -209,12 +195,6 @@ const useScreen = (phone: string | null) =>
   phone ? `let agents use ${phone}'s screen` : "let agents use a phone's screen";
 const addScreenControl = (phone: string | null) =>
   phone ? `add screen control to ${phone}` : "add screen control to a phone";
-
-function fields(value: unknown): Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null
-    ? (value as Readonly<Record<string, unknown>>)
-    : {};
-}
 
 /**
  * Sends a command; if the Home asks for the person present, asks this device to prove it and

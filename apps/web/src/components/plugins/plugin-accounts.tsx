@@ -40,11 +40,7 @@ export function PluginAccounts() {
       </Link>
       <SectionHeader
         title="Connected accounts"
-        lead={
-          hostClient.pluginAccountAccessAvailable?.()
-            ? "Names and descriptions apply to every plugin that uses the account."
-            : "Accounts saved on this computer for your plugins."
-        }
+        lead="Names and descriptions apply to every plugin that uses the account."
       />
       <EngineNotice engine={accounts.data ? null : engine} />
       <SettingsError message={!refused ? accounts.error : null} />
@@ -100,11 +96,11 @@ export function PluginAccounts() {
       ) : (
         <LoadingRows label="Loading accounts" rows={3} />
       )}
-      {accounts.data?.ownApps ? (
+      {accounts.data ? (
         <OwnApps
           apps={accounts.data.ownApps}
           onChanged={accounts.reload}
-          signIns={accounts.data.signIns ?? []}
+          signIns={accounts.data.signIns}
         />
       ) : null}
       {removing ? (
@@ -130,9 +126,7 @@ export function AccountEditButton({
   readonly onSaved: () => void;
   readonly disabled?: boolean;
 }) {
-  const { hostClient } = useShell();
   const [open, setOpen] = useState(false);
-  if (!hostClient.pluginAccountAccessAvailable?.()) return null;
   return (
     <>
       <button

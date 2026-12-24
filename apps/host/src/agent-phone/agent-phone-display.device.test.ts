@@ -28,7 +28,6 @@ import {
   type ComputerViewId,
   type DisplayInputEvent,
   type DisplayViewerState,
-  androidPhoneDefinitionId,
 } from "@opensteer/protocol";
 import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -80,6 +79,7 @@ import {
   type PhoneObservationText,
   type Receipt,
   type ToolResult,
+  setPhoneScreen,
 } from "./agent-phone-device.test-support.js";
 import {
   ComputerDisplayViewer,
@@ -482,12 +482,7 @@ it.each([
                 .select(db.fn.countAll().as("count"))
                 .executeTakeFirstOrThrow()
             ).count,
-            grants: (
-              await db
-                .selectFrom("integrationGrants")
-                .select(db.fn.countAll().as("count"))
-                .executeTakeFirstOrThrow()
-            ).count,
+            rules: await db.selectFrom("deviceRules").selectAll().orderBy("thing").execute(),
           });
           const before = await counts();
           await phone.shell(`am start -W -n ${fixtureActivities.display}`);
@@ -574,23 +569,8 @@ it.each([
             }) as unknown as WebSocketClient,
         });
         cleanup.push(async () => client.dispose());
-        const setAccess = async (access: "read" | "read-write") =>
-          testRpcData(
-            host.origin,
-            "commands.dispatch",
-            {
-              type: "integration.computer.setup.set",
-              idempotencyKey: randomUUID(),
-              input: {
-                kind: "app",
-                definitionId: androidPhoneDefinitionId,
-                runnerId,
-                app: null,
-                access,
-              },
-            },
-            owner,
-          );
+        const setAccess = (access: "read" | "read-write") =>
+          setPhoneScreen(host, runnerId, "allow", access);
         await phone.shell("input keyevent KEYCODE_SLEEP");
         await eventually(
           "screen is off before explicit Open",
@@ -2814,68 +2794,6 @@ it.each([
         }
         evidence.epochRefusals = results;
       });
-      await phase("grant-revocation-ends-task-and-control-only", async () => {
-        const { connections } = await testRpcData(host.origin, "integrations.get", {}, owner);
-        const connection = connections.find(
-          (row) =>
-            row.definitionId === androidPhoneDefinitionId &&
-            row.computer?.runnerId === runnerId &&
-            row.status !== "revoked",
-        );
-        const installation = (
-          await host.store.database
-            .selectFrom("integrationInstallations")
-            .select(["id", "provenance"])
-            .execute()
-        ).find(
-          (row) =>
-            z
-              .object({ definitionId: z.literal(androidPhoneDefinitionId) })
-              .safeParse(row.provenance).success,
-        );
-        if (!connection || !installation) throw new Error("Phone connection/installation missing");
-        const granted = await testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            type: "integration.grant.create",
-            idempotencyKey: randomUUID(),
-            input: {
-              access: "read-write",
-              alias: "Revocation phone",
-              connectionId: connection.id,
-              installationId: installation.id,
-              isDefault: false,
-            },
-          },
-          owner,
-        );
-        if (granted.type !== "integration.grant.create") throw new Error("Grant command mismatch");
-        const current = await freshTask("Revoked personal grant", currentCaller);
-        const taskView = viewer(current.id);
-        const own = await ownerView();
-        await Promise.all([firstFrame(taskView), firstFrame(own.view)]);
-        await inputReady(taskView);
-        await testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            type: "integration.grant.revoke",
-            grantId: granted.grant.id,
-
-            idempotencyKey: randomUUID(),
-          },
-          owner,
-        );
-        await closed(taskView);
-        expect(own.view.closed).toBe(false);
-        const after = own.view.trace.frames.length;
-        own.view.send({ type: "display.keyframe" });
-        await firstFrame(own.view, after);
-        await closeOwner(own.source);
-        await closed(own.view);
-        await current.finish();
-      });
       await phase("non-owner-privacy-and-effective-owner-revocation", async () => {
         const stranger = { userId: createId("user"), headers: { origin: host.publicOrigin } };
         const current = await freshTask("Ownership revocation");
@@ -2931,22 +2849,7 @@ it.each([
       });
       await phase("owner-off-on-lower-and-widen-end-old-authorities", async () => {
         const setAccess = async (access: "read" | "read-write") => {
-          await testRpcData(
-            host.origin,
-            "commands.dispatch",
-            {
-              type: "integration.computer.setup.set",
-              idempotencyKey: randomUUID(),
-              input: {
-                kind: "app",
-                definitionId: androidPhoneDefinitionId,
-                runnerId,
-                app: null,
-                access,
-              },
-            },
-            owner,
-          );
+          await setPhoneScreen(host, runnerId, "allow", access);
           await assertNoPhoneApprovalActivity(phone);
         };
         const staleAuthorityRefused = async (
@@ -3000,41 +2903,7 @@ it.each([
         await inputReady(taskView);
         const oldTicket = frontDoor.latestDisplayStart?.dataTicket;
         if (!oldTicket) throw new Error("No display ticket before owner Off");
-        const connection = (
-          await testRpcData(host.origin, "integrations.get", {}, owner)
-        ).connections.find(
-          (row) =>
-            row.definitionId === androidPhoneDefinitionId &&
-            row.computer?.runnerId === runnerId &&
-            row.status !== "revoked",
-        );
-        if (!connection) throw new Error("Phone connection missing before owner Off");
-        await expect(
-          testRpcData(
-            host.origin,
-            "commands.dispatch",
-            {
-              type: "integration.computer.app.block",
-              connectionId: connection.id,
-              idempotencyKey: randomUUID(),
-            },
-            owner,
-          ),
-        ).rejects.toThrow("Computer app not found");
-        expect(
-          taskView.closed || own.view.closed,
-          "Mac block refusal preserves phone authorities",
-        ).toBe(false);
-        await testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            type: "integration.disconnect",
-            connectionId: connection.id,
-            idempotencyKey: randomUUID(),
-          },
-          owner,
-        );
+        await setPhoneScreen(host, runnerId, "refuse");
         await Promise.all([closed(taskView), closed(own.view)]);
         expect(await sessions(), "Off removes task sessions").toEqual([]);
         expect(

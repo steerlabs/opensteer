@@ -101,8 +101,8 @@ export type AgentPhoneScreenAttachResult =
 export interface AgentPhoneSetupHostPort {
   /**
    * `runner.enrollment.createPhone`. The Host answers one key with one
-   * enrollment, however often it is asked. With `screen`, the helper that
-   * redeems it becomes that phone's screen, with its access.
+   * enrollment, however often it is asked. The helper that redeems it becomes
+   * the screen of the phone `screen` names, with its access.
    */
   mintEnrollment(
     input: AgentPhoneEnrollmentRequest & { readonly idempotencyKey: string },
@@ -130,10 +130,6 @@ export interface AgentPhoneSetupHostPort {
   attachScreen(
     input: PhoneScreenEnrollment & { readonly runnerId: RunnerId },
   ): Promise<AgentPhoneScreenAttachResult>;
-  /** An older Home: whether the phone's `android-phone` connection exists at any access. */
-  phoneConnected(input: { readonly runnerId: RunnerId }): Promise<boolean>;
-  /** An older Home: the owner's `integration.computer.setup.set` for initial read-write access. */
-  setInitialAccess(input: { readonly runnerId: RunnerId }): Promise<void>;
 }
 
 /** The build's APK and the manifest written beside it, both still unverified. */
@@ -202,11 +198,8 @@ export interface AgentPhoneSetupIssue {
 
 export type AgentPhoneSetupResult =
   | {
-      /**
-       * The phone whose screen the helper now is; null on an older Home, where
-       * the helper is a phone of its own.
-       */
-      readonly deviceId: DeviceId | null;
+      /** The phone whose screen the helper now is. */
+      readonly deviceId: DeviceId;
       readonly outcome: "done";
       readonly runnerId: RunnerId;
     }
@@ -240,13 +233,8 @@ interface SetupAgentPhoneOptions {
   readonly host: AgentPhoneSetupHostPort;
   readonly onStep: (step: AgentPhoneSetupStep) => void;
   readonly runnerName: string;
-  /**
-   * Screen control for a phone, on a Home that serves `unified-phones-v1`: the
-   * helper becomes that phone's screen, with its access, in the step that
-   * pairs it. Omitted for an older Home, which pairs the helper as a phone of
-   * its own and gives it read-write access afterwards.
-   */
-  readonly screen?: AgentPhoneScreenSetup;
+  /** The helper becomes this phone's screen, with its access, in the step that pairs it. */
+  readonly screen: AgentPhoneScreenSetup;
   readonly signal: AbortSignal;
 }
 
@@ -283,8 +271,7 @@ const androidResultOk = -1;
 /**
  * Gives Opensteer's agents the screen of the phone on the other end of `adb`
  * — as the screen of the phone `screen` names in the Deployment `host` speaks
- * for, or on an older Home as a phone of its own — or says exactly why it
- * could not.
+ * for — or says exactly why it could not.
  *
  * Every step reads the phone before changing it, so running setup again — on
  * a phone that was unplugged halfway, or one already finished — continues
@@ -687,7 +674,7 @@ class PhoneSetup {
 
   /* ---- Pair -------------------------------------------------------------- */
 
-  async #pair(): Promise<{ readonly deviceId: DeviceId | null; readonly runnerId: RunnerId }> {
+  async #pair(): Promise<{ readonly deviceId: DeviceId; readonly runnerId: RunnerId }> {
     this.#emit({ step: "pair" });
     // Asked first: a Deployment with no route for a phone stops setup before
     // the phone is unpaired from anywhere or handed anything.
@@ -911,8 +898,7 @@ class PhoneSetup {
 
   /** What a mint asks the Host for. */
   async #request(deploymentId: DeploymentId): Promise<AgentPhoneEnrollmentRequest> {
-    const screen = await this.#screen(deploymentId);
-    return screen === undefined ? { name: this.#runnerName } : { name: this.#runnerName, screen };
+    return { name: this.#runnerName, screen: await this.#screen(deploymentId) };
   }
 
   /**
@@ -922,9 +908,8 @@ class PhoneSetup {
    * give it. Either may be missing; the Host then goes by the phone the
    * person chose, and by the one the helper already is the screen of.
    */
-  async #screen(deploymentId: DeploymentId): Promise<PhoneScreenEnrollment | undefined> {
-    const screen = this.#options.screen;
-    if (screen === undefined) return undefined;
+  async #screen(deploymentId: DeploymentId): Promise<PhoneScreenEnrollment> {
+    const { screen } = this.#options;
     const identityHash = await this.#identityHash(deploymentId);
     const proof = await this.#appProof(deploymentId);
     this.#signal.throwIfAborted();
@@ -975,29 +960,17 @@ class PhoneSetup {
   }
 
   /**
-   * Agents' access to the phone's screen. An older Home makes the helper a
-   * phone of its own and grants it read-write once, keeping whatever its
-   * owner chose since. Otherwise the helper becomes the screen of the phone
-   * setup is for, and the Host names that phone. A helper that just redeemed
-   * an enrollment carrying the same ask already is, so the Host changes
-   * nothing; a proof read now cannot have gone stale on the way.
+   * The helper becomes the screen of the phone setup is for, and the Host names
+   * that phone. A helper that just redeemed an enrollment carrying the same ask
+   * already is, so the Host changes nothing; a proof read now cannot have gone
+   * stale on the way.
    */
-  async #grantScreen(runnerId: RunnerId, deploymentId: DeploymentId): Promise<DeviceId | null> {
+  async #grantScreen(runnerId: RunnerId, deploymentId: DeploymentId): Promise<DeviceId> {
     const screen = await this.#screen(deploymentId);
-    if (screen === undefined) {
-      await this.#setInitialAccess(runnerId);
-      return null;
-    }
     const result = await this.#host.attachScreen({ ...screen, runnerId });
     this.#signal.throwIfAborted();
     if (result.kind === "different-phone") stop("different-phone", result.detail, runnerId);
     return result.deviceId;
-  }
-
-  async #setInitialAccess(runnerId: RunnerId): Promise<void> {
-    // Preserve the owner's current access, including a lowered read connection.
-    if (await this.#host.phoneConnected({ runnerId })) return;
-    await this.#host.setInitialAccess({ runnerId });
   }
 
   /* ---- The app's receiver ------------------------------------------------ */

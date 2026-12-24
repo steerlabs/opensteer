@@ -67,7 +67,8 @@ export function mockDeviceMachine(machine: MachineSummary): MachineSummary {
   });
   const driver: DeviceDriverView | null = runnerId
     ? {
-        role: "self",
+        // A phone here is only its screen, whose driver is never the phone's own app.
+        role: phone ? "screen" : "self",
         runnerId,
         runnerName: machine.name,
         generation: 1,

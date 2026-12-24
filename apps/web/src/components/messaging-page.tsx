@@ -29,7 +29,7 @@ import {
   plainSentence,
 } from "@opensteer/client/host";
 import { homeIssueText } from "@opensteer/client/failure-text";
-import { useConnectedAgents } from "@opensteer/client/react";
+import { useConnectedAgents, usePluginsRevision } from "@opensteer/client/react";
 import type { AgentConnection } from "@opensteer/protocol";
 import { useShell } from "./app-shell.js";
 import { ComputerChannelSetup } from "./computer-channel-setup.js";
@@ -90,11 +90,16 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
     setReadFailed(false);
   }, [chatHost]);
 
+  // While a Mac is chosen, what each is missing follows its plugin, its permissions and the Mac.
+  const pluginsRevision = usePluginsRevision(hostClient);
+  const followed = view === "computer-setup" ? pluginsRevision : null;
   useEffect(() => {
     let cancelled = false;
     chatHost.rpc["channels.get"]({})
       .then((result) => {
-        if (!cancelled) setDashboard(unwrapRpcResult(result));
+        if (cancelled) return;
+        setDashboard(unwrapRpcResult(result));
+        setReadFailed(false);
       })
       .catch(() => {
         if (!cancelled) setReadFailed(true);
@@ -102,7 +107,7 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
     return () => {
       cancelled = true;
     };
-  }, [chatHost]);
+  }, [chatHost, followed]);
 
   useEffect(() => {
     if (view !== "overview" && view !== "success") return;
@@ -337,10 +342,10 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
           <ProviderPicker dashboard={dashboard} onSelect={startProvider} />
         ) : null}
 
-        {view === "computer-setup" && provider ? (
+        {view === "computer-setup" && dashboard && provider ? (
           <ComputerChannelSetup
+            computers={dashboard.computers}
             hostClient={chatHost}
-            machines={snapshot.machines}
             onCancel={() => setView("providers")}
             onCreated={(result) => {
               setCreated(result);

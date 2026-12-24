@@ -290,7 +290,7 @@ it("matches the two-query check on real PostgreSQL for active, disabled, offline
   });
 });
 
-it("refuses hub requireAgentAccess (server = true) when Run tasks is off while allowing a device data tool on the same device", async () => {
+it("refuses an agent's program where Run tasks is off, and allows our signed app and a device data tool there", async () => {
   const { runnerId, deviceId } = await enrollSelfRunner("Data Only Mac", {
     ...allEnabledPolicy,
     apps: true,
@@ -302,12 +302,12 @@ it("refuses hub requireAgentAccess (server = true) when Run tasks is off while a
     requireDeviceAgentAccess: async (id) => {
       await requireDeviceAccess(fixture.database, id, "apps", true);
     },
-    requireAgentAccess: async (id, db = fixture.database, server = false) =>
-      requireRunnerDeviceAccess(db, id, server ? "agents" : "apps", true),
+    requireAgentAccess: async (id, program = false) =>
+      requireRunnerDeviceAccess(fixture.database, id, program ? "agents" : "plugins", true),
   });
   try {
-    // A plugin server (`server = true`) needs Run tasks, whatever Computer Use says.
-    await expect(hub.requireAgentAccess(runnerId)).rejects.toMatchObject({
+    // A program an agent or a package chose needs Run tasks, whatever Computer Use says.
+    await expect(hub.requireAgentAccess(runnerId, "stdio")).rejects.toMatchObject({
       code: "forbidden",
       reason: "device-access-off",
       message:
@@ -315,6 +315,7 @@ it("refuses hub requireAgentAccess (server = true) when Run tasks is off while a
       details: { machineId: deviceId, machineName: "Data Only Mac" },
     });
 
+    await expect(hub.requireAgentAccess(runnerId, "mac-app")).resolves.toBeUndefined();
     await expect(
       hub.requireDeviceAgentAccess(deviceId, undefined, "apple-messages"),
     ).resolves.toBeUndefined();

@@ -112,7 +112,8 @@ it("opens an answer cut to fit to the whole of it, and folds it again", async ()
   const words = () => node.querySelector(".answered-question__words")?.textContent ?? "";
   expect(words()).toBe(typed.slice(0, 240).trimEnd() + "…");
 
-  expect(readRequest).not.toHaveBeenCalled();
+  // Shown, it is read once to see whether it was an ask about access; opened, once for the whole.
+  expect(readRequest).toHaveBeenCalledTimes(1);
   toggle();
   expect(node.querySelector("[role=status]")?.textContent).toContain("Loading");
   await vi.waitFor(
@@ -127,7 +128,7 @@ it("opens an answer cut to fit to the whole of it, and folds it again", async ()
   expect(words()).toBe(typed.slice(0, 240).trimEnd() + "…");
   toggle();
   expect(words()).toBe(typed);
-  expect(readRequest).toHaveBeenCalledTimes(1);
+  expect(readRequest).toHaveBeenCalledTimes(2);
 });
 
 it("keeps an untrusted title literal on the receipt as well as on the Request", () => {
@@ -199,7 +200,8 @@ it("keeps a reply visible and remembers the open question across virtualized row
   expect(node.textContent).toMatch(/Arrange a repair.*Which day.*You answered.*Friday/u);
   toggle();
   expect(node.textContent).not.toContain("Which day?");
-  expect(read).not.toHaveBeenCalled();
+  // Once each time it is shown, and never to open an answer the thread already has whole.
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 it("shows an attachment-only answer without a dead disclosure or a duplicate prompt", () => {
@@ -231,6 +233,7 @@ it("shows an attachment-only answer without a dead disclosure or a duplicate pro
 it("keeps the preview on a failed read and retries in place", async () => {
   const read = vi
     .fn()
+    .mockResolvedValueOnce(null)
     .mockRejectedValueOnce(new Error("Unavailable"))
     .mockResolvedValue(answered());
   const { node, toggle } = render(read);

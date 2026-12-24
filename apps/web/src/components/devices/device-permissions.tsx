@@ -4,7 +4,7 @@ import { hostsDeployment } from "@opensteer/client/computers";
 import { devicePermissionsOf, turnOnLabel } from "@opensteer/client/host";
 import type { DesktopDevicePermissions, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useShell } from "../app-shell.js";
-import { useHereId } from "../computers/here.js";
+import { hereMachine, useHereId } from "../computers/here.js";
 import { usePopUps } from "../pop-up.js";
 import { act, popUpFailure } from "../use-action.js";
 
@@ -91,6 +91,14 @@ export function useIsHere(): (deviceId: string | null | undefined) => boolean {
   );
 }
 
+/** The device this window is on, as the Home lists it: its Runner may go by another id. */
+export function useHereDeviceId(): string | null {
+  const { machines } = useShell().snapshot;
+  const isHere = useIsHere();
+  const hereId = useHereId();
+  return (machines.find(({ id }) => isHere(id)) ?? hereMachine(machines, hereId))?.id ?? null;
+}
+
 /** What any device's own system allows: this Mac's as it stands, another's as it last said. */
 export function usePermissionsOf(): (deviceId: string) => DevicePermissionsMap | null {
   const { snapshot } = useShell();
@@ -111,17 +119,27 @@ export function usePermissionsOf(): (deviceId: string) => DevicePermissionsMap |
   );
 }
 
-/** Takes the person through these on this computer. Nothing opens until it is called. */
-export function useTurnOn(): (permissions: readonly DevicePermissionKey[]) => void {
+/**
+ * Takes the person through these on this computer, Opensteer's own or those of the plugin with this
+ * bundle identifier. Nothing opens until it is called.
+ */
+export function useTurnOn(): (
+  permissions: readonly DevicePermissionKey[],
+  plugin?: string,
+) => void {
   const { desktopBridge } = useShell();
   const popUps = usePopUps();
   return useCallback(
-    (permissions) => {
+    (permissions, plugin) => {
       if (!desktopBridge) return;
       void act(
         null,
         { label: "open System Settings", done: "opened", happened: "System Settings opened" },
-        () => desktopBridge.turnOnPermissions({ permissions: [...permissions] }),
+        () =>
+          desktopBridge.turnOnPermissions({
+            permissions: [...permissions],
+            ...(plugin === undefined ? {} : { plugin }),
+          }),
       ).catch(popUpFailure(popUps));
     },
     [desktopBridge, popUps],
@@ -132,22 +150,28 @@ export function useTurnOn(): (permissions: readonly DevicePermissionKey[]) => vo
 export function TurnOnButton({
   className = "btn btn--small",
   name,
+  named = false,
   permissions,
+  plugin,
 }: {
   readonly className?: string;
   /** What is turned on, for someone who can't see the row it is in. */
   readonly name: string;
+  /** Says it on the button too, where it stands beside no row of its own. */
+  readonly named?: boolean;
   readonly permissions: readonly DevicePermissionKey[];
+  /** The plugin whose own app needs them; absent when Opensteer itself does. */
+  readonly plugin?: string;
 }): ReactNode {
   const turnOn = useTurnOn();
   return (
     <button
       aria-label={`${turnOnLabel} ${name}`}
       className={className}
-      onClick={() => turnOn(permissions)}
+      onClick={() => turnOn(permissions, plugin)}
       type="button"
     >
-      {turnOnLabel}
+      {named ? `${turnOnLabel} ${name}` : turnOnLabel}
     </button>
   );
 }

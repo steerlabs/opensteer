@@ -1,5 +1,9 @@
-import { DeviceIdSchema, BlockedSchema, PluginAccountAccessViewSchema } from "@opensteer/core";
-import { PluginCommandSchema, PluginInstallSourceSchema } from "@opensteer/protocol";
+import { DeviceIdSchema, BlockedSchema } from "@opensteer/core";
+import {
+  PluginCommandSchema,
+  PluginInstallSourceSchema,
+  PluginUpdateStateSchema,
+} from "@opensteer/protocol";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
 import { opensteer_command } from "./commands.js";
@@ -31,7 +35,7 @@ const executionOutput = z.object({
   truncated: z.literal(true).optional(),
 });
 const pending =
-  "If the plugin returns a pending executionId, wait for the person to answer in the task, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.";
+  "If the plugin returns a pending executionId, wait for the person to answer in Opensteer, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.";
 const discoveryCallers = ["run", "program", "connection"] as const;
 const executionCallers = ["run", "program", "connection"] as const;
 const directExecutionOutput = z
@@ -62,7 +66,7 @@ export const plugin_search = defineAgentTool({
   access: "read",
   callers: discoveryCallers,
   description:
-    "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. Device data tools appear under their own namespaces.",
+    "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. A plugin on several computers, and what an iPhone lends, has a namespace for each device.",
   input: searchInput,
   output: z.object({
     items: z.array(
@@ -147,7 +151,7 @@ export const plugin_resume = defineAgentTool({
   access: "write",
   callers: executionCallers,
   description:
-    "Collect or continue an execution by executionId after the person answers in the task. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
+    "Collect or continue an execution by executionId after the person answers in Opensteer. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
   advertisedInputSchema: z.toJSONSchema(z.strictObject({ executionId: id }), { io: "input" }),
   input: z.strictObject({ ...directInput, executionId: id }),
   output: directExecutionOutput,
@@ -161,18 +165,22 @@ const installedPlugin = z.object({
   hasPage: z.boolean(),
   server: z
     .object({
-      computerId: z.string().nullable(),
-      state: z.string(),
+      kind: z.enum(["start", "launch", "attach", "app"]),
       localUrl: z.string().optional(),
       multiple: z.boolean(),
       installations: z.array(
         z.object({
           deviceId: id,
+          name: z.string(),
           providerId: id.optional(),
           state: z.string(),
           desiredState: z.enum(["running", "stopped"]),
           lastError: z.string().nullable(),
           version: versionNumber,
+          /** Only of a copy that is not called by the plugin's own slug: it is on several computers. */
+          slug: z.string().optional(),
+          access: z.enum(["all", "read-only"]).optional(),
+          blocked: BlockedSchema.optional(),
         }),
       ),
     })
@@ -180,8 +188,14 @@ const installedPlugin = z.object({
   versions: z.array(z.object({ version: versionNumber, active: z.boolean() })),
   versionCount: z.number().int().nonnegative(),
   access: z.enum(["all", "read-only"]),
-  accountAccess: PluginAccountAccessViewSchema.nullable().optional(),
+  /**
+   * Its newest release in the catalog: `available` and `sign-in` wait for plugins.update; `failed`
+   * could not be installed, and what works keeps working.
+   */
+  update: PluginUpdateStateSchema.optional(),
   toolCount: z.number().int().nonnegative().optional(),
+  /** What keeps its tools from running; one that asks first is asked about by calling it. */
+  blocked: BlockedSchema.optional(),
 });
 export const opensteer_plugin_list = defineAgentTool({
   name: "opensteer_plugin_list",
@@ -189,7 +203,7 @@ export const opensteer_plugin_list = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. Each server installation names its deviceId and tool providerId. plugins.server.install adds a copy if server.multiple is true and moves the server otherwise. With a selected grant, links omit identities and only reachable installations appear. With Home-wide access a server includes its computer and a page server its localUrl.",
+    "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. opensteer_state access shows its rules and access.set proposes a change. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. Each server installation names its deviceId; if several, a slug. plugins.server.install adds a copy if server.multiple is true and moves the server otherwise. With a selected grant, links omit identities and only reachable installations appear. A server of kind app is a Mac app that opens when called. With Home-wide access a page server includes its localUrl.",
   input: z.strictObject({
     pluginId: id.optional(),
     hasPage: z.boolean().optional(),
@@ -225,10 +239,11 @@ export const opensteer_plugin_list = defineAgentTool({
               description: z.string().optional(),
               identity: z.string().optional(),
               access: z.enum(["read", "read-write"]).optional(),
+              /** An account that asks first: calling a tool with it asks the person. */
+              blocked: BlockedSchema.optional(),
             }),
           ),
           status: z.string(),
-          blocked: BlockedSchema.optional(),
         })
         .or(installedPlugin.extend({ details: z.literal("load on use") })),
     ),
@@ -242,8 +257,8 @@ export const opensteer_plugin_install = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Install from a catalog ID or an MCP, OpenAPI or GraphQL URL. Use opensteer_plugin_publish for your own code. Installation leaves accounts unlinked. Build errors and import warnings are returned with the result.",
-  input: z.strictObject({ source: PluginInstallSourceSchema }),
+    "Install from a catalog ID or an MCP, OpenAPI or GraphQL URL. Pass deviceId for a catalog plugin with runsOn when several computers can run it; installing it again there adds that computer. Use opensteer_plugin_publish for your own code. Installation leaves accounts unlinked. Build errors and import warnings are returned with the result.",
+  input: z.strictObject({ source: PluginInstallSourceSchema, deviceId: DeviceIdSchema.optional() }),
   output: opensteer_command.output,
 });
 const publishCommand = PluginCommandSchema.options[0];
@@ -321,7 +336,7 @@ export const opensteer_plugin_catalog = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions and required account methods. Pass cursor to continue. Supply the id as source.catalogId with plugins.install via opensteer_command. Installation leaves existing grants and account links unchanged.",
+    "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions, required account methods and, for an installed one, its pluginId. runsOn names the computers a plugin needs and the permissions its system asks the person for; without it the Home runs the plugin. Pass cursor to continue. Supply the id as source.catalogId with plugins.install via opensteer_command. Installation leaves existing grants and account links unchanged.",
   input: z.strictObject({
     search: z.string().max(2000).optional(),
     cursor: id.optional(),
@@ -334,7 +349,15 @@ export const opensteer_plugin_catalog = defineAgentTool({
         name: z.string(),
         description: z.string(),
         accounts: z.array(z.string()),
-        accountsKnown: z.boolean().optional(),
+        runsOn: z
+          .object({
+            platforms: z.array(z.string()),
+            minimumOS: z.string(),
+            permissions: z.array(z.string()),
+          })
+          .optional(),
+        /** The plugin it is installed as, or null; absent where installed plugins are not shown. */
+        pluginId: id.nullable().optional(),
       }),
     ),
     cursor: z.string().nullable(),

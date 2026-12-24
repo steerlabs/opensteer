@@ -6,7 +6,6 @@ import {
   checkPluginOutputSize,
   parseIpcMessage,
 } from "./engine-protocol.js";
-import { catalogPage } from "./catalog-page.js";
 import { PluginExecutions } from "./plugin-executions.js";
 import { PluginService } from "./plugin-service.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -153,19 +152,6 @@ test.each(["cancelled", "expired", "interrupted", "failed"] as const)(
     expect(executions.result(row)).not.toHaveProperty("result");
   },
 );
-
-test("catalog cursors retain order and search and refuse changed listings and foreign cursors", () => {
-  const entries = ["alpha", "beta", "gamma"].map((id) => ({ id, name: id, package: id }));
-  const first = catalogPage(entries, { limit: 1 });
-  expect(first.items[0]?.id).toBe("alpha");
-  const second = catalogPage(entries, { cursor: first.cursor!, limit: 2 });
-  expect(second.items.map((item) => item.id)).toEqual(["beta", "gamma"]);
-  expect(second.cursor).toBeNull();
-  expect(catalogPage(entries, { search: " BETA " }).items.map((item) => item.id)).toEqual(["beta"]);
-  expect(() => catalogPage(entries, { search: "beta", cursor: first.cursor! })).toThrow(/cursor/u);
-  expect(() => catalogPage(entries.slice(1), { cursor: first.cursor! })).toThrow(/cursor/u);
-  expect(() => catalogPage(entries, { cursor: "garbage" })).toThrow(/cursor/u);
-});
 
 test("stops restarting after consecutive losses even when failed starts are far apart", async () => {
   let now = 0;

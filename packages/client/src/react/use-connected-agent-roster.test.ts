@@ -137,7 +137,7 @@ async function createRosterClient(
   let connections = [...initialConnections];
   const rpc = host.rpc;
   const listConnections = vi.fn<(typeof rpc)["connections.list"]>(async () =>
-    rpcSuccess({ connections: [...connections] }),
+    rpcSuccess({ connections: [...connections], endedConnections: [] }),
   );
   const readActivity = vi.fn<(typeof rpc)["connections.activity"]>();
   Object.defineProperty(host, "rpc", {
@@ -258,12 +258,16 @@ describe("useConnectedAgentRoster", () => {
 
     // It lands and shows; one more read covers everything that came meanwhile.
     await act(async () =>
-      slow.resolve(rpcSuccess({ connections: [makeConnection(1, failed(1))] })),
+      slow.resolve(
+        rpcSuccess({ connections: [makeConnection(1, failed(1))], endedConnections: [] }),
+      ),
     );
     expect(state(1)).toBe("failed");
     expect(listConnections).toHaveBeenCalledTimes(2);
     setConnections([makeConnection(1)]);
-    await act(async () => next.resolve(rpcSuccess({ connections: [makeConnection(1)] })));
+    await act(async () =>
+      next.resolve(rpcSuccess({ connections: [makeConnection(1)], endedConnections: [] })),
+    );
     expect(state(1)).toBe("quiet");
     expect(listConnections).toHaveBeenCalledTimes(2);
   });

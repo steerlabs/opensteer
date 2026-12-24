@@ -38,13 +38,13 @@ import {
   type RunnerId,
   type ThreadAccessMode,
   type UserId,
+  everythingAgentGrant,
 } from "@opensteer/core";
-import { IntegrationConnectionAuthStore, type OpensteerStore } from "@opensteer/database";
+import { allowWith } from "../mcp/connections/connection-approval.test-support.js";
+import type { OpensteerStore } from "@opensteer/database";
 import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-authority";
-import { createIntegrationId } from "@opensteer/integration-core/ids";
 import {
   machineAccessPolicyDefault,
-  type MachineAccessPolicy,
   agentToolPayloadMaxSerializedBytes,
   HarnessInstanceCatalogSchema,
   hostApiVersionHeader,
@@ -487,10 +487,7 @@ describe("Host signing keys", () => {
         authority: testDiscovery,
         bootstrapMethods: ["password"],
         capabilities: [
-          "devices-v1",
-          "access-rules-v1",
           "automatic-models-v1",
-          "plugin-account-access-v1",
           "model-access-v1",
           "voice-run-v1",
           "thread-titles-v1",
@@ -498,7 +495,6 @@ describe("Host signing keys", () => {
           "task-marks-v1",
           "task-family-v1",
           "transcript-deferred-work-v1",
-          "programmable-apps-v1",
           "person-show-v1",
           "workspace-v1",
           "quiet-tasks-v1",
@@ -513,7 +509,6 @@ describe("Host signing keys", () => {
           "work-follows-main-computer-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
-          "iphone-apps-v1",
           "ownerViewWindows",
           "browser-target-control-v1",
           "browser-backend-v1",
@@ -652,10 +647,7 @@ describe("Host signing keys", () => {
         apiVersion: minimumHostApiVersion,
         currentApiVersion: hostApiVersion,
         capabilities: [
-          "devices-v1",
-          "access-rules-v1",
           "automatic-models-v1",
-          "plugin-account-access-v1",
           "model-access-v1",
           "voice-run-v1",
           "thread-titles-v1",
@@ -663,7 +655,6 @@ describe("Host signing keys", () => {
           "task-marks-v1",
           "task-family-v1",
           "transcript-deferred-work-v1",
-          "programmable-apps-v1",
           "person-show-v1",
           "workspace-v1",
           "quiet-tasks-v1",
@@ -678,7 +669,6 @@ describe("Host signing keys", () => {
           "work-follows-main-computer-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
-          "iphone-apps-v1",
           "ownerViewWindows",
           "browser-target-control-v1",
           "browser-backend-v1",
@@ -1043,7 +1033,7 @@ describe("rpc envelope", () => {
       expect(revoke).toHaveBeenCalledWith(ownerId, connectionId);
       expect(publishConnectionsChanged).toHaveBeenCalledExactlyOnceWith(ownerId);
       const approved = await injectRpcRequest(app, "commands.dispatch", {
-        decision: { kind: "approve", label: "Agent", accessMode: "auto" },
+        decision: allowWith(everythingAgentGrant, { accessMode: "auto" }),
         idempotencyKey: "approve-agent",
         requestId: "r".repeat(43),
         type: "connection.authorize",
@@ -1101,6 +1091,7 @@ describe("rpc envelope", () => {
     const sessionId = ShellSessionIdSchema.parse(`shs_${globalThis.crypto.randomUUID()}`);
     const runnerRow = (id: RunnerId, shell: boolean) => ({
       accessPolicy: { commands: true, forwarding: false, reach: "owner", shares: [] },
+      accessRules: { preset: "ask", files: "allow", kept: {} },
       accessPolicyRevision: 3,
       // The grant, which a row reports whether or not the computer is
       // advertising the module right now.
@@ -1170,6 +1161,7 @@ describe("rpc envelope", () => {
         // moved is only known to the hub.
         activeSessions: [{ bytesIn: 4_096, bytesOut: 512, id: sessionId }],
         ownerReachAvailable: true,
+        preset: "ask",
         revision: 3,
       });
       const old = machines.find((machine) => machine.id === withoutShell) as unknown as {
@@ -1250,6 +1242,7 @@ describe("rpc envelope", () => {
             runners: [
               {
                 accessPolicy: { commands: false, forwarding: false, reach: "nobody", shares: [] },
+                accessRules: { preset: "ask", kept: {} },
                 accessPolicyRevision: 1,
                 allowedModules: ["integrations"],
                 enrollmentId: `ren_${runnerId}`,
@@ -1367,154 +1360,33 @@ describe("rpc envelope", () => {
     }
   });
 
-  it("carries the machine-access idempotency keys into the recorded results", async () => {
+  it("carries the idempotency key of a stopped shell session into its recorded result", async () => {
     const ownerId = fixtureOwnerId;
     const runnerId = createId("runner");
     const sessionId = ShellSessionIdSchema.parse(`shs_${globalThis.crypto.randomUUID()}`);
-    const updateDeviceAccessPolicy = vi.fn(async () => ({
-      outcome: "updated" as const,
-      revision: 8,
-      changed: { shell: true, browser: false, apps: false },
-      requestEvents: [],
-      replayed: false,
-    }));
     const end = vi.fn(async () => ({ ended: true }));
-    const shellControl = {
-      ...unroutedShellControlStream,
-      end,
-      endMachineSessions: vi.fn(async () => undefined),
-      withMachineAdmission: vi.fn(async (_runnerId: RunnerId, task: () => Promise<unknown>) =>
-        task(),
-      ),
-    };
     const app = await createHostServer({
       authenticator: {
         authenticateSession: async () => testAuthenticatedSession(ownerId),
         identity: testIdentity,
       } as never,
       discovery: testDiscovery,
-      shellControl: shellControl as never,
+      shellControl: { ...unroutedShellControlStream, end } as never,
       store: {
         effectiveMachineOwner: async () => ({ effectiveOwner: ownerId, ownerKind: "user" }),
         getShellSession: async () => ({ id: sessionId, runnerId }),
-        updateDeviceAccessPolicy,
       } as never,
     });
     try {
-      const policy = { commands: true, forwarding: false, reach: "owner", shares: [] };
-      const saved = await injectRpcRequest(app, "commands.dispatch", {
-        expectedRevision: 7,
-        idempotencyKey: "save-access-key",
-        policy,
-        runnerId,
-        type: "machine.access.update",
-      });
       const stopped = await injectRpcRequest(app, "commands.dispatch", {
         idempotencyKey: "stop-session-key",
         sessionId,
         type: "machine.access.session.stop",
       });
-
-      expect(saved.statusCode, saved.body).toBe(200);
       expect(stopped.statusCode, stopped.body).toBe(200);
-      expect(updateDeviceAccessPolicy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          idempotency: { key: "save-access-key", requestedBy: ownerId },
-        }),
-      );
-      // The write happens inside the machine's admission turn, so an activation
-      // cannot commit against the revision it replaces.
-      expect(shellControl.withMachineAdmission).toHaveBeenCalledWith(
-        runnerId,
-        expect.any(Function),
-      );
       expect(end).toHaveBeenCalledWith(sessionId, "stopped-by-owner", {
         idempotency: { key: "stop-session-key", requestedBy: ownerId },
       });
-    } finally {
-      await app.close();
-    }
-  });
-
-  it("closes sessions on a committed access save, and leaves them alone on a replay", async () => {
-    const ownerId = fixtureOwnerId;
-    const runnerId = createId("runner");
-    // A store that records the key the way the real one does: the second save
-    // with the same key commits nothing and replays the recorded answer.
-    const recorded = new Map<string, { readonly outcome: "updated"; readonly revision: number }>();
-    const updateDeviceAccessPolicy = vi.fn(
-      async (input: {
-        readonly idempotency: { readonly key: string };
-        readonly policy: MachineAccessPolicy;
-      }) => {
-        const replay = recorded.get(input.idempotency.key);
-        if (replay)
-          return {
-            ...replay,
-            changed: { shell: false, browser: false, apps: false },
-            requestEvents: [],
-            replayed: true,
-          };
-        const result = { outcome: "updated" as const, revision: 9 };
-        recorded.set(input.idempotency.key, result);
-        return {
-          ...result,
-          changed: { shell: true, browser: false, apps: false },
-          effects: { before: machineAccessPolicyDefault, after: input.policy, narrowed: [] },
-          requestEvents: [],
-          replayed: false,
-        };
-      },
-    );
-    // What the machine is carrying at any moment, so "the session survived"
-    // is a fact about the hub rather than about a spy's call count alone.
-    const live = new Set<string>();
-    const shellControl = {
-      ...unroutedShellControlStream,
-      endMachineSessions: vi.fn(async () => {
-        live.clear();
-      }),
-      withMachineAdmission: vi.fn(async (_runnerId: RunnerId, task: () => Promise<unknown>) =>
-        task(),
-      ),
-    };
-    const app = await createHostServer({
-      authenticator: {
-        authenticateSession: async () => testAuthenticatedSession(ownerId),
-        identity: testIdentity,
-      } as never,
-      discovery: testDiscovery,
-      shellControl: shellControl as never,
-      store: {
-        effectiveMachineOwner: async () => ({ effectiveOwner: ownerId, ownerKind: "user" }),
-        updateDeviceAccessPolicy,
-      } as never,
-    });
-    try {
-      const save = () =>
-        injectRpcRequest(app, "commands.dispatch", {
-          expectedRevision: 7,
-          idempotencyKey: "save-access-replay",
-          policy: { commands: true, forwarding: false, reach: "owner", shares: [] },
-          runnerId,
-          type: "machine.access.update",
-        });
-
-      const committed = await save();
-      expect(committed.statusCode, committed.body).toBe(200);
-      // The policy a live session opened under is gone, so it is closed.
-      expect(shellControl.endMachineSessions).toHaveBeenCalledTimes(1);
-
-      // A new `ssh` opens under the policy that save committed.
-      live.add("shs_opened-after-the-save");
-      const replayed = await save();
-
-      expect(replayed.statusCode, replayed.body).toBe(200);
-      // The retried click reads back the same answer...
-      expect(rpcData(replayed)).toMatchObject({ outcome: "updated", revision: 9 });
-      // ...and closes nothing: this session is already running under it.
-      expect(shellControl.endMachineSessions).toHaveBeenCalledTimes(1);
-      expect([...live]).toEqual(["shs_opened-after-the-save"]);
     } finally {
       await app.close();
     }
@@ -1765,79 +1637,7 @@ describe("rpc envelope", () => {
     }
   });
 
-  it("allows header grant revocation and protects cookie mutations", async () => {
-    const session = testAuthenticatedSession(fixtureOwnerId);
-    const authenticator = new HostAuthenticator({
-      identity: {
-        ...testIdentity,
-        authenticateNativeAccessToken: async () => ({
-          absoluteExpiresAt: new Date(session.absoluteExpiresAt),
-          application: "desktop",
-          clientId: "opensteer-desktop",
-          createdAt: new Date(session.createdAt),
-          expiresAt: new Date(session.expiresAt),
-          sessionId: session.id,
-          subject: session.user.id,
-        }),
-        requireSession: async () => session,
-        userSessionProfile: async () => session.user,
-      } as never,
-      publicUrl: new URL("https://opensteer.example"),
-    });
-    const revokeGrant = vi.fn(async () => undefined);
-    const app = await createHostServer(
-      hostServerTestDependencies({
-        authenticator,
-        discovery: testDiscovery,
-        integrations: {
-          access: {} as never,
-          authAttempts: {} as never,
-          continuations: {} as never,
-          definitions: [],
-          devices: {
-            store: {
-              connections: new IntegrationConnectionAuthStore(personalFixture.database),
-              settings: { affectedViewers: async () => [] },
-            },
-            revokeGrant,
-          } as never,
-          listConnections: async () => [],
-          skills: {} as never,
-        },
-      }),
-    );
-    const command = {
-      idempotencyKey: "revoke-a-grant",
-      grantId: createIntegrationId("grant"),
-      type: "integration.grant.revoke",
-    };
-    try {
-      const bearer = await injectRpcRequest(app, "commands.dispatch", command, {
-        authorization: "Bearer header.payload.signature",
-      });
-      expect(bearer.statusCode, bearer.body).toBe(200);
-      const hostile = await injectRpcRequest(app, "commands.dispatch", command, {
-        cookie: "opensteer.session=test",
-        origin: "https://hostile.example",
-      });
-      expect(hostile.statusCode).toBe(403);
-      expect(revokeGrant).toHaveBeenCalledOnce();
-
-      const fromBrowser = await injectRpcRequest(app, "commands.dispatch", command, {
-        cookie: "opensteer.session=test",
-        origin: "https://opensteer.example",
-      });
-      expect(fromBrowser.statusCode, fromBrowser.body).toBe(200);
-      expect(rpcData(fromBrowser)).toEqual({ type: "integration.grant.revoke" });
-      expect(revokeGrant).toHaveBeenCalledWith(
-        expect.objectContaining({ grantId: command.grantId, ownerUserId: session.user.id }),
-      );
-    } finally {
-      await app.close();
-    }
-  });
-
-  it("allows Personal remote administration and disconnecting", async () => {
+  it("lets a Personal remote session stop a live app session from wherever it is", async () => {
     const session = testAuthenticatedSession(fixtureOwnerId);
     const authenticator = new HostAuthenticator({
       identity: { ...testIdentity, requireSession: async () => session } as never,
@@ -1847,69 +1647,38 @@ describe("rpc envelope", () => {
       },
       publicUrl: new URL("http://127.0.0.1:43101"),
     });
-    const revokeGrant = vi.fn(async () => undefined);
-    const disconnect = vi.fn(async () => ({ notice: null, revokedUpstream: true }));
+    const stopComputerUseSession = vi.fn(async () => undefined);
     const app = await createHostServer(
       hostServerTestDependencies({
         authenticator,
         discovery: testDiscovery,
         integrations: {
-          access: {} as never,
           authAttempts: {} as never,
           continuations: {} as never,
-          definitions: [],
-          devices: {
-            computerAppApprovals: { disconnectComputerConnection: disconnect },
-            revokeGrant,
-            store: {
-              connections: new IntegrationConnectionAuthStore(personalFixture.database),
-              getConnectionKind: async () => "computer",
-              settings: { affectedViewers: async () => [] },
-            },
-          } as never,
-          listConnections: async () => [],
+          devices: { appResolver: { stopComputerUseSession } } as never,
+          settings: {} as never,
           skills: {} as never,
         },
       }),
     );
-    // A remote session arrives on its signed route, never on the canonical
-    // loopback origin, so that route is the only origin it can honestly state.
-    const remote = {
-      authorization: `${personalRemoteAuthorizationScheme} ${"a".repeat(43)}.${"b".repeat(43)}=`,
-      origin: "https://personal.route.example",
-    };
     try {
-      const uninstall = await injectRpcRequest(
+      const sessionId = "cus_00000000-0000-4000-8000-000000000001";
+      const stopped = await injectRpcRequest(
         app,
         "commands.dispatch",
+        { idempotencyKey: "remote-stop", sessionId, type: "computer.session.stop" },
+        // A remote session arrives on its signed route, never on the canonical
+        // loopback origin, so that route is the only origin it can honestly state.
         {
-          idempotencyKey: "remote-revoke",
-          grantId: createIntegrationId("grant"),
-          type: "integration.grant.revoke",
+          authorization: `${personalRemoteAuthorizationScheme} ${"a".repeat(43)}.${"b".repeat(43)}=`,
+          origin: "https://personal.route.example",
         },
-        remote,
       );
-      expect(uninstall.statusCode, uninstall.body).toBe(200);
-      expect(revokeGrant).toHaveBeenCalledOnce();
-
-      // Turning off a device app only ever reduces what agents can reach, and
-      // the owner has to be able to do it from wherever they are.
-      const connectionId = createIntegrationId("connection");
-      const disconnected = await injectRpcRequest(
-        app,
-        "commands.dispatch",
-        { connectionId, idempotencyKey: "remote-disconnect", type: "integration.disconnect" },
-        remote,
-      );
-      expect(disconnected.statusCode, disconnected.body).toBe(200);
-      expect(rpcData(disconnected)).toEqual({
-        notice: null,
-        revokedUpstream: true,
-        type: "integration.disconnect",
+      expect(stopped.statusCode, stopped.body).toBe(200);
+      expect(stopComputerUseSession).toHaveBeenCalledWith({
+        actorUserId: session.user.id,
+        sessionId,
       });
-      expect(disconnect).toHaveBeenCalledWith(
-        expect.objectContaining({ connectionId, ownerUserId: session.user.id }),
-      );
     } finally {
       await app.close();
     }

@@ -2,24 +2,22 @@ import { describe, expect, it } from "vitest";
 import { createId } from "@opensteer/core";
 import { hostApi } from "./host-api.js";
 import { RunnerSkillMetadataReportSchema } from "./runner-skill-metadata.js";
-import { PluginTargetSchema } from "./settings.js";
+import { SkillEnabledSetCommandSchema } from "./settings.js";
 
 describe("Settings authority inputs", () => {
   it("rejects session associations, injected authority, invalid branded IDs and overview paging", () => {
+    const change = {
+      type: "skill.enabled.set",
+      idempotencyKey: "k",
+      name: "invoices",
+      expectedRevision: 0,
+      enabled: false,
+    };
+    expect(SkillEnabledSetCommandSchema.safeParse(change).success).toBe(true);
     expect(
-      PluginTargetSchema.safeParse({ kind: "skill", workspaceId: "removed", fullName: "skill" })
-        .success,
+      SkillEnabledSetCommandSchema.safeParse({ ...change, ownerUserId: createId("user") }).success,
     ).toBe(false);
-    expect(
-      PluginTargetSchema.safeParse({
-        kind: "service",
-        definitionId: "gmail",
-        ownerUserId: createId("user"),
-      }).success,
-    ).toBe(false);
-    expect(hostApi["plugins.overview.get"].payload.safeParse({ cursor: "page" }).success).toBe(
-      false,
-    );
+    expect(hostApi["skills.list"].payload.safeParse({ cursor: "page" }).success).toBe(false);
     expect(
       hostApi["commands.dispatch"].payload.safeParse({
         type: "session.computer.associate",

@@ -8,11 +8,18 @@ import { chromium, type Page } from "playwright-core";
 import { afterAll, beforeAll, expect, it, type TestContext } from "vitest";
 import { createDatabase } from "../packages/database/src/connection.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
-import { hiddenTargetMessage, createId, AgentGrantSchema } from "../packages/core/src/index.js";
+import {
+  hiddenTargetMessage,
+  createId,
+  AgentGrantSchema,
+  deviceThingKey,
+} from "../packages/core/src/index.js";
 import {
   RunnerDescriptorSchema,
   ComputerUseInstalledAppsParamsSchema,
   ComputerUseSessionOpenParamsSchema,
+  iphoneIntegrationsProtocolVersion,
+  runnerDeviceFactsCapability,
 } from "../packages/protocol/src/index.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
@@ -37,12 +44,20 @@ import {
 import {
   attachIntegrations,
   integrationGateway,
+  openAuxiliaryStream,
   pluginCall,
-  scriptedHelper,
   startFakeDesktop,
+  type FakePluginAppRequest,
 } from "../apps/host/src/runtime/computer-apps.test-support.js";
 import { ComputerUseHandler } from "../apps/runner/src/computer-apps/computer-use-handler.js";
+import { LocalMcpServers } from "../apps/runner/src/computer-apps/local-mcp-servers.js";
 import { computerAppProviders } from "../apps/runner/src/computer-apps/registry.js";
+import {
+  calendarTools,
+  installMacPlugin,
+  text as toolText,
+} from "../apps/host/src/plugins/parts/mac-app.test-support.js";
+import { answerPhonePlugins } from "../apps/host/src/runtime/swift-plugin-responder.test-support.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import {
   apps,
@@ -75,9 +90,9 @@ async function openHome({ onTestFinished }: TestContext) {
       webDistribution,
       manualRunner: true,
       remoteAccess: true,
+      pluginCatalog: { url: registry.origin + "/catalog" },
       pluginEngine: {
         npmRegistry: registry.origin,
-        catalogUrl: registry.origin + "/catalog",
         selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
       },
     }),
@@ -85,23 +100,20 @@ async function openHome({ onTestFinished }: TestContext) {
   const caller = keep(
     await connectCallerMachine(host, {
       name: "Home Mac",
-      builtinPlugins: true,
+      pluginApps: true,
       token: host.hostingRunnerEnrollmentToken,
       computerTool: 1,
       integrations: { platform: "darwin", protocolVersion: 6 },
     }),
   );
-  const desktop = keep(await notesDesktop());
+  const helper = scriptedApps();
+  const desktop = keep(await notesDesktop(helper.app));
   const computerUse = new ComputerUseHandler({ bridge: desktop, driverProtocol: false });
   onTestFinished(async () => computerUse.close());
-  const helper = scriptedHelper();
-  helper.grants.calendars = "granted";
-  helper.grants.reminders = "granted";
-  helper.answer = () => ({ events: [], nextCursor: null });
   const mac = keep(
     await connectTargetMachine(host, {
       name: "Studio Mac",
-      builtinPlugins: true,
+      pluginApps: true,
       fullDiskAccess: true,
       token: await enrollmentToken(host, {
         allowedModules: ["integrations", "shell"],
@@ -122,21 +134,44 @@ async function openHome({ onTestFinished }: TestContext) {
       mac.primary,
       computerAppProviders("darwin", {
         computerUsePermissions: () => computerUse.permissions(),
-        helperData: helper.port,
-      }).map((provider) =>
-        provider.definitionId === "apple-calendar" || provider.definitionId === "apple-reminders"
-          ? helper.provider(provider.definitionId)
-          : provider,
-      ),
+      }),
       500,
-      { computerUse },
+      { computerUse, localMcp: pluginApps(desktop) },
     ),
   );
-  const main = scriptedHelper();
-  main.grants.calendars = "granted";
-  main.answer = () => ({ events: [], nextCursor: null });
+  const main = scriptedApps();
+  const mainDesktop = keep(await startFakeDesktop(undefined, {}, main.app));
   keep(
-    await attachIntegrations(host.hostPort, caller.primary, [main.provider("apple-calendar")], 500),
+    await attachIntegrations(host.hostPort, caller.primary, [], 500, {
+      localMcp: pluginApps(mainDesktop),
+    }),
+  );
+  const { database } = host.store;
+  const studio = await host.store.requireSelfDeviceId(mac.runnerId);
+  const calendar = await installMacPlugin(database, {
+    owner: host.ownerId,
+    deviceId: studio,
+    name: "Calendar",
+    catalogId: "apple-calendar",
+  });
+  const reminders = await installMacPlugin(database, {
+    owner: host.ownerId,
+    deviceId: studio,
+    name: "Reminders",
+    catalogId: "apple-reminders",
+    bundleId: "com.opensteer.plugin.apple-reminders",
+    tools: reminderTools,
+  });
+  await testRpcData(
+    host.origin,
+    "commands.dispatch",
+    {
+      type: "plugins.server.install",
+      idempotencyKey: randomUUID(),
+      pluginId: calendar.pluginId,
+      deviceId: await host.store.requireSelfDeviceId(caller.runnerId),
+    },
+    { headers: host.ownerHeaders },
   );
   const enrolled = await testRpcData(
     host.origin,
@@ -155,9 +190,11 @@ async function openHome({ onTestFinished }: TestContext) {
     host.hostPort,
     RunnerDescriptorSchema.parse({
       bootId: "rbt_" + randomUUID(),
-      capabilities: ["builtin-plugins-v1"],
+      capabilities: ["builtin-plugins-v1", runnerDeviceFactsCapability],
       device: { form: "phone", platform: "ios" },
-      modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+      modules: {
+        integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+      },
       name: "My iPhone",
       runnerId: createId("runner"),
       runnerKind: "local",
@@ -169,10 +206,20 @@ async function openHome({ onTestFinished }: TestContext) {
     phone.socket.close();
     await closed(phone.socket);
   });
-  const mobile = scriptedHelper();
-  mobile.grants.calendars = "granted";
-  mobile.answer = () => ({ events: [], nextCursor: null });
-  keep(await attachIntegrations(host.hostPort, phone, [mobile.provider("apple-calendar")], 500));
+  const mobile = scriptedApps();
+  const lent = await openAuxiliaryStream(host.hostPort, phone, "integrations");
+  onTestFinished(async () => {
+    lent.socket.close();
+    await closed(lent.socket);
+  });
+  answerPhonePlugins(lent, ({ tool }) => mobile.call(tool));
+  phone.socket.send(
+    JSON.stringify({
+      ...phone.fence,
+      type: "runner.device.facts",
+      facts: { permissions: { calendars: "granted" } },
+    }),
+  );
   const browser = keep(await chromium.launch({ headless: true }));
   const context = await browser.newContext({
     baseURL: host.origin.href,
@@ -251,6 +298,8 @@ async function openHome({ onTestFinished }: TestContext) {
     helper,
     main,
     mobile,
+    calendar: `/settings/plugins/installed/${calendar.pluginId}`,
+    reminders,
     desktop,
     keep,
     page,
@@ -268,6 +317,48 @@ async function openHome({ onTestFinished }: TestContext) {
     card,
   };
 }
+
+const reminderTools = [
+  {
+    name: "create_reminder",
+    title: "Create reminder",
+    description: "Creates a reminder.",
+    inputSchema: { type: "object" as const, properties: { title: { type: "string" } } },
+    annotations: { readOnlyHint: false },
+  },
+];
+
+/** The plugins' own apps on one computer: what they were asked, and what they answer. */
+function scriptedApps() {
+  const script = {
+    invocations: [] as string[],
+    answer: (): object => ({ events: [], nextCursor: null }),
+    call: (tool: string) => {
+      script.invocations.push(tool);
+      return script.answer();
+    },
+    app: ({ bundleId, method, params }: FakePluginAppRequest) => {
+      if (method === "initialize")
+        return {
+          result: {
+            protocolVersion: params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: "plugin", version: "1" },
+          },
+        };
+      if (method === "tools/list")
+        return {
+          result: { tools: bundleId.endsWith("reminders") ? reminderTools : calendarTools },
+        };
+      if (method !== "tools/call") return undefined;
+      const value = script.call(String(params.name));
+      return toolText(JSON.stringify(value), value);
+    },
+  };
+  return script;
+}
+const pluginApps = (bridge: { readonly url: URL; readonly token: string }) =>
+  new LocalMcpServers({ macApps: { bridge, remove: async () => undefined } });
 it("enforces device rules, holds the task and records its answer", async (ctx) => {
   const {
     host,
@@ -291,6 +382,7 @@ it("enforces device rules, holds the task and records its answer", async (ctx) =
     choose,
     waiting,
     card,
+    calendar: plugin,
   } = await openHome(ctx);
   await open("/settings/devices");
   await text(page, "Studio Mac").waitFor();
@@ -337,7 +429,7 @@ it("enforces device rules, holds the task and records its answer", async (ctx) =
   await both((p) => radio(p, "Allow").waitFor());
   await shot("07-setting");
   const calendar = page.url();
-  expect(calendar).toContain("apple-calendar?device=" + mac.runnerId);
+  expect(calendar).toContain(plugin + "?device=" + mac.runnerId);
   await open(task);
   const notes = () => useNotes(gateway);
   const use = notes();
@@ -383,7 +475,11 @@ it("enforces device rules, holds the task and records its answer", async (ctx) =
     return AgentToolRelayResponseSchema.parse(await response.json());
   };
   const no = await relay("plugin_call", { calls: { path: list, input: range } });
-  expect(no.isError).toBe(true);
+  // One refused call fails as a whole, with the setting the task links to.
+  expect(no).toMatchObject({
+    isError: true,
+    structuredContent: { error: { access: { because: "rule", tool: "list_events" } } },
+  });
   expect(await waiting()).toHaveLength(0);
   await run.complete();
   await open(task);
@@ -402,11 +498,12 @@ it("enforces device rules, holds the task and records its answer", async (ctx) =
     await open("/tasks/" + run.threadId);
   };
   await open(device);
-  await both((p) => p.getByRole("button", { name: /Reset [0-9]+ changed/ }).waitFor());
-  await page.getByRole("button", { name: /Reset [0-9]+ changed/ }).click();
+  await both((p) => p.getByRole("button", { name: /Reset [0-9]+ settings?/ }).waitFor());
+  await page.getByRole("button", { name: /Reset [0-9]+ settings?/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Reset", exact: true }).click();
   await saved("17-reset", async (p) => {
     await radio(p, "Ask first").waitFor();
-    await p.getByRole("button", { name: /Reset [0-9]+ changed/ }).waitFor({ state: "detached" });
+    await p.getByRole("button", { name: /Reset [0-9]+ settings?/ }).waitFor({ state: "detached" });
   });
   await start("Read my calendar");
   const later = read();
@@ -551,7 +648,7 @@ it("reviews supervised changes once each", async (ctx) => {
   await run.complete();
 }, 180000);
 
-function notesDesktop() {
+function notesDesktop(app: Parameters<typeof startFakeDesktop>[2]) {
   const installed = [
     apps.notes,
     ...Array.from({ length: 103 }, (_, n) => ({
@@ -676,6 +773,7 @@ function notesDesktop() {
       }
     },
     { computerUseVersion: 2, ownerViewVersion: 3 },
+    app,
   );
 }
 
@@ -685,9 +783,10 @@ async function deviceTool(
   device = "studio-mac",
 ) {
   const found = await gateway.call("plugin_search", { query: tool });
-  const item = (found.items as { path: string }[]).find(
-    (i) => i.path.includes(device) && i.path.endsWith("." + tool),
-  );
+  // A plugin on one computer is named without it; on several, and on a phone, with each.
+  const items = (found.items as { path: string }[]).filter((i) => i.path.endsWith("." + tool));
+  const item =
+    items.find((i) => i.path.includes(device)) ?? items.find((i) => !i.path.includes("my-iphone"));
   if (!item) throw new Error(JSON.stringify(found));
   return item.path;
 }
@@ -698,6 +797,7 @@ it("keeps connected agents inside their selection and asks separately about chan
     caller,
     mac,
     helper,
+    reminders,
     desktop,
     keep,
     both,
@@ -721,21 +821,6 @@ it("keeps connected agents inside their selection and asks separately about chan
   const list = await deviceTool(gateway, "list_events");
   expect(await useNotes(gateway)).not.toHaveProperty("isError", true);
   await run.complete();
-  const approvals = await testRpcData(
-    host.origin,
-    "integrations.get",
-    {},
-    { headers: host.ownerHeaders },
-  );
-  const approvalId = approvals.connections.find(
-    (row) => row.computer?.app?.bundleId === apps.notes.bundleId,
-  )?.id;
-  expect(approvalId).toBeDefined();
-  const view = await testRpcData(host.origin, "access.get", {}, { headers: host.ownerHeaders });
-  const plugin = view.plugins.find((p) => p.pluginId === "apple-reminders")!;
-  const target = plugin.sources.find(
-    (s) => s.source.kind === "device" && String(s.source.deviceId) === mac.runnerId,
-  )!.grantTarget!;
   const selected = keep(
     await connectAgent(
       host,
@@ -743,12 +828,21 @@ it("keeps connected agents inside their selection and asks separately about chan
         scope: "selected",
         tasks: false,
         resources: [
-          { kind: "plugin", target, access: "read-write" },
           {
-            kind: "computer-app",
-            approvalId,
+            kind: "plugin",
+            target: {
+              kind: "installed",
+              pluginId: reminders.pluginId,
+              deviceId: mac.runnerId,
+            },
+            access: "read-write",
+          },
+          {
+            kind: "device-thing",
             deviceId: mac.runnerId,
-            app: { kind: "mac-app", teamId: null, bundleId: apps.notes.bundleId },
+            thing: deviceThingKey(apps.notes),
+            app: apps.notes,
+            access: "read-write",
           },
         ],
       }),
@@ -791,7 +885,7 @@ it("keeps connected agents inside their selection and asks separately about chan
     });
     expect(headings.size).toBe(agent === all ? 1 : 2);
     await shot(n + "-agent");
-    await open("/settings/plugins/installed/apple-reminders?device=" + mac.runnerId);
+    await open("/settings/plugins/installed/" + reminders.pluginId + "?device=" + mac.runnerId);
     await choose(n + 1 + "-ask", "Ask first");
     const before = helper.invocations.length;
     const pending = agent.call("plugin_call", {
@@ -809,7 +903,7 @@ it("keeps connected agents inside their selection and asks separately about chan
     expect(helper.invocations).toHaveLength(before + 1);
     expect(await waiting()).toHaveLength(0);
   }
-  await open("/settings/plugins/installed/apple-reminders?device=" + mac.runnerId);
+  await open("/settings/plugins/installed/" + reminders.pluginId + "?device=" + mac.runnerId);
   await choose("38-refuse", "Don’t allow");
   const count = helper.invocations.length;
   for (const agent of [all, selected]) {

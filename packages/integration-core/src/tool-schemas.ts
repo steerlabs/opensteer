@@ -1,4 +1,6 @@
 import { integrationSchemaDigest, integrationToolSchemaDigest } from "./digest.js";
+import { createIntegrationId } from "./ids.js";
+import { LocalToolFilesSchema, localToolFilesKey, type LocalMcpTool } from "./local-mcp.js";
 import type { IntegrationToolCatalog, IntegrationToolMaterial } from "./models.js";
 
 type JsonSchemaObject = Readonly<Record<string, unknown>>;
@@ -151,4 +153,26 @@ export function boundedToolTitle(title: string | undefined, name: string): strin
 /** A provider's description, fit to what a tool row can be read back with. */
 export function boundedToolDescription(description: string | undefined): string {
   return (description ?? "").slice(0, maximumToolDescriptionLength);
+}
+
+/** What the store keeps of the tools a local plugin's server lists. */
+export function localToolMaterial(tools: readonly LocalMcpTool[]): IntegrationToolMaterial[] {
+  return tools.map((tool) => {
+    const { [localToolFilesKey]: _own, ...annotations } = tool.annotations ?? {};
+    const files = LocalToolFilesSchema.safeParse(tool._meta?.[localToolFilesKey]).data;
+    return {
+      annotations: files ? { ...annotations, [localToolFilesKey]: files } : annotations,
+      connectionId: null,
+      description: boundedToolDescription(tool.description),
+      id: createIntegrationId("tool"),
+      inputSchema: tool.inputSchema,
+      name: tool.name,
+      outputSchema: tool.outputSchema ?? null,
+      status: "active",
+      title: boundedToolTitle(
+        tool.title ?? (typeof annotations.title === "string" ? annotations.title : undefined),
+        tool.name,
+      ),
+    };
+  });
 }

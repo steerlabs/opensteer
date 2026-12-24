@@ -92,9 +92,7 @@ function plugin(id: string, overrides: Record<string, unknown> = {}) {
 function setup(
   options: {
     plugins?: number;
-    tools?: number;
     versions?: number;
-    local?: number;
     engineDown?: boolean;
     staleConsent?: boolean;
     /** The engine has not started: no read starts it. */
@@ -103,15 +101,6 @@ function setup(
   } = {},
 ) {
   const engineStatus: "idle" | "ready" = options.idle ? "idle" : "ready";
-  const settings = new Map<
-    string,
-    {
-      pluginId: string;
-      access: "all" | "read-only" | "off";
-      author: "catalog" | "agent";
-      versionAuthors: Record<string, "catalog" | "agent">;
-    }
-  >();
   const service = {
     state: vi.fn(() => ({ status: engineStatus, generation: 1 })),
     installedInventoryEmpty: vi.fn(async () => false),
@@ -168,67 +157,22 @@ function setup(
         },
       ],
       readiness: { linear: { state: "consent-needs-review", consent } },
-      tools: {
-        version: "v",
-        items: Array.from({ length: options.tools ?? 2 }, (_, index) => ({
-          name: `tool_${index}`,
-          readOnly: index % 2 === 0,
-        })),
-      },
       skills: {
         revision: "a".repeat(64),
         app: { id, name: `Plugin ${id}`, slug: id },
         version: `${id}-v2`,
         skills: [{ name: "triage", description: "How to triage" }],
       },
-      versions: Array.from({ length: options.versions ?? 2 }, (_, index) => ({
-        id: `${id}-v${index + 1}`,
-        createdAt: new Date(Date.UTC(2026, 9, 1) + index * 3_600_000).toISOString(),
-      })),
       schedules: [],
       webhooks: [],
       workflows: [],
       hasPage: true,
-      toolCount: options.tools ?? 2,
       skillCount: 1,
-      versionCount: options.versions ?? 2,
     })),
     scheduleApprovals: vi.fn(async (_input: unknown) => ({
       runs: [] as unknown[],
       next: null as string | null,
     })),
-    detailSection: vi.fn(
-      async (input: {
-        plugin: string;
-        section: "tools" | "skills" | "versions";
-        cursor?: string;
-      }) => {
-        const { detailSection } = await import("./engine-detail.js");
-        return detailSection(
-          await service.detail({ plugin: input.plugin }),
-          input.section,
-          input.cursor,
-        );
-      },
-    ),
-    catalogList: vi.fn(async () => ({
-      items: [
-        {
-          id: "linear",
-          package: "@x/linear",
-          name: "Linear",
-          description: "d",
-          icons: [
-            { src: "https://catalog.example/icons/dark.svg", theme: "dark" },
-            { src: "https://catalog.example/icons/light.svg", theme: "light" },
-          ],
-          auth: [{ method: "key", kind: "secrets" }],
-        },
-      ],
-      cursor: "next-page" as string | null,
-      feed: { status: "listed" },
-    })),
-    catalogDetail: vi.fn(),
     icons: vi.fn(async ({ refs }: { refs: string[] }) => ({
       icons: refs.map((ref) => ({ ref, image: "data:image/webp;base64,UklGRg==" })),
     })),
@@ -239,7 +183,6 @@ function setup(
       origin: input.kind,
     })),
     activate: vi.fn(async () => null),
-    prepareTools: vi.fn(async () => null),
     remove: vi.fn(async () => null),
     accounts: vi.fn(async () => [
       { id: "acc1", provider: "linear", label: "Work" },
@@ -264,47 +207,30 @@ function setup(
       };
     }),
   };
-  const store = {
-    settings: vi.fn(async () => [...settings.values()].map(({ versionAuthors: _, ...row }) => row)),
-    versionAuthors: vi.fn(
-      async (_owner: UserId, versions: readonly { pluginId: string; version: string }[]) =>
-        new Map(
-          versions.flatMap(({ pluginId, version }) => {
-            const author = settings.get(pluginId)?.versionAuthors[version];
-            return author ? [[`${pluginId}\u0000${version}`, author] as const] : [];
-          }),
-        ),
-    ),
-    setAccess: vi.fn(
-      async (_owner: UserId, pluginId: string, access: "all" | "read-only" | "off") => {
-        settings.set(pluginId, {
-          pluginId,
-          author: "agent",
-          versionAuthors: {},
-          ...settings.get(pluginId),
-          access,
-        });
-        return { narrowed: access === "off", accessChanged: true };
-      },
-    ),
-  };
+  const store = { settings: vi.fn(async () => []), versionAuthors: vi.fn(async () => new Map()) };
+  /** What the Home's own record of a plugin's accounts says, read without the engine. */
+  const declared = (id: string) => ({
+    accounts:
+      id === "p2"
+        ? []
+        : [
+            {
+              requirement: "linear",
+              scope: "app" as const,
+              providerName: "Linear",
+              readiness:
+                id !== "p0"
+                  ? ("required-but-missing" as const)
+                  : options.staleConsent
+                    ? ("consent-needs-review" as const)
+                    : ("usable" as const),
+            },
+          ],
+    iconRef: null,
+  });
   const cancelPlugin = vi.fn();
   const accountLinked = vi.fn(async () => {});
   const changed = vi.fn();
-  const localTools = vi.fn(async () =>
-    Array.from({ length: options.local ?? 1 }, (_, index) => ({
-      id: `app_device_con${index}`,
-      kind: "device-app" as const,
-      name: `calendar-mac-${String(index).padStart(3, "0")}`,
-      title: "Calendar on Mac",
-      computer: { id: "run_1", name: "Mac" },
-      unavailable: index === 0 ? null : "Mac is offline.",
-      tools: Array.from({ length: 600 }, (_, tool) => ({
-        name: `tool_${tool}`,
-        readOnly: tool % 2 === 0,
-      })),
-    })),
-  );
   const engineIds = Array.from({ length: options.plugins ?? 3 }, (_, index) => `p${index}`);
   // The plugin store's inventory, as the one catalogue every list and screen reads it.
   type Row = Awaited<
@@ -333,6 +259,12 @@ function setup(
         hosted: null,
         shared: false,
         access: "all",
+        decision: "allow",
+        source: { origin: "agent" },
+        upstream: null,
+        serverApp: null,
+        serverPlatforms: null,
+        serverSecrets: 0,
         author: "agent",
         createdAt: new Date(Date.UTC(2026, 9, 1)),
         updatedAt: new Date(Date.UTC(2026, 9, 1)),
@@ -375,6 +307,7 @@ function setup(
         activeVersion: row.version,
         activationGeneration: row.activationGeneration,
         placement: row.placement,
+        installations: row.installations,
         hosted: null,
         version: {
           version: version ?? row.version,
@@ -400,11 +333,32 @@ function setup(
         : [],
     ),
     rename: vi.fn(async () => undefined),
-    installedCatalogIds: vi.fn(async (_owner: UserId, ids: readonly string[]) => {
-      const present = new Set(options.installedCatalogIds ?? []);
-      return new Set(ids.filter((id) => present.has(id)));
-    }),
+    fromCatalog: vi.fn(async () =>
+      (options.installedCatalogIds ?? []).map((id) => ({
+        id: `app_${id}`,
+        activeVersion: 1,
+        source: { origin: "catalog" as const, id, installed: { version: 1, digest: "a" } },
+      })),
+    ),
   };
+  const listed = (id: string, name: string) => ({
+    id,
+    name,
+    description: "d",
+    iconRef: null,
+    auth: [],
+    runsOn: null,
+  });
+  const catalog = {
+    list: vi.fn(async (_input: object) => ({
+      items: [listed("google-calendar-mcp", "Google Calendar")],
+      cursor: "next-page" as string | null,
+      catalog: "listed" as const,
+    })),
+    get: vi.fn(async (id: string) => listed(id, "Google Calendar")),
+    icons: vi.fn(async (refs: readonly string[]) => ({ [refs[0]!]: "https://c.example/i.svg" })),
+  };
+  const updater = { update: vi.fn(async () => ({ version: 3 })) };
   const hosting = {
     detail: vi.fn(async () => ({ share: null, hosted: null })),
     grantAccess: vi.fn(),
@@ -430,13 +384,27 @@ function setup(
   };
   const api = new PluginOwnerApi({
     service: service as never,
+    access: async (_owner, pluginId) => ({
+      pluginId,
+      name: `Plugin ${pluginId}`,
+      iconRef: null,
+      mark: pluginId,
+      revision: "1",
+      limit: { kind: "all" },
+      sources: [],
+      tools: null,
+    }),
     publisher: publisher as never,
     catalogue: new PluginCatalogue({
       plugins,
-      server: { online: () => true, observed: () => undefined },
+      server: { online: () => true, observed: () => undefined, refusal: () => undefined },
       hosting,
+      settings: store as never,
+      accounts: async (ids) => new Map(ids.map((id) => [id, declared(id)])),
     }),
     plugins,
+    catalog,
+    updater,
     hosting: hosting as never,
     server: server as never,
     settings: store as never,
@@ -445,19 +413,18 @@ function setup(
       if (userId !== ownerId)
         throw new OpensteerError({ code: "forbidden", message: "Owner only" });
     },
-    localTools,
     changed,
     cancelPlugin,
   });
   return {
     api,
+    catalog,
+    updater,
     service,
     store,
-    settings,
     accountLinked,
     changed,
     cancelPlugin,
-    localTools,
     inventory,
     plugins,
     hosting,
@@ -663,7 +630,7 @@ describe("the person's plugin API", () => {
     }
   });
 
-  it("pages the installed list by name so every plugin is reachable, each with the engine's account status", async () => {
+  it("pages the installed list by name so every plugin is reachable, each with what its accounts need", async () => {
     const { api } = setup({ plugins: 130 });
     const reads = api.reads();
     const first = await reads["plugins.installed.list"]({}, context(ownerId));
@@ -684,80 +651,45 @@ describe("the person's plugin API", () => {
     // The list is the inventory's, by name: what needs the person is grouped by who shows it.
     const names = seen.map(({ name }) => name);
     expect(names).toEqual([...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
-    expect(seen.filter(({ status }) => status !== "ready")).toHaveLength(128);
     const byId = new Map(seen.map((entry) => [entry.id, entry]));
-    expect(byId.get("p0")).toMatchObject({
-      status: "ready",
-      accounts: { required: 1, linked: 1 },
-    });
-    expect(byId.get("p1")).toMatchObject({ status: "not-built" });
+    expect(byId.get("p0")).toMatchObject({ accounts: [{ readiness: "usable" }] });
+    expect(byId.get("p1")).toMatchObject({ accounts: [{ readiness: "required-but-missing" }] });
     await expect(
       reads["plugins.installed.page"]({ cursor: "bm90LWEtY3Vyc29y" }, context(ownerId)),
     ).rejects.toMatchObject({ code: "bad_request", reason: "plugin-cursor-stale" });
   });
 
-  it("lists every plugin and local tools as counted summaries without starting the engine", async () => {
-    const { api, service, changed } = setup({ idle: true, local: 120 });
-    await run(api, { type: "plugins.access.set", pluginId: "app_device_con0", access: "off" });
-    changed.mockClear();
-    const result = await api.reads()["plugins.installed.list"]({}, context(ownerId));
-    if (!result.ok) throw new Error("refused");
-    const view = hostApi["plugins.installed.list"].success.parse(result.data);
-    expect(view).toMatchObject({ engine: { status: "idle" }, cursor: null });
-    // The inventory answers without the engine: every plugin is listed, none read as needing
-    // an account the engine has not been asked about.
-    expect(view.plugins?.map(({ id, status }) => [id, status])).toEqual([
-      ["p0", "ready"],
-      ["p1", "ready"],
-      ["p2", "ready"],
-    ]);
-    expect(view.local).toHaveLength(100);
-    expect(view.local[0]).toEqual({
-      id: "app_device_con0",
-      kind: "device-app",
-      name: "calendar-mac-000",
-      title: "Calendar on Mac",
-      computer: { id: "run_1", name: "Mac" },
-      unavailable: null,
-      toolCount: 600,
-      readOnlyToolCount: 300,
-      access: "off",
-    });
-    // A list never starts the engine, however often it is opened.
-    await api.reads()["plugins.installed.list"]({}, context(ownerId));
-    expect(service.installed).not.toHaveBeenCalled();
-    expect(changed).not.toHaveBeenCalled();
-  });
+  it.each(["idle", "engineDown"] as const)(
+    "lists every plugin with what its accounts need, never asking the engine (%s)",
+    async (state) => {
+      const { api, service, changed } = setup({ [state]: true });
+      for (let time = 0; time < 2; time++) {
+        const result = await api.reads()["plugins.installed.list"]({}, context(ownerId));
+        if (!result.ok) throw new Error("refused");
+        const view = hostApi["plugins.installed.list"].success.parse(result.data);
+        expect(view.cursor).toBeNull();
+        expect(
+          view.plugins!.map(({ id, accounts }) => [id, accounts.map((need) => need.readiness)]),
+        ).toEqual([
+          ["p0", ["usable"]],
+          ["p1", ["required-but-missing"]],
+          ["p2", []],
+        ]);
+      }
+      expect(service.installed).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+    },
+  );
 
-  it("reads account choices from an idle engine when the grant editor asks for them", async () => {
-    const { api, service } = setup({ idle: true });
-    await api.reads()["plugins.installed.list"]({ includeAccounts: true }, context(ownerId));
-    expect(service.installed).toHaveBeenCalledOnce();
-  });
-
-  it("keeps plugins and local tools listed while the engine is down", async () => {
-    const { api } = setup({ engineDown: true });
-    const result = await api.reads()["plugins.installed.list"]({}, context(ownerId));
-    expect(result.ok && result.data).toMatchObject({
-      plugins: [{ id: "p0" }, { id: "p1" }, { id: "p2" }],
-      local: [{ id: "app_device_con0" }],
-    });
-  });
-
-  it("sends a detail's first tools, skills and versions and pages the rest to the end", async () => {
-    const { api, inventory } = setup({ tools: 600, versions: 75 });
+  it("sends a detail's rules, first skills and first versions, and pages the rest to the end", async () => {
+    const { api, inventory } = setup({ versions: 75 });
     inventory.set("p0", { ...inventory.get("p0")!, pageSource: "sandbox" });
     const reads = api.reads();
     const result = await reads["plugins.get"]({ pluginId: "p0" }, context(ownerId));
     if (!result.ok) throw new Error("refused");
     const view = hostApi["plugins.get"].success.parse(result.data);
-    expect(view.checksAccountAccess).toBe(true);
-    expect(view.tools?.map(({ name }) => name)).toEqual(
-      Array.from({ length: 600 }, (_, index) => `tool_${index}`)
-        .sort()
-        .slice(0, 8),
-    );
-    expect(view).toMatchObject({ toolCount: 600, skillCount: 1, versionCount: 75 });
+    expect(view.access).toMatchObject({ pluginId: "p0", sources: [] });
+    expect(view).toMatchObject({ skillCount: 1, versionCount: 75 });
     expect(view.versions.map(({ id, active }) => [id, active])).toEqual([
       ["p0-v75", false],
       ["p0-v74", false],
@@ -781,14 +713,6 @@ describe("the person's plugin API", () => {
       pluginId: "p0",
       ...(cursor ? { cursor } : {}),
     });
-    const tools = await all(async (cursor) => {
-      const page = await reads["plugins.tools.list"](target(cursor), context(ownerId));
-      if (!page.ok) throw new Error("refused");
-      const data = hostApi["plugins.tools.list"].success.parse(page.data);
-      return { ids: data.tools.map(({ name }) => name), cursor: data.cursor };
-    });
-    expect(tools).toHaveLength(600);
-    expect(new Set(tools).size).toBe(600);
     const versions = await all(async (cursor) => {
       const page = await reads["plugins.versions.list"](target(cursor), context(ownerId));
       if (!page.ok) throw new Error("refused");
@@ -798,10 +722,10 @@ describe("the person's plugin API", () => {
     expect(versions).toHaveLength(75);
     expect(versions[74]).toBe("p0-v1");
     // A cursor from one plugin's list never reads as another's.
-    const page = await reads["plugins.tools.list"]({ pluginId: "p0" }, context(ownerId));
+    const page = await reads["plugins.versions.list"]({ pluginId: "p0" }, context(ownerId));
     await expect(
-      reads["plugins.tools.list"](
-        { pluginId: "p3", cursor: page.ok ? page.data.cursor! : "x" },
+      reads["plugins.versions.list"](
+        { pluginId: "p2", cursor: page.ok ? page.data.cursor! : "x" },
         context(ownerId),
       ),
     ).rejects.toMatchObject({ reason: "plugin-cursor-stale" });
@@ -882,15 +806,12 @@ describe("the person's plugin API", () => {
   it("uses readiness for the owner detail and the installed list", async () => {
     const { api, service } = setup({ staleConsent: true });
     const installed = await api.reads()["plugins.installed.list"]({}, context(ownerId));
-    expect(installed.ok && installed.data.plugins?.find(({ id }) => id === "p0")).toMatchObject({
-      status: "needs-account",
-      accountReadiness: "consent-needs-review",
-    });
+    const stale = { accounts: [{ readiness: "consent-needs-review" }] };
+    expect(installed.ok && installed.data.plugins?.find(({ id }) => id === "p0")).toMatchObject(
+      stale,
+    );
     const detail = await api.detail(ownerId, "p0");
-    expect(detail.plugin).toMatchObject({
-      status: "needs-account",
-      accountReadiness: "consent-needs-review",
-    });
+    expect(detail.plugin).toMatchObject(stale);
     expect(detail.requirements[0]?.links[0]?.current).toBe(false);
     expect(service.reviewAccountLink).not.toHaveBeenCalled();
   });
@@ -987,7 +908,7 @@ describe("the person's plugin API", () => {
     if (!result.ok) throw new Error("refused");
     const { ownApps, signIns } = hostApi["plugins.accounts.list"].success.parse(result.data);
     expect(
-      signIns!.map(({ plugins, service: { name }, target }) => [
+      signIns.map(({ plugins, service: { name }, target }) => [
         name,
         plugins.map(({ pluginName }) => pluginName),
         target.pluginId,
@@ -997,95 +918,42 @@ describe("the person's plugin API", () => {
       ["In-house CRM", ["In-house"], "mine"],
       ["Spotify", ["My music"], "music"],
     ]);
-    expect(signIns![0]!.service.appsUrl).toMatch(/^https:\/\/console\.cloud\.google\.com\//u);
-    expect(signIns![1]!.service.appsUrl).toBeNull();
-    expect(ownApps!.map(({ id, service: { name } }) => [id, name])).toEqual([
+    expect(signIns[0]!.service.appsUrl).toMatch(/^https:\/\/console\.cloud\.google\.com\//u);
+    expect(signIns[1]!.service.appsUrl).toBeNull();
+    expect(ownApps.map(({ id, service: { name } }) => [id, name])).toEqual([
       ["oac_3", "gone.example"],
       ["oac_1", "Google"],
       ["oac_2", "Spotify"],
     ]);
   });
 
-  it("pages the catalog through the engine with the Host's cursor", async () => {
-    const { api, service } = setup();
-    const result = await api
-      .reads()
-      ["plugins.catalog.list"]({ search: " lin ", cursor: "abc", limit: 20 }, context(ownerId));
-    expect(service.catalogList).toHaveBeenCalledWith(
-      { search: "lin", cursor: "abc", limit: 20 },
-      owner,
-    );
-    expect(result.ok && result.data).toEqual({
-      items: [
-        {
-          id: "linear",
-          name: "Linear",
-          description: "d",
-          // The tile is light in both themes, so the light variant is the one drawn.
-          icon: null,
-          iconRef: createHash("sha256")
-            .update("catalog\nhttps://catalog.example/icons/light.svg")
-            .digest("base64url"),
-          auth: [{ method: "key", kind: "secrets", label: "API key" }],
-          installed: false,
-        },
-      ],
-      cursor: "next-page",
-      catalog: "listed",
-    });
+  it("says which plugin a catalog entry is installed as by exact catalog ID, not display name, without the engine", async () => {
+    const read = async (installedCatalogIds: string[]) => {
+      const { api, catalog, service } = setup({ installedCatalogIds });
+      const input = { search: " cal ", cursor: "abc", limit: 20 };
+      const list = await api.reads()["plugins.catalog.list"](input, context(ownerId));
+      const one = await api
+        .reads()
+        ["plugins.catalog.get"]({ catalogId: "google-calendar-mcp" }, context(ownerId));
+      expect(catalog.list).toHaveBeenCalledWith(input);
+      expect(service.state).not.toHaveBeenCalled();
+      expect(list.ok && list.data).toMatchObject({ cursor: "next-page", catalog: "listed" });
+      return [list.ok && list.data.items[0]?.pluginId, one.ok && one.data.pluginId];
+    };
+    // Another plugin of the same name is not this one.
+    expect(await read(["google-calendar"])).toEqual([null, null]);
+    const pluginId = "app_google-calendar-mcp";
+    expect(await read(["google-calendar-mcp"])).toEqual([pluginId, pluginId]);
   });
 
-  it("marks catalog entries installed by exact catalog ID, not display name", async () => {
-    const { api, service } = setup({ installedCatalogIds: ["google-calendar"] });
-    service.catalogList.mockResolvedValueOnce({
-      items: [
-        {
-          id: "google-calendar-mcp",
-          package: "@opensteer-plugins/google-calendar-mcp",
-          name: "Google Calendar",
-          description: "Official Calendar MCP",
-          icons: [],
-          auth: [{ method: "oauth", kind: "oauth2" }],
-        },
-      ],
-      cursor: null,
-      feed: { status: "listed" },
+  it("updates a plugin from the catalog in that plugin's own queue", async () => {
+    const { api, updater } = setup();
+    const command = { type: "plugins.update" as const, pluginId: "p0", idempotencyKey: "update" };
+    expect(await api.command(command, context(ownerId))).toEqual({
+      type: "plugins.update",
+      version: 3,
     });
-    const listNotInstalled = await api.reads()["plugins.catalog.list"]({}, context(ownerId));
-    expect(listNotInstalled.ok && listNotInstalled.data.items[0]?.installed).toBe(false);
-
-    service.catalogDetail.mockResolvedValueOnce({
-      id: "google-calendar-mcp",
-      package: "@opensteer-plugins/google-calendar-mcp",
-      name: "Google Calendar",
-      description: "Official Calendar MCP",
-      icons: [],
-      auth: [{ method: "oauth", kind: "oauth2" }],
-    });
-    const detailNotInstalled = await api
-      .reads()
-      ["plugins.catalog.get"]({ catalogId: "google-calendar-mcp" }, context(ownerId));
-    expect(detailNotInstalled.ok && detailNotInstalled.data.installed).toBe(false);
-
-    const installedApi = setup({ installedCatalogIds: ["google-calendar-mcp"] });
-    installedApi.service.catalogList.mockResolvedValueOnce({
-      items: [
-        {
-          id: "google-calendar-mcp",
-          package: "@opensteer-plugins/google-calendar-mcp",
-          name: "Google Calendar",
-          description: "Official Calendar MCP",
-          icons: [],
-          auth: [{ method: "oauth", kind: "oauth2" }],
-        },
-      ],
-      cursor: null,
-      feed: { status: "listed" },
-    });
-    const listInstalled = await installedApi.api
-      .reads()
-      ["plugins.catalog.list"]({}, context(ownerId));
-    expect(listInstalled.ok && listInstalled.data.items[0]?.installed).toBe(true);
+    expect(updater.update).toHaveBeenCalledWith({ owner: ownerId }, command);
   });
 
   it("reads icons from the engine for the person alone", async () => {
@@ -1096,23 +964,17 @@ describe("the person's plugin API", () => {
     ).rejects.toThrow("Owner only");
     expect(service.icons).not.toHaveBeenCalled();
     const result = await api.reads()["plugins.icons.get"]({ refs: [ref] }, context(ownerId));
-    expect(service.icons).toHaveBeenCalledWith({ refs: [ref] }, owner);
+    expect(service.icons).toHaveBeenCalledWith(
+      { refs: [ref], catalog: { [ref]: "https://c.example/i.svg" } },
+      owner,
+    );
     expect(result.ok && hostApi["plugins.icons.get"].success.parse(result.data)).toEqual({
       icons: [{ ref, image: "data:image/webp;base64,UklGRg==" }],
     });
   });
 
-  it("says the catalog can't be reached when the engine could not read its feed", async () => {
-    const { api, service } = setup();
-    for (const status of ["unavailable", "off"] as const) {
-      service.catalogList.mockResolvedValueOnce({ items: [], cursor: null, feed: { status } });
-      const result = await api.reads()["plugins.catalog.list"]({}, context(ownerId));
-      expect(result.ok && result.data).toEqual({ items: [], cursor: null, catalog: "unavailable" });
-    }
-  });
-
   it("offers the API-key methods it can draw, with their fields, and says a sign-in exists", async () => {
-    const { api } = setup();
+    const { api } = setup({ staleConsent: true });
     const result = await api
       .reads()
       ["plugins.account.review"](
@@ -1149,6 +1011,8 @@ describe("the person's plugin API", () => {
     expect(result.ok && result.data.accounts).toEqual([
       { id: "acc1", provider: "linear", label: "Work" },
     ]);
+    // Linked for what an earlier version asked: it is the one to sign in to again.
+    expect(result.ok && [result.data.linked, result.data.stale]).toEqual([["acc1"], ["acc1"]]);
   });
 
   it("installs and activates through the publisher, which announces each change", async () => {
@@ -1304,52 +1168,24 @@ describe("the person's plugin API", () => {
     expect(accountLinked).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps running calls and the open page when more accounts are allowed", async () => {
-    const { api, store, changed, cancelPlugin } = setup();
-    const command = { type: "plugins.access.set", pluginId: "p0", access: "all" } as const;
-    store.setAccess.mockResolvedValueOnce({ narrowed: false, accessChanged: false });
-    await run(api, { ...command, accountAccess: null });
+  it("stops a plugin's work only when a saved rule narrows it, and tells its page only when access changed", async () => {
+    const { api, changed, cancelPlugin } = setup();
+    const rule = { pluginId: "p0", accessChanged: false, narrowed: false, off: false };
+    await api.ruleChanged(ownerId, rule);
     expect(cancelPlugin).not.toHaveBeenCalled();
-    expect(changed).toHaveBeenCalledWith(ownerId, { pluginIds: ["p0"] });
-    store.setAccess.mockResolvedValueOnce({ narrowed: true, accessChanged: false });
-    await run(api, { ...command, accountAccess: [] }, "narrow");
-    expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0", "account");
-  });
-
-  it("lists a plugin's tools again for the accounts its new rules allow", async () => {
-    const { api, service, inventory } = setup();
-    inventory.set("p1", { ...inventory.get("p1")!, sandbox: false });
-    const rule = { accessChanged: false, narrowed: false, off: false };
-    await api.ruleChanged(ownerId, { ...rule, pluginId: "p0" });
-    await vi.waitFor(() =>
-      expect(service.prepareTools).toHaveBeenCalledWith({ plugin: "p0" }, owner),
+    expect(changed).toHaveBeenLastCalledWith(ownerId, { pluginIds: ["p0"] });
+    await api.ruleChanged(ownerId, { ...rule, narrowed: true });
+    expect(cancelPlugin).toHaveBeenLastCalledWith(ownerId, "p0", "account");
+    await api.ruleChanged(ownerId, { ...rule, off: true, accessChanged: true });
+    expect(cancelPlugin).toHaveBeenLastCalledWith(ownerId, "p0", "off");
+    expect(changed).toHaveBeenLastCalledWith(
+      ownerId,
+      expect.objectContaining({ pluginIds: ["p0"] }),
     );
-    // One that is off, or that the engine does not run, has nothing to list.
-    await api.ruleChanged(ownerId, { ...rule, pluginId: "p0", off: true });
-    await api.ruleChanged(ownerId, { ...rule, pluginId: "p1" });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(service.prepareTools).toHaveBeenCalledTimes(1);
-    // What the person saved stands, whether or not the plugin answers.
-    service.prepareTools.mockRejectedValueOnce(new Error("The plugin does not answer"));
-    await api.ruleChanged(ownerId, { ...rule, pluginId: "p0" });
   });
 
-  it("finishes stopping work when an Off switch is retried after the setting committed", async () => {
-    const { api, store, cancelPlugin } = setup();
-    store.setAccess.mockResolvedValueOnce({ narrowed: false, accessChanged: false });
-    await run(api, { type: "plugins.access.set", pluginId: "p0", access: "off" });
-    expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0", "off");
-  });
-
-  it("keeps agent access in Host settings and drives engine controls as the owner", async () => {
-    const { api, service, store } = setup();
-    const result = await run(api, {
-      type: "plugins.access.set",
-      pluginId: "p0",
-      access: "off",
-    });
-    expect(result).toEqual({ type: "plugins.access.set", access: "off" });
-    expect(store.setAccess).toHaveBeenCalledWith(ownerId, "p0", "off", undefined, undefined);
+  it("drives engine controls as the owner", async () => {
+    const { api, service } = setup();
     await run(
       api,
       { type: "plugins.workflow.start", pluginId: "p0", workflow: "w", input: { a: 1 } },
@@ -1404,30 +1240,6 @@ describe("one catalogue for every plugin", () => {
     const all = await reads["plugins.installed.list"]({ hasPage: false }, context(ownerId));
     if (!all.ok) throw new Error("refused");
     expect(all.data.plugins?.map(({ id }) => id).sort()).toEqual(["p0", "p1", "p2"]);
-  });
-
-  it("reads a device's data tools under Devices, and nothing that is not one", async () => {
-    const { api, localTools } = setup({ local: 2 });
-    const reads = api.reads();
-    const result = await reads["devices.data-tools.get"](
-      { id: "app_device_con1" },
-      context(ownerId),
-    );
-    if (!result.ok) throw new Error("refused");
-    expect(hostApi["devices.data-tools.get"].success.parse(result.data)).toMatchObject({
-      id: "app_device_con1",
-      unavailable: "Mac is offline.",
-      toolCount: 600,
-      access: "all",
-    });
-    localTools.mockClear();
-    await expect(
-      reads["devices.data-tools.get"]({ id: "p0" }, context(ownerId)),
-    ).rejects.toMatchObject({ code: "not_found" });
-    expect(localTools).not.toHaveBeenCalled();
-    await expect(
-      reads["devices.data-tools.get"]({ id: "app_device_con1" }, context(strangerId)),
-    ).rejects.toMatchObject({ code: "forbidden" });
   });
 
   it("pages a plugin's numbered versions from the plugin store, newest first", async () => {

@@ -1,9 +1,7 @@
-import type { TabDatabase } from "@opensteer/database";
-import { computerConnectionDeviceId, type DeviceComputerConnection } from "./device-drivers.js";
+import { allowedLevel, type DeviceRulebook, type TabDatabase } from "@opensteer/database";
 import type { ComputerTargetId } from "../computer-apps/computer-app-hub.js";
 import {
   refused,
-  isPhoneDisplayDefinitionId,
   type ComputerAppIdentity,
   type TabId,
   type UserId,
@@ -11,7 +9,7 @@ import {
 } from "@opensteer/core";
 import { WindowIdSchema } from "@opensteer/core";
 import type { ComputerView } from "@opensteer/protocol";
-import { computerAppIdentitiesEqual, computerConnectionApp } from "@opensteer/integration-core";
+import { computerAppIdentitiesEqual, macAppIdentityOf } from "@opensteer/integration-core";
 import type { ComputerViewService } from "./computer-view-service.js";
 import type {
   NativeTabTargetsPort,
@@ -30,10 +28,9 @@ export interface NativeWindowQueryResult {
 }
 export interface NativeTabTargetsOptions {
   views: Pick<ComputerViewService, "openForTab" | "closeTabViews" | "list">;
-  connections(
-    ownerId: UserId,
-    database?: TabDatabase,
-  ): Promise<readonly DeviceComputerConnection[]>;
+  rules(ownerId: UserId, database?: TabDatabase): Promise<DeviceRulebook>;
+  /** The app its device has under a bundle ID, for one without a choice of its own. */
+  resolveApp?(computerId: ComputerTargetId, bundleId: string): Promise<ComputerAppIdentity | null>;
   owns(ownerId: UserId, computerId: ComputerTargetId, database?: TabDatabase): Promise<boolean>;
   connected(computerId: ComputerTargetId): boolean;
   /** Lease-free window.resolve on the current authenticated helper connection. */
@@ -190,24 +187,11 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     this.#observed.set(key, entry);
   }
   #hasApprovedApp(
-    connections: readonly DeviceComputerConnection[],
+    rules: DeviceRulebook,
+    computerId: ComputerTargetId,
     app: ComputerAppIdentity,
   ): boolean {
-    return connections.some((entry) => {
-      const approved = computerConnectionApp(entry.computer);
-      return approved !== null && computerAppIdentitiesEqual(approved, app);
-    });
-  }
-  #filterComputerConnections(
-    connections: readonly DeviceComputerConnection[],
-    computerId: ComputerTargetId,
-  ): DeviceComputerConnection[] {
-    return connections.filter(
-      (entry) =>
-        entry.computer &&
-        computerConnectionDeviceId(entry) === computerId &&
-        !entry.computer.blockedAt,
-    );
+    return allowedLevel(rules.app(computerId, app)) !== null;
   }
   forgetComputer(computerId: ComputerTargetId): void {
     this.#generations.set(computerId, this.#generation(computerId) + 1);
@@ -416,41 +400,42 @@ export class NativeTabTargets implements NativeTabTargetsPort {
       );
     }
   }
-  async #connections(ownerId: UserId, computerId: ComputerTargetId, database?: TabDatabase) {
+  async #rules(ownerId: UserId, computerId: ComputerTargetId, database?: TabDatabase) {
     if (!(await this.#options.owns(ownerId, computerId, database)))
       throw refused("not_found", "This computer is unavailable.");
-    return this.#filterComputerConnections(
-      await this.#options.connections(ownerId, database),
-      computerId,
-    );
+    return this.#options.rules(ownerId, database);
   }
   async resolveWindow(
     ownerId: UserId,
     computerId: ComputerTargetId,
     target: { windowId: WindowId } | { bundleId: string },
   ): Promise<ResolvedTabWindow> {
-    const connections = await this.#connections(ownerId, computerId);
+    const rules = await this.#rules(ownerId, computerId);
     if (!this.#options.connected(computerId))
       throw refused("runner_offline", "This computer is offline.");
     const generation = this.#generation(computerId);
     const app =
       "bundleId" in target
-        ? connections.find((entry) => entry.computer?.app?.bundleId === target.bundleId)?.computer
-            ?.app
+        ? (rules
+            .apps(computerId)
+            .flatMap(({ app }) => (app && macAppIdentityOf(app)) ?? [])
+            .find(({ bundleId }) => bundleId === target.bundleId) ??
+          (await this.#options.resolveApp?.(computerId, target.bundleId)))
         : undefined;
-    if ("bundleId" in target && !app) throw refused("not_found", "This app is unavailable.");
+    if ("bundleId" in target && (!app || !this.#hasApprovedApp(rules, computerId, app)))
+      throw refused("not_found", "This app is unavailable.");
     const result = await this.#options.queryWindow(
       computerId,
       "windowId" in target ? target : { app: app! },
     );
-    const current = await this.#connections(ownerId, computerId);
+    const current = await this.#rules(ownerId, computerId);
     if (!this.#options.connected(computerId))
       throw refused("runner_offline", "This computer is offline.");
     if (
       ("windowId" in target && result.windowId !== target.windowId) ||
       !result.windowId ||
       !result.app ||
-      !this.#hasApprovedApp(current, result.app)
+      !this.#hasApprovedApp(current, computerId, result.app)
     )
       throw refused(
         "not_found",
@@ -482,10 +467,10 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     computerId: ComputerTargetId,
     windowId: WindowId,
     app: ComputerAppIdentity | null | undefined,
-    connections: readonly DeviceComputerConnection[],
+    rules: DeviceRulebook,
     views: readonly ComputerView[],
   ): NativeTabTargetState {
-    if (app && !this.#hasApprovedApp(connections, app))
+    if (app && !this.#hasApprovedApp(rules, computerId, app))
       return unavailable("access-denied", "This app is unavailable.");
     const usedBy = this.#options.users(ownerId, computerId, windowId);
     const viewed = views.some(
@@ -507,7 +492,7 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     }
     if (observed && observed.generation === generation) {
       if (observed.kind === "live") {
-        if (!this.#hasApprovedApp(connections, observed.app))
+        if (!this.#hasApprovedApp(rules, computerId, observed.app))
           return unavailable("access-denied", "This app is unavailable.");
       } else if (!viewed) {
         return unavailable(observed.code, observed.reason);
@@ -564,30 +549,26 @@ export class NativeTabTargets implements NativeTabTargetsPort {
       ),
     );
     const ownedComputers = computers.filter((computerId) => owned.get(computerId));
-    let allConnections: readonly DeviceComputerConnection[] | null = null;
+    let rules: DeviceRulebook | null = null;
     if (ownedComputers.length) {
       try {
-        allConnections = await this.#options.connections(ownerId, database);
+        rules = await this.#options.rules(ownerId, database);
       } catch {
-        allConnections = null;
+        rules = null;
       }
     }
-    // Take one consistent connectivity cut after loading connection approvals.
+    // Take one consistent connectivity cut after loading the rules.
     const connectedComputers = new Set(
       ownedComputers.filter((computerId) => this.#options.connected(computerId)),
     );
-    const connectionsByComputer = new Map<ComputerTargetId, DeviceComputerConnection[]>();
-    const computersNeedingViews: ComputerTargetId[] = [];
-    if (allConnections) {
-      for (const computerId of connectedComputers) {
-        const filtered = this.#filterComputerConnections(allConnections, computerId);
-        connectionsByComputer.set(computerId, filtered);
-        const group = byComputer.get(computerId)!;
-        if (group.some((entry) => !entry.app || this.#hasApprovedApp(filtered, entry.app))) {
-          computersNeedingViews.push(computerId);
-        }
-      }
-    }
+    const held = rules;
+    const computersNeedingViews = held
+      ? [...connectedComputers].filter((computerId) =>
+          byComputer
+            .get(computerId)!
+            .some((entry) => !entry.app || this.#hasApprovedApp(held, computerId, entry.app)),
+        )
+      : [];
     const viewsByComputer = new Map<ComputerTargetId, readonly ComputerView[]>(
       computersNeedingViews.length
         ? await Promise.all(
@@ -599,7 +580,7 @@ export class NativeTabTargets implements NativeTabTargetsPort {
         : [],
     );
     for (const [computerId, group] of byComputer) {
-      if (!owned.get(computerId) || !allConnections) {
+      if (!owned.get(computerId) || !rules) {
         for (const entry of group)
           states.set(entry.tabId, unavailable("access-denied", "This computer is unavailable."));
         continue;
@@ -609,19 +590,11 @@ export class NativeTabTargets implements NativeTabTargetsPort {
           states.set(entry.tabId, unavailable("computer-offline", "This computer is offline."));
         continue;
       }
-      const connections = connectionsByComputer.get(computerId) ?? [];
       const views = viewsByComputer.get(computerId) ?? [];
       for (const entry of group) {
         states.set(
           entry.tabId,
-          this.#evaluateWindowState(
-            ownerId,
-            computerId,
-            entry.windowId,
-            entry.app,
-            connections,
-            views,
-          ),
+          this.#evaluateWindowState(ownerId, computerId, entry.windowId, entry.app, rules, views),
         );
       }
     }
@@ -632,15 +605,15 @@ export class NativeTabTargets implements NativeTabTargetsPort {
     computerId: ComputerTargetId,
     database?: TabDatabase,
   ): Promise<NativeTabTargetState> {
-    let connections: readonly DeviceComputerConnection[];
+    let rules: DeviceRulebook;
     try {
-      connections = await this.#connections(ownerId, computerId, database);
+      rules = await this.#rules(ownerId, computerId, database);
     } catch {
       return unavailable("access-denied", "This phone is unavailable.");
     }
     if (!this.#options.connected(computerId))
       return unavailable("computer-offline", "This phone is offline.");
-    if (!connections.some((entry) => isPhoneDisplayDefinitionId(entry.definitionId)))
+    if (!allowedLevel(rules.thing(computerId, "screen")))
       return unavailable("access-denied", "This phone is unavailable.");
     const reason = this.#options.phoneUnavailable(computerId);
     if (reason === "unsupported")

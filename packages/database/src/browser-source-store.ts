@@ -7,7 +7,7 @@ import {
 
 import { requestSettlementActor } from "./request-settlement.js";
 
-import { assertPersonalOwner } from "./private-resource-owner.js";
+import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import { randomUUID } from "node:crypto";
 import {
   OpensteerError,
@@ -618,7 +618,7 @@ export class BrowserSourceStore {
   }
 
   async listGrants(ownerId: UserId): Promise<readonly BrowserSiteGrantRecord[]> {
-    await assertPersonalOwner(this.#database, ownerId);
+    await assertHomeOwner(this.#database, ownerId);
     return this.#database
       .selectFrom("browserSiteGrants")
       .select(grantColumns)

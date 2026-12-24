@@ -7,17 +7,34 @@
  * meaning and an index cached from an earlier release still finds its documents:
  *
  *   index.json                    the feed; each entry's `source` names its document's path
+ *   index.json.sig                its signature, which `catalog:sign` adds to a finished snapshot
  *   apps/<id>/<sha256>.json       an entry's source document, `{ package, files }`
- *   apps/<id>.json                the same bytes at the path today's catalog client reads
+ *   apps/<id>.json                the same bytes at the path earlier catalog clients read
+ *   local/<id>/<sha256>.json      a computer plugin's document, `{ package, server, tools }`
+ *   blobs/<sha256>.zip            the signed app such a document names, or one named before
  *   icons/<sha256>.<ext>          the icons the feed refers to
- *   manifest.json                 every other file's hash and size, and counts
+ *   manifest.json                 every other file's hash and size but the signature's, and counts
+ *
+ * No step holds every file: a build hands each one to its writer and keeps its hash and size, and a
+ * check reads one at a time.
  */
 import { createHash } from "node:crypto";
 import { Schema } from "effect";
 import { rewriteUpstreamPackage, rewriteUpstreamSource } from "@opensteer/plugin-engine-catalog";
-import { CatalogFeed, CatalogFeedSource } from "@opensteer/plugin-engine-catalog/contracts";
-import { PackageName } from "@opensteer/plugin-engine-sdk";
+import type { DefaultPlugin } from "@opensteer/plugin-engine-catalog/defaults";
+import {
+  catalogBlobPath,
+  CatalogAppDocumentSchema,
+  CatalogAppSchema,
+  CatalogIndexSchema,
+  catalogSignaturePath,
+  readCatalogDocument,
+  signedByCatalog,
+  type CatalogEntry,
+} from "@opensteer/plugin-engine-catalog/feed";
+import { PackageName, SourceFiles } from "@opensteer/plugin-engine-sdk";
 import { iconImageType } from "@opensteer/shared/imageType";
+import { z } from "zod";
 import {
   applyFirstParty,
   normalizeCatalogName,
@@ -45,7 +62,7 @@ export interface Manifest {
   readonly version: 2;
   /** The feed document `index.json`. */
   readonly feed: FileRecord;
-  /** Entries the index lists, each id once. */
+  /** Entries the index lists, the ones for a computer included, each id once. */
   readonly entries: number;
   readonly documents: number;
   readonly icons: number;
@@ -55,7 +72,7 @@ export interface Manifest {
   readonly duplicateIds: readonly string[];
   /** SHA-256 of the rewrite rule file the snapshot was built with. Never its strings. */
   readonly rules: string | null;
-  /** Every file except this manifest, by path. */
+  /** Every file except this manifest and the index's signature, by path. */
   readonly files: Readonly<Record<string, FileRecord>>;
   /** When the release serving it was published: added by the publisher, never in a snapshot. */
   readonly published?: string;
@@ -72,6 +89,20 @@ export interface SnapshotInput {
   readonly rules?: { readonly rules: RewriteRules; readonly sha256: string };
   /** First-party entries and upstream removals composed into the snapshot. */
   readonly firstParty?: FirstPartyOverlay;
+  /** The plugins that run on a computer, each with its icon's bytes. */
+  readonly local?: readonly LocalPlugin[];
+  /** The index's place in time: later than every index published before it. */
+  readonly epoch: number;
+  /** Takes each file of the snapshot as it is finished. */
+  readonly write: (path: string, bytes: Uint8Array) => Promise<void>;
+  /** Copies the app a document names to `path` and says what was copied. */
+  readonly copyApp?: (id: string, path: string) => Promise<FileRecord>;
+  /** Every app of the live release by its path, each with what copies it here. */
+  readonly shipped?: readonly (readonly [path: string, copy: () => Promise<FileRecord>])[];
+}
+export interface LocalPlugin {
+  readonly plugin: Extract<DefaultPlugin, { entry: { platforms: unknown } }>;
+  readonly icon: { readonly extension: string; readonly bytes: Uint8Array } | undefined;
 }
 
 /**
@@ -87,8 +118,6 @@ export interface RewriteReport {
 }
 
 export interface SnapshotResult {
-  /** Every file of the snapshot, `manifest.json` included. */
-  readonly files: ReadonlyMap<string, Uint8Array>;
   readonly manifest: Manifest;
   /** Problems that make the snapshot unusable. */
   readonly failures: readonly Problem[];
@@ -102,6 +131,7 @@ const inlineIcon = /^data:image\/(?:svg\+xml|png|webp|jpeg);base64,([A-Za-z0-9+/
 /** Whether an id can name its files: one plain path segment that cannot collide with another's. */
 export const servableId = (id: string) => segment.test(id) && !id.endsWith(".json");
 export const sourcePath = (id: string, sha256: string) => `apps/${id}/${sha256}.json`;
+export const localPath = (id: string, sha256: string) => `local/${id}/${sha256}.json`;
 export const legacySourcePath = (id: string) => `apps/${id}.json`;
 export const iconFile = (sha256: string, extension: string) => `icons/${sha256}.${extension}`;
 
@@ -154,25 +184,39 @@ const record = (bytes: Uint8Array): FileRecord => ({
   bytes: bytes.byteLength,
 });
 
-const decodeFeed = Schema.decodeUnknownResult(CatalogFeed);
-const decodeSource = Schema.decodeUnknownResult(CatalogFeedSource);
+/** A feed a snapshot copies: another publisher's index, which lists no hashes and no epoch. */
+const SourceFeedSchema = z.object({
+  version: z.literal(1),
+  apps: z.array(CatalogAppSchema.partial({ sha256: true })),
+});
+const problemOf = ({ issues: [issue] }: z.ZodError) =>
+  `${issue!.path.join(".")}: ${issue!.message}`;
+/** A release from before the index had an epoch reads as the oldest, with nothing for a computer. */
+export const SnapshotIndexSchema = CatalogIndexSchema.extend({
+  epoch: CatalogIndexSchema.shape.epoch.default(0),
+  local: CatalogIndexSchema.shape.local.default([]),
+});
+const sourceFilesProblem = (files: unknown) => {
+  const decoded = Schema.decodeUnknownResult(SourceFiles)(files);
+  return decoded._tag === "Failure" ? decoded.failure.message : undefined;
+};
 const isPackageName = Schema.is(PackageName);
-const decodeManifestName = Schema.decodeUnknownResult(
-  Schema.fromJsonString(Schema.Struct({ name: Schema.String })),
-);
+const manifestNameSchema = z.object({ name: z.string() });
 
-/** What the catalog client refuses when it prepares this document, or a name it cannot carry. */
+/** What the engine or the Host refuses in this document, or a name the catalog cannot carry. */
 function sourceProblem(value: unknown, listed: string): string | undefined {
-  const decoded = decodeSource(value);
-  if (decoded._tag === "Failure") return `not a catalog source: ${decoded.failure.message}`;
-  const { files, package: name } = decoded.success;
+  const decoded = CatalogAppDocumentSchema.safeParse(value);
+  if (!decoded.success) return `not a catalog source: ${problemOf(decoded.error)}`;
+  const { files, package: name } = decoded.data;
+  const invalid = sourceFilesProblem(files);
+  if (invalid !== undefined) return `not a catalog source: ${invalid}`;
   const manifest = files.find((file) => file.path === "package.json");
-  if (manifest === undefined || "encoding" in manifest || "object" in manifest)
+  if (manifest === undefined || "encoding" in manifest)
     return "package.json is missing or not text";
-  const parsed = decodeManifestName(manifest.content);
-  if (parsed._tag === "Failure") return "package.json has no name";
-  if (parsed.success.name !== name)
-    return `package.json names ${parsed.success.name}, the document ${name}`;
+  const parsed = manifestNameSchema.safeParse(parse(manifest.content));
+  if (!parsed.success) return "package.json has no name";
+  if (parsed.data.name !== name)
+    return `package.json names ${parsed.data.name}, the document ${name}`;
   if (name !== listed) return `the index lists ${listed}, the document ${name}`;
   if (!isPackageName(name)) return `${name} is not a valid package name`;
   return undefined;
@@ -205,7 +249,12 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
     input.rules?.rules ?? { version: 1, names: [], rules: [], preserve: [] },
   );
   const failures: Problem[] = [];
-  const files = new Map<string, Uint8Array>();
+  const written = new Map<string, FileRecord>();
+  const write = async (path: string, bytes: Uint8Array) => {
+    if (written.has(path)) return;
+    written.set(path, record(bytes));
+    await input.write(path, bytes);
+  };
   const shared = { packages: 0, files: 0 };
   let ruleFiles = 0;
   const renamed = (name: string) => {
@@ -215,9 +264,8 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
   };
 
   const raw = parse(input.feed);
-  const feed = decodeFeed(raw);
-  if (feed._tag === "Failure")
-    throw new Error(`index.json is not a catalog feed: ${feed.failure.message}`);
+  const feed = SourceFeedSchema.safeParse(raw);
+  if (!feed.success) throw new Error(`index.json is not a catalog feed: ${problemOf(feed.error)}`);
   const { apps: rawApps, ...feedFields } = raw as { apps: Entry[] };
 
   // One listing per id: an identical repeat is dropped, a different one is a failure.
@@ -245,6 +293,7 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
             entry: entry as unknown as RawFeedEntry,
             location: `index.json#/apps/${index}`,
             firstParty: undefined,
+            readId: entry.id,
           })),
           failures: [] as readonly Problem[],
           summary: undefined,
@@ -256,6 +305,11 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
   failures.push(...composed.failures);
 
   const icons = new Map<string, string>();
+  const saveIcon = async (extension: string, bytes: Uint8Array) => {
+    const name = iconFile(sha256(bytes), extension);
+    await write(name, bytes);
+    return name;
+  };
   const iconFor = async (src: string, document: string) => {
     if (src.startsWith("data:")) {
       if (!inlineIcon.test(src))
@@ -279,9 +333,7 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
         failures.push({ document, reason: `icon ${path}: ${problem}` });
         return src;
       }
-      const name = iconFile(sha256(bytes), extension.toLowerCase());
-      files.set(name, bytes);
-      icons.set(path, name);
+      icons.set(path, await saveIcon(extension.toLowerCase(), bytes));
     }
     return icons.get(path)!;
   };
@@ -312,11 +364,11 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
     const document = legacySourcePath(entry.id);
     const text =
       item.firstParty === undefined
-        ? await input.readSource(entry.id)
+        ? await input.readSource(item.readId)
         : serialize(item.firstParty.document);
     const source = text === undefined ? undefined : parse(text);
-    const decoded = decodeSource(source);
-    if (decoded._tag === "Failure") {
+    const decoded = CatalogAppDocumentSchema.safeParse(source);
+    if (!decoded.success) {
       failures.push({
         document,
         reason:
@@ -324,7 +376,7 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
             ? "the feed has no source document for this entry"
             : source === undefined
               ? "not JSON"
-              : `not a catalog source: ${decoded.failure.message}`,
+              : `not a catalog source: ${problemOf(decoded.error)}`,
       });
       continue;
     }
@@ -365,16 +417,60 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
     rewriter.accountSource(entry.id, document, rewritten.source);
     const bytes = encoder.encode(serialize(rewritten.source));
     const hash = sha256(bytes);
-    files.set(sourcePath(entry.id, hash), bytes);
-    files.set(document, bytes);
+    await write(sourcePath(entry.id, hash), bytes);
+    await write(document, bytes);
     apps.push({ ...output, source: sourcePath(entry.id, hash), sha256: hash });
   }
 
-  // Every built catalog must have unique display names and unique package names.
+  const local = [];
+  for (const { plugin, icon } of input.local ?? []) {
+    const { entry, document } = plugin;
+    const at = `defaults.lock.json#/${entry.id}`;
+    const { launch } = document.server;
+    const blob = catalogBlobPath(launch.sha256);
+    const problem =
+      plugin.fixture === true
+        ? "its app was never built (pnpm plugins:lock --artifacts)"
+        : icon === undefined
+          ? "it has no icon.svg or icon.png"
+          : iconProblem(icon.extension, icon.bytes);
+    if (problem !== undefined || icon === undefined) {
+      failures.push({ document: at, reason: `${entry.id}: ${problem}` });
+      continue;
+    }
+    if (!written.has(blob)) {
+      const copied = await input.copyApp?.(entry.id, blob);
+      if (copied?.sha256 !== launch.sha256 || copied.bytes !== launch.size) {
+        failures.push({ document: at, reason: `${entry.id}: its app is not the one it names` });
+        continue;
+      }
+      written.set(blob, copied);
+    }
+    const bytes = encoder.encode(serialize(document));
+    const source = localPath(entry.id, sha256(bytes));
+    await write(source, bytes);
+    const src = await saveIcon(icon.extension, icon.bytes);
+    local.push({ ...entry, icons: [{ src }], source, sha256: sha256(bytes) });
+  }
+
+  // A person may go back to a version from any release, so an app once served always is.
+  for (const [path, copy] of input.shipped ?? [])
+    if (!written.has(path)) written.set(path, await copy());
+
+  // Every built catalog must have unique IDs, display names and package names.
   const names = new Map<string, { readonly id: string; readonly name: string }>();
   const packages = new Map<string, string>();
-  for (const [position, app] of apps.entries()) {
-    const at = `index.json#/apps/${position}`;
+  for (const [position, entry] of local.entries())
+    if (apps.some((app) => app.id === entry.id))
+      failures.push({
+        document: `index.json#/local/${position}`,
+        reason: `${entry.id} is also the id of an app; rename one in scripts/catalog-snapshot/first-party.json`,
+      });
+  for (const [position, app] of [...apps, ...local].entries()) {
+    const at =
+      position < apps.length
+        ? `index.json#/apps/${position}`
+        : `index.json#/local/${position - apps.length}`;
     const normalizedName = normalizeCatalogName(app.name);
     if (normalizedName === "") {
       failures.push({ document: at, reason: `${app.id} has a blank display name` });
@@ -387,6 +483,7 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
         });
       else names.set(normalizedName, { id: app.id, name: app.name });
     }
+    if (!("package" in app)) continue;
     const earlierPackage = packages.get(app.package);
     if (earlierPackage !== undefined)
       failures.push({
@@ -396,14 +493,14 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
     else packages.set(app.package, app.id);
   }
 
-  const index = { ...feedFields, apps };
+  const index = { ...feedFields, epoch: input.epoch, apps, local };
   for (const [position, app] of apps.entries())
     for (const [field, value] of Object.entries(app))
       if (typeof value === "string")
         rewriter.account(app.id, `index.json#/apps/${position}/${field}`, value);
   const indexBytes = encoder.encode(serialize(index));
-  files.set("index.json", indexBytes);
-  if (decodeFeed(index)._tag === "Failure")
+  await write("index.json", indexBytes);
+  if (!CatalogIndexSchema.safeParse(index).success)
     failures.push({ document: "index.json", reason: "the rewritten index is not a catalog feed" });
 
   const unaccounted = rewriter.remaining.filter((occurrence) => occurrence.reason === null);
@@ -413,22 +510,20 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
       reason: "a name remains that no rule rewrites and no preserve entry keeps",
     });
 
-  const sorted = [...files.keys()].sort();
-  const records = Object.fromEntries(sorted.map((path) => [path, record(files.get(path)!)]));
+  const records = Object.fromEntries([...written].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   const manifest: Manifest = {
     version: 2,
     feed: records["index.json"]!,
-    entries: apps.length,
-    documents: apps.length,
-    icons: new Set(icons.values()).size,
+    entries: apps.length + local.length,
+    documents: apps.length + local.length,
+    icons: [...written.keys()].filter((path) => path.startsWith("icons/")).length,
     totalBytes: Object.values(records).reduce((sum, file) => sum + file.bytes, 0),
     duplicateIds: [...duplicateIds].sort(),
     rules: input.rules?.sha256 ?? null,
     files: records,
   };
-  files.set("manifest.json", encoder.encode(serialize(manifest)));
+  await input.write("manifest.json", encoder.encode(serialize(manifest)));
   return {
-    files,
     manifest,
     failures,
     report: {
@@ -448,16 +543,18 @@ export async function buildSnapshot(input: SnapshotInput): Promise<SnapshotResul
 /** The kind of path a snapshot file has, or undefined for one that has no place in a snapshot. */
 export function snapshotPathKind(
   path: string,
-): "index" | "manifest" | "document" | "legacy" | "icon" | undefined {
+): "index" | "signature" | "manifest" | "document" | "legacy" | "icon" | "blob" | undefined {
   if (path === "index.json") return "index";
+  if (path === catalogSignaturePath) return "signature";
   if (path === "manifest.json") return "manifest";
   const parts = path.split("/");
-  if (parts[0] === "apps" && parts.length === 3 && servableId(parts[1]!))
+  if ((parts[0] === "apps" || parts[0] === "local") && parts.length === 3 && servableId(parts[1]!))
     return hex64.test(parts[2]!.replace(/\.json$/u, "")) && parts[2]!.endsWith(".json")
       ? "document"
       : undefined;
   if (parts[0] === "apps" && parts.length === 2 && parts[1]!.endsWith(".json"))
     return servableId(parts[1]!.slice(0, -".json".length)) ? "legacy" : undefined;
+  if (parts[0] === "blobs") return /^blobs\/[0-9a-f]{64}\.zip$/u.test(path) ? "blob" : undefined;
   if (parts[0] === "icons" && parts.length === 2) {
     const [hash, extension, ...rest] = parts[1]!.split(".");
     return hex64.test(hash!) && Object.hasOwn(iconTypes, extension ?? "") && rest.length === 0
@@ -477,12 +574,15 @@ const immutable = "public, max-age=31536000, immutable";
 export const cacheHeaders = [
   // The feed and its manifest change with every release: short, and revalidated.
   { kind: "index", source: "/index.json", value: revalidated },
+  { kind: "signature", source: `/${catalogSignaturePath}`, value: revalidated },
   { kind: "manifest", source: "/manifest.json", value: revalidated },
-  // Today's client reads `apps/<id>.json`, which changes with a release like the index.
+  // Earlier clients read `apps/<id>.json`, which changes with a release like the index.
   { kind: "legacy", source: "/apps/*.json", value: revalidated },
   // Content-addressed: a path's bytes never change.
   { kind: "document", source: "/apps/*/*.json", value: immutable },
+  { kind: "document", source: "/local/*/*.json", value: immutable },
   { kind: "icon", source: "/icons/*", value: immutable },
+  { kind: "blob", source: "/blobs/*", value: immutable },
 ] as const;
 /** The `Cache-Control` a snapshot path is served with. */
 export const cacheControlFor = (path: string) =>
@@ -492,7 +592,8 @@ export const cacheControlFor = (path: string) =>
  * Retention. A release holds its own content-addressed files and the live release's, so an index
  * read from the live release still finds its documents after the switch, while one read from the
  * release before that may not. So the next publish must come later than an index can stay cached
- * plus the time an install that read it may still be running.
+ * plus the time an install that read it may still be running. Apps are different: a snapshot holds
+ * every one its predecessors held, and its manifest lists them, because a Home keeps old versions.
  */
 export const installAllowanceSeconds = 3600;
 export const releaseIntervalSeconds = indexLifetimeSeconds + installAllowanceSeconds;
@@ -562,47 +663,63 @@ export function publishedAt(served: Uint8Array, snapshot: Uint8Array): string | 
     : undefined;
 }
 
-/** What `setProblems` needs of a set of files: hashes and sizes, and a check of one file's content. */
+/** Whether a release keeps this file of the one before it, for whoever still holds its index. */
+export const retained = (path: string) =>
+  ["document", "icon", "blob"].includes(snapshotPathKind(path) ?? "");
+
+/** A set of files by hash and size, and a check of one file's content, so none need be held. */
 export interface FileSet {
   readonly manifest: Uint8Array;
   readonly index: Uint8Array | undefined;
-  /** Hash and size of every file present except `manifest.json`. */
+  /** Hash and size of every file present except `manifest.json` and the index's signature. */
   readonly records: ReadonlyMap<string, FileRecord>;
-  /**
-   * What is wrong with a present file's content: an icon's type, or a document that the index
-   * lists under the package `listed`.
-   */
-  readonly contentProblem: (path: string, listed: string) => string | undefined;
+  /** `checkContent` of a present icon, or of the document `entry` lists. */
+  readonly content: (path: string, entry?: CatalogEntry) => Promise<Content> | Content;
+}
+export interface Content {
+  readonly problem?: string | undefined;
+  /** The app a computer plugin's document names. */
+  readonly blob?: { readonly path: string; readonly bytes: number };
+}
+
+/** What is wrong with one file's content for its kind of path, and what it names. */
+export function checkContent(path: string, bytes: Uint8Array, entry?: CatalogEntry): Content {
+  const kind = snapshotPathKind(path);
+  if (kind === "icon") return { problem: iconProblem(path.split(".").pop()!, bytes) };
+  if (kind !== "document" || entry === undefined) return {};
+  if (!("platforms" in entry))
+    return { problem: sourceProblem(parse(new TextDecoder().decode(bytes)), entry.package) };
+  try {
+    const document = readCatalogDocument(entry, bytes);
+    if (!("server" in document)) return {};
+    const { sha256, size } = document.server.launch;
+    return { blob: { path: catalogBlobPath(sha256), bytes: size } };
+  } catch (error) {
+    return { problem: error instanceof z.ZodError ? problemOf(error) : String(error) };
+  }
+}
+
+/** Whether a pinned key signed the index; a release without that is one no Host would read. */
+export function signatureProblem(
+  index: Uint8Array,
+  signature: Uint8Array | undefined,
+  keys?: readonly string[],
+): string | undefined {
+  if (signature === undefined) return `${catalogSignaturePath} is missing (pnpm catalog:sign)`;
+  return signedByCatalog(index, new TextDecoder().decode(signature), keys)
+    ? undefined
+    : `${catalogSignaturePath} is not a signature of index.json by a pinned key`;
 }
 
 /**
  * Every way a set of files differs from the snapshot its `manifest.json` describes: each file
  * listed with its hash and size and nothing else present; every path one the layout allows; each
  * content-addressed file named by its own hash; every index entry's document present, hashed as
- * the entry says, valid, and the same bytes at its legacy path; every icon an entry names present
- * and of its type. Files with any problem must not be published.
+ * the entry says, valid, and an app's the same bytes at its legacy path; every icon an entry names
+ * present and of its type; every app a computer plugin's document names present. An app no
+ * document names any more stays. Files with any problem must not be published.
  */
-export function snapshotProblems(files: ReadonlyMap<string, Uint8Array>): string[] {
-  const records = new Map<string, FileRecord>();
-  for (const [path, bytes] of files) if (path !== "manifest.json") records.set(path, record(bytes));
-  return setProblems({
-    manifest: files.get("manifest.json") ?? new Uint8Array(),
-    index: files.get("index.json"),
-    records,
-    contentProblem: (path, listed) => contentProblem(path, files.get(path)!, listed),
-  });
-}
-
-/** What is wrong with one file's content for its kind of path, or undefined. */
-export function contentProblem(path: string, bytes: Uint8Array, listed: string) {
-  const kind = snapshotPathKind(path);
-  if (kind === "icon") return iconProblem(path.split(".").pop()!, bytes);
-  if (kind === "document") return sourceProblem(parse(new TextDecoder().decode(bytes)), listed);
-  return undefined;
-}
-
-/** `snapshotProblems` over hashes and sizes, so a caller need not hold every file's bytes. */
-export function setProblems(set: FileSet): string[] {
+export async function setProblems(set: FileSet): Promise<string[]> {
   const problems: string[] = [];
   const manifest = parse(new TextDecoder().decode(set.manifest)) as Manifest | undefined;
   if (!manifest || manifest.version !== 2 || typeof manifest.files !== "object")
@@ -610,63 +727,60 @@ export function setProblems(set: FileSet): string[] {
   for (const [path, expected] of Object.entries(manifest.files)) {
     const present = set.records.get(path);
     if (present === undefined) problems.push(`${path} is missing`);
-    else if (!isDeepStrictEqualRecord(present, expected))
-      problems.push(`${path} differs from the manifest`);
+    else if (!sameRecord(present, expected)) problems.push(`${path} differs from the manifest`);
   }
   for (const [path, present] of set.records) {
     if (manifest.files[path] === undefined) problems.push(`${path} is not in the manifest`);
     const kind = snapshotPathKind(path);
     if (kind === undefined) problems.push(`${path} has no place in a snapshot`);
-    if (kind === "document" && path.split("/")[2] !== `${present.sha256}.json`)
+    else if (retained(path) && !path.split("/").at(-1)!.startsWith(`${present.sha256}.`))
       problems.push(`${path} is not named by its hash`);
     if (kind === "icon") {
-      if (!path.startsWith(`icons/${present.sha256}.`))
-        problems.push(`${path} is not named by its hash`);
-      const problem = set.contentProblem(path, "");
+      const { problem } = await set.content(path);
       if (problem !== undefined) problems.push(`${path}: ${problem}`);
     }
   }
-  const index = set.index;
-  if (index === undefined) return [...problems, "index.json is missing"];
-  if (!isDeepStrictEqualRecord(record(index), manifest.feed))
+  if (set.index === undefined) return [...problems, "index.json is missing"];
+  if (!sameRecord(record(set.index), manifest.feed))
     problems.push("the manifest's feed is not its index.json");
-  const rawIndex = parse(new TextDecoder().decode(index));
-  if (decodeFeed(rawIndex)._tag === "Failure")
-    return [...problems, "index.json is not a catalog feed"];
-  // As written: decoding drops the fields the contract does not name, such as `sha256`.
-  const apps = (rawIndex as { apps: (Entry & { source: string; sha256?: unknown })[] }).apps;
-  if (manifest.entries !== apps.length)
+  const index = SnapshotIndexSchema.safeParse(parse(new TextDecoder().decode(set.index)));
+  if (!index.success) return [...problems, "index.json is not a catalog feed"];
+  const entries: CatalogEntry[] = [...index.data.apps, ...index.data.local];
+  if (manifest.entries !== entries.length)
     problems.push("the manifest's entry count is not the index's");
   const referenced = new Set(["index.json"]);
   const seen = new Set<string>();
-  for (const app of apps) {
-    if (seen.has(app.id)) problems.push(`${app.id} is listed twice`);
-    seen.add(app.id);
-    const hash = typeof app.sha256 === "string" ? app.sha256 : "";
-    if (app.source !== sourcePath(app.id, hash) || !hex64.test(hash))
-      problems.push(`${app.id}: its source is not its document's content address`);
-    const document = set.records.get(app.source);
-    if (document === undefined || document.sha256 !== hash)
-      problems.push(`${app.id}: no document with its hash`);
+  for (const entry of entries) {
+    if (seen.has(entry.id)) problems.push(`${entry.id} is listed twice`);
+    seen.add(entry.id);
+    const local = "platforms" in entry;
+    if (entry.source !== (local ? localPath : sourcePath)(entry.id, entry.sha256))
+      problems.push(`${entry.id}: its source is not its document's content address`);
+    const document = set.records.get(entry.source);
+    if (document === undefined || document.sha256 !== entry.sha256)
+      problems.push(`${entry.id}: no document with its hash`);
     else {
-      const legacy = set.records.get(legacySourcePath(app.id));
-      if (!isDeepStrictEqualRecord(document, legacy))
-        problems.push(`${app.id}: ${legacySourcePath(app.id)} is not the same document`);
-      const problem = set.contentProblem(app.source, app.package);
-      if (problem !== undefined) problems.push(`${app.id}: ${problem}`);
+      if (!local && !sameRecord(document, set.records.get(legacySourcePath(entry.id))))
+        problems.push(`${entry.id}: ${legacySourcePath(entry.id)} is not the same document`);
+      const { problem, blob } = await set.content(entry.source, entry);
+      if (problem !== undefined) problems.push(`${entry.id}: ${problem}`);
+      if (blob !== undefined && set.records.get(blob.path)?.bytes !== blob.bytes)
+        problems.push(`${entry.id}: its app is not in the snapshot`);
     }
-    referenced.add(app.source).add(legacySourcePath(app.id));
-    for (const icon of app.icons) {
+    referenced.add(entry.source);
+    if (!local) referenced.add(legacySourcePath(entry.id));
+    for (const icon of entry.icons) {
       if (icon.src.startsWith("data:")) continue;
       if (snapshotPathKind(icon.src) !== "icon" || !set.records.has(icon.src))
-        problems.push(`${app.id}: icon ${icon.src} is not a file in the snapshot`);
+        problems.push(`${entry.id}: icon ${icon.src} is not a file in the snapshot`);
       referenced.add(icon.src);
     }
   }
   for (const path of set.records.keys())
-    if (!referenced.has(path)) problems.push(`${path} is not referenced by the index`);
+    if (!referenced.has(path) && snapshotPathKind(path) !== "blob")
+      problems.push(`${path} is not referenced by the index`);
   return problems;
 }
 
-const isDeepStrictEqualRecord = (a: FileRecord, b: FileRecord | undefined) =>
+const sameRecord = (a: FileRecord, b: FileRecord | undefined) =>
   b !== undefined && a.sha256 === b.sha256 && a.bytes === b.bytes;

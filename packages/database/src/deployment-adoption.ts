@@ -1,4 +1,4 @@
-import { lockDeviceAccess } from "./device-access-lock.js";
+import { lockDeviceAccess, lockDevices } from "./device-access-lock.js";
 import {
   ExecutionPreferencesSchema,
   OpensteerError,
@@ -10,10 +10,15 @@ import {
   type RunnerId,
   type TriggerId,
 } from "@opensteer/core";
-import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
+import {
+  compileDeviceAccess,
+  computerRows,
+  deviceRules,
+  savedThingEdit,
+} from "./device-access-compiler.js";
 import type { StoredDevicePolicy } from "@opensteer/protocol";
 import { TriggerSourceSchema } from "@opensteer/triggers";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { settleOrphanedAgentOperations } from "./agent-work-store.js";
 import { recordAutomationFailure } from "./automation-failure-store.js";
 import { recoverCommandAttempts } from "./command-attempts.js";
@@ -265,7 +270,7 @@ export async function completeDeploymentAdoption(
         transaction,
       );
       const deployment = await adoptedDeployment(transaction, input);
-      const { former, report } = await rebindMainComputer(transaction, input, now);
+      const { former, report, wasOff } = await rebindMainComputer(transaction, input, now);
       const epoch = (input.completion ? input.completion.fromEpoch : deployment.epoch) + 1;
       await transaction
         .updateTable("deployments")
@@ -292,6 +297,14 @@ export async function completeDeploymentAdoption(
         .execute();
       if (former && former.environmentIds.length > 0)
         await markFollowingTasks(transaction, former.environmentIds, former.agentHome);
+      // Its plugins lose their Allow with the rest (`newMainComputerAccess`).
+      if (wasOff)
+        await transaction
+          .updateTable("pluginServers")
+          .set({ accessRule: null, updatedAt: now })
+          .where("computerId", "=", wasOff)
+          .where("accessRule", "=", "allow")
+          .execute();
       if (input.completion) {
         // The target starts with no Account credential from the source; completion installs the new one.
         await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
@@ -1141,6 +1154,34 @@ function formerMainComputerPolicy(policy: StoredDevicePolicy): StoredDevicePolic
 }
 
 /**
+ * What a computer that was off for agents gets as the main one, which is never off: each Allow saved
+ * beneath No access is forgotten, for its plugins too (`completeDeploymentAdoption`), so what is on it asks
+ * first until the person allows it. What was refused or limited there stays so, and files and
+ * commands are as they are on any main computer.
+ */
+async function newMainComputerAccess(
+  transaction: Transaction<DatabaseSchema>,
+  device: Pick<Selectable<DatabaseSchema["devices"]>, "id" | "accessPolicy" | "platform">,
+) {
+  const { apps, files, preset, kept } = deviceRules(device.accessPolicy);
+  const rows = await computerRows(transaction, device.id);
+  return {
+    policy: {
+      ...device.accessPolicy,
+      rules: {
+        preset: "ask" as const,
+        ...(apps && apps !== "allow" ? { apps } : {}),
+        files: files ?? preset,
+        kept,
+      },
+    },
+    edits: rows
+      .filter(({ rule }) => rule === "allow")
+      .map((row) => ({ ...savedThingEdit(row, device.platform), rule: null })),
+  };
+}
+
+/**
  * The person's last choice of computer was the main one because it was the main one: new tasks
  * start on the new main computer until they choose another. `personal_settings` is held already.
  */
@@ -1299,20 +1340,31 @@ async function rebindMainComputer(
       .set({ ...to, updatedAt: now })
       .where("id", "=", runner.id)
       .execute();
-  // Each table's rows are taken in id order before they change.
+  // Each table's rows are taken in id order before they change, and the tables in the lock order:
+  // the environments and the Deployment between the devices and what was chosen for them.
   const changedRunnerIds = changes.map(({ runner }) => runner.id);
-  if (changedRunnerIds.length > 0) {
-    const selves = await transaction
-      .selectFrom("deviceDrivers")
-      .select("deviceId")
-      .where("runnerId", "in", changedRunnerIds)
-      .where("role", "=", "self")
-      .execute();
-    await lockDeviceAccess(
-      transaction,
-      selves.map(({ deviceId }) => deviceId),
-    );
-  }
+  const selves = changedRunnerIds.length
+    ? await transaction
+        .selectFrom("deviceDrivers")
+        .select("deviceId")
+        .where("runnerId", "in", changedRunnerIds)
+        .where("role", "=", "self")
+        .execute()
+    : [];
+  const deviceIds = selves.map(({ deviceId }) => deviceId);
+  await lockDevices(transaction, deviceIds);
+  const environments = changedRunnerIds.length
+    ? await transaction
+        .selectFrom("executionEnvironments")
+        .select(["id", "runnerId"])
+        .where("runnerId", "in", changedRunnerIds)
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute()
+    : [];
+  await transaction.selectFrom("deployments").select("id").forNoKeyUpdate().execute();
+  await lockDeviceAccess(transaction, deviceIds);
+  let wasOff = false;
   for (const { runner, to } of changes) {
     const devices = await transaction
       .updateTable("devices")
@@ -1329,23 +1381,18 @@ async function rebindMainComputer(
           .where("runnerId", "=", runner.id)
           .where("role", "=", "self"),
       )
-      .returning(["id", "accessPolicy"])
+      .returning(["id", "accessPolicy", "platform"])
       .execute();
-    for (const { id, accessPolicy } of devices)
-      await compileDeviceAccess(transaction, id, {
+    for (const device of devices) {
+      const off = to.kind === "main" && device.accessPolicy.use === false;
+      wasOff ||= off;
+      await compileDeviceAccess(transaction, device.id, {
         forceRevision: true,
-        ...(to.kind === "local" ? { policy: formerMainComputerPolicy(accessPolicy) } : {}),
+        ...(to.kind === "local" ? { policy: formerMainComputerPolicy(device.accessPolicy) } : {}),
+        ...(off ? await newMainComputerAccess(transaction, device) : {}),
       });
+    }
   }
-  const environments = changedRunnerIds.length
-    ? await transaction
-        .selectFrom("executionEnvironments")
-        .select(["id", "runnerId"])
-        .where("runnerId", "in", changedRunnerIds)
-        .orderBy("id")
-        .forNoKeyUpdate()
-        .execute()
-    : [];
   const formerMain = environments
     .filter(({ runnerId }) => runnerId !== promote?.id)
     .map(({ id }) => id);
@@ -1363,6 +1410,8 @@ async function rebindMainComputer(
       promotedRunnerId: promote?.id ?? null,
     },
     former: settings ? { environmentIds: formerMain, agentHome: settings.agentHomePath } : null,
+    /** The new main computer, when it was off for agents until now. */
+    wasOff: wasOff ? (promote?.id ?? null) : null,
   };
 }
 

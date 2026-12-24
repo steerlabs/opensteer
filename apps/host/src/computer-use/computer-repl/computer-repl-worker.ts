@@ -871,8 +871,7 @@ async function handle(input: unknown) {
         value !== null &&
         !Array.isArray(value)
       ) {
-        const connection =
-          typeof value.connectionId === "string" ? value.connectionId : item.request.target;
+        const thing = typeof value.thingId === "string" ? value.thingId : item.request.target;
         const window = value.window;
         if (
           typeof window === "object" &&
@@ -880,8 +879,8 @@ async function handle(input: unknown) {
           !Array.isArray(window) &&
           typeof window.ref === "string"
         )
-          context.snapshots.delete(`${connection}:${window.ref}`);
-        else context.phones.delete(connection ?? "");
+          context.snapshots.delete(`${thing}:${window.ref}`);
+        else context.phones.delete(thing ?? "");
       }
       if (item.request.operation === "release") context.phones.delete(item.request.target ?? "");
     }

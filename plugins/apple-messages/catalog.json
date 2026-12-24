@@ -1,0 +1,7 @@
+{
+  "name": "Messages",
+  "description": "Search and read the conversations on a Mac, and send messages and files as you.",
+  "minimumOS": "14.0",
+  "permissions": ["full-disk-access", "contacts", "automation"],
+  "app": "Opensteer Messages"
+}

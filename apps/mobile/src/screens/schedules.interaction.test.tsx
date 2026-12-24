@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * What can go wrong:
  * - the list is one undivided run, puts paused ones among what runs next, or
  *   loses the Host's next-run order;
- * - an old Host, a failure or a dropped connection reads as "No schedules";
+ * - a failure or a dropped connection reads as "No schedules";
  *   a failure has no way to try again;
  * - Pause, Resume or Run now settles on the tap instead of on the Host's
  *   answer, gives no sign it is waiting, or can be pressed offline;
@@ -429,28 +429,6 @@ describe("Schedules", () => {
     await shown(screen, "No automations yet", "the empty list was never told");
   });
 
-  it("tells an old Host apart from an empty list", async () => {
-    const f = host();
-    f.list.mockRejectedValue(
-      new HostClientRequestError({
-        code: "not_found",
-        message: "Unknown RPC",
-        reason: "unknown-method",
-        status: 404,
-      }),
-    );
-    const screen = listScreen();
-    await vi.waitFor(
-      () =>
-        expect(
-          screen.querySelector('[aria-label="Automations aren’t available here"]'),
-        ).not.toBeNull(),
-      { timeout: 2000 },
-    );
-    expect(screen.textContent).not.toContain("No automations yet");
-    expect(screen.textContent).not.toContain("Try again");
-  });
-
   it("shows a failure with a way to try again", async () => {
     const f = host();
     f.list.mockRejectedValueOnce(new Error("The Host stopped answering."));
@@ -460,6 +438,24 @@ describe("Schedules", () => {
     press(button(screen, "Try again"));
     await shown(screen, "Morning email summary", "Try again never read the list again");
     expect(f.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why while the Home was never reached, not empty bars, and loads once it is", async () => {
+    const f = host();
+    const id = (await f.summaries())[0]!.id;
+    f.emit({ connection: "offline" });
+    const { connection } = harness.host!;
+    const reached = vi
+      .spyOn(connection, "getSnapshot")
+      .mockReturnValue({ ...connection.getSnapshot(), showInterruption: true });
+    const list = listScreen();
+    const detail = detailScreen(id);
+    expect(list.textContent).toBe("No Host");
+    expect(detail.textContent).toBe("No Host");
+    reached.mockRestore();
+    f.emit({ connection: "connected" });
+    await shown(list, "Morning email summary", "the list never loaded by itself");
+    await shown(detail, "Run now", "the automation never loaded by itself");
   });
 
   it("keeps the last list through a lost connection and says it is offline", async () => {

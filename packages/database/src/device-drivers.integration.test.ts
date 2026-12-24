@@ -1,12 +1,26 @@
-import {
-  createIntegrationId,
-  IntegrationDefinitionSchema,
-  integrationDefinitionSummary,
-} from "@opensteer/integration-core";
-import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
-import { IntegrationPlatformStore } from "./integration-platform-store.js";
+import { storeDevicePolicy } from "./device-policy.test-support.js";
+import { deviceThingId } from "@opensteer/core";
+import { compileDeviceAccess } from "./device-access-compiler.js";
+const readScreen = (deviceId: ReturnType<typeof DeviceIdSchema.parse>) =>
+  db
+    .selectFrom("deviceRules")
+    .select(["deviceId", "rule", "access"])
+    .where("thing", "=", "screen")
+    .where("deviceId", "=", deviceId)
+    .executeTakeFirst();
+async function approveScreen(
+  deviceId: ReturnType<typeof DeviceIdSchema.parse>,
+  access: "read" | "read-write" = "read",
+) {
+  await db.transaction().execute((tx) =>
+    compileDeviceAccess(tx, deviceId, {
+      edits: [{ definitionId: "iphone-screen", rule: "allow", access, names: null, app: null }],
+    }),
+  );
+  return deviceThingId(deviceId, "screen");
+}
 import { jsonValue } from "./store-primitives.js";
-import { machineAccessPolicyDefault } from "@opensteer/protocol";
+import { iphoneIntegrationsProtocolVersion, machineAccessPolicyDefault } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
 import { createId, DeviceIdSchema } from "@opensteer/core";
 import { sql } from "kysely";
@@ -113,14 +127,7 @@ it("attaches without approval, replays exactly and fences detach/re-attach gener
   expect(await store.attachIphoneScreen(input)).toEqual(attached);
   expect((await store.getDevice(attached.deviceId))?.kind).toBe("phone");
   expect((await store.getDevice(attached.deviceId))?.accessPolicy.use).toBe(false);
-  expect(
-    await db
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("deviceId", "=", attached.deviceId)
-      .where("status", "=", "connected")
-      .execute(),
-  ).toEqual([]);
+  expect(await readScreen(attached.deviceId)).toBeUndefined();
   const detach = {
     sessionId,
     userId: fixture.userId,
@@ -167,90 +174,14 @@ it("Runner revoke removes self but retains and detaches its screen targets; Devi
     });
   const first = await attach();
   const second = await attach();
-  const platform = new IntegrationPlatformStore(db);
-  const definition = IntegrationDefinitionSchema.parse({
-    adapter: "computer",
-    authMethods: [{ id: "computer", kind: "computer", label: "This phone" }],
-    id: "iphone-screen",
-    name: "iPhone screen",
-    provider: "iphone-screen",
-    description: "Phone screen",
-    config: {
-      kind: "display",
-      platforms: ["ios"],
-      accessLabels: { read: "Read", readWrite: "Control" },
-      accessSummaries: { read: "See", readWrite: "Control" },
-      operations: [
-        {
-          name: "observe",
-          title: "Observe",
-          description: "Observe",
-          effect: "read",
-          inputSchema: { type: "object" },
-          outputSchema: null,
-        },
-      ],
-    },
-  });
-  const installationId = createIntegrationId("installation"),
-    serverId = createIntegrationId("server");
-  await platform.install({
-    actorUserId: fixture.userId,
-    requestId: randomUUID(),
-    installation: {
-      id: installationId,
-      name: definition.id,
-      title: definition.name,
-      description: definition.description,
-      manifest: { definition: integrationDefinitionSummary(definition) },
-      provenance: { definitionId: definition.id, maintainedBy: "opensteer" },
-      sourceKind: "built-in",
-      trust: "built-in",
-      status: "active",
-      version: "test",
-    },
-    servers: [
-      {
-        id: serverId,
-        name: "default",
-        status: "active",
-        statusDetail: null,
-        connectionRequirement: { kind: "computer", definitionId: definition.id },
-        transport: { type: "computer", definitionId: definition.id },
-        catalog: { definitions: {}, tools: [] },
-      },
-    ],
-  });
-  const connectionIds = [];
   for (const phone of [first, second]) {
-    await store.updateDeviceAccessPolicy({
-      deviceId: phone.deviceId,
-      ownerId: fixture.userId,
-      allowDeployment: false,
-      expectedRevision: 1,
-      policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: true },
+    await storeDevicePolicy(store, phone.deviceId, {
+      ...machineAccessPolicyDefault,
+      use: true,
+      browser: false,
+      apps: true,
     });
-    const result = await platform.setDeviceComputerConnection({
-      deviceId: phone.deviceId,
-      actorUserId: fixture.userId,
-      access: "read",
-      app: null,
-      definitionId: definition.id,
-      definitionDigest: integrationDefinitionDigest(definition),
-      createIfMissing: true,
-      requestId: randomUUID(),
-      tools: () => [],
-    });
-    connectionIds.push(result.connection.id);
-    await platform.createGrant({
-      access: "read",
-      alias: "Phone",
-      connectionId: result.connection.id,
-      createdBy: fixture.userId,
-      ownerUserId: fixture.userId,
-      installationId,
-      isDefault: false,
-    });
+    await approveScreen(phone.deviceId);
     await store.recordComputerUseStop({ deviceId: phone.deviceId, runId: fixture.runId });
   }
   const tabId = createId("tab");
@@ -304,15 +235,7 @@ it("Runner revoke removes self but retains and detaches its screen targets; Devi
         .executeTakeFirst()
     )?.deviceId,
   ).toBe(await store.requireSelfDeviceId(driver.runnerId));
-  expect(
-    (
-      await db
-        .selectFrom("integrationGrants")
-        .select("status")
-        .where("connectionId", "=", connectionIds[0]!)
-        .executeTakeFirst()
-    )?.status,
-  ).toBe("revoked");
+  expect(await readScreen(first.deviceId)).toBeUndefined();
   const effects = await store.revokeRunner(driver.runnerId, fixture.userId);
   expect(effects.removedDeviceIds).toEqual([DeviceIdSchema.parse(driver.runnerId)]);
   expect(effects.detachedDeviceBindings).toEqual([
@@ -323,24 +246,7 @@ it("Runner revoke removes self but retains and detaches its screen targets; Devi
   expect(await store.activeComputerUseStops()).toEqual([
     { runId: fixture.runId, deviceId: second.deviceId },
   ]);
-  expect(
-    (
-      await db
-        .selectFrom("integrationConnections")
-        .select("status")
-        .where("id", "=", connectionIds[1]!)
-        .executeTakeFirst()
-    )?.status,
-  ).toBe("connected");
-  expect(
-    (
-      await db
-        .selectFrom("integrationGrants")
-        .select("status")
-        .where("connectionId", "=", connectionIds[1]!)
-        .executeTakeFirst()
-    )?.status,
-  ).toBe("active");
+  expect(await readScreen(second.deviceId)).toMatchObject({ rule: "allow" });
   expect((await store.getDevice(second.deviceId))?.accessPolicy.apps).toBe(true);
   expect(
     (
@@ -456,9 +362,7 @@ it("revokes Runner-bound sessions even when the Runner has no Device", async () 
   const driver = await mac();
   await db.deleteFrom("deviceDrivers").where("runnerId", "=", driver.runnerId).execute();
   const id = DeviceIdSchema.parse(driver.runnerId);
-  const sources = db.selectFrom("integrationConnections").select("id").where("deviceId", "=", id);
-  await db.deleteFrom("integrationGrants").where("connectionId", "in", sources).execute();
-  await db.deleteFrom("integrationConnections").where("deviceId", "=", id).execute();
+  await db.deleteFrom("deviceRules").where("deviceId", "=", id).execute();
   await db.deleteFrom("devices").where("id", "=", id).execute();
   await db
     .updateTable("authSessions")
@@ -819,7 +723,9 @@ async function iphoneApp(name = "iPhone") {
         runnerKind: "local",
         name,
         environmentId: createId("environment"),
-        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+        modules: {
+          integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+        },
       }),
       capabilities: [],
       device: { platform: "ios" as const, form: "phone" as const },
@@ -909,12 +815,10 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
     { kind: "new", name: "iPhone screen" },
     udidHash(1),
   );
-  await store.updateDeviceAccessPolicy({
-    deviceId: screenOnly.deviceId,
-    ownerId: fixture.userId,
-    allowDeployment: false,
-    expectedRevision: 1,
-    policy: { ...machineAccessPolicyDefault, browser: false, apps: true },
+  await storeDevicePolicy(store, screenOnly.deviceId, {
+    ...machineAccessPolicyDefault,
+    browser: false,
+    apps: true,
   });
   const tabId = createId("tab");
   await db
@@ -928,13 +832,13 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
       openedBy: jsonValue("person"),
     })
     .execute();
-  const approval = await approveScreen(screenOnly.deviceId);
+  await approveScreen(screenOnly.deviceId);
   // A connected agent was given that screen, and only it.
   const screenGrant = {
-    kind: "computer-app" as const,
-    approvalId: approval,
+    kind: "device-thing" as const,
+    thing: "screen" as const,
+    access: "read-write" as const,
     deviceId: screenOnly.deviceId,
-    app: { kind: "phone-screen" as const, definitionId: "iphone-screen" as never },
   };
   const connectionId = `con_${randomUUID()}`;
   await db
@@ -988,13 +892,7 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
     ).computerId,
   ).toBe(first);
   // The person's approval of that screen is the phone's.
-  expect(
-    await db
-      .selectFrom("integrationConnections")
-      .select(["deviceId", "status"])
-      .where("id", "=", approval)
-      .executeTakeFirstOrThrow(),
-  ).toEqual({ deviceId: first, status: "paused" });
+  expect(await readScreen(first)).toMatchObject({ rule: "allow" });
   // The agent's grant of that screen names it on the phone now, as exactly that screen.
   expect(
     await db
@@ -1010,15 +908,7 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
   const removed = await store.removeDevice(first, fixture.userId);
   expect(removed.removedDeviceIds).toEqual([first]);
   expect(await store.listDeviceDrivers({ deviceId: first })).toEqual([]);
-  expect(
-    (
-      await db
-        .selectFrom("integrationConnections")
-        .select("status")
-        .where("id", "=", approval)
-        .executeTakeFirstOrThrow()
-    ).status,
-  ).toBe("revoked");
+  expect(await readScreen(first)).toBeUndefined();
   expect(await store.runnerForAuthentication(driver.runnerId)).toMatchObject({ revokedAt: null });
 });
 
@@ -1108,98 +998,23 @@ it("revokes a merged iPhone with both self-app tools and screen approval in lock
   const phone = await iphoneApp("Dual iPhone");
   await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(5));
   const screenApproval = await approveScreen(phone);
-  const platform = new IntegrationPlatformStore(db);
-  const calendarDef = IntegrationDefinitionSchema.parse({
-    adapter: "computer",
-    authMethods: [{ id: "computer", kind: "computer", label: "This phone" }],
-    id: "apple-calendar",
-    name: "Calendar",
-    provider: "apple-calendar",
-    description: "Calendar",
-    config: {
-      platforms: ["ios"],
-      accessLabels: { read: "Read", readWrite: "Read and write" },
-      accessSummaries: { read: "Read", readWrite: "Read and write" },
-      operations: [
-        {
-          name: "list_calendars",
-          title: "List calendars",
-          description: "List calendars",
-          effect: "read",
-          inputSchema: { type: "object" },
-          outputSchema: null,
-        },
-      ],
-    },
-  });
-  await platform.install({
-    actorUserId: fixture.userId,
-    requestId: randomUUID(),
-    installation: {
-      id: createIntegrationId("installation"),
-      name: calendarDef.id,
-      title: calendarDef.name,
-      description: calendarDef.description,
-      manifest: { definition: integrationDefinitionSummary(calendarDef) },
-      provenance: { definitionId: calendarDef.id, maintainedBy: "opensteer" },
-      sourceKind: "built-in",
-      trust: "built-in",
-      status: "active",
-      version: "test",
-    },
-    servers: [
-      {
-        id: createIntegrationId("server"),
-        name: "default",
-        status: "active",
-        statusDetail: null,
-        connectionRequirement: { kind: "computer", definitionId: calendarDef.id },
-        transport: { type: "computer", definitionId: calendarDef.id },
-        catalog: { definitions: {}, tools: [] },
-      },
-    ],
-  });
   const selfRunnerId = (await store.listDeviceDrivers({ deviceId: phone })).find(
     (d) => d.role === "self",
   )!.runnerId;
-  const { request: calSetup } = await platform.requestComputerAppSetup({
-    actorUserId: fixture.userId,
-    runnerId: selfRunnerId,
-    access: "read",
-    app: null,
-    definitionId: calendarDef.id,
-    definitionDigest: integrationDefinitionDigest(calendarDef),
-    requiresApp: false,
-  });
-  const calendarApproval = (
-    await platform.setComputerConnection({
-      runnerId: selfRunnerId,
-      actorUserId: fixture.userId,
-      access: "read",
-      app: null,
-      definitionId: calendarDef.id,
-      definitionDigest: integrationDefinitionDigest(calendarDef),
-      createIfMissing: true,
-      requestId: randomUUID(),
-      setupRequestId: calSetup.id,
-      tools: (connectionId) => [
+  const calendarApproval = deviceThingId(phone, "calendar");
+  await db.transaction().execute((tx) =>
+    compileDeviceAccess(tx, phone, {
+      edits: [
         {
-          annotations: { readOnlyHint: true },
-          connectionId,
-          description: "List calendars",
-          id: createIntegrationId("tool"),
-          inputSchema: { type: "object" },
-          name: "list_calendars",
-          outputSchema: null,
-          status: "active",
-          title: "List calendars",
+          definitionId: "calendar",
+          rule: "allow",
+          access: "read",
+          names: null,
+          app: null,
         },
       ],
-    })
-  ).connection.id;
-  // Removing the phone signs its app out and revokes both its runner-bound Calendar connection
-  // (and tools) and its device-bound Screen connection in a single lock-order-safe pass. (Signing
-  // the app out alone keeps a phone whose Mac still drives its screen.)
+    }),
+  );
   const removed = await store.removeDevice(phone, fixture.userId);
   expect(removed.removedDeviceIds).toEqual([phone]);
   expect(removed.revokedRunnerIds).toEqual([selfRunnerId]);
@@ -1207,119 +1022,21 @@ it("revokes a merged iPhone with both self-app tools and screen approval in lock
     expect.arrayContaining([calendarApproval, screenApproval]),
   );
   expect(
-    await db
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("deviceId", "=", phone)
-      .where("status", "!=", "revoked")
-      .execute(),
+    await db.selectFrom("deviceRules").selectAll().where("deviceId", "=", phone).execute(),
   ).toEqual([]);
   expect(await store.listDeviceDrivers({ deviceId: phone })).toEqual([]);
   expect(await store.runnerForAuthentication(driver.runnerId)).toMatchObject({ revokedAt: null });
 });
 
-async function installIphoneScreenDefinition() {
-  const platform = new IntegrationPlatformStore(db);
-  const definition = IntegrationDefinitionSchema.parse({
-    adapter: "computer",
-    authMethods: [{ id: "computer", kind: "computer", label: "This phone" }],
-    id: "iphone-screen",
-    name: "iPhone screen",
-    provider: "iphone-screen",
-    description: "Phone screen",
-    config: {
-      kind: "display",
-      platforms: ["ios"],
-      accessLabels: { read: "Read", readWrite: "Control" },
-      accessSummaries: { read: "See", readWrite: "Control" },
-      operations: [
-        {
-          name: "observe",
-          title: "Observe",
-          description: "Observe",
-          effect: "read",
-          inputSchema: { type: "object" },
-          outputSchema: null,
-        },
-      ],
-    },
-  });
-  const installationId = createIntegrationId("installation"),
-    serverId = createIntegrationId("server");
-  await platform.install({
-    actorUserId: fixture.userId,
-    requestId: randomUUID(),
-    installation: {
-      id: installationId,
-      name: definition.id,
-      title: definition.name,
-      description: definition.description,
-      manifest: { definition: integrationDefinitionSummary(definition) },
-      provenance: { definitionId: definition.id, maintainedBy: "opensteer" },
-      sourceKind: "built-in",
-      trust: "built-in",
-      status: "active",
-      version: "test",
-    },
-    servers: [
-      {
-        id: serverId,
-        name: "default",
-        status: "active",
-        statusDetail: null,
-        connectionRequirement: { kind: "computer", definitionId: definition.id },
-        transport: { type: "computer", definitionId: definition.id },
-        catalog: { definitions: {}, tools: [] },
-      },
-    ],
-  });
-  return { platform, definition };
-}
-async function approveScreen(deviceId: ReturnType<typeof DeviceIdSchema.parse>) {
-  const { platform, definition } = await installIphoneScreenDefinition();
-  return (
-    await platform.setDeviceComputerConnection({
-      deviceId,
-      actorUserId: fixture.userId,
-      access: "read",
-      app: null,
-      definitionId: definition.id,
-      definitionDigest: integrationDefinitionDigest(definition),
-      createIfMissing: true,
-      requestId: randomUUID(),
-      tools: () => [],
-    })
-  ).connection.id;
-}
-
 it("updates an existing screen approval when raising and lowering access", async () => {
   const driver = await mac();
   const screen = await screenAttach(driver, { kind: "new", name: "iPhone screen" }, udidHash(3));
-  const { platform, definition } = await installIphoneScreenDefinition();
-  const set = (access: "read" | "read-write") =>
-    platform.setDeviceComputerConnection({
-      deviceId: screen.deviceId,
-      actorUserId: fixture.userId,
-      access,
-      app: null,
-      definitionId: definition.id,
-      definitionDigest: integrationDefinitionDigest(definition),
-      createIfMissing: true,
-      requestId: randomUUID(),
-      tools: () => [],
-    });
+  const set = (access: "read" | "read-write") => approveScreen(screen.deviceId, access);
   await set("read");
   await set("read-write");
   await set("read");
   await set("read");
-  expect(
-    await db
-      .selectFrom("integrationConnections")
-      .select("computerAccess")
-      .where("integrationDefinitionId", "=", definition.id)
-      .where("status", "!=", "revoked")
-      .execute(),
-  ).toEqual([{ computerAccess: "read" }]);
+  expect(await readScreen(screen.deviceId)).toMatchObject({ access: "read" });
 });
 
 async function screenAgent(resources: readonly unknown[]) {
@@ -1353,13 +1070,13 @@ async function screenAgent(resources: readonly unknown[]) {
   return read;
 }
 const phoneScreenGrant = (
-  approvalId: string,
+  _approvalId: string,
   deviceId: ReturnType<typeof DeviceIdSchema.parse>,
 ) => ({
-  kind: "computer-app" as const,
-  approvalId,
+  kind: "device-thing" as const,
+  thing: "screen" as const,
+  access: "read-write" as const,
   deviceId,
-  app: { kind: "phone-screen" as const, definitionId: "iphone-screen" as never },
 });
 
 it("refuses to fold a screen-only row set up again while another iPhone is plugged in", async () => {
@@ -1388,13 +1105,7 @@ it("refuses to fold a screen-only row set up again while another iPhone is plugg
   // Both phones, A's approval and the agent's grant of it stay as they were.
   expect((await store.getDevice(a.deviceId))?.removedAt).toBeNull();
   expect((await store.getDevice(b))?.removedAt).toBeNull();
-  expect(
-    await db
-      .selectFrom("integrationConnections")
-      .select(["deviceId", "status"])
-      .where("id", "=", approvalA)
-      .executeTakeFirstOrThrow(),
-  ).toEqual({ deviceId: a.deviceId, status: "paused" });
+  expect(await readScreen(a.deviceId)).toMatchObject({ rule: "allow" });
   expect(await readGrant()).toEqual({
     grant: { scope: "selected", resources: [grantOfA] },
     grantRevision: 1,
@@ -1474,27 +1185,21 @@ it("a fold never lets a grant reach more of the iPhone's screen than the folded 
     // The iPhone's own row with a screen set up by an older Mac app (no identity) and approved.
     const phone = await iphoneApp(`Phone ${n}`);
     await screenAttach(driver, { kind: "phone", deviceId: phone });
-    const intoApproval = await approveScreen(phone);
-    await db
-      .updateTable("integrationConnections")
-      .set({ computerAccess: into })
-      .where("id", "=", intoApproval)
-      .execute();
+    const intoApproval = await approveScreen(phone, into);
     // The same screen set up as its own row, approved there.
     const screenOnly = await screenAttach(
       driver,
       { kind: "new", name: `Screen ${n}` },
       udidHash(n),
     );
-    const fromApproval = await approveScreen(screenOnly.deviceId);
-    await db
-      .updateTable("integrationConnections")
-      .set({
-        computerAccess: from.access,
-        ...(from.blocked ? { computerRule: "refuse" as const, status: "paused" as const } : {}),
-      })
-      .where("id", "=", fromApproval)
-      .execute();
+    const fromApproval = await approveScreen(screenOnly.deviceId, from.access);
+    if (from.blocked)
+      await db
+        .updateTable("deviceRules")
+        .set({ rule: "refuse" })
+        .where("deviceId", "=", screenOnly.deviceId)
+        .where("thing", "=", "screen")
+        .execute();
     // "Let agents use" with its Screen allowed is on for the phone, and for the screen-only row
     // unless the person turned it off there.
     await switchOn(phone, !phoneOff);
@@ -1564,12 +1269,7 @@ it("moves a folded screen's approval to an iPhone that has none only when it giv
       { kind: "new", name: `Bare screen ${n}` },
       udidHash(n),
     );
-    const approval = await approveScreen(screenOnly.deviceId);
-    await db
-      .updateTable("integrationConnections")
-      .set({ computerAccess: "read-write" })
-      .where("id", "=", approval)
-      .execute();
+    const approval = await approveScreen(screenOnly.deviceId, "read-write");
     await letAgentsUse(phone, true);
     await letAgentsUse(screenOnly.deviceId, screenRowOn);
     // An agent granted the whole screen-only row: its screen is all that row has.
@@ -1577,17 +1277,13 @@ it("moves a folded screen's approval to an iPhone that has none only when it giv
     expect(
       await screenAttach(driver, { kind: "phone", deviceId: phone }, udidHash(n)),
     ).toMatchObject({ deviceId: phone, mergedDeviceIds: [screenOnly.deviceId] });
-    const row = await db
-      .selectFrom("integrationConnections")
-      .select(["deviceId", "status"])
-      .where("id", "=", approval)
-      .executeTakeFirstOrThrow();
+    const row = await readScreen(phone);
     return { phone, screenOnly: screenOnly.deviceId, approval, row, readGrant };
   };
   // Both switches on: the approval gives on the phone what it gave, so it moves, and the grant of
   // the whole row becomes a grant of that one screen, never of the whole iPhone.
   const same = await fold(8, true);
-  expect(same.row).toEqual({ deviceId: same.phone, status: "connected" });
+  expect(same.row).toMatchObject({ deviceId: same.phone, rule: "allow" });
   expect(await same.readGrant()).toEqual({
     grant: { scope: "selected", resources: [phoneScreenGrant(same.approval, same.phone)] },
     grantRevision: 2,
@@ -1596,18 +1292,10 @@ it("moves a folded screen's approval to an iPhone that has none only when it giv
   // under the phone's switch it would start working for every agent the phone admits: it stays
   // with its row and is revoked, the grant is dropped, and an agent asks again.
   const off = await fold(9, false);
-  expect(off.row).toEqual({ deviceId: off.screenOnly, status: "revoked" });
+  expect(off.row).toBeUndefined();
   expect(await off.readGrant()).toEqual({
     grant: { scope: "selected", resources: [] },
     grantRevision: 2,
   });
-  expect(
-    await db
-      .selectFrom("integrationConnections")
-      .select("id")
-      .where("deviceId", "=", off.phone)
-      .where("integrationDefinitionId", "=", "iphone-screen")
-      .where("status", "!=", "revoked")
-      .execute(),
-  ).toEqual([]);
+  expect(await readScreen(off.phone)).toBeUndefined();
 });

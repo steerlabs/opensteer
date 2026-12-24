@@ -146,10 +146,6 @@ export const commandResultReceipts: Partial<
     outcome === "conflict"
       ? failed("The access rule changed before this command ran.", { type, outcome })
       : undefined,
-  "machine.access.update": ({ type, outcome }) =>
-    outcome === "conflict"
-      ? failed("The device's access settings changed before this command ran.", { type, outcome })
-      : undefined,
   "browser.session.sign-in": chromeSignInReceipt,
   "browser.sign-in.respond": chromeSignInReceipt,
   "browser.password-sign-in.respond": ({ type, status }) => {

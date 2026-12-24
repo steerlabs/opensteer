@@ -25,7 +25,7 @@ import { SetupRow } from "../first-run/setup-list.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { finishSetupLine } from "./device-setup.js";
 import { useHomeKind } from "./home-facts.js";
-import { homeAllows, homeDefaults, type ThisDevice } from "./this-device.js";
+import type { ThisDevice } from "./this-device.js";
 import { useStandingPopUp } from "../pop-up.js";
 
 const progress = { journey: "join", step: 1 } as const;
@@ -80,11 +80,7 @@ export function SetUpThisMac({
   // Read as it stands now: what was chosen may have been turned off elsewhere since. Until that is
   // known nothing is asked of macOS, and the Added screen says it is checking or offers to try
   // again.
-  const rules = device.rulesAvailable === true;
-  const usesApps = rules
-    ? held !== undefined && allowsApps(held)
-    : homeAllows(device.machine)?.apps === true;
-  if (device.step === "macos" && usesApps)
+  if (device.step === "macos" && held && allowsApps(held))
     return (
       <ComputerUseStep
         onDone={() => {
@@ -92,7 +88,7 @@ export function SetUpThisMac({
           void navigate("/");
         }}
         progress={progress}
-        unread={rules ? unread : null}
+        unread={unread}
       />
     );
   return <AddComputer bridge={bridge} device={device} />;
@@ -111,7 +107,6 @@ function AddComputer({
 }) {
   const { hostClient, snapshot } = useShell();
   const home = useHomeKind();
-  const rules = device.rulesAvailable === true;
   const [draft, change] = useAccessDraft(
     () =>
       device.choice?.rules ??
@@ -150,11 +145,11 @@ function AddComputer({
       ? device.cause.detail || null
       : null;
   const add = () =>
-    void device.setUp(
-      rules
-        ? { name: device.computerName, access: setupEnrollmentAccess(target), rules: draft }
-        : { name: device.computerName, access: homeDefaults },
-    );
+    void device.setUp({
+      name: device.computerName,
+      access: setupEnrollmentAccess(target),
+      rules: draft,
+    });
   return (
     <SetupFrame
       description={
@@ -227,37 +222,30 @@ function AddComputer({
           {rows.filter((row) => !row.main).map(joinDevice)}
         </ul>
       </section>
-      {rules ? (
-        <section aria-labelledby={accessId} className="join-access">
-          <h2 className="join-access__title" id={accessId}>
-            What agents can use on this computer
-          </h2>
-          {phase === "added" && unread ? (
-            unread
-          ) : (
-            <button
-              aria-describedby={accessId}
-              aria-haspopup="dialog"
-              className="join-access__pick"
-              disabled={phase !== "new"}
-              onClick={() => setChoosing(true)}
-              type="button"
-            >
-              <Icon name="shield" />
-              <span className="join-access__summary">
-                {shown ? accessSummary(shown) : "Checking…"}
-              </span>
-              <span className="join-access__change">Change</span>
-              <Icon name="chevron-right" />
-            </button>
-          )}
-        </section>
-      ) : (
-        <p className="setup-frame__note">
-          To choose what agents can use here, update Opensteer on{" "}
-          {runsOn ?? "the computer your agents run on"}.
-        </p>
-      )}
+      <section aria-labelledby={accessId} className="join-access">
+        <h2 className="join-access__title" id={accessId}>
+          What agents can use on this computer
+        </h2>
+        {phase === "added" && unread ? (
+          unread
+        ) : (
+          <button
+            aria-describedby={accessId}
+            aria-haspopup="dialog"
+            className="join-access__pick"
+            disabled={phase !== "new"}
+            onClick={() => setChoosing(true)}
+            type="button"
+          >
+            <Icon name="shield" />
+            <span className="join-access__summary">
+              {shown ? accessSummary(shown) : "Checking…"}
+            </span>
+            <span className="join-access__change">Change</span>
+            <Icon name="chevron-right" />
+          </button>
+        )}
+      </section>
       <ErrorNotice message={failure} />
       {phase === "added" && device.notice ? (
         <p className="setup-frame__note" role="status">

@@ -1,13 +1,14 @@
 import type { ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { color, headerFontScaleLimit, space } from "../theme.js";
-import { useBarTitleWidth } from "./bar-title.js";
+import { barGap, barItemWidth, useBarTitleWidth } from "./bar-title.js";
 import { openConnectionDetails, useShellSessions } from "./connection-shell.js";
 import { useBarConnectionStatus } from "./connection-status.js";
 import { useLiquidGlass } from "./glass.js";
 import { AppText } from "./primitives.js";
 import { useConnectionInBar } from "./shell-gate.js";
 import { Symbol } from "./symbol.js";
+import { useTalkRoom } from "./talk-room.js";
 
 /**
  * A bar's title while its connection is still trying on its own, and nothing
@@ -20,7 +21,8 @@ export function ConnectionTitle(): ReactNode {
   const connection = useShellSessions()[0]?.connection ?? null;
   const status = useBarConnectionStatus(connection);
   useConnectionInBar(connection);
-  const width = useBarTitleWidth(0);
+  // Search stands after it (`searchHeaderOptions`): a wider title is drawn under the Menu.
+  const width = useBarTitleWidth(useTalkRoom() + barGap + barItemWidth);
   // On Liquid Glass a bar's title leads beside the Menu, as a thread's does.
   const glass = useLiquidGlass();
   if (status === null) return null;

@@ -1,6 +1,7 @@
 import type { DevicePermissionState, MacPermission } from "@opensteer/core";
 import type { DesktopPermissionGuide } from "@opensteer/protocol/desktop";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PermissionHolder } from "./device-permissions.js";
 import { PermissionGuide } from "./permission-guide.js";
 import type { SystemSettingsView, WatchSystemSettings } from "./system-settings.js";
 
@@ -18,6 +19,8 @@ const reopen = { x: 520, y: 293, width: 260, height: 236 };
 const howMuch = { x: 390, y: 160, width: 540, height: 338 };
 const whatItMeans = { x: 390, y: 160, width: 540, height: 620 };
 
+const plugin = "com.opensteer.plugin.apple-messages";
+
 beforeEach(() => {
   vi.useFakeTimers();
 });
@@ -33,7 +36,7 @@ const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 function harness(options: { readonly asksHowMuch?: boolean } = {}) {
   const held: Partial<Record<MacPermission, DevicePermissionState>> = {};
   const state = vi.fn(
-    async (permission: MacPermission): Promise<DevicePermissionState> =>
+    async (permission: MacPermission, _holder?: PermissionHolder): Promise<DevicePermissionState> =>
       held[permission] ?? "denied",
   );
   const request = vi.fn(state.getMockImplementation());
@@ -47,7 +50,10 @@ function harness(options: { readonly asksHowMuch?: boolean } = {}) {
   };
   const watches: (Parameters<WatchSystemSettings>[0] & { readonly stop: () => void })[] = [];
   const guide = new PermissionGuide({
-    app: (permission) => ({ file: `/Apps/${permission}.app`, name: `App for ${permission}` }),
+    app: async (permission, plugin) => ({
+      file: `/Apps/${plugin ?? permission}.app`,
+      name: `App for ${plugin ?? permission}`,
+    }),
     asksHowMuch: options.asksHowMuch ?? false,
     finished,
     icon: async () => "icon",
@@ -144,11 +150,9 @@ describe("PermissionGuide", () => {
     ["26 to 27.2", "screen-recording", false, "drag"],
     ["26 to 27.2", "accessibility", false, "drag"],
     ["26 to 27.2", "full-disk-access", false, "switch"],
-    ["26 to 27.2", "messages", false, "switch"],
     ["27.3", "screen-recording", true, "switch"],
     ["27.3", "accessibility", true, "add"],
     ["27.3", "full-disk-access", true, "open"],
-    ["27.3", "messages", true, "open"],
   ] as const)(
     "on macOS %s starts %s at what its page takes",
     async (_version, permission, asksHowMuch, step) => {
@@ -161,7 +165,7 @@ describe("PermissionGuide", () => {
         step === "open" ? [[permission], [permission]] : [[permission]],
       );
       // From 27.3 asking is what lists the app; before it, the drag or having looked does.
-      expect(mac.request.mock.calls).toEqual(asksHowMuch ? [[permission]] : []);
+      expect(mac.request.mock.calls).toEqual(asksHowMuch ? [[permission, null]] : []);
       mac.guide.close();
     },
   );
@@ -196,11 +200,11 @@ describe("PermissionGuide", () => {
     mac.request.mockImplementation(
       () => new Promise((resolve) => answers.push(() => resolve("denied"))),
     );
-    await mac.guide.turnOn(["automation", "reminders", "calendars", "contacts"]);
+    await mac.guide.turnOn(["automation", "reminders", "calendars", "contacts"], plugin);
     for (const expected of ["contacts", "calendars", "reminders", "automation"]) {
       await settle();
       // One question at a time, and Don't Allow moves on as Allow does.
-      expect(mac.request.mock.lastCall).toEqual([expected]);
+      expect(mac.request.mock.lastCall).toEqual([expected, plugin]);
       answers.at(-1)?.();
     }
     await settle();
@@ -215,11 +219,13 @@ describe("PermissionGuide", () => {
   it("goes to System Settings for one the person refused, which macOS won't ask again", async () => {
     const mac = harness();
     mac.held.contacts = "denied";
-    await mac.guide.turnOn(["contacts"]);
+    await mac.guide.turnOn(["contacts"], plugin);
     await settle();
     expect(mac.request).not.toHaveBeenCalled();
     expect(mac.openSettings).toHaveBeenCalledExactlyOnceWith("contacts");
     expect(mac.step()).toBe("contacts: switch");
+    // In the list it is the plugin's own app, not Opensteer.
+    expect(mac.guide.current()).toMatchObject({ app: { name: `App for ${plugin}` }, plugin: true });
     mac.guide.close();
   });
 
@@ -268,6 +274,8 @@ describe("PermissionGuide", () => {
       mac.see();
       if (end === "settings") mac.see({ open: false, window: null });
       else mac.guide.close();
+      // Closed, its switch is looked at once more: they may just have used it.
+      await settle();
       expectEnded(mac);
 
       mac.held["screen-recording"] = "granted";
@@ -280,13 +288,75 @@ describe("PermissionGuide", () => {
     }
   });
 
+  it.each([
+    "before it was noticed",
+    "while its app started again",
+    "after it was noticed",
+  ] as const)(
+    "goes on to macOS's questions when System Settings is closed with the switch on, %s",
+    async (closed) => {
+      const mac = harness();
+      mac.held.contacts = "requestable";
+      mac.held.automation = "requestable";
+      await mac.guide.turnOn(["full-disk-access", "contacts", "automation"], plugin);
+      await settle();
+      mac.see();
+      mac.held["full-disk-access"] = "granted";
+      if (closed === "after it was noticed") await pass(700);
+      if (closed === "while its app started again")
+        mac.state.mockRejectedValueOnce(new Error("The plugin is finishing something."));
+      mac.see({ open: false, window: null });
+      await pass(700 + 1_250);
+      expect(mac.request.mock.calls).toEqual([
+        ["contacts", plugin],
+        ["automation", plugin],
+      ]);
+      expect(mac.openSettings).toHaveBeenCalledOnce();
+      // There is no System Settings to come back from.
+      expect(mac.finished).not.toHaveBeenCalled();
+      expectEnded(mac);
+    },
+  );
+
+  it("stops looking in the end when the app can't say, once System Settings is closed", async () => {
+    const mac = harness();
+    await mac.guide.turnOn(["full-disk-access", "contacts"], plugin);
+    await settle();
+    mac.see();
+    mac.state.mockRejectedValue(new Error("The app did not start."));
+    mac.see({ open: false, window: null });
+    await pass(60_000);
+    expect(mac.guide.current()).not.toBeNull();
+    await pass(70_000);
+    expect(mac.request).not.toHaveBeenCalled();
+    expectEnded(mac);
+  });
+
+  it("asks the rest when one could not be asked", async () => {
+    const mac = harness();
+    for (const permission of ["contacts", "automation"] as const)
+      mac.held[permission] = "requestable";
+    mac.request.mockRejectedValueOnce(new Error("The app closed its connection."));
+    await mac.guide.turnOn(["contacts", "automation"], plugin);
+    await settle();
+    expect(mac.request.mock.calls).toEqual([
+      ["contacts", plugin],
+      ["automation", plugin],
+    ]);
+    expect(mac.log).toHaveBeenCalledExactlyOnceWith("desktop.permission-guide.failed", {
+      message: "The app closed its connection.",
+      stage: "contacts",
+    });
+    expectEnded(mac);
+  });
+
   it("starts nothing once closed, or asked for again, while permissions are still read", async () => {
     const mac = harness();
     const answers: (() => void)[] = [];
     mac.state.mockImplementation(
       () => new Promise((resolve) => answers.push(() => resolve("requestable"))),
     );
-    const closed = mac.guide.turnOn(["screen-recording", "contacts"]);
+    const closed = mac.guide.turnOn(["contacts", "automation"], plugin);
     mac.guide.close();
     answers.shift()?.();
     await closed;
@@ -440,7 +510,7 @@ describe("PermissionGuide", () => {
   it("doesn't take how much of the calendar to share for the question about reopening", async () => {
     const mac = harness();
     mac.held.calendars = "denied";
-    await mac.guide.turnOn(["calendars"]);
+    await mac.guide.turnOn(["calendars"], plugin);
     await settle();
     const options = { x: 485, y: 296, width: 470, height: 211 };
     mac.see({ sheets: [options] });
@@ -522,9 +592,9 @@ describe("PermissionGuide", () => {
   });
 
   describe("on macOS 27.3", () => {
-    const opened = async (permission: MacPermission) => {
+    const opened = async (permission: MacPermission, holder: PermissionHolder = null) => {
       const mac = harness({ asksHowMuch: true });
-      await mac.guide.turnOn([permission]);
+      await mac.guide.turnOn([permission], holder);
       await settle();
       mac.see();
       return mac;
@@ -549,17 +619,17 @@ describe("PermissionGuide", () => {
     });
 
     it("has the app dropped in the window + opens, wherever it is kept", async () => {
-      const mac = await opened("messages");
+      const mac = await opened("full-disk-access", plugin);
       await pass(600);
-      expect(mac.step()).toBe("messages: open");
+      expect(mac.step()).toBe("full-disk-access: open");
       expect(mac.window.follow).toHaveBeenLastCalledWith(inFront, false);
       mac.see({ picker });
-      expect(mac.step()).toBe("messages: choose");
+      expect(mac.step()).toBe("full-disk-access: choose");
       expect(mac.window.follow).toHaveBeenLastCalledWith({ ...inFront, picker }, true);
-      expect(mac.guide.dragItem()?.file).toBe("/Apps/messages.app");
+      expect(mac.guide.dragItem()?.file).toBe(`/Apps/${plugin}.app`);
       mac.see();
       mac.see({ sheets: [howMuch] });
-      expect(mac.step()).toBe("messages: allow");
+      expect(mac.step()).toBe("full-disk-access: allow");
       mac.guide.close();
     });
 
@@ -583,7 +653,7 @@ describe("PermissionGuide", () => {
       const mac = harness({ asksHowMuch: true });
       await mac.guide.turnOn(["screen-recording"]);
       await settle();
-      expect(mac.request).toHaveBeenCalledExactlyOnceWith("screen-recording");
+      expect(mac.request).toHaveBeenCalledExactlyOnceWith("screen-recording", null);
       mac.see({ asking: true, open: false, window: null });
       // However long the person takes to read it.
       await pass(60_000);

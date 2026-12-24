@@ -292,6 +292,7 @@ export function appSdkBootstrapSnippet(options: {
   };
   addEventListener('error',e=>reportErr(e?.error?.message||e?.message||'Runtime error'));
   addEventListener('unhandledrejection',e=>reportErr(e?.reason?.message||String(e?.reason||'Unhandled rejection')));
+  const at=o=>o?.deviceId?{deviceId:String(o.deviceId)}:{};
   const sdk=Object.freeze({
     version:1,
     available:apiAvailable||mockBridge,
@@ -300,10 +301,10 @@ export function appSdkBootstrapSnippet(options: {
     subscribe:subscribeApi,
     tools:Object.freeze({
       list:()=>callApi('home.tools.list',{}),
-      call:(name,input={},o)=>callApi('tools.call',{name,input},o),
+      call:(name,input={},o)=>callApi('tools.call',{name,input,...at(o)},o),
     }),
     plugins:Object.freeze({
-      call:(pluginId,tool,input={},o)=>callApi('plugins.call',{pluginId:String(pluginId),tool:String(tool),input},o),
+      call:(pluginId,tool,input={},o)=>callApi('plugins.call',{pluginId:String(pluginId),tool:String(tool),input,...at(o)},o),
       onChanged:(pluginId,fn)=>subscribeApi(['plugin:'+String(pluginId)],fn),
     }),
     home:Object.freeze({tools:Object.freeze({
@@ -534,8 +535,12 @@ export interface OpensteerSdk {
   readonly tools: {
     /** Compatibility alias for home.tools.list(). */
     list(): Promise<{ readonly tools: readonly { readonly name: string; readonly title?: string; readonly description?: string; readonly inputSchema: unknown }[] }>;
-    /** Calls a tool declared by this plugin as the owner, even without a connection; answers as the owner's plugins.call does. */
-    call(name: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<OpensteerToolResult>;
+    /**
+     * Calls a tool declared by this plugin as the owner, even without a connection; answers as the
+     * owner's plugins.call does. \`deviceId\` names the computer that answers, needed only while this
+     * plugin is on several: without it the call is refused with their names and IDs.
+     */
+    call(name: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string; readonly deviceId?: string }): Promise<OpensteerToolResult>;
   };
   /**
    * On a phone interface's screen only: any plugin of the person's. A screen has no tools,
@@ -543,7 +548,7 @@ export interface OpensteerSdk {
    */
   readonly plugins: {
     /** Calls a plugin's tool as the person; answers as tools.call does. "unknown" is never retried. */
-    call(pluginId: string, tool: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string }): Promise<OpensteerToolResult>;
+    call(pluginId: string, tool: string, input?: Record<string, unknown>, options?: { readonly idempotencyKey?: string; readonly deviceId?: string }): Promise<OpensteerToolResult>;
     /** Calls the listener each time the plugin says its data changed; read again then. */
     onChanged(pluginId: string, listener: (event: OpensteerChangeEvent) => void): () => void;
   };

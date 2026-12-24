@@ -29,6 +29,7 @@ import * as here from "./computers/here.js";
 import { resetQuestionSessionsForTests } from "./question-session.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { composerField, rewrite, textareaView } from "./composer-editor.test-support.js";
+import { commandReviewFields } from "@opensteer/protocol/command-review";
 
 const noPlaces = vi.hoisted(() => ({
   activeTasks: [],
@@ -292,85 +293,6 @@ function request(presentation: Request["presentation"]): RequestView {
 }
 
 describe("request surface connectivity", () => {
-  const appRequest = (access: "read" | "read-write") =>
-    ({
-      ...request({
-        detail: "Compare the two drafts. Preview on Studio. Can see.",
-        kind: "external",
-        subject: { id: "setup-request", kind: "computer-app-setup" },
-        title: "Wants to use Preview on Studio",
-      }),
-      kind: "computer.app.access",
-      mode: "durable",
-      payload: {
-        access,
-        app: { bundleId: "com.apple.Preview", displayName: "Preview", teamId: null },
-        definitionId: "macos-app",
-        deviceId: "rnr_00000000-0000-4000-8000-000000000009",
-        kind: "computer.app.access",
-        reason: "Compare the two drafts.",
-        setupRequestId: "setup-request",
-      },
-      requiredActor: "owner",
-    }) as unknown as Request;
-  const showAppRequest = async (access: "read" | "read-write") => {
-    const node = document.createElement("div");
-    document.body.append(node);
-    root = createRoot(node);
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <InputSurface
-            disabled={false}
-            placeholder="Reply…"
-            requests={[appRequest(access)]}
-            running={false}
-            threadId="thread"
-          />
-        </MemoryRouter>,
-      );
-    });
-    return node;
-  };
-  const note = (node: HTMLElement) => node.querySelector(".action-note")?.textContent;
-
-  it("shows an agent's app request with its reason and what allowing it lets it do", async () => {
-    const node = await showAppRequest("read");
-    expect(node.textContent).toContain("Wants to use Preview on Studio");
-    expect(node.querySelector(".request-detail")?.textContent).toBe("Compare the two drafts.");
-    expect(note(node)).toBe("Can see.");
-    expect(
-      [...node.querySelectorAll(".action-buttons button")].map(({ textContent }) => textContent),
-    ).toEqual(["Always allow", "Not now"]);
-
-    await act(async () => {
-      [...node.querySelectorAll("button")]
-        .find(({ textContent }) => textContent === "Not now")
-        ?.click();
-    });
-    expect(shell.hostClient.dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        response: { kind: "external", value: { decision: "declined" } },
-        type: "request.respond",
-      }),
-    );
-  });
-
-  it("says before it is allowed that acting on Windows or Linux takes the person's own mouse", async () => {
-    const [studio] = shell.snapshot.machines as Record<string, unknown>[];
-    expect(note(await showAppRequest("read-write"))).not.toContain("mouse");
-    act(() => root.unmount());
-    studio!.computerUse = { desktop: { sharedDesktopInput: true } };
-    try {
-      expect(note(await showAppRequest("read-write"))).toBe("It will use your mouse and keyboard.");
-      act(() => root.unmount());
-      // Only looking takes nothing of theirs.
-      expect(note(await showAppRequest("read"))).toBe("Can see.");
-    } finally {
-      delete studio!.computerUse;
-    }
-  });
-
   // Typing beside a docked approval must never answer it: declining it with the
   // typed words as guidance, then also sending them, made one Send do two things.
   it("sends typed words as an ordinary message and leaves a docked approval to its buttons", async () => {
@@ -1034,7 +956,8 @@ describe("a command an agent proposed", () => {
     ],
     editor: null as { screen: string } | null,
   };
-  type Proposal = Omit<typeof part, "command"> & Pick<CommandRequestPart, "command">;
+  type Proposal = Omit<typeof part, "command" | "gives"> &
+    Pick<CommandRequestPart, "command" | "gives" | "words">;
   const proposal = (overrides: Partial<Proposal> = {}, revision = "7") =>
     ({
       ...request({
@@ -1170,6 +1093,43 @@ describe("a command an agent proposed", () => {
     expect(
       [...card.querySelectorAll(".operation-request__answers button")].map((b) => b.textContent),
     ).toEqual(["Not now", "Allow"]);
+  });
+
+  it("shows a change the Home said in words without its data, ready once it was seen", async () => {
+    vi.useFakeTimers();
+    const said = {
+      gives: "It could also use",
+      words: {
+        lines: [
+          "• “Mail”",
+          "– “Personal”: can only read",
+          "It would lose your tasks.",
+          "It keeps nothing else.",
+        ],
+        paths: commandReviewFields(proposal().command!.command).map(({ path }) => path),
+      },
+    };
+    const node = await mount(proposal(said));
+    const card = node.querySelector(".command-request")!;
+    expect([...card.querySelectorAll(".command-request__gives")].map((p) => p.textContent)).toEqual(
+      [said.gives, ...said.words.lines],
+    );
+    const looks = [...card.querySelectorAll<HTMLElement>(".command-request__gives")];
+    expect(looks.map(({ dataset }) => dataset.look)).toEqual([
+      "heading",
+      "item",
+      "under",
+      "heading",
+      "plain",
+    ]);
+    // What the agent says is where a long card starts, not at its end.
+    const says = card.querySelector(".operation-request__says")!;
+    expect(says.compareDocumentPosition(looks[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Nothing is drawn where the data would be, not even its box.
+    expect(card.querySelector(".command-request__rows, .command-request__heading")).toBeNull();
+    expect(card.textContent).not.toMatch(/mcn_1|bpr_1|Kind/u);
+    await arm();
+    expect(button(node, "Allow")?.disabled).toBe(false);
   });
 
   it("does nothing on Approve for a second after a card appears, and after another takes its place", async () => {
@@ -1359,7 +1319,7 @@ describe("a command an agent proposed", () => {
     ];
     try {
       const node = await mount(pausedTask(harnessInstanceId));
-      expect(pausedButtons(node)).toEqual(["Sign in", "Try again", "Close"]);
+      expect(pausedButtons(node)).toEqual(["Close", "Try again", "Sign in"]);
       // The old workaround is gone: the buttons are the ways forward.
       expect(node.textContent).not.toContain("run a task with this account");
       await clickPaused(node, "Sign in");
@@ -1384,7 +1344,7 @@ describe("a command an agent proposed", () => {
       // Signing in is not allowed here: says why, and keeps the check.
       shell.placements = [{ ...placement, harnessAuthenticationAllowed: false }];
       await rerender(pausedTask(harnessInstanceId));
-      expect(pausedButtons(node)).toEqual(["Try again", "Close"]);
+      expect(pausedButtons(node)).toEqual(["Close", "Try again"]);
       expect(node.textContent).toContain("Signing in to Muse Code isn’t allowed on This Mac.");
       expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
     } finally {
@@ -1470,7 +1430,7 @@ describe("a command an agent proposed", () => {
           [...node.querySelectorAll(".operation-request__answers button")].map(
             (b) => b.textContent,
           ),
-        ).toEqual(local ? ["Add this Mac", "Not now"] : ["Not now"]);
+        ).toEqual(local ? ["Not now", "Add this Mac"] : ["Not now"]);
         if (local) await click(node, "Add this Mac");
         expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
       } finally {
@@ -1490,7 +1450,7 @@ describe("a command an agent proposed", () => {
     const node = await mount(asked);
     expect(
       [...node.querySelectorAll(".operation-request__answers button")].map((b) => b.textContent),
-    ).toEqual(["Open Plugins", "Not now", "I did it myself"]);
+    ).toEqual(["Not now", "Open Plugins", "I did it myself"]);
     expect(node.querySelector("input[type=password]")).toBeNull();
     await click(node, "I did it myself");
     await vi.waitFor(() => expect(shell.hostClient.dispatch).toHaveBeenCalledOnce());

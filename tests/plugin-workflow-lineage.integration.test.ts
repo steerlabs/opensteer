@@ -1,3 +1,4 @@
+import { savePluginRule } from "../packages/database/src/plugin-agent-store.test-support.js";
 /**
  * A workflow run goes on under whoever started it, as they stand now: every step is admitted
  * under the starter, it never asks, and a starter whose access narrowed is refused at its next
@@ -127,7 +128,6 @@ beforeEach(async (testContext) => {
     credentialKey: new Uint8Array(32).fill(7),
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
-    catalogUrl: registry.origin + "/catalog",
     selfOrigin: { origin: registry.origin, address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
     bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
@@ -753,14 +753,15 @@ test("a schedule and a workflow use only their starter's writable accounts", asy
         authority.admit(subject),
       ),
     );
-  const records = new PluginAgentStore(database);
   const preview = { output: { preview: JSON.stringify([personalAccount]), truncated: false } };
-  await records.setAccess(personal.userId, plugin, "all", [
-    { accountId: personalAccount, access: "read" },
-  ]);
+  await savePluginRule(database, personal.userId, plugin, "refuse", work);
+  await savePluginRule(database, personal.userId, plugin, "allow", personalAccount, {
+    kind: "readOnly",
+  });
   expect(await history(native)).toMatchObject({ items: [preview, preview] });
   expect(JSON.stringify(await history(caller))).not.toContain(personalAccount);
-  await records.setAccess(personal.userId, plugin, "all", [{ accountId: work, access: "read" }]);
+  await savePluginRule(database, personal.userId, plugin, "refuse", personalAccount);
+  await savePluginRule(database, personal.userId, plugin, "allow", work, { kind: "readOnly" });
   expect(JSON.stringify(await history(native))).not.toContain(personalAccount);
 
   // Losing permission to run a schedule must not break the owner's schedule list.
@@ -785,9 +786,9 @@ test("a schedule and a workflow use only their starter's writable accounts", asy
     expect(update.status).toBe("installed");
     expect(await list()).toContainEqual(expect.objectContaining({ name: "begin" }));
   };
-  await records.setAccess(personal.userId, plugin, "off");
+  await savePluginRule(database, personal.userId, plugin, "refuse");
   await checkUpdate(5);
-  await records.setAccess(personal.userId, plugin, "all");
+  await savePluginRule(database, personal.userId, plugin, "allow");
   await new AgentConnectionStore(database).revoke(caller.userId, caller.connectionId);
   await checkUpdate(10);
 }, 90_000);

@@ -35,6 +35,15 @@
   },
   "overrides": [
     {
+      "files": ["apps/mobile/src/**", "packages/client/src/react/**"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "off",
+        "react/jsx-key": "off"
+      }
+    },
+    {
       "files": ["**/*.test.ts", "**/*.test.tsx"],
       "rules": {
         "no-restricted-imports": [

@@ -6,8 +6,11 @@ import {
   commandReviewRows,
   commandReviewText,
   commandValueText,
+  homeWords,
   outsideName,
   outsideProse,
+  quotedName,
+  quotedNames,
 } from "./command-review.js";
 import { everyFieldCommand } from "./command-samples.test-support.js";
 
@@ -105,17 +108,45 @@ describe("the proposed command as the person reviews it", () => {
     expect(outsideProse("Fine\u202etxt.exe\nsecond line")).toBe("Finetxt.exe\nsecond line");
   });
 
+  it("keeps a name that reads right to left from moving the words around it", () => {
+    const name = "יומן 2";
+    expect(quotedName("Calendar")).toBe("“Calendar”");
+    expect(quotedName(name)).toBe(`“\u2068${name}\u2069”`);
+    const line = `Let ${quotedName(name)} use “Mac”`;
+    // The Home's own isolates reach the card, and nothing else that is unseen.
+    expect(homeWords(line)).toBe(line);
+    expect(homeWords("One\u202e\n two\u200b")).toBe("One two");
+    expect(outsideProse(line)).not.toMatch(/[\u2068\u2069]/u);
+    expect(quotedNames(["Helper", "Claude", "Helper"], "agents")).toEqual([
+      "2 agents called “Helper”",
+      "“Claude”",
+    ]);
+  });
+
   it("puts what the Home knows beside a value, and nothing beside a value not proposed", () => {
     const rows = commandReviewRows({ type: "connection.update", label: "New" }, [
       { path: "/label", current: '"Old"' },
+      { path: "/id", name: "“Agent”", since: { did: "added", at: "2026-12-23T15:29:00.000Z" } },
       { path: "/grant", current: 'Reach: "everything"' },
     ]);
     expect(rows).toEqual([
-      { path: "/label", depth: 0, label: "Name", value: '"New"', name: null, current: '"Old"' },
+      {
+        path: "/label",
+        depth: 0,
+        label: "Name",
+        value: '"New"',
+        name: null,
+        since: null,
+        current: '"Old"',
+      },
     ]);
     expect(commandReviewText({ scope: "selected", tasks: true })).toBe(
       'Reach: "selected"\nTasks: true',
     );
+    // Only what words don't say already, and nothing at all where they say it whole.
+    const now = { scope: "selected", tasks: true };
+    expect(commandReviewText(now, ["/scope"])).toBe("Tasks: true");
+    expect(commandReviewText(now, ["/scope", "/tasks"])).toBe("");
   });
 });
 

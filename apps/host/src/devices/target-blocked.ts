@@ -2,7 +2,6 @@ import { normalizeToolError } from "@opensteer/agent-tools";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
 import { deviceCapabilityName } from "./device-capabilities.js";
 import { devicePermissionFeature, type Blocked, type MacPermission } from "@opensteer/core";
-import type { IntegrationReadiness } from "@opensteer/integration-core";
 
 /**
  * The sentence a connected agent reads for a device's refusal, or null where it reads the same as
@@ -76,8 +75,6 @@ export const permissionRequiredCode = "permission_required";
 export function permissionBlocked(input: {
   readonly permission: MacPermission;
   readonly device: string;
-  /** The tool whose call asks. A script's own calls never do. */
-  readonly tool: "computer_use" | "plugin_call";
   /** The device's page, for an agent in another app. */
   readonly link?: string | undefined;
 }): Blocked {
@@ -86,12 +83,30 @@ export function permissionBlocked(input: {
     message: `${devicePermissionFeature(input.permission)} is off on ${input.device}.`,
     next: input.link
       ? `Tell the person to turn it on at ${input.link}, then try again.`
-      : `Use ${input.tool}. Opensteer asks the person to turn it on, then the call runs.`,
+      : "Use computer_use. Opensteer asks the person to turn it on, then the call runs.",
+  };
+}
+
+/** One of an iPhone's own features that iOS keeps off, to an agent with no task to ask in. */
+export function featureOff(input: { readonly feature: string; readonly device: string }): Blocked {
+  return {
+    code: permissionRequiredCode,
+    message: `${input.feature} is off on ${input.device}.`,
+    next: `Tell the person to turn it on in Opensteer on ${input.device}, then try again.`,
+  };
+}
+
+/** An iPhone's own features work while Opensteer is open on it: closed, behind another app or off, it is only gone. */
+export function iphoneUnreachable(name: string): Blocked {
+  return {
+    code: "computer_offline",
+    message: `${name} is not reachable. It works while Opensteer is open on it.`,
+    next: `Ask the person to open Opensteer on ${name}, then try again. Other work can continue.`,
   };
 }
 
 /**
- * A data app the person approved that its device cannot serve now (Opensteer there needing an
+ * An app or feature agents may use that its device cannot serve now (Opensteer there needing an
  * update, a helper not running): the device's own reason, as the person's device page and an
  * agent's device state say it, and that the next move is the person's, on that device.
  */
@@ -105,85 +120,4 @@ export function deviceAppUnavailable(input: {
     message: input.detail.slice(0, 2000),
     next: `The person finishes this on ${input.device}. Tell them what the message says, and continue without ${input.app} on ${input.device} until then.`,
   };
-}
-
-export function deviceAppBlocked(
-  readiness: IntegrationReadiness | undefined,
-  input: {
-    name: string;
-    /** The app's own title and its device's name, for the person's move on that device. */
-    app: string;
-    device: string;
-    dataApp: string;
-    computerId: string;
-    readOnlyGrant: boolean;
-    link?: string | undefined;
-  },
-): Blocked | undefined {
-  if (readiness?.permission)
-    return permissionBlocked({
-      permission: readiness.permission,
-      device: input.device,
-      tool: "plugin_call",
-      link: input.link,
-    });
-  if (readiness?.code === "INTEGRATION_UNAVAILABLE" && readiness.detail)
-    return deviceAppUnavailable({ detail: readiness.detail, app: input.app, device: input.device });
-  const blocked = localTargetBlocked(readiness, input.name, {
-    dataApp: input.dataApp,
-    computerId: input.computerId,
-  });
-  // The person approved this data app for reading only: that is the true reason, whoever asks,
-  // before the task's own read-only mode.
-  if (
-    (blocked?.code === "access_required" || blocked?.code === "read_only_task") &&
-    input.readOnlyGrant
-  )
-    return {
-      code: "access_denied",
-      message: `${input.name} allows reading only.`,
-      next: "Use its read operations. The person can allow changes in the device's settings in Opensteer.",
-    };
-  return blocked;
-}
-
-export function localTargetBlocked(
-  readiness: IntegrationReadiness | undefined,
-  name: string,
-  target: { dataApp: string; computerId?: string } | { server: string } = { server: name },
-): Blocked | undefined {
-  if (!readiness || readiness.code === "READY") return undefined;
-  if (readiness.code === "ACCESS_GRANT_REQUIRED" && readiness.requiredAccess === null)
-    throw new Error("Access-grant readiness must name its required access");
-  const ownerAction = (access: string) =>
-    "dataApp" in target
-      ? "Ask the person to manage this data app in the device's settings in Opensteer."
-      : `Ask the person to allow ${access} access to this server in Plugins in Opensteer.`;
-  switch (readiness.code) {
-    case "READ_ONLY_TASK":
-      return {
-        code: "read_only_task",
-        message: "This task runs read-only.",
-        next: "Use read operations. The person can change this task's access mode to allow changes; another app or server grant cannot raise this task's ceiling.",
-      };
-    case "ACCESS_GRANT_REQUIRED":
-      return {
-        code: "access_required",
-        message: `${name} requires an access grant.`,
-        next: ownerAction(readiness.requiredAccess ?? "read-write"),
-      };
-    case "USER_AUTHORIZATION_REQUIRED":
-    case "REAUTHORIZATION_REQUIRED":
-      return {
-        code: "setup_required",
-        message: `${name} needs the person's setup or approval.`,
-        next: ownerAction("read-write"),
-      };
-    case "INTEGRATION_UNAVAILABLE":
-      return {
-        code: "unavailable",
-        message: `${name} is unavailable${readiness.detail ? `: ${readiness.detail.slice(0, 240).replace(/[.!?]+$/, "")}` : ""}.`,
-        next: "Continue without it and tell the person what the message says.",
-      };
-  }
 }

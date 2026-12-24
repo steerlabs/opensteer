@@ -148,6 +148,8 @@ export type PersonalCommitReaction =
   | { readonly type: "runnerRevoked"; readonly runnerId: RunnerId }
   /** A plugin's own connection was replaced or ended: its owner's connections changed. */
   | { readonly type: "pluginBindingChanged"; readonly ownerUserId: UserId }
+  /** A connected agent was made, or what it may use was edited. */
+  | { readonly type: "agentGrantChanged" }
   /** A plugin's active page declaration settled: its record and served page changed. */
   | { readonly type: "pluginPageChanged"; readonly ownerUserId: UserId; readonly pluginId: string }
   | {

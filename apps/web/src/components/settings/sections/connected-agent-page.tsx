@@ -1,11 +1,9 @@
 import { AgentRules } from "../../access/agent.js";
-import { useSearchParams } from "react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   grantDevices,
   agentBrowserOptions,
-  agentHomeName,
   agentWords,
   agentSentence,
   chatFacts,
@@ -20,43 +18,49 @@ import {
   connectionsRead,
   connectedAgentDetail,
   chatScreenHost,
-  createDedicatedProfile,
+  makeDraftProfile,
   chatDraftRefusal,
   draftFromGrant,
-  connectionAccessLabel,
   grantFromDraft,
-  grantSummary,
   sameGrant,
+  shownDraft,
   type AgentGrantDraft,
   type ConnectedAgentStatus,
+  type ConnectionModeDescription,
   type HostClient,
 } from "@opensteer/client/host";
 import type { AgentConnection } from "@opensteer/protocol";
 import { useConnectedAgents, useLiveTasks } from "@opensteer/client/react";
-import { type ChatGrantShape, type ThreadAccessMode } from "@opensteer/core";
+import { AgentGrantSchema, type ChatGrantShape, type ThreadAccessMode } from "@opensteer/core";
 import { useShell } from "../../app-shell.js";
 import { Dialog } from "../../dialog.js";
 import { ReadGate } from "../../read-gate.js";
 import { Icon } from "../../icon.js";
-import { AgentGrantEditor, ConnectionModeChoices } from "../agent-grant-editor.js";
 import { AgentMark } from "../agent-mark.js";
 import { AgentWhoLine, AgentWithdrawnNotice } from "../agent-who.js";
 import { ChatFactsSection } from "./chat-facts.js";
 import { agentViewPath } from "../../workspace/navigation.js";
 import { useOptionalWorkspace } from "../../workspace/workspace-context.js";
+import { restoreFocus } from "../../restore-focus.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { SentenceText } from "../../../ui/address-text.js";
 import { InlineFailure, Notice } from "../../notice.js";
 
-interface Edit {
+/** What the person chose last, shown while it is saved. */
+interface Preview {
   readonly revision: number;
   readonly draft: AgentGrantDraft;
   readonly mode: ThreadAccessMode;
 }
 
+function sentenceOrWords(description: ConnectionModeDescription): ReactNode {
+  return typeof description === "string" ? description : <SentenceText parts={description} />;
+}
+
 /**
  * One connected agent: where it stands, what it can use and how freely, what it did,
- * who it says it is beside what the Home proved, and Disconnect.
+ * who it says it is beside what the Home proved, and Disconnect. Each change saves as it is made,
+ * against the revision it was made on.
  */
 export function ConnectedAgentPage({
   client,
@@ -66,7 +70,6 @@ export function ConnectedAgentPage({
   readonly connectionId: string;
 }) {
   const shell = useShell();
-  const [search] = useSearchParams();
   const workspace = useOptionalWorkspace();
   const navigate = useNavigate();
   const agents = useConnectedAgents(client);
@@ -82,14 +85,14 @@ export function ConnectedAgentPage({
   useEffect(() => {
     if (chatTasks.behind !== null) void refreshAgents?.();
   }, [chatTasks.behind, refreshAgents]);
-  const [edit, setEdit] = useState<Edit | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  /** The person's last choice, which keeps a list they emptied open (`shownDraft`). */
+  const [last, setLast] = useState<AgentGrantDraft | null>(null);
   const [confirming, setConfirming] = useState<"disconnect" | "narrow" | null>(null);
-  const [saved, setSaved] = useState(false);
-  const [profileError, setProfileError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  // What it can use and how freely read as one line each until the person asks to change them.
-  const [rulesReady, setRulesReady] = useState(false);
-  const [editingAccess, setEditingAccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  /** One change at a time, also for a second press before the first one shows. */
+  const saving = useRef(false);
+  const status = useRef<HTMLDivElement>(null);
   const back = (
     <Link className="settings-link connected-agent__back" to="..">
       <Icon name="chevron-left" />
@@ -130,10 +133,7 @@ export function ConnectedAgentPage({
     );
   }
   const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
-  const detail = connectedAgentDetail(connection, names, {
-    revoked: agents.revoked,
-    grantsAvailable: agents.grantsAvailable,
-  });
+  const detail = connectedAgentDetail(connection, names, { revoked: agents.revoked });
   const who = detail.row.identity.who;
   // A withdrawn verification offers Disconnect once, in its own notice.
   const withdrawn = detail.row.phase === "active" && who.withdrawnSince !== null;
@@ -141,66 +141,60 @@ export function ConnectedAgentPage({
   // A chat is a connected agent with two facts of its own: where it listens, who may speak.
   const chat = chatFacts(connection, detail.row.phase);
   // What a chat's grant may hold, as the Home says; the editor offers only that.
-  const rules = client.accessRulesAvailable?.() && !connection.bridge;
   const chatShape = connection.bridge?.grantShape as ChatGrantShape | undefined;
   const connected = connectedAgentConnected(detail.row.phase);
-  // An edit belongs to the revision it was made against; a newer one shows what is set now.
-  const current = edit && edit.revision === detail.revision ? edit : null;
-  const draft = current?.draft ?? draftFromGrant(detail.grant, chatShape);
-  const mode = current?.mode ?? detail.accessMode;
-  const dirty =
-    current !== null &&
-    (current.mode !== detail.accessMode ||
-      current.draft.newProfile !== null ||
-      !sameGrant(grantFromDraft(current.draft), detail.grant));
+  const held = shownDraft(last, detail.grant, chatShape);
+  const shown =
+    preview?.revision === detail.revision ? preview : { draft: held, mode: detail.accessMode };
   const pending = agents.pending === connection.id ? agents.pendingAction : null;
-  const busy = pending !== null || creating;
+  const busy = pending !== null || preview !== null;
   const browser = agentBrowserOptions(snapshot);
-  const change = (next: Partial<Omit<Edit, "revision">>) => {
-    setSaved(false);
-    setEdit({ revision: detail.revision, draft: next.draft ?? draft, mode: next.mode ?? mode });
-  };
-  const save = async () => {
-    if (!current || !agents.update) return;
-    let draftToSave = current.draft;
-    let created: string | undefined;
+  const save = async (next: Partial<Omit<Preview, "revision">>) => {
+    if (!agents.update || busy || saving.current) return;
+    const mode = next.mode ?? detail.accessMode;
+    let draft = next.draft ?? held;
     // Nothing is created for a grant the Home would refuse: asked of the Home's own rule first.
-    const refusal = chatShape ? chatDraftRefusal(chatShape, draftToSave) : null;
-    if (refusal) {
-      setProfileError(refusal.message);
+    const refusal = chatShape ? chatDraftRefusal(chatShape, draft) : null;
+    const invalid = !AgentGrantSchema.safeParse(grantFromDraft(draft)).success;
+    if (refusal || invalid) {
+      setSaveError(refusal?.message ?? agentWords("agent.tooLarge"));
       return;
     }
-    if (draftToSave.scope === "selected" && draftToSave.newProfile) {
-      setCreating(true);
-      setProfileError(null);
+    setSaveError(null);
+    saving.current = true;
+    const show = (shown: AgentGrantDraft) =>
+      setPreview({ revision: detail.revision, draft: shown, mode });
+    show(draft);
+    try {
+      const making = draft.scope === "selected" && draft.newProfile !== null;
       try {
-        created = await createDedicatedProfile(chatHost, {
-          name: agent,
-          homeRunnerId: draftToSave.newProfile.homeRunnerId,
-        });
+        draft = await makeDraftProfile(chatHost, agent, draft);
       } catch {
-        setProfileError(agentWords("consent.error.newProfile"));
+        setSaveError(agentWords("consent.error.newProfile"));
         return;
-      } finally {
-        setCreating(false);
       }
-      draftToSave = { ...draftToSave, newProfile: null };
+      setLast(draft);
+      show(draft);
+      const grant = grantFromDraft(draft);
+      const changes = {
+        ...(sameGrant(grant, detail.grant) ? {} : { grant }),
+        ...(mode === detail.accessMode ? {} : { accessMode: mode }),
+      };
+      if (!Object.keys(changes).length) return;
+      const result = await agents.update(connection.id, {
+        expectedRevision: detail.revision,
+        ...changes,
+      });
+      if (making && result.kind !== "saved") setSaveError(agentWords("agent.profileKept"));
+    } finally {
+      saving.current = false;
+      setPreview(null);
     }
-    const grant = grantFromDraft(draftToSave, created);
-    const result = await agents.update(connection.id, {
-      expectedRevision: detail.revision,
-      ...(sameGrant(grant, detail.grant) ? {} : { grant }),
-      ...(current.mode === detail.accessMode ? {} : { accessMode: current.mode }),
-    });
-    if (result.kind === "saved") {
-      setEdit(null);
-      setSaved(true);
-      setEditingAccess(false);
-    } else if (result.kind === "conflict" || result.kind === "gone") setEdit(null);
   };
-  const requestSave = () => {
-    if (detail.grant.scope === "everything" && draft.scope === "selected") setConfirming("narrow");
-    else void save();
+  // Taking most of what it may use away at once is asked first.
+  const changeAccess = (draft: AgentGrantDraft) => {
+    if (held.scope === "everything" && draft.scope === "selected") setConfirming("narrow");
+    else void save({ draft });
   };
   return (
     <>
@@ -226,7 +220,9 @@ export function ConnectedAgentPage({
           onDisconnect={withdrawn && !busy ? () => setConfirming("disconnect") : null}
           who={who}
         />
-        {showConnectedAgentStatus(detail.row) ? <StatusNotice status={detail.status} /> : null}
+        {showConnectedAgentStatus(detail.row) ? (
+          <StatusNotice notice={status} status={detail.status} />
+        ) : null}
         {detail.uncertain ? (
           <Notice live>
             <span>
@@ -242,9 +238,6 @@ export function ConnectedAgentPage({
         ) : null}
         {agents.conflict === connection.id ? (
           <Notice live>{agentWords("agent.conflict")}</Notice>
-        ) : null}
-        {detail.legacy && detail.row.phase === "active" ? (
-          <Notice live>{agentWords("agent.legacy")}</Notice>
         ) : null}
         {chat ? (
           <ChatFactsSection
@@ -277,109 +270,27 @@ export function ConnectedAgentPage({
             />
           </SettingsGroup>
         )}
-        {detail.editable && !rules && !(editingAccess || dirty || profileError !== null) ? (
-          <SettingsGroup heading={null} headingId="connected-agent-access">
-            <SettingsRow
-              title={agentWords("agent.canUse.title")}
-              detail={grantSummary(detail.grant, names)}
-              action={
-                <button
-                  aria-label={`${agentWords("agent.access.edit")} ${agentWords("agent.canUse.title")}`}
-                  className="btn btn--small"
-                  disabled={busy}
-                  onClick={() => setEditingAccess(true)}
-                  type="button"
-                >
-                  {agentWords("agent.access.edit")}
-                </button>
-              }
-            />
-            <SettingsRow
-              title={agentWords("agent.access.safety")}
-              detail={connectionAccessLabel(detail.accessMode)}
-              action={
-                <button
-                  aria-label={`${agentWords("agent.access.edit")} ${agentWords("agent.access.safety")}`}
-                  className="btn btn--small"
-                  disabled={busy}
-                  onClick={() => setEditingAccess(true)}
-                  type="button"
-                >
-                  {agentWords("agent.access.edit")}
-                </button>
-              }
-            />
-          </SettingsGroup>
-        ) : null}
-        {detail.editable && saved && !(editingAccess || dirty) ? (
-          <p className="settings-footnote" role="status">
-            <SentenceText parts={agentSentence("agent.saved", { agent: { name: agent } })} />
-          </p>
-        ) : null}
-        {detail.editable && (rules || editingAccess || dirty || profileError !== null) ? (
-          <>
-            {rules ? (
-              <AgentRules
-                onReady={setRulesReady}
-                client={client}
-                draft={draft}
-                mode={mode}
-                disabled={busy}
-                browser={browser}
-                initialPlugin={search.get("plugin")}
-                onChange={(next) => change({ draft: next })}
-                onMode={(next) => change({ mode: next })}
-              />
-            ) : (
-              <>
-                <AgentGrantEditor
-                  chat={chatShape}
-                  agent={{ name: agent }}
-                  browser={browser}
-                  client={client}
-                  disabled={busy}
-                  draft={draft}
-                  home={agentHomeName(snapshot)}
-                  onChange={(next) => change({ draft: next })}
-                />
-                <ConnectionModeChoices
-                  descriptions={detail.modeDescriptions}
-                  disabled={busy}
-                  mode={mode}
-                  onChange={(next) => change({ mode: next })}
-                  options={detail.modeOptions}
-                  showSettingsNote={draft.scope === "everything"}
-                />
-              </>
-            )}
-            {!rules || dirty ? (
-              <div className="form-actions">
-                <button
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => {
-                    setEdit(null);
-                    setProfileError(null);
-                    setEditingAccess(false);
-                  }}
-                  type="button"
-                >
-                  {agentWords("common.cancel")}
-                </button>
-                <button
-                  className="btn btn--primary"
-                  disabled={busy || !dirty || (rules && !rulesReady)}
-                  onClick={requestSave}
-                  type="button"
-                >
-                  {pending === "update" || creating
-                    ? agentWords("common.saving")
-                    : agentWords("common.save")}
-                </button>
-              </div>
-            ) : null}
-            <SettingsError message={profileError} />
-          </>
+        <SettingsError message={saveError ?? agents.error} />
+        {detail.editable ? (
+          <AgentRules
+            client={client}
+            draft={shown.draft}
+            madeFor={agent}
+            mode={shown.mode}
+            disabled={busy}
+            browser={browser}
+            {...(chatShape
+              ? {
+                  chat: {
+                    shape: chatShape,
+                    modes: detail.modeOptions,
+                    modeNote: sentenceOrWords(detail.modeDescriptions[shown.mode]),
+                  },
+                }
+              : {})}
+            onChange={changeAccess}
+            onMode={(mode) => void save({ mode })}
+          />
         ) : null}
         <SettingsGroup heading={agentWords("agent.about.title")} headingId="connected-agent-about">
           {detail.about.map((row) => (
@@ -394,21 +305,26 @@ export function ConnectedAgentPage({
             />
           ))}
         </SettingsGroup>
-        <SettingsError message={agents.error} />
         <div className="connected-agent__end">
           {connected && withdrawn ? null : connected ? (
+            // Its own key: "Remove from list" takes its place, and not the keyboard that was on it.
             <button
+              key="disconnect"
+              aria-disabled={busy}
               className="btn btn--danger"
-              disabled={busy}
-              onClick={() => setConfirming("disconnect")}
+              onClick={() => {
+                if (!busy) setConfirming("disconnect");
+              }}
               type="button"
             >
               {pending === "revoke" ? (
                 agentWords("agent.disconnecting")
               ) : (
-                <SentenceText
-                  parts={agentSentence("agent.disconnect", { agent: { name: agent } })}
-                />
+                <span>
+                  <SentenceText
+                    parts={agentSentence("agent.disconnect", { agent: { name: agent } })}
+                  />
+                </span>
               )}
             </button>
           ) : detail.row.removable ? (
@@ -450,8 +366,10 @@ export function ConnectedAgentPage({
                   className="btn btn--danger"
                   onClick={() => {
                     setConfirming(null);
-                    setEdit(null);
-                    void agents.revoke?.(connection.id);
+                    // Disconnected, there is nothing left to press: what it says now goes on.
+                    void agents
+                      .revoke?.(connection.id)
+                      .then(() => restoreFocus(null, () => status.current));
                   }}
                   type="button"
                 >
@@ -484,7 +402,13 @@ export function ConnectedAgentPage({
                   className="btn btn--primary"
                   onClick={() => {
                     setConfirming(null);
-                    void save();
+                    // A chat always holds Tasks: limiting it keeps that.
+                    void save({
+                      draft: draftFromGrant(
+                        { scope: "selected", tasks: false, resources: [] },
+                        chatShape,
+                      ),
+                    });
                   }}
                   type="button"
                 >
@@ -618,29 +542,37 @@ function AgentName({
   );
 }
 
-function StatusNotice({ status }: { readonly status: ConnectedAgentStatus }) {
+function StatusNotice({
+  notice,
+  status,
+}: {
+  readonly notice: React.Ref<HTMLDivElement>;
+  readonly status: ConnectedAgentStatus;
+}) {
   return (
-    <Notice live>
-      <span aria-hidden className={`status-dot status-dot--${dotTone(status.tone)}`} />
-      <div>
-        <strong className="connected-agent__status-label">
-          {status.labelParts ? <SentenceText parts={status.labelParts} /> : status.label}
-        </strong>
-        <span className="connected-agent__status-detail">
-          {status.detailParts ? <SentenceText parts={status.detailParts} /> : status.detail}
-        </span>
-        {status.steps.length ? (
-          <ol className="connected-agent__steps">
-            {status.steps.map((step) => (
-              <li data-state={step.state} key={step.label}>
-                {step.state === "done" ? <Icon name="check" /> : <span aria-hidden />}
-                {step.label}
-              </li>
-            ))}
-          </ol>
-        ) : null}
-      </div>
-    </Notice>
+    <div ref={notice} tabIndex={-1}>
+      <Notice live>
+        <span aria-hidden className={`status-dot status-dot--${dotTone(status.tone)}`} />
+        <div>
+          <strong className="connected-agent__status-label">
+            {status.labelParts ? <SentenceText parts={status.labelParts} /> : status.label}
+          </strong>
+          <span className="connected-agent__status-detail">
+            {status.detailParts ? <SentenceText parts={status.detailParts} /> : status.detail}
+          </span>
+          {status.steps.length ? (
+            <ol className="connected-agent__steps">
+              {status.steps.map((step) => (
+                <li data-state={step.state} key={step.label}>
+                  {step.state === "done" ? <Icon name="check" /> : <span aria-hidden />}
+                  {step.label}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </div>
+      </Notice>
+    </div>
   );
 }
 

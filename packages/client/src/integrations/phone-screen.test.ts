@@ -7,16 +7,14 @@ import {
   phoneHasApp,
   phonePlatform,
   phoneRemovalCopy,
-  phoneScreenAccess,
   phoneScreenAttachedMacs,
-  phoneScreenChoices,
   phoneScreenDisconnectCopy,
   phoneScreenMacStatusLabel,
   phoneScreenMaxGeneration,
   phoneScreenRemovalCopy,
   phoneScreenStatus,
-  phoneScreenTurnOff,
   phoneScreenTurnOffCopy,
+  phoneScreenTurnsOff,
   screenControlAttached,
 } from "./phone-screen.js";
 
@@ -238,37 +236,9 @@ describe("a phone's app and screen", () => {
       },
     });
 
-  it("tells the Opensteer app from screen control an older Home lists as the phone's own", () => {
+  it("tells the Opensteer app from screen control", () => {
     expect(phoneHasApp(phone("rnr_e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7"))).toBe(true);
     expect(phoneHasApp(phone(null))).toBe(false);
-    const helper = phone(null).drivers![0]!;
-    expect(
-      phoneHasApp({
-        drivers: [{ ...helper, role: "self" }],
-        phoneDisplay: { ...phone(null).phoneDisplay!, driver: { ...helper, role: "self" } },
-      }),
-    ).toBe(false);
-  });
-
-  it("reads what agents may do with the screen from the Home's Screen entry", () => {
-    const set = (access: "read" | "read-write" | null) =>
-      mockPhone({
-        id: "rnr_e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5",
-        name: "Pixel 9",
-        platform: "android",
-        app: null,
-        screen: {
-          runnerId: "rnr_e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6",
-          runnerName: "Pixel 9",
-          access,
-        },
-      });
-    expect([set("read-write"), set("read"), set(null)].map(phoneScreenAccess)).toEqual([
-      "read-write",
-      "read",
-      null,
-    ]);
-    expect(phoneScreenAccess({ ...set("read"), phoneDisplay: null })).toBeNull();
   });
 
   it("tells an iPhone from an Android phone by its screen control, else by its app", () => {
@@ -299,7 +269,7 @@ describe("a phone's app and screen", () => {
     expect(screenControlAttached(mockIphoneScreenDevice("detached"))).toBe(false);
   });
 
-  it("turns screen control off in one command where the Home serves phones whole", () => {
+  it("turns screen control off by itself only on a phone that keeps the Opensteer app", () => {
     const app = "rnr_e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7";
     const iphone = (withApp: boolean) =>
       mockPhone({
@@ -313,23 +283,12 @@ describe("a phone's app and screen", () => {
           access: "read-write",
         },
       });
-    expect(phoneScreenTurnOff(phone(app), true)).toBe("phone");
-    expect(phoneScreenTurnOff(iphone(true), true)).toBe("phone");
-    // An older Home lets an iPhone go one Mac at a time and keeps no Android phone without its helper.
-    expect(phoneScreenTurnOff(iphone(true), false)).toBe("each-mac");
-    expect(phoneScreenTurnOff(phone(app), false)).toBeNull();
+    expect(phoneScreenTurnsOff(phone(app))).toBe(true);
+    expect(phoneScreenTurnsOff(iphone(true))).toBe(true);
     // A phone of only its screen is removed instead, and one without screen control has none.
-    expect(phoneScreenTurnOff(phone(null), true)).toBeNull();
-    expect(phoneScreenTurnOff(iphone(false), true)).toBeNull();
-    expect(phoneScreenTurnOff({ ...phone(app), phoneDisplay: null }, true)).toBeNull();
-  });
-
-  it("offers the same three screen choices everywhere", () => {
-    expect(phoneScreenChoices.map(({ value, label }) => [value, label])).toEqual([
-      ["none", "Off"],
-      ["read", "View only"],
-      ["read-write", "View and control"],
-    ]);
+    expect(phoneScreenTurnsOff(phone(null))).toBe(false);
+    expect(phoneScreenTurnsOff(iphone(false))).toBe(false);
+    expect(phoneScreenTurnsOff({ ...phone(app), phoneDisplay: null })).toBe(false);
   });
 
   it("says what turning screen control off keeps and what removing a phone stops", () => {
@@ -342,7 +301,7 @@ describe("a phone's app and screen", () => {
       label: "Remove phone",
       detail: "Signs out the Opensteer app and turns off screen control.",
       title: "Remove Pixel 9?",
-      body: "Signs the Opensteer app out on Pixel 9 and turns off screen control. Agents lose access right away, and its approvals and tab are removed.",
+      body: "Signs the Opensteer app out on Pixel 9 and turns off screen control. Agents lose access right away, and its access settings and tab are removed.",
     });
     expect(removal({ app: true, screen: false, ios: false }).detail).toBe(
       "Signs out the Opensteer app.",

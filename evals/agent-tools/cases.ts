@@ -142,7 +142,7 @@ export const BrowserFixtureSchema = z.strictObject({
   /** Where Guest pages open when no computer is named. */
   hostingComputer: z.string().default("This Mac"),
   offlineComputers: z.array(z.string()).default([]),
-  accessRequiredComputers: z.array(z.string()).default([]),
+  noAccessComputers: z.array(z.string()).default([]),
   personActiveTab: z.string().optional(),
   /** Windows computer_use could discover; tab_open binds them by windowId or bundleId. */
   windows: z

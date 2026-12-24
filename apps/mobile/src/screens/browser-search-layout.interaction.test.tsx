@@ -449,7 +449,11 @@ describe("the start page's tiles", () => {
       '[data-testid^="new-tab-tile:"]',
     );
     expect(pinned).toHaveLength(5);
-    const says = (tile: Element) => all(tile, '[data-rn="Text"]').length > 1;
+    // Its words only: an app without a picture draws its initials inside its icon.
+    const says = (tile: Element) =>
+      all(tile, '[data-rn="Text"]').filter(
+        (text) => !text.closest('[data-testid="new-tab-tile-icon"]'),
+      ).length > 1;
     const [first, second] = [pinned.slice(0, 4), pinned.slice(4)];
     // Four in the first row, none saying where; the Mac app alone in the next, saying it.
     for (const tile of first) {

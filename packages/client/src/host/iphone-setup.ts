@@ -47,13 +47,9 @@ export function createIphoneSetupPort(
         );
       } catch (error) {
         const classified = classifyClientFailure(error);
-        // Only a definite rejection may discard the pending attach. Older
-        // Homes identify this particular conflict by its message.
-        const mismatch =
-          classified.reason === "different-phone" ||
-          (error instanceof Error && error.message.startsWith("A different iPhone is connected."));
+        // Only a definite rejection may discard the pending attach.
         const reason = DesktopIphoneSetupReasonSchema.safeParse(
-          mismatch
+          classified.reason === "different-phone"
             ? isHostRefusal(error) && classified.code === "conflict"
               ? "different-phone"
               : "attach-failed"

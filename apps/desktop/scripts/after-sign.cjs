@@ -181,17 +181,7 @@ async function verifySignedDesktopContents(context) {
     identifier: "com.opensteer.dictation",
     name: "Opensteer Dictation",
   });
-  verifyGrantHelper(appPath, {
-    entitlements: [
-      "com.apple.security.automation.apple-events",
-      "com.apple.security.personal-information.addressbook",
-      "com.apple.security.personal-information.calendars",
-    ],
-    folder: "apple-data",
-    identifier: "com.opensteer.data",
-    name: "Opensteer Apple Data",
-  });
-  // Screen control takes no entitlement: the Mac's app data is another helper's.
+  // Screen control takes no entitlement: the Mac's apps are their own plugins'.
   if (Object.keys(signedEntitlements(computerUseAppPath)).length > 0) {
     throw new Error("Opensteer Computer Use must carry no entitlement.");
   }
@@ -283,14 +273,15 @@ async function verifySignedDesktopContents(context) {
     isDesktopRelease(),
     { architecture: appArchitectures },
   );
-  require("./iphone-bridge-release.cjs").verifyIphoneBridgeRelease(
-    join(appPath, "Contents", "Resources", "iphone-bridge"),
-    {
-      architecture: appArchitectures === "x86_64" ? "amd64" : appArchitectures,
-      release: isDesktopRelease(),
-      teamId: process.env.OPENSTEER_APPLE_TEAM_ID,
-    },
-  );
+  const programs = require("./mac-program-release.cjs");
+  const program = {
+    architecture: appArchitectures === "x86_64" ? "amd64" : appArchitectures,
+    release: isDesktopRelease(),
+    teamId: process.env.OPENSTEER_APPLE_TEAM_ID,
+  };
+  const sealed = join(appPath, "Contents", "Resources");
+  programs.verifyIphoneBridgeRelease(join(sealed, "iphone-bridge"), program);
+  programs.verifyPluginAppGuardRelease(join(sealed, "plugin-app-guard"), program);
   const manifestArchitecture =
     cloudflaredArchitectures === "x86_64" ? "amd64" : cloudflaredArchitectures;
   if (cloudflared.architecture !== manifestArchitecture) {

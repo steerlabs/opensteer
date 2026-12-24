@@ -234,27 +234,31 @@ final class FailureCasesTests: XCTestCase {
   // before a provider or OS prompt is reachable. Whether the caller may change
   // things is the Home's decision, so the phone has no read-only refusal.
   func testF23UnknownAppOrOperationUnsupported() {
-    XCTAssertEqual(PluginRules.validate(definitionId: "other", operation: "list", effect: .read, permission: .granted), .unsupported)
-    XCTAssertEqual(PluginRules.validate(definitionId: "apple-calendar", operation: "other", effect: .read, permission: .granted), .unsupported)
+    XCTAssertEqual(PhoneFeatures.validate(feature: "other", operation: "list", effect: .read, permission: .granted), .unsupported)
+    XCTAssertEqual(PhoneFeatures.validate(feature: "calendar", operation: "other", effect: .read, permission: .granted), .unsupported)
   }
 
   func testF25EffectMismatchUnsupported() {
-    XCTAssertEqual(PluginRules.validate(definitionId: "apple-calendar", operation: "list_calendars", effect: .write, permission: .granted), .unsupported)
-    XCTAssertEqual(PluginRules.validate(definitionId: "apple-calendar", operation: "create_event", effect: .read, permission: .granted), .unsupported)
-    XCTAssertNil(PluginRules.validate(definitionId: "apple-calendar", operation: "create_event", effect: .write, permission: .granted))
+    XCTAssertEqual(PhoneFeatures.validate(feature: "calendar", operation: "list_calendars", effect: .write, permission: .granted), .unsupported)
+    XCTAssertEqual(PhoneFeatures.validate(feature: "calendar", operation: "create_event", effect: .read, permission: .granted), .unsupported)
+    XCTAssertNil(PhoneFeatures.validate(feature: "calendar", operation: "create_event", effect: .write, permission: .granted))
   }
 
   func testF27MissingPermissionNeverPrompts() {
-    XCTAssertEqual(PluginRules.validate(definitionId: "apple-calendar", operation: "list_events", effect: .read, permission: .denied), .permissionRequired)
+    XCTAssertEqual(PhoneFeatures.validate(feature: "calendar", operation: "list_events", effect: .read, permission: .denied),
+      .permissionRequired("Calendar is off for Opensteer in Settings"))
   }
 
-  func testF28LimitedContactsIsReadyWithDetail() {
-    XCTAssertTrue(PluginRules.permissionStatus(.limited, app: "apple-contacts").ready)
-    XCTAssertTrue(PluginRules.permissionStatus(.limited, app: "apple-contacts").detail!.contains("Only the contacts chosen"))
+  func testF28LimitedContactsCanBeSearched() {
+    XCTAssertNil(PhoneFeatures.validate(feature: "contacts", operation: "search_contacts", effect: .read, permission: .limited))
   }
 
-  func testF29CalendarWriteOnlyIsNotReady() {
-    XCTAssertFalse(PluginRules.permissionStatus(.writeOnly, app: "apple-calendar").ready)
+  func testF29CalendarOpenOnlyForAddingTakesANewEventAndNothingElse() {
+    for tool in PhoneFeatures.tools(for: "calendar")! {
+      let refusal = PhoneFeatures.validate(feature: "calendar", operation: tool.name,
+        effect: tool.readOnly ? .read : .write, permission: .writeOnly)
+      XCTAssertEqual(refusal, tool.name == "create_event" ? nil : .permissionRequired("Opensteer can only add events"), tool.name)
+    }
   }
 
   func testF30ShortDeadlineDoesNotStartWrite() {
@@ -264,8 +268,8 @@ final class FailureCasesTests: XCTestCase {
   }
 
   func testF31ProviderErrorMapsWriteToUnknownReadToFailed() {
-    XCTAssertEqual(PluginRules.providerError(effect: .write).code, .outcomeUnknown)
-    XCTAssertEqual(PluginRules.providerError(effect: .read).code, .failed)
+    XCTAssertEqual(PhoneFeatures.providerError(effect: .write).code, .outcomeUnknown)
+    XCTAssertEqual(PhoneFeatures.providerError(effect: .read).code, .failed)
   }
 
   func testF32FifthInFlightRefused() {

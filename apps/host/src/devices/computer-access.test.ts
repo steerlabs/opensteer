@@ -2,39 +2,38 @@ import { DeviceIdSchema, createId, type UserId } from "@opensteer/core";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
+import { devicePolicy, thingSubject } from "../mcp/device-things.test-support.js";
 import { gatherComputerAccess } from "./computer-access.js";
 import type { DeviceService } from "./device-service.js";
 import { deviceAccessBlocked } from "./target-blocked.js";
 
 const deviceId = DeviceIdSchema.parse(createId("runner"));
 
-/** A Mac with Notes approved, whose device refuses for `reason`, as the Home reads it. */
+/** A Mac with Safari allowed, whose device refuses for `reason`, as the Home reads it. */
 function platform(reason: DeviceAccessRefusal["reason"], connection: boolean) {
   const refusal = deviceAccessBlocked(
     new DeviceAccessRefusal(reason, deviceId, "apps", "Studio Mac"),
     connection,
   );
+  const safari = thingSubject({
+    deviceId,
+    thing: { bundleId: "com.apple.Safari", displayName: "Safari", teamId: null },
+    rule: "allow",
+    policy: devicePolicy("ask", reason === "device-access-off"),
+  });
   return {
     refusal,
     platform: {
-      computerAppApprovals: {
+      appResolver: {
         computerUseInventory: async () => ({
           machines: [
             {
               name: "Studio Mac",
               ready: true,
               state: "ready",
-              appApproval: "ask",
-              accessPolicy: { apps: reason !== "device-access-off" },
+              device: safari,
               apps: [
-                {
-                  bundleId: "com.apple.Safari",
-                  teamId: null,
-                  name: "Safari",
-                  access: "read-write",
-                  status: "approved",
-                  connectionId: "con_00000000-0000-4000-8000-000000000001",
-                },
+                { id: safari.id, name: "Safari", bundleId: "com.apple.Safari", subject: safari },
               ],
               deviceId,
               definitionId: "macos-app",
@@ -44,12 +43,7 @@ function platform(reason: DeviceAccessRefusal["reason"], connection: boolean) {
         }),
         computerAppHolders: () => new Map(),
       },
-      store: {
-        requesterShown: async () => null,
-        listDeviceComputerAppSetupRequests: async () => [],
-        integrationRequests: { listPendingIntegrationAccessRequests: async () => [] },
-      },
-      listCallableTools: async () => [],
+      requesterGrant: async () => null,
       computerToolEnabled: () => true,
       computerUseVersion: () => 2,
       // The call's own check of the device: what its refusal says, in each caller's words.
@@ -58,7 +52,7 @@ function platform(reason: DeviceAccessRefusal["reason"], connection: boolean) {
   };
 }
 
-it.each(["tools", "holders"] as const)(
+it.each(["grant", "holders"] as const)(
   "drains sibling reads and preserves the first %s refusal",
   async (source) => {
     const { platform: devices } = platform("device-stopped", true);
@@ -71,21 +65,21 @@ it.each(["tools", "holders"] as const)(
       order.push("read finished");
       throw new Error("A later device read failed");
     };
-    if (source === "tools") {
-      vi.spyOn(devices.computerAppApprovals, "computerUseInventory").mockImplementation(late);
-      vi.spyOn(devices, "listCallableTools").mockRejectedValue(refusal);
+    if (source === "grant") {
+      vi.spyOn(devices.appResolver, "computerUseInventory").mockImplementation(late);
+      vi.spyOn(devices, "requesterGrant").mockRejectedValue(refusal);
     } else {
-      const approvals = devices.computerAppApprovals;
-      const inventory = await approvals.computerUseInventory(ownerUserId);
+      const resolver = devices.appResolver;
+      const inventory = await resolver.computerUseInventory(ownerUserId);
       const second = {
         ...inventory.machines[0]!,
         deviceId: DeviceIdSchema.parse(createId("runner")),
       };
-      vi.spyOn(approvals, "computerUseInventory").mockResolvedValue({
+      vi.spyOn(resolver, "computerUseInventory").mockResolvedValue({
         ...inventory,
         machines: [...inventory.machines, second],
       });
-      vi.spyOn(approvals, "computerAppHolders")
+      vi.spyOn(resolver, "computerAppHolders")
         .mockRejectedValueOnce(refusal)
         .mockImplementationOnce(late);
       vi.spyOn(devices, "computerUseVersion").mockRejectedValue(new Error("Version unavailable"));

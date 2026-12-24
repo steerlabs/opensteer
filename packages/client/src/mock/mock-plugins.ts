@@ -1,21 +1,33 @@
+import { integrationMark } from "../integrations/bundled-icons.js";
 import {
+  allTools,
   AppHostedDeploymentIdSchema,
-  DeviceIdSchema,
+  limitedTools,
   RunnerIdSchema,
+  type AccessDecision,
+  type AccessRule,
   type AppAccessView,
   type AppHostedView,
-  type RunnerId,
+  type DeviceId,
+  type MacPluginPermission,
   type ThreadId,
+  type ToolScope,
 } from "@opensteer/core";
 import {
+  accessTargetKey,
   hostApi,
   pluginDetailPageMax,
   pluginDetailPreview,
+  pluginMark,
   pluginsInstalledPageMax,
   pluginRunsMax,
   pluginScheduleApprovalsPageMax,
   rpcSuccess,
+  type AccessChange,
+  type AccessPluginSourceView,
+  type AccessPluginView,
   type ConnectedAccountView,
+  type DeviceChoice,
   type HostApiCommand,
   type HostApiCommandOutput,
   type HostApiHandlers,
@@ -27,18 +39,19 @@ import {
   type PluginCommandResult,
   type PluginConsentView,
   type PluginEngineStateView,
-  type PluginLocalToolSummaryView,
-  type PluginLocalToolView,
+  type PluginInstallationView,
+  type PluginOriginView,
   type PluginRequirementTarget,
   type PluginScheduledRunView,
   type PluginSignInView,
   type PluginServerSecretView,
-  type PluginServerSummaryView,
+  type PluginServerView,
   type PluginSummaryView,
   type PluginWebhookSetupView,
   type PluginWorkflowRunView,
   type PluginsInstalledFilter,
 } from "@opensteer/protocol";
+import type { ChannelComputer } from "@opensteer/channel-core";
 import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-core";
 import { prepareAppHtml } from "@opensteer/shared/appFrame";
 import { MockElsewhere, mockElsewherePlugin, mockElsewherePluginId } from "./mock-phone-layout.js";
@@ -50,8 +63,8 @@ import {
   type HomeSuggestion,
 } from "../host/home-suggestions.js";
 import type { MockHostClientOptions } from "./mock-host-client.js";
-import { mockNotesServer } from "./mock-integration-fixtures.js";
-import { mockIphoneRunnerId } from "./mock-places.js";
+import { pluginSourceTarget, underWholePlugin } from "../access/plugins.js";
+import { mockMacBookDeviceId, mockMainDeviceId } from "./mock-device-ids.js";
 import {
   mockConnectPlugins,
   mockSignInOf,
@@ -61,6 +74,7 @@ import {
 import { MockProgrammableApps } from "./mock-programmable-apps.js";
 import type { PluginOAuthMethods, PluginOAuthStatus } from "../plugins/sign-in.js";
 import { pluginWorkflowRunLive } from "../plugins/runs.js";
+import { pluginPermissionsOff } from "../plugins/view.js";
 import { mockPluginScenarios, type MockPluginScenario } from "./scenes.js";
 
 export type MockSignInCommand = Extract<
@@ -90,31 +104,7 @@ const digest = (seed: string) =>
   ).join("");
 
 const catalogCategories = [
-  [
-    "Engineering",
-    [
-      "Linear",
-      "GitHub",
-      "GitLab",
-      "Sentry",
-      "Vercel",
-      "Netlify",
-      "Render",
-      "Fly",
-      "Railway",
-      "Datadog",
-      "PagerDuty",
-      "CircleCI",
-      "Buildkite",
-      "Postman",
-      "Supabase",
-      "Neon",
-      "PlanetScale",
-      "Cloudflare",
-      "Fastly",
-      "Docker Hub",
-    ],
-  ],
+  ["Engineering", ["Linear", "GitHub", "GitLab", "Sentry", "Vercel", "Supabase", "Cloudflare"]],
   [
     "Productivity",
     [
@@ -291,16 +281,113 @@ function mockIconRef(name: string): string {
   return ref;
 }
 
+/** One with a mark the app draws itself needs no image. */
+const mockIconFor = (id: string, name: string) => (integrationMark(id) ? null : mockIconRef(name));
+
+/** Plugins of our own, as the catalog lists them (`plugins/<name>/package.json`). */
+const ownPlugins = [
+  ["google-calendar", "Find and manage events using the official Google Calendar MCP server."],
+  ["google-docs", "Read and update Google Docs by document ID."],
+  [
+    "google-drive-read",
+    "Read files and shared drives through the official Google Drive MCP server.",
+  ],
+  ["google-sheets", "Read and update Google Sheets by spreadsheet ID."],
+  ["google-slides", "Read and update Google Slides by presentation ID."],
+  ["google-tasks", "List and manage Google Tasks."],
+  ["gmail-inbox", "Read, organize, and send Gmail using the official Gmail MCP server."],
+  [
+    "google-photos-picker",
+    "Create a Google Photos Picker session and list the photos and videos the user selects.",
+  ],
+  ["dropbox-files", "Find existing Dropbox files and read selected text files."],
+  ["zoom-meetings", "List, schedule, and update your Zoom meetings."],
+] as const;
+
+/** The Mac apps in the catalog: what each asks macOS for, and its tools as its document lists them. */
+const macPlugins: Readonly<
+  Record<
+    string,
+    {
+      readonly name: string;
+      readonly description: string;
+      readonly permissions: readonly MacPluginPermission[];
+      readonly read: readonly string[];
+      readonly write: readonly string[];
+    }
+  >
+> = {
+  "apple-messages": {
+    name: "Messages",
+    description: "Search and read your messages, and send them as you.",
+    permissions: ["full-disk-access", "contacts", "automation"],
+    read: ["Search messages", "Export attachments"],
+    write: ["Send message"],
+  },
+  "apple-calendar": {
+    name: "Calendar",
+    description: "Read your calendars, and add, change or delete events.",
+    permissions: ["calendars"],
+    read: ["List calendars", "List events"],
+    write: ["Create event", "Update event", "Delete event"],
+  },
+  "apple-contacts": {
+    name: "Contacts",
+    description: "Find people and how to reach them.",
+    permissions: ["contacts"],
+    read: ["Search contacts"],
+    write: [],
+  },
+  "apple-reminders": {
+    name: "Reminders",
+    description: "Read your lists, and add, change or finish reminders.",
+    permissions: ["reminders"],
+    read: ["List reminders"],
+    write: ["Create reminder", "Update reminder", "Delete reminder"],
+  },
+};
+const toolName = (title: string) => title.toLowerCase().replaceAll(" ", "_");
+
 function buildCatalog(): PluginCatalogEntryView[] {
-  const entries: PluginCatalogEntryView[] = [];
-  for (const [, names] of catalogCategories)
-    for (const name of names)
+  const entries: PluginCatalogEntryView[] = Object.entries(macPlugins).map(([id, app]) => ({
+    id,
+    name: app.name,
+    description: app.description,
+    iconRef: mockIconFor(id, app.name),
+    auth: [],
+    runsOn: {
+      platforms: ["macos"],
+      minimumOS: "15.0",
+      permissions: [...app.permissions],
+      downloadBytes: 11_800_000,
+    },
+    pluginId: null,
+  }));
+  for (const [id, description] of ownPlugins) {
+    const name = id
+      .split("-")
+      .map((word) => word.replace(/^./u, (first) => first.toUpperCase()))
+      .join(" ");
+    entries.push({
+      id,
+      name,
+      description,
+      iconRef: mockIconFor(id, name),
+      runsOn: null,
+      pluginId: null,
+      auth: [{ method: "oauth", kind: "oauth2", label: "Sign in" }],
+    });
+  }
+  for (const [category, names] of catalogCategories)
+    for (const name of names) {
+      const id = name.toLowerCase().replace(/[^a-z0-9]+/gu, "-");
       entries.push({
-        id: name.toLowerCase().replace(/[^a-z0-9]+/gu, "-"),
+        id,
         name,
-        description: `${name} for your agents: read and change what's in your ${name} account.`,
-        icon: null,
-        iconRef: mockIconRef(name),
+        description: `${category} tools for ${name}.`,
+        iconRef: mockIconFor(id, name),
+        runsOn: null,
+        pluginId: null,
         auth: [
           { method: "apiKey", kind: "secrets", label: "API key" },
           ...(name.length % 3 === 0
@@ -308,15 +395,19 @@ function buildCatalog(): PluginCatalogEntryView[] {
             : [{ method: "oauth", kind: "oauth2" as const, label: "Sign in" }]),
         ],
       });
+    }
   // Long-tail wrappers so paging reaches a few hundred entries.
   for (let index = 0; index < 160; index += 1) {
-    const base = catalogCategories[index % catalogCategories.length]![1][index % 20]!;
+    const names = catalogCategories[index % catalogCategories.length]![1];
+    const base = names[index % names.length]!;
     const verb = verbs[index % verbs.length]!;
     entries.push({
       id: `${base.toLowerCase().replace(/[^a-z0-9]+/gu, "-")}-${verb.toLowerCase()}-${index}`,
       name: `${base} ${verb} ${Math.floor(index / 35) + 1}`,
       description: `A focused ${verb.toLowerCase()} toolkit for ${base}.`,
-      icon: null,
+      iconRef: null,
+      runsOn: null,
+      pluginId: null,
       auth: [{ method: "apiKey", kind: "secrets", label: "API key" }],
     });
   }
@@ -332,18 +423,21 @@ export interface MockRequirement {
   readonly credential: "sealed" | "value";
   readonly cardinality: "one" | "many";
 }
+/** A plugin on one computer. The Home adds the computer's name and whether it is there now. */
+type MockInstallation = Pick<
+  PluginInstallationView,
+  "deviceId" | "state" | "desiredState" | "lastError"
+> &
+  Partial<Pick<PluginInstallationView, "permissions" | "channel" | "version" | "refusal">>;
 interface MockPluginServer {
-  installations?: NonNullable<PluginServerSummaryView["installations"]>;
-  computerId: RunnerId | null;
-  kind: "start" | "launch" | "attach";
-  state: NonNullable<PluginServerSummaryView["installations"]>[number]["state"];
-  desiredState: "running" | "stopped";
-  lastError: string | null;
+  kind: PluginServerView["kind"];
+  app?: PluginServerView["app"];
+  platforms?: PluginServerView["platforms"];
+  installations: MockInstallation[];
   secrets: PluginServerSecretView[];
   secretsByDevice?: Record<string, PluginServerSecretView[]>;
 }
 type MockPluginReadKey =
-  | "devices.data-tools.get"
   | "plugins.call"
   | "plugins.page.view"
   | "plugins.installed.list"
@@ -351,7 +445,6 @@ type MockPluginReadKey =
   | "plugins.hosted.logs"
   | "plugins.server.secrets.list"
   | "plugins.get"
-  | "plugins.tools.list"
   | "plugins.skills.list"
   | "plugins.versions.list"
   | "plugins.catalog.list"
@@ -366,14 +459,22 @@ type MockPluginReadKey =
 export interface MockPlugin {
   id: string;
   name: string;
-  author: "catalog" | "agent";
-  access: "all" | "off";
-  accountAccess?: import("@opensteer/core").PluginAccountAccess | undefined;
+  description?: string;
+  origin: PluginOriginView;
+  /** Null for a plugin the catalog does not update. */
+  update?: PluginSummaryView["update"];
   activeVersion: string | null;
-  versions: { id: string; createdAt: string; author: "catalog" | "agent" }[];
+  /** `asks` counts how often what it asks of its account changed up to that version. */
+  versions: { id: string; createdAt: string; author: "catalog" | "agent"; asks?: number }[];
+  /** What agents may do with it, everywhere it has no rule of its own. */
+  rule?: AccessRule;
+  /** The rules of the places it works, by `accessTargetKey`. */
+  rules?: Record<string, { own: AccessDecision | null; tools: ToolScope }>;
+  /** What `access.set` checks a change of it against. */
+  revision?: number;
   requirements: MockRequirement[];
-  /** account ids by requirement name; a `stale` link was reviewed against an older declaration. */
-  links: { requirement: string; account: string; stale?: boolean }[];
+  /** Account ids by requirement name, each agreed to for what a version asked (`asks`). */
+  links: { requirement: string; account: string; asks?: number }[];
   tools: { name: string; description: string; readOnly: boolean }[];
   skills: { name: string; description: string }[];
   schedules: InstalledPluginView["schedules"];
@@ -391,9 +492,107 @@ export interface MockPlugin {
   apiKeyOnly?: true;
 }
 
+/** A plugin with one version an agent wrote and nothing else, but for what `fields` says. */
+export function mockPlugin(
+  fields: Partial<MockPlugin> & Pick<MockPlugin, "id" | "name">,
+): MockPlugin {
+  const version = `ver_${fields.id.replace(/^(plg|app)_/u, "")}_1`;
+  return {
+    origin: { kind: "agent" },
+    activeVersion: version,
+    versions: [{ id: version, createdAt: "2026-11-01T08:00:00.000Z", author: "agent" }],
+    requirements: [],
+    links: [],
+    tools: [],
+    skills: [],
+    schedules: [],
+    workflows: [],
+    webhooks: [],
+    hasPage: false,
+    ...fields,
+  };
+}
+
+/** Whether it can be on several computers at once, as the Home decides it. */
+function onManyComputers({ sandbox, server }: Pick<MockPlugin, "sandbox" | "server">): boolean {
+  return sandbox === false && server?.kind !== "start";
+}
+
+/** A Mac app from the catalog on some Macs, as the Home installs it. */
+export function mockMacPlugin(
+  catalogId: string,
+  installations: readonly MockInstallation[],
+): MockPlugin {
+  const app = macPlugins[catalogId]!;
+  const version = `ver_${catalogId}_1`;
+  return mockPlugin({
+    id: `plg_${catalogId.replaceAll("-", "_")}`,
+    name: app.name,
+    description: app.description,
+    origin: { kind: "catalog", catalogId },
+    update: "current",
+    activeVersion: version,
+    versions: [{ id: version, createdAt: "2026-11-14T08:00:00.000Z", author: "catalog" }],
+    tools: [...app.read, ...app.write].map((title) => ({
+      name: toolName(title),
+      description: `${title}.`,
+      readOnly: app.read.includes(title),
+    })),
+    sandbox: false,
+    server: {
+      kind: "app",
+      app: {
+        bundleId: `com.opensteer.plugin.${catalogId}`,
+        name: `Opensteer ${app.name}`,
+      },
+      platforms: ["macos"],
+      installations: [...installations],
+      secrets: [],
+    },
+  });
+}
+
+/** A Mac app on one Mac, with what macOS said of each permission it asks for. */
+function onMac(
+  catalogId: string,
+  deviceId: DeviceId,
+  state: PluginInstallationView["permissions"][number]["state"],
+  channel: string | null = null,
+): MockInstallation {
+  return {
+    deviceId,
+    state: "running",
+    desiredState: "running",
+    lastError: null,
+    permissions: macPlugins[catalogId]!.permissions.map((permission) => ({ permission, state })),
+    channel,
+  };
+}
+
+const withPermissions = (
+  row: MockInstallation,
+  state: PluginInstallationView["permissions"][number]["state"],
+): MockInstallation => ({
+  ...row,
+  permissions: (row.permissions ?? []).map((entry) => ({ ...entry, state })),
+});
+
+/** The version it was last put on, by its number; 0 while none has built. */
+const chosenVersionOf = ({ activeVersion, versions }: MockPlugin) =>
+  [...newestFirst(versions)].reverse().findIndex(({ id }) => id === activeVersion) + 1;
+
+/** What the version in use asks for, as the count of its changes. */
+const asksOf = ({ activeVersion, versions }: MockPlugin) =>
+  versions.find(({ id }) => id === activeVersion)?.asks ?? 0;
+/** Whether an account was linked to a version that asked for something else. */
+const isStale = (plugin: MockPlugin, link: MockPlugin["links"][number]) =>
+  (link.asks ?? 0) !== asksOf(plugin);
+
 function consentOf(plugin: MockPlugin, requirement: MockRequirement): PluginConsentView {
   return {
-    digest: digest(`${plugin.id}:${requirement.name}:${requirement.sites.join(",")}`),
+    digest: digest(
+      `${plugin.id}:${requirement.name}:${requirement.sites.join(",")}:${asksOf(plugin)}`,
+    ),
     sites: [...requirement.sites],
     credential: requirement.credential,
   };
@@ -420,22 +619,11 @@ const linearTools = [
 function manyPlugins(): MockPlugin[] {
   return Array.from({ length: 120 }, (_, index) => {
     const n = String(index + 1).padStart(3, "0");
-    return {
+    return mockPlugin({
       id: `plg_helper_${n}`,
       name: `Helper ${n}`,
-      author: "agent",
-      access: "all",
-      activeVersion: `ver_helper_${n}`,
-      versions: [{ id: `ver_helper_${n}`, createdAt: "2026-11-01T08:00:00.000Z", author: "agent" }],
-      requirements: [],
-      links: [],
       tools: [{ name: "run", description: "Run the helper.", readOnly: false }],
-      skills: [],
-      schedules: [],
-      workflows: [],
-      webhooks: [],
-      hasPage: false,
-    };
+    });
   });
 }
 
@@ -461,6 +649,9 @@ const newestFirst = <T extends { readonly createdAt: string | null; readonly id:
     (a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? "") || b.id.localeCompare(a.id),
   );
 
+/** A program an agent wrote, which runs on the main computer. */
+export const mockNotesPluginId = "plg_notes_search";
+
 function seedPlugins(): MockPlugin[] {
   const linearReq: MockRequirement = {
     name: "linear",
@@ -475,8 +666,9 @@ function seedPlugins(): MockPlugin[] {
     {
       id: "plg_linear",
       name: "Linear",
-      author: "catalog",
-      access: "all",
+      description: "Read and change your team’s issues and projects.",
+      origin: { kind: "catalog", catalogId: "linear" },
+      update: "current",
       activeVersion: "ver_linear_3",
       versions: [
         { id: "ver_linear_3", createdAt: "2026-11-12T10:00:00.000Z", author: "catalog" },
@@ -550,8 +742,9 @@ function seedPlugins(): MockPlugin[] {
     {
       id: "plg_github",
       name: "GitHub",
-      author: "catalog",
-      access: "all",
+      description: "Read repositories, issues and pull requests, and change them.",
+      origin: { kind: "catalog", catalogId: "github" },
+      update: "current",
       activeVersion: "ver_github_1",
       versions: [{ id: "ver_github_1", createdAt: "2026-11-14T08:00:00.000Z", author: "catalog" }],
       requirements: [
@@ -576,8 +769,9 @@ function seedPlugins(): MockPlugin[] {
     {
       id: "plg_stripe",
       name: "Stripe",
-      author: "catalog",
-      access: "all",
+      description: "Look up payments and customers, and refund a payment.",
+      origin: { kind: "catalog", catalogId: "stripe" },
+      update: "sign-in",
       activeVersion: "ver_stripe_1",
       versions: [{ id: "ver_stripe_1", createdAt: "2026-11-10T08:00:00.000Z", author: "catalog" }],
       requirements: [
@@ -615,8 +809,9 @@ function seedPlugins(): MockPlugin[] {
     {
       id: "plg_weather",
       name: "Weather notes",
-      author: "agent",
-      access: "off",
+      rule: { decision: "refuse", tools: allTools },
+      description: "Today’s forecast for a city.",
+      origin: { kind: "agent" },
       activeVersion: "ver_weather_64",
       // An agent iterating on its own plugin: more versions than one page.
       versions: Array.from({ length: 64 }, (_, index) => ({
@@ -636,8 +831,7 @@ function seedPlugins(): MockPlugin[] {
     {
       id: "plg_invoices",
       name: "Invoice parser",
-      author: "agent",
-      access: "all",
+      origin: { kind: "agent" },
       activeVersion: null,
       versions: [],
       requirements: [],
@@ -652,8 +846,9 @@ function seedPlugins(): MockPlugin[] {
     {
       id: "plg_resend",
       name: "Resend",
-      author: "agent",
-      access: "all",
+      description: "Send email from your own domain.",
+      origin: { kind: "catalog", catalogId: "resend" },
+      update: "available",
       activeVersion: "ver_resend_2",
       versions: [
         { id: "ver_resend_2", createdAt: "2026-11-16T11:00:00.000Z", author: "agent" },
@@ -670,46 +865,83 @@ function seedPlugins(): MockPlugin[] {
           cardinality: "one",
         },
       ],
-      links: [{ requirement: "resend", account: "acc_resend", stale: true }],
-      tools: [],
-      skills: [],
-      schedules: [],
-      workflows: null,
-      webhooks: [],
-      hasPage: false,
-    },
-    {
-      id: mockNotesServer.pluginId,
-      name: mockNotesServer.title,
-      author: "agent",
-      access: "all",
-      activeVersion: "ver_notes_1",
-      versions: [{ id: "ver_notes_1", createdAt: "2026-11-10T09:00:00.000Z", author: "agent" }],
-      requirements: [],
-      links: [],
+      links: [{ requirement: "resend", account: "acc_resend" }],
       tools: [
-        { name: "search_notes", description: "Search notes on this computer.", readOnly: true },
-        { name: "append_note", description: "Append text to a note.", readOnly: false },
+        { name: "list_emails", description: "List sent emails.", readOnly: true },
+        { name: "send_email", description: "Send an email.", readOnly: false },
       ],
       skills: [],
       schedules: [],
       workflows: [],
       webhooks: [],
       hasPage: false,
-      sandbox: false,
-      taskId: null,
-      server: {
-        computerId: "rnr_11111111-1111-4111-8111-111111111111" as RunnerId,
-        kind: "launch",
-        state: "running",
-        desiredState: "running",
-        lastError: null,
-        secrets: mockNotesServer.secrets.map((secret) => ({ ...secret, stored: false })),
-      },
-      share: null,
-      hosted: null,
-      updatedAt: "2026-11-10T09:00:00.000Z",
     },
+    mockPlugin({
+      id: "plg_gmail",
+      name: "Gmail",
+      description: "Search and read your mail, and write, send and file it.",
+      origin: { kind: "catalog", catalogId: "gmail" },
+      update: "current",
+      versions: [{ id: "ver_gmail_1", createdAt: "2026-11-14T08:00:00.000Z", author: "catalog" }],
+      requirements: [
+        {
+          name: "gmail",
+          scope: "user",
+          provider: "gmail",
+          providerName: "Google",
+          sites: ["https://gmail.googleapis.com"],
+          credential: "sealed",
+          cardinality: "many",
+        },
+      ],
+      links: [
+        { requirement: "gmail", account: "acc_gmail_home" },
+        { requirement: "gmail", account: "acc_gmail_work" },
+      ],
+      rules: {
+        [accessTargetKey({
+          kind: "plugin",
+          pluginId: "plg_gmail",
+          source: { kind: "account", accountId: "acc_gmail_work" },
+        })]: { own: "ask", tools: { kind: "readOnly" } },
+      },
+      tools: [
+        { name: "search_mail", description: "Search mail.", readOnly: true },
+        { name: "read_mail", description: "Read a message.", readOnly: true },
+        { name: "write_draft", description: "Write a draft.", readOnly: false },
+        { name: "send_mail", description: "Send a message.", readOnly: false },
+      ],
+    }),
+    // On both Macs, and texting Opensteer runs through the first.
+    mockMacPlugin("apple-messages", [
+      onMac("apple-messages", mockMainDeviceId, "granted", "imessage"),
+      onMac("apple-messages", mockMacBookDeviceId, "granted"),
+    ]),
+    // macOS has not let it in yet.
+    mockMacPlugin("apple-calendar", [onMac("apple-calendar", mockMacBookDeviceId, "requestable")]),
+    mockPlugin({
+      id: mockNotesPluginId,
+      name: "Notes search",
+      description: "Search the notes on this computer, and add to them.",
+      tools: [
+        { name: "search_notes", description: "Search notes on this computer.", readOnly: true },
+        { name: "append_note", description: "Append text to a note.", readOnly: false },
+      ],
+      sandbox: false,
+      server: {
+        kind: "launch",
+        installations: [
+          {
+            deviceId: mockMainDeviceId,
+            state: "running",
+            desiredState: "running",
+            lastError: null,
+          },
+        ],
+        secrets: [{ name: "NOTES_TOKEN", title: "Notes API token", stored: false }],
+      },
+      updatedAt: "2026-11-10T09:00:00.000Z",
+    }),
   ];
 }
 
@@ -719,6 +951,8 @@ const seedAccounts: ConnectedAccountView[] = [
   { id: "acc_stripe_live", provider: "stripe", label: "Live account" },
   { id: "acc_resend", provider: "resend", label: "Transactional key" },
   { id: "acc_github_old", provider: "github", label: "Personal token" },
+  { id: "acc_gmail_home", provider: "gmail", label: "alex@example.com" },
+  { id: "acc_gmail_work", provider: "gmail", label: "alex@work.example" },
 ];
 
 /** How each seeded manual webhook is set up at its service, as a plugin declares it. */
@@ -753,50 +987,6 @@ const seedWebhookSetups: Record<
     secret: "whsec_mock_5f2c9a1e7b3d4c8a",
   },
 };
-
-const studio = { id: "rnr_33333333-3333-4333-8333-333333333333", name: "Alex's MacBook Pro" };
-/**
- * Device data apps, as Devices reads them (`devices.data-tools.get`), with the collision-safe
- * names the Host gives agents.
- */
-const seedLocalTools: Omit<PluginLocalToolView, "access" | "toolCount" | "readOnlyToolCount">[] = [
-  {
-    id: "app_device_con_00000000-0000-4000-8000-0000000ca1e0",
-    kind: "device-app",
-    name: "local-calendar-alex-s-macbook-pro-8c41d7e2",
-    title: "Apple Calendar on Alex's MacBook Pro",
-    computer: studio,
-    unavailable: null,
-    tools: [
-      { name: "list_events", readOnly: true },
-      { name: "create_event", readOnly: false },
-      { name: "update_event", readOnly: false },
-      { name: "delete_event", readOnly: false },
-    ],
-  },
-  {
-    id: "app_device_con_00000000-0000-4000-8000-0000000be1d0",
-    kind: "device-app",
-    name: "local-reminders-alex-s-macbook-pro-1f6e93a0",
-    title: "Apple Reminders on Alex's MacBook Pro",
-    computer: studio,
-    unavailable: null,
-    tools: [
-      { name: "list_reminders", readOnly: true },
-      { name: "create_reminder", readOnly: false },
-      { name: "update_reminder", readOnly: false },
-    ],
-  },
-  {
-    id: "app_device_con_00000000-0000-4000-8000-0000000f0705",
-    kind: "device-app",
-    name: "local-photos-alex-s-iphone-5a2c8e1f",
-    title: "Photos on Alex's iPhone",
-    computer: { id: mockIphoneRunnerId, name: "Alex's iPhone" },
-    unavailable: "Alex's iPhone is offline. Open Opensteer on it to share its apps again.",
-    tools: [],
-  },
-];
 
 export const mockPluginRequests = {
   account: { pluginId: "plg_github", pluginName: "GitHub", requirement: "github" },
@@ -937,8 +1127,39 @@ function mockSuggestions(
   };
 }
 
+/** What a mock Home says of a computer a plugin is on. */
+export interface MockPluginDevice {
+  readonly name: string;
+  readonly online: boolean;
+  /** Full access, Ask first or No access. */
+  readonly access: DeviceChoice;
+}
+
 /** Where `plugins.page.view` says the mock plugin page is; `MockPlugins.pageUrl` draws it. */
 export const mockPluginPagePath = "/mock-plugin-page";
+
+const slugOf = ({ id }: MockPlugin) => id.replace(/^plg_/u, "");
+const iconRefOf = ({ id, name, origin }: MockPlugin) =>
+  mockIconFor(origin.kind === "catalog" ? origin.catalogId : id, name);
+const placeKey = ({ id }: MockPlugin, deviceId: DeviceId) =>
+  accessTargetKey(pluginSourceTarget({ pluginId: id }, { source: { kind: "device", deviceId } }));
+/**
+ * What a plugin starts with on one more computer, as the Home gives it: the strictest choice made
+ * for any computer it is on, so putting it somewhere else never opens it up.
+ */
+function strictestRule(plugin: MockPlugin, on: readonly DeviceId[]) {
+  const chosen = on.flatMap((deviceId) => plugin.rules?.[placeKey(plugin, deviceId)] ?? []);
+  return {
+    own:
+      (["refuse", "ask"] as const).find((rule) => chosen.some(({ own }) => own === rule)) ?? null,
+    tools: chosen.reduce<ToolScope>(
+      (least, { tools }) => limitedTools(least, tools, plugin.tools),
+      allTools,
+    ),
+  };
+}
+const wholeRule = ({ rule }: MockPlugin): AccessRule =>
+  rule ?? { decision: "allow", tools: allTools };
 
 export class MockPlugins {
   readonly #removingWebhooks = new Set<string>();
@@ -952,6 +1173,7 @@ export class MockPlugins {
   readonly #changed: (change?: PluginChange) => void;
   readonly #accountLinked: (target: PluginRequirementTarget) => void;
   readonly #onPluginRemoved: ((pluginId: string) => void) | undefined;
+  readonly #device: ((deviceId: string) => MockPluginDevice | undefined) | undefined;
   readonly #suggestions: ReturnType<typeof mockSuggestions> | undefined;
   /** "Threads from elsewhere": its tools, page and screen, listed only with `elsewhere`. */
   readonly elsewhere = new MockElsewhere(() =>
@@ -1030,6 +1252,7 @@ export class MockPlugins {
   };
   readonly #webhookSetups = new Map(Object.entries(seedWebhookSetups));
 
+  readonly #engineStartMs: number;
   constructor(options: {
     readonly changed: (change?: PluginChange) => void;
     readonly accountLinked: (target: PluginRequirementTarget) => void;
@@ -1038,7 +1261,13 @@ export class MockPlugins {
     readonly suggestions?: MockHostClientOptions["suggestions"];
     /** Adds the plugin whose tool is a mock phone layout's sidebar ("Threads from elsewhere"). */
     readonly elsewhere?: boolean;
+    /** The computers a plugin can be on, as the mock Home holds them. */
+    readonly device?: (deviceId: string) => MockPluginDevice | undefined;
+    /** How long the engine takes to start on its first use. */
+    readonly engineStartMs?: number;
   }) {
+    this.#device = options.device;
+    this.#engineStartMs = options.engineStartMs ?? 1_200;
     this.#changed = options.changed;
     this.#accountLinked = options.accountLinked;
     this.#onPluginRemoved = options.onPluginRemoved;
@@ -1058,26 +1287,45 @@ export class MockPlugins {
           : this.scenario === "connect"
             ? [...mockConnectPlugins(), ...seedPlugins()]
             : seedPlugins();
+    if (this.scenario === "upgraded") this.macAppsNotAsked();
+    if (this.scenario === "update-failed") {
+      // One that runs in the Home, one that a Mac took and the other refused, and one that the only
+      // Mac it is on refused.
+      this.#plugin("plg_linear").update = "failed";
+      for (const id of ["plg_apple_messages", "plg_apple_calendar"]) {
+        const plugin = this.#plugin(id);
+        const [first] = plugin.versions;
+        plugin.activeVersion = `${first!.id}_newer`;
+        plugin.versions = [
+          { ...first!, id: plugin.activeVersion, createdAt: "2026-12-01T08:00:00.000Z" },
+          ...plugin.versions,
+        ];
+        const { app, installations } = plugin.server!;
+        const refusal = {
+          version: chosenVersionOf(plugin),
+          reason: `${app!.name} did not open on this Mac.`,
+        };
+        plugin.server!.installations = installations.map((row) =>
+          row.deviceId === mockMacBookDeviceId ? { ...row, version: 1, refusal } : row,
+        );
+      }
+    }
     if (options.suggestions) {
       this.#suggestions = mockSuggestions(options.suggestions, this.#changed);
-      this.plugins.push({
-        id: mockSuggestionsPluginId,
-        name: "Suggestions",
-        author: "agent",
-        access: "all",
-        activeVersion: "ver_suggestions_1",
-        versions: [
-          { id: "ver_suggestions_1", createdAt: "2026-11-01T08:00:00.000Z", author: "agent" },
-        ],
-        requirements: [],
-        links: [],
-        tools: suggestionTools.map((name) => ({ name, description: "", readOnly: name === "get" })),
-        skills: [],
-        schedules: [],
-        workflows: [],
-        webhooks: [],
-        hasPage: false,
-      });
+      this.plugins.push(
+        mockPlugin({
+          id: mockSuggestionsPluginId,
+          name: "Suggestions",
+          description: "What your agents suggest you do next.",
+          origin: { kind: "catalog", catalogId: homeSuggestionsKey },
+          update: "current",
+          tools: suggestionTools.map((name) => ({
+            name,
+            description: "",
+            readOnly: name === "get",
+          })),
+        }),
+      );
     }
     if (options.elsewhere) this.plugins.push(mockElsewherePlugin());
     this.accounts =
@@ -1094,54 +1342,6 @@ export class MockPlugins {
           : { status: "idle" };
   }
 
-  /** The account and version panels for the same installed plugins shown in the access scene. */
-  seedAccessPlugins(view: import("@opensteer/protocol").AccessView["plugins"]) {
-    for (const { pluginId: id, name, sources, tools, fromDevice } of view) {
-      if (fromDevice) continue;
-      const provider = id.replace(/^plg_/u, "");
-      const version = "ver_" + provider + "_1";
-      const links = sources.flatMap(({ source, name: label }) => {
-        if (source.kind !== "account") return [];
-        this.accounts.push({ id: source.accountId, provider, label });
-        return [{ requirement: provider, account: source.accountId }];
-      });
-      const plugin = this.plugins.find((p) => p.id === id);
-      if (plugin) {
-        plugin.links = links;
-        continue;
-      }
-      this.plugins.push({
-        id,
-        name,
-        author: "catalog",
-        access: "all",
-        activeVersion: version,
-        versions: [{ id: version, createdAt: "2026-11-14T08:00:00.000Z", author: "catalog" }],
-        requirements: [
-          {
-            name: provider,
-            provider,
-            providerName: name,
-            scope: "app",
-            sites: ["https://" + provider + ".example"],
-            credential: "sealed",
-            cardinality: "many",
-          },
-        ],
-        links,
-        tools: (tools ?? []).map((t) => ({
-          name: t.name,
-          description: t.title ?? t.name,
-          readOnly: t.readOnly,
-        })),
-        skills: [],
-        schedules: [],
-        workflows: [],
-        webhooks: [],
-        hasPage: false,
-      });
-    }
-  }
   subscribeEngine(listener: (engine: PluginEngineStateView) => void) {
     this.#engineListeners.add(listener);
     return () => {
@@ -1155,7 +1355,7 @@ export class MockPlugins {
       for (const listener of this.#engineListeners) listener(engine);
     }, 0);
   }
-  /** The first read starts the engine, which takes a moment, as the real one does. */
+  /** The first use of the engine starts it, which takes a moment. No list or page waits for it. */
   async #ready() {
     if (this.engine.status === "unavailable")
       throw refusal(
@@ -1167,7 +1367,7 @@ export class MockPlugins {
       throw refusal("conflict", "The plugin engine answered with an error.");
     this.#started ??= (async () => {
       this.#setEngine({ status: "starting" });
-      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      await new Promise((resolve) => setTimeout(resolve, this.#engineStartMs));
       this.#setEngine({ status: "ready" });
     })();
     await this.#started;
@@ -1177,7 +1377,7 @@ export class MockPlugins {
    * catalogue, replacing the legacy `apps` array.
    */
   seedPagePlugins(input: {
-    readonly computerId: RunnerId;
+    readonly computerId: DeviceId;
     readonly taskId: ThreadId | null;
     readonly now: Date;
   }): MockPlugin[] {
@@ -1200,37 +1400,29 @@ export class MockPlugins {
           author: "agent" as const,
         };
       });
-      return {
+      return mockPlugin({
         id: spec.id,
         name: spec.name,
-        author: "agent",
-        access: "all",
         activeVersion: versions.at(-1)!.id,
         versions,
-        requirements: [],
-        links: [],
-        tools: [],
-        skills: [],
-        schedules: [],
-        workflows: [],
-        webhooks: [],
         hasPage: true,
         sandbox: false,
         taskId: spec.taskId,
         server: spec.server,
         share: { available: true, entries: [] },
-        hosted: null,
         updatedAt: at,
-      };
+      });
     };
-    const httpServer = (
-      state: NonNullable<PluginServerSummaryView["installations"]>[number]["state"],
-    ): MockPluginServer => ({
-      computerId: input.computerId,
+    const httpServer = (state: MockInstallation["state"]): MockPluginServer => ({
       kind: "start",
-      state,
-      desiredState: state === "stopped" ? "stopped" : "running",
-      lastError: state === "failed" ? "The server exited before it answered." : null,
+      installations: [
+        {
+          deviceId: input.computerId,
+          state,
+          desiredState: state === "stopped" ? "stopped" : "running",
+          lastError: state === "failed" ? "The server exited before it answered." : null,
+        },
+      ],
       secrets: [],
     });
     const seeded = [
@@ -1333,64 +1525,273 @@ export class MockPlugins {
 
   #readiness(plugin: MockPlugin, requirement: MockRequirement) {
     const links = plugin.links.filter((link) => link.requirement === requirement.name);
-    return links.some((link) => link.stale)
+    return links.some((link) => isStale(plugin, link))
       ? "consent-needs-review"
       : !links.length && requirement.cardinality === "one"
         ? "required-but-missing"
         : "usable";
   }
 
-  summary(plugin: MockPlugin): PluginSummaryView {
-    const linked = plugin.requirements.filter((r) =>
-      plugin.links.some((link) => link.requirement === r.name),
+  #server(plugin: MockPlugin): PluginServerView | null {
+    const { server } = plugin;
+    if (!server) return null;
+    const chosen = chosenVersionOf(plugin) || 1;
+    return {
+      kind: server.kind,
+      app: server.app ?? null,
+      platforms: server.platforms ?? null,
+      multiple: onManyComputers(plugin),
+      installations: server.installations.map((row) => {
+        const device = this.#device?.(row.deviceId);
+        const offline = device !== undefined && !device.online;
+        return {
+          channel: null,
+          refusal: null,
+          ...row,
+          // What its app never said there is off, and nobody's to know while that Mac is away.
+          permissions: (row.permissions ?? []).map(({ permission, state }) => ({
+            permission,
+            state: state === "unknown" && !offline ? ("requestable" as const) : state,
+          })),
+          name: device?.name ?? "Mac mini",
+          version: row.version ?? chosen,
+          state: offline ? "offline" : row.state,
+        };
+      }),
+      secretCount: server.secrets.length,
+    };
+  }
+
+  /** Its rules, each resolved as core resolves it: the stricter of the plugin's and the computer's. */
+  access(plugin: MockPlugin): AccessPluginView {
+    const base = wholeRule(plugin);
+    const places: Pick<AccessPluginSourceView, "source" | "name" | "device">[] = plugin.server
+      ? plugin.server.installations.map(({ deviceId }) => {
+          const device = this.#device?.(deviceId);
+          return {
+            source: { kind: "device", deviceId },
+            name: device?.name ?? "Mac mini",
+            device: device?.access ?? "allow",
+          };
+        })
+      : plugin.links.flatMap(({ requirement, account }) => {
+          const user = plugin.requirements.find(({ name }) => name === requirement);
+          return user?.scope === "user"
+            ? [
+                {
+                  source: { kind: "account" as const, accountId: account },
+                  name: this.accounts.find(({ id }) => id === account)?.label ?? account,
+                  device: null,
+                },
+              ]
+            : [];
+        });
+    // A mock plugin is on one version everywhere, so every place offers the same.
+    const offers = plugin.requirements.every((r) => this.#readiness(plugin, r) === "usable")
+      ? byName(plugin.tools).map(({ name, readOnly }) => ({
+          name,
+          readOnly,
+          title: name.replaceAll("_", " ").replace(/^./u, (first) => first.toUpperCase()),
+        }))
+      : null;
+    return {
+      pluginId: plugin.id,
+      name: plugin.name,
+      iconRef: iconRefOf(plugin),
+      mark: pluginMark({ origin: plugin.origin, slug: slugOf(plugin) }),
+      revision: String(plugin.revision ?? 1),
+      limit: base.tools,
+      sources: (places.length || plugin.server
+        ? places
+        : [{ source: { kind: "plugin" as const }, name: plugin.name, device: null }]
+      ).map((place) => {
+        const saved =
+          plugin.rules?.[accessTargetKey(pluginSourceTarget({ pluginId: plugin.id }, place))];
+        const own = saved?.own ?? null;
+        const decision: AccessDecision =
+          place.device === "none" || base.decision === "refuse"
+            ? "refuse"
+            : (own ?? (base.decision === "ask" || place.device === "ask" ? "ask" : "allow"));
+        const tools =
+          place.source.kind === "device"
+            ? limitedTools(base.tools, saved?.tools ?? allTools, plugin.tools)
+            : (saved?.tools ?? base.tools);
+        return { ...place, own, decision, tools, offers, agents: [] };
+      }),
+      tools: offers,
+    };
+  }
+
+  /** The Macs Messages is on, and what keeps a chat from each, as the Home decides it. */
+  messagesComputers(): ChannelComputer[] {
+    const plugin = this.plugins.find(
+      ({ origin }) => origin.kind === "catalog" && origin.catalogId === "apple-messages",
     );
-    const readiness = plugin.requirements.map((r) => this.#readiness(plugin, r));
-    const accountReadiness = readiness.includes("consent-needs-review")
-      ? "consent-needs-review"
-      : readiness.includes("required-but-missing")
-        ? "required-but-missing"
-        : "usable";
+    const server = plugin && this.#server(plugin);
+    if (!server) return [];
+    const { sources } = this.access(plugin);
+    return server.installations.map((place) => {
+      const { decision, tools } = sources.find(
+        ({ source }) => source.kind === "device" && source.deviceId === place.deviceId,
+      )!;
+      const missing =
+        decision === "refuse"
+          ? "off"
+          : tools.kind === "readOnly"
+            ? "read-only"
+            : pluginPermissionsOff(place).some((permission) => permission !== "contacts")
+              ? "permissions"
+              : place.state === "offline"
+                ? "offline"
+                : null;
+      return {
+        provider: "imessage",
+        runnerId: RunnerIdSchema.parse(place.deviceId),
+        name: place.name,
+        pluginId: plugin.id,
+        missing,
+      };
+    });
+  }
+
+  /** Every plugin's rules, as `access.get` lists them. */
+  accessViews(): AccessPluginView[] {
+    return this.installedOrder().map(({ id }) => this.access(this.#plugin(id)));
+  }
+
+  /** What is chosen for the whole plugin, whatever is chosen for one computer or account. */
+  rule(pluginId: string): AccessRule {
+    return wholeRule(this.#plugin(pluginId));
+  }
+
+  setAccess(change: Extract<AccessChange, { kind: "plugin" }>): void {
+    const plugin = this.#plugin(change.pluginId);
+    const base = wholeRule(plugin);
+    const rules = { ...plugin.rules };
+    const chosen = accessTargetKey(pluginSourceTarget(change, change));
+    const computers = (plugin.server?.installations ?? []).map(({ deviceId }) => ({
+      key: placeKey(plugin, deviceId),
+      device: this.#device?.(deviceId)?.access ?? "allow",
+    }));
+    if (change.source.kind === "plugin") {
+      plugin.rule = {
+        decision: change.rule ?? base.decision,
+        tools: change.tools ?? base.tools,
+      };
+      for (const { key, device } of computers)
+        rules[key] = {
+          own: change.rule
+            ? underWholePlugin({ device }, change.rule).own
+            : (rules[key]?.own ?? null),
+          tools: change.tools ? allTools : (rules[key]?.tools ?? allTools),
+        };
+    } else {
+      const on = change.rule === "allow" || change.rule === "ask";
+      if (on && base.decision === "refuse" && computers.some(({ key }) => key === chosen)) {
+        // Off everywhere, and only this computer was chosen: the others stay off.
+        plugin.rule = { ...base, decision: "ask" };
+        for (const { key } of computers)
+          rules[key] = { tools: rules[key]?.tools ?? allTools, own: "refuse" };
+      }
+      rules[chosen] = {
+        own: change.rule === undefined ? (rules[chosen]?.own ?? null) : change.rule,
+        tools:
+          change.tools ??
+          rules[chosen]?.tools ??
+          (change.source.kind === "device" ? allTools : base.tools),
+      };
+    }
+    plugin.rules = rules;
+    plugin.revision = (plugin.revision ?? 1) + 1;
+  }
+
+  /** The Mac plugins as they are just after the move to one plugin system: macOS has not asked. */
+  macAppsNotAsked(): void {
+    for (const { server } of this.plugins)
+      if (server?.app)
+        server.installations = server.installations.map((row) =>
+          withPermissions(row, "requestable"),
+        );
+  }
+
+  /** Puts a plugin on one of its versions. A computer that is away goes on with the one it has. */
+  #choose(plugin: MockPlugin, versionId: string): void {
+    const before = chosenVersionOf(plugin);
+    plugin.activeVersion = versionId;
+    if (plugin.server && plugin.server.kind !== "start")
+      plugin.server.installations = plugin.server.installations.map(
+        ({ version, refusal: _, ...row }) =>
+          this.#device?.(row.deviceId)?.online === false
+            ? { ...row, version: version ?? before }
+            : row,
+      );
+  }
+
+  /** A computer is there again: it takes over the versions chosen while it was away. */
+  connected(deviceId: string): void {
+    const behind = this.plugins.filter(({ server }) =>
+      server?.installations.some((row) => row.deviceId === deviceId && row.version && !row.refusal),
+    );
+    if (!behind.length) return;
+    for (const { server } of behind)
+      server!.installations = server!.installations.map(({ version, ...row }) =>
+        row.deviceId === deviceId || !version ? row : { ...row, version },
+      );
+    const pluginIds = behind.map(({ id }) => id);
+    this.#changed({ pluginIds, viewPluginIds: pluginIds });
+  }
+
+  /** The person allowed a plugin's own app in macOS, on one Mac. */
+  allowApp(bundleId: string, deviceId: string): void {
+    const plugin = this.plugins.find(({ server }) => server?.app?.bundleId === bundleId);
+    if (!plugin?.server) return;
+    plugin.server.installations = plugin.server.installations.map((row) =>
+      row.deviceId === deviceId ? withPermissions(row, "granted") : row,
+    );
+    this.#changed({ pluginIds: [plugin.id], viewPluginIds: [plugin.id] });
+  }
+
+  /** Resetting a device clears what was chosen for the plugins on it. */
+  resetDevice(deviceId: DeviceId): void {
+    for (const plugin of this.plugins) {
+      const key = placeKey(plugin, deviceId);
+      if (!plugin.rules?.[key]) continue;
+      delete plugin.rules[key];
+      plugin.revision = (plugin.revision ?? 1) + 1;
+    }
+  }
+
+  /** The one answer everywhere it works, or null where its places differ. */
+  #decision(plugin: MockPlugin): AccessDecision | null {
+    const [first, ...rest] = this.access(plugin).sources;
+    if (!first) return wholeRule(plugin).decision;
+    return rest.every(({ decision }) => decision === first.decision) ? first.decision : null;
+  }
+
+  summary(plugin: MockPlugin): PluginSummaryView {
+    const active = this.versions(plugin).find((version) => version.active);
     return {
       id: plugin.id,
       name: plugin.name,
-      slug: plugin.id.replace(/^plg_/u, ""),
-      icon: null,
-      iconRef: mockIconRef(plugin.name),
-      author: plugin.author,
-      access: plugin.access,
-      accountAccess: plugin.accountAccess,
-      activeVersion: plugin.activeVersion,
-      status:
-        plugin.activeVersion === null
-          ? "not-built"
-          : accountReadiness === "usable"
-            ? "ready"
-            : "needs-account",
-      accountReadiness,
-      accounts: {
-        required: plugin.requirements.length,
-        linked: linked.length,
-        users: this.accounts.filter((a) =>
-          plugin.links.some(
-            (l) =>
-              l.account === a.id &&
-              !l.stale &&
-              plugin.requirements.some((r) => r.name === l.requirement && r.scope === "user"),
-          ),
-        ),
-      },
-      version: this.versions(plugin).find(({ active }) => active)?.version ?? null,
-      hasPage: plugin.hasPage === true,
-      taskId: plugin.taskId ?? null,
-      server: plugin.server
-        ? {
-            multiple: plugin.sandbox === false && plugin.server.kind !== "start",
-            installations: this.#installations(plugin),
-            computerId: plugin.server.computerId,
-            state: plugin.server.state,
-          }
-        : null,
+      slug: slugOf(plugin),
+      description: plugin.description ?? null,
+      iconRef: iconRefOf(plugin),
+      origin: plugin.origin,
+      author: active?.author ?? plugin.versions.at(-1)?.author ?? "agent",
+      version: active?.version ?? null,
+      chosenVersion: chosenVersionOf(plugin) || null,
+      decision: this.#decision(plugin),
+      accounts: plugin.requirements.map((requirement) => ({
+        requirement: requirement.name,
+        scope: requirement.scope,
+        providerName: requirement.providerName,
+        readiness: this.#readiness(plugin, requirement),
+      })),
+      server: this.#server(plugin),
+      update: plugin.update ?? null,
+      hasPage: plugin.hasPage,
       shared: Boolean(plugin.share?.entries.length),
+      taskId: plugin.taskId ?? null,
       updatedAt:
         plugin.updatedAt ??
         plugin.versions.find(({ id }) => id === plugin.activeVersion)?.createdAt ??
@@ -1400,9 +1801,10 @@ export class MockPlugins {
 
   detail(plugin: MockPlugin): InstalledPluginView {
     const ready = plugin.requirements.every((r) => this.#readiness(plugin, r) === "usable");
+    const off = this.#decision(plugin) === "refuse";
     return {
       plugin: this.summary(plugin),
-      checksAccountAccess: true,
+      access: this.access(plugin),
       requirements: plugin.requirements.map((r) => ({
         name: r.name,
         scope: r.scope,
@@ -1419,15 +1821,10 @@ export class MockPlugins {
               provider: r.provider,
               label: link.account,
             },
-            current: !link.stale,
+            current: !isStale(plugin, link),
           })),
       })),
       ...(plugin.importWarnings ? { importWarnings: plugin.importWarnings } : {}),
-      tools:
-        ready && plugin.activeVersion
-          ? byName(plugin.tools).slice(0, pluginDetailPreview.tools)
-          : null,
-      toolCount: ready && plugin.activeVersion ? plugin.tools.length : 0,
       skills:
         ready && plugin.activeVersion
           ? byName(plugin.skills).slice(0, pluginDetailPreview.skills)
@@ -1439,32 +1836,18 @@ export class MockPlugins {
       workflows: ready ? plugin.workflows : null,
       webhooks: plugin.webhooks,
       // The Host's own sentences for background work that can't run.
-      backgroundUnavailable:
-        plugin.access === "off"
-          ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
-          : plugin.links.some((link) => link.stale)
-            ? "Review and link the changed account declaration before this plugin can run."
-            : null,
+      backgroundUnavailable: off
+        ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
+        : plugin.links.some((link) => isStale(plugin, link))
+          ? "Until you allow its account again, its schedules, webhooks and workflows cannot run."
+          : null,
       webhookUnavailable:
         this.scenario === "local-only" && plugin.webhooks.length ? noPublicAddress : null,
       page: plugin.hasPage
         ? {
             reference: { kind: "plugin", pluginId: plugin.id },
             // As on the Host: only turning the plugin off closes its page.
-            unavailable:
-              plugin.access === "off" ? "Set this plugin to Allow to open its page." : null,
-          }
-        : null,
-      server: plugin.server
-        ? {
-            multiple: plugin.sandbox === false && plugin.server.kind !== "start",
-            installations: this.#installations(plugin),
-            computerId: plugin.server.computerId,
-            state: plugin.server.state,
-            kind: plugin.server.kind,
-            desiredState: plugin.server.desiredState,
-            lastError: plugin.server.lastError,
-            secretCount: plugin.server.secrets.length,
+            unavailable: off ? "Set this plugin to Allow to open its page." : null,
           }
         : null,
       share: plugin.hasPage ? (plugin.share ?? { available: true, entries: [] }) : null,
@@ -1472,26 +1855,8 @@ export class MockPlugins {
     };
   }
 
-  #installations(plugin: MockPlugin) {
-    const server = plugin.server;
-    return (
-      server?.installations ??
-      (server?.computerId
-        ? [
-            {
-              deviceId: DeviceIdSchema.parse(server.computerId),
-              state: server.state,
-              desiredState: server.desiredState,
-              lastError: server.lastError,
-              version: this.versions(plugin).find((row) => row.active)?.version ?? 1,
-            },
-          ]
-        : [])
-    );
-  }
-
   #serverInstallation(plugin: MockPlugin, deviceId?: string) {
-    const rows = this.#installations(plugin);
+    const rows = plugin.server?.installations ?? [];
     if (!deviceId && rows.length > 1)
       throw refusal("bad_request", "Choose a device for this plugin server.");
     const row = deviceId ? rows.find((entry) => entry.deviceId === deviceId) : rows[0];
@@ -1501,25 +1866,33 @@ export class MockPlugins {
 
   versions(plugin: MockPlugin) {
     const chronological = [...newestFirst(plugin.versions)].reverse();
+    const chosen = chosenVersionOf(plugin);
+    // As on the Host: until one Mac took an app's version over, the one before is what works.
+    const placed =
+      plugin.server?.kind === "app"
+        ? plugin.server.installations.map(({ version }) => version ?? chosen)
+        : [];
+    const working = !placed.length || placed.includes(chosen) ? chosen : Math.max(...placed);
     return chronological
       .map((version, index) => ({
         version: index + 1,
         id: version.id,
         createdAt: version.createdAt,
-        active: version.id === plugin.activeVersion,
+        active: index + 1 === working,
         author: version.author,
       }))
       .reverse();
   }
 
-  /** The order the Host lists installed plugins in: by name. The screens group what needs the person. */
-  installedOrder(filter?: PluginsInstalledFilter, includeSandbox = true) {
+  /** The order the Host lists installed plugins in: by name. */
+  installedOrder(filter?: PluginsInstalledFilter) {
     const query = filter?.query?.trim().toLocaleLowerCase() ?? "";
     return this.plugins
       .filter(
         (plugin) =>
-          (includeSandbox || plugin.sandbox === false) &&
           (filter?.hasPage === undefined || plugin.hasPage === filter.hasPage) &&
+          (filter?.deviceId === undefined ||
+            !!plugin.server?.installations.some((row) => row.deviceId === filter.deviceId)) &&
           (query === "" || plugin.name.toLocaleLowerCase().includes(query)),
       )
       .map((plugin) => this.summary(plugin))
@@ -1546,7 +1919,7 @@ export class MockPlugins {
       plugin: {
         id: plugin.id,
         name: plugin.name,
-        author: plugin.author,
+        author: this.summary(plugin).author,
         iconRef: mockIconRef(plugin.name),
       },
       requirement: {
@@ -1595,7 +1968,7 @@ export class MockPlugins {
         .filter((link) => link.requirement === requirement.name)
         .map((link) => link.account),
       stale: plugin.links
-        .filter((link) => link.requirement === requirement.name && link.stale)
+        .filter((link) => link.requirement === requirement.name && isStale(plugin, link))
         .map((link) => link.account),
     };
   }
@@ -1856,26 +2229,6 @@ export class MockPlugins {
     }
   }
 
-  readonly #localAccess = new Map<string, PluginLocalToolView["access"]>();
-  readonly #removedLocal = new Set<string>();
-  /** A local server removed on its own page leaves the list. */
-  removeLocal(id: string): void {
-    this.#removedLocal.add(id);
-  }
-  local(): PluginLocalToolView[] {
-    return seedLocalTools
-      .filter((tool) => !this.#removedLocal.has(tool.id))
-      .map((tool) => ({
-        ...tool,
-        toolCount: tool.tools.length,
-        readOnlyToolCount: tool.tools.filter(({ readOnly }) => readOnly).length,
-        access: this.#localAccess.get(tool.id) ?? "all",
-      }));
-  }
-  localSummaries(): PluginLocalToolSummaryView[] {
-    return this.local().map(({ tools: _tools, ...tool }) => tool);
-  }
-
   #link(target: PluginRequirementTarget, accountId: string) {
     const plugin = this.#plugin(target.pluginId);
     const requirement = plugin.requirements.find((r) => r.name === target.requirement);
@@ -1885,15 +2238,22 @@ export class MockPlugins {
           link.requirement !== target.requirement ||
           (requirement?.cardinality === "many" && link.account !== accountId),
       ),
-      { requirement: target.requirement, account: accountId },
+      { requirement: target.requirement, account: accountId, asks: asksOf(plugin) },
     ];
     this.#accountLinked(target);
     this.#changed();
   }
 
+  #catalogEntry(entry: PluginCatalogEntryView): PluginCatalogEntryView {
+    const installed = this.plugins.find(
+      ({ origin }) => origin.kind === "catalog" && origin.catalogId === entry.id,
+    );
+    return { ...entry, pluginId: installed ? this.summary(installed).id : null };
+  }
+
   reads(): Pick<HostApiHandlers, MockPluginReadKey> {
     const filterScope = (filter?: PluginsInstalledFilter) =>
-      `installed:${JSON.stringify([filter?.hasPage, filter?.query?.trim().toLocaleLowerCase(), filter?.pluginId])}`;
+      `installed:${JSON.stringify([filter?.hasPage, filter?.query?.trim().toLocaleLowerCase(), filter?.pluginId, filter?.deviceId])}`;
     return {
       "plugins.call": async ({ pluginId, version, tool, input, readOnly }) => {
         const plugin = this.find(pluginId);
@@ -1913,7 +2273,7 @@ export class MockPlugins {
                 }
               : undefined;
         // As the Home: the sidebar's read of an Off plugin says so.
-        if (readOnly && plugin?.access === "off")
+        if (readOnly && plugin && this.#decision(plugin) === "refuse")
           return rpcSuccess({
             version: 1,
             result: {
@@ -1925,7 +2285,7 @@ export class MockPlugins {
         if (
           !run ||
           !plugin ||
-          plugin.access === "off" ||
+          this.#decision(plugin) === "refuse" ||
           plugin.activeVersion === null ||
           (version !== undefined && version !== 1)
         )
@@ -1954,79 +2314,33 @@ export class MockPlugins {
         const plugin = this.find(pluginId);
         if (!plugin || plugin.sandbox !== false) await this.#ready();
         const found = this.#plugin(pluginId);
-        if (!found.hasPage || found.access === "off")
+        if (!found.hasPage || this.#decision(found) === "refuse")
           throw refusal("not_found", "Plugin page is unavailable");
-        if (found.server && found.server.state !== "running")
+        if (found.server && found.server.installations[0]?.state !== "running")
           throw refusal("conflict", "This plugin's server is not running.");
         // The page itself is a `data:` URL the client builds (`pageUrl`): with the app frame's
         // script in it, it is longer than any entry URL the Host may send.
         return rpcSuccess({ path: mockPluginPagePath, title: found.name });
       },
       "plugins.installed.list": async (filter) => {
-        const local = this.scenario === "empty" ? [] : this.localSummaries();
-        const matchingSandbox = this.plugins.some(
-          (plugin) =>
-            plugin.sandbox !== false &&
-            (filter.hasPage === undefined || plugin.hasPage === filter.hasPage) &&
-            (!filter.query?.trim() ||
-              plugin.name.toLocaleLowerCase().includes(filter.query.trim().toLocaleLowerCase())),
-        );
-        // Non-sandbox plugins and local device tools never wait on the sandbox engine.
-        if (filter.pluginId === undefined && this.engine.status !== "ready" && matchingSandbox) {
-          if (this.scenario === "error") await this.#ready();
-          if (this.engine.status !== "unavailable" && !this.#started)
-            void this.#ready().then(
-              () => this.#changed(),
-              () => this.#changed(),
-            );
-          const readyItems = this.installedOrder(filter, false);
-          const page = mockPage(
-            readyItems,
-            filterScope(filter),
-            undefined,
-            pluginsInstalledPageMax,
-          );
-          return rpcSuccess({
-            engine: this.engine.status === "idle" ? { status: "starting" } : this.engine,
-            plugins: readyItems.length > 0 ? page.items : null,
-            cursor: readyItems.length > 0 ? page.cursor : null,
-            local,
-          });
-        }
+        if (this.scenario === "error")
+          throw refusal("conflict", "The plugin engine answered with an error.");
         const page = mockPage(
-          this.installedOrder(
-            filter,
-            filter.pluginId !== undefined || this.engine.status === "ready",
-          ),
+          this.installedOrder(filter),
           filterScope(filter),
           undefined,
           pluginsInstalledPageMax,
         );
-        return rpcSuccess({ engine: this.engine, plugins: page.items, cursor: page.cursor, local });
+        return rpcSuccess({ engine: this.engine, plugins: page.items, cursor: page.cursor });
       },
       "plugins.installed.page": async ({ cursor, ...filter }) => {
         const page = mockPage(
-          this.installedOrder(
-            filter,
-            filter.pluginId !== undefined || this.engine.status === "ready",
-          ),
+          this.installedOrder(filter),
           filterScope(filter),
           cursor,
           pluginsInstalledPageMax,
         );
         return rpcSuccess({ plugins: page.items, cursor: page.cursor });
-      },
-      "devices.data-tools.get": async ({ id }) => {
-        const tool =
-          this.scenario === "empty"
-            ? undefined
-            : this.local().find((entry) => entry.id === id && entry.kind === "device-app");
-        if (!tool)
-          throw refusal(
-            "not_found",
-            "This isn't available to agents anymore. It may have been removed on its device.",
-          );
-        return rpcSuccess(tool);
       },
       "plugins.hosted.logs": async ({ pluginId }) => {
         const plugin = this.find(pluginId);
@@ -2041,11 +2355,9 @@ export class MockPlugins {
         });
       },
       "plugins.server.secrets.list": async ({ pluginId, deviceId }) => {
-        const plugin = this.find(pluginId);
-        if (!plugin || plugin.sandbox !== false) await this.#ready();
         const found = this.#plugin(pluginId);
         if (!found.server) throw refusal("not_found", "This plugin has no server.");
-        const rows = this.#installations(found);
+        const rows = found.server.installations;
         if (!deviceId && rows.length > 1)
           return {
             ok: false as const,
@@ -2068,29 +2380,9 @@ export class MockPlugins {
         const secrets = found.server.secretsByDevice?.[selected.deviceId] ?? found.server.secrets;
         return rpcSuccess({ secrets: secrets.map((secret) => ({ ...secret })) });
       },
-      "plugins.get": async ({ pluginId }) => {
-        const plugin = this.find(pluginId);
-        if (!plugin || plugin.sandbox !== false) await this.#ready();
-        return rpcSuccess(
-          hostApi["plugins.get"].success.parse(this.detail(this.#plugin(pluginId))),
-        );
-      },
-      "plugins.tools.list": async ({ pluginId, cursor }) => {
-        const plugin = this.find(pluginId);
-        if (!plugin || plugin.sandbox !== false) await this.#ready();
-        const found = this.#plugin(pluginId);
-        const tools = this.detail(found).tools === null ? [] : byName(found.tools);
-        const page = mockPage(
-          tools,
-          `tools:${pluginId}:${found.activeVersion}`,
-          cursor,
-          pluginDetailPageMax,
-        );
-        return rpcSuccess({ tools: page.items, cursor: page.cursor });
-      },
+      "plugins.get": async ({ pluginId }) =>
+        rpcSuccess(hostApi["plugins.get"].success.parse(this.detail(this.#plugin(pluginId)))),
       "plugins.skills.list": async ({ pluginId, cursor }) => {
-        const plugin = this.find(pluginId);
-        if (!plugin || plugin.sandbox !== false) await this.#ready();
         const found = this.#plugin(pluginId);
         const skills = this.detail(found).skills === null ? [] : byName(found.skills);
         const page = mockPage(
@@ -2102,8 +2394,6 @@ export class MockPlugins {
         return rpcSuccess({ skills: page.items, cursor: page.cursor });
       },
       "plugins.versions.list": async ({ pluginId, cursor }) => {
-        const plugin = this.find(pluginId);
-        if (!plugin || plugin.sandbox !== false) await this.#ready();
         const found = this.#plugin(pluginId);
         const page = mockPage(
           this.versions(found),
@@ -2114,13 +2404,13 @@ export class MockPlugins {
         return rpcSuccess({ versions: page.items, cursor: page.cursor });
       },
       "plugins.catalog.list": async ({ search, cursor, limit }) => {
-        await this.#ready();
         const text = search?.trim().toLocaleLowerCase() ?? "";
+        const catalog = this.catalog.map((entry) => this.#catalogEntry(entry));
         const matched = text
-          ? this.catalog.filter((entry) =>
+          ? catalog.filter((entry) =>
               `${entry.id} ${entry.name}`.toLocaleLowerCase().includes(text),
             )
-          : this.catalog;
+          : catalog;
         const offset = cursor ? Number(cursor.split(":")[1]) : 0;
         if (cursor && (cursor.split(":")[0] !== text || !Number.isInteger(offset)))
           throw refusal("bad_request", "Catalog changed or cursor is invalid; restart the listing");
@@ -2144,10 +2434,9 @@ export class MockPlugins {
       "plugins.catalog.get": async ({ catalogId }) => {
         const entry = this.catalog.find((candidate) => candidate.id === catalogId);
         if (!entry) throw refusal("not_found", "Catalog entry not found");
-        return rpcSuccess(entry);
+        return rpcSuccess(this.#catalogEntry(entry));
       },
       "plugins.accounts.list": async () => {
-        await this.#ready();
         const requirements = this.plugins.flatMap((plugin) => plugin.requirements);
         return rpcSuccess({
           accounts: this.accounts
@@ -2248,15 +2537,6 @@ export class MockPlugins {
   }
 
   async command(command: PluginCommand): Promise<PluginCommandResult> {
-    // A local device tool's access is a Host setting; it never waits on the engine.
-    if (
-      command.type === "plugins.access.set" &&
-      seedLocalTools.some(({ id }) => id === command.pluginId)
-    ) {
-      this.#localAccess.set(command.pluginId, command.access);
-      this.#changed();
-      return { type: command.type, access: command.access };
-    }
     const targetPlugin =
       "pluginId" in command && command.pluginId ? this.find(command.pluginId) : undefined;
     if (!targetPlugin || targetPlugin.sandbox !== false) await this.#ready();
@@ -2271,43 +2551,52 @@ export class MockPlugins {
         const server = plugin.server;
         if (!server) throw refusal("not_found", "This plugin has no server.");
         const deviceId = command.deviceId;
-        const version = this.versions(plugin).find((row) => row.active)?.version ?? 1;
-        const rows = this.#installations(plugin);
-        if (
-          command.type === "plugins.server.uninstall" &&
-          !rows.some((row) => row.deviceId === deviceId)
-        )
+        const version = chosenVersionOf(plugin) || 1;
+        const held = server.installations.find((row) => row.deviceId === deviceId);
+        if (command.type === "plugins.server.uninstall" && !held)
           throw refusal("not_found", "That item is unavailable.");
-        const allowsMultiple = plugin.sandbox === false && server.kind !== "start";
-        const installations = rows.filter(
+        // One that is on a single computer moves when it is put on another.
+        const kept = server.installations.filter(
           (row) =>
             row.deviceId !== deviceId &&
-            (command.type === "plugins.server.uninstall" || allowsMultiple),
+            (command.type === "plugins.server.uninstall" || onManyComputers(plugin)),
         );
-        if (command.type === "plugins.server.install")
-          installations.push(
-            rows.find((row) => row.deviceId === deviceId) ?? {
-              deviceId,
-              version,
-              state: "running",
-              desiredState: "running",
-              lastError: null,
-            },
-          );
-        const secretsByDevice = server.secretsByDevice ? { ...server.secretsByDevice } : undefined;
-        if (secretsByDevice)
-          for (const row of rows)
-            if (!installations.some((kept) => kept.deviceId === row.deviceId))
-              delete secretsByDevice[row.deviceId];
-        const first = installations[0];
+        const catalogId = plugin.origin.kind === "catalog" ? plugin.origin.catalogId : null;
+        const installations =
+          command.type === "plugins.server.uninstall"
+            ? kept
+            : [
+                ...kept,
+                held ??
+                  (server.kind === "app" && catalogId
+                    ? onMac(catalogId, deviceId, "unknown")
+                    : {
+                        deviceId,
+                        state: "running" as const,
+                        desiredState: "running" as const,
+                        lastError: null,
+                      }),
+              ];
+        if (command.type === "plugins.server.install" && !held)
+          plugin.rules = {
+            ...plugin.rules,
+            [placeKey(plugin, deviceId)]: strictestRule(
+              plugin,
+              server.installations.map((row) => row.deviceId),
+            ),
+          };
         plugin.server = {
           ...server,
           installations,
-          ...(secretsByDevice ? { secretsByDevice } : {}),
-          computerId: RunnerIdSchema.safeParse(first?.deviceId).data ?? null,
-          state: first?.state ?? "stopped",
-          desiredState: first?.desiredState ?? "stopped",
-          lastError: first?.lastError ?? null,
+          ...(server.secretsByDevice
+            ? {
+                secretsByDevice: Object.fromEntries(
+                  Object.entries(server.secretsByDevice).filter(([id]) =>
+                    installations.some((row) => row.deviceId === id),
+                  ),
+                ),
+              }
+            : {}),
         };
         this.#changed({ pluginIds: [plugin.id], viewPluginIds: [plugin.id] });
         return command.type === "plugins.server.uninstall"
@@ -2334,13 +2623,7 @@ export class MockPlugins {
             ? { ...row, state, desiredState: state as "running" | "stopped", lastError: null }
             : row,
         );
-        plugin.server = {
-          ...plugin.server,
-          installations,
-          state: installations[0]!.state,
-          desiredState: installations[0]!.desiredState,
-          lastError: installations[0]!.lastError,
-        };
+        plugin.server = { ...plugin.server, installations };
         plugin.updatedAt = nowIso;
         this.#changed({ pluginIds: [plugin.id], viewPluginIds: [plugin.id] });
         return { type: command.type };
@@ -2527,6 +2810,14 @@ export class MockPlugins {
             },
           };
         await new Promise((resolve) => setTimeout(resolve, 900));
+        if (entry?.runsOn) {
+          const deviceId = command.deviceId ?? mockMacBookDeviceId;
+          const plugin = mockMacPlugin(entry.id, [onMac(entry.id, deviceId, "unknown")]);
+          if (this.find(plugin.id)) throw refusal("conflict", "That plugin is already installed.");
+          this.plugins.push(plugin);
+          this.#changed();
+          return { type: command.type, result: { status: "installed", pluginId: plugin.id } };
+        }
         const id = this.#id("plg");
         const versionId = this.#id("ver");
         const provider = (entry?.id ?? id).split("-")[0]!;
@@ -2535,19 +2826,22 @@ export class MockPlugins {
           source.kind === "openapi" && source.url.includes("partial")
             ? ["GET /restricted — Unsupported authentication: legacy (oauth2)."]
             : undefined;
-        this.plugins.push({
+        const author = source.kind === "catalog" ? "catalog" : "agent";
+        const fields = {
           id,
           name,
-          author: source.kind === "catalog" ? "catalog" : "agent",
-          access: "all",
+          description:
+            entry?.description ?? `Made from ${source.kind === "catalog" ? name : source.url}.`,
+          origin:
+            source.kind === "catalog"
+              ? { kind: "catalog" as const, catalogId: source.catalogId }
+              : { kind: source.kind, url: source.url },
+          update: source.kind === "catalog" ? ("current" as const) : null,
           activeVersion: versionId,
-          versions: [
-            {
-              id: versionId,
-              createdAt: new Date().toISOString(),
-              author: source.kind === "catalog" ? "catalog" : "agent",
-            },
-          ],
+          versions: [{ id: versionId, createdAt: new Date().toISOString(), author } as const],
+        };
+        this.plugins.push({
+          ...mockPlugin(fields),
           requirements: needsAccount
             ? [
                 {
@@ -2567,11 +2861,6 @@ export class MockPlugins {
             : [],
           links: [],
           tools: [{ name: "search", description: `Search ${name}.`, readOnly: true }],
-          skills: [],
-          schedules: [],
-          workflows: [],
-          webhooks: [],
-          hasPage: false,
           ...(warnings ? { importWarnings: warnings } : {}),
           ...(source.kind === "openapi" ? { apiKeyOnly: true as const } : {}),
         });
@@ -2585,12 +2874,38 @@ export class MockPlugins {
           },
         };
       }
+      case "plugins.update": {
+        const plugin = this.#plugin(command.pluginId);
+        if (plugin.update !== "available" && plugin.update !== "sign-in")
+          throw refusal("conflict", "This plugin has the newest version.");
+        const id = this.#id("ver");
+        // One that waited for a sign-in asks for something else than the one before.
+        const asks =
+          (newestFirst(plugin.versions)[0]?.asks ?? 0) + (plugin.update === "sign-in" ? 1 : 0);
+        plugin.versions = [...plugin.versions, { id, createdAt: nowIso, author: "catalog", asks }];
+        this.#choose(plugin, id);
+        plugin.update = "current";
+        plugin.updatedAt = nowIso;
+        this.#changed({ pluginIds: [plugin.id], viewPluginIds: [plugin.id] });
+        const version = chosenVersionOf(plugin);
+        return { type: command.type, version };
+      }
       case "plugins.version.activate": {
         const plugin = this.#plugin(command.pluginId);
         const target = this.versions(plugin).find((entry) => entry.version === command.version)?.id;
         if (!target || !plugin.versions.some((version) => version.id === target))
           throw refusal("not_found", "That version is no longer kept.");
-        plugin.activeVersion = target;
+        this.#choose(plugin, target);
+        // Held at an earlier version than the catalog last gave, it no longer updates by itself,
+        // and an account linked for less than that one asks is signed in to again.
+        const newest = newestFirst(plugin.versions).find(({ author }) => author === "catalog");
+        if (plugin.update)
+          plugin.update =
+            newest?.id === target
+              ? "current"
+              : plugin.links.some(({ asks }) => (asks ?? 0) !== (newest?.asks ?? 0))
+                ? "sign-in"
+                : "available";
         plugin.updatedAt = nowIso;
         this.#changed({ pluginIds: [plugin.id], viewPluginIds: [plugin.id] });
         return { type: command.type };
@@ -2620,12 +2935,6 @@ export class MockPlugins {
         this.#changed({ pluginIds: [plugin.id], viewPluginIds: [plugin.id] });
         return { type: command.type };
       }
-      case "plugins.access.set":
-        this.#plugin(command.pluginId).access = command.access;
-        if (command.accountAccess !== undefined)
-          this.#plugin(command.pluginId).accountAccess = command.accountAccess ?? undefined;
-        this.#changed({ pluginIds: [command.pluginId], viewPluginIds: [] });
-        return { type: command.type, access: command.access };
       case "plugins.account.create": {
         const values = Object.values(command.fields);
         if (values.includes("wrong"))
@@ -2806,7 +3115,7 @@ export class MockPlugins {
     if (review.consent.digest !== input.consent.digest)
       throw refusal(
         "conflict",
-        "Plugin declaration changed since review",
+        "What this plugin asks for changed. Review it again.",
         "plugin-consent-changed",
       );
     if (

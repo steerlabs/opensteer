@@ -344,16 +344,6 @@ async function harness(options: { profile?: string; personalLease?: boolean } = 
   let helperCalls = 0;
   controlServer = new ComputerUseBridgeServer({
     passwords: authority,
-    appleData: {
-      readinessDataGrants: async () => {
-        helperCalls++;
-        throw new Error("Personal authorization must not start a helper");
-      },
-      request: async () => {
-        helperCalls++;
-        throw new Error("Personal authorization must not start a helper");
-      },
-    },
     helper: {
       onDisconnect: () => () => undefined,
       onEvent: () => () => undefined,

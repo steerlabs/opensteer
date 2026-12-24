@@ -35,7 +35,7 @@ function accessSnapshot(
             activeOrigin: "https://home.opensteer.invalid",
             availableActions: ["select"],
             canonicalOrigin: "http://127.0.0.1:43127",
-            capabilities: ["devices-v1"],
+            capabilities: [],
             failure: null,
             id: selectedId,
             kind: "personal",

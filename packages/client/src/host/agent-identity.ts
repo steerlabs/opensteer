@@ -6,9 +6,9 @@ import { plainSentence, siteOrigin, type SentencePart } from "./sentence-parts.j
 
 /**
  * Who a connected agent is, as far as the Home could prove at consent. The Home's own
- * presentation decides the words; without one (an older Home), the agent is only the name
- * it gave itself and where it returns to. A logo is shown only for a directory entry the Home
- * verified, never guessed from a domain.
+ * presentation decides the words; without one (an agent connected before the Home kept who asked,
+ * or one with an access token), it is only the name it gave itself and where it returns to. A logo
+ * is shown only for a directory entry the Home verified, never guessed from a domain.
  */
 export interface AgentWho {
   /**

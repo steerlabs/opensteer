@@ -13,7 +13,8 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
 export function mainComputerRows(input: {
   readonly status: MainComputerStatus | undefined;
   readonly computer: NativeSettingsRow;
-  readonly onChange: () => void;
+  /** Null while the Home can't be reached, which would have to answer it. */
+  readonly onChange: (() => void) | null;
   readonly onStop: () => void;
   readonly onResume?: (id: string) => void;
 }): readonly NativeSettingsRow[] {
@@ -75,7 +76,7 @@ export function mainComputerRows(input: {
       : []),
     // Only a main computer the Opensteer account manages can change: the Home says so by
     // publishing its status.
-    ...(input.status
+    ...(input.status && input.onChange
       ? [
           {
             key: "main-change",

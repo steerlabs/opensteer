@@ -109,7 +109,7 @@ export function commandRequestState(row: {
   }
 }
 
-const approvalRunningWords = "You approved this, and it is being done.";
+const approvalRunningWords = "You allowed this, and it is being done.";
 
 /** The card's words once the person has answered, so every app reads what happened. */
 export function settledPresentation(
@@ -124,13 +124,13 @@ export function settledPresentation(
     outcome.status === "done"
       ? started
         ? ["Started", started]
-        : ["Done", "You approved this, and it was done."]
+        : ["Done", "You allowed this, and it was done."]
       : outcome.status === "failed"
         ? [
             "Did not happen",
             reportedFailure
               ? outsideProse(reportedFailure)
-              : "You approved this, but the Home refused it, so nothing changed.",
+              : "You allowed this, but the Home refused it, so nothing changed.",
           ]
         : outcome.status === "unknown"
           ? outcome.progress
@@ -140,11 +140,11 @@ export function settledPresentation(
                   : outcome.progress.kind === "pending"
                     ? "Still pending"
                     : "May have happened",
-                `You approved this. ${outsideProse(outcome.progress.message)}`,
+                `You allowed this. ${outsideProse(outcome.progress.message)}`,
               ]
             : [
                 "May have happened",
-                "You approved this, but the Home could not tell whether it finished. It may have happened: check before doing it again. The Home will not run it again.",
+                "You allowed this, but the Home could not tell whether it finished. It may have happened: check before doing it again. The Home will not run it again.",
               ]
           : ["Approved", approvalRunningWords];
   const rest = presentation.detail?.split("\n\n") ?? [];
@@ -194,10 +194,7 @@ async function answeredBeforeAsking(
   input: {
     readonly ownerUserId: UserId;
     readonly callId: string;
-    readonly part: Pick<
-      CommandRequestPart,
-      "askKey" | "argumentsDigest" | "proposer" | "alsoCovers"
-    >;
+    readonly part: Pick<CommandRequestPart, "askKey" | "argumentsDigest" | "proposer" | "fromCall">;
     readonly now: Date;
   },
 ): Promise<CommandRequestOpened | null> {
@@ -240,8 +237,8 @@ async function answeredBeforeAsking(
       });
     return { status: "pending" as const, request: requestFromRow(open), replayed: true };
   }
-  // An automatic access ask is keyed by Run/operation. Only its own replay remembers Not now.
-  if (!input.part.alsoCovers) {
+  // What a call needed is asked once for that Run or operation: only its replay remembers Not now.
+  if (!input.part.fromCall) {
     const since = new Date(input.now.getTime() - declineRemembered);
     const declines = await database
       .selectFrom("requests")
@@ -328,10 +325,7 @@ export class CommandRequestStore {
   answerBeforeAsking(input: {
     readonly ownerUserId: UserId;
     readonly callId: string;
-    readonly part: Pick<
-      CommandRequestPart,
-      "askKey" | "argumentsDigest" | "proposer" | "alsoCovers"
-    >;
+    readonly part: Pick<CommandRequestPart, "askKey" | "argumentsDigest" | "proposer" | "fromCall">;
   }): Promise<CommandRequestOpened | null> {
     return answeredBeforeAsking(this.#database, { ...input, now: this.#now() });
   }
@@ -971,11 +965,11 @@ type AccessAsksOf = { readonly deviceId: string } | { readonly pluginId: string 
 
 const accessAsks = (tx: Transaction<DatabaseSchema>, owner: UserId, of: AccessAsksOf) =>
   pendingCommand(tx, owner)
-    .where(sql<boolean>`command->>'type' = 'access.set' and command->'alsoCovers' is not null`)
+    .where(sql<boolean>`command->>'type' = 'access.set' and command->'fromCall' is not null`)
     .where(
       "deviceId" in of
         ? accessAskAbout([of.deviceId])
-        : sql<boolean>`command#>>'{command,change,pluginId}' = ${of.pluginId} and command#>>'{command,change,source,kind}' <> 'device'`,
+        : sql<boolean>`command#>>'{command,change,pluginId}' = ${of.pluginId}`,
     );
 
 /** Holds the tasks waiting on these asks: before the thing itself, in the order locks are taken. */

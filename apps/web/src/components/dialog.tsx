@@ -1,6 +1,6 @@
 import { NativeBrowserOverlay } from "./native-browser-overlays.js";
 import { WindowLayer } from "./window-layer.js";
-import { createContext, use, useEffect, useRef, type ReactNode } from "react";
+import { createContext, use, useEffect, useId, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./icon.js";
 import { fromLivePage } from "../ui-utils.js";
 import { useReadFailed } from "./read-gate.js";
@@ -179,6 +179,61 @@ function DialogContent({
         {footer ? <footer className="dialog__footer">{footer}</footer> : null}
       </div>
     </div>
+  );
+}
+
+/**
+ * Asks once before something is taken away or put back, each thing it does on a line of its own.
+ * `children` is what is said when it did not happen.
+ */
+export function ConfirmDialog({
+  busy = null,
+  children,
+  confirm,
+  lines,
+  onClose,
+  onConfirm,
+  title,
+}: {
+  /** What the button says while it happens; null while it waits to be pressed. */
+  readonly busy?: string | null;
+  readonly children?: ReactNode;
+  readonly confirm: string;
+  readonly lines: readonly string[];
+  readonly onClose: () => void;
+  readonly onConfirm: () => void;
+  readonly title: string;
+}) {
+  const titleId = useId();
+  return (
+    <Dialog
+      footer={
+        <>
+          <button className="btn btn--ghost" onClick={onClose} type="button">
+            Cancel
+          </button>
+          <button
+            aria-disabled={busy !== null}
+            className="btn btn--danger"
+            onClick={() => {
+              if (busy === null) onConfirm();
+            }}
+            type="button"
+          >
+            {busy ?? confirm}
+          </button>
+        </>
+      }
+      labelledBy={titleId}
+      narrow
+      onClose={onClose}
+      title={<span id={titleId}>{title}</span>}
+    >
+      {lines.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+      {children}
+    </Dialog>
   );
 }
 

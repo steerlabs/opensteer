@@ -1,6 +1,5 @@
 export * from "./access-modes.js";
 export * from "./agent-grant-coverage.js";
-export * from "./agent-grant-devices.js";
 export * from "./window-tab-again.js";
 export * from "./assignment-presentation.js";
 export * from "./attachment-stage.js";
@@ -165,7 +164,6 @@ export {
 } from "./tab-viewers.js";
 export * from "./agent-place-links.js";
 export * from "./agent-live.js";
-export * from "./approved-app-names.js";
 export * from "./harness-authentication.js";
 export * from "./setup-ai.js";
 export * from "./account-name.js";
@@ -196,11 +194,7 @@ export * from "./transcript-files.js";
 export * from "./tabs-contract.js";
 export * from "./authorization-attempt.js";
 export * from "./device-projection.js";
-export type {
-  ClientCommandInput,
-  MachineAccessUpdateInput,
-  IphoneScreenAttachInput,
-} from "./device-commands.js";
+export type { ClientCommandInput, IphoneScreenAttachInput } from "./device-commands.js";
 export * from "./iphone-setup.js";
 
 export { createPersonalStreamCache, type PersonalStreamCache } from "./personal-stream-cache.js";

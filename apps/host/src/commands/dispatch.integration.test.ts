@@ -623,17 +623,11 @@ describeStore("the door with the Home's own admission", (it) => {
         accessMode: "full-access",
         idempotencyKey: key(),
       },
-      "machine.access.update": { ...sample("machine.access.update", f.threadId) },
+      "access.set": { ...sample("access.set", f.threadId) },
       "connection.update": {
         type: "connection.update",
         connectionId: connection.id,
         expectedRevision: 1,
-        idempotencyKey: key(),
-      },
-      "plugins.access.set": {
-        type: "plugins.access.set",
-        pluginId,
-        access: "all",
         idempotencyKey: key(),
       },
     } as const;
@@ -654,11 +648,7 @@ describeStore("the door with the Home's own admission", (it) => {
         await (stored ? identity.face(transaction, stored) : identity.admit(transaction));
       });
     const thread = told["thread.access.update"];
-    const requiresApproval = [
-      told["machine.access.update"],
-      told["connection.update"],
-      told["plugins.access.set"],
-    ];
+    const requiresApproval = [told["access.set"], told["connection.update"]];
     const approvalRefusal = { code: "forbidden", reason: "authority-changed" };
     for (const command of [thread, answer])
       await expect(atCommit(command), command.type).resolves.toBeUndefined();

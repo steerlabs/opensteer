@@ -26,7 +26,7 @@ const chatHoldsTasks = sql<boolean>`(agent_connections."grant"->>'scope' = 'ever
 function accountHeld(account: RawBuilder<unknown>) {
   return sql<boolean>`exists (
     select 1 from channel_accounts bridge_account
-    join integration_connections bridge_channel
+    join channel_connections bridge_channel
       on bridge_channel.id = bridge_account.connection_id
     where bridge_account.id = ${account}
       and bridge_account.status <> 'revoked'
@@ -36,7 +36,7 @@ function accountHeld(account: RawBuilder<unknown>) {
 /** The chat's account and its channel belong to the person the chat works for. */
 const chatOwnerHolds = sql<boolean>`exists (
   select 1 from channel_accounts bridge_account
-  join integration_connections bridge_channel
+  join channel_connections bridge_channel
     on bridge_channel.id = bridge_account.connection_id
   where bridge_account.id = agent_connections.bridge_account_id
     and bridge_channel.owner_user_id = agent_connections.user_id)`;
@@ -49,45 +49,48 @@ const chatOwnerHolds = sql<boolean>`exists (
 function computerHeld(account: RawBuilder<unknown>) {
   return sql<boolean>`exists (
     select 1 from channel_accounts bridge_account
-    join integration_connections bridge_channel
+    join channel_connections bridge_channel
       on bridge_channel.id = bridge_account.connection_id
-    left join integration_connections bridge_source
-      on bridge_source.id = bridge_channel.source_connection_id
     where bridge_account.id = ${account}
-      and (bridge_channel.transport_kind <> 'computer' or (
-        bridge_source.status is not null and bridge_source.status <> 'revoked'
-        and bridge_source.owner_user_id = bridge_channel.owner_user_id
-        and exists (
-          select 1 from device_drivers bridge_driver
-          join devices bridge_device on bridge_device.id = bridge_driver.device_id
-          join runners bridge_runner on bridge_runner.id = bridge_driver.runner_id
-          where bridge_driver.device_id = coalesce(bridge_source.device_id, bridge_source.runner_id)
-            and bridge_driver.role = 'self' and bridge_driver.detached_at is null
-            and bridge_device.removed_at is null and bridge_runner.revoked_at is null
-            and bridge_runner.id = bridge_channel.runner_id))))`;
+      and (bridge_channel.transport_kind <> 'computer' or ${messagesHeld("bridge_channel", false)}))`;
 }
 
-/** Messages has its own explicit consent. Ask does not turn a channel off. */
-export function messagesSourceOn(source = "integration_connections") {
+/** A chat has its own consent. Ask keeps it alive. Refusal, read-only or an off Mac pauses it. */
+export function messagesSourceOn(source = "plugin_servers", enabled = true) {
   const row = sql.table(source);
-  return sql<boolean>`${row}.status <> 'revoked' and ${row}.computer_access = 'read-write'
-   and ${row}.computer_rule is distinct from 'refuse'
-   and exists (select from devices source_device where source_device.id=coalesce(${row}.device_id,${row}.runner_id)
-    and source_device.removed_at is null and source_device.access_policy->>'use' is distinct from 'false')`;
+  return sql<boolean>`not ${row}.retired and exists(
+ select 1 from plugins p join plugin_versions v on (v.plugin_id,v.version)=(p.id,p.active_version)
+ join device_drivers driver on driver.runner_id=${row}.computer_id and driver.role='self' and driver.detached_at is null
+ join devices d on d.id=driver.device_id and d.removed_at is null
+ join runners r on r.id=driver.runner_id and r.revoked_at is null
+ left join plugin_agent_settings settings on settings.plugin_id=p.id and settings.owner_user_id=p.owner_id
+ where p.id=${row}.plugin_id and not p.deleting and p.source->>'origin'='catalog' and p.source->>'id'='apple-messages'
+ and v.server->>'kind'='app' and (d.owner_kind='deployment' or d.owner_user_id=p.owner_id)
+ ${
+   enabled
+     ? sql`and d.access_policy->>'use' is distinct from 'false'
+ and ${row}.access_level is distinct from 'read' and ${row}.access_rule is distinct from 'refuse'
+ and settings.decision is distinct from 'refuse' and settings.tools->>'kind' is distinct from 'readOnly'`
+     : sql``
+ })`;
+}
+export function messagesHeld(channel: string, enabled = true) {
+  const row = sql.table(channel);
+  return sql<boolean>`exists(select from plugin_servers messages join plugins owner_plugin on owner_plugin.id=messages.plugin_id
+ where messages.installation_id=${row}.plugin_installation_id and messages.computer_id=${row}.runner_id
+ and owner_plugin.owner_id=${row}.owner_user_id and ${messagesSourceOn("messages", enabled)})`;
 }
 
 /** The account is connected and its channel is on. */
 function accountOn(account: RawBuilder<unknown>) {
   return sql<boolean>`exists (
     select 1 from channel_accounts bridge_account
-    join integration_connections bridge_channel
+    join channel_connections bridge_channel
       on bridge_channel.id = bridge_account.connection_id
     where bridge_account.id = ${account}
       and bridge_account.status = 'connected'
       and bridge_channel.status in ('pending', 'connected', 'needs-attention')
-      and (bridge_channel.transport_kind <> 'computer' or exists (
-       select from integration_connections messages where messages.id=bridge_channel.source_connection_id
-       and ${messagesSourceOn("messages")})))`;
+      and (bridge_channel.transport_kind <> 'computer' or ${messagesHeld("bridge_channel")}))`;
 }
 
 /**

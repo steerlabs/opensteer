@@ -111,8 +111,6 @@ public enum AppPolicy {
     // Opensteer itself, in every shape it ships.
     "com.opensteer.opensteer": .opensteer,
     "com.opensteer.computer-use": .opensteer,
-    "com.opensteer.data": .opensteer,
-    "com.opensteer.data.dev": .opensteer,
     // macOS security surfaces.
     "com.apple.securityagent": .securitySurface,
     "com.apple.localauthentication.uiagent": .securitySurface,
@@ -122,6 +120,8 @@ public enum AppPolicy {
 
   /// Vendors whose every build is refused.
   static let deniedFamilies: [String: DenyCategory] = [
+    // Every plugin that is a Mac app: its own tools are how an agent uses it.
+    "com.opensteer.plugin": .opensteer,
     "com.1password": .passwordManager,
     "com.agilebits.onepassword": .passwordManager,
     "com.agilebits.onepassword7": .passwordManager,

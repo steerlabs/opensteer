@@ -1,0 +1,6 @@
+{
+  "build": 1,
+  "asks": {
+    "calendars": "Opensteer uses your calendars when you let agents read or change them."
+  }
+}

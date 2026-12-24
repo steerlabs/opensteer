@@ -100,7 +100,6 @@ describeStore("what devices were asked for before the upgrade", (it) => {
         deviceId,
         online: true,
         asleep: false,
-        switches: {},
         facts: { permissions },
       });
 

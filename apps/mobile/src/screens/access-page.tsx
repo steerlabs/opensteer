@@ -4,8 +4,8 @@ import {
   filesView,
   readAppPage,
 } from "@opensteer/client/access";
-import { devicePermissionsOf, type HostClient } from "@opensteer/client/host";
-import { useDebouncedValue, useHostSelector } from "@opensteer/client/react";
+import type { HostClient } from "@opensteer/client/host";
+import { useDebouncedValue } from "@opensteer/client/react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useLayoutEffect, useState } from "react";
 import { readLine, settingsFooter, useScreenRead } from "../ui/client-feedback.js";
@@ -16,15 +16,15 @@ import {
   useAccessSettings,
   useOpenAccess,
 } from "./access-settings.js";
-import { useHereDeviceId } from "../computers/here-device.js";
 import { appMenu, computerSections, fileSections } from "./device-access-sections.js";
-import { devicePluginSections } from "./plugin-access-sections.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { HostSettingsPage } from "./host-settings-page.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type {
   NativeSettingsRow as Row,
   NativeSettingsSection as Section,
 } from "./native-settings-page.types.js";
+import { SearchPageGate } from "./search-page-gate.js";
 
 export type AccessPageParams = {
   readonly deploymentId: string;
@@ -46,7 +46,8 @@ export function AccessScreen({ route }: StaticScreenProps<AccessPageParams>) {
 function AccessPage({ host, destination, deploymentId }: AccessPageParams & { host: HostClient }) {
   const navigation = useNavigation();
   const { deviceId, page } = destination;
-  const { editor, status, available } = useAccessSettings(host, page + ":" + deviceId);
+  const { editor, status } = useAccessSettings(host, page + ":" + deviceId);
+  const open = useOpenAccess(deploymentId);
   const device = editor?.view.devices.find((d) => d.deviceId === deviceId);
   const [path, setPath] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -59,17 +60,24 @@ function AccessPage({ host, destination, deploymentId }: AccessPageParams & { ho
     navigation.setOptions({ title });
   }, [navigation, title]);
   const sections = [...status];
-  if (!available) sections.push(note("update", words.update));
-  else if (editor && !device) sections.push(missingAccess());
-  if (!editor || !device) return <NativeSettingsPage sections={sections} />;
+  if (editor && !device) sections.push(missingAccess());
+  if (!editor || !device)
+    return (
+      <HostSettingsPage
+        deploymentId={deploymentId}
+        host={host}
+        read={editor !== null}
+        sections={sections}
+      />
+    );
   sections.push(note("device", device.name));
   if (page === "apps")
     sections.push(
-      ...computerSections(editor, device, () =>
+      ...computerSections(editor, device, open, () =>
         navigation.navigate("SettingsChooseApps", { deploymentId, deviceId }),
       ),
     );
-  if (page === "files") sections.push(...fileSections(editor, device, () => setPath("")));
+  if (page === "files") sections.push(...fileSections(editor, device, open, () => setPath("")));
   const add = path === null ? null : filesView(device, undefined)?.add;
   const submit = () => {
     if (!add || path === null || editor.disabled) return;
@@ -127,74 +135,18 @@ function AccessPage({ host, destination, deploymentId }: AccessPageParams & { ho
 }
 
 type DeviceParams = { readonly deploymentId: string; readonly deviceId: string };
-export function DevicePluginsScreen({ route }: StaticScreenProps<DeviceParams>) {
-  const host = useAttachedHost(route.params.deploymentId);
-  return host ? (
-    <DevicePlugins host={host} key={route.params.deviceId} {...route.params} />
-  ) : (
-    <DeploymentGate deploymentId={route.params.deploymentId} />
-  );
-}
-
-function DevicePlugins({ host, deploymentId, deviceId }: DeviceParams & { host: HostClient }) {
-  const navigation = useNavigation();
-  const open = useOpenAccess(deploymentId);
-  const { editor, status, available } = useAccessSettings(host, "plugins:" + deviceId);
-  const device = editor?.view.devices.find((d) => d.deviceId === deviceId);
-  const here = useHereDeviceId(deploymentId);
-  const machine = useHostSelector(host, (snapshot) =>
-    snapshot.machines.find((entry) => entry.id === deviceId),
-  );
-  const [query, setQuery] = useState("");
-  const sections = [...status];
-  if (!available) sections.push(note("update", words.update));
-  else if (editor && !device) sections.push(missingAccess());
-  if (editor && device)
-    sections.push(
-      ...devicePluginSections(editor, device, open, query, {
-        here,
-        permissions: machine && devicePermissionsOf(machine),
-      }),
-      {
-        key: "all",
-        title: "",
-        rows: [
-          {
-            kind: "button",
-            key: "all",
-            label: words.seePlugins,
-            opens: true,
-            onPress: () => navigation.navigate("SettingsPlugins", { deploymentId }),
-          },
-        ],
-      },
-    );
-  return (
-    <NativeSettingsPage
-      search={{
-        value: query,
-        onChange: setQuery,
-        prompt: "Search plugins",
-        title: words.plugins,
-        returnsTo: device?.name ?? "Device",
-      }}
-      sections={sections}
-    />
-  );
-}
-
 export function ChooseAppsScreen({ route }: StaticScreenProps<DeviceParams>) {
   const host = useAttachedHost(route.params.deploymentId);
   return host ? (
     <ChooseApps host={host} key={route.params.deviceId} {...route.params} />
   ) : (
-    <DeploymentGate deploymentId={route.params.deploymentId} />
+    <SearchPageGate deploymentId={route.params.deploymentId} />
   );
 }
 
-function ChooseApps({ host, deviceId }: DeviceParams & { host: HostClient }) {
+function ChooseApps({ deploymentId, host, deviceId }: DeviceParams & { host: HostClient }) {
   const navigation = useNavigation();
-  const { editor, status, available } = useAccessSettings(host, "choose:" + deviceId);
+  const { editor, status } = useAccessSettings(host, "choose:" + deviceId);
   const device = editor?.view.devices.find((d) => d.deviceId === deviceId);
   const [query, setQuery] = useState("");
   const search = useDebouncedValue(query.trim());
@@ -210,8 +162,7 @@ function ChooseApps({ host, deviceId }: DeviceParams & { host: HostClient }) {
   const page = device && read.data ? appPickerView(device, read.data, search, offset) : null;
   const sections: Section[] = [...status];
   const footer = settingsFooter(readLine(read, read.refresh));
-  if (!available) sections.push(note("update", words.update));
-  else if (editor && !enabled)
+  if (editor && !enabled)
     sections.push(
       device?.access === "none" ? note("off", words.disabled(device.name)) : missingAccess(),
     );
@@ -293,7 +244,10 @@ function ChooseApps({ host, deviceId }: DeviceParams & { host: HostClient }) {
     rows: [{ key: "done", kind: "primary", label: words.done, onPress: () => navigation.goBack() }],
   });
   return (
-    <NativeSettingsPage
+    <HostSettingsPage
+      deploymentId={deploymentId}
+      host={host}
+      read={editor !== null}
       search={{
         value: query,
         onChange: (value) => {

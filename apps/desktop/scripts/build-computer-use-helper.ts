@@ -226,7 +226,7 @@ async function main(): Promise<void> {
 
 /**
  * The app holding the Accessibility and Screen Recording grants must not be able to ask for the
- * person's data too: that belongs to Opensteer Apple Data.
+ * person's data too: each of those belongs to its own plugin.
  */
 async function refusePersonalDataFrameworks(executable: string): Promise<void> {
   const { stdout } = await promisify(execFile)("/usr/bin/otool", [

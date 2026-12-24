@@ -1,9 +1,7 @@
-import type { HostClient } from "../packages/client/src/host/client.js";
-import { IphoneAppsController } from "../apps/mobile/src/iphone-apps/controller.js";
-import { createFakeIphoneApps } from "../apps/mobile/src/iphone-apps/fake-bridge.js";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { expect, it } from "vitest";
 import { createId } from "../packages/core/src/index.js";
+import { iphoneIntegrationsProtocolVersion } from "../packages/protocol/src/index.js";
 import { createDeviceLeaveSignature } from "../packages/runner-auth/src/index.js";
 import { networkLeaveDelivery } from "../apps/mobile/src/platform/phone-leave.js";
 import {
@@ -66,9 +64,6 @@ it.each(["failed-before-commit", "committed-with-lost-reply", "leave-before-late
           runnerId,
           issuedAt,
         }),
-        devicesV1: true,
-        enrolled: false,
-        enrollmentId: null,
         preparedIdentity,
       };
       const deliver = networkLeaveDelivery(async (_url, init) =>
@@ -102,7 +97,12 @@ it.each(["failed-before-commit", "committed-with-lost-reply", "leave-before-late
                 runnerKind: "local",
                 name: "Prepared phone",
                 environmentId: createId("environment"),
-                modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+                modules: {
+                  integrations: {
+                    platform: "ios",
+                    protocolVersion: iphoneIntegrationsProtocolVersion,
+                  },
+                },
               }),
               capabilities: [],
               device: { form: "phone", platform: "ios", app: "opensteer" },
@@ -114,87 +114,6 @@ it.each(["failed-before-commit", "committed-with-lost-reply", "leave-before-late
         ).rejects.toMatchObject({ code: "forbidden", reason: "runner-enrollment-expired" });
       }
     } finally {
-      await host?.close();
-      await database.drop();
-    }
-  },
-);
-
-it.each([
-  { committed: false, profile: undefined },
-  { committed: true, profile: undefined },
-  { committed: false, profile: "iphone" as const },
-  { committed: true, profile: "iphone" as const },
-])(
-  "recovers a legacy phone issuance receipt before retirement ($committed, $profile)",
-  async ({ committed, profile }) => {
-    const database = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
-    let host: Awaited<ReturnType<typeof startPersonalMachineHost>> | undefined;
-    let controller: IphoneAppsController | undefined;
-    try {
-      host = await startPersonalMachineHost({ databaseUrl: database.url, remoteAccess: true });
-      const home = host;
-      const deploymentId = home.runtime.deployment.id;
-      const mintKey = `legacy:${createId("runner")}`;
-      const command = {
-        type: "runner.enrollment.createPhone" as const,
-        idempotencyKey: mintKey,
-        name: "Legacy phone",
-        ...(profile ? { profile } : {}),
-      };
-      const original = committed
-        ? await testRpcData(home.origin, "commands.dispatch", command, {
-            headers: home.ownerHeaders,
-          })
-        : null;
-      const obligation = {
-        deploymentId,
-        runnerId: createId("runner"),
-        hostUrl: "https://legacy.example",
-        issuedAt: new Date().toISOString(),
-        signature: "S".repeat(86),
-        devicesV1: false,
-        enrolled: false,
-        enrollmentId: null,
-        mintKey,
-        name: command.name,
-        ...(profile ? { profile } : {}),
-      };
-      const fake = createFakeIphoneApps();
-      let pending = true;
-      controller = new IphoneAppsController({
-        bridge: {
-          ...fake.bridge,
-          getSnapshot: () => ({
-            ...fake.bridge.getSnapshot(),
-            pendingLeaves: pending ? [obligation] : [],
-          }),
-          completeLeave: async () => {
-            pending = false;
-          },
-        },
-        shownApprovals: { read: async () => [], write: async () => undefined },
-      });
-      const client = {
-        getSnapshot: () => ({ machines: [] }),
-        subscribe: () => () => undefined,
-        dispatch: (input: Parameters<HostClient["dispatch"]>[0]) =>
-          testRpcData(home.origin, "commands.dispatch", input, { headers: home.ownerHeaders }),
-      } as unknown as HostClient;
-      controller.attachHost({ deploymentId, hostClient: client });
-      await expect(controller.retryLeave()).resolves.toBe("removed");
-      expect(pending).toBe(false);
-      const enrollments = await home.store.database
-        .selectFrom("runnerEnrollments")
-        .select(["id", "expiresAt"])
-        .where("name", "=", command.name)
-        .execute();
-      expect(enrollments).toHaveLength(1);
-      expect(enrollments[0]!.expiresAt.getTime()).toBeLessThan(Date.now());
-      if (original?.type === "runner.enrollment.createPhone")
-        expect(enrollments[0]!.id).toBe(original.enrollmentId);
-    } finally {
-      controller?.dispose();
       await host?.close();
       await database.drop();
     }

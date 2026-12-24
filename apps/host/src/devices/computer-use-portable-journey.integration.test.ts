@@ -1,4 +1,4 @@
-import { createDatabase } from "@opensteer/database";
+import { createDatabase, readDeviceRulebook } from "@opensteer/database";
 import { computerAppIdentityKey } from "@opensteer/integration-core/computer-app";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,40 +61,23 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
     it(`${desktopPlatform}: approves from the picker and from an agent, then lists, binds, observes and acts`, async () => {
       const world = await createWorld(database, { desktopPlatform });
       try {
-        const approvals = world.platform.devices.computerAppApprovals;
+        const chosen = async () =>
+          (await readDeviceRulebook(database, world.owner.userId))
+            .apps(world.macDevice)
+            .map(({ app, rule }) => [app, rule.decision]);
 
-        // The picker: the person chooses an app the computer's driver listed, which arrives
-        // split on the wire (`app: null` beside `desktopApp`) and is stored as itself.
-        const request = await approvals.requestComputerAppSetup({
+        // The picker: the person allows an app the computer's driver listed, kept as itself.
+        await world.setRule({
           kind: "app",
-          definitionId: "macos-app",
-          app: null,
-          desktopApp: picked,
-          access: "read-write",
-          actorUserId: world.owner.userId,
-          runnerId: world.macId,
+          deviceId: world.macDevice,
+          app: picked,
+          rule: "allow",
         });
-        await vi.waitFor(() => expect(world.fakeMac.waiting()).toContain(request.id));
-        expect(world.fakeMac.lists.at(-1)?.approvals[0]?.request).toMatchObject({
-          app: null,
-          desktopApp: picked,
-        });
-        await world.approveOnMac(request);
+        expect(await chosen()).toEqual([[picked, "allow"]]);
 
-        // Persisted, and found again by the connection lookup under its own identity.
-        const stored = (await world.connections.listConnections(world.owner.userId)).find(
-          ({ definitionId, status }) => definitionId === "macos-app" && status === "connected",
-        );
-        expect(stored?.computer).toMatchObject({
-          access: "read-write",
-          app: null,
-          desktopApp: picked,
-        });
-
-        // The same approval covers this task immediately.
+        // The same rule covers this task immediately.
         const run = await world.startRun(`Use apps on ${desktopPlatform}`);
         const gateway = await world.gateway(run);
-        const reviews = world.fakeMac.reviews.length;
         const use = json(
           await gateway.call("access_request", {
             ask: {
@@ -111,7 +94,6 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           status: "fulfilled",
           requestId: null,
         });
-        expect(world.fakeMac.reviews).toHaveLength(reviews);
 
         // An agent asks for a second app by name; the computer resolves it, the person allows it.
         const ask = await gateway.call("access_request", {
@@ -124,14 +106,14 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           reason: "Work in both apps",
         });
         expect(ask.isError, JSON.stringify(ask)).toBeUndefined();
-        expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual(
-          [],
-        );
+        expect(await chosen()).toEqual([[picked, "allow"]]);
         await world.allowRequest((json(ask) as { requestId: string }).requestId);
-        const connected = (await world.connections.listConnections(world.owner.userId))
-          .filter(({ status }) => status === "connected")
-          .map(({ computer }) => computer?.desktopApp);
-        expect(connected).toEqual(expect.arrayContaining([picked, asked]));
+        expect(await chosen()).toEqual(
+          expect.arrayContaining([
+            [picked, "allow"],
+            [asked, "allow"],
+          ]),
+        );
 
         // The task lists the first app's windows, binds one, observes it and acts in it, then
         // moves to the second app in the same task: its pointer and keyboard follow it there.

@@ -35,12 +35,15 @@ Each account has its own setting: **Allow**, **Ask first** or **Don't allow**,
 with all its tools, read-only tools or specific ones. See
 [What agents can use](what-agents-can-use.md). A connected agent can be given
 less. Delegated work keeps the limits of both the parent and the delegate.
+A version of a plugin that an agent wrote shows the tools of an **Ask first**
+account only once you allow that account.
 Access follows the saved account when you rename or reconnect it. Check the
 provider identity when reconnecting.
 
 These settings apply to accounts a plugin uses on your behalf. A plugin can
-also have its own account or run a server on your computers. A server runs
-only where **Run tasks here** is on. A plugin can run on several computers,
+also have its own account or run a server on your computers. A server that is
+a program runs only where **Run tasks here** is on; a Mac app from the catalog
+doesn't need it. A plugin can run on several computers,
 each with its own settings, secrets and data. A server that Opensteer starts on a port
 or that works with a sandbox runs on one computer at a time. Installing it
 on another computer moves it there.
@@ -52,10 +55,10 @@ computers keep their copies.
 ## Updating an existing Home
 
 Installed plugins keep their versions, links and access settings. Existing
-account names stay as they are until you edit them. You can keep using an
-older app with an updated Home. Update both to see the new controls. An
-older app leaves account selections in place when you edit other permissions.
-Removing a plugin from a connection and adding it back creates a fresh grant.
+account names stay as they are until you edit them. Update Opensteer on every
+device: an app and a Home that are too far apart say which one to update, with a
+button that does it. Removing a plugin from a connection and adding it back
+creates a fresh grant.
 
 For a rollback, restore the matching [pre-update backup](releases.md#personal-database-snapshots).
 An older Home will refuse a database that has already been migrated.

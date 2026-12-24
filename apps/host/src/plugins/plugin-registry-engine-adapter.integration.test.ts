@@ -446,6 +446,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     ).decision,
   ).toBe("refuse");
   expect(await versions(id, "current")).toEqual(prior);
+  // What was recorded stays, and the version that runs has its author by its number too.
   expect(
     (
       await database
@@ -454,7 +455,7 @@ it("migrates engine tables that predate the product tables, then installs the re
         .where("pluginId", "=", id)
         .executeTakeFirstOrThrow()
     ).versionAuthors,
-  ).toEqual({ dpl_first: "agent" });
+  ).toEqual({ dpl_first: "agent", 1: "agent" });
   // An older Home cannot safely interpret account limits. Keep the normal downgrade guard.
   await expect(migrateToLatest(database, previousHome)).rejects.toBeInstanceOf(
     MigrationLineageError,

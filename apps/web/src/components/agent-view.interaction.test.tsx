@@ -8,7 +8,7 @@ import {
   mockConnectedAgents,
   type MockHostClient,
 } from "@opensteer/client/mock";
-import type { AgentCommandActivity } from "@opensteer/core";
+import { deviceThingKey, type AgentCommandActivity } from "@opensteer/core";
 import {
   click,
   client,
@@ -459,18 +459,17 @@ describe("a connected agent's view", () => {
     expect(log()!.textContent).toContain(lastError);
   });
 
-  it("shows a Mac app by the name the person approved", async () => {
-    // Safari approved from the Mac's own picker, with no grant naming it: the Home's trusted name
-    // for the operation's target is the bare bundle id.
+  it("shows a Mac app by its name and the Mac it is on", async () => {
     const deviceId = "dev_00000000-0000-4000-8000-0000000000d1";
+    const app = { bundleId: "com.apple.Safari", displayName: "Safari", teamId: null };
     const safari = {
       grant: {
-        kind: "computer-app" as const,
-        approvalId: "con_00000000-0000-4000-8000-0000000000c1",
+        kind: "device-thing" as const,
         deviceId,
-        app: { kind: "mac-app" as const, bundleId: "com.apple.Safari", teamId: null },
+        thing: deviceThingKey(app),
+        app,
       },
-      name: "com.apple.Safari",
+      name: "Safari",
       untrustedTitle: "Safari",
       device: { id: deviceId, name: "Managed’s Virtual Machine" },
     };
@@ -507,26 +506,6 @@ describe("a connected agent's view", () => {
               },
             };
           },
-        });
-        Object.defineProperty(source.rpc, "integration.computer.apps.approved", {
-          configurable: true,
-          value: async () => ({
-            ok: true as const,
-            data: {
-              apps: [
-                {
-                  connectionId: safari.grant.approvalId,
-                  machineId: deviceId,
-                  target: {
-                    kind: "app" as const,
-                    app: { bundleId: "com.apple.Safari", displayName: "Safari", teamId: null },
-                  },
-                  name: "Safari",
-                  iconPng: null,
-                },
-              ],
-            },
-          }),
         });
         return source;
       },

@@ -166,6 +166,10 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "plugin-consent-changed": "What this plugin asks for changed. Review it again.",
   "plugin-webhooks-active": "Remove this plugin's webhook subscriptions first.",
   "plugin-workflows-active": "Stop this plugin's workflow runs first.",
+  "messages-signed-out": "Messages on that Mac isn’t signed in to iMessage. Sign in there first.",
+  "messages-permission": "Messages is off in macOS on that Mac. Turn it on there first.",
+  "messages-unreachable":
+    "Messages on that Mac couldn’t be reached. Open Opensteer there, then try again.",
   // A chat's grant, in the Home's words (core's chatGrantRefusal).
   "bridge-needs-tasks": "A chat can only start tasks, so it always needs tasks.",
   "bridge-anyone-grant":

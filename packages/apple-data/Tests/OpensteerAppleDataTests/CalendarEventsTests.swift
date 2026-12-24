@@ -285,8 +285,12 @@ final class CalendarEventsTests: XCTestCase {
   func testASpanIsThisOrFuture() throws {
     XCTAssertEqual(try decode(DeleteEventArguments.self, #"{"id":"E1@1"}"#).span, nil)
     XCTAssertEqual(try decode(DeleteEventArguments.self, #"{"id":"E1@1","span":"future"}"#).span, .future)
-    XCTAssertEqual(
-      refusal { _ = try self.decode(DeleteEventArguments.self, #"{"id":"E1@1","span":"all"}"#) }?.code,
-      .failed)
+    XCTAssertThrowsError(
+      try decode(DeleteEventArguments.self, #"{"id":"E1@1","span":"all"}"#)
+    ) { error in
+      XCTAssertEqual(
+        error as? PluginArgumentsError,
+        PluginArgumentsError("span is not a value this tool takes."))
+    }
   }
 }

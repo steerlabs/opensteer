@@ -1,9 +1,11 @@
-import type { IntegrationDefinitionSummaryView } from "@opensteer/integration-core/adapter";
 import {
+  type AccessDecision,
+  type DeviceFeature,
   deviceReachRule,
   deviceThingDecision,
   desktopAppKey,
   allTools,
+  limitedTools,
   type RuledDevice,
   type DevicePlatform,
   type DeviceId,
@@ -12,7 +14,6 @@ import {
   accessTargetKey,
   accessChangeTarget,
   type AccessDeviceView,
-  type AccessPluginView,
   type AccessView,
   type AccessChange,
   type DeviceInitialAccess,
@@ -20,65 +21,20 @@ import {
 } from "@opensteer/protocol";
 import { deviceKind } from "./devices.js";
 import { accessCopy as words } from "./copy.js";
-import { pluginSourceTarget } from "./plugins.js";
+import { pluginSourceTarget, underWholePlugin } from "./plugins.js";
 
-/** A local device, before enrollment. The caller supplies its temporary ID and supported plugins. */
-/** The plugins a kind of device brings, before any such device was added: what the Home's catalog
- * says of them, with the titles a listed one already has. */
-export function catalogDevicePlugins(
-  catalog: readonly { readonly definition: IntegrationDefinitionSummaryView }[],
-  ids: readonly string[],
-  view: AccessView,
-): Pick<AccessPluginView, "name" | "icon" | "tools" | "pluginId">[] {
-  return ids.flatMap((pluginId) => {
-    const definition = catalog.find((entry) => entry.definition.id === pluginId)?.definition;
-    if (!definition?.computerApp) return [];
-    const listed = view.plugins.find((p) => p.fromDevice && p.pluginId === pluginId);
-    return [
-      {
-        pluginId,
-        name: definition.name,
-        icon: definition.icon ?? null,
-        tools: definition.computerApp.operations.map((operation) => ({
-          name: operation.name,
-          readOnly: operation.effect === "read",
-          title:
-            listed?.tools?.find((t) => t.name === operation.name)?.title ??
-            operation.name.replaceAll("_", " ").replace(/^./u, (c) => c.toUpperCase()),
-        })),
-      },
-    ];
-  });
-}
-
+/** A device as setup shows it before it joins, with everything as the first choice leaves it. */
 export function setupAccessDraft(input: {
   deviceId: DeviceId;
   name: string;
   platform: DevicePlatform;
   main: boolean;
-  plugins?: readonly Pick<AccessPluginView, "name" | "icon" | "tools" | "pluginId">[];
-  screen?: boolean;
+  /** What a phone has of its own that can be chosen now, in the order it is shown. */
+  features?: readonly DeviceFeature[];
 }): AccessView {
   const { deviceId, name, platform, main } = input;
   const phone = platform === "ios" || platform === "android";
   const canAllowAll = platform === "macos";
-  const plugins = (input.plugins ?? []).map((plugin): AccessPluginView => ({
-    ...plugin,
-    fromDevice: true,
-    revision: "setup",
-    sources: [
-      {
-        source: { kind: "device", deviceId },
-        name,
-        grantTarget: null,
-        decision: "allow",
-        own: null,
-        tools: allTools,
-        agents: [],
-        needs: null,
-      },
-    ],
-  }));
   return {
     devices: [
       {
@@ -95,28 +51,27 @@ export function setupAccessDraft(input: {
         files: phone
           ? null
           : { alwaysOn: main, rule: "allow", own: null, folders: [], runTasks: true },
-        screen: phone && input.screen ? { decision: "ask", own: null } : null,
-        plugins: plugins.map((p) => p.pluginId),
-        needs: null,
+        features: (input.features ?? []).map((kind) => ({
+          kind,
+          decision: kind === "screen" ? "ask" : "allow",
+          own: null,
+          tools: allTools,
+          offers: [],
+          system: null,
+        })),
         agents: [],
       },
     ],
-    plugins,
+    plugins: [],
   };
-}
-
-function belongs(change: AccessChange, id: string) {
-  return change.kind === "plugin"
-    ? change.source.kind === "device" && change.source.deviceId === id
-    : change.deviceId === id;
 }
 
 /** A setup draft and the mock Home both start with the saved choices and resolve them through core. */
 export function previewAccessChange(view: AccessView, change: AccessChange): AccessView {
   const target = accessChangeTarget(change);
   const reset = change.kind === "device" && change.reset;
-  const updated = view.devices.map((device) => {
-    if (!belongs(change, device.deviceId)) return device;
+  const devices = view.devices.map((device) => {
+    if (change.kind === "plugin" || change.deviceId !== device.deviceId) return device;
     const access = change.kind === "device" ? change.access : device.access;
     const apps = change.kind === "apps" ? change.rule : reset ? null : (device.apps?.own ?? null);
     const files =
@@ -134,17 +89,25 @@ export function previewAccessChange(view: AccessView, change: AccessChange): Acc
       set = set.filter((row) => desktopAppKey(row.app) !== desktopAppKey(change.app));
       if (change.rule) set.push({ app: change.app, rule: change.rule });
     }
-    const screen =
-      change.kind === "screen" ? change.rule : reset ? null : (device.screen?.own ?? null);
+    const features = device.features.map((feature) => {
+      const match = change.kind === feature.kind;
+      const own = match && change.rule !== undefined ? change.rule : reset ? null : feature.own;
+      const tools = match && change.tools ? change.tools : reset ? allTools : feature.tools;
+      const kind = feature.kind === "screen" ? "shared-input" : "plugin";
+      return { ...feature, own, tools, decision: deviceThingDecision(rules, kind, own) };
+    });
     return {
       ...device,
       access,
       apps: device.apps
         ? { ...device.apps, own: apps, set, rule: deviceReachRule(rules, "apps") }
         : null,
-      screen: device.screen
-        ? { own: screen, decision: deviceThingDecision(rules, "shared-input", screen) }
-        : null,
+      features,
+      changed:
+        Number(!!apps) +
+        Number(!!files) +
+        set.length +
+        features.filter(({ own, tools }) => own !== null || tools.kind !== "all").length,
       files: device.files
         ? {
             ...device.files,
@@ -160,58 +123,53 @@ export function previewAccessChange(view: AccessView, change: AccessChange): Acc
         : null,
     };
   });
-  const plugins = view.plugins.map((plugin) => ({
-    ...plugin,
-    sources: plugin.sources.map((item) => {
-      const source = item.source;
-      const device =
-        source.kind === "device" ? updated.find((d) => d.deviceId === source.deviceId) : null;
-      const match =
-        change.kind === "plugin" &&
-        accessTargetKey(pluginSourceTarget(plugin, item)) === accessTargetKey(target);
-      const clear = plugin.fromDevice && reset && device?.deviceId === change.deviceId;
-      if (!match && !clear && (!device || !belongs(change, device.deviceId))) return item;
-      const own = match && change.rule !== undefined ? change.rule : clear ? null : item.own;
-      const tools = match && change.tools ? change.tools : clear ? allTools : item.tools;
-      const decision =
-        device && plugin.fromDevice
-          ? deviceThingDecision(
-              {
-                off: device.access === "none",
-                rules: { preset: device.access === "ask" ? "ask" : "allow" },
-              },
-              "plugin",
-              own,
-            )
-          : device?.access === "none"
+  const plugins = view.plugins.map((plugin) => {
+    const whole =
+      change.kind === "plugin" &&
+      change.pluginId === plugin.pluginId &&
+      change.source.kind === "plugin"
+        ? change
+        : null;
+    const limit = whole?.tools ?? plugin.limit;
+    return {
+      ...plugin,
+      limit,
+      sources: plugin.sources.map((item) => {
+        const { source } = item;
+        const on =
+          source.kind === "device"
+            ? (devices.find(({ deviceId }) => deviceId === source.deviceId)?.access ?? item.device)
+            : item.device;
+        if (whole && source.kind === "device")
+          return {
+            ...item,
+            ...(whole.rule ? underWholePlugin(item, whole.rule) : {}),
+            tools: whole.tools ?? item.tools,
+          };
+        const match =
+          change.kind === "plugin" &&
+          accessTargetKey(pluginSourceTarget(plugin, item)) === accessTargetKey(target);
+        const cleared = reset && source.kind === "device" && source.deviceId === change.deviceId;
+        const own = match && change.rule !== undefined ? change.rule : cleared ? null : item.own;
+        const chosen = match && change.tools ? change.tools : cleared ? allTools : null;
+        const tools = !chosen
+          ? item.tools
+          : source.kind === "device"
+            ? limitedTools(limit, chosen, item.offers ?? [])
+            : chosen;
+        // Without a choice of its own it follows the stricter of the plugin's and the computer's.
+        const decision: AccessDecision =
+          on === "none"
             ? "refuse"
             : (own ??
-              plugin.sources.find((s) => s.source.kind === "plugin")?.decision ??
-              (match ? "ask" : item.decision));
-      return { ...item, decision, own, tools };
-    }),
-  }));
-  const devices = updated.map((device) => {
-    if (!belongs(change, device.deviceId)) return device;
-    const changed =
-      Number(!!device.apps?.own) +
-      Number(!!device.files?.own) +
-      Number(!!device.screen?.own) +
-      (device.apps?.set.length ?? 0) +
-      plugins.reduce(
-        (n, p) =>
-          n +
-          (p.fromDevice
-            ? p.sources.filter(
-                (s) =>
-                  s.source.kind === "device" &&
-                  s.source.deviceId === device.deviceId &&
-                  (s.own !== null || s.tools.kind !== "all"),
-              ).length
-            : 0),
-        0,
-      );
-    return { ...device, changed };
+              (item.device === "none" ||
+              (cleared && item.own !== null) ||
+              (on === "ask" && item.decision === "allow")
+                ? "ask"
+                : item.decision));
+        return { ...item, own, tools, decision, device: on };
+      }),
+    };
   });
   return { devices, plugins };
 }
@@ -239,7 +197,10 @@ export function setupAccessView(
         ? words.ask
         : choice.value === "none"
           ? words.setupNone(kind)
-          : words.setupFull(kind, !!device.files && !main),
+          : words.setupFull(
+              kind,
+              !device.apps ? "phone" : device.files && !main ? "files" : "apps",
+            ),
     change: { kind: "device", deviceId, access: choice.value } satisfies AccessChange,
   }));
   return {
@@ -254,16 +215,14 @@ export function setupAccessView(
 }
 
 /** Rebind the draft to the device the Home enrolled. Apply exceptions before enabling the device. */
-export function setupAccessChanges(
-  view: AccessView,
-  device: AccessDeviceView,
-  deviceId = device.deviceId,
-) {
+export function setupAccessChanges(device: AccessDeviceView, deviceId = device.deviceId) {
   const changes: AccessChange[] = [];
-  const { apps, screen, files, access } = device;
+  const { apps, files, access } = device;
   if (apps?.own) changes.push({ kind: "apps", deviceId, rule: apps.own });
   for (const { app, rule } of apps?.set ?? []) changes.push({ kind: "app", deviceId, app, rule });
-  if (screen?.own) changes.push({ kind: "screen", deviceId, rule: screen.own });
+  for (const { kind, own, tools } of device.features)
+    if (own !== null || tools.kind !== "all")
+      changes.push({ kind, deviceId, rule: own, ...(tools.kind === "all" ? {} : { tools }) });
   // Tasks can run here only beside all files and commands, so only then is that chosen, on or off.
   const tasks = files?.rule === "allow";
   if (files && !files.alwaysOn && (files.own || files.folders.length || tasks)) {
@@ -274,23 +233,6 @@ export function setupAccessChanges(
       folders: files.folders,
       ...(tasks ? { runTasks: files.runTasks } : {}),
     });
-  }
-  for (const plugin of view.plugins) {
-    for (const item of plugin.sources) {
-      if (
-        item.source.kind !== "device" ||
-        item.source.deviceId !== device.deviceId ||
-        (item.own === null && item.tools.kind === "all")
-      )
-        continue;
-      changes.push({
-        kind: "plugin",
-        pluginId: plugin.pluginId,
-        source: { kind: "device", deviceId },
-        rule: item.own,
-        tools: item.tools,
-      });
-    }
   }
   changes.push({ kind: "device", deviceId, access });
   return changes;
@@ -362,7 +304,7 @@ export function setupEnrollmentAccess(device: AccessDeviceView): DeviceInitialAc
   return {
     use: device.main,
     browser: !!device.files,
-    apps: !!device.apps || !!device.screen,
+    apps: !!device.apps || device.features.length > 0,
     files: device.main,
     commands: device.main,
     agents: device.main,

@@ -1,18 +1,23 @@
 import { AccessAsk } from "../access/access-ask.js";
 import { CommandRequestService } from "../commands/requests.js";
-import { CommandRequestStore, setAccessRule } from "@opensteer/database";
+import {
+  CommandRequestStore,
+  ComputerOperationStore,
+  readDeviceRulebook,
+} from "@opensteer/database";
+import { chooseAccess } from "../mcp/device-things.test-support.js";
 import { AccessChangeSchema, type AccessChange } from "@opensteer/protocol";
 import {
   upsertSelfDeviceInTransaction,
   createDatabase,
-  IntegrationPlatformStore,
-  listIntegrationConnections,
   OpensteerStore,
   TabStore,
 } from "@opensteer/database";
 import { requireDeviceAccess } from "../administration/device-access.js";
 import {
   DeviceIdSchema,
+  deviceThingId,
+  deviceThingKey,
   type DeviceId,
   WindowIdSchema,
   type WindowId,
@@ -38,15 +43,6 @@ import {
   testReadyHarnessCatalog,
   testModelSelection,
 } from "@opensteer/database/test-support/store";
-import type {
-  ComputerAppApprovalAnswer,
-  ComputerAppApprovalOutcome,
-} from "../computer-apps/computer-apps.test-support.js";
-type ComputerAppApprovalList = {
-  readonly approvals: readonly {
-    readonly request: import("@opensteer/integration-core/computer-app-setup").ComputerAppSetupRequest;
-  }[];
-};
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
 import {
@@ -82,7 +78,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, vi } from "vitest";
-import { type IntegrationInventorySource } from "../agents/continuation-service.js";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
 import { ComputerAppHub, type ComputerAppControlPeer } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
@@ -152,19 +147,6 @@ export const desktopApps = {
 export type JourneyPlatform = "darwin" | "win32" | "linux";
 
 export const tree = '[0] window "Groceries" (0,0 1200×900)\n  [1] button "New Note" (20,10 80×40)';
-
-/** What the continuation outbox reads, served by the platform under test. */
-export function inventorySource(platform: DeviceServicesTestHarness): IntegrationInventorySource {
-  return {
-    computerAccess: (input, run) => platform.devices.computerAccess(input, run),
-    computerUseMachines: (ownerUserId) =>
-      platform.devices.computerAppApprovals.computerUseMachines(ownerUserId),
-    computerUsePhones: (ownerUserId) =>
-      platform.devices.computerAppApprovals.computerUsePhones(ownerUserId),
-    listCallableTools: (input) => platform.listCallableTools(input),
-    listDiscoveryInventory: (input) => platform.listDiscoveryInventory(input),
-  };
-}
 
 export function toolRefusal(code: string, message: string, next: string | null = null) {
   const error = { code, message, next };
@@ -236,20 +218,10 @@ export const windowIds = [
 
 /** One Mac as the helper answers through the Runner, with just enough of its rules. */
 export class FakeMac {
-  respond: (
-    setupRequestId: string,
-    answer: ComputerAppApprovalAnswer,
-  ) => Promise<ComputerAppApprovalOutcome> = async () => ({
-    kind: "refused",
-    message: "No owner session",
-  });
-  readonly #listWaiters: { readonly ids: string; readonly resolve: () => void }[] = [];
   readonly #arrivals = new Set<() => void>();
-  /** Every approval list the Host sent this Mac, in order. */
-  readonly lists: ComputerAppApprovalList[] = [];
-  /** Each approval this Mac was ever told about, in the order it first appeared. */
-  readonly reviews: string[] = [];
   readonly frames: HostIntegrationsComputerUse[] = [];
+  /** What an app calls itself now, by its key, where that is not the name it is installed under. */
+  readonly labels = new Map<string, string>();
   readonly peer: ComputerAppControlPeer;
   readonly stream: RunnerAuxiliaryStream;
   readonly #hub: ComputerAppHub;
@@ -320,7 +292,6 @@ export class FakeMac {
     this.stream = {
       auxiliaryStreamId,
       fence,
-      // A desktop supervises this Runner, so it relays approvals.
       identity: {
         capabilities,
         connectionGeneration: 1,
@@ -392,36 +363,6 @@ export class FakeMac {
     this.#hub.detach(this.peer, "transport-disconnected");
   }
 
-  /** The approvals the Host last said wait on this Mac. */
-  replaceApprovals(
-    requests: readonly import("@opensteer/integration-core/computer-app-setup").ComputerAppSetupRequest[],
-  ): void {
-    this.lists.push({ approvals: requests.map((request) => ({ request })) });
-    for (const request of requests)
-      if (!this.reviews.includes(request.id)) this.reviews.push(request.id);
-    this.#settleListWaiters();
-  }
-
-  waiting(): readonly string[] {
-    return this.lists.at(-1)?.approvals.map(({ request }) => request.id) ?? [];
-  }
-
-  /** Resolves once the Host's latest list says exactly `ids` wait here; it pushes lists on its own turn. */
-  untilWaiting(ids: readonly string[]): Promise<void> {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    this.#listWaiters.push({ ids: JSON.stringify(ids), resolve });
-    this.#settleListWaiters();
-    return promise;
-  }
-
-  #settleListWaiters(): void {
-    const current = JSON.stringify(this.waiting());
-    for (const waiter of this.#listWaiters.splice(0)) {
-      if (waiter.ids === current) waiter.resolve();
-      else this.#listWaiters.push(waiter);
-    }
-  }
-
   async reached(operation: "act" | "close", count = 1): Promise<void> {
     while ((operation === "act" ? this.actReceivedCount : this.closeReceivedCount) < count)
       await new Promise<void>((resolve) => this.#arrivals.add(resolve));
@@ -430,14 +371,6 @@ export class FakeMac {
   #signalArrival(): void {
     for (const resolve of this.#arrivals) resolve();
     this.#arrivals.clear();
-  }
-
-  /** The person's answer on this Mac, carried on its own stream; resolves with the Host's outcome. */
-  async answer(
-    setupRequestId: string,
-    answer: ComputerAppApprovalAnswer,
-  ): Promise<ComputerAppApprovalOutcome> {
-    return this.respond(setupRequestId, answer);
   }
 
   invalidateSnapshots(): void {
@@ -666,10 +599,11 @@ export class FakeMac {
         if (!identity)
           throw new MacError("app-not-found", `No app on this Mac is called "${params.app}".`);
         const denied = identity === apps.onePassword;
+        const label = this.labels.get(computerAppIdentityKey(identity));
         return {
           app: {
             allowed: !denied,
-            identity,
+            identity: label === undefined ? identity : { ...identity, displayName: label },
             path: `/Applications/${identity.displayName}.app`,
             reason: denied ? "Opensteer does not operate password managers." : null,
             risk: denied ? "elevated" : "standard",
@@ -790,7 +724,6 @@ export class FakeMac {
  */
 export class FakePhone {
   /** Every approval list the Host sent this phone, in order. */
-  readonly lists: ComputerAppApprovalList[] = [];
   /** Every computer-use frame that reached the phone, in order. */
   readonly frames: HostIntegrationsComputerUse[] = [];
   /** Every Stop the Host said it recorded, in order. */
@@ -1169,11 +1102,6 @@ export async function createWorld(
   const desktopPlatform: JourneyPlatform = options.desktopPlatform ?? "darwin";
   const dataDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-computer-use-journey-"));
   const store = new OpensteerStore(database);
-  const persistence = new IntegrationPlatformStore(database);
-  const connections = {
-    listConnections: (owner: Parameters<typeof listIntegrationConnections>[1]) =>
-      listIntegrationConnections(database, owner),
-  };
   const owner = await createOwner(store, randomUUID(), dataDirectory, options.ownerUserId);
   // The Runner authenticates its transport; the Host authorizes owner decisions.
   const keys = generateKeyPairSync("ed25519");
@@ -1395,13 +1323,14 @@ export async function createWorld(
   const tabStore = new TabStore(database);
   const computerViews = new ComputerViewService({
     hub,
-    connections: (ownerId) => connections.listConnections(ownerId),
+    rules: (ownerId) => readDeviceRulebook(database, ownerId),
+    namedApps: (deviceId) => platform.devices.appResolver.namedApps(deviceId),
     owners: (ids) => store.effectiveDeviceOwners(ids.map((id) => DeviceIdSchema.parse(id))),
     changed: () => undefined,
   });
   const nativeTabs = new NativeTabTargets({
     views: computerViews,
-    connections: (ownerId) => connections.listConnections(ownerId),
+    rules: (ownerId) => readDeviceRulebook(database, ownerId),
     owns: async (ownerId, computerId) =>
       (await store.effectiveDeviceOwners([DeviceIdSchema.parse(computerId)])).get(
         DeviceIdSchema.parse(computerId),
@@ -1468,7 +1397,8 @@ export async function createWorld(
             tabGeneration: row.generation,
           };
     },
-    listConnections: (ownerUserId) => connections.listConnections(ownerUserId),
+    database,
+    operations: new ComputerOperationStore(database),
     computerApps: hub,
     computerUse: options.withoutComputerUse ? null : computerUse,
     definitions,
@@ -1481,67 +1411,27 @@ export async function createWorld(
     ...(options.computerReplTime ? { computerReplTime: options.computerReplTime } : {}),
     mcpImageContent: async () => imageGate.on,
 
-    onConnectionsChanged: () => {
-      void persistence
-        .listComputerAppSetupRequests(owner.userId)
-        .then((requests) => fakeMac.replaceApprovals(requests));
-    },
-
-    store: persistence,
+    onConnectionsChanged: () => undefined,
   });
-  fakeMac.respond = async (setupRequestId, answer) => {
-    if (setupRequestId !== answer.setupRequestId)
-      return { kind: "refused", message: "This answer names another request." };
-    try {
-      await platform.devices.computerAppApprovals.respondComputerAppSetup({
-        setupRequestId,
-        decision: answer.kind,
-        actorUserId: owner.userId,
-
-        requestId: randomUUID(),
-        authorize: async () => undefined,
-      });
-      return { kind: answer.kind === "allow" ? "allowed" : "declined" };
-    } catch (error) {
-      return { kind: "refused", message: error instanceof Error ? error.message : "Refused" };
-    }
-  };
   await fakeMac.attach();
   await fakePhone?.attach();
-  /** The person on the Mac allows one approval; throws with the Host's refusal. */
-  const allowOnMac = async (
-    setup: Pick<import("@opensteer/integration-core").ComputerAppSetupRequest, "id">,
-  ) => {
-    const outcome = await fakeMac.answer(setup.id, {
-      setupRequestId: setup.id,
-      kind: "allow",
-    });
-    if (outcome.kind !== "allowed") {
-      throw new Error(outcome.kind === "refused" ? outcome.message : outcome.kind);
-    }
-  };
   const commands = new CommandRequestService({
     database,
     requests: store.requests,
     store: new CommandRequestStore(database, store.requests),
   });
+  /** What the person chooses on a device's page. */
   const setRule = async (change: AccessChange) => {
-    const key = randomUUID();
-    await setAccessRule(
-      database,
-      { type: "access.set", idempotencyKey: key, change },
-      {
-        ownerUserId: owner.userId,
-        identity: {
-          type: "access.set",
-          idempotencyKey: key,
-          request: { change },
-          requestedBy: owner.userId,
-          authoritySource: { kind: "person" },
-        },
-      },
-    );
+    const { effects } = await chooseAccess(database, owner.userId, change);
+    // As the runtime does with a saved change: what a narrower rule no longer allows ends.
+    if (effects)
+      await platform.devices.appResolver.accessChanged(
+        owner.userId,
+        effects.narrowed,
+        !effects.after.use,
+      );
   };
+  const macDevice = DeviceIdSchema.parse(macId);
   const world = {
     setRule,
     commands,
@@ -1556,31 +1446,20 @@ export async function createWorld(
       await setRule(change);
       expect((await store.requests.get(id as never))?.status).toBe("fulfilled");
     },
-    async allowMac(name: string, access: "read" | "read-write") {
+    /** The person allows one Mac app, as its page or "Always allow" does. */
+    async allowMac(name: string, rule: "allow" | "refuse" = "allow") {
       const app = Object.values(apps).find((a) => a.displayName === name);
       if (!app) throw new Error("Unknown test app " + name);
-      await allowOnMac(
-        await platform.devices.computerAppApprovals.requestComputerAppSetup({
-          kind: "app",
-          app,
-          access,
-          definitionId: "macos-app",
-          actorUserId: owner.userId,
-          runnerId: macId,
-        }),
-      );
+      await setRule({ kind: "app", deviceId: macDevice, app, rule });
     },
-    // A phone's screen approval is the phone's: it names the device, not the helper driving it.
+    // A phone's screen is the phone's: its rule names the device, not the helper driving it.
     async allowPhone(access: "read" | "read-write") {
       if (!phoneId) throw new Error("Missing phone");
-      return platform.devices.computerAppApprovals.setComputerConnection({
-        access,
-        actorUserId: owner.userId,
-        app: null,
-        definitionId: "android-phone",
-        kind: "app",
-        requestId: randomUUID(),
+      await setRule({
+        kind: "screen",
         deviceId: DeviceIdSchema.parse(phoneId),
+        rule: "allow",
+        tools: { kind: access === "read" ? "readOnly" : "all" },
       });
     },
     database,
@@ -1597,8 +1476,7 @@ export async function createWorld(
       return insertComputer(name, "phone", stranger);
     },
     owner,
-    persistence,
-    connections,
+    operations: new ComputerOperationStore(database),
     computerUse,
     hub,
     fakeMac,
@@ -1612,69 +1490,25 @@ export async function createWorld(
     },
     /** Another Mac of the same owner, enrolled but not connected. */
     addMac: insertMac,
-    /** The owner answers from an Opensteer client. */
-    async allowPhoneFromClient(
-      setup: import("@opensteer/integration-core/computer-app-setup").ComputerAppSetupRequest,
-    ) {
-      if (!fakePhone || !phoneId || setup.kind !== "app")
-        throw new Error("Expected phone access Request.");
-      await platform.devices.computerAppApprovals.setComputerConnection({
-        access: setup.access,
-        actorUserId: owner.userId,
-        app: null,
-        definitionId: "android-phone",
-
-        kind: "app",
-        requestId: `owner-allow:${setup.id}`,
-        deviceId: DeviceIdSchema.parse(phoneId),
-      });
+    macDevice,
+    /** The ID one Mac app is addressed by, whether or not anyone made a choice for it. */
+    appThing: (name: string) => {
+      const app = Object.values(apps).find((a) => a.displayName === name)!;
+      return deviceThingId(macDevice, deviceThingKey(app));
     },
-    /** The phone's connection, once its owner allowed it. */
-    async phoneConnection() {
-      const found = (await connections.listConnections(owner.userId)).find(
-        ({ definitionId, status }) => definitionId === "android-phone" && status !== "revoked",
-      );
-      if (!found) throw new Error("The phone has no connection");
-      return found;
-    },
-    async connectionFor(app: string) {
-      const found = (await connections.listConnections(owner.userId)).find(
-        ({ displayName }) => displayName === `${app} on ${mac}`,
-      );
-      if (!found) throw new Error(`${app} has no connection`);
-      return found;
-    },
-    /** Each app's approved access, and whether it is blocked. */
-    async appAccess() {
+    phoneThing: () => deviceThingId(DeviceIdSchema.parse(phoneId), "screen"),
+    /** Each app's rule where the person made a choice. */
+    async appRules() {
       return Object.fromEntries(
-        (await connections.listConnections(owner.userId)).map((connection) => [
-          connection.computer?.app?.displayName,
-          connection.computer?.blockedAt ? "blocked" : connection.computer?.access,
-        ]),
+        (await readDeviceRulebook(database, owner.userId))
+          .apps(macDevice)
+          .map(({ app, rule }) => [app!.displayName, rule.decision]),
       );
     },
     async requestById(id: string) {
-      const request = await persistence.requests.get(id as never);
+      const request = await store.requests.get(id as never);
       if (!request) throw new Error(`Request ${id} is missing`);
       return request;
-    },
-    approveOnMac: allowOnMac,
-    denyOnMac: async (
-      setup: import("@opensteer/integration-core/computer-app-setup").ComputerAppSetupRequest,
-    ) =>
-      fakeMac.answer(setup.id, {
-        setupRequestId: setup.id,
-        kind: "deny",
-      }),
-    async automaticOnMac() {
-      const request = await platform.devices.computerAppApprovals.requestComputerAppSetup({
-        kind: "policy",
-        appApproval: "automatic",
-        actorUserId: owner.userId,
-        runnerId: macId,
-      });
-      await vi.waitFor(() => expect(fakeMac.waiting()).toContain(request.id));
-      await allowOnMac(request);
     },
     async gateway(run: Awaited<ReturnType<typeof startRun>>, trigger = false) {
       return openGateway(

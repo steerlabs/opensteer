@@ -2026,6 +2026,38 @@ interface ComputerAppSetupRequestTable {
   expiresAt: Timestamp;
 }
 
+export type ChannelConnectionTable = Pick<
+  IntegrationConnectionTable,
+  | "id"
+  | "ownerUserId"
+  | "credentialId"
+  | "capabilities"
+  | "connectionMethod"
+  | "externalIdentityId"
+  | "externalTenantId"
+  | "credentialGeneration"
+  | "provider"
+  | "status"
+  | "displayName"
+  | "accountIdentifier"
+  | "runnerId"
+  | "statusDetail"
+  | "statusReason"
+  | "transportKind"
+  | "createdAt"
+  | "updatedAt"
+> & { pluginInstallationId: Generated<string | null> };
+
+export interface DeviceRuleTable {
+  deviceId: DeviceId;
+  thing: import("@opensteer/core").DeviceThing;
+  app: JsonColumn<CanonicalDesktopAppIdentity | null>;
+  rule: import("@opensteer/core").AccessDecision | null;
+  access: "read" | "read-write";
+  tools: string[] | null;
+  updatedAt: Timestamp;
+}
+
 export interface PluginTable {
   id: string;
   ownerId: UserId;
@@ -2115,7 +2147,7 @@ export interface AgentConnectionTable {
   stoppedAt: Generated<Date | null>;
   /** Who revoked it: the person, or the Home on a reused refresh token. Null for a bridge. */
   revokedCause: Generated<"person" | "token-reuse" | null>;
-  grant: ColumnType<AgentGrant, AgentGrant | undefined, AgentGrant>;
+  grant: JsonColumn<AgentGrant>;
   grantRevision: Generated<number>;
   consentVersion: Generated<number>;
   /** SHA-256 of the signed client registration the person approved; null before 0044. */
@@ -2483,6 +2515,8 @@ export interface DatabaseSchema {
     version: Generated<number | null>;
     port: number | null;
     retired: Generated<boolean>;
+    /** Retired only until a version with a server returns. */
+    suspended: Generated<boolean>;
     generationFloor: Generated<number>;
     staged: ColumnType<
       import("./plugin-server-store.js").PluginServerStage | null,
@@ -2590,7 +2624,6 @@ export interface DatabaseSchema {
   };
   attachments: AttachmentTable;
   computerUseStops: ComputerUseStopTable;
-  computerAppSetupRequests: ComputerAppSetupRequestTable;
   deployments: DeploymentTable;
   deploymentPredecessors: DeploymentPredecessorTable;
   mainComputer: MainComputerTable;
@@ -2676,7 +2709,6 @@ export interface DatabaseSchema {
     requestId: RequestId;
     messageId: MessageId | null;
   };
-  integrationRequestDetails: IntegrationRequestDetailTable;
   requestCallJoins: RequestCallJoinTable;
   requestContinuations: RequestContinuationTable;
   triggers: TriggerTable;
@@ -2735,17 +2767,12 @@ export interface DatabaseSchema {
   credentialAccessAudit: CredentialAccessAuditTable;
   principals: PrincipalTable;
   integrationAuthAttempts: IntegrationAuthAttemptTable;
-  integrationAuthorityGenerations: IntegrationAuthorityGenerationTable;
-  integrationAuthorityPending: IntegrationAuthorityPendingTable;
-  integrationConnections: IntegrationConnectionTable;
-  integrationInstallations: IntegrationInstallationTable;
-  integrationServers: IntegrationServerTable;
-  integrationTools: IntegrationToolTable;
-  integrationToolDefinitions: IntegrationToolDefinitionsTable;
+  channelConnections: ChannelConnectionTable;
+  deviceRules: DeviceRuleTable;
   pluginOwnerSettings: {
     ownerUserId: UserId;
     targetKey: string;
-    target: JsonColumn<Exclude<import("@opensteer/protocol").PluginTarget, { kind: "device-app" }>>;
+    target: JsonColumn<{ readonly kind: "skill"; readonly fullName: string }>;
     enabled: boolean;
 
     revision: number;
@@ -2756,7 +2783,6 @@ export interface DatabaseSchema {
     createdAt: Timestamp;
   };
 
-  integrationGrants: IntegrationGrantTable;
   channelAccounts: ChannelAccountTable;
   channelIdentities: ChannelIdentityTable;
   channelIngressEvents: ChannelIngressEventTable;
@@ -2776,16 +2802,9 @@ export type PendingCommandRow = CommandRow & {
   readonly runHarnessInstanceId: HarnessInstanceId | null;
 };
 
-/** What the Home last installed of a default plugin: which plugin, its version and its source. */
-export interface DefaultPluginRecord {
-  readonly pluginId: string;
-  readonly version: number;
-  /** The SHA-256 of the shipped source that version was built from. */
-  readonly digest: string;
-}
-
 export interface PersonalSettingsTable {
-  defaultPlugins: Generated<Record<string, DefaultPluginRecord>>;
+  /** Each default plugin's ID in this Home, by its catalog ID; null once the person removed it. */
+  defaultPlugins: Generated<Record<string, string | null>>;
   aiSetupDoneAt: Generated<Date | null>;
   idleCompactionPolicy: Generated<import("@opensteer/core").IdleCompactionPolicy>;
   usageLimitRecovery: Generated<import("@opensteer/core").UsageLimitRecoveryPolicy>;
@@ -2967,3 +2986,17 @@ export interface DeviceConnectedNoticeTable {
   connectedAt: Timestamp;
   dismissedAt: NullableTimestamp;
 }
+
+/** Tables read only while upgrading older Homes. */
+export type PrePluginTables = {
+  computerAppSetupRequests: ComputerAppSetupRequestTable;
+  integrationRequestDetails: IntegrationRequestDetailTable;
+  integrationAuthorityGenerations: IntegrationAuthorityGenerationTable;
+  integrationAuthorityPending: IntegrationAuthorityPendingTable;
+  integrationConnections: IntegrationConnectionTable;
+  integrationInstallations: IntegrationInstallationTable;
+  integrationServers: IntegrationServerTable;
+  integrationTools: IntegrationToolTable;
+  integrationToolDefinitions: IntegrationToolDefinitionsTable;
+  integrationGrants: IntegrationGrantTable;
+};

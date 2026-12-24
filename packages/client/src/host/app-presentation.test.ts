@@ -1,15 +1,12 @@
-import { DeviceIdSchema, RunnerIdSchema, markColors, type AppAccessView } from "@opensteer/core";
-import type { PluginServerView, PluginSummaryView } from "@opensteer/protocol";
+import { DeviceIdSchema, markColors } from "@opensteer/core";
+import type { PluginSummaryView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
   appCover,
   appFacts,
-  appIsShared,
   appOrigin,
   appServerControls,
   appStatus,
-  appsSummary,
-  filterApps,
   type PluginServerInstallationDesiredState,
   type PluginServerInstallationState,
 } from "./app-presentation.js";
@@ -17,70 +14,51 @@ import { formatTimeAgo } from "./thread-list-model.js";
 
 const at = "2026-12-04T12:00:00.000Z";
 const now = new Date(at);
-const sharedAccess: AppAccessView = {
-  available: true,
-  entries: [
-    {
-      accessId: "acc_1",
-      kind: "link",
-      link: "https://share.example.test/acc_1",
-      createdAt: at,
-      grantedBy: { kind: "person" },
-      lastUsedAt: null,
-      expiresAt: null,
-    },
-  ],
-};
-const unsharedAccess: AppAccessView = { available: true, entries: [] };
-
-interface PluginFixture extends Omit<PluginSummaryView, "server"> {
-  readonly server: PluginServerView | null;
-  readonly share: AppAccessView | null;
-}
-
-function plugin(change: Partial<PluginFixture> = {}): PluginFixture {
+function plugin(change: Partial<PluginSummaryView> = {}): PluginSummaryView {
   return {
     id: "app_10000000-0000-4000-8000-000000000001",
     name: "Trip budget",
-    slug: "trip-budget",
-    icon: null,
+    slug: "trip_budget",
+    description: null,
+    iconRef: null,
+    origin: { kind: "agent" },
     author: "agent",
-    access: "all",
-    activeVersion: "1",
-    status: "ready",
-    accounts: { required: 0, linked: 0 },
     version: 1,
-    hasPage: true,
-    taskId: null,
+    chosenVersion: 1,
+    decision: "allow",
+    accounts: [],
     server: null,
-    share: unsharedAccess,
+    update: null,
+    hasPage: true,
+    shared: false,
+    taskId: null,
     updatedAt: at,
     ...change,
   };
 }
-const runnerId = RunnerIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
-const runnerDeviceId = DeviceIdSchema.parse(runnerId);
 
 function server(
   state: PluginServerInstallationState,
   desiredState: PluginServerInstallationDesiredState,
-): PluginFixture {
+): PluginSummaryView {
   return plugin({
     server: {
-      computerId: runnerId,
       kind: "start",
+      app: null,
+      platforms: null,
       multiple: false,
-      desiredState,
-      state,
-      lastError: null,
       secretCount: 0,
       installations: [
         {
-          deviceId: runnerDeviceId,
+          deviceId: DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111"),
+          name: "Mac mini",
+          version: 1,
           state,
           desiredState,
           lastError: null,
-          version: 1,
+          permissions: [],
+          channel: null,
+          refusal: null,
         },
       ],
     },
@@ -96,8 +74,8 @@ describe("app presentation", () => {
   });
 
   it("offers Stop while a server is wanted running, and Start when it is not or it failed", () => {
-    const controls = (value: PluginFixture) =>
-      appServerControls({ server: value.server?.installations?.[0] ?? null });
+    const controls = (value: PluginSummaryView) =>
+      appServerControls({ server: value.server?.installations[0] ?? null });
     expect(controls(plugin())).toEqual({ start: false, stop: false });
     expect(controls(server("running", "running"))).toEqual({ start: false, stop: true });
     // Offline but wanted running: Stop still records the wish.
@@ -108,42 +86,15 @@ describe("app presentation", () => {
     expect(controls(server("failed", "stopped"))).toEqual({ start: true, stop: false });
   });
 
-  it("calls an app shared while it has a link", () => {
-    expect(appIsShared(plugin({ share: sharedAccess }))).toBe(true);
-    expect(appIsShared(plugin({ share: unsharedAccess }))).toBe(false);
-  });
-
   it("lists the facts after the status: shared, its computer, when it changed", () => {
     expect(
-      appFacts(plugin({ share: sharedAccess, updatedAt: "2026-12-04T10:00:00.000Z" }), {
+      appFacts(plugin({ shared: true, updatedAt: "2026-12-04T10:00:00.000Z" }), {
         computer: "Mac mini",
         now,
       }),
     ).toEqual(["Shared", "Mac mini", "Updated 2h ago"]);
     expect(appFacts(plugin(), { computer: null, now })).toEqual(["Updated just now"]);
-    // The list's summary says it without the detail.
-    expect(appFacts({ ...plugin(), shared: true }, { computer: null, now })).toEqual([
-      "Shared",
-      "Updated just now",
-    ]);
     expect(appFacts(plugin({ updatedAt: "not a time" }), { computer: null, now })).toEqual([]);
-  });
-
-  it("filters by what runs, keeping the list's order", () => {
-    const plugins = [
-      plugin({ name: "Trip budget", share: sharedAccess }),
-      { ...server("running", "running"), name: "Ferry tracker" },
-      { ...server("stopped", "stopped"), name: "Inventory sync" },
-    ];
-    const names = (list: readonly PluginFixture[]) => list.map(({ name }) => name);
-    expect(names(filterApps(plugins, "all"))).toEqual([
-      "Trip budget",
-      "Ferry tracker",
-      "Inventory sync",
-    ]);
-    // A static page has no server to run.
-    expect(names(filterApps(plugins, "running"))).toEqual(["Ferry tracker"]);
-    expect(appsSummary(plugins)).toEqual({ total: 3, running: 1 });
   });
 
   it("distinguishes unmarked apps by name even when they share a prefix", () => {

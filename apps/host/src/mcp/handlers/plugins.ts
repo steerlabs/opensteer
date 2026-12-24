@@ -7,13 +7,24 @@ import {
   pluginAccountLimits,
 } from "../../plugins/plugin-authority.js";
 import { parseToolPath } from "@opensteer/plugin-engine-mcp";
-import { pluginDecision, pluginAskMessage } from "../../plugins/plugin-permission.js";
-import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
-import { pluginAccountResult } from "../request-result.js";
-import type { PluginCaller } from "../../plugins/engine-protocol.js";
 import {
+  asksWhenCalled,
+  pluginAsksFirst,
+  pluginDecision,
+  programAsksFirst,
+} from "../../plugins/plugin-permission.js";
+import {
+  pluginListedOnceAllowed,
+  pluginNotListed,
+  pluginTargetBlocked,
+} from "../../plugins/target-blocked.js";
+import { pluginAccountResult } from "../request-result.js";
+import type { PluginCaller, PluginHostProvider } from "../../plugins/engine-protocol.js";
+import {
+  givenResources,
   hiddenTarget,
   agentOperationHoldMs,
+  AgentOperationTargetSchema,
   OpensteerError,
   type ThreadAccessMode,
   requestOperationCallsMaxLength,
@@ -34,7 +45,7 @@ import type { AgentToolHandlers, ToolCall } from "./types.js";
 import { opensteer_command, type AccessAskOf } from "@opensteer/agent-tools/tools";
 import { requireRun } from "../operations.js";
 import { callerLineage, type AgentCaller, type ConnectionCaller } from "../agent-caller.js";
-import type { DefaultPlugin } from "../../plugins/default-plugins.js";
+import type { PluginCatalog } from "../../plugins/plugin-catalog.js";
 import type { PluginService } from "../../plugins/plugin-service.js";
 import type { PluginAuthority } from "../../plugins/plugin-authority.js";
 import type { PluginOwnerApi } from "../../plugins/plugin-owner-api.js";
@@ -51,19 +62,21 @@ import {
   type SandboxFiles,
 } from "../../plugins/engine-protocol.js";
 import { keysetPage } from "../../plugins/keyset-page.js";
-import { isLocalProviderId, localNamespace, localToolPath } from "../../plugins/provider-names.js";
+import {
+  deviceFeatureProvider,
+  isLocalProviderId,
+  localNamespace,
+  localToolPath,
+  localToolsVersion,
+  localToolVersion,
+} from "../../plugins/provider-names.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { delay } from "@opensteer/shared/delay";
 import { directResult, requireDirectWork } from "./direct.js";
 import type { AgentWorkService } from "../../agent-work/agent-work-service.js";
 import { forgetLent } from "../lent-now.js";
-import { IntegrationConnectionIdSchema } from "@opensteer/integration-core";
-import type { DeviceNeedAnswer, DeviceNeedAsk } from "../../devices/device-need-ask.js";
-import type { DeviceService } from "../../devices/device-service.js";
-import { permissionRequiredCode } from "../../devices/target-blocked.js";
 
 /** A device app's provider id, before the approval it is. */
-const deviceApp = "app_device_";
 
 const owner = { caller: "personal", mode: "automatic" } as const;
 
@@ -74,6 +87,9 @@ export const catalogUnavailable: Blocked = {
   next: "Installed plugins still work. A later call may list the catalog.",
 };
 
+/** What asks first is there: the call that uses it asks. */
+const statusOf = (blocked: Blocked | undefined) =>
+  !blocked || asksWhenCalled(blocked) ? ("active" as const) : ("unavailable" as const);
 const assertCallsLength = (text: string) => {
   if (text.length > requestOperationCallsMaxLength)
     throw new OpensteerError({
@@ -99,15 +115,15 @@ const assertPluginPaths = (paths: readonly string[]) => {
     });
 };
 
+/** Why a plugin the caller was given has no tools in a listing. */
+const unlistedReasons = [pluginNotListed, pluginListedOnceAllowed];
+
 export class PluginToolHandlers {
   readonly options: {
     access?: () => AccessAsk;
     service: PluginService;
     /** Device data apps and local servers, which list beside plugins. */
     localProviders?: Pick<HostProviders, "providers">;
-    /** Asks the person for a permission a device app's operation lacks, in the task that calls it. */
-    needAsk?: Pick<DeviceNeedAsk, "ask" | "refused">;
-    devices?: Pick<DeviceService, "appPermissionOff">;
     authority: PluginAuthority;
     executions: PluginExecutions;
     command?: NonNullable<AgentToolHandlers["opensteer_command"]>;
@@ -126,8 +142,7 @@ export class PluginToolHandlers {
     /** Tells the owner's clients their plugins changed. */
     changed?: (owner: UserId, change?: PluginChange) => void;
     removed?: (plugin: string) => void;
-    /** The defaults this Home ships that the person does not have, which the catalog lists first. */
-    defaultCatalog?: (owner: UserId, search?: string) => Promise<readonly DefaultPlugin[]>;
+    catalog: Pick<PluginCatalog, "list">;
   };
   constructor(options: PluginToolHandlers["options"]) {
     this.options = options;
@@ -146,7 +161,7 @@ export class PluginToolHandlers {
     const grant = await this.options.authority.listingGrant(caller);
     const listsInstalled =
       !grant ||
-      grant.resources.some(
+      givenResources(grant).some(
         (resource) => resource.kind === "plugin" && resource.target.kind === "installed",
       );
     const pluginsUnavailable =
@@ -158,10 +173,9 @@ export class PluginToolHandlers {
       ...(c.input.hasPage === undefined ? {} : { hasPage: c.input.hasPage }),
       ...(c.input.query ? { query: c.input.query } : {}),
     };
-    const [local, inventory] = await Promise.all([
-      c.input.pluginId || c.input.hasPage === true
-        ? []
-        : (this.options.localProviders?.providers(context) ?? []),
+    const providersNow = async () => (await this.options.localProviders?.providers(context)) ?? [];
+    const [listed, inventory] = await Promise.all([
+      c.input.pluginId || c.input.hasPage === true ? [] : providersNow(),
       // Outside the caller's grant a plugin reads as not there at all.
       this.options
         .owner()
@@ -183,7 +197,7 @@ export class PluginToolHandlers {
         aliases.push({ id: pluginId, alias: `app_server_${transportId}` });
     const limits = pluginAccountLimits(settings, grant, aliases);
     const { accountAccess } = limits;
-    const toolsOf = (provider: import("../../plugins/engine-protocol.js").PluginHostProvider) =>
+    const toolsOf = (provider: PluginHostProvider) =>
       provider.tools.filter(
         (tool) =>
           pluginDecision(
@@ -196,16 +210,31 @@ export class PluginToolHandlers {
             },
             provider.id,
             { name: tool.name, readOnly: tool.readOnly === true },
-          ).answer === "allow",
+          ).answer !== "refuse",
       );
+    // On a computer turned off for agents a plugin stays listed, with what its call would say.
+    const deviceOff = new Set(
+      aliases.flatMap(({ id, alias, installation }) =>
+        installation?.accessPolicy?.use === false &&
+        installation.accessRule !== "refuse" &&
+        limits.rules?.[id]?.decision !== "refuse"
+          ? [alias]
+          : [],
+      ),
+    );
+    const answer = (id: string) => pluginDecision({ allowed: true, ...limits }, id).answer;
+    // Asked first is there to be used: its call asks the person, as its listing says.
+    const asks = (id: string) => (answer(id) === "ask" ? pluginAsksFirst : undefined);
+    const keptBy = (provider: PluginHostProvider) =>
+      asks(provider.id) ?? provider.blocked ?? provider.needs;
     const access = (id: string) => {
       const setting = limits.rules?.[id];
-      const permission = { allowed: true, ...limits };
       const configured =
-        pluginDecision(permission, id).answer !== "allow"
+        !deviceOff.has(id) && answer(id) === "refuse"
           ? "off"
-          : setting?.tools.kind === "readOnly" &&
-              !accountAccess?.[id]?.some((row) => row.access === "read-write")
+          : limits.installedTools?.[id]?.kind === "readOnly" ||
+              (setting?.tools.kind === "readOnly" &&
+                !accountAccess?.[id]?.some((row) => row.access === "read-write"))
             ? "read-only"
             : "all";
       if (configured === "off") return configured;
@@ -219,11 +248,24 @@ export class PluginToolHandlers {
     const rows = new Map(inventory.map((row) => [row.id, row]));
     const visible = inventory.filter((row) => {
       if (row.sandbox || !row.provider) return access(row.id) !== "off";
-      if (!grant && caller.kind !== "connection") return true;
       return row.providers?.length
         ? row.providers.some((p) => access(p.alias) !== "off")
         : access(row.provider) !== "off";
     });
+    /** A plugin that is only a server gives what its copies do, each by its own computer's rule. */
+    const levelOf = ({ id, sandbox, providers }: (typeof inventory)[number]) => {
+      const own = access(id);
+      const served = (providers ?? []).map(({ alias }) => access(alias));
+      if (!served.some((level) => level !== "off") || (sandbox && own !== "off")) return own;
+      return served.includes("all") ? "all" : "read-only";
+    };
+    /** Where the caller reaches a plugin's server. Nothing it is told may say there are others. */
+    const placesOf = (row: (typeof inventory)[number]) =>
+      row.server?.installations.filter((i) => i.providerId && access(i.providerId) !== "off") ?? [];
+    // The versions of one plugin need no provider, but its copies are told apart by theirs.
+    const local = visible.some((row) => row.id === c.input.pluginId && placesOf(row).length > 1)
+      ? await providersNow()
+      : listed;
     const providers = new Set(
       visible.flatMap(({ provider, providers }) =>
         providers?.length ? providers.map((p) => p.alias) : provider ? [provider] : [],
@@ -288,85 +330,85 @@ export class PluginToolHandlers {
       versionCursor = versionPage.cursor;
       return { items: versionPage.items, count };
     };
-    const registryView = (id: string) => {
-      const row = rows.get(id);
-      const installations =
-        row?.server?.installations.filter((i) => i.providerId && access(i.providerId) !== "off") ??
-        [];
-      return {
-        version: row?.version ?? null,
-        hasPage: row?.hasPage ?? false,
-        server: row?.server
-          ? grant
-            ? {
-                state:
-                  installations[0]?.state ??
-                  (row.server.installations.length ? "stopped" : row.server.state),
-                computerId: null,
-                multiple: row.server.multiple,
-                installations: installations.map((i) => ({ ...i, lastError: null })),
-              }
-            : { ...row.server, installations }
-          : null,
-      };
-    };
     const items = pagePlugins.map((id) => {
       const row = rows.get(id)!;
-      const provider = row.providers?.length
-        ? local.find((entry) =>
-            row.providers.some((p) => p.alias === entry.id && access(entry.id) !== "off"),
-          )
-        : row.provider
-          ? local.find((entry) => entry.id === row.provider)
-          : undefined;
+      const places = placesOf(row);
+      const several = places.length > 1;
+      const only = several ? undefined : (places[0]?.providerId ?? row.provider);
+      const provider = local.find((entry) => entry.id === only);
+      const slug = row.namespace ?? provider?.slug ?? null;
+      // A copy that is not called as the plugin itself says how it is, and what keeps it there.
+      const installations = places.map((place) => {
+        const copy = local.find((entry) => entry.id === place.providerId);
+        const blocked = copy && keptBy(copy);
+        return {
+          ...place,
+          ...(grant ? { lastError: null } : {}),
+          ...(copy && copy.slug !== slug
+            ? {
+                slug: copy.slug,
+                access: access(copy.id) as "all" | "read-only",
+                ...(blocked ? { blocked } : {}),
+              }
+            : {}),
+        };
+      });
       const versions = versionsOf(id);
       const allowed = accountAccess?.[id];
-      const detailRequested =
-        c.input.pluginId === id ||
-        (!!row.namespace && c.discoveryInput?.id === localToolPath(row.namespace));
       const base = {
         id,
-        // Only a Home-wide, single-plugin read can return the complete replacement list.
-        // A selected grant sees effective permissions on visible links only.
-        ...(detailRequested && !grant && access(id) !== "off"
-          ? { accountAccess: settings.find((row) => row.pluginId === id)?.accountAccess ?? null }
-          : {}),
         name: row.name,
-        slug: row.namespace ?? provider?.slug ?? null,
-        ...registryView(id),
+        slug,
+        version: row.version ?? null,
+        hasPage: row.hasPage ?? false,
+        server: row.server
+          ? grant
+            ? { kind: row.server.kind, multiple: row.server.multiple, installations }
+            : { ...row.server, installations }
+          : null,
+        ...(row.update ? { update: row.update } : {}),
         versions: versions.items,
         versionCount: versions.count,
-        access: (access(id) === "off" && row.providers?.length
-          ? row.providers.some((p) => access(p.alias) === "all")
-            ? "all"
-            : "read-only"
-          : access(id)) as "all" | "read-only",
+        access: levelOf(row) as "all" | "read-only",
       };
       const detail = installed.find(({ plugin }) => plugin.id === id);
       if (!detail) {
-        if (row.sandbox) return { ...base, details: "load on use" as const };
-        const blocked = provider?.blocked;
+        const blocked =
+          several && !row.sandbox
+            ? undefined
+            : (asks(row.sandbox ? id : (only ?? id)) ?? provider?.blocked ?? provider?.needs);
+        if (row.sandbox)
+          return { ...base, details: "load on use" as const, ...(blocked ? { blocked } : {}) };
         return {
           ...base,
           ...(blocked ? { blocked } : {}),
           requirements: {},
           links: [],
           ...(provider ? { toolCount: toolsOf(provider).length } : {}),
-          status: blocked ? ("unavailable" as const) : ("active" as const),
+          status:
+            several && installations.every((copy) => statusOf(copy.blocked) === "unavailable")
+              ? "unavailable"
+              : statusOf(blocked),
         };
       }
       const { plugin } = detail;
-      const levels = allowed && new Map(allowed.map((item) => [item.accountId, item.access]));
-      const visibleLinks = detail.links.filter((link) => {
+      const asking = limits.askAccounts?.[id];
+      const levels = new Map(
+        [...(allowed ?? []), ...(asking ?? [])]
+          .filter((row) => row.tools?.length !== 0)
+          .map((row) => [row.accountId, row.access]),
+      );
+      const asksFor = (account: string) =>
+        levels.has(account) && asking?.some((row) => row.accountId === account);
+      const links = detail.links.filter((link) => {
         if (link.scope === "app") return true;
         const requirement = plugin.requirements.accounts[link.requirement];
         if (requirement?.scope !== "user" || !link.current) return false;
-        return (
-          !levels ||
-          (levels.has(link.account) &&
-            allowed?.find((row) => row.accountId === link.account)?.tools?.length !== 0)
-        );
+        return !allowed || levels.has(link.account);
       });
+      const visibleLinks = links.filter(
+        ({ scope, account }) => scope === "app" || !asksFor(account),
+      );
       const needsAccount = Object.values(detail.readiness).some(({ state }) => state !== "usable");
       const restricted =
         allowed &&
@@ -383,29 +425,27 @@ export class PluginToolHandlers {
             message: `${plugin.name} has no active version.`,
             next: "The person can choose an active version in Plugins; continue without it until then.",
           }
-        : restricted
-          ? {
-              code: "access_denied" as const,
-              message: detail.links.some(
-                (link) =>
-                  link.current &&
-                  limits.askAccounts?.[id]?.some((row) => row.accountId === link.account),
-              )
-                ? pluginAskMessage
-                : "No linked account is shared for this plugin.",
-              next: "Ask the person to change account access in Plugins.",
-            }
-          : needsAccount
-            ? pluginTargetBlocked({
-                id: plugin.id,
-                name: plugin.name,
-                reason: `${plugin.name} needs account setup.`,
-                requirements: plugin.requirements.accounts,
-                readiness: detail.readiness,
-                canRequestAccount: access(plugin.id) === "all",
-                connection: c.caller.kind === "connection" || !!grant,
-              })
-            : undefined;
+        : asks(id)
+          ? pluginAsksFirst
+          : restricted
+            ? links.length > visibleLinks.length
+              ? pluginAsksFirst
+              : {
+                  code: "access_denied" as const,
+                  message: "No linked account is shared for this plugin.",
+                  next: "Ask the person to change account access in Plugins.",
+                }
+            : needsAccount
+              ? pluginTargetBlocked({
+                  id: plugin.id,
+                  name: plugin.name,
+                  reason: `${plugin.name} needs account setup.`,
+                  requirements: plugin.requirements.accounts,
+                  readiness: detail.readiness,
+                  canRequestAccount: access(plugin.id) === "all",
+                  connection: c.caller.kind === "connection" || !!grant,
+                })
+              : undefined;
       return {
         ...(blocked ? { blocked } : {}),
         ...base,
@@ -417,26 +457,36 @@ export class PluginToolHandlers {
             { scope: r.scope, provider: r.provider },
           ]),
         ),
-        links: visibleLinks
+        links: links
           .slice(0, 100)
           .map(({ requirement, scope, account, label, identity, description }) => {
+            const asks = scope === "user" && asksFor(account);
             const writable =
-              scope === "user" && base.access !== "read-only" && levels?.get(account) !== "read";
+              scope === "user" && base.access !== "read-only" && levels.get(account) !== "read";
             return {
               requirement,
               scope,
               // A selected agent can refer to an effective, writable user link
-              // by its opaque ID. It never gets the account's Home-wide identity.
-              ...(!grant || writable ? { account } : {}),
+              // by its opaque ID, and one that asks first by naming it. It never gets the
+              // account's Home-wide identity.
+              ...(!grant || writable || asks ? { account } : {}),
               ...(scope === "user"
                 ? {
                     ...(!grant ? { label, identity, description } : {}),
                     access: writable ? ("read-write" as const) : ("read" as const),
                   }
                 : {}),
+              ...(asks
+                ? {
+                    blocked:
+                      limits.listedAccounts?.[id] || allowed?.length
+                        ? pluginAsksFirst
+                        : pluginListedOnceAllowed,
+                  }
+                : {}),
             };
           }),
-        status: blocked ? ("unavailable" as const) : ("active" as const),
+        status: statusOf(blocked),
       };
     });
     return {
@@ -445,14 +495,15 @@ export class PluginToolHandlers {
         const provider = kind === "local" ? local.find((entry) => entry.id === id) : undefined;
         if (!provider) return [];
         const tools = toolsOf(provider);
+        const blocked = keptBy(provider);
         return [
           {
             id: provider.id,
             name: provider.name,
             slug: provider.slug,
             access: access(provider.id) as "all" | "read-only",
-            status: provider.blocked ? ("unavailable" as const) : ("active" as const),
-            ...(provider.blocked ? { blocked: provider.blocked } : {}),
+            status: statusOf(blocked),
+            ...(blocked ? { blocked } : {}),
             toolCount: tools.length,
             readOnlyToolCount: tools.filter(({ readOnly }) => readOnly === true).length,
           },
@@ -494,6 +545,8 @@ export class PluginToolHandlers {
       ...result,
       unavailableApps: unavailable.map((entry) => {
         if (entry.blocked) return entry;
+        const unlisted = unlistedReasons.find(({ message }) => entry.reason.includes(message));
+        if (unlisted) return { ...entry, reason: unlisted.message, blocked: unlisted };
         const detail = installed.find(({ plugin }) => plugin.id === entry.app);
         return {
           ...entry,
@@ -510,6 +563,45 @@ export class PluginToolHandlers {
       }),
     };
   }
+  /**
+   * The tool each path names. Where one names nothing because its plugin is not listed yet, that
+   * is said. A listing the Home finished between the two reads is read again.
+   */
+  async #resolve(caller: AgentCaller, paths: string[], signal?: AbortSignal) {
+    const resolve = () =>
+      this.options.service.resolveTools({ paths }, this.options.authority.admit(caller), signal);
+    const resolved = await resolve();
+    const unknown = resolved.findIndex((entry) => !entry);
+    if (unknown < 0) return resolved;
+    await this.#assertListed(caller, paths[unknown], signal);
+    return resolve();
+  }
+  /** A path that names nothing, of a plugin the caller was given whose tools are not listed yet. */
+  async #assertListed(caller: AgentCaller, path: string | undefined, signal?: AbortSignal) {
+    const namespace = path && parseToolPath(path).namespace;
+    if (!namespace) return;
+    const context = this.options.authority.admit(caller);
+    // A search that names a plugin says why it lists nothing of it.
+    const { unavailableApps } = await this.discoveryResult(
+      context,
+      await this.options.service.search({ namespace, limit: 1 }, context, signal),
+    );
+    const unlisted = unlistedReasons.find((reason) =>
+      unavailableApps?.some(({ blocked }) => blocked === reason),
+    );
+    if (unlisted) throw new ToolBlockedError(unlisted);
+  }
+  /** Which of these plugins a program's namespace names, if the caller was given it. */
+  async #pluginAt(caller: ConnectionCaller, namespace: string, ids: readonly string[]) {
+    if (!ids.length) return undefined;
+    const rows = await this.options
+      .owner()
+      .agentInventory(
+        caller.userId,
+        (id) => ids.includes(id) && grantHolds(caller.grant, id, false),
+      );
+    return rows.find((row) => row.namespace && localToolPath(row.namespace) === namespace)?.id;
+  }
   /** Resolve the whole batch before asking for access. Check the grant again at dispatch. */
   async #call(call: ToolCall<"plugin_call">) {
     const o = this.options;
@@ -522,15 +614,14 @@ export class PluginToolHandlers {
       assertPluginPaths(paths);
     }
     if (access) {
-      const resolved = await o.service.resolveTools(
-        { paths },
-        o.authority.admit(call.caller),
-        call.signal,
-      );
+      const grant = callerLineage(call.caller)?.grant;
+      // Each call of the person's own task that names nothing says why by itself, as it is made.
+      const resolved = grant
+        ? await this.#resolve(call.caller, paths, call.signal)
+        : await o.service.resolveTools({ paths }, o.authority.admit(call.caller), call.signal);
       // The catalog can still resolve a path the caller guessed. Do not turn that
       // private installation id into access facts. The ordinary unknown-path
       // check below answers it exactly like a path that never existed.
-      const grant = callerLineage(call.caller)?.grant;
       const visible = resolved.map((r) =>
         r &&
         (!grant ||
@@ -538,27 +629,6 @@ export class PluginToolHandlers {
           ? r
           : null,
       );
-      // An old device has no tools to resolve. A caller that can see that
-      // device's plugin can still learn why its previously known path stopped working.
-      const missing = new Set(
-        paths.flatMap((path, index) => {
-          if (resolved[index]) return [];
-          const { namespace } = parseToolPath(path);
-          return namespace?.startsWith("local-") ? [namespace] : [];
-        }),
-      );
-      if (missing.size && o.localProviders) {
-        for (const provider of await o.localProviders.providers(o.authority.admit(call.caller))) {
-          if (
-            provider.id.startsWith("app_device_") &&
-            !provider.tools.length &&
-            provider.blocked?.code === "unavailable" &&
-            (!grant || grantHolds(grant, provider.id, false)) &&
-            missing.has(localNamespace(provider.slug, provider.id))
-          )
-            throw new ToolBlockedError(provider.blocked);
-        }
-      }
       // Before requesting access, a missing or ungranted path must have the same result.
       if (grant && (visible.length !== paths.length || visible.some((item) => !item)))
         throw hiddenTarget("Plugin tool is unavailable to this caller.", "forbidden");
@@ -578,7 +648,7 @@ export class PluginToolHandlers {
         const input = items[index]?.input;
         if (!entry.blocked && !(input && typeof input === "object" && "accountId" in input))
           continue;
-        if (!entry.plugin.startsWith("app_device_"))
+        if (!deviceFeatureProvider(entry.plugin))
           settings ??= await o.settings.settings(call.caller.userId);
         const links = settings?.find((r) => r.pluginId === entry.plugin)?.linkedAccounts;
         const target = await pluginAccessTarget(
@@ -595,7 +665,8 @@ export class PluginToolHandlers {
           callKey: call.operationKey,
           reason: call.input.reason,
           tool,
-          blocked: entry.blocked,
+          // That it asks first is no reason of a refusal: this account may be refused.
+          blocked: asksWhenCalled(entry.blocked) ? undefined : entry.blocked,
           signal: call.signal,
           hold: call.hold !== false,
         });
@@ -612,73 +683,11 @@ export class PluginToolHandlers {
           };
         }
       }
-      let entries = visible;
-      if (!ready && call.caller.kind !== "connection" && o.devices && o.needAsk) {
-        await call.checkLive?.();
-        const after = await o.service.resolveTools(
-          { paths },
-          o.authority.admit(call.caller),
-          call.signal,
-        );
-        entries = after.map((r) =>
-          r &&
-          (!grant ||
-            (grantHolds(grant, r.plugin, !r.readOnly) && r.blocked?.code !== "access_required"))
-            ? r
-            : null,
-        );
-      }
-      const off = await this.#turnOn(call, entries);
-      if (off?.status === "ready") ready = undefined;
-      else if (off)
-        return {
-          requestId: off.requestId,
-          status: off.status === "ended" ? "cancelled" : off.status,
-          replayed: off.replayed,
-          phase: "access",
-          next: "No plugin calls ran. " + off.text,
-        };
       if (!ready) await call.checkLive?.();
     }
     return call.caller.kind === "connection"
       ? this.#directExecution(call.caller, call, ready)
       : o.executions.execute(call.caller, "call", call.input, call.signal);
-  }
-
-  /**
-   * The permissions these calls lack on the person's devices, asked for where the task can wait for
-   * them, one device at a time. Null where every call can run as it is, or says itself why not.
-   */
-  async #turnOn(
-    call: ToolCall<"plugin_call">,
-    entries: PluginOutput<"resolveTools">,
-  ): Promise<DeviceNeedAnswer | null> {
-    const { caller } = call;
-    const { devices, needAsk } = this.options;
-    if (caller.kind === "connection" || !devices || !needAsk) return null;
-    let answer: DeviceNeedAnswer | null = null;
-    for (const entry of entries) {
-      if (entry?.blocked?.code !== permissionRequiredCode || !entry.plugin.startsWith(deviceApp))
-        continue;
-      // Read as it is now: one answer may have turned on what the next call lacks too.
-      const off = await devices.appPermissionOff({
-        ownerUserId: caller.userId,
-        connectionId: IntegrationConnectionIdSchema.parse(entry.plugin.slice(deviceApp.length)),
-        operation: entry.tool,
-        effect: entry.readOnly ? "read" : "write",
-      });
-      const needs = off && (await needAsk.refused({ code: permissionRequiredCode, ...off }));
-      if (!needs) continue;
-      answer = await needAsk.ask(caller, needs, {
-        tool: "plugin_call",
-        operationKey: call.operationKey,
-        reason: call.input.reason,
-        signal: call.signal,
-        hold: call.hold,
-      });
-      if (answer.status !== "ready") return answer;
-    }
-    return answer;
   }
 
   async #directExecution(
@@ -697,7 +706,14 @@ export class PluginToolHandlers {
     // The person's own setting for an app the grant holds is said, as its listing says it
     // (pluginToolReason).
     const holds = async (plugin: string, write: boolean) => grantHolds(caller.grant, plugin, write);
-    let target: { plugin: string; name: string; version: string; readOnly: boolean };
+    let target: {
+      plugin: string;
+      name: string;
+      version: string;
+      readOnly: boolean;
+      /** Of a local plugin: the tools this is about, each as it is now. */
+      tools?: Record<string, string>;
+    };
     let tool: "plugin_call" | "plugin_execute" | "plugin_resume";
     let input: { calls: PluginInput<"call">["calls"] } | { code: string } | { executionId: string };
     let calls: string;
@@ -726,7 +742,7 @@ export class PluginToolHandlers {
       );
       // The shared catalog resolves each path with its own parser and escaping; a
       // tool that is there but blocked comes with its reason.
-      const resolved = ready ?? (await o.service.resolveTools({ paths }, context, signal));
+      const resolved = ready ?? (await this.#resolve(caller, paths, signal));
       // A blocked tool this call's own grant holds (its level, the person's plugin setting, read
       // against write, for the tool the engine named) says why: never that it does not exist,
       // and never a Request for what cannot run. One it does not hold, or one the grant does not
@@ -743,17 +759,18 @@ export class PluginToolHandlers {
         !first ||
         resolved.length !== paths.length ||
         resolved.some((entry) => !entry || entry.blocked)
-      ) {
-        throw unavailable();
-      }
-      if (
-        resolved.some((entry) => entry?.plugin !== first.plugin || entry.version !== first.version)
       )
+        throw unavailable();
+      if (resolved.some((entry) => entry?.plugin !== first.plugin))
         throw new OpensteerError({
           code: "bad_request",
           message: "Call one plugin per operation.",
         });
       target = { ...first, readOnly: resolved.every((entry) => entry?.readOnly) };
+      if (isLocalProviderId(first.plugin))
+        target.tools = Object.fromEntries(
+          resolved.flatMap((entry) => (entry ? [[entry.tool, entry.version]] : [])),
+        );
     } else if ("code" in call.input) {
       // A program is not refused before it runs for a blocked tool inside it: its Request, when
       // the mode asks one, is for running the program, whose calls are known only as it runs. A
@@ -769,28 +786,57 @@ export class PluginToolHandlers {
           message: "Supply the one plugin namespace from discover.",
         });
       assertCallsLength(calls);
-      const matches = (await providers()).filter((item) => localToolPath(item.slug) === namespace);
-      const visible = matches.filter(
-        (item) =>
-          !("componentOf" in item) ||
-          !item.componentOf ||
-          !matches.some((candidate) => candidate.id === item.componentOf),
-      );
-      const provider = visible[0];
-      if (visible.length !== 1 || !provider?.version) throw unavailable();
+      const find = async () => {
+        const matches = (await providers()).filter(
+          (item) => localToolPath(item.slug) === namespace,
+        );
+        const visible = matches.filter(
+          (item) =>
+            !("componentOf" in item) ||
+            !item.componentOf ||
+            !matches.some((candidate) => candidate.id === item.componentOf),
+        );
+        return { matched: matches.length > 0, provider: visible.length === 1 ? visible[0] : null };
+      };
+      let { matched, provider } = await find();
       const access = o.access?.();
+      const settings = access ? await o.settings.settings(caller.userId) : [];
+      // The engine lists no plugin that asks first as a whole.
+      const asksAsWhole = matched
+        ? undefined
+        : await this.#pluginAt(
+            caller,
+            namespace,
+            settings.flatMap((s) =>
+              s.decision === "ask" && s.access === "off" ? [s.pluginId] : [],
+            ),
+          );
+      const pluginId = provider?.id ?? asksAsWhole;
+      if (!pluginId) {
+        const refused = matched ? undefined : await o.authority.refusedTool(context, namespace);
+        throw refused ? new ToolBlockedError(refused.blocked) : unavailable();
+      }
+      if (!(await holds(pluginId, true))) throw unavailable();
       if (access) {
-        const links = (await o.settings.settings(caller.userId)).find(
-          (s) => s.pluginId === provider.id,
-        )?.linkedAccounts;
-        const subject = await pluginAccessTarget(
+        const links = settings.find((s) => s.pluginId === pluginId)?.linkedAccounts;
+        let subject = await pluginAccessTarget(
           access,
           caller,
-          provider.id,
+          pluginId,
           undefined,
           null,
           links,
-        );
+        ).catch((error: unknown) => {
+          // Several accounts ask first. Which of them a program uses is known only as it runs.
+          if (error instanceof OpensteerError && error.code === "bad_request") return null;
+          throw error;
+        });
+        if (!subject && asksAsWhole) {
+          subject = { kind: "plugin", pluginId, source: { kind: "plugin" } };
+          // A grant of some accounts is no reason to ask for all of them.
+          if ((await access.decision(caller, subject)).answer === "refuse")
+            throw new ToolBlockedError(programAsksFirst);
+        }
         if (subject) {
           const answer = await access.ask(caller, subject, {
             reason,
@@ -807,14 +853,20 @@ export class PluginToolHandlers {
               next: "The program did not run. " + receipt.next,
             };
           }
+          if (!provider) ({ provider } = await find());
         }
       }
+      if (!provider?.version) throw unavailable();
       target = {
         plugin: provider.id,
         name: provider.name,
         version: provider.version,
         readOnly: false,
       };
+      if (isLocalProviderId(provider.id) && "tools" in provider)
+        target.tools = Object.fromEntries(
+          provider.tools.map((tool) => [tool.name, localToolVersion(provider, tool)]),
+        );
     } else {
       tool = "plugin_resume";
       input = { executionId: call.input.executionId };
@@ -832,14 +884,14 @@ export class PluginToolHandlers {
         .executeTakeFirst();
       if (!receipt?.targetGeneration) throw unavailable();
       const receiptTarget = receipt.target.grant;
-      if (receiptTarget.kind !== "plugin") throw unavailable();
-      const originTarget = canonicalJson(receiptTarget.target);
+      if (receiptTarget.kind !== "plugin" && receiptTarget.kind !== "device-thing")
+        throw unavailable();
+      const originTarget = canonicalJson(receiptTarget);
       // A server's tools are called under its provider name: its transport's, else the plugin's.
       const [pinned] = receipt.target.serverId
         ? (
             await new PluginStore(o.store.database).inventoryPage(caller.userId, {
-              pluginIds:
-                receiptTarget.target.kind === "installed" ? [receiptTarget.target.pluginId] : [],
+              pluginIds: receiptTarget.kind === "plugin" ? [receiptTarget.target.pluginId] : [],
               limit: 1,
             })
           ).items
@@ -849,24 +901,27 @@ export class PluginToolHandlers {
         pinned.installations.some((i) => i.installationId === receipt.target.serverId)
           ? serverProvider(pinned, receipt.target.serverId)
           : undefined;
-      const provider = (
-        await providers(!!receipt.target.serverId || receiptTarget.target.kind === "device-account")
-      ).find((item) =>
+      const local = !!receipt.target.serverId || receiptTarget.kind === "device-thing";
+      const provider = (await providers(local)).find((item) =>
         receipt.target.serverId
           ? item.id === pinnedServerId
           : canonicalJson(pluginGrantTarget(item.id)) === originTarget,
       );
-      if (provider?.version !== receipt.targetGeneration) throw unavailable();
+      // What is read of a local plugin's run is checked against each tool it called.
+      if (!provider || (!local && provider.version !== receipt.targetGeneration))
+        throw unavailable();
       continuation = row;
       continuationWrites = receipt.effect === "write";
       continuationMode = row.admittedAccessMode;
       target = {
         plugin: provider.id,
         name: provider.name,
-        version: provider.version,
+        version: receipt.targetGeneration,
         readOnly: true,
       };
     }
+    // Another version of the plugin with the same tools is the same target.
+    if (target.tools) target.version = localToolsVersion(target.tools);
     if (!(await holds(target.plugin, !target.readOnly || continuationWrites))) throw unavailable();
     const serverId = target.plugin.startsWith("app_server_")
       ? target.plugin.slice("app_server_".length)
@@ -881,11 +936,21 @@ export class PluginToolHandlers {
       : undefined;
     const pluginId = serverId ? matchedServer?.id : target.plugin;
     if (!pluginId) throw unavailable();
-    const installationId = matchedServer?.installations.find(
+    const installation = matchedServer?.installations.find(
       (i) => serverProvider(matchedServer, i.installationId) === target.plugin,
-    )?.installationId;
+    );
+    const installationId = installation?.installationId;
     if (serverId && !installationId) throw unavailable();
-    const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
+    const grant = installation
+      ? ({
+          kind: "plugin",
+          target: {
+            kind: "installed",
+            pluginId,
+            ...(installation.deviceId ? { deviceId: installation.deviceId } : {}),
+          },
+        } as const)
+      : pluginGrantTarget(pluginId);
     if (continuation) {
       let row = continuation;
       // Sandbox code that asked not to be held reads its pending receipt at once.
@@ -926,12 +991,12 @@ export class PluginToolHandlers {
       ...(call.hold === false ? { hold: call.hold } : {}),
       tool,
       input: call.input,
-      target: {
+      target: AgentOperationTargetSchema.parse({
         grant,
         ...(installationId ? { serverId: installationId } : {}),
         name: target.name.slice(0, 255),
         device: null,
-      },
+      }),
       targetGeneration: target.version,
       effect: target.readOnly ? "read" : "write",
       calls,
@@ -943,10 +1008,14 @@ export class PluginToolHandlers {
           forgetLent(caller);
           if (
             !(await providers(isLocalProviderId(target.plugin))).some(
-              (item) => item.id === target.plugin && item.version === target.version,
+              (item) =>
+                item.id === target.plugin &&
+                (isLocalProviderId(target.plugin) || item.version === target.version),
             )
-          )
-            throw unavailable();
+          ) {
+            const refusal = await o.authority.refusal(context, target.plugin);
+            throw refusal ? new ToolBlockedError(refusal) : unavailable();
+          }
         }
         if (continuationMode && !threadAccessModeAtMost(continuationMode, operation.mode))
           throw unavailable();
@@ -965,6 +1034,7 @@ export class PluginToolHandlers {
             operation,
             plugin: target.plugin,
             version: target.version,
+            tools: target.tools,
             write: !target.readOnly,
             program: "code" in input,
           },
@@ -1190,42 +1260,37 @@ export class PluginToolHandlers {
     const o = this.options;
     const handlers: Partial<AgentToolHandlers> = {
       opensteer_plugin_catalog: async (c) => {
-        const page = await o.service.catalogList(
-          { ...c.input, limit: c.input.limit ?? 20 },
-          o.authority.admit(c.caller),
-          c.signal,
-        );
-        // Removed defaults are personal installation history. The public
-        // catalog alone is available under a selected grant.
-        const shipped =
-          c.input.cursor || (await o.authority.listingGrant(c.caller))
-            ? []
-            : ((await o.defaultCatalog?.(c.caller.userId, c.input.search)) ?? []);
-        // The engine lists an unread feed as empty, which is not "no such plugin".
-        if (page.feed.status !== "listed" && shipped.length === 0)
+        const page = await o.catalog.list({ ...c.input, limit: c.input.limit ?? 20 });
+        // An unread feed is not "no such plugin".
+        if (page.catalog !== "listed" && page.items.length === 0)
           throw new ToolBlockedError(catalogUnavailable);
+        // What is installed is the person's: under a selected grant only the public catalog shows.
+        const installed = (await o.authority.listingGrant(c.caller))
+          ? undefined
+          : new Map(
+              (await new PluginStore(o.store.database).fromCatalog(c.caller.userId)).map(
+                ({ id, source }) => [source.id, id],
+              ),
+            );
         return {
-          items: [
-            ...shipped.map(({ catalogId, name, description }) => ({
-              id: catalogId,
-              name,
-              description,
-              accounts: [],
-              accountsKnown: false,
-            })),
-            ...page.items.map((entry) => ({
-              id: entry.id,
-              name: entry.name.slice(0, 120),
-              description: entry.description.split("\n")[0]!.slice(0, 300),
-              accounts: entry.auth
-                .slice(0, 8)
-                .map((method) =>
-                  String(method.label ?? method.method ?? method.kind ?? "Account").slice(0, 80),
-                ),
-            })),
-          ],
+          items: page.items.map(({ id, name, description, auth, runsOn }) => ({
+            id,
+            name: name.slice(0, 120),
+            description: description.split("\n")[0]!.slice(0, 300),
+            accounts: auth.map(({ label }) => label.slice(0, 80)),
+            ...(runsOn
+              ? {
+                  runsOn: {
+                    platforms: runsOn.platforms,
+                    minimumOS: runsOn.minimumOS,
+                    permissions: runsOn.permissions,
+                  },
+                }
+              : {}),
+            ...(installed ? { pluginId: installed.get(id) ?? null } : {}),
+          })),
           cursor: page.cursor,
-          ...(page.feed.status === "listed"
+          ...(page.catalog === "listed"
             ? {}
             : { next: "The catalog feed was unavailable. Only built-in matches are shown." }),
         };
@@ -1300,7 +1365,7 @@ export class PluginToolHandlers {
         await c.checkLive?.();
         return this.#door({
           ...c,
-          input: { command: { type: "plugins.install", source: c.input.source } },
+          input: { command: { type: "plugins.install", ...c.input } },
         });
       },
       opensteer_plugin_export: (c) => this.export(c),

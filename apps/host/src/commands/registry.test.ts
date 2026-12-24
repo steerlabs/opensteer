@@ -75,7 +75,6 @@ describe("the command registry", () => {
         routed.family.push("access");
         return { type: "access.set", outcome: "saved", decision: "ask", revision: "1" };
       },
-      devices: {} as never,
       channels: {} as never,
       browserSources: {} as never,
       approveCommand: async (_actor, command) => {

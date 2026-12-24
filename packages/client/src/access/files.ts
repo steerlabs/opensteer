@@ -7,6 +7,7 @@ import {
   type AccessDeviceView,
 } from "@opensteer/protocol";
 import { accessCopy as words, accessList } from "./copy.js";
+import { openDevice } from "./destinations.js";
 
 export function shortFolderPath(path: string, home?: string | null) {
   if (!home) return path;
@@ -105,7 +106,11 @@ export function filesView(
     choices,
     rows,
     disabled: off || files.alwaysOn,
-    summary: files.alwaysOn ? words.alwaysOn : words.filesSummary(rule, rows.length),
+    summary: files.alwaysOn
+      ? words.alwaysOn
+      : off
+        ? words.preset.none
+        : words.filesSummary(rule, rows.length),
     detail: files.alwaysOn ? words.tasksNeedFiles : accessList(rows.map((f) => f.detail)) || null,
     note: off
       ? words.disabled(device.name)
@@ -116,6 +121,7 @@ export function filesView(
           : rule === "allow" && files.runTasks
             ? null
             : words.runElsewhere(main),
+    link: off ? openDevice(device) : null,
     add:
       rule === "selected"
         ? {

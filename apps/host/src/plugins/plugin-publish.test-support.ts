@@ -1,23 +1,30 @@
+import { CatalogFeed } from "@opensteer/plugin-engine-catalog/feed";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { RunId, RunnerId, ThreadId, UserId } from "@opensteer/core";
+import type { AccessDecision, RunId, RunnerId, ThreadId, UserId } from "@opensteer/core";
 import {
   createDatabase,
+  PluginAgentStore,
   PluginServerStore,
   PluginStore,
+  setPluginRule,
   type DatabaseSchema,
   type OpensteerStore,
   type PluginBindingRequest,
+  type PluginRuleEffect,
   type PluginServerDescriptor,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import type { Kysely } from "kysely";
+import { pluginAccessView } from "../access/plugin-access-view.js";
 import type { SandboxPublication } from "./engine-protocol.js";
+import { pluginAccountRecords } from "./engine-storage.js";
 import { SandboxPart, type SandboxPartOptions } from "./parts/sandbox-part.js";
 import { PluginCatalogue } from "./plugin-catalogue.js";
-import type { PluginOwnerApiOptions } from "./plugin-owner-api.js";
+import type { PluginOwnerApi, PluginOwnerApiOptions } from "./plugin-owner-api.js";
+import { PluginCatalog } from "./plugin-catalog.js";
 import { PluginPublisher, type PluginPublisherOptions } from "./plugin-publisher.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 
@@ -99,7 +106,6 @@ export async function seedServerPlugin(
     ...(input.pluginId ? { pluginId: input.pluginId } : {}),
     name: input.name,
     ...key,
-    source: { origin: "files" },
     threadId: input.threadId ?? null,
     runId: input.runId ?? null,
   });
@@ -162,7 +168,6 @@ export class PagePlugins {
       ...(input.appId ? { pluginId: input.appId } : {}),
       name: input.name,
       ...key,
-      source: { origin: "files" },
       threadId: scope.threadId,
       runId: scope.runId,
       originConnectionId: scope.originConnectionId ?? null,
@@ -241,7 +246,6 @@ export class EngineHome {
       ...(pluginId ? { pluginId } : {}),
       name,
       ...key,
-      source: { kind: "fixture" },
     });
     if (reserved.kind !== "reserved") throw new Error("A fresh publish key replayed");
     return {
@@ -266,6 +270,27 @@ export class EngineHome {
   }
 }
 
+/** The person's choice for a whole plugin, saved and told to its API as `access.set` does. */
+export async function choosePlugin(
+  database: Kysely<DatabaseSchema>,
+  api: Pick<PluginOwnerApi, "ruleChanged">,
+  owner: UserId,
+  pluginId: string,
+  rule: AccessDecision,
+) {
+  const effects: PluginRuleEffect[] = [];
+  await setPluginRule(
+    database,
+    {
+      type: "access.set",
+      idempotencyKey: randomUUID(),
+      change: { kind: "plugin", pluginId, source: { kind: "plugin" }, rule },
+    },
+    { ownerUserId: owner, pluginChanged: (effect) => effects.push(effect) },
+  );
+  for (const effect of effects) await api.ruleChanged(owner, effect);
+}
+
 /**
  * The Home's plugin modules over a bare engine, where every plugin is a sandbox: the registry, its
  * inventory and the real publisher. No computer runs a server, nothing is hosted and no publish
@@ -275,15 +300,32 @@ export function sandboxHome(
   input: Pick<PluginPublisherOptions, "database" | "agentHome"> &
     Partial<Pick<PluginPublisherOptions, "revoked" | "changed" | "cancelPlugin">> & {
       readonly service: SandboxPartOptions["service"];
+      /** A development catalog's index; without one there is no catalog to read. */
+      readonly catalogUrl?: string;
     },
 ) {
   const plugins = new PluginStore(input.database);
+  const catalog = new PluginCatalog(
+    new CatalogFeed({ url: input.catalogUrl ?? "http://127.0.0.1:9/index.json" }),
+    [],
+  );
+  const updater = {
+    update: async () => {
+      throw new Error("No plugin here is updated");
+    },
+  };
   return {
     plugins,
+    catalog,
+    updater,
+    access: async (owner: UserId, pluginId: string) =>
+      (await pluginAccessView(input.database, owner, null, undefined, pluginId))[0],
     catalogue: new PluginCatalogue({
       plugins,
-      server: { online: () => true, observed: () => undefined },
+      server: { online: () => true, observed: () => undefined, refusal: () => undefined },
       hosting: { detail: async () => ({ share: null, hosted: null }) },
+      settings: new PluginAgentStore(input.database),
+      accounts: (ids) => pluginAccountRecords(input.database, ids),
     }),
     publisher: new PluginPublisher({
       database: input.database,
@@ -300,6 +342,8 @@ export function sandboxHome(
         deliverDataRemovals: async () => {},
       } as unknown as PluginPublisherOptions["server"],
       hosting: { endVisits: () => {}, removed: async () => {} },
+      catalog,
+      computers: async () => [],
       agentHome: input.agentHome,
       deviceRunner: async () => undefined,
       revoked: input.revoked ?? (() => {}),

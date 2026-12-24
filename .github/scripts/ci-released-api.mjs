@@ -1,5 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { assertSupportsOldestApi } from "../../packages/deployment-authority/src/released-api.ts";
+import {
+  assertSupportsOldestApi,
+  retiredHostApiVersions,
+} from "../../packages/deployment-authority/src/released-api.ts";
 import { compareVersions, parseReleaseTag } from "../../scripts/mobile-ios-release.ts";
 import {
   ANDROID_TRACKS,
@@ -87,6 +90,11 @@ export async function checkReleasedApis({
   const check = (surface, tag) => {
     if (!tag) throw Error(`No published ${surface} tag. Fetch tags before checking released APIs.`);
     const window = apiAt(root, `refs/tags/${tag}`);
+    // Published before the version was retired. No new candidate may stop there (`checkCandidate`).
+    if (retiredHostApiVersions.includes(window.current)) {
+      report(`${surface} ${tag} stops at API ${window.current}, which is retired: it must update`);
+      return;
+    }
     assertSupportsOldestApi(`${surface} ${tag}`, window);
     report(`${surface} ${tag} serves API ${window.minimum}–${window.current}`);
   };
@@ -177,11 +185,23 @@ export async function checkReleasedApis({
   }
 }
 
-/** Each candidate must work alone, even during a coordinated rollout or rollback. */
+/**
+ * Each candidate must work alone, even during a coordinated rollout or rollback. A phone Beta
+ * installs itself, so it also waits for a published desktop Beta it can open.
+ */
 export function checkCandidate(surface, sha, root = process.cwd()) {
   if (!releaseSurfaces.includes(surface)) throw Error("Unknown release surface");
   if (!/^[0-9a-f]{40}$/u.test(sha)) throw Error("Expected an exact release SHA");
-  assertSupportsOldestApi(`${surface} at ${sha}`, apiAt(root, sha));
+  const window = apiAt(root, sha);
+  assertSupportsOldestApi(`${surface} at ${sha}`, window);
+  if (surface !== "ios-testflight" && surface !== "android-beta") return;
+  const home = desktopTags(git(root, "tag", "--list", "v*-insider").split("\n"), beta)[0]?.tag;
+  if (!home) throw Error("No published desktop-beta tag. Fetch tags before releasing a phone.");
+  const { current } = apiAt(root, `refs/tags/${home}`);
+  if (current < window.minimum)
+    throw Error(
+      `${surface} at ${sha} needs a Home at API ${window.minimum}, and desktop-beta ${home} stops at ${current}. Publish the desktop Beta first, then run this again.`,
+    );
 }
 
 if (import.meta.main) {

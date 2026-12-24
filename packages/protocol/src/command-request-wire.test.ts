@@ -5,11 +5,11 @@ import { z } from "zod";
 import { hostApi } from "./host-api.js";
 
 /**
- * The oldest wire this Home still serves: what released apps read. A command Request must parse
- * with it as an ordinary question, its command part simply not read.
+ * The wire of the apps this Home serves, as it was last recorded. A command Request must parse
+ * with it as an ordinary question.
  */
 const baseline = JSON.parse(
-  readFileSync(new URL("./command-request-v80.fixture.json", import.meta.url), "utf8"),
+  readFileSync(new URL("./personal-wire.baseline.json", import.meta.url), "utf8"),
 ) as Record<"input" | "output", Record<string, z.core.JSONSchema.JSONSchema>>;
 function frozen(surface: "input" | "output", name: string) {
   const root = baseline[surface][name];
@@ -26,7 +26,7 @@ const part: CommandRequestPart = {
   family: "connections",
   face: "widen-other",
   summary: "Claude Code, from the task “Tidy up”, wants to: Change a connected agent's access",
-  gives: "It gives this connected agent more than it holds now.",
+  gives: "It could also use your tasks.",
   command: { connectionId: "acn_1", expectedRevision: 1, accessMode: "full-access" },
   secretPaths: [],
   governs: { kind: "connection", id: "acn_1" },
@@ -34,6 +34,13 @@ const part: CommandRequestPart = {
   argumentsDigest: "b".repeat(64),
   proposer: { kind: "run", name: "Claude Code", taskTitle: "Tidy up", key: `task:${threadId}` },
   agentReason: "It needs to finish the export",
+  notes: [
+    {
+      path: "/connectionId",
+      name: "“Agent 4”",
+      since: { did: "connected", at: "2026-12-23T15:29:00.000Z" },
+    },
+  ],
   editor: { screen: "connected-agent" },
 };
 const commandRequest = {
@@ -117,7 +124,7 @@ describe("a command Request on the wire", () => {
         }).success,
         JSON.stringify(response),
       ).toBe(true);
-    // API 80 already had a separate command for approval.
+    // Approval has a command of its own.
     expect(baseline.input["command request.command.approve"]).toBeDefined();
     const approve = (extra: Record<string, unknown>) =>
       hostApi["commands.dispatch"].payload.safeParse({

@@ -180,6 +180,8 @@ export const databaseLockOrder = [
   "host_oauth_consents",
   // Account authorization and Connection authority precede channel routing.
   "integration_auth_attempts",
+  "device_rules",
+  "channel_connections",
   "integration_connections",
   // Complete channel parents precede identity and conversation state.
   "channel_accounts",
@@ -222,11 +224,6 @@ export const databaseLockOrder = [
   "plugin_hosted_sources",
   "bridge_deliveries",
   "bridge_link_codes",
-  // Computer approvals and integration Grants precede Request settlement.
-  "computer_app_setup_requests",
-  // A server's secrets change under its locked server, inside or after its approval.
-  "integration_server_secrets",
-  "integration_grants",
   // Request authority settles before Assignments, Commands and input receipts.
   "requests",
   // A plugin interaction attaches its Request after creating it.

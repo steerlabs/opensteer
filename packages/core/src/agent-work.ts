@@ -1,6 +1,8 @@
+import { DeviceThingSchema } from "./device-thing.js";
 import { z } from "zod";
 import {
   AgentGrantAppIdentitySchema,
+  AgentGrantAppIdentityViewSchema,
   AgentGrantPluginTargetSchema,
   AgentGrantPluginTargetViewSchema,
 } from "./agent-grants.js";
@@ -26,17 +28,10 @@ export const agentOperationHoldMs = 25_000;
 export const AgentGrantTargetSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("browser-profile"), profileId: z.string().min(1).max(255) }),
   z.strictObject({
-    kind: z.literal("computer-app"),
-    approvalId: z.string().min(1).max(255),
-    deviceId: z.string().min(1).max(255),
-    app: z.union([
-      z.strictObject({
-        kind: z.literal("mac-app"),
-        bundleId: z.string().min(1).max(255),
-        teamId: z.string().max(32).nullable(),
-      }),
-      AgentGrantAppIdentitySchema.options[1],
-    ]),
+    kind: z.literal("device-thing"),
+    thing: DeviceThingSchema,
+    deviceId: DeviceIdSchema,
+    app: AgentGrantAppIdentitySchema.optional(),
   }),
   z.strictObject({ kind: z.literal("plugin"), target: AgentGrantPluginTargetSchema }),
   z.strictObject({ kind: z.literal("device") }),
@@ -56,13 +51,7 @@ export type AgentOperationTarget = z.infer<typeof AgentOperationTargetSchema>;
 const [profileTarget, appTarget, pluginTarget, deviceTarget] = AgentGrantTargetSchema.options;
 const AgentGrantTargetViewSchema = z.discriminatedUnion("kind", [
   z.object(profileTarget.shape),
-  z.object({
-    ...appTarget.shape,
-    app: z.union([
-      z.object(appTarget.shape.app.options[0].shape),
-      z.object(appTarget.shape.app.options[1].shape),
-    ]),
-  }),
+  z.object({ ...appTarget.shape, app: AgentGrantAppIdentityViewSchema.optional() }),
   z.object({ ...pluginTarget.shape, target: AgentGrantPluginTargetViewSchema }),
   z.object(deviceTarget.shape),
 ]);

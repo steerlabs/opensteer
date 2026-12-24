@@ -1,3 +1,4 @@
+import { storeDevicePolicy } from "./device-policy.test-support.js";
 import { personalComputerGrant, phoneRunnerGrant } from "./runner-store.js";
 import { runReply } from "./run-reply.js";
 import type { StoreFixture } from "./store.integration.test-support.js";
@@ -1192,167 +1193,19 @@ describeStore("PostgreSQL store", (it) => {
         tokenSuffix: "self",
       });
       const mac = await shellMachine(storeFixture, { ownerId, name: "Mac", tokenSuffix: "fda" });
-      await store.updateMachineAccessPolicy({
-        allowDeployment: false,
-        expectedRevision: 1,
-        ownerId,
-        policy: { ...openPolicy, use: true },
-        runnerId: mac,
-      });
+      await storeDevicePolicy(store, { runnerId: mac }, { ...openPolicy, use: true });
       const fullDiskAccess = async () =>
         (await store.listReachableMachines(ownerId, self)).map((machine) => machine.fullDiskAccess);
       expect(await fullDiskAccess()).toEqual([null]);
       await store.recordDeviceFacts(mac, { permissions: { "full-disk-access": "denied" } });
       expect(await fullDiskAccess()).toEqual([false]);
       await store.recordDeviceFacts(mac, { permissions: { "full-disk-access": "granted" } });
-      // Apple Data's own, and what it can't say, are not this one.
-      await store.recordDeviceFacts(mac, { permissions: { messages: "denied" } });
+      // A plugin's own is not this one.
+      await store.recordDeviceFacts(mac, {
+        permissions: {},
+        plugins: { "com.opensteer.plugin.apple-messages": { "full-disk-access": "denied" } },
+      });
       expect(await fullDiskAccess()).toEqual([true]);
-    });
-    it("writes a policy only over the revision the editor read", async ({ storeFixture }) => {
-      const { store } = storeFixture;
-      const { userId: ownerId } = await storeFixture.createRunFixture("machine-owner");
-      const runnerId = await shellMachine(storeFixture, {
-        ownerId,
-        name: "Laptop",
-        tokenSuffix: "cas",
-      });
-      await expect(store.getMachineAccessTarget(runnerId)).resolves.toMatchObject({
-        policy: {
-          commands: false,
-          forwarding: false,
-          reach: "nobody",
-          shares: [],
-        },
-        revision: 1,
-      });
-      await expect(
-        store.updateMachineAccessPolicy({
-          allowDeployment: false,
-          expectedRevision: 1,
-          ownerId,
-          policy: openPolicy,
-          runnerId,
-        }),
-      ).resolves.toEqual({
-        outcome: "updated",
-        replayed: false,
-        effects: expect.objectContaining({ narrowed: [] }),
-        changed: { shell: true, browser: false, apps: false, agents: false },
-        fulfilledRequestIds: [],
-        revision: 2,
-      });
-      // A second editor still holding revision 1 changes nothing at all.
-      await expect(
-        store.updateMachineAccessPolicy({
-          allowDeployment: false,
-          expectedRevision: 1,
-          ownerId,
-          policy: {
-            ...openPolicy,
-            commands: false,
-          },
-          runnerId,
-        }),
-      ).resolves.toEqual({
-        outcome: "conflict",
-        replayed: false,
-      });
-      await expect(store.getMachineAccessTarget(runnerId)).resolves.toMatchObject({
-        policy: openPolicy,
-        revision: 2,
-      });
-      // A write of equal value still moves the revision.
-      await expect(
-        store.updateMachineAccessPolicy({
-          allowDeployment: false,
-          expectedRevision: 2,
-          ownerId,
-          policy: openPolicy,
-          runnerId,
-        }),
-      ).resolves.toEqual({
-        outcome: "updated",
-        replayed: false,
-        effects: expect.objectContaining({ narrowed: [] }),
-        changed: { shell: false, browser: false, apps: false, agents: false },
-        fulfilledRequestIds: [],
-        revision: 3,
-      });
-    });
-    it("replays a recorded policy write instead of bumping a second revision", async ({
-      storeFixture,
-    }) => {
-      const { store } = storeFixture;
-      const { userId: ownerId } = await storeFixture.createRunFixture("machine-owner");
-      const runnerId = await shellMachine(storeFixture, {
-        ownerId,
-        name: "Laptop",
-        tokenSuffix: "idem-update",
-      });
-      const write = {
-        allowDeployment: false,
-        expectedRevision: 1,
-        idempotency: {
-          key: "save-access-1",
-          requestedBy: ownerId,
-        },
-        ownerId,
-        policy: openPolicy,
-        runnerId,
-      };
-      await expect(store.updateMachineAccessPolicy(write)).resolves.toEqual({
-        outcome: "updated",
-        replayed: false,
-        effects: expect.objectContaining({ narrowed: [] }),
-        changed: { shell: true, browser: false, apps: false, agents: false },
-        fulfilledRequestIds: [],
-        revision: 2,
-      });
-      // The retried click: the same answer, the revision does not move, and it
-      // says it committed nothing — what the Host reads to decide whether the
-      // sessions open now were opened under the policy this describes.
-      await expect(store.updateMachineAccessPolicy(write)).resolves.toEqual({
-        outcome: "updated",
-        replayed: true,
-        changed: { shell: false, browser: false, apps: false, agents: false },
-        fulfilledRequestIds: [],
-        revision: 2,
-      });
-      await expect(store.getMachineAccessTarget(runnerId)).resolves.toMatchObject({
-        revision: 2,
-      });
-
-      // A recorded conflict replays as a conflict, not as a late success.
-      const stale = {
-        ...write,
-        idempotency: {
-          key: "save-access-2",
-          requestedBy: ownerId,
-        },
-        policy: {
-          ...openPolicy,
-          commands: false,
-        },
-      };
-      await expect(store.updateMachineAccessPolicy(stale)).resolves.toEqual({
-        outcome: "conflict",
-        replayed: false,
-      });
-      await expect(store.updateMachineAccessPolicy(stale)).resolves.toEqual({
-        outcome: "conflict",
-        replayed: true,
-      });
-      // One person's key never answers another's, and never answers a
-      // different request of their own.
-      await expect(
-        store.updateMachineAccessPolicy({
-          ...write,
-          expectedRevision: 2,
-        }),
-      ).rejects.toMatchObject({
-        code: "conflict",
-      });
     });
     it("replays a recorded Stop rather than reporting that nothing ended", async ({
       storeFixture,
@@ -1507,27 +1360,6 @@ describeStore("PostgreSQL store", (it) => {
       );
       await expect(store.effectiveMachineOwners([])).resolves.toEqual(new Map());
     });
-    it("refuses a policy write from somebody else's account", async ({ storeFixture }) => {
-      const { store } = storeFixture;
-      const { userId: ownerId } = await storeFixture.createRunFixture("machine-owner");
-      const strangerId = await store.createUser("Stranger");
-      const runnerId = await shellMachine(storeFixture, {
-        ownerId,
-        name: "Laptop",
-        tokenSuffix: "cas-owner",
-      });
-      await expect(
-        store.updateMachineAccessPolicy({
-          allowDeployment: false,
-          expectedRevision: 1,
-          ownerId: strangerId,
-          policy: openPolicy,
-          runnerId,
-        }),
-      ).rejects.toMatchObject({
-        code: "not_found",
-      });
-    });
     it("names the personal owner as the hosting computer's owner", async ({ storeFixture }) => {
       const { store, createRunFixture } = storeFixture;
       const f = await createRunFixture("machine-owner");
@@ -1581,21 +1413,7 @@ describeStore("PostgreSQL store", (it) => {
         [self, "deployment"],
         [noModule, "deployment"],
       ] as const) {
-        await expect(
-          store.updateMachineAccessPolicy({
-            allowDeployment: false,
-            expectedRevision: 1,
-            ownerId,
-            policy: {
-              ...openPolicy,
-              use: true,
-              reach,
-            },
-            runnerId,
-          }),
-        ).resolves.toMatchObject({
-          outcome: "updated",
-        });
+        await storeDevicePolicy(store, { runnerId }, { ...openPolicy, use: true, reach });
       }
       const reachable = await store.listReachableMachines(ownerId, self);
       expect(reachable.map((machine) => machine.runnerId).sort()).toEqual([mine, shared].sort());
@@ -1639,17 +1457,15 @@ describeStore("PostgreSQL store", (it) => {
           ownerId,
           tokenSuffix: `order-${index}`,
         });
-        await store.updateMachineAccessPolicy({
-          allowDeployment: false,
-          expectedRevision: 1,
-          ownerId,
-          policy: {
+        await storeDevicePolicy(
+          store,
+          { runnerId },
+          {
             ...openPolicy,
             use: true,
             reach: "owner",
           },
-          runnerId,
-        });
+        );
       }
       await expect(
         store
@@ -1672,23 +1488,11 @@ describeStore("PostgreSQL store", (it) => {
         name: "Laptop",
         tokenSuffix: "switch-target",
       });
-      await store.updateMachineAccessPolicy({
-        allowDeployment: false,
-        expectedRevision: 1,
-        ownerId,
-        policy: { ...openPolicy, use: true },
-        runnerId: target,
-      });
+      await storeDevicePolicy(store, { runnerId: target }, { ...openPolicy, use: true });
       await expect(
         store.listReachableMachines(ownerId, self).then((all) => all.map((m) => m.runnerId)),
       ).resolves.toEqual([target]);
-      await store.updateMachineAccessPolicy({
-        allowDeployment: false,
-        expectedRevision: 2,
-        ownerId,
-        policy: { ...openPolicy, use: false },
-        runnerId: target,
-      });
+      await storeDevicePolicy(store, { runnerId: target }, { ...openPolicy, use: false });
       // Files stays allowed as stored; "Let agents use this device" is off, so nothing reaches it.
       await expect(store.listReachableMachines(ownerId, self)).resolves.toEqual([]);
     });
@@ -1733,13 +1537,7 @@ describeStore("PostgreSQL store", (it) => {
         name: "Old computer",
         shell: null,
       });
-      await store.updateMachineAccessPolicy({
-        allowDeployment: false,
-        expectedRevision: 1,
-        ownerId,
-        policy: { ...openPolicy, use: true },
-        runnerId: target,
-      });
+      await storeDevicePolicy(store, { runnerId: target }, { ...openPolicy, use: true });
       await expect(store.getMachineAccessTarget(target)).resolves.toMatchObject({
         revision: 2,
       });

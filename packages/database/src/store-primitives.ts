@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { PrincipalIdSchema, type PrincipalId } from "@opensteer/channel-core";
 import {
   IsoDateTimeSchema,
@@ -8,6 +9,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { durableWindowCursorMaxCharacters } from "@opensteer/protocol";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { sql, type ExpressionBuilder, type Kysely, type Transaction } from "kysely";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
 import { admitThreadExecution } from "./execution-authority.js";
@@ -16,6 +18,23 @@ import { databaseOperationOptions } from "./operation-budget.js";
 import type { DatabaseSchema } from "./schema.js";
 import { type CommandRow, type RunRow } from "./schema.js";
 import { projectThreadState, publishRunQueue } from "./thread-status.js";
+
+/**
+ * All that was saved when a change of access was compared for the person who is asked. The change
+ * is compared again in the transaction that saves it, under the lock every such write holds, and
+ * saves nothing over a choice made since.
+ */
+export const comparedDigest = (state: unknown) =>
+  createHash("sha256").update(canonicalJson(state)).digest("hex");
+export function assertCompared(compared: string | undefined, state: unknown): void {
+  if (compared !== undefined && compared !== comparedDigest(state))
+    throw new OpensteerError({
+      code: "conflict",
+      reason: "revision-changed",
+      message: "This changed since you read it. Look at it again.",
+    });
+}
+
 export const systemPrincipalId = PrincipalIdSchema.parse(
   "pri_00000000-0000-4000-8000-000000000001",
 );
@@ -131,23 +150,42 @@ export async function threadExecutionIsAvailableToUser(
 ): Promise<boolean> {
   return (await admitThreadExecution(database, threadId, userId)) !== null;
 }
+/**
+ * The person's own principal, made the first time something needs it: a phone may set up a Home
+ * whose own computer, which brings its settings, has not connected yet.
+ */
 export async function principalIdForUser(
-  transaction: Transaction<DatabaseSchema>,
+  transaction: Kysely<DatabaseSchema>,
   userId: UserId,
 ): Promise<PrincipalId> {
-  const principal = await transaction
-    .selectFrom("principals")
-    .select("id")
-    .where("kind", "=", "user")
-    .where("userId", "=", userId)
-    .executeTakeFirst(databaseOperationOptions());
-  if (!principal) {
-    throw new OpensteerError({
-      code: "internal",
-      message: "User principal is missing",
-    });
-  }
-  return principal.id;
+  const saved = () =>
+    transaction
+      .selectFrom("principals")
+      .select("id")
+      .where("kind", "=", "user")
+      .where("userId", "=", userId)
+      .executeTakeFirst(databaseOperationOptions());
+  const principal = await saved();
+  if (principal) return principal.id;
+  await transaction
+    .insertInto("principals")
+    .columns(["id", "kind", "userId", "displayName"])
+    .expression((eb) =>
+      eb
+        .selectFrom("users")
+        .select([
+          eb.val(PrincipalIdSchema.parse(`pri_${randomUUID()}`)).as("id"),
+          eb.val("user" as const).as("kind"),
+          "users.id as userId",
+          "users.displayName",
+        ])
+        .where("users.id", "=", userId),
+    )
+    .onConflict((conflict) => conflict.doNothing())
+    .execute(databaseOperationOptions());
+  const made = await saved();
+  if (!made) throw new OpensteerError({ code: "internal", message: "User principal is missing" });
+  return made.id;
 }
 export async function returnRunToQueue(
   transaction: Transaction<DatabaseSchema>,

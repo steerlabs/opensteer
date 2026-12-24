@@ -52,7 +52,6 @@ import {
   settleRestoredWork,
   withDatabaseTransaction,
   migrateToLatest,
-  migrationProvider,
   OpensteerStore,
   type DatabaseSchema,
   type DeploymentAdoptionReport,
@@ -69,6 +68,7 @@ import { z } from "zod";
 import { CredentialService, loadCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { homeMigrations } from "../runtime/home-migrations.js";
 import { agentHomeHandoverDirectory, agentHomeHandoverPending } from "./agent-home-handover.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { archivedTreeDirectories } from "./archived-trees.js";
@@ -131,7 +131,7 @@ export async function prepareRestoredDeployment(
     authority = await acquireDeploymentAuthorityLease(database);
     if ((await databaseIsEmpty(database)) || (await deploymentAdoptionUnfinished(database)))
       throw new Error("Expected a restored Home database.");
-    await migrateToLatest(database);
+    await migrateToLatest(database, homeMigrations);
     const now = new Date();
     if (fence) await clearRestoredMainComputer(database, now);
     await settleRestoredWork(database, now);
@@ -464,7 +464,7 @@ export async function adoptDeployment(
       await nothingHere();
     }
     await assertCredentialKeyFolder(keyPath);
-    const known = new Set(Object.keys(await migrationProvider().getMigrations()));
+    const known = new Set(Object.keys(await homeMigrations.getMigrations()));
     const localMajor = await serverMajor(database);
     const { manifest, credentialKey, directoryModes } = await unpackArchive(
       archive,
@@ -577,7 +577,7 @@ export async function adoptDeployment(
         throw error;
       }
     }
-    await migrateToLatest(database);
+    await migrateToLatest(database, homeMigrations);
     await new CredentialService({
       key: credentialKey,
       store: new OpensteerStore(database),

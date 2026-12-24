@@ -1,3 +1,4 @@
+import { BrowserProfileIdSchema } from "@opensteer/core";
 import { testHostConnection } from "@opensteer/client/test-support";
 // @vitest-environment happy-dom
 
@@ -230,7 +231,7 @@ async function render(): Promise<void> {
   await act(async () =>
     root.render(
       <BrowserHistoryScreen
-        route={{ params: { deploymentId: "deployment-a", profileId: "bpr_work" } }}
+        route={{ params: { deploymentId: "deployment-a", profileId: profileId } }}
       />,
     ),
   );
@@ -252,8 +253,9 @@ function text(): string {
   return document.body.textContent ?? "";
 }
 
+const profileId = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000001");
 function entry(url: string, title: string, lastVisitAt = "2026-10-31T12:00:00.000Z") {
-  return { url, title, lastVisitAt, visitCount: 1, typedCount: 1 };
+  return { profileId, url, title, lastVisitAt, visitCount: 1, typedCount: 1 };
 }
 
 function host(online = true, owned = true) {
@@ -263,7 +265,7 @@ function host(online = true, owned = true) {
   ];
   const get = vi.fn(async () => ({
     entries,
-    icons: [{ origin: "https://new.example", iconRef: "icon-new" }],
+    icons: [{ profileId, origin: "https://new.example", iconRef: "icon-new" }],
   }));
   const remove = vi.fn(async (_profileId: string, url: string) => {
     entries = entries.filter((entry) => entry.url !== url);
@@ -283,7 +285,7 @@ function host(online = true, owned = true) {
     network: online ? "online" : "offline",
     session: "authenticated",
     user: { id: "user-a" },
-    browserProfiles: owned ? [{ id: "bpr_work", name: "Work", revision: 1 }] : [],
+    browserProfiles: owned ? [{ id: profileId, name: "Work", revision: 1 }] : [],
   };
   const client = {
     browserHistory: history,
@@ -309,15 +311,15 @@ describe("mobile browsing history", () => {
   it("loads newest-first with title/host and cached site icons, removes, confirms clear, and updates live", async () => {
     const { get, remove, clear, icons, history, update } = host();
     await render();
-    expect(get).toHaveBeenCalledWith("bpr_work");
+    expect(get).toHaveBeenCalledWith(profileId);
     expect(addressValue(text()).indexOf("Newest")).toBeLessThan(
       addressValue(text()).indexOf("old.example"),
     );
     expect(text()).toContain(addressWords("new.example"));
-    expect(icons).toHaveBeenCalledWith("bpr_work", ["icon-new"]);
+    expect(icons).toHaveBeenCalledWith(profileId, ["icon-new"]);
     expect(document.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AAAA");
     await press("Remove from history");
-    expect(remove).toHaveBeenCalledWith("bpr_work", "https://new.example/page");
+    expect(remove).toHaveBeenCalledWith(profileId, "https://new.example/page");
     expect(text()).not.toContain("Newest");
     await press("Clear browsing history");
     expect(clear).not.toHaveBeenCalled();
@@ -330,11 +332,11 @@ describe("mobile browsing history", () => {
     await act(async () =>
       state.alert?.buttons.find((button) => button.text === "Clear browsing history")?.onPress?.(),
     );
-    expect(clear).toHaveBeenCalledWith("bpr_work");
+    expect(clear).toHaveBeenCalledWith(profileId);
     expect(text()).toContain("No browsing history yet.");
     expect(button("Clear browsing history").disabled).toBe(true);
     update();
-    await act(async () => history.changed("bpr_work"));
+    await act(async () => history.changed(profileId));
     expect(text()).toContain("Live visit");
     expect(text()).not.toContain("No browsing history yet.");
   });
@@ -345,7 +347,7 @@ describe("mobile browsing history", () => {
       entries: [entry("https://cached.example/", "Cached")],
       icons: [],
     });
-    await history.load("bpr_work");
+    await history.load(profileId);
     await render();
     expect(text()).toContain("Cached");
     expect(text()).not.toContain("Not connected");
@@ -394,7 +396,7 @@ describe("mobile browsing history", () => {
     await render();
     expect(text()).toContain("No browsing history yet.");
     get.mockRejectedValueOnce(new Error("Host unreachable"));
-    await act(async () => history.changed("bpr_work"));
+    await act(async () => history.changed(profileId));
     expect(text()).toContain("No browsing history yet.");
     expect(text()).not.toContain("Couldn't load");
   });
@@ -404,7 +406,7 @@ describe("mobile browsing history", () => {
     await render();
     expect(text()).toContain("Newest");
     get.mockRejectedValueOnce(new Error("Host unreachable"));
-    await act(async () => history.changed("bpr_work"));
+    await act(async () => history.changed(profileId));
     expect(text()).toContain("Newest");
     expect(text()).not.toContain("Couldn't load");
   });

@@ -7,9 +7,11 @@ and optionally the interface's own web screens beside it.
 { "version": 2, "sidebar": { "plugin": "app_…", "tool": "sidebar" } }
 ```
 
-`sidebar` names a read tool (`query`, or `readOnlyHint` for MCP) of a plugin that is on. The phone
-calls it as the person with `{}`, waiting up to 15 seconds; its value, `{ "tree": node | node[] }`,
-is the sidebar's body between the fixed header and account footer.
+`sidebar` names a read tool (`query`, or `readOnlyHint` for MCP) of a plugin the person
+allows. The phone calls it with `{}` within the plugin's tool and account limits, waiting up to 15
+seconds; its value, `{ "tree": node | node[] }`, is the sidebar's body between the fixed header and
+account footer. Everything it calls in turn only reads: a write of its own, `plugin_call` and any
+Home tool that may change something are refused.
 
 ## The tree
 
@@ -84,7 +86,8 @@ The phone reads the tree when first shown, on `ctx.opensteer.changed()`, when th
 Off or On, removed or updated, after a reconnect, on pull to refresh, on opening with a tree over
 30 seconds old, and after its tool actions settle; never on a timer, so call `changed()` whenever
 the answer would change. It keeps the last tree meanwhile and while the Home is unreachable. When
-the tool can't be read (plugin Off or gone, not a read, failed, timed out, no `tree`) it draws the
+the tool can't be read (plugin or tool not allowed, plugin gone, not a read, failed, timed out, no
+`tree`) it draws the
 standard sidebar with one quiet line saying why.
 
 The tree is plain JSON. JSX works with a tiny runtime of your own: a `.tsx` file starting with

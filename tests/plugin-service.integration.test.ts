@@ -36,6 +36,7 @@ import {
 } from "../scripts/plugin-engine/fixture.ts";
 
 const caller = { caller: "owner:task", mode: "ask" as const };
+const person = { subject: { kind: "person" as const }, homeSource: false };
 const deadline = <T>(promise: Promise<T>, message: string) =>
   withTimeout(promise, 15_000, { timeoutError: () => new Error(message) });
 
@@ -80,7 +81,6 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
     credentialKey: new Uint8Array(32).fill(1),
     origin: "https://fixture.invalid",
     npmRegistry: origin,
-    catalogUrl: origin + "/catalog",
     selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     authorize: async () => ({ allowed: !refused }),
     providers: async () => [hostProvider],
@@ -199,7 +199,7 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
   );
   expect(v2.status).toBe("installed");
   await service.activate(
-    { plugin, version: v1, expectedVersion: await home.activeVersion(plugin) },
+    { plugin, version: v1, expectedVersion: await home.activeVersion(plugin), publisher: person },
     caller,
   );
   expect(
@@ -274,6 +274,7 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
       plugin: secured.plugin.id,
       version: secured.version.id,
       expectedVersion: await home.activeVersion(secured.plugin.id),
+      publisher: person,
     },
     caller,
   );
@@ -328,7 +329,6 @@ async function outputFixture(
     credentialKey: new Uint8Array(32).fill(1),
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
-    catalogUrl: registry.origin + "/catalog",
     selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
     bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
@@ -396,6 +396,7 @@ test("changes of one plugin run one at a time and of two at once one wins, while
         plugin: b!.plugin,
         version: b!.version,
         expectedVersion: await home.activeVersion(b!.plugin),
+        publisher: person,
       },
       caller,
     ),
@@ -413,8 +414,8 @@ test("changes of one plugin run one at a time and of two at once one wins, while
   expect((await service.installed({ plugins: [a!.plugin] }, caller))[0]).toMatchObject({
     plugin: { activeVersion: committed[0] },
   });
-  const versions = await service.detail({ plugin: a!.plugin }, caller);
-  expect(versions.versions.map((version) => version.id).sort()).toEqual(
+  const versions = await new PluginStore(home.database).versions(home.ownerId, a!.plugin);
+  expect(versions.map((version) => version.sandbox?.deploymentId).sort()).toEqual(
     [a!.version, committed[0]!].sort(),
   );
   // The call that ran through all of it finishes as it began.
@@ -619,7 +620,6 @@ async function personalPluginService(context: import("vitest").TestContext) {
     credentialKey: new Uint8Array(32).fill(1),
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
-    catalogUrl: registry.origin + "/catalog",
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
     bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
   });
@@ -642,8 +642,10 @@ test("a skill refresh that failed fails no install and is repaired by the next, 
       .then((found) => versions.map((version) => found.get(`${plugin}\u0000${version}`)));
   // Reviewed catalog source, then an agent's update of it.
   const catalog = {
-    kind: "catalog" as const,
-    id: "fixture",
+    kind: "files" as const,
+    author: "catalog" as const,
+    files: pluginFixtureFiles(1),
+    name: "fixture",
     key: "catalog-install",
     publication: await home.publication("fixture"),
   };
@@ -719,6 +721,12 @@ test("publishes a sandbox and static pages as one version and restores its selec
     }),
     server: {} as PluginPublisherOptions["server"],
     hosting: { endVisits: () => {}, removed: async () => {} },
+    catalog: {
+      release: async () => {
+        throw new Error("Nothing here is from the catalog");
+      },
+    },
+    computers: async () => [],
     agentHome: async () => personal.agentHome,
     deviceRunner: async () => undefined,
     revoked: () => {},

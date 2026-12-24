@@ -13,7 +13,7 @@ async function setup() {
   const host = {
     getSnapshot: () => snapshot,
     subscribe: () => () => undefined,
-    rpc: { "integration.computer.apps.installed": rpc },
+    rpc: { "computer.apps.installed": rpc },
   } as unknown as HostClient;
   mock.dispose();
   return {

@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 
 import { act } from "react";
+import { homeOff } from "./home-off.test-support.js";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
 import { AgentConnectionIdSchema } from "@opensteer/core";
 import { HostClientRequestError, remoteAccessStallMs } from "@opensteer/client/host";
-import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
+import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 import type { ConnectAgentSheet } from "./external-agent-setup-sheet.js";
@@ -16,7 +17,10 @@ type ConnectAgentSheetProps = ComponentProps<typeof ConnectAgentSheet>;
 
 const state = vi.hoisted(() => ({
   host: null as unknown,
+  form: null as NativeSettingsPageProps | null,
   page: null as NativeSettingsPageProps | null,
+  /** The gate stands in the page's place. */
+  gate: false,
   remote: { status: null, error: "The computer did not answer." } as {
     status: unknown;
     error: string | null;
@@ -35,6 +39,11 @@ vi.mock("@opensteer/client/react", async (load) => ({
   usePersonalRemoteAccess: () => state.remote,
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
+  useHostValue: (
+    hostClient: MockHostClient | null,
+    select: (snapshot: unknown) => unknown,
+    detached: unknown,
+  ) => (hostClient ? select(hostClient.getSnapshot()) : detached),
   useMobileState: () => ({ selection: { deploymentId: "deployment-a", hostClient: state.host } }),
 }));
 vi.mock("./use-settings-host.js", () => ({
@@ -47,9 +56,17 @@ vi.mock("./use-settings-host.js", () => ({
     },
   }),
 }));
+vi.mock("./deployment-gate.js", () => ({
+  DeploymentGate: () => {
+    state.gate = true;
+    return null;
+  },
+}));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
-    state.page = readAsDrawn(props);
+    // The token's form is a sheet over the page.
+    if (props.sheet) state.form = props;
+    else state.page = readAsDrawn(props);
     return null;
   },
 }));
@@ -72,7 +89,9 @@ afterEach(() => {
   host?.dispose();
   document.body.replaceChildren();
   state.page = null;
+  state.gate = false;
   state.sheet = null;
+  state.form = null;
   state.exposure = "networked";
   state.remote = { status: null, error: "The computer did not answer." };
   vi.clearAllMocks();
@@ -89,6 +108,22 @@ const section = (key: string) => state.page?.sections.find((candidate) => candid
 const lines = (key: string) =>
   section(key)?.rows.map((row) => [row.label, "detail" in row ? row.detail : undefined]);
 
+const tokenSection = (key: string) =>
+  state.form?.sections.find((candidate) => candidate.key === key);
+const tokenRow = (key: string) =>
+  state.form?.sections.flatMap(({ rows }) => rows).find((row) => row.key === key);
+async function nameToken(name: string) {
+  const field = tokenRow("name");
+  if (field?.kind !== "input") throw new Error("no token form");
+  await act(async () => field.onChange(name));
+}
+async function createToken() {
+  await vi.waitFor(() => expect(tokenRow("everything")).toMatchObject({ selected: true }));
+  const create = tokenRow("create");
+  if (create?.kind !== "primary" || create.disabled) throw new Error("cannot create");
+  await act(async () => create.onPress());
+}
+
 describe("Connected agents on the phone", () => {
   it("says who is connected and what each can use, then the disconnected ones with their outcome", async () => {
     await open(
@@ -96,17 +131,18 @@ describe("Connected agents on the phone", () => {
     );
     await vi.waitFor(() => expect(section("disconnected")).toBeDefined());
     expect(section("connect")?.rows.map((row) => row.label)).toEqual(["Connect an agent"]);
-    // With agents listed, no hero line under it.
-    expect(section("connect")?.footer).toBeUndefined();
+    expect(section("connect")?.footer?.text).toBe(
+      "Agents outside Opensteer that can use what you allow.",
+    );
     expect(section("connected")?.title).toBe("Connected");
     // The person's own list: names drawn plainly, never in quotation marks.
     expect(lines("connected")).toEqual([
-      ["Grok", "Shopping profile · Supervised"],
-      ["Claude", "Everything · Full access"],
-      ["Trip planner", "Tasks · Auto"],
-      ["Errand", "Nothing chosen · Supervised"],
-      ["Claude Code", "Tasks · Auto"],
-      ["ChatGPT", "Nothing chosen · Supervised"],
+      ["Grok", "Asks before changes · 1 device"],
+      ["Claude", "Doesn’t ask before changes · Everything I’ve allowed"],
+      ["Trip planner", "Auto · Tasks"],
+      ["Errand", "Asks before changes · Nothing yet"],
+      ["Claude Code", "Auto · Tasks"],
+      ["ChatGPT", "Asks before changes · Nothing yet"],
     ]);
     expect(lines("disconnected")).toEqual([
       ["Shop helper", "Check its last action"],
@@ -148,11 +184,28 @@ describe("Connected agents on the phone", () => {
     expect((claudes[1]!.lead as ReactElement<{ working: boolean }>).props.working).toBe(false);
   });
 
+  it("opens what an agent asks from its row", async () => {
+    const client = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
+    client.mockAgentWork();
+    await open(client);
+    const row = (id: string) =>
+      section("connected")?.rows.find(({ key }) => key === id) as
+        Extract<NativeSettingsRow, { kind: "button" }> | undefined;
+    await vi.waitFor(() =>
+      expect(row(mockAgentWorkAgents.waiting)).toMatchObject({ tone: "attention" }),
+    );
+    await act(async () => row(mockAgentWorkAgents.waiting)!.onPress());
+    expect(state.navigate).toHaveBeenLastCalledWith("AgentView", {
+      deploymentId: "deployment-a",
+      connectionId: mockAgentWorkAgents.waiting,
+    });
+  });
+
   it("lists chats with the connected agents, each opening as the connected agent it is", async () => {
     await open(new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("chats") }));
     await vi.waitFor(() => expect(section("disconnected")).toBeDefined());
     expect(lines("connected")).toEqual([
-      ["Claude", "Everything · Full access"],
+      ["Claude", "Doesn’t ask before changes · Everything I’ve allowed"],
       ["Slack", "Direct messages to “Workshop” on Slack · Tasks · Supervised"],
       ["Slack · #team", "“#team” on Slack, through “Workshop” · Tasks · Supervised"],
       ["iMessage", "Paused · its replies are held until it’s back"],
@@ -165,19 +218,6 @@ describe("Connected agents on the phone", () => {
       deploymentId: "deployment-a",
       connectionId: "mcn_00000000-0000-4000-8000-0000000000c2",
     });
-  });
-
-  it("lists only connected agents from a Home without grants", async () => {
-    await open(
-      new MockHostClient({
-        latencyMs: 0,
-        grantsAvailable: false,
-        connections: mockConnectedAgents("seeded").connections,
-      }),
-    );
-    await vi.waitFor(() => expect(section("connected")?.rows).toHaveLength(6));
-    // Without includeRevoked an older Home leaves a stopped connection off the list.
-    expect(section("disconnected")?.rows.map((row) => row.label)).toEqual(["Shop helper"]);
   });
 
   it("draws placeholders until the list arrives, and Try again when it can't be read", async () => {
@@ -199,6 +239,16 @@ describe("Connected agents on the phone", () => {
     );
     await act(async () => section("connected")!.footer!.link!.onPress());
     await vi.waitFor(() => expect(section("connected")).toBeUndefined());
+  });
+
+  it("says why while the Home is off, and lists the agents once it is back", async () => {
+    const client = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
+    const { back } = homeOff(client, "connections.list");
+    await open(client);
+    expect(state.gate).toBe(true);
+    expect(state.page).toBeNull();
+    await act(back);
+    await vi.waitFor(() => expect(section("disconnected")).toBeDefined());
   });
 
   it("blocks setup and says why when Remote access can't be read", async () => {
@@ -282,7 +332,9 @@ describe("Connected agents on the phone", () => {
   it("offers Connect once the list has loaded on a networked Home, with the hero line when empty", async () => {
     await open(new MockHostClient({ latencyMs: 0 }));
     await vi.waitFor(() => expect(connectRow().disabled).toBe(false));
-    expect(section("connect")?.footer?.text).toBe("Use Opensteer from the AI you already use.");
+    expect(section("connect")?.footer?.text).toBe(
+      "No agents are connected. Connect one to let it use your devices and plugins.",
+    );
     expect(section("notice")).toBeUndefined();
     expect(state.sheet?.open).toBe(false);
     await act(async () => connectRow().onPress());
@@ -453,12 +505,8 @@ describe("Connected agents on the phone", () => {
     await act(async () => state.sheet!.onExpect("claude-code"));
     await vi.waitFor(() => expect(state.sheet?.quiet).toEqual({ name: "Claude Code" }));
     await act(async () => state.sheet!.onUseToken("Claude Code"));
-    expect(state.sheet).toMatchObject({
-      tab: "token",
-      tokenForm: { name: "Claude Code", mode: "approval-required" },
-      made: null,
-    });
-    await act(async () => state.sheet!.onCreateToken());
+    expect(tokenRow("name")).toMatchObject({ value: "Claude Code" });
+    await createToken();
     expect(state.sheet?.made).toEqual({ token: expect.stringMatching(/^ost_mcp_/u), url: address });
     expect(state.sheet?.madeConnected).toBeNull();
     // A token made here is not an agent arriving.
@@ -498,21 +546,19 @@ describe("Connected agents on the phone", () => {
     await act(async () => state.sheet!.onPick("claude"));
     await act(async () => state.sheet!.onExpect("claude"));
     await act(async () => state.sheet!.onTab("token"));
-    await act(async () =>
-      state.sheet!.onTokenForm({ name: "CI script", mode: "approval-required" }),
-    );
+    await nameToken("CI script");
     // A failed create and its retry are one token: the page keeps its key.
     dispatch.mockRejectedValueOnce(new Error("offline"));
-    await act(async () => state.sheet!.onCreateToken());
-    expect(state.sheet).toMatchObject({
-      tokenError: "The token couldn’t be created. Try again.",
-      creatingToken: false,
-      made: null,
-    });
-    await act(async () => state.sheet!.onTab("agent"));
+    await createToken();
+    await vi.waitFor(() =>
+      expect(tokenSection("create")?.footer?.text).toBe(
+        "The token couldn’t be created. Try again.",
+      ),
+    );
+    await act(async () => state.form!.sheet!.onClose());
     await act(async () => state.sheet!.onTab("token"));
-    expect(state.sheet?.tokenForm).toEqual({ name: "CI script", mode: "approval-required" });
-    await act(async () => state.sheet!.onCreateToken());
+    expect(tokenRow("name")).toMatchObject({ value: "CI script" });
+    await createToken();
     const keys = dispatch.mock.calls
       .map(([command]) => command)
       .filter(({ type }) => type === "connection.token.create")
@@ -540,7 +586,7 @@ describe("Connected agents on the phone", () => {
     expect(state.sheet).toMatchObject({ open: false, made: null });
   });
 
-  it("keeps a token being made through tab switches, and starts no second one until it answers", async () => {
+  it("holds the token being made, and starts no second one until it answers", async () => {
     const client = new MockHostClient({ latencyMs: 0 });
     const dispatch = client.dispatch.bind(client);
     let release!: () => void;
@@ -557,43 +603,21 @@ describe("Connected agents on the phone", () => {
     await vi.waitFor(() => expect(connectRow().disabled).toBe(false));
     await act(async () => connectRow().onPress());
     await act(async () => state.sheet!.onTab("token"));
-    await act(async () =>
-      state.sheet!.onTokenForm({ name: "CI script", mode: "approval-required" }),
-    );
-    let creating!: Promise<void>;
-    await act(async () => {
-      creating = state.sheet!.onCreateToken();
-    });
-    // A second press in the same moment starts nothing.
-    await act(async () => state.sheet!.onCreateToken());
+    await nameToken("CI script");
+    await createToken();
+    expect(tokenRow("create")).toMatchObject({ disabled: true });
+    // It can't be left, renamed or made twice before the Home answers.
+    await act(async () => state.form!.sheet!.onClose());
+    await nameToken("Another script");
+    expect(tokenRow("name")).toMatchObject({ value: "CI script" });
     expect(sent).toHaveBeenCalledOnce();
-    // Away and back before the Home answers: the same token is still being made.
-    await act(async () => state.sheet!.onTab("agent"));
-    await act(async () => state.sheet!.onUseToken("Claude Code"));
-    expect(state.sheet).toMatchObject({
-      tab: "token",
-      creatingToken: true,
-      tokenForm: { name: "CI script", mode: "approval-required" },
-      made: null,
+    await act(async () => release());
+    await vi.waitFor(() => expect(state.sheet?.made).toBeTruthy());
+    expect(state.sheet!.made).toEqual({
+      token: expect.stringMatching(/^ost_mcp_/u),
+      url: address,
     });
-    // Neither an edit nor another create starts a second token.
-    await act(async () =>
-      state.sheet!.onTokenForm({ name: "Another script", mode: "full-access" }),
-    );
-    expect(state.sheet?.tokenForm).toEqual({ name: "CI script", mode: "approval-required" });
-    await act(async () => state.sheet!.onCreateToken());
-    expect(sent).toHaveBeenCalledOnce();
-    await act(async () => {
-      release();
-      await creating;
-    });
-    const made = state.sheet!.made!;
-    expect(made).toEqual({ token: expect.stringMatching(/^ost_mcp_/u), url: address });
-    expect(state.sheet?.creatingToken).toBe(false);
-    // Once shown, nothing replaces it.
-    await act(async () => state.sheet!.onCreateToken());
     expect(sent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "CI script" }));
-    expect(state.sheet?.made).toBe(made);
   });
 
   it("drops a token answered after the sheet closed, so an expected sign-in and a failed refresh still act", async () => {
@@ -627,19 +651,11 @@ describe("Connected agents on the phone", () => {
     await act(async () => state.sheet!.onPick("claude"));
     await act(async () => state.sheet!.onExpect("claude"));
     await act(async () => state.sheet!.onTab("token"));
-    await act(async () =>
-      state.sheet!.onTokenForm({ name: "CI script", mode: "approval-required" }),
-    );
-    let creating!: Promise<void>;
-    await act(async () => {
-      creating = state.sheet!.onCreateToken();
-    });
+    await nameToken("CI script");
+    await createToken();
     // The person closes the sheet before the Home answers; the answer comes after.
     await act(async () => state.sheet!.onClose());
-    await act(async () => {
-      release();
-      await creating;
-    });
+    await act(async () => release());
     expect(state.sheet).toMatchObject({ open: false, made: null });
     // Nothing is held over the closed sheet: Claude's expected sign-in opens its consent.
     await act(async () => client.arriveSignIn({ consent: claude("c"), code: "137904" }));
@@ -690,13 +706,8 @@ describe("Connected agents on the phone", () => {
     await vi.waitFor(() => expect(connectRow().disabled).toBe(false));
     await act(async () => connectRow().onPress());
     await act(async () => state.sheet!.onTab("token"));
-    await act(async () =>
-      state.sheet!.onTokenForm({ name: "CI script", mode: "approval-required" }),
-    );
-    let creating!: Promise<void>;
-    await act(async () => {
-      creating = state.sheet!.onCreateToken();
-    });
+    await nameToken("CI script");
+    await createToken();
     // The list fails to refresh while the Home is still making the token.
     failing = true;
     await act(async () => {
@@ -704,10 +715,7 @@ describe("Connected agents on the phone", () => {
     });
     await vi.waitFor(() => expect(section("read-failed")).toBeDefined());
     expect(state.sheet).toMatchObject({ open: true, made: null });
-    await act(async () => {
-      release();
-      await creating;
-    });
+    await act(async () => release());
     expect(state.sheet).toMatchObject({
       open: true,
       made: { token: expect.stringMatching(/^ost_mcp_/u), url: address },
@@ -763,7 +771,7 @@ function connectRow() {
 }
 
 it("lists grants and creates a token with the same selected access form", async () => {
-  const client = new MockHostClient({ latencyMs: 0, accessRulesAvailable: true });
+  const client = new MockHostClient({ latencyMs: 0, accessAsks: "seeded" });
   const dispatch = vi.spyOn(client, "dispatch");
   await open(client);
   await vi.waitFor(() =>
@@ -773,8 +781,7 @@ it("lists grants and creates a token with the same selected access form", async 
   );
   await act(async () => connectRow().onPress());
   await act(async () => state.sheet!.onTab("token"));
-  const get = (key: string) =>
-    state.page?.sections.flatMap((s) => s.rows).find((r) => r.key === key);
+  const get = tokenRow;
   await vi.waitFor(() =>
     expect(get("everything")).toMatchObject({ selected: true, disabled: false }),
   );

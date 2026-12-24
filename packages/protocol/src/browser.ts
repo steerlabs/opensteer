@@ -1504,11 +1504,8 @@ export const browserHistoryMaxEntries = 300;
 export const browserHistoryRetentionMs = 90 * 86_400_000;
 /** A page a person loaded in one of their browser profiles, at the address it committed. */
 export const BrowserHistoryEntrySchema = z.object({
-  /**
-   * The profile it was loaded in, which opening it again uses. Absent from older Homes, which
-   * read one profile at a time: the profile asked for.
-   */
-  profileId: BrowserProfileIdSchema.optional(),
+  /** The profile it was loaded in, which opening it again uses. */
+  profileId: BrowserProfileIdSchema,
   url: BrowserHistoryUrlSchema,
   title: z.string().max(200),
   typedCount: z.number().int().nonnegative().safe(),
@@ -1518,7 +1515,7 @@ export const BrowserHistoryEntrySchema = z.object({
 export type BrowserHistoryEntry = z.infer<typeof BrowserHistoryEntrySchema>;
 /**
  * One profile's history, or without `profileId` the person's across every profile they own. Guest
- * keeps none, so it is never one of them. An older Home requires `profileId`.
+ * keeps none, so it is never one of them.
  */
 export const BrowserHistoryInputSchema = z.strictObject({
   profileId: BrowserProfileIdSchema.optional(),
@@ -1533,8 +1530,8 @@ export const BrowserHistorySchema = z.object({
   icons: z
     .array(
       z.object({
-        /** The profile that keeps it; absent from older Homes, as on a page. */
-        profileId: BrowserProfileIdSchema.optional(),
+        /** The profile that keeps it. */
+        profileId: BrowserProfileIdSchema,
         origin: BrowserHistoryUrlSchema,
         iconRef: BrowserTabIconRefSchema,
       }),

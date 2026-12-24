@@ -56,6 +56,20 @@ export const LocalMcpSecretValuesSchema = z
   .record(LocalMcpSecretNameSchema, LocalMcpSecretValueSchema)
   .refine((values) => Object.keys(values).length <= localMcpMaxSecrets, "Too many secrets");
 
+/** The largest archive of a plugin's Mac app a computer downloads. */
+export const macAppMaxArchiveBytes = 100 * 1_024 * 1_024;
+
+/** Every plugin that is a Mac app of its own is signed under this. */
+export const macAppBundlePrefix = "com.opensteer.plugin.";
+/**
+ * `com.opensteer.plugin.<id>`, whose id ends in `-dev` for a development build: another app to
+ * macOS. The app's socket is named by its id, and a Unix socket's whole path has 104 bytes.
+ */
+export const MacAppBundleIdSchema = z
+  .string()
+  .regex(/^com\.opensteer\.plugin\.[a-z0-9]+(?:-[a-z0-9]+)*$/u)
+  .max(macAppBundlePrefix.length + 24);
+
 const localMcpLaunchShapes = {
   stdio: {
     pluginId: z
@@ -92,9 +106,27 @@ const localMcpLaunchShapes = {
     }, "A computer's own MCP server listens on its loopback"),
   },
   /**
-   * A plugin that comes with the device, such as Calendar on a Mac or an iPhone: its code ships in
-   * that device's own Opensteer, so the launch names it and nothing else. A device that has no
-   * such plugin closes the session as unapproved.
+   * A signed Mac app of ours: which one, and where its archive is. Only a catalog document has one.
+   * The Mac's Opensteer puts exactly that archive in place before it opens the session, and trusts
+   * none of this: it checks each against the archive itself.
+   */
+  macApp: {
+    type: z.literal("mac-app"),
+    bundleId: MacAppBundleIdSchema,
+    /** As macOS lists it, and the bundle's own file name. */
+    name: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9 ]*[A-Za-z0-9]$/u)
+      .max(60),
+    url: z.url().max(2_048),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+    size: z.number().int().positive().max(macAppMaxArchiveBytes),
+    build: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  },
+  /**
+   * A plugin that comes with an iPhone, such as Calendar: its code ships in that device's own
+   * Opensteer, so the launch names it and nothing else. A device that has no such plugin closes the
+   * session as unapproved.
    */
   builtin: {
     pluginId: z
@@ -105,23 +137,55 @@ const localMcpLaunchShapes = {
   },
 } as const;
 
+export const MacAppLaunchSchema = z.strictObject(localMcpLaunchShapes.macApp);
+export type MacAppLaunch = z.infer<typeof MacAppLaunchSchema>;
+
 /**
  * An MCP server one device runs: a program it starts, a server already listening on its own
- * loopback, or a plugin that comes with it. Only that device can reach any of them, so the Host
- * never does; the device runs exactly this, as its owner approved it there.
+ * loopback, a signed app of ours, or a plugin that comes with it. Only that device can reach any
+ * of them, so the Host never does; the device runs exactly this, as its owner approved it there.
  */
 export const LocalMcpLaunchSchema = z.discriminatedUnion("type", [
   z.strictObject(localMcpLaunchShapes.stdio),
   z.strictObject(localMcpLaunchShapes.http),
+  MacAppLaunchSchema,
   z.strictObject(localMcpLaunchShapes.builtin),
 ]);
 export type LocalMcpLaunch = z.infer<typeof LocalMcpLaunchSchema>;
+
+/** Which way a tool's files go, as its own definition says in `_meta["opensteer/files"]`. */
+export const localToolFilesKey = "opensteer/files";
+export const LocalToolFilesSchema = z.enum(["send", "receive"]);
+export type LocalToolFiles = z.infer<typeof LocalToolFilesSchema>;
+/** How long a `tools/call` may take, in milliseconds. A clock reading never crosses computers. */
+export const localToolTimeoutKey = "opensteer/timeout";
+/** `true` on a `tools/call` that changes nothing: once its session is gone, so is the call. */
+export const localToolReadKey = "opensteer/read";
+
+/** One tool as its server's `tools/list` gives it, and as an `app` version stores it. */
+export interface LocalMcpTool {
+  readonly name: string;
+  readonly title?: string | undefined;
+  readonly description?: string | undefined;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly outputSchema?: Readonly<Record<string, unknown>> | undefined;
+  readonly annotations?: Readonly<Record<string, unknown>> | undefined;
+  readonly _meta?: Readonly<Record<string, unknown>> | undefined;
+}
+
+/** What a stored tool says of its files, kept with its annotations. */
+export function localToolFiles(
+  annotations: Readonly<Record<string, unknown>>,
+): LocalToolFiles | undefined {
+  return LocalToolFilesSchema.safeParse(annotations[localToolFilesKey]).data;
+}
 export const LocalMcpLaunchViewSchema = z.discriminatedUnion("type", [
   z.object({
     ...localMcpLaunchShapes.stdio,
     secrets: localMcpSecretList(LocalMcpSecretViewSchema),
   }),
   z.object(localMcpLaunchShapes.http),
+  z.object(localMcpLaunchShapes.macApp),
 ]);
 
 /** The secrets a launch asks its computer's owner for. */

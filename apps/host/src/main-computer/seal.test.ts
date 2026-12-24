@@ -51,6 +51,9 @@ function harness(input: {
       steps.push("settle");
       if (input.endsOnSettle) running = false;
     },
+    endAppSessions: async () => {
+      steps.push("end-apps");
+    },
     wakeWork: () => steps.push("wake"),
     graceMs: 3_000,
     stopGraceMs: 3_000,
@@ -67,25 +70,32 @@ describe("MainComputerSeal", () => {
   it("closes admission first and lets a Run that ends within the grace end on its own", async () => {
     const { seal, state, steps } = harness({ endsAfterPolls: 2 });
     await seal.seal("trf_1");
-    expect(steps).toEqual(["mark", "stop-work"]);
+    expect(steps).toEqual(["mark", "stop-work", "end-apps"]);
     expect(state.row?.sealedTransferId).toBe("trf_1");
   });
 
   it("stops a Run that outlives the grace as the person's Stop does", async () => {
     const { seal, steps } = harness({ endsOnStop: true });
     await seal.seal("trf_1");
-    expect(steps).toEqual(["mark", "stop-work", "stop:run_1:seal:trf_1:run_1"]);
+    expect(steps).toEqual(["mark", "stop-work", "stop:run_1:seal:trf_1:run_1", "end-apps"]);
   });
 
   it("settles what cannot be proven stopped as unknown, then confirms nothing is in flight", async () => {
     const { seal, steps } = harness({ endsOnSettle: true });
     await seal.seal("trf_1");
-    expect(steps).toEqual(["mark", "stop-work", "stop:run_1:seal:trf_1:run_1", "settle"]);
+    expect(steps).toEqual([
+      "mark",
+      "stop-work",
+      "stop:run_1:seal:trf_1:run_1",
+      "settle",
+      "end-apps",
+    ]);
   });
 
   it("stays sealed and says so when something is still in flight", async () => {
-    const { seal, state } = harness({});
+    const { seal, state, steps } = harness({});
     await expect(seal.seal("trf_1")).rejects.toBeInstanceOf(SealStillInFlight);
+    expect(steps).not.toContain("end-apps");
     expect(state.row?.sealedTransferId).toBe("trf_1");
   });
 
@@ -96,7 +106,7 @@ describe("MainComputerSeal", () => {
     expect(state.row?.sealedTransferId).toBe("trf_1");
     await seal.unseal("trf_1");
     expect(state.row?.sealedTransferId).toBeNull();
-    expect(steps).toEqual(["mark", "stop-work", "wake"]);
+    expect(steps).toEqual(["mark", "stop-work", "end-apps", "wake"]);
   });
 
   it("stops waiting during grace immediately when cancelled", async () => {

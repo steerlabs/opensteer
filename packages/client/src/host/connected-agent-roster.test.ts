@@ -142,14 +142,13 @@ describe("renaming one", () => {
 describe("the roster", () => {
   const helium = {
     grant: {
-      kind: "computer-app",
-      approvalId: "approval_helium",
+      kind: "device-thing",
+      thing: "app:macos:net.imput.helium",
       deviceId: "rnr_1",
-      app: { kind: "mac-app", bundleId: "net.imput.helium", teamId: null },
     },
     name: "Helium",
     device: { id: "rnr_1", name: "Studio Mac" },
-  } as AgentOperationTarget;
+  } as unknown as AgentOperationTarget;
   const settled = (
     patch: Partial<AgentOperationView>,
     at = "2026-12-09T11:48:00.000Z",

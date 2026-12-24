@@ -63,9 +63,3 @@ export interface ComputerAppProvider {
    */
   inspect(): Promise<readonly ComputerAppOperationInspection[]>;
 }
-
-/**
- * What a Home that still invokes a plugin reached only through MCP is told. Nothing on this
- * computer is reached through `invoke` any more.
- */
-export const updateHomeSentence = "Update Opensteer on your main computer.";

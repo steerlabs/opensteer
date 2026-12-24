@@ -105,7 +105,16 @@ describe("safe client issues", () => {
       "When anyone in the conversation can message it, it can use only tasks and the plugins you choose.",
     ],
     ["bridge-needs-tasks", "A chat can only start tasks, so it always needs tasks."],
-  ])("says a chat's grant refusal in the Home's words (%s)", (reason, detail) => {
+    [
+      "messages-signed-out",
+      "Messages on that Mac isn’t signed in to iMessage. Sign in there first.",
+    ],
+    ["messages-permission", "Messages is off in macOS on that Mac. Turn it on there first."],
+    [
+      "messages-unreachable",
+      "Messages on that Mac couldn’t be reached. Open Opensteer there, then try again.",
+    ],
+  ])("says why a chat was refused by its reason, never the Host's text (%s)", (reason, detail) => {
     const error = new HostClientRequestError({
       code: "bad_request",
       message: "Unfiltered Host message",

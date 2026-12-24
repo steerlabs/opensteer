@@ -1,10 +1,5 @@
 import { mockDeviceMachine } from "./mock-device-machine.js";
-import { DeviceIdSchema, isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
-import {
-  deviceDriverKey,
-  computerTargetId,
-  type ClientComputerConnection,
-} from "../host/device-projection.js";
+import { deviceDriverKey } from "../host/device-projection.js";
 import {
   computerAppIdentityKey,
   ComputerViewSchema,
@@ -23,19 +18,20 @@ import { WindowIdSchema, type WindowId } from "@opensteer/core";
 export class MockComputerViews {
   readonly #snapshot: () => HostSnapshot;
   readonly #update: (snapshot: HostSnapshot) => void;
-  readonly #connections: () => readonly ClientComputerConnection[];
+  /** The apps and phone screens the person lets agents use, which are theirs to open too. */
+  readonly #approved: () => readonly ApprovedComputerApp[];
   readonly #now: () => Date;
   readonly #drivers = new Map<string, string | null>();
   readonly #results = new Map<string, { fingerprint: string; view: ComputerView }>();
   constructor(
     snapshot: () => HostSnapshot,
     update: (snapshot: HostSnapshot) => void,
-    connections: () => readonly ClientComputerConnection[],
+    approved: () => readonly ApprovedComputerApp[],
     now: () => Date,
   ) {
     this.#snapshot = snapshot;
     this.#update = update;
-    this.#connections = connections;
+    this.#approved = approved;
     this.#now = now;
   }
   #authenticated(): HostSnapshot {
@@ -70,45 +66,6 @@ export class MockComputerViews {
       onScreen: index < 2,
     }));
   }
-  approved(): ApprovedComputerApp[] {
-    return this.#approvedDevices();
-  }
-  #approvedDevices(): (Omit<ApprovedComputerApp, "machineId"> & { machineId: DeviceId })[] {
-    const snapshot = this.#authenticated();
-    return this.#connections().flatMap((connection) => {
-      const computer = connection.computer;
-      const machine = snapshot.machines.find(
-        (machine) => machine.id === computerTargetId(computer),
-      );
-      if (
-        !computer ||
-        connection.status !== "connected" ||
-        computer.blockedAt ||
-        !machine ||
-        (machine.ownership !== "mine" &&
-          !(machine.ownership === "deployment" && machine.access?.ownerReachAvailable === true))
-      )
-        return [];
-      if (
-        connection.definitionId !== "macos-app" &&
-        !isPhoneDisplayDefinitionId(connection.definitionId)
-      )
-        return [];
-      if ((connection.definitionId === "macos-app") !== (computer.app !== null)) return [];
-      const target: ApprovedComputerApp["target"] = computer.app
-        ? { kind: "app", app: computer.app }
-        : { kind: "phone", display: "main" };
-      return [
-        {
-          connectionId: connection.id,
-          machineId: DeviceIdSchema.parse(machine.id),
-          target,
-          name: computer.app?.displayName ?? machine.name,
-          iconPng: null,
-        },
-      ];
-    });
-  }
   inputAvailable(viewId: string, generation: number): boolean {
     const view = this.#snapshot()
       .machines.flatMap((machine) => machine.computerUse?.ownerViews ?? [])
@@ -116,13 +73,7 @@ export class MockComputerViews {
     return (
       view?.state === "ready" &&
       Date.parse(view.expiresAt) > this.#now().getTime() &&
-      this.#connections().some(
-        (connection) =>
-          connection.id === view.connectionId &&
-          connection.status === "connected" &&
-          connection.computer?.blockedAt === null &&
-          connection.computer.access === "read-write",
-      )
+      this.#approved().some((app) => app.thingId === view.connectionId)
     );
   }
   #validate(
@@ -130,7 +81,7 @@ export class MockComputerViews {
     target:
       | { readonly kind: "app"; readonly app: Extract<ComputerViewTarget, { kind: "app" }>["app"] }
       | { readonly kind: "phone"; readonly display: string },
-  ): Omit<ApprovedComputerApp, "machineId"> & { machineId: DeviceId } {
+  ): ApprovedComputerApp {
     const snapshot = this.#authenticated();
     const machine = snapshot.machines.find((machine) => machine.id === machineId);
     if (
@@ -143,7 +94,7 @@ export class MockComputerViews {
         status: 403,
         message: "Only this computer's owner can view it.",
       });
-    const approved = this.#approvedDevices().find(
+    const approved = this.#approved().find(
       (app) =>
         app.machineId === machineId &&
         (app.target.kind === "phone"
@@ -195,7 +146,7 @@ export class MockComputerViews {
     const snapshot = this.#snapshot();
     if (snapshot.session !== "authenticated") return;
     const now = this.#now().getTime();
-    let approved: ReturnType<MockComputerViews["approved"]> | undefined;
+    let approved: readonly ApprovedComputerApp[] | undefined;
     for (const machine of snapshot.machines)
       for (const view of machine.computerUse?.ownerViews ?? []) {
         if (view.state === "closed" || view.state === "expired") continue;
@@ -203,8 +154,8 @@ export class MockComputerViews {
           this.#put({ ...view, state: "expired", unavailableReason: "expired" });
           continue;
         }
-        const valid = (approved ??= this.#approvedDevices()).some(
-          (item) => item.connectionId === view.connectionId && item.machineId === view.machineId,
+        const valid = (approved ??= this.#approved()).some(
+          (item) => item.thingId === view.connectionId && item.machineId === view.machineId,
         );
         if (
           !valid ||
@@ -276,7 +227,7 @@ export class MockComputerViews {
       this.#refuse("computer-view-limit", "Close a view before opening another.");
     const at = this.#now().getTime();
     const record = ComputerViewSchema.parse({
-      connectionId: approved.connectionId,
+      connectionId: approved.thingId,
       machineId,
       target: viewTarget,
       window,

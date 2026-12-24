@@ -3,7 +3,7 @@ import {
   iphoneScreenActParamsJsonSchema,
   phoneDisplayInstalledAppsParamsJsonSchema,
 } from "@opensteer/protocol/phone-display";
-import { iphoneAppIntegrations } from "./iphone-apps.js";
+import { iphoneFeatureIntegrations } from "./iphone-apps.js";
 
 /**
  * One action, field for field with `ComputerUseActionSchema` in
@@ -487,7 +487,7 @@ const pagingOutput = (key: string, items: object) =>
 const keepPaging =
   "Keep calling with the returned nextCursor until it is null; a cursor is valid only for the same operation and arguments.";
 
-export const computerAppIntegrations = [
+const macPlugins = [
   IntegrationDefinitionSchema.parse({
     adapter: "computer",
     authMethods: [{ id: "computer", kind: "computer", label: "This Mac" }],
@@ -685,10 +685,9 @@ export const computerAppIntegrations = [
           title: "Search contacts",
         },
       ],
-      platforms: ["darwin", "ios"],
+      platforms: ["darwin"],
     },
-    description:
-      "Find and read Contacts through an enrolled Mac or iPhone. On an iPhone, Opensteer must be open.",
+    description: "Find and read Contacts through an enrolled Mac.",
     id: "apple-contacts",
     name: "Contacts",
     provider: "apple-contacts",
@@ -818,10 +817,9 @@ export const computerAppIntegrations = [
           title: "Delete event",
         },
       ],
-      platforms: ["darwin", "ios"],
+      platforms: ["darwin"],
     },
-    description:
-      "Read and change Calendar through an enrolled Mac or iPhone. On an iPhone, Opensteer must be open.",
+    description: "Read and change Calendar through an enrolled Mac.",
     id: "apple-calendar",
     name: "Calendar",
     provider: "apple-calendar",
@@ -948,14 +946,30 @@ export const computerAppIntegrations = [
           title: "Delete reminder",
         },
       ],
-      platforms: ["darwin", "ios"],
+      platforms: ["darwin"],
     },
-    description:
-      "Read and change Reminders through an enrolled Mac or iPhone. On an iPhone, Opensteer must be open.",
+    description: "Read and change Reminders through an enrolled Mac.",
     id: "apple-reminders",
     name: "Reminders",
     provider: "apple-reminders",
   }),
+] as const;
+
+/** An iPhone's own Calendar, Contacts or Reminders: the Mac plugin's tools, as part of the phone. */
+function onIphone(id: "calendar" | "contacts" | "reminders") {
+  const { description: _mac, ...plugin } = macPlugins.find((each) => each.id === `apple-${id}`)!;
+  return IntegrationDefinitionSchema.parse({
+    ...plugin,
+    id,
+    provider: id,
+    description: `Use ${plugin.name} on this iPhone while Opensteer is open on it.`,
+    authMethods: [{ id: "computer", kind: "computer", label: "This iPhone" }],
+    config: Object.assign({}, plugin.config, { platforms: ["ios"] }),
+  });
+}
+
+export const computerAppIntegrations = [
+  ...macPlugins,
   IntegrationDefinitionSchema.parse({
     adapter: "computer",
     authMethods: [{ id: "computer", kind: "computer", label: "This Mac" }],
@@ -1136,5 +1150,8 @@ export const computerAppIntegrations = [
     name: "iPhone screen",
     provider: "iphone-screen",
   }),
-  ...iphoneAppIntegrations,
+  ...iphoneFeatureIntegrations,
+  onIphone("calendar"),
+  onIphone("contacts"),
+  onIphone("reminders"),
 ] as const;

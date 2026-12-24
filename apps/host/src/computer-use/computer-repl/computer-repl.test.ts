@@ -551,14 +551,14 @@ describe("computer REPL worker boundary", () => {
             request.target === "phone-tab"
               ? {
                   kind: "phone",
-                  connectionId: "p",
+                  thingId: "p",
                   tabId: "phone-tab",
                   name: "Phone",
                   computerId: "phone",
                 }
               : {
                   kind: "window",
-                  connectionId: "a",
+                  thingId: "a",
                   tabId: "window-tab",
                   window: {
                     windowId: "win_00000000-0000-4000-8000-000000000007",
@@ -635,12 +635,12 @@ describe("computer REPL worker boundary", () => {
     const { run } = setup(async (request) => {
       if (request.operation === "phones") return { value: phones };
       if (request.operation === "bind")
-        return { value: { tabId: `tab-${request.target}`, connectionId: request.target } };
+        return { value: { tabId: `tab-${request.target}`, thingId: request.target } };
       if (request.operation === "tab")
         return {
           value: {
             kind: "phone",
-            connectionId: "iphone",
+            thingId: "iphone",
             tabId: "tab-iphone",
             name: "Work iPhone",
             computerId: "dev_00000000-0000-4000-8000-000000000002",
@@ -755,7 +755,7 @@ describe("computer REPL worker boundary", () => {
         return {
           value: {
             kind: "window",
-            connectionId: "a",
+            thingId: "a",
             tabId: "window-tab",
             window: {
               windowId: "win_00000000-0000-4000-8000-000000000007",

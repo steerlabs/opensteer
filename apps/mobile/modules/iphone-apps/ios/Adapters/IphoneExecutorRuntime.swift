@@ -11,11 +11,11 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   private let bootId = "rbt_\(UUID().uuidString.lowercased())"
   private let permissions = IphonePermissions()
   private let providers: [String: any DataProvider] = [
-    "apple-calendar": CalendarProvider(clock: .iphone),
-    "apple-contacts": ContactsProvider(deviceName: "iPhone"),
-    "apple-reminders": RemindersProvider(clock: .iphone),
-    "iphone-location": IphoneLocationAdapter(),
-    "iphone-photos": IphonePhotosProvider(store: IphonePhotosStore()),
+    "photos": IphonePhotosProvider(store: IphonePhotosStore()),
+    "location": IphoneLocationAdapter(),
+    "calendar": CalendarProvider(clock: .iphone),
+    "contacts": ContactsProvider(deviceName: "iPhone"),
+    "reminders": RemindersProvider(clock: .iphone),
   ]
   private var storage: IdentityStore?
   private var identity: PersistedIphoneIdentity?
@@ -33,6 +33,8 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   private var issueMessage: String?
   private var locationAccuracy: String?
   private var permissionStates: [String: IphonePermission] = [:]
+  /// What this connection last told the Home of them.
+  private var reportedFacts: [String: String]?
   private var hostClock: IphoneHostClock?
   private var primaryLeaseEnd: UInt64 = 0
   private var primaryFence: PrimaryFence?
@@ -108,8 +110,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       "deviceName": UIDevice.current.name, "enrollment": enrollment,
       "connection": connection, "retryAt": retryAt, "issue": issue.map(Self.issueCode),
       "issueMessage": issueMessage,
-      "permissions": Dictionary(uniqueKeysWithValues: PluginRules.apps.map { ($0, (permissionStates[$0] ?? .notDetermined).rawValue) }),
-      "locationAccuracy": locationAccuracy,
+      "permissions": PhoneFeatures.facts(permissionStates, locationAccuracy: locationAccuracy),
       "removedFrom": (try? storage?.removedFrom()).flatMap { $0 }.map {
         ["deploymentId": $0.deploymentId, "deploymentName": $0.deploymentName]
       },
@@ -256,14 +257,14 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     closeSockets()
   }
 
-  private func refreshPermissions() {
+  private func refreshPermissions(force: Bool = false) {
     Task { @MainActor [weak self] in
       guard let self else { return }
       let current = self.permissions.all()
       let accuracy = self.permissions.locationAccuracy
       self.lock.lock(); self.permissionStates = current; self.locationAccuracy = accuracy; self.lock.unlock()
       self.publish()
-      await self.sendStatus()
+      await self.sendFacts(force: force)
     }
   }
 
@@ -496,39 +497,36 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     else { IphoneBrowserTransport.shared.erase(deploymentId: deploymentId, completion: finish) }
   }
 
-  func requestPermission(_ app: String) async throws -> String {
-    guard PluginRules.apps.contains(app) else { throw IphoneRuntimeError.unsupported }
+  func requestPermission(_ feature: String) async throws {
+    guard PhoneFeatures.all.contains(feature) else { throw IphoneRuntimeError.unsupported }
     lock.lock(); let active = foreground; let authority = gate; let generation = gate?.generation; lock.unlock()
     guard active else { throw IphoneRuntimeError.notForeground }
-    let state = await permissions.request(app)
+    let state = await permissions.request(feature)
     let accuracy = await permissions.locationAccuracy
     lock.lock(); let current = generation == gate?.generation && gate === authority && foreground
-    if current { permissionStates[app] = state; locationAccuracy = accuracy }
+    if current { permissionStates[feature] = state; locationAccuracy = accuracy }
     lock.unlock()
-    if current { publish(); await sendStatus() }
-    return state.rawValue
+    if current { publish(); await sendFacts() }
   }
 
-  func chooseContacts() async throws -> String {
+  func chooseContacts() async throws {
     lock.lock(); let active = foreground; let authority = gate; let generation = gate?.generation; lock.unlock()
     guard active else { throw IphoneRuntimeError.notForeground }
     let state = await permissions.chooseContacts()
     lock.lock(); let current = generation == gate?.generation && gate === authority && foreground
-    if current { permissionStates["apple-contacts"] = state }
+    if current { permissionStates["contacts"] = state }
     lock.unlock()
-    if current { publish(); await sendStatus() }
-    return state.rawValue
+    if current { publish(); await sendFacts() }
   }
 
-  func choosePhotos() async throws -> String {
+  func choosePhotos() async throws {
     lock.lock(); let active = foreground; let authority = gate; let generation = gate?.generation; lock.unlock()
     guard active else { throw IphoneRuntimeError.notForeground }
     let state = await permissions.choosePhotos()
     lock.lock(); let current = generation == gate?.generation && gate === authority && foreground
-    if current { permissionStates["iphone-photos"] = state }
+    if current { permissionStates["photos"] = state }
     lock.unlock()
-    if current { publish(); await sendStatus() }
-    return state.rawValue
+    if current { publish(); await sendFacts() }
   }
 
   private func reconnect() {
@@ -698,7 +696,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     let primaryLeaseSeconds = max(0, welcome.leaseExpiresAt.timeIntervalSince(welcome.serverTime))
     guard primaryLeaseSeconds > 0 else { throw IphoneConnectionFailure(.protocolError, violation: true) }
     lock.lock(); primaryLeaseEnd = answer.receivedAt &+ UInt64(primaryLeaseSeconds * 1_000_000_000); lock.unlock()
-    lock.lock(); primaryFence = welcome.fence; lock.unlock()
+    lock.lock(); primaryFence = welcome.fence; reportedFacts = nil; lock.unlock()
     IphoneBrowserTransport.shared.connection.renewPrimary(until: Int64(welcome.leaseExpiresAt.timeIntervalSince1970 * 1000))
     if initial.state == .pending {
       guard current(generation, authority: authority) else { throw CancellationError() }
@@ -717,6 +715,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       let frame = try await receive(primary)
       let type = try WireField.string(frame.frame, "type")
       if type == "host.error" { throw refusal(frame.frame) }
+      if type == "host.device.look" { continue }
       if type == "host.auxiliary.ticket" {
         guard try PrimaryFence(frame.frame) == welcome.fence,
           try WireField.string(frame.frame, "requestId") == ticketRequestId,
@@ -772,7 +771,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     if (descriptor["modules"] as? [String: Any])?["browser"] != nil {
       await reportBrowser(readiness: browserSocket == nil ? "unavailable" : "ready")
     }
-    await sendStatus()
+    await sendFacts()
     publish()
     return try await withThrowingTaskGroup(of: Bool.self) { group in
       group.addTask { try await self.primaryLoop(primary, welcome: welcome, generation: generation, session: session, clock: hostClock) }
@@ -780,7 +779,6 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       group.addTask { try await self.heartbeats(primary: primary, stream: stream, primaryFence: welcome.fence,
         streamFence: auxWelcome.fence, primaryMs: welcome.heartbeatIntervalMs, streamMs: auxWelcome.heartbeatIntervalMs,
         generation: generation, session: session, clock: hostClock) }
-      group.addTask { try await self.statusLoop(generation: generation, session: session) }
       if let browserSocket {
         group.addTask {
           do { return try await self.browserLoop(browserSocket, generation: generation, session: session) }
@@ -789,7 +787,9 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
             if IphoneBrowserTransport.shared.offline(reason: "stream-closed", ifCurrent: browserSocket) {
               await self.reportBrowser(readiness: "unavailable")
             }
-            return try await self.statusLoop(generation: generation, session: session)
+            // The rest of the connection goes on without it.
+            while !Task.isCancelled { try await Task.sleep(nanoseconds: 60_000_000_000) }
+            return false
           }
         }
       }
@@ -820,6 +820,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       let received = try await receive(primary)
       let frame = received.frame
       if frame["type"] as? String == "host.error" { throw refusal(frame) }
+      if frame["type"] as? String == "host.device.look" { continue }
       guard try PrimaryFence(frame) == welcome.fence else { throw IphoneWireError.staleFence }
       if frame["type"] as? String == "host.auxiliary.ticket" {
         guard frame["requestId"] as? String == requestId, frame["module"] as? String == "browser",
@@ -956,7 +957,14 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       let frame = received.frame
       let type = try WireField.string(frame, "type")
       if type == "host.error" { throw refusal(frame) }
-      guard type == "host.connection.lease-renewed", try PrimaryFence(frame) == welcome.fence else {
+      guard try PrimaryFence(frame) == welcome.fence else {
+        throw IphoneConnectionFailure(.protocolError, violation: true)
+      }
+      if type == "host.device.look" {
+        refreshPermissions(force: frame["force"] as? Bool == true)
+        continue
+      }
+      guard type == "host.connection.lease-renewed" else {
         throw IphoneConnectionFailure(.protocolError, violation: true)
       }
       let expiry = try WireField.date(frame, "connectionLeaseExpiresAt")
@@ -986,14 +994,6 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
         let renewed = gate?.renew(fence: fence.tag, leaseSeconds: UInt64(max(0, Int(expiry.timeIntervalSince(now))))) ?? false
         lock.unlock()
         if !renewed { throw IphoneConnectionFailure(.hostUnreachable) }
-      // A Home from before `builtin-plugins-v1` still invokes these plugins and cancels what it
-      // invoked; it is told to update, and a cancel has nothing to stop.
-      case "host.integrations.invoke":
-        if let requestId = frame["requestId"] as? String, !requestId.isEmpty {
-          try await send(IphoneWire.invokeRefused(fence, requestId: requestId), over: socket)
-        }
-      case "host.integrations.cancel":
-        break
       case "host.integrations.mcp.open":
         let open = try IphoneWire.mcpOpen(frame, expected: fence)
         if let reply = handleMcpOpen(open, generation: generation, session: session) {
@@ -1075,10 +1075,10 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     let reply = await sessions.execute(
       prepared,
       receivedAt: receivedAt,
-      permission: { [weak self] pluginId in
+      permission: { [weak self] feature in
         guard let self else { return .notDetermined }
         self.lock.lock(); defer { self.lock.unlock() }
-        return self.permissionStates[pluginId] ?? .notDetermined
+        return self.permissionStates[feature] ?? .notDetermined
       },
       deviceName: name
     )
@@ -1100,22 +1100,16 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     return false
   }
 
-  private func statusLoop(generation: UInt64, session: URLSession) async throws -> Bool {
-    // Finishing this task closes its sibling transports, including an active drain.
-    while transportAlive(generation, session: session) && !Task.isCancelled {
-      try await Task.sleep(nanoseconds: 30_000_000_000)
-      guard transportAlive(generation, session: session) else { break }
-      await sendStatus()
-    }
-    return false
-  }
-
-  private func sendStatus() async {
-    lock.lock(); let fence = streamFence; let stream = self.stream; let states = permissionStates; let accuracy = locationAccuracy
-    let allowed = connection == "online" && foreground && gate?.currentFence == fence?.tag
+  /// Tells the Home what iOS allows here, when it differs from what this connection last said.
+  private func sendFacts(force: Bool = false) async {
+    lock.lock()
+    let facts = PhoneFeatures.facts(permissionStates, locationAccuracy: locationAccuracy)
+    let send = connection == "online" && !permissionStates.isEmpty && (force || facts != reportedFacts)
+    let socket = primary; let fence = primaryFence
+    if send { reportedFacts = facts }
     lock.unlock()
-    guard allowed, let fence, let stream else { return }
-    try? await send(IphoneWire.status(fence, permissions: states, locationAccuracy: accuracy), over: stream)
+    guard send, let socket, let fence else { return }
+    try? await self.send(IphoneWire.deviceFacts(fence, permissions: facts), over: socket)
   }
 
   private func closeSockets(only expected: URLSession? = nil) {

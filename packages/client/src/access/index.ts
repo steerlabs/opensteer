@@ -12,7 +12,6 @@ export * from "./requests.js";
 export {
   draftFromGrant,
   grantFromDraft,
-  connectionGrant,
   type AgentGrantDraft,
 } from "../host/connected-agent-view.js";
 export type {

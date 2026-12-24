@@ -57,11 +57,8 @@ describe("phone display availability", () => {
             driverRunnerName: "Work Mac",
           },
         },
-        connection: null,
-        callable: false,
+        decision: "ask",
         canAct: false,
-        pendingPhoneAccess: false,
-        pendingPersonalGrant: false,
         heldByAnotherRun: false,
       }).blocked?.next,
     ).toContain("Work Mac");
@@ -75,7 +72,7 @@ describe("phone display availability", () => {
     ["driver-update-required", "update_required", "unavailable"],
     ["access-off", "permission_required", "unavailable"],
   ] as const)(
-    "blocks iPhone discovery on Host-owned authority/connectivity %s before granted or pending access",
+    "blocks iPhone discovery on Host-owned authority/connectivity %s before allowed access",
     (kind, code, state) => {
       const facts = {
         phone: {
@@ -90,11 +87,8 @@ describe("phone display availability", () => {
             driverRunnerName: "Work Mac",
           },
         },
-        connection: { access: "read-write" as const },
-        callable: true,
+        decision: "allow" as const,
         canAct: true,
-        pendingPhoneAccess: true,
-        pendingPersonalGrant: true,
         heldByAnotherRun: true,
       };
       const result = phoneDiscovery(facts);
@@ -114,7 +108,7 @@ describe("phone display availability", () => {
         expect(result.blocked?.next).toContain("Work Mac");
       if (kind === "access-off")
         expect(result.blocked?.next).toContain("The person can change screen access");
-      expect(phoneDiscovery({ ...facts, blockedByOwner: true }).blocked?.code).toBe(
+      expect(phoneDiscovery({ ...facts, decision: "refuse" }).blocked?.code).toBe(
         "blocked_by_owner",
       );
       expect(phoneDiscovery({ ...facts, heldByAnotherRun: false })).toEqual(result);
@@ -151,23 +145,17 @@ describe("phone display availability", () => {
             driverRunnerName: "Work Mac",
           },
         },
-        connection: { access: "read-write" as const },
-        callable: true,
+        decision: "allow" as const,
         canAct: true,
-        pendingPhoneAccess: false,
-        pendingPersonalGrant: false,
         heldByAnotherRun: false,
       };
       expect(phoneDiscovery(base)).toEqual({ access: "read-write" });
       expect(phoneDiscovery({ ...base, canAct: false })).toEqual({ access: "read" });
-      expect(phoneDiscovery({ ...base, blockedByOwner: true }).blocked?.code).toBe(
+      expect(phoneDiscovery({ ...base, decision: "refuse" }).blocked?.code).toBe(
         "blocked_by_owner",
       );
       expect(phoneDiscovery({ ...base, heldByAnotherRun: true }).blocked?.code).toBe("in_use");
-      expect(phoneDiscovery({ ...base, callable: false }).blocked?.code).toBe("access_required");
-      expect(
-        phoneDiscovery({ ...base, callable: false, pendingPhoneAccess: true }).blocked?.code,
-      ).toBe("access_pending");
+      expect(phoneDiscovery({ ...base, decision: "ask" }).blocked?.code).toBe("access_required");
       expect(
         phoneDiscovery({ ...base, phone: { ...base.phone, computerToolEnabled: false } }).blocked
           ?.code,
@@ -181,7 +169,7 @@ describe("phone display availability", () => {
       ).toEqual({ access: "read-write" });
     },
   );
-  it("turns device approval readiness into the exact task access request", () => {
+  it("says a phone still waiting for its approval asks first", () => {
     expect(
       phoneDiscovery({
         phone: {
@@ -191,10 +179,8 @@ describe("phone display availability", () => {
           definitionId: "iphone-screen",
           availability: { state: "unavailable", reason: { kind: "approval-required" } },
         },
-        connection: null,
-        callable: false,
-        pendingPhoneAccess: false,
-        pendingPersonalGrant: false,
+        decision: "ask",
+        canAct: false,
         heldByAnotherRun: false,
       }),
     ).toEqual({

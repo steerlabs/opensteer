@@ -47,6 +47,7 @@ function machine(id: string, revision: number, selfRunnerId?: string): MachineSu
     access: {
       activeSessions: [],
       ownerReachAvailable: true,
+      preset: "allow",
       revision,
       policy: { apps: false, reach: "owner", commands: true, forwarding: true, shares: [] },
     },
@@ -144,11 +145,11 @@ function fakeHost(
     "commands.dispatch": vi.fn(async (command: unknown) => {
       dispatched.push(command);
       if (input.conflict)
-        return { ok: true as const, data: { type: "machine.access.update", outcome: "conflict" } };
+        return { ok: true as const, data: { type: "access.set", outcome: "conflict" } };
       state.revision += 1;
       return {
         ok: true as const,
-        data: { type: "machine.access.update", outcome: "updated", revision: state.revision },
+        data: { type: "access.set", outcome: "saved", revision: String(state.revision) },
       };
     }) as unknown as HomeHost["commands.dispatch"],
   };
@@ -186,7 +187,7 @@ function service(
   return new DesktopMenuBarService({
     hostedHome: async () => (input.hosted === undefined ? hostedHome : input.hosted),
     deviceHomes: async () => input.devices ?? [],
-    selected: () => ({ deploymentId: input.selected ?? "dep_home", devicesAvailable: true }),
+    selected: () => ({ deploymentId: input.selected ?? "dep_home" }),
     host: typeof host === "function" ? host : () => host,
     local: () => local,
     stop: () => ({ phase: input.phase ?? "running", stoppedAt: null, problem: null }),
@@ -293,7 +294,7 @@ describe("menu bar service", () => {
           capability: "use",
           label: "Let agents use this Mac",
           on: true,
-          detail: "Agents can use Browser, Files",
+          detail: "Full access",
         },
       ],
     });
@@ -313,10 +314,9 @@ describe("menu bar service", () => {
     });
     expect(dispatched).toEqual([
       expect.objectContaining({
-        type: "machine.access.update",
-        deviceId: runnerId,
-        expectedRevision: 4,
-        policy: expect.objectContaining({ use: false, reach: "owner" }),
+        type: "access.set",
+        change: { kind: "device", deviceId: runnerId, access: "none" },
+        expectedRevision: "4",
       }),
     ]);
     expect((await menu.status()).thisMac?.revision).toBe(5);

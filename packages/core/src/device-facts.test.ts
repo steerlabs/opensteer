@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import { DeviceIdSchema } from "./devices.js";
 import {
   osPermissionNeed,
-  needPermission,
   DeviceNeedSchema,
   deviceNeedsKey,
-  type DevicePermissionsMap,
   DeviceFactsSchema,
   areAllDeviceNeedsMet,
   deviceFactsChanged,
@@ -49,22 +47,6 @@ describe("device-facts", () => {
     const needs: DeviceNeed[] = [
       { kind: "awake", deviceId, deviceName: "Alex's MacBook Pro", settledOn: "device" },
       {
-        kind: "switch",
-        deviceId,
-        deviceName: "Alex's MacBook Pro",
-        capability: "apps",
-        settledOn: "any-client",
-      },
-      {
-        kind: "app-approval",
-        deviceId,
-        deviceName: "Alex's MacBook Pro",
-        appName: "Numbers",
-        bundleId: "com.apple.iWork.Numbers",
-        offerAlwaysAllow: true,
-        settledOn: "device",
-      },
-      {
         kind: "os-permission",
         deviceId,
         deviceName: "Alex's MacBook Pro",
@@ -78,10 +60,7 @@ describe("device-facts", () => {
       deviceId,
       online: false,
       asleep: true,
-      switches: { browser: true, apps: false, files: true },
       facts: { permissions: { accessibility: "denied" as const } },
-      appApprovalMode: "ask" as const,
-      approvedBundleIds: new Set<string>(),
     };
     expect(areAllDeviceNeedsMet(needs, asleepState)).toBe(false);
     expect(isDeviceNeedMet(needs[0]!, asleepState)).toBe(false);
@@ -90,14 +69,10 @@ describe("device-facts", () => {
       ...asleepState,
       online: true,
       asleep: false,
-      switches: { browser: true, apps: true, files: true },
       facts: { permissions: { accessibility: "needs_restart" as const } },
-      approvedBundleIds: new Set(["com.apple.iwork.numbers"]),
     };
     expect(isDeviceNeedMet(needs[0]!, partialState)).toBe(true);
-    expect(isDeviceNeedMet(needs[1]!, partialState)).toBe(true);
-    expect(isDeviceNeedMet(needs[2]!, partialState)).toBe(true);
-    expect(isDeviceNeedMet(needs[3]!, partialState)).toBe(false);
+    expect(isDeviceNeedMet(needs[1]!, partialState)).toBe(false);
     expect(areAllDeviceNeedsMet(needs, partialState)).toBe(false);
 
     const readyState = {
@@ -105,34 +80,6 @@ describe("device-facts", () => {
       facts: { permissions: { accessibility: "granted" as const } },
     };
     expect(areAllDeviceNeedsMet(needs, readyState)).toBe(true);
-
-    const automatic = {
-      ...readyState,
-      appApprovalMode: "automatic" as const,
-      approvedBundleIds: new Set<string>(),
-    };
-    expect(isDeviceNeedMet(needs[2]!, automatic)).toBe(true);
-    expect(
-      isDeviceNeedMet(needs[2]!, {
-        ...automatic,
-        pausedBundleIds: new Set(["com.apple.iwork.numbers"]),
-      }),
-    ).toBe(false);
-    expect(
-      isDeviceNeedMet(
-        {
-          kind: "app-approval",
-          deviceId,
-          deviceName: "Mac",
-          appName: "Calendar",
-          bundleId: null,
-          definitionId: "apple-calendar",
-          offerAlwaysAllow: false,
-          settledOn: "device",
-        },
-        automatic,
-      ),
-    ).toBe(false);
 
     // Version update need
     const updateNeed: DeviceNeed = {
@@ -170,24 +117,25 @@ describe("device-facts", () => {
     expect(hasReportedDeviceFacts({ permissions: { accessibility: "granted" } })).toBe(true);
   });
 
-  it("tells Messages' own switch from Opensteer's in words a released app can read", () => {
+  it("tells a plugin's own switch from Opensteer's", () => {
     const device = { deviceId, deviceName: "Studio Mac" };
-    const messages = osPermissionNeed(device, "messages", "denied");
+    const plugin = { bundleId: "com.opensteer.plugin.apple-messages", name: "Opensteer Messages" };
+    const messages = osPermissionNeed(device, "full-disk-access", "denied", plugin);
     const files = osPermissionNeed(device, "full-disk-access", "denied");
-    expect(messages.permission).toBe("full-disk-access");
-    expect(needPermission(DeviceNeedSchema.parse(messages) as typeof messages)).toBe("messages");
-    expect(needPermission(files)).toBe("full-disk-access");
+    expect(DeviceNeedSchema.parse(messages)).toEqual(messages);
     expect(deviceNeedsKey([messages])).not.toBe(deviceNeedsKey([files]));
-    const only = (permissions: DevicePermissionsMap) => ({
+    const only = (facts: Partial<DeviceFacts>) => ({
       deviceId,
       online: true,
       asleep: false,
-      switches: {},
-      facts: { ...emptyDeviceFacts, permissions },
+      facts: { ...emptyDeviceFacts, ...facts },
     });
-    expect(isDeviceNeedMet(messages, only({ "full-disk-access": "granted" }))).toBe(false);
-    expect(isDeviceNeedMet(messages, only({ messages: "granted" }))).toBe(true);
-    expect(isDeviceNeedMet(files, only({ messages: "granted" }))).toBe(false);
+    const opensteers = only({ permissions: { "full-disk-access": "granted" } });
+    const plugins = only({ plugins: { [plugin.bundleId]: { "full-disk-access": "granted" } } });
+    expect(isDeviceNeedMet(messages, opensteers)).toBe(false);
+    expect(isDeviceNeedMet(messages, plugins)).toBe(true);
+    expect(isDeviceNeedMet(files, opensteers)).toBe(true);
+    expect(isDeviceNeedMet(files, plugins)).toBe(false);
   });
 
   it("goes on only once the device says every permission a task asked for is on", () => {
@@ -199,7 +147,6 @@ describe("device-facts", () => {
         deviceId,
         online: true,
         asleep: false,
-        switches: {},
         facts,
       });
     expect(met({ permissions: { "screen-recording": "granted", accessibility: "granted" } })).toBe(
@@ -215,6 +162,36 @@ describe("device-facts", () => {
     expect(met(null)).toBe(false);
   });
 
+  it("keeps a plugin's own permission apart from Opensteer's and from another plugin's", () => {
+    const device = { deviceId, deviceName: "Studio Mac" };
+    const messages = {
+      bundleId: "com.opensteer.plugin.apple-messages",
+      name: "Opensteer Messages",
+    };
+    const need = osPermissionNeed(device, "full-disk-access", "denied", messages);
+    expect(DeviceNeedSchema.parse(need)).toMatchObject({
+      deviceName: "Studio Mac",
+      plugin: messages,
+    });
+    expect(deviceNeedsKey([need])).not.toBe(
+      deviceNeedsKey([osPermissionNeed(device, "full-disk-access", "denied")]),
+    );
+    const met = (facts: Partial<DeviceFacts>) =>
+      isDeviceNeedMet(need, {
+        deviceId,
+        online: true,
+        asleep: false,
+        facts: { ...emptyDeviceFacts, ...facts },
+      });
+    expect(met({ permissions: { "full-disk-access": "granted" } })).toBe(false);
+    expect(
+      met({
+        plugins: { "com.opensteer.plugin.apple-calendar": { "full-disk-access": "granted" } },
+      }),
+    ).toBe(false);
+    expect(met({ plugins: { [messages.bundleId]: { "full-disk-access": "granted" } } })).toBe(true);
+  });
+
   it("calls a permission off only where the device has said so", () => {
     const wanted = ["screen-recording", "accessibility", "automation", "contacts"] as const;
     expect(
@@ -226,18 +203,23 @@ describe("device-facts", () => {
     expect(
       devicePermissionsOff({ contacts: "requestable", accessibility: "denied" }, wanted),
     ).toEqual(["accessibility", "contacts"]);
+    // An iPhone that shares only some photos, or only takes new events, has it on.
+    expect(
+      devicePermissionsOff({ photos: "limited", calendars: "write-only" }, ["photos", "calendars"]),
+    ).toEqual([]);
     expect(devicePermissionsOff({}, wanted)).toEqual([]);
     expect(devicePermissionsOff(null, wanted)).toEqual([]);
   });
 
   it("never takes the switch that reads Messages for the one files and commands use", () => {
-    expect(fullDiskAccessOf({ permissions: { messages: "granted" } })).toBeNull();
-    expect(
-      fullDiskAccessOf({ permissions: { messages: "granted", "full-disk-access": "denied" } }),
-    ).toBe(false);
-    expect(
-      fullDiskAccessOf({ permissions: { messages: "denied", "full-disk-access": "granted" } }),
-    ).toBe(true);
+    const plugins = {
+      "com.opensteer.plugin.apple-messages": { "full-disk-access": "granted" },
+    } as const;
+    expect(fullDiskAccessOf({ permissions: {}, plugins })).toBeNull();
+    expect(fullDiskAccessOf({ permissions: { "full-disk-access": "denied" }, plugins })).toBe(
+      false,
+    );
+    expect(fullDiskAccessOf({ permissions: { "full-disk-access": "granted" } })).toBe(true);
     expect(fullDiskAccessOf({ permissions: { "full-disk-access": "unknown" } })).toBeNull();
     expect(fullDiskAccessOf(null)).toBeNull();
   });

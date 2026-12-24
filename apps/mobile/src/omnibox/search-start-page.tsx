@@ -114,7 +114,7 @@ export function SearchStartPage(props: {
   const readyApps = useMemo(() => {
     const shown = new Set(
       [...library.pinned, ...recent].flatMap(({ art }) =>
-        art.kind === "app" ? [art.app.connectionId] : [],
+        art.kind === "app" ? [art.app.thingId] : [],
       ),
     );
     return index.groups.flatMap((group) =>
@@ -122,7 +122,7 @@ export function SearchStartPage(props: {
         ? group.items.filter(
             (app): app is MacApp =>
               app.target.kind === "app" &&
-              (app.machineId === chosenMachineId || shown.has(app.connectionId)),
+              (app.machineId === chosenMachineId || shown.has(app.thingId)),
           )
         : [],
     );
@@ -153,7 +153,7 @@ export function SearchStartPage(props: {
       key: result.key,
       name: app.name,
       target: async () => {
-        const listed = windows.get(app.connectionId) ?? (await loadWindows(app as MacApp));
+        const listed = windows.get(app.thingId) ?? (await loadWindows(app as MacApp));
         return listed?.length === 1 ? windowTarget(app, listed[0]!) : target;
       },
     });
@@ -161,7 +161,7 @@ export function SearchStartPage(props: {
   const menuFor = (item: StartPageItem): readonly TileMenuEntry[] => {
     const pinned = pins.pinned.includes(item.key);
     const app = item.art.kind === "app" ? item.art.app : null;
-    const listed = app === null ? null : (windows.get(app.connectionId) ?? null);
+    const listed = app === null ? null : (windows.get(app.thingId) ?? null);
     return [
       {
         id: "pin",
@@ -289,21 +289,21 @@ function useAppWindows(hostClient: HostClient, apps: readonly MacApp[]) {
   const reads = useRef(new Map<string, Promise<readonly OwnerWindowInfo[] | null>>());
   const loadWindows = useCallback(
     (app: MacApp) => {
-      const held = reads.current.get(app.connectionId);
+      const held = reads.current.get(app.thingId);
       if (held !== undefined) return held;
       // Each window by its opaque handle, so a pick opens exactly that window.
       const read = hostClient
         .listComputerAppWindows(app.machineId, app.target.app)
         .catch(() => null)
-        .finally(() => reads.current.delete(app.connectionId));
-      reads.current.set(app.connectionId, read);
+        .finally(() => reads.current.delete(app.thingId));
+      reads.current.set(app.thingId, read);
       return read;
     },
     [hostClient],
   );
   const latest = useRef(apps);
   latest.current = apps;
-  const wanted = apps.map(({ connectionId }) => connectionId).join("\n");
+  const wanted = apps.map(({ thingId }) => thingId).join("\n");
   useEffect(() => {
     let current = true;
     const shown = latest.current;
@@ -311,7 +311,7 @@ function useAppWindows(hostClient: HostClient, apps: readonly MacApp[]) {
       if (current && shown.length > 0)
         setWindows((before) => {
           const next = new Map(before);
-          shown.forEach(({ connectionId }, at) => next.set(connectionId, listed[at] ?? null));
+          shown.forEach(({ thingId }, at) => next.set(thingId, listed[at] ?? null));
           return next;
         });
     });

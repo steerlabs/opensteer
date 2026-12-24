@@ -106,6 +106,8 @@ export type SurfaceTree =
 /** The quiet lines the sidebar shows under the standard sidebar when its tree can't be drawn. */
 export const sidebarLines = {
   off: "This interface’s plugin isn’t set to Allow, so the standard sidebar shows. Change it in Plugins.",
+  toolOff:
+    "This interface’s sidebar tool isn’t one you allow, so the standard sidebar shows. Change it in Plugins.",
   gone: "This interface’s plugin is no longer in this Opensteer, so the standard sidebar shows.",
   notRead: "This interface’s sidebar tool is not a read tool, so the standard sidebar shows.",
   failed: "Couldn’t load this interface’s sidebar, so the standard sidebar shows.",
@@ -165,9 +167,11 @@ export async function readSurfaceTree(
       unavailable:
         result.status === "refused" && result.code === "plugin_off"
           ? sidebarLines.off
-          : result.status === "refused" && result.code === "not_read_only"
-            ? sidebarLines.notRead
-            : sidebarLines.failed,
+          : result.status === "refused" && result.code === "tool_off"
+            ? sidebarLines.toolOff
+            : result.status === "refused" && result.code === "not_read_only"
+              ? sidebarLines.notRead
+              : sidebarLines.failed,
     };
   const read = readPhoneTree(result.value);
   return read === null ? { unavailable: sidebarLines.invalid } : { tree: read.tree };

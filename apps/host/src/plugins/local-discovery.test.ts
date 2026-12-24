@@ -53,10 +53,10 @@ const tool = (name: string, description: string, readOnly = true) => ({
   inputSchema: { type: "object", properties: { text: { type: "string" } } },
   readOnly,
 });
-const accessRequired = (dataApp: string): Blocked => ({
-  code: "access_required",
-  message: `${dataApp} on Test iPhone requires an access grant.`,
-  next: `Call access_request {"ask":{"kind":"data-app","dataApp":"${dataApp}","computerId":"dev_phone","access":"read"},"reason":"<why you need it>"}.`,
+const notAllowed = (feature: string): Blocked => ({
+  code: "access_denied",
+  message: `${feature} on Test iPhone is set to Don't allow.`,
+  next: "Continue without it. No request was sent.",
 });
 const provider = (
   id: string,
@@ -83,14 +83,14 @@ const waitingForLaunch: Blocked = {
   message: "Waiting for approval on the computer that runs it.",
   next: "Wait for the person to review it on the computer that runs it.",
 };
-/** Five iPhone apps without a grant and an Apple TV server awaiting its first launch. */
+/** Five things an iPhone lends, not allowed, and an Apple TV server awaiting its first launch. */
 const blockedLocal = [
   ...phoneApps.map(([app, title, tools]) =>
     provider(
       `app_device_${app}`,
       `${title} on Test iPhone`,
       tools.map((entry) => ({ ...entry })),
-      accessRequired(app),
+      notAllowed(app),
     ),
   ),
   provider("app_server_tv", "Living Room TV", [], waitingForLaunch),
@@ -286,7 +286,7 @@ describe("local apps an agent cannot use now", () => {
         { path: namespaceOf(calendar), app: calendar.name, blocked: reason },
       ]);
       expect(occurrences(found, reason.message)).toBe(1);
-      expect(occurrences(found, "access_request")).toBe(1);
+      expect(occurrences(found, "No request was sent")).toBe(1);
       expect(found.unavailableApps).toEqual([]);
     }
   });
@@ -555,7 +555,7 @@ describe("local apps an agent cannot use now", () => {
     const global = inside.execution.value.global.items;
     expect(global.find(({ path }) => path === kept)).toEqual({
       path: kept,
-      description: `List calendar events\nBlocked (access_required): ${calendar.blocked!.message} Next: ${calendar.blocked!.next}`,
+      description: `List calendar events\nBlocked (access_denied): ${calendar.blocked!.message} Next: ${calendar.blocked!.next}`,
       signature: kept,
     });
   });

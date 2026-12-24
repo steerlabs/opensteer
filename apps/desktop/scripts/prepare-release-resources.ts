@@ -3,7 +3,7 @@ import {
   signWindowsProgram,
   verifyCloudflaredSignature,
 } from "./windows-signing.cjs";
-import { verifyIphoneBridgeRelease } from "./iphone-bridge-release.cjs";
+import { verifyIphoneBridgeRelease, verifyPluginAppGuardRelease } from "./mac-program-release.cjs";
 import {
   desktopAppUpdateYaml,
   stageDesktopUpdatePolicy,
@@ -166,7 +166,7 @@ async function main(): Promise<void> {
         // Populated on macOS only, like computer-use.
         "passwords",
         "dictation",
-        "apple-data",
+        "plugin-app-guard",
         "iphone-bridge",
         "personal-runtime",
         "process-supervisor",
@@ -266,11 +266,7 @@ async function main(): Promise<void> {
         command: "build:dictation-helper",
         nativeDirectory: "dictation",
       });
-      await stageSignedHelper(path.join(temporary, "apple-data"), targetArch, {
-        appName: "Opensteer Apple Data",
-        command: "build:apple-data-helper",
-        nativeDirectory: "apple-data-helper",
-      });
+      await stagePluginAppGuard(path.join(temporary, "plugin-app-guard"), targetArch);
     }
 
     if (agentPhone) {
@@ -367,6 +363,33 @@ async function stageIphoneBridge(
   verifyIphoneBridgeRelease(directory, {
     architecture,
     release,
+    teamId: process.env.OPENSTEER_APPLE_TEAM_ID,
+  });
+}
+
+/** What `build:plugin-app-guard` built and signed. */
+async function stagePluginAppGuard(
+  directory: string,
+  architecture: "amd64" | "arm64",
+): Promise<void> {
+  const name = "opensteer-plugin-app-guard";
+  const binary = path.join(directory, name);
+  await copyFile(
+    path.join(desktopDirectory, "generated-native", `darwin-${architecture}`, name),
+    binary,
+  );
+  await setArtifactMode(binary, "executable", "darwin");
+  await writeJson(path.join(directory, "release.json"), {
+    architecture,
+    binarySha256: createHash("sha256")
+      .update(await readFile(binary))
+      .digest("hex"),
+    operatingSystem: "darwin",
+    schemaVersion: 1,
+  });
+  verifyPluginAppGuardRelease(directory, {
+    architecture,
+    release: process.env.OPENSTEER_DESKTOP_RELEASE === "1",
     teamId: process.env.OPENSTEER_APPLE_TEAM_ID,
   });
 }

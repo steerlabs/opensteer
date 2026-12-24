@@ -8,14 +8,12 @@ import {
 } from "@opensteer/protocol/iphone-bridge";
 import type { z } from "zod";
 import {
-  AppleDataPluginsCancelResultSchema,
   ComputerUseBridgeFrameSchema,
   ComputerUseBridgeRequestSchema,
   computerUseBridgeDriverHeader,
   computerUseBridgeMaxFrameBytes,
   computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
-  computerUseBridgePluginsHeader,
   computerUseBridgeVideoProfileHeader,
   macWindowVideoParams,
   computerUseMaxTimeoutMs,
@@ -71,10 +69,6 @@ const lateSentence = "The Mac did not answer in time.";
 const lateActSentence =
   "The Mac did not answer in time; the actions may already have taken effect.";
 const writeLostSentence = "The Mac stopped answering; the change may already have been made.";
-const unstoppedSentence =
-  "The Mac could not stop the request in time; the change may already have been made.";
-/** How long stopping a written `plugins.mcp` call waits for the desktop to say whether it did. */
-const pluginStopTimeoutMs = 5_000;
 const lateWriteSentence = "The Mac did not answer in time; the change may already have been made.";
 
 /** The refusal shape every computer-use surface prints: a code and a sentence. */
@@ -172,10 +166,6 @@ interface PendingRequest {
   readonly settle: (outcome: { error: ComputerUseBridgeError } | { value: unknown }) => void;
   /** Whether the frame was handed to the socket, which decides a lost answer. */
   written: boolean;
-  /** The socket it was written on. */
-  socket: WebSocket | undefined;
-  /** The one socket it may be written on: an id names a request only on its own connection. */
-  readonly on: WebSocket | undefined;
 }
 
 /**
@@ -239,23 +229,12 @@ export class ComputerUseBridgeClient {
    * One request, and its answer.
    *
    * Aborting `signal` gives up a request not yet written. One already written is owed its
-   * answer — except `plugins.mcp`, which the desktop is asked to stop: it then settles as soon as
-   * the desktop says whether it did, `failed` when nothing of it can change anything any more and
-   * `outcome-unknown` when a change may be under way.
+   * answer.
    */
   async request(
     method: ComputerUseBridgeMethod,
     params: unknown,
     options: ComputerUseBridgeRequestOptions,
-  ): Promise<unknown> {
-    return await this.#request(method, params, options, undefined);
-  }
-
-  async #request(
-    method: ComputerUseBridgeMethod,
-    params: unknown,
-    options: ComputerUseBridgeRequestOptions,
-    on: WebSocket | undefined,
   ): Promise<unknown> {
     if (this.#closed) throw new ComputerUseBridgeError("failed", bridgeLostSentence);
     if (options.signal?.aborted) throw new ComputerUseBridgeError("failed", cancelledSentence);
@@ -297,26 +276,12 @@ export class ComputerUseBridgeClient {
           else resolve(outcome.value);
         },
         written: false,
-        socket: undefined,
-        on,
       };
       const onAbort = (): void => {
-        if (pending.written) {
-          // A plugin call is stopped where it runs, and is over once the desktop says so.
-          if (method === "plugins.mcp" && pending.socket)
-            void this.#stop(frame.id, pending.socket).then((stopped) =>
-              giveUp(
-                new ComputerUseBridgeError(
-                  stopped ? "failed" : "outcome-unknown",
-                  stopped ? cancelledSentence : unstoppedSentence,
-                ),
-              ),
-            );
-          // Otherwise the native work owns this promise until its reply or
-          // connection loss. The module may answer cancellation immediately, but
-          // cannot free its capacity slot while the helper is still executing.
-          return;
-        }
+        // Native work already written owns this promise until its reply or
+        // connection loss. The module may answer cancellation immediately, but
+        // cannot free its capacity slot while the helper is still executing.
+        if (pending.written) return;
         pending.abandoned = true;
         pending.settle({ error: new ComputerUseBridgeError("failed", cancelledSentence) });
       };
@@ -358,25 +323,6 @@ export class ComputerUseBridgeClient {
       options.signal?.addEventListener("abort", onAbort, { once: true });
       this.#send(pending, frame, sendDeadline, now);
     });
-  }
-
-  /**
-   * Asks the desktop to stop the `plugins.mcp` request written as `id` on `socket`, and whether
-   * nothing of it can change anything any more. Never, when that connection is gone.
-   */
-  async #stop(id: number, socket: WebSocket): Promise<boolean> {
-    if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN) return false;
-    try {
-      const answer = await this.#request(
-        "plugins.cancel",
-        { requestId: id },
-        { deadline: this.#now() + pluginStopTimeoutMs },
-        socket,
-      );
-      return AppleDataPluginsCancelResultSchema.parse(answer).stopped;
-    } catch {
-      return false;
-    }
   }
 
   /** Whether a socket to the desktop is open right now. */
@@ -428,10 +374,6 @@ export class ComputerUseBridgeClient {
           this.#pending.delete(id);
           return;
         }
-        if (pending.on && pending.on !== socket) {
-          this.#reject(id, new ComputerUseBridgeError("failed", bridgeLostSentence));
-          return;
-        }
         // Read in the same turn as the write, so the frame carries what is
         // left as it leaves: connecting spent the rest.
         const timeoutMs = Math.min(computerUseMaxTimeoutMs, Math.floor(deadline - now()));
@@ -469,7 +411,6 @@ export class ComputerUseBridgeClient {
           }
         }
         pending.written = true;
-        pending.socket = socket;
         socket.send(JSON.stringify({ ...frame, params, timeoutMs }), (error) => {
           if (error) this.#reject(id, this.#lostError(pending));
         });
@@ -514,7 +455,6 @@ export class ComputerUseBridgeClient {
         ...(this.#options.iphoneScreen ? { [iphoneRunnerBridgeHeader]: "1" } : {}),
         [computerUseBridgeMacSessionHeader]: "1",
         [computerUseBridgeOwnerInputHeader]: "2",
-        [computerUseBridgePluginsHeader]: "1",
         [computerUseBridgeVideoProfileHeader]: "1",
         // Desktop then names its Driver Protocol v12 driver on `permissions.get`.
         ...((this.#options.driverProtocol ?? process.platform !== "darwin")

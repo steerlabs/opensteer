@@ -1,5 +1,5 @@
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
-import { presenceHeader, decodePresenceProof } from "@opensteer/core";
+import { allTools, decodePresenceProof, presenceHeader, readOnlyTools } from "@opensteer/core";
 import { AccessViewSchema } from "@opensteer/protocol";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { commandApproval, commandDecline } from "../host/command-request.js";
@@ -9,18 +9,18 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import {
   accessCopy,
   accessRead,
-  accessRevision,
   accessRequestView,
   appPickerView,
   readAppPage,
   deviceAccessView,
-  pluginAccessView,
+  pluginRulesView,
   saveAccess,
+  type AccessChange,
 } from "./index.js";
 
 const hosts: MockHostClient[] = [];
-function create(available = true) {
-  const client = new MockHostClient({ latencyMs: 0, accessRulesAvailable: available });
+function create() {
+  const client = new MockHostClient({ latencyMs: 0, accessAsks: "seeded" });
   hosts.push(client);
   return client;
 }
@@ -35,30 +35,6 @@ const requestOf = (client: MockHostClient) =>
     )?.request;
 
 describe("access in the Home client", () => {
-  it("never sends either command to an older Home", async () => {
-    const mock = create(false);
-    const fetch = vi.fn();
-    const http = new HttpHostClient({ baseUrl: "http://mock-host", fetch, capabilities: [] });
-    try {
-      for (const client of [mock, http]) {
-        expect(client.accessRulesAvailable()).toBe(false);
-        await expect(client.getAccess()).rejects.toThrow(accessCopy.update);
-        await expect(
-          client.setAccess({
-            kind: "plugin",
-            pluginId: "plg_slack",
-            source: { kind: "plugin" },
-            rule: "ask",
-          }),
-        ).rejects.toThrow(accessCopy.update);
-      }
-      expect(fetch).not.toHaveBeenCalled();
-      expect(requestOf(mock)).toBeUndefined();
-      expect((await mock.rpc["access.get"]({})).ok).toBe(false);
-    } finally {
-      http.dispose();
-    }
-  });
   it("retries the same HTTP access change through the existing presence path", async () => {
     const mock = create();
     await mock.load();
@@ -68,7 +44,6 @@ describe("access in the Home client", () => {
     const sent: string[] = [];
     const http = new HttpHostClient({
       baseUrl: "http://mock-host",
-      capabilities: ["access-rules-v1"],
       presence,
       webSocketFactory: transport.connect,
       fetch: async (input, init) => {
@@ -96,7 +71,7 @@ describe("access in the Home client", () => {
     try {
       await http.load();
       const view = await http.getAccess();
-      const target = pluginAccessView(view, view.plugins[0]!).sources[0]!;
+      const target = pluginRulesView(view.plugins[0]!).sources[0]!;
       await expect(saveAccess(http, view, target.change("allow"))).resolves.toMatchObject({
         outcome: "saved",
       });
@@ -112,7 +87,6 @@ describe("access in the Home client", () => {
   it("loads the scene and refreshes on device, plugin and connection announcements", async () => {
     const client = create();
     await client.load();
-    expect(client.accessRulesAvailable()).toBe(true);
     const read = accessRead(client);
     expect(accessRead(client)).toBe(read);
     const stop = read.subscribe(() => {});
@@ -125,22 +99,21 @@ describe("access in the Home client", () => {
           device.name,
         );
       const device = view.devices[1]!;
-      expect(deviceAccessView(view, device).title).toBe("MacBook Air");
+      expect(deviceAccessView(view, device).title).toBe("Alex's MacBook Pro");
       const deviceChange = { kind: "device", access: "none", deviceId: device.deviceId } as const;
       await client.dispatch({ type: "access.set", change: deviceChange, idempotencyKey: "device" });
       await vi.waitFor(() => expect(get().devices[1]?.access).toBe("none"));
       const stale = await saveAccess(client, view, { ...deviceChange, access: "ask" });
       expect(stale).toMatchObject({ outcome: "conflict", message: accessCopy.conflict });
       expect(get().devices[1]?.access).toBe("none");
-      const slack = view.plugins.find((p) => p.name === "Slack")!;
-      const { target } = pluginAccessView(view, slack).sources[0]!;
+      const linear = view.plugins.find((p) => p.name === "Linear")!;
       await client.dispatch({
         type: "access.set",
-        change: { ...target, rule: "refuse" },
+        change: pluginRulesView(linear).sources[0]!.change("refuse"),
         idempotencyKey: "plugin",
       });
       await vi.waitFor(() =>
-        expect(get().plugins.find((p) => p.name === "Slack")?.sources[0]?.decision).toBe("refuse"),
+        expect(get().plugins.find((p) => p.name === "Linear")?.sources[0]?.decision).toBe("refuse"),
       );
       const codex = view.devices[0]!.agents.find((a) => a.everything)!;
       await client.dispatch({
@@ -172,11 +145,13 @@ describe("access in the Home client", () => {
         .size,
     ).toBe(first.total);
     const picker = appPickerView(mac, await page(0, "sLaCk"));
-    expect(picker.rows).toMatchObject([{ title: "Slack", decision: "ask" }]);
-    const result = await saveAccess(client, view, picker.rows[0]!.change("allow"));
-    expect(result).toMatchObject({ decision: "allow", outcome: "saved", message: null });
+    expect(picker.rows).toMatchObject([{ title: "Slack", decision: "allow" }]);
+    const result = await saveAccess(client, view, picker.rows[0]!.change("ask"));
+    expect(result).toMatchObject({ decision: "ask", outcome: "saved", message: null });
     expect((await client.getAccess()).devices[0]!.apps!.set.map((a) => a.app.displayName)).toEqual([
-      "Messages",
+      "Notes",
+      "Calendar",
+      "Slack",
     ]);
     const deviceId = view.devices[1]!.deviceId;
     await client.setAccess({
@@ -192,6 +167,10 @@ describe("access in the Home client", () => {
       rule: "selected",
       folders: [{ mode: "read", path: "/Users/tim" }],
     });
+    const messages = (from: typeof view) => from.plugins.find((p) => p.name === "Messages")!;
+    const [onMac, onLaptop] = pluginRulesView(messages(view)).sources;
+    await client.setAccess(onMac!.change("refuse"));
+    await client.setAccess(onLaptop!.change("refuse"));
     await client.setAccess({ kind: "device", deviceId: mac.deviceId, access: "ask", reset: true });
     const reset = await client.getAccess();
     expect(reset.devices[0]).toMatchObject({
@@ -199,10 +178,11 @@ describe("access in the Home client", () => {
       apps: { rule: "ask", set: [] },
       files: { rule: "allow" },
     });
-    expect(reset.plugins.find((p) => p.name === "Messages")!.sources[0]).toMatchObject({
-      decision: "ask",
-      own: null,
-    });
+    // What was chosen for its plugins goes too; another computer's stays.
+    expect(messages(reset).sources).toMatchObject([
+      { own: null, decision: "ask" },
+      { own: "refuse", decision: "refuse" },
+    ]);
   });
   it.each(["approve", "decline", "settings"])(
     "settles the pending Calendar proposal via %s",
@@ -212,9 +192,9 @@ describe("access in the Home client", () => {
       const request = requestOf(client)!;
       const card = accessRequestView(request, view)!;
       expect(card).toMatchObject({
-        title: "Let Claude Code use Calendar on Studio Mac?",
+        title: "Let “Claude Code” use “Calendar” on “Alex's MacBook Pro”?",
         why: "It needs Calendar to look at Thursday’s events.",
-        note: "Always allow saves this for next time. It also covers your tasks and Codex.",
+        note: "Always allow saves this for next time. It also covers your tasks and “Codex”.",
         approve: "Always allow",
         decline: "Not now",
       });
@@ -227,13 +207,14 @@ describe("access in the Home client", () => {
         await saveAccess(client, view, { ...card.target, rule: "allow" });
       expect(requestOf(client)).toBeUndefined();
       const next = await client.getAccess();
-      expect(next.plugins[0]!.sources[0]!.decision).toBe(action === "decline" ? "ask" : "allow");
-      expect(next.plugins[0]!.sources[1]!.own).toBeNull();
+      expect(next.plugins.find((p) => p.name === "Calendar")!.sources[0]!.decision).toBe(
+        action === "decline" ? "ask" : "allow",
+      );
     },
   );
 });
 
-it.each(["approve", "decline", "settings"])(
+it.each(["approve", "decline", "settings", "refuse"])(
   "settles the task independently of the agent on %s",
   async (action) => {
     const client = create();
@@ -244,16 +225,23 @@ it.each(["approve", "decline", "settings"])(
       )!.request;
     const view = await client.getAccess();
     const card = accessRequestView(ask, view)!;
-    expect(card.title).toBe("Let this task use Keynote on MacBook Air?");
+    expect(card.title).toBe(
+      "Let this task use “Keynote” (com.example.keynote, no team ID) on “Alex's MacBook Pro”?",
+    );
     expect(presenceSubject(commandApproval(ask), () => ask.command!)?.type).toBe("access.set");
     if (action === "approve") await client.dispatch(commandApproval(ask));
     if (action === "decline") await client.dispatch(commandDecline(ask, "decline"));
-    if (action === "settings" && card.target.kind === "app")
-      await saveAccess(client, view, { ...card.target, rule: "allow" });
+    if ((action === "settings" || action === "refuse") && card.target.kind === "app")
+      await saveAccess(client, view, {
+        ...card.target,
+        rule: action === "refuse" ? "refuse" : "allow",
+      });
     const settled = await client.readRequest(ask.originatingThreadId!, ask.id);
     expect(accessRequestView(settled!, await client.getAccess())).toMatchObject({
       result:
-        action === "decline" ? accessCopy.declined : "Keynote on MacBook Air is now set to Allow.",
+        action === "decline"
+          ? accessCopy.declined
+          : `Keynote on Alex's MacBook Pro is now set to ${action === "refuse" ? "Don’t allow" : "Allow"}.`,
       approve: null,
       destination: card.destination,
     });
@@ -261,25 +249,87 @@ it.each(["approve", "decline", "settings"])(
   },
 );
 
-it("judges a device's plugin against that device, not the first one that has it", async () => {
+it("sets a plugin on every computer, and one computer alone afterwards", async () => {
+  const client = create();
+  const saved = async (change: AccessChange) => {
+    await client.setAccess(change);
+    const { plugins } = await client.getAccess();
+    return plugins.find((p) => p.name === "Messages")!;
+  };
+  const rules = pluginRulesView(
+    (await client.getAccess()).plugins.find((p) => p.name === "Messages")!,
+  );
+  const [, laptop] = rules.sources;
+  const decisions = async (change: AccessChange) =>
+    (await saved(change)).sources.map(({ decision }) => decision);
+  expect(await decisions(laptop!.change("allow"))).toEqual(["allow", "allow"]);
+  expect(await decisions(rules.everyComputer!.change("ask"))).toEqual(["ask", "ask"]);
+  expect(await decisions(rules.everyComputer!.change("refuse"))).toEqual(["refuse", "refuse"]);
+  // Turning one on again leaves the other off, until every computer is allowed.
+  expect(await decisions(laptop!.change("allow"))).toEqual(["refuse", "allow"]);
+  expect(await decisions(rules.everyComputer!.change("allow"))).toEqual(["allow", "allow"]);
+});
+
+it("gives every computer the tools chosen for them all, and one fewer afterwards", async () => {
+  const client = create();
+  const messages = async () =>
+    (await client.getAccess()).plugins.find((p) => p.name === "Messages")!;
+  const { everyComputer, sources } = pluginRulesView(await messages());
+  const both = { kind: "selected" as const, names: ["search_messages", "send_message"] };
+  const read = { kind: "selected" as const, names: ["search_messages"] };
+  await client.setAccess(sources[1]!.changeTools(both));
+  await client.setAccess(everyComputer!.changeTools(readOnlyTools));
+  expect(await messages()).toMatchObject({
+    limit: readOnlyTools,
+    sources: [{ tools: readOnlyTools }, { tools: readOnlyTools }],
+  });
+  await client.setAccess(sources[1]!.changeTools(both));
+  expect((await messages()).sources).toMatchObject([{ tools: readOnlyTools }, { tools: read }]);
+  await client.setAccess(everyComputer!.changeTools(allTools));
+  expect(await messages()).toMatchObject({
+    limit: allTools,
+    sources: [{ tools: allTools }, { tools: allTools }],
+  });
+});
+
+it.each([
+  ["Don’t allow", { rule: "refuse" }, { own: "refuse", decision: "refuse", tools: allTools }],
+  ["read-only tools", { tools: readOnlyTools }, { own: null, tools: readOnlyTools }],
+] as const)(
+  "starts a plugin on a second Mac with %s, where the first Mac has that",
+  async (_name, choice, expected) => {
+    const client = create();
+    const calendar = async () =>
+      (await client.getAccess()).plugins.find((p) => p.name === "Calendar")!;
+    const { pluginId, sources } = await calendar();
+    expect(sources).toHaveLength(1);
+    const { source } = sources[0]!;
+    await client.setAccess({ kind: "plugin", pluginId, source, ...choice });
+    const { devices } = await client.getAccess();
+    const { deviceId } = devices.find(({ main }) => main)!;
+    await client.dispatch({
+      type: "plugins.server.install",
+      pluginId,
+      deviceId,
+      idempotencyKey: "second-mac",
+    });
+    expect((await calendar()).sources).toMatchObject([
+      expected,
+      { ...expected, source: { kind: "device", deviceId } },
+    ]);
+  },
+);
+
+it("judges a plugin's rule on each computer against the plugin, not the computer", async () => {
   const client = create();
   const view = await client.getAccess();
-  const plugin = view.plugins.find((p) => p.fromDevice && p.sources.length > 1)!;
-  const [first, second] = plugin.sources.map(({ source }) => {
-    if (source.kind !== "device") throw new Error("A device plugin works on devices");
-    return source;
+  const { deviceId } = view.devices[1]!;
+  const messages = view.plugins.find((p) => p.name === "Messages")!;
+  const change = pluginRulesView(messages).sources.find((s) => s.deviceId === deviceId)!;
+  // The computer moves on; what the person saw of the plugin still holds.
+  await saveAccess(client, view, { kind: "device", deviceId, access: "allow" });
+  expect(await saveAccess(client, view, change.change("ask"))).toMatchObject({ outcome: "saved" });
+  expect(await saveAccess(client, view, change.change("allow"))).toMatchObject({
+    outcome: "conflict",
   });
-  // The first device moves on, so the two no longer share a revision.
-  await saveAccess(client, view, { kind: "device", deviceId: first!.deviceId, access: "ask" });
-  const later = await client.getAccess();
-  const change = {
-    kind: "plugin",
-    pluginId: plugin.pluginId,
-    source: second!,
-    rule: "refuse",
-  } as const;
-  const revision = later.devices.find((d) => d.deviceId === second!.deviceId)!.revision;
-  expect(accessRevision(later, change)).toBe(revision);
-  expect(await saveAccess(client, later, change)).toMatchObject({ outcome: "saved" });
-  expect(await saveAccess(client, later, change)).toMatchObject({ outcome: "conflict" });
 });

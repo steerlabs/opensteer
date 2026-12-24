@@ -754,6 +754,18 @@ describe("configuration", () => {
     ).toThrow(/OPENSTEER_PLUGIN_ENGINE_OLD_SPACE_MB/u);
   });
 
+  it("takes a development plugin catalog only from this computer", () => {
+    const url = "http://127.0.0.1:8080/index.json";
+    expect(parseHostConfig(hostEnvironment).pluginCatalogUrl).toBeUndefined();
+    expect(
+      parseHostConfig({ ...hostEnvironment, OPENSTEER_PLUGIN_CATALOG_URL: url }).pluginCatalogUrl,
+    ).toBe(url);
+    for (const refused of ["https://catalog.example.com/index.json", "file:///tmp/index.json"])
+      expect(() =>
+        parseHostConfig({ ...hostEnvironment, OPENSTEER_PLUGIN_CATALOG_URL: refused }),
+      ).toThrow(/OPENSTEER_PLUGIN_CATALOG_URL/u);
+  });
+
   it("lets a Home shorten the Workspace payload retention period", () => {
     expect(parseHostConfig(hostEnvironment).workspacePayloadTtlDays).toBeUndefined();
     expect(

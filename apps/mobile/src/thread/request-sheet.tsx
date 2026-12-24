@@ -1,9 +1,8 @@
 import { useAccessRequest } from "@opensteer/client/react";
 import { AccessReceipt } from "./access-receipt.js";
-import { accessCopy, accessProposal } from "@opensteer/client/access";
+import { accessProposal } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import { TranscriptImageContext, useThreadTranscript } from "@opensteer/client/react";
-import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
 import type { ClientReadState } from "@opensteer/client/reads";
 import {
@@ -45,14 +44,12 @@ import {
   requestScope,
   unwrapRpcResult,
 } from "@opensteer/client/host";
-import { computerAppAccessNote } from "@opensteer/client/integrations";
 import { isPluginRequest } from "@opensteer/client/plugins";
 import { PluginElicitationMessage, PluginRequestBody } from "./plugin-request-body.js";
 import { useScreenShowing } from "./screen-showing.js";
 import { useHostSelector, useHostSnapshot } from "@opensteer/client/react";
 import {
   answeredQuestion,
-  isPhoneDisplayDefinitionId,
   requestAgentProposedDetail,
   requestAgentProposedLabel,
   requestOptionDeclines,
@@ -64,18 +61,12 @@ import {
   type RequestPayload,
   type TabId,
 } from "@opensteer/core";
-import {
-  isDevicePolicyCapability,
-  type CardChoice,
-  type MachineSummary,
-  type PasswordSignInCard,
-} from "@opensteer/protocol";
+import type { CardChoice, MachineSummary, PasswordSignInCard } from "@opensteer/protocol";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
-  BackHandler,
   Keyboard,
   Pressable,
   ScrollView,
@@ -90,7 +81,6 @@ import {
   ChromeChoices,
   useChromeInspection,
 } from "../browser/chrome-sign-in-parts.js";
-import { useComputerAppApproval } from "../computers/computer-app-approval.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { HomeMenu } from "../screens/profile-home-menu.js";
 import { ConnectionSheetGate, DeploymentSheetGate } from "../screens/sheet-gate.js";
@@ -114,7 +104,6 @@ import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { TranscriptHostClientContext } from "./attachment-views.js";
 import { AnsweredQuestionView } from "./answered-question.js";
 import { requestTitle, requestTitleLine } from "./docked-requests.js";
-import { answerDeviceAccessRequest, turnOnDeviceAccess } from "@opensteer/client/computers";
 import { PausedTaskBody, UnifiedRequestBody } from "./unified-request-body.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import {
@@ -760,17 +749,12 @@ export function RequestSheetContent(props: {
   const { presentation } = request;
   const asker = useRequestAsker(props.hostClient, request);
   const insets = useSafeAreaInsets();
-  const computerApproval = useComputerAppApproval(props.hostClient);
-  const close = (): void => {
-    computerApproval.close();
-    props.onClose();
-  };
   const responder = useRequestResponse({
     canRespond: props.canRespond,
     canStartResponse: props.canStartResponse,
     gate: props.gate,
     hostClient: props.hostClient,
-    onAdmitted: close,
+    onAdmitted: props.onClose,
     surface,
   });
   const { session } = responder;
@@ -797,22 +781,6 @@ export function RequestSheetContent(props: {
     updateRequestSession(session, { sheetOpen: true });
     return () => updateRequestSession(session, { sheetOpen: false });
   }, [session]);
-
-  // Allowing a Mac app reviews what it may do first, as a step of this sheet: nothing is
-  // presented over a sheet. Back ends the review unanswered and returns to the Request.
-  if (computerApproval.content !== null)
-    return (
-      <ApprovalStep onBack={computerApproval.close} onClose={close}>
-        <View style={[styles.body, sides]}>
-          {computerApproval.title === null ? null : (
-            <View accessibilityRole="header">
-              <AppText role="title">{computerApproval.title}</AppText>
-            </View>
-          )}
-          {computerApproval.content}
-        </View>
-      </ApprovalStep>
-    );
 
   const form = presentation.kind === "form" ? presentation.fields : null;
   const formAnswers = form === null ? null : requestFormAnswers(form, session.answers);
@@ -867,7 +835,10 @@ export function RequestSheetContent(props: {
     >
       {/* The bar holds one line, which a Request's title can outgrow at any text size: the
           title is said once, whole, under it. */}
-      <SheetBar onClose={close} title={askingWhy ? "Tell the agent why" : requestSheetTitle} />
+      <SheetBar
+        onClose={props.onClose}
+        title={askingWhy ? "Tell the agent why" : requestSheetTitle}
+      />
       <View style={[styles.body, sides]}>
         {props.signInFeedback}
         {presentation.kind === "choice" && presentation.risk === "high" ? <HighRisk /> : null}
@@ -932,7 +903,6 @@ export function RequestSheetContent(props: {
           <RequestBody
             answers={answers}
             canRespond={props.canRespond}
-            computerApproval={computerApproval}
             hostClient={props.hostClient}
             machines={props.machines}
             {...(props.onOpenAiAccounts ? { onOpenAiAccounts: props.onOpenAiAccounts } : {})}
@@ -1016,44 +986,6 @@ export function RequestSheetContent(props: {
   );
 }
 
-/**
- * A step of the Request sheet: its bar, with Back to the Request, over what the step asks, which
- * says its own name whole as the Request says its title. Android's back goes back a step too,
- * never out of the sheet.
- */
-function ApprovalStep(props: {
-  readonly children: ReactNode;
-  readonly onBack: () => void;
-  readonly onClose: () => void;
-}): ReactNode {
-  const { onBack } = props;
-  const insets = useSafeAreaInsets();
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      onBack();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [onBack]);
-  return (
-    <ScrollView
-      automaticallyAdjustKeyboardInsets
-      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space[16] }]}
-      keyboardDismissMode="interactive"
-      keyboardShouldPersistTaps="handled"
-      stickyHeaderIndices={[0]}
-      style={styles.sheet}
-    >
-      <SheetBar
-        back={{ hint: "Returns to the request without answering", onPress: onBack }}
-        onClose={props.onClose}
-        title={requestSheetTitle}
-      />
-      {props.children}
-    </ScrollView>
-  );
-}
-
 function HighRisk(): ReactNode {
   return (
     <View style={styles.highRisk}>
@@ -1104,7 +1036,6 @@ function ResponseStatus(props: {
 function RequestBody(props: {
   readonly answers: ReturnType<typeof requestCardAnswers>;
   readonly canRespond: boolean;
-  readonly computerApproval: ReturnType<typeof useComputerAppApproval>;
   readonly hostClient: HostClient;
   readonly machines: readonly MachineSummary[];
   readonly onOpenAiAccounts?: () => void;
@@ -1116,6 +1047,7 @@ function RequestBody(props: {
   const { request } = surface;
   const { session } = responder;
   const origin = requestOrigin(request);
+  const hereId = useHereDeviceId(props.hostClient.getSnapshot().deploymentId ?? "");
 
   if (surface.denied !== null) {
     return (
@@ -1209,67 +1141,18 @@ function RequestBody(props: {
       ) : request.settlement?.subjectKind === "device-needs" ? (
         <View style={styles.section}>
           <UnifiedRequestBody
-            canRespond={canRespond}
+            hereId={hereId}
             machines={props.machines}
             {...(props.hostClient.getSnapshot().removedDevices
               ? { removedDevices: props.hostClient.getSnapshot().removedDevices }
               : {})}
             onDecline={() => decline("unified-decline")}
-            onTurnOnSwitch={(deviceId, capability) => {
-              if (!isDevicePolicyCapability(capability)) return;
-              void responder.attempt(`switch:${capability}`, { shareWithAi: false }, async () => {
-                await turnOnDeviceAccess(props.hostClient, deviceId, capability);
-                responder.admitted();
-              });
-            }}
             pendingId={session.pendingId}
             request={request}
             settlement={request.settlement}
           />
           <ResponseStatus failure={session.failure} reason={reason} />
         </View>
-      ) : request.kind === "computer.app.access" &&
-        request.payload.kind === "computer.app.access" ? (
-        <ComputerAppAccessBody
-          access={request.payload.access}
-          canRespond={canRespond}
-          definitionId={request.payload.definitionId}
-          failure={session.failure}
-          machines={props.machines}
-          onAllow={() => {
-            const { payload } = request;
-            if (payload.kind !== "computer.app.access") return;
-            const { access, definitionId, deviceId, setupRequestId } = payload;
-            void responder.attempt("computer-app-allow", { shareWithAi: true }, async () => {
-              if (!isPhoneDisplayDefinitionId(definitionId)) {
-                await props.computerApproval.ask(setupRequestId);
-                return;
-              }
-              await setPhoneDisplayAccess(props.hostClient, { access, definitionId, deviceId });
-              responder.admitted();
-            });
-          }}
-          onDecline={() => decline("computer-app-decline")}
-          pendingId={session.pendingId}
-          reason={reason}
-          deviceId={request.payload.deviceId}
-        />
-      ) : request.kind === "device.access" && request.payload.kind === "device.access" ? (
-        <DeviceAccessBody
-          canRespond={canRespond}
-          failure={session.failure}
-          onDecline={() => decline("device-access-decline")}
-          onTurnOn={() => {
-            const { payload } = request;
-            if (payload.kind !== "device.access") return;
-            void responder.attempt("device-access-allow", { shareWithAi: false }, async () => {
-              await answerDeviceAccessRequest(props.hostClient, request, "fulfilled");
-              responder.admitted();
-            });
-          }}
-          pendingId={session.pendingId}
-          reason={reason}
-        />
       ) : request.kind === "browser.access" && request.payload.kind === "browser.access" ? (
         <BrowserAccessBody
           canRespond={canRespond}
@@ -1509,14 +1392,12 @@ function BrowserSignInBody(props: {
       ? choices[0]
       : choices.find((choice) => choice.sourceId === session.chosenSourceId);
   const candidates = live.inspection?.candidates ?? [];
-  const supportsSkip = live.inspection?.supportsSkip === true;
   const busy = session.pendingId !== null;
   const status = signInStatus({
     allowed: session.allowed,
     availability,
     error: live.error,
     site,
-    supportsSkip,
   });
   const allow = (sourceId: BrowserSourceId): void =>
     void responder.respondSignIn({ decision: "allow", sourceId }, "browser-sign-in-allow");
@@ -1524,11 +1405,10 @@ function BrowserSignInBody(props: {
   const skip = (): void =>
     void responder.respondSignIn({ decision: "skip" }, "browser-sign-in-skip");
   const offerSkip =
-    supportsSkip &&
-    (session.allowed !== null ||
-      availability?.kind === "no-chrome" ||
-      availability?.kind === "problem" ||
-      (selected !== undefined && !selected.online));
+    session.allowed !== null ||
+    availability?.kind === "no-chrome" ||
+    availability?.kind === "problem" ||
+    (selected !== undefined && !selected.online);
   return (
     <View style={styles.section}>
       <AddressSentence
@@ -1599,7 +1479,7 @@ function BrowserSignInBody(props: {
             onPress={skip}
             tone="primary"
           />
-        ) : session.allowed === null ? (
+        ) : (
           <AnswerPill
             busy={session.pendingId === "browser-sign-in-allow"}
             disabled={busy || selected === undefined}
@@ -1609,7 +1489,7 @@ function BrowserSignInBody(props: {
             }}
             tone="primary"
           />
-        ) : null}
+        )}
       </AnswerRow>
       <AppText role="caption" tone="muted">
         Opensteer’s browser can’t use passkeys, so a site that asks for one, or ties a sign-in to
@@ -1903,87 +1783,6 @@ function CardUseBody(props: {
             tone="primary"
           />
         ) : null}
-      </AnswerRow>
-    </View>
-  );
-}
-
-/**
- * An agent asked to use an app on a computer, or the whole screen of a phone.
- */
-function ComputerAppAccessBody(props: {
-  readonly access: "read" | "read-write";
-  readonly canRespond: boolean;
-  readonly definitionId: "android-phone" | "iphone-screen" | "macos-app";
-  readonly failure: ActionLineValue | null;
-  readonly machines: readonly MachineSummary[];
-  readonly onAllow: () => void;
-  readonly onDecline: () => void;
-  readonly pendingId: string | null;
-  readonly reason: string | null;
-  readonly deviceId: string;
-}): ReactNode {
-  const note = computerAppAccessNote({
-    access: props.access,
-    definitionId: props.definitionId,
-    deviceId: props.deviceId,
-    machines: props.machines,
-  });
-  const locked = props.pendingId !== null;
-  return (
-    <View style={styles.section}>
-      <AppText role="secondary" tone="soft">
-        {note}
-      </AppText>
-      <ResponseStatus failure={props.failure} reason={props.reason} />
-      <AnswerRow>
-        <AnswerPill
-          busy={props.pendingId === "computer-app-decline"}
-          disabled={locked}
-          label={agentAskAnswers.notNow}
-          onPress={props.onDecline}
-          tone="secondary"
-        />
-        <AnswerPill
-          busy={props.pendingId === "computer-app-allow"}
-          disabled={locked}
-          label={accessCopy.always}
-          onPress={props.onAllow}
-          tone="primary"
-        />
-      </AnswerRow>
-    </View>
-  );
-}
-
-/** A permission asked for: one capability on one device, allowed here or not now; the Host's words say which. */
-function DeviceAccessBody(props: {
-  readonly canRespond: boolean;
-  readonly failure: ActionLineValue | null;
-  readonly onDecline: () => void;
-  readonly onTurnOn: () => void;
-  readonly pendingId: string | null;
-  readonly reason: string | null;
-}): ReactNode {
-  const locked = props.pendingId !== null;
-  return (
-    <View style={styles.section}>
-      <ResponseStatus failure={props.failure} reason={props.reason} />
-      <AnswerRow>
-        <AnswerPill
-          busy={props.pendingId === "device-access-decline"}
-          disabled={locked}
-          label={agentAskAnswers.notNow}
-          onPress={props.onDecline}
-          tone="secondary"
-        />
-        <AnswerPill
-          busy={props.pendingId === "device-access-allow"}
-          disabled={locked}
-          label={accessCopy.always}
-          onPress={props.onTurnOn}
-          tone="primary"
-        />
       </AnswerRow>
     </View>
   );

@@ -71,6 +71,19 @@ export function PausedTaskAction({
     <div className="unified-ask">
       {view.note ? <ActionNote>{view.note}</ActionNote> : null}
       <div className="unified-ask__actions">
+        <button
+          className="btn btn--ghost"
+          disabled={blocked}
+          onClick={() => void decline()}
+          type="button"
+        >
+          {busy === "decline" ? "Dismissing…" : view.declineLabel}
+        </button>
+        {checkAgain ? (
+          <button className="btn" disabled={blocked} onClick={() => void check()} type="button">
+            {busy === "check" ? "Checking…" : "Try again"}
+          </button>
+        ) : null}
         {signIn ? (
           <button
             className="btn btn--primary"
@@ -83,19 +96,6 @@ export function PausedTaskAction({
             {signIn.buttonLabel}
           </button>
         ) : null}
-        {checkAgain ? (
-          <button className="btn" disabled={blocked} onClick={() => void check()} type="button">
-            {busy === "check" ? "Checking…" : "Try again"}
-          </button>
-        ) : null}
-        <button
-          className="btn btn--ghost"
-          disabled={blocked}
-          onClick={() => void decline()}
-          type="button"
-        >
-          {busy === "decline" ? "Dismissing…" : view.declineLabel}
-        </button>
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}
     </div>

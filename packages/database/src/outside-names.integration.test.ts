@@ -1,17 +1,12 @@
-import { compileComputerConnection } from "./device-access-compiler.js";
+import { ComputerOperationStore } from "./computer-operation-store.js";
 import {
   ChannelDashboardSchema,
   channelProviderCatalog,
   createChannelId,
   type ChannelConversationId,
 } from "@opensteer/channel-core";
-import { createId, ThreadSchema, type RequestId } from "@opensteer/core";
-import {
-  createIntegrationId,
-  IntegrationDefinitionSchema,
-  integrationDefinitionSummary,
-  pluginDeviceFromManifest,
-} from "@opensteer/integration-core";
+import { everythingAgentGrant, createId, ThreadSchema, type RequestId } from "@opensteer/core";
+import { createIntegrationId } from "@opensteer/integration-core";
 import { AgentConnectionSchema, createBrowserSessionId } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { expect } from "vitest";
@@ -22,11 +17,6 @@ import { PluginServerStore } from "./plugin-server-store.js";
 import { publishTestPlugin } from "./plugin-publication.test-support.js";
 import { BrowserSourceStore } from "./browser-source-store.js";
 import { createBrowserProfile } from "./browser-session-store.js";
-import { computerAppAccessPresentation } from "./computer-app-setup.js";
-import { computerConnectionTargetInTransaction } from "./computer-connection-writes.js";
-import { lockDeviceAccess } from "./device-access-lock.js";
-import { integrationConnectionFromRow } from "./integration-connections.js";
-import { IntegrationPlatformStore } from "./integration-platform-store.js";
 import { NotificationStore } from "./notification-store.js";
 import { requestFromRow } from "./request-persistence.js";
 import { RequestStore } from "./request-store.js";
@@ -260,6 +250,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
         label: name,
         clientName: name,
         accessMode: "approval-required",
+        grant: everythingAgentGrant,
         resource: "https://home.example/mcp",
         expiresAt: new Date(Date.now() + 86_400_000),
       });
@@ -571,100 +562,18 @@ describeStore("a name from outside enters the Home clean", (it) => {
     expect(served).toContain("Renamed App");
   });
 
-  it("keeps the stored Mac app connection label clean (the wire caps length)", async ({
+  it("cleans Mac app approval and activity labels while keeping the bundle id", async ({
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
-    const { userId, runnerId, run, threadId, environmentId } =
+    const { runnerId, run, threadId, environmentId } =
       await storeFixture.startRunFixture("outside-mac-app");
     const deviceId = await store.requireSelfDeviceId(runnerId);
-    const definition = integrationDefinitionSummary(
-      IntegrationDefinitionSchema.parse({
-        adapter: "computer",
-        authMethods: [{ id: "computer", kind: "computer", label: "This Mac" }],
-        config: {
-          accessLabels: { read: "Observe", readWrite: "Control" },
-          accessSummaries: { read: "Observe the app", readWrite: "Control the app" },
-          kind: "gui",
-          operations: [
-            {
-              description: "Observe the app",
-              effect: "read",
-              inputSchema: { type: "object" },
-              name: "observe",
-              outputSchema: null,
-              title: "Observe",
-            },
-          ],
-          platforms: ["darwin"],
-        },
-        description: "One Mac app",
-        id: "macos-app",
-        name: "Computer use",
-        provider: "apple",
-      }),
-    );
-    const platform = new IntegrationPlatformStore(database);
-    await platform.install({
-      actorUserId: userId,
-      installation: {
-        description: definition.description,
-        id: createIntegrationId("installation"),
-        manifest: { definition },
-        name: definition.id,
-        provenance: { definitionId: definition.id, maintainedBy: "opensteer" },
-        sourceKind: "built-in",
-        status: "active",
-        title: definition.name,
-        trust: "built-in",
-        version: "fixture",
-      },
-      requestId: "outside-mac-app",
-      servers: [
-        {
-          catalog: null,
-          connectionRequirement: { definitionId: definition.id, kind: "computer" },
-          id: createIntegrationId("server"),
-          name: "default",
-          status: "active",
-          statusDetail: null,
-          transport: { definitionId: definition.id, type: "computer" },
-        },
-      ],
-    });
-    const labels: string[] = [];
+    const operations = new ComputerOperationStore(database);
     const activityLabels: (string | undefined)[] = [];
-    for (const [index, displayName] of boundedNames.entries()) {
+    for (const displayName of boundedNames) {
       const app = { bundleId: "test.app", displayName, teamId: null };
-      const row = await database.transaction().execute(async (tx) => {
-        await lockDeviceAccess(tx, [deviceId]);
-        const target = await computerConnectionTargetInTransaction(tx, {
-          app,
-          definitionId: definition.id,
-          deviceId,
-        });
-        return compileComputerConnection(tx, {
-          tools: () => [],
-          access: "read",
-          app,
-          now: new Date(),
-          ownerUserId: userId,
-          runner: { id: deviceId, name: "Mac" },
-          target,
-        });
-      });
-      labels.push(integrationConnectionFromRow(row).displayName);
-      expect(integrationConnectionFromRow(row).computer?.app).toEqual(app);
-      expect(
-        computerAppAccessPresentation({
-          access: "read",
-          app,
-          reason: "The task is waiting.",
-          runnerName: "Mac",
-          setupRequestId: "outside-mac-app",
-        }).title,
-      ).toBe(`Wants to use ${cleaned[index]} on Mac`);
-      const { toolCallId } = await platform.computerOperations.start({
+      const { toolCallId } = await operations.start({
         context: { runId: run.id, threadId, environmentId },
         operation: "observe",
         subject: {
@@ -688,7 +597,6 @@ describeStore("a name from outside enters the Home clean", (it) => {
       expect(integration?.computerApp?.bundleId).toBe(app.bundleId);
       activityLabels.push(integration?.computerApp?.app);
     }
-    expect(labels).toEqual(cleaned.map((name) => `${name} on Mac`));
     expect(activityLabels).toEqual(cleaned);
   });
 
@@ -785,51 +693,6 @@ describeStore("a name from outside enters the Home clean", (it) => {
       expected.push(cleanTitle);
     }
     expect(actual).toEqual(expected);
-  });
-  it("keeps the device manifest display name and installation title clean across installation and updates", async ({
-    storeFixture,
-  }) => {
-    const { database } = storeFixture;
-    const { userId } = await storeFixture.createRunFixture("outside-plugins");
-    const platform = new IntegrationPlatformStore(database);
-    const pluginId = createIntegrationId("installation");
-    const installationId = createIntegrationId("installation");
-    for (const [index, title] of forged.entries()) {
-      const packageName = "local-fixture";
-      const manifest = {
-        name: packageName,
-        extensions: { "com.opensteer": { device: { kind: "other", name: title } } },
-      };
-      const { installation } = await platform.install({
-        actorUserId: userId,
-        installation: {
-          description: "",
-          id: installationId,
-          manifest,
-          name: packageName,
-          pluginId,
-          provenance: {},
-          sourceKind: "plugin",
-          status: "active",
-          title,
-          trust: "administrator-approved",
-          version: null,
-        },
-        requestId: `outside-plugin-${index}`,
-        servers: [],
-      });
-      const name = cleanedForMax(index, 80);
-      expect
-        .soft({
-          installationDevice: pluginDeviceFromManifest(installation.manifest)?.name,
-          title: installation.title,
-        })
-        .toEqual({
-          installationDevice: name,
-          title: cleanedForMax(index, 160),
-        });
-      expect(installation.name).toBe(packageName);
-    }
   });
   it("keeps engine approval titles clean without changing the call ID (the wire caps length)", async ({
     storeFixture,

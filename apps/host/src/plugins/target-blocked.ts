@@ -64,6 +64,34 @@ export const outsideGrant: Blocked = {
 };
 
 /**
+ * The Home has no listing yet of the tools this agent may find. It prepares one by itself, at its
+ * own moments (`PluginListings`); an agent that looks never makes it.
+ */
+export const pluginNotListed: Blocked = {
+  code: "unavailable",
+  message: "Opensteer has not been able to read this plugin's tools for you yet.",
+  next: "Try again in a minute. If it stays like this, tell the person to check the plugin in Plugins.",
+};
+
+/**
+ * An agent can publish a plugin's version by itself, and to list its tools that version's code runs
+ * with the accounts they are for. So one an agent wrote is listed for no account that asks first.
+ */
+export const pluginListedOnceAllowed: Blocked = {
+  code: "access_denied",
+  message:
+    "This plugin or its accounts ask first, and an agent wrote this version. The tools of what asks are listed once the person allows it.",
+  next: "Tell the person to allow the plugin or an account for agents in Plugins, then look again.",
+};
+
+/** A tool that went, or is another than the agent was told of. The call was not sent. */
+export const localToolGone: Blocked = {
+  code: "not_found",
+  message: "This local tool was removed or changed.",
+  next: "Search for tools again.",
+};
+
+/**
  * Why a plugin tool cannot be called now: the one order every listing (projectTool), every call
  * (callTool) and a connected agent's own path read it in, so a listing never says one reason and
  * the call another.

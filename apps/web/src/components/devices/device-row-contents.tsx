@@ -1,6 +1,5 @@
 import {
   computerGlyph,
-  computerVersionLine,
   deviceWords,
   mainComputerWords,
   type DeviceRowTone,
@@ -34,11 +33,7 @@ type DeviceRowProps =
 
 /** The main computer can be known before its device is listed. When both are
  * present, combine the host's status and the device's capabilities in one row. */
-export function DeviceRowContents({
-  row,
-  main,
-  summary,
-}: DeviceRowProps & { readonly summary?: string | undefined }) {
+export function DeviceRowContents({ row, main }: DeviceRowProps) {
   const icon =
     main && main.symbol !== "laptop"
       ? homeIcons[main.symbol]
@@ -49,18 +44,7 @@ export function DeviceRowContents({
   const name = main ? main.name : row.title;
   // The computer the agents run on says so above its name; anywhere else its row carries a tag.
   const tag = !main && row.main ? deviceWords("devices.tag.main") : null;
-  const detail =
-    row &&
-    [computerVersionLine(row.machine), summary ? null : row.online?.uses]
-      .filter(Boolean)
-      .join(" · ");
-  const status = (
-    <span className="card__row-detail devices-row__status">
-      <span aria-hidden className={`status-dot status-dot--${toneDots[tone]}`} />
-      {main ? main.summary : (row.online?.label ?? row.detail)}
-    </span>
-  );
-  const inline = !!summary || tone === "attention" || tone === "waiting";
+  const choice = row?.choice ?? null;
   return (
     <>
       <span aria-hidden className="devices-row__glyph">
@@ -85,11 +69,12 @@ export function DeviceRowContents({
             </span>
           ) : null}
         </span>
-        {detail ? <span className="card__row-detail">{detail}</span> : null}
-        {inline ? status : null}
+        <span className="card__row-detail devices-row__status">
+          <span aria-hidden className={`status-dot status-dot--${toneDots[tone]}`} />
+          {main ? main.summary : row.status}
+        </span>
       </span>
-      {summary ? <span className="rule-summary">{summary}</span> : null}
-      {inline ? null : status}
+      {choice ? <span className="rule-summary">{choice}</span> : null}
       {!main || main.machineId ? (
         <Icon className="devices-row__chevron" name="chevron-right" />
       ) : null}

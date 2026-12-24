@@ -1,4 +1,5 @@
 import { connectionAccessModes, type ThreadAccessMode } from "@opensteer/core";
+import { taskModeNames } from "@opensteer/protocol";
 
 export interface AccessModeOption {
   description: string;
@@ -14,22 +15,22 @@ export interface AccessModeOption {
 export const accessModeOptions: readonly AccessModeOption[] = [
   {
     description: "Ask before commands and file changes.",
-    label: "Supervised",
+    label: taskModeNames["approval-required"],
     mode: "approval-required",
   },
   {
     description: "Auto-approve edits, ask before other actions.",
-    label: "Auto-accept edits",
+    label: taskModeNames["auto-accept-edits"],
     mode: "auto-accept-edits",
   },
   {
     description: "Approve routine actions; ask before anything else.",
-    label: "Auto",
+    label: taskModeNames.auto,
     mode: "auto",
   },
   {
     description: "Allow commands and edits without prompts.",
-    label: "Full access",
+    label: taskModeNames["full-access"],
     mode: "full-access",
   },
 ];

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { BrowserProfileIdSchema } from "@opensteer/core";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -29,18 +30,22 @@ it.each(["keyboard", "pointer"])(
     host.browserPreferences.showSearchSuggestions = false;
     const snapshot = host.getSnapshot();
     const session = snapshot.browserSessions.find((session) => session.profileId)!;
-    const choice = { kind: "profile", profileId: session.profileId! } as const;
+    const choice = {
+      kind: "profile",
+      profileId: BrowserProfileIdSchema.parse(session.profileId),
+    } as const;
     const iconRef = "a".repeat(64);
     let finish!: (value: { icons: { iconRef: string; favicon: string }[] }) => void;
     vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
       entries: ["alpha", "beta"].map((path) => ({
+        profileId: choice.profileId,
         url: `https://favicons.example/${path}`,
         title: path,
         typedCount: 1,
         visitCount: 1,
         lastVisitAt: new Date().toISOString(),
       })),
-      icons: [{ origin: "https://favicons.example", iconRef }],
+      icons: [{ profileId: choice.profileId, origin: "https://favicons.example", iconRef }],
     });
     vi.spyOn(host.browserHistory.ports, "icons").mockReturnValue(
       new Promise((resolve) => {
@@ -119,10 +124,11 @@ it("revalidates on focus and profile changes, dedupes start-page focus, and fetc
   client = host;
   host.browserPreferences.showSearchSuggestions = false;
   const profiles = host.getSnapshot().browserProfiles;
-  const first = profiles[0]!.id;
+  const first = BrowserProfileIdSchema.parse(profiles[0]!.id);
   const second = profiles[1]!.id;
   const get = vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
     entries: Array.from({ length: 30 }, (_, i) => ({
+      profileId: first,
       url: `https://visible${i}.example/`,
       title: "visible",
       typedCount: 1,
@@ -130,6 +136,7 @@ it("revalidates on focus and profile changes, dedupes start-page focus, and fetc
       lastVisitAt: new Date().toISOString(),
     })),
     icons: Array.from({ length: 30 }, (_, i) => ({
+      profileId: first,
       origin: `https://visible${i}.example`,
       iconRef: String(i).padStart(64, "0"),
     })),
@@ -206,9 +213,10 @@ it.each(["keyboard", "pointer", "completion"])(
     await host.load();
     host.browserPreferences.showSearchSuggestions = false;
     const snapshot = host.getSnapshot();
-    const profileId = snapshot.browserProfiles[0]!.id;
+    const profileId = BrowserProfileIdSchema.parse(snapshot.browserProfiles[0]!.id);
     const lastVisitAt = new Date().toISOString();
     const entries = ["alpha", "beta", "gamma"].map((path) => ({
+      profileId,
       url: `https://favicons.example/${path}`,
       title: path,
       typedCount: 1,
@@ -336,7 +344,7 @@ it("submits via the Go button even after the address input blurs", async () => {
   await host.load();
   host.browserPreferences.showSearchSuggestions = false;
   const snapshot = host.getSnapshot();
-  const profileId = snapshot.browserProfiles[0]!.id;
+  const profileId = BrowserProfileIdSchema.parse(snapshot.browserProfiles[0]!.id);
   const index = startPageIndex({ snapshot, places: [] });
   const choose = vi.fn();
   function Harness({ failure }: { failure?: unknown }) {
@@ -405,10 +413,11 @@ it("freezes rows when pointing at an already-active row that has no fillText", a
   await host.load();
   host.browserPreferences.showSearchSuggestions = false;
   const snapshot = host.getSnapshot();
-  const profileId = snapshot.browserProfiles[0]!.id;
+  const profileId = BrowserProfileIdSchema.parse(snapshot.browserProfiles[0]!.id);
   const lastVisitAt = new Date().toISOString();
   const initialEntries = [
     {
+      profileId,
       url: "https://freeze.example/first",
       title: "first",
       typedCount: 1,
@@ -460,6 +469,7 @@ it("freezes rows when pointing at an already-active row that has no fillText", a
   get.mockResolvedValue({
     entries: [
       {
+        profileId,
         url: "https://freeze.example/brand-new",
         title: "brand-new",
         typedCount: 10,
@@ -485,11 +495,12 @@ it.each(["ArrowRight", "End"] as const)(
     await host.load();
     host.browserPreferences.showSearchSuggestions = false;
     const snapshot = host.getSnapshot();
-    const profileId = snapshot.browserProfiles[0]!.id;
+    const profileId = BrowserProfileIdSchema.parse(snapshot.browserProfiles[0]!.id);
     const lastVisitAt = new Date().toISOString();
     vi.spyOn(host.browserHistory.ports, "get").mockResolvedValue({
       entries: [
         {
+          profileId,
           url: "https://www.example.com/docs",
           title: "Example Docs",
           typedCount: 1,

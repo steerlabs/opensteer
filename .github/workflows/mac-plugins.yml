@@ -1,0 +1,73 @@
+name: Mac plugins
+# The signed, notarized apps of the plugins a Mac runs, as the catalog serves them: give the
+# artifact to `pnpm plugins:lock --artifacts` and `pnpm catalog:snapshot --artifacts`. Nothing is
+# published here. CI builds the same apps unsigned (`mac-plugins` in ci-native-mac.json).
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-plugins
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # With every release's tag: the apps answer only an Opensteer that shipped.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Sign, notarize and staple
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ runner.temp }}/release-keys/AuthKey.p8
+          OPENSTEER_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keys="$RUNNER_TEMP/release-keys"
+          mkdir -p "$keys"
+          printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$keys/certificate.p12"
+          printf '%s' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY"
+          # As release.yml: decrypted via the environment into a keychain that lives for this step.
+          /usr/bin/openssl pkcs12 -in "$keys/certificate.p12" -nodes \
+            -passin env:CSC_KEY_PASSWORD -out "$keys/signing.pem"
+          keychain="$keys/signing.keychain-db"
+          security create-keychain -p '' "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p '' "$keychain"
+          security import "$keys/signing.pem" -k "$keychain" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k '' "$keychain" >/dev/null
+          # shellcheck disable=SC2046 # The existing search list is one keychain path per word.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p')
+          echo "::add-mask::$identity"
+          export OPENSTEER_RELEASE_SIGNING_IDENTITY="$identity" CSC_KEYCHAIN="$keychain"
+          pnpm build:mac-plugins --out "$RUNNER_TEMP/mac-plugins"
+      - name: Remove signing material
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/release-keys/signing.keychain-db"
+          trap 'rm -rf "$RUNNER_TEMP/release-keys"' EXIT
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac-plugins-${{ github.sha }}
+          path: ${{ runner.temp }}/mac-plugins/
+          if-no-files-found: error

@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createId } from "@opensteer/core";
+import { createId, type AgentGrant } from "@opensteer/core";
 import { PluginStore, type OpensteerStore, type PluginAgentStore } from "@opensteer/database";
 import type { AgentCaller } from "../mcp/agent-caller.js";
-import { PluginAuthority, pluginCaller } from "./plugin-authority.js";
+import {
+  pluginAccountLimits,
+  PluginAuthority,
+  pluginCaller,
+  type OwnCall,
+} from "./plugin-authority.js";
+import { accountAsksFirst } from "./plugin-decision.js";
 import { PluginExecutions } from "./plugin-executions.js";
 
 beforeEach(() => {
@@ -15,6 +21,58 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+test("a named server outside the first inventory page uses just its plugin's settings", async () => {
+  const owner = createId("user");
+  const pluginId = "app_notes";
+  const installationId = "other";
+  const settings = vi.fn(async () => []);
+  const inventory = vi.mocked(PluginStore.prototype.inventoryPage);
+  inventory.mockImplementation(async (_, query) => ({
+    items:
+      query.serverProviderId === installationId
+        ? [
+            {
+              id: pluginId,
+              server: true,
+              sandbox: false,
+              installations: [
+                { installationId: pluginId },
+                {
+                  installationId,
+                  accessRule: "refuse",
+                  accessPolicy: { use: true, rules: { preset: "allow" } },
+                },
+              ],
+            } as never,
+          ]
+        : [],
+    nextCursor: null,
+  }));
+  const authority = new PluginAuthority({
+    store: {} as OpensteerStore,
+    settings: { settings } as unknown as PluginAgentStore,
+    owner: async () => owner,
+  });
+  const input = { caller: "personal", mode: "automatic", operation: "background" } as const;
+  expect(await authority.authorize({ ...input, plugin: "app_server_other" })).toMatchObject({
+    allowed: false,
+  });
+  expect(settings).toHaveBeenCalledExactlyOnceWith(owner, pluginId);
+  expect(inventory).toHaveBeenCalledExactlyOnceWith(
+    owner,
+    expect.objectContaining({ serverProviderId: installationId }),
+  );
+  expect(await authority.authorize({ ...input, plugin: "app_server_missing" })).toMatchObject({
+    allowed: false,
+  });
+  expect(settings).toHaveBeenCalledTimes(1);
+  await authority.authorize({ ...input, plugin: pluginId });
+  expect(settings).toHaveBeenLastCalledWith(owner, pluginId);
+  await authority.authorize({ ...input, operation: "search" });
+  expect(settings).toHaveBeenLastCalledWith(owner, undefined);
+  expect(inventory).toHaveBeenLastCalledWith(owner, { limit: expect.any(Number) });
 });
 
 test.each(["page", "webhook"])(
@@ -121,6 +179,80 @@ test("the engine must account for every link in a single dispatch, in either ord
     allowed: false,
     reason: "plugin-ask",
   });
+});
+
+test("a sandbox's own call that nobody watches keeps to the plugin's tools and accounts", async () => {
+  const owner = createId("user");
+  vi.spyOn(PluginStore.prototype, "get").mockResolvedValue({
+    version: { sandbox: { deploymentId: "v1" } },
+  } as never);
+  const authority = new PluginAuthority({
+    store: {} as OpensteerStore,
+    settings: {
+      settings: async () => [
+        {
+          pluginId: "app_test",
+          access: "all",
+          decision: "allow",
+          tools: { kind: "selected", names: ["list", "send"] },
+          askUnlisted: false,
+          linkedAccounts: ["acc_ask", "acc_open", "acc_off"],
+          accountRules: [
+            { accountId: "acc_ask", decision: "ask", tools: { kind: "all" } },
+            { accountId: "acc_off", decision: "refuse", tools: { kind: "all" } },
+          ],
+        },
+      ],
+    } as unknown as PluginAgentStore,
+    owner: async () => owner,
+  });
+  const dispatch = async (own: OwnCall, write: boolean, tool: string, userAccounts: string[]) => {
+    authority.pinOwnerCall("owner:call", owner, "app_test", "v1", undefined, own);
+    const { allowed } = await authority.authorize({
+      caller: "personal",
+      mode: "automatic",
+      operation: "call",
+      plugin: "app_test",
+      version: "v1",
+      execution: "owner:call",
+      tool,
+      write,
+      userAccounts,
+    });
+    return allowed;
+  };
+  const call = (unattended: boolean, tool: string, ...userAccounts: string[]) =>
+    dispatch({ unattended, readOnly: false }, true, tool, userAccounts);
+  expect(await call(true, "send", "acc_open")).toBe(true);
+  expect(await call(true, "erase", "acc_open")).toBe(false);
+  expect(await call(true, "erase")).toBe(false);
+  expect(await call(true, "send", "acc_ask")).toBe(false);
+  expect(await call(true, "send", "acc_off")).toBe(false);
+  // The person's own call, and whatever it calls in turn, is theirs.
+  expect(await call(false, "erase", "acc_off")).toBe(true);
+  expect(authority.ownCall({ executionId: "owner:call" }).unattended).toBe(false);
+  await call(true, "send");
+  expect(authority.ownCall({ executionId: "owner:call" }).unattended).toBe(true);
+  // A webhook and a workflow name no execution, and a schedule names its own.
+  const background = { unattended: true, readOnly: false };
+  expect(authority.ownCall({})).toEqual(background);
+  expect(authority.ownCall({ executionId: "pex_scheduled" })).toEqual(background);
+
+  // A surface that reads by itself has the same limits, and nothing it dispatches writes.
+  const surface = { unattended: true, readOnly: true };
+  expect(await dispatch(surface, false, "list", ["acc_open"])).toBe(true);
+  expect(await dispatch(surface, false, "erase", [])).toBe(false);
+  expect(await dispatch(surface, false, "list", ["acc_ask"])).toBe(false);
+  expect(await dispatch(surface, false, "list", ["acc_off"])).toBe(false);
+  expect(await dispatch(surface, true, "send", ["acc_open"])).toBe(false);
+  expect(authority.ownCall({ executionId: "owner:call" })).toEqual(surface);
+  // Once answered it is over, so code that still runs reaches nothing under it.
+  expect(authority.ownerCallLive("owner:call")).toBe(true);
+  authority.endOwnerCall("owner:call");
+  expect(authority.ownerCallLive("owner:call")).toBe(false);
+  expect(() => authority.ownCall({ executionId: "owner:call" })).toThrow(
+    expect.objectContaining({ code: "not_found" }),
+  );
 });
 
 test("retires completed occurrences while retaining a handed-off execution", async () => {
@@ -254,4 +386,89 @@ test("a plugin execution resumes only under the lineage and grant revision that 
   const lowerMode = await executions.resume(lineaged("mcn_first", 1, "approval-required"), row.id);
   expect(lowerMode).toMatchObject({ status: "completed" });
   expect(lowerMode).not.toHaveProperty("result");
+});
+
+test("lists a catalog plugin for the accounts that ask first, and an agent's version without them", () => {
+  const row = (author: "catalog" | "agent") =>
+    ({
+      pluginId: "app_mail",
+      author,
+      decision: "allow",
+      tools: { kind: "all" },
+      askUnlisted: false,
+      accountRules: [
+        { accountId: "acc_personal", decision: "ask", tools: { kind: "all" } },
+        { accountId: "acc_shared", decision: "refuse", tools: { kind: "all" } },
+      ],
+      linkedAccounts: ["acc_work", "acc_personal", "acc_shared"],
+    }) as unknown as Awaited<ReturnType<PluginAgentStore["settings"]>>[number];
+  const work = { accountId: "acc_work", access: "read-write" };
+  const personal = { accountId: "acc_personal", access: "read-write" };
+  expect(pluginAccountLimits([row("catalog")])).toMatchObject({
+    accountAccess: { app_mail: [work] },
+    askAccounts: { app_mail: [personal] },
+    listedAccounts: { app_mail: [work, personal] },
+  });
+  // An agent can publish or activate its own version without a word to the person, and the accounts
+  // stay linked: what lists it may not read one of them before they said yes to it.
+  const written = pluginAccountLimits([row("agent")]);
+  expect(written).toMatchObject({
+    accountAccess: { app_mail: [work] },
+    askAccounts: { app_mail: [personal] },
+  });
+  expect(written).not.toHaveProperty("listedAccounts");
+
+  const given = (accountId: string): AgentGrant => ({
+    scope: "selected",
+    tasks: false,
+    resources: [
+      {
+        kind: "plugin",
+        target: { kind: "installed", pluginId: "app_mail" },
+        access: "read-write",
+        accounts: [{ accountId, access: "read" }],
+      },
+    ],
+  });
+  expect(pluginAccountLimits([row("catalog")], given("acc_personal")).listedAccounts).toEqual({
+    app_mail: [{ accountId: "acc_personal", access: "read" }],
+  });
+  // Nothing it was given asks: it is listed as ever.
+  expect(pluginAccountLimits([row("catalog")], given("acc_work"))).not.toHaveProperty(
+    "listedAccounts",
+  );
+});
+
+test("a tool asks first where only accounts that do could serve it", () => {
+  const router = (...accounts: string[]) => ({
+    type: "object",
+    anyOf: accounts.map((id) => ({
+      type: "object",
+      properties: { accountId: { type: "string", const: id }, input: { type: "object" } },
+      required: ["accountId", "input"],
+    })),
+  });
+  const asks = (
+    inputSchema: unknown,
+    allowed: readonly string[],
+    ask: readonly string[],
+    readOnly = false,
+  ) => {
+    const rows = (ids: readonly string[]) =>
+      ids.map((accountId) => ({ accountId, access: "read-write" as const }));
+    return accountAsksFirst(
+      { accountAccess: { app_mail: rows(allowed) }, askAccounts: { app_mail: rows(ask) } },
+      "app_mail",
+      { name: "send", readOnly, inputSchema },
+    );
+  };
+  expect(asks(router("work"), [], ["work"])).toBe(true);
+  expect(asks(router("work", "personal"), [], ["work", "personal"])).toBe(true);
+  expect(asks(router("work", "personal"), ["work"], ["personal"])).toBe(false);
+  // Another account of the plugin has this tool, not the one that may be used.
+  expect(asks(router("personal"), ["work"], ["personal"])).toBe(true);
+  // One that takes no account by name runs with what it may use, or asks for the only one there is.
+  expect(asks({ type: "object" }, [], ["work"])).toBe(true);
+  expect(asks({ type: "object" }, [], ["work", "personal"])).toBe(false);
+  expect(asks({ type: "object" }, ["work"], ["personal"])).toBe(false);
 });

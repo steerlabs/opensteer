@@ -21,6 +21,8 @@ export interface MainComputerSealPorts {
   readonly settle: () => Promise<void>;
   /** Stops work-starting loops (such as active watches) right after the seal mark commits. */
   readonly stopWork?: () => Promise<void> | void;
+  /** Ends the plugin app sessions left open, once no work uses them, so the archive has none. */
+  readonly endAppSessions?: () => Promise<void>;
   /** Restarts the work-starting loops: what waited goes on. */
   readonly wakeWork: () => void;
   readonly graceMs?: number;
@@ -57,8 +59,9 @@ function busy(work: HomeWorkInFlight, commandsRunning: number): boolean {
  * The cooperative pause before a move. Each step is durable before the next: the seal mark closes
  * admission (every work starter reads it, so the loops start nothing more); running Runs get a
  * short bounded time to end on their own, then are stopped as the person's Stop does; what still
- * cannot be proven stopped settles as unknown; and the Home confirms nothing is in flight. Sealing
- * again for the same transfer resumes the same steps. Unsealing reverses only the mark.
+ * cannot be proven stopped settles as unknown; the Home confirms nothing is in flight; and the
+ * plugin apps still open are closed. Sealing again for the same transfer resumes the same steps.
+ * Unsealing reverses only the mark.
  */
 export class MainComputerSeal {
   readonly #ports: MainComputerSealPorts;
@@ -90,6 +93,7 @@ export class MainComputerSeal {
     }
     signal?.throwIfAborted();
     if (await this.hasWork()) throw new SealStillInFlight();
+    await this.#ports.endAppSessions?.();
   }
 
   async hasWork(): Promise<boolean> {

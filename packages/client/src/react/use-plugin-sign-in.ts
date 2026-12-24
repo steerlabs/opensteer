@@ -16,28 +16,25 @@ export function usePluginSignIn(input: {
   readonly client: PluginSignInClient;
   readonly surface: PluginSignInSurface;
   readonly target: PluginRequirementTarget;
-  readonly providerName: string;
   /** Whether the service has a sign-in to make ready at all. */
   readonly enabled?: boolean;
 }): { readonly flow: PluginSignInFlow; readonly state: PluginSignInState } {
-  const { client, surface, target, providerName, enabled = true } = input;
+  const { client, surface, target, enabled = true } = input;
   const getScope = useCallback(
     () => clientScopeKey(client.connection.getSnapshot().scope),
     [client],
   );
   const scope = useSyncExternalStore(client.connection.subscribe, getScope, getScope);
   const key = `${target.pluginId}\n${target.requirement}\n${target.scope}`;
-  const [flow, setFlow] = useState(
-    () => new PluginSignInFlow({ client, surface, target, providerName }),
-  );
+  const [flow, setFlow] = useState(() => new PluginSignInFlow({ client, surface, target }));
   useEffect(() => {
-    const next = new PluginSignInFlow({ client, surface, target, providerName });
+    const next = new PluginSignInFlow({ client, surface, target });
     setFlow(next);
     if (enabled) void next.prepare();
     return () => next.close();
     // The target's identity is its key; a new object for the same target is the same sign-in.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, surface, key, providerName, scope, enabled]);
+  }, [client, surface, key, scope, enabled]);
   const state = useSyncExternalStore(
     (listener) => flow.subscribe(listener),
     () => flow.getState(),

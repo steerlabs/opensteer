@@ -20,10 +20,7 @@ import {
   OpensteerStore,
   personalComputerGrant,
 } from "@opensteer/database";
-import {
-  ContinuationService,
-  type IntegrationInventorySource,
-} from "../agents/continuation-service.js";
+import { ContinuationService } from "../agents/continuation-service.js";
 import { ChannelService } from "../channels/channel-service.js";
 import type { MessagingRelayHub } from "../channels/messaging-relay-hub.js";
 import {
@@ -350,7 +347,6 @@ it("runs no PostgreSQL queries from idle queue and execution owners for five min
   });
   const continuations = new ContinuationService({
     commands: { enqueueThreadInput: vi.fn() },
-    integrations: {} as IntegrationInventorySource,
     onError,
     requests: store.requests,
   });

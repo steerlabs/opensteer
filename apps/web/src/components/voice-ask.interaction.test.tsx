@@ -124,12 +124,14 @@ it("shows the same access question on a voice call and removes it when answered 
       });
       return "/automations";
     },
-    { mock: { accessRulesAvailable: true } },
+    { mock: { accessAsks: "seeded" } },
   );
   await settle();
   const card = () => document.querySelector(".access-request");
   await vi.waitFor(() =>
-    expect(card()?.textContent).toContain("Let this task use Keynote on MacBook Air?"),
+    expect(card()?.textContent).toContain(
+      "Let this task use “Keynote” (com.example.keynote, no team ID) on “Alex's MacBook Pro”?",
+    ),
   );
   expect(card()?.textContent).toContain("Always allow");
   const ask = client

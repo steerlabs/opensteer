@@ -1,4 +1,6 @@
 import {
+  agentGrantAccess,
+  agentGrantToolFamilies,
   createId,
   type AgentGrant,
   type AgentGrantTarget,
@@ -9,6 +11,7 @@ import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
+import { grantedContent, ungrantedPlaceText } from "./agent-grant-targets.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
 import { environmentAgentsOff } from "./device-store.js";
 import {
@@ -19,10 +22,10 @@ import {
   intersectHeldGrants,
   assertPluginDelegation,
   deviceSwitchAdmits,
-  grantedDeviceApprovals,
   liveAgentConnection,
   reachesTarget,
 } from "./resource-access.js";
+import { lentDeviceThings, shownDeviceThings } from "./device-things.js";
 import { seedDevice, seedDeviceApproval } from "./device-approvals.test-support.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
 
@@ -121,18 +124,15 @@ describeStore("an execution resolves to a known owner, an agent connection, or n
     const { database } = storeFixture;
     const deviceId = createId("device");
     await seedDevice(database, { id: deviceId, ownerUserId: f.userId, name: "Studio Mac" });
-    const approvalId = `con_${crypto.randomUUID()}`;
-    await seedDeviceApproval(database, {
-      id: approvalId,
+    const approvalId = await seedDeviceApproval(database, {
+      id: crypto.randomUUID(),
       ownerUserId: f.userId,
       deviceId,
       name: "Notes",
       app: { bundleId: "com.apple.notes", displayName: "Notes" },
     });
     const lent = async () =>
-      (await grantedDeviceApprovals(database, f.userId, { scope: "everything" })).map(
-        ({ id }) => id,
-      );
+      (await lentDeviceThings(database, f.userId, { scope: "everything" })).map(({ id }) => id);
     expect(await lent()).toContain(approvalId);
     // The device now belongs to another person: nothing on it is the person's to lend.
     const other = createId("user");
@@ -284,16 +284,15 @@ describeStore("a grant's covering resources", (it) => {
       name: string = kind,
     ): Promise<string> => {
       const id = `con_${crypto.randomUUID()}`;
-      await seedDeviceApproval(database, {
+      return seedDeviceApproval(database, {
         id,
         ownerUserId: f.userId,
         deviceId,
         name,
         ...(kind === "app"
           ? { app: { bundleId: `com.example.${name}`, displayName: name } }
-          : { definitionId: kind === "screen" ? "iphone-screen" : "apple-calendar" }),
+          : { definitionId: kind === "screen" ? "iphone-screen" : "photos" }),
       });
-      return id;
     };
     const connections = new AgentConnectionStore(database);
     const connect = async (
@@ -335,14 +334,15 @@ describeStore("a grant's covering resources", (it) => {
     };
   }
 
-  it("carries files, named server tools and account tools through standing, legacy edits and delegation", async ({
+  it("carries files, named server tools and account tools through standing, edits and delegation", async ({
     storeFixture,
   }) => {
-    const { f, database, otherMac, connections, held, admit } = await coveringFixture(storeFixture);
+    const { f, database, mac, otherMac, connections, held, admit } =
+      await coveringFixture(storeFixture);
     const server = await seedLocalServer(database, f.runnerId, f.userId);
     const target = { kind: "installed", pluginId: server.pluginId } as const;
     const account = { accountId: "acc_work", access: "read" } as const;
-    const row = { kind: "plugin", target, access: "read", accounts: [account] } as const;
+    const row = { kind: "plugin", target, access: "read" } as const;
     const selected = {
       ...row,
       tools: ["list", "post"],
@@ -369,6 +369,7 @@ describeStore("a grant's covering resources", (it) => {
       {
         pluginId: server.pluginId,
         transportId: server.serverId,
+        deviceId: mac,
         access: "read",
         tools: selected.tools,
       },
@@ -382,27 +383,24 @@ describeStore("a grant's covering resources", (it) => {
       expect(() =>
         assertPluginDelegation(execution, { ...grant, resources: [resource] }, "auto"),
       ).toThrow();
-    const legacy = {
+    // A replacement grant without files or tool lists takes files away and chooses all tools.
+    const replacement = {
       scope: "selected" as const,
       tasks: true,
       resources: [{ ...row, accounts: [account] }],
     };
     const edit = await connections.update(f.userId, {
       connectionId: created.id,
-      grant: legacy,
+      grant: replacement,
       expectedRevision: 1,
     });
-    expect(edit.connection.grant).toEqual({ ...grant, tasks: true });
-    const update = (grant: AgentGrant) =>
-      connections.update(f.userId, {
-        connectionId: created.id,
-        grant,
-        expectedRevision: edit.connection.grantRevision!,
-      });
-    await expect(
-      update({ ...legacy, resources: [{ kind: "plugin", target, access: "read-write" }] }),
-    ).rejects.toThrow(/Update Opensteer/);
-    await update({ ...grant, files: [], resources: [{ ...selected, tools: ["list"] }] });
+    expect(edit.connection.grant).toEqual(replacement);
+    expect(edit.narrowed).toBe(true);
+    await connections.update(f.userId, {
+      connectionId: created.id,
+      grant: { ...grant, files: [], resources: [{ ...selected, tools: ["list"] }] },
+      expectedRevision: edit.connection.grantRevision!,
+    });
     const child = intersectHeldGrants(parent, await held(created.id));
     expect(child).not.toHaveProperty("files");
     expect(coveredPluginServers(child)[0]?.tools).toEqual(["list"]);
@@ -420,7 +418,7 @@ describeStore("a grant's covering resources", (it) => {
     const engine = await profile("engine-sign-in");
     const archived = await profile("person", true);
     const app = await approval(mac, "app", "notes");
-    const data = await approval(mac, "data");
+
     const elsewhere = await approval(otherMac, "app", "mail");
     const server = await seedLocalServer(database, f.runnerId, f.userId);
     // The fixture's computer is the one that hosts the Home.
@@ -445,15 +443,15 @@ describeStore("a grant's covering resources", (it) => {
         { kind: "device-apps", deviceId: mac },
         { kind: "guest-browser", deviceId: mac },
         { kind: "browser-profile", profileId: homed },
-        {
-          kind: "plugin",
-          access: "read-write",
-          target: { kind: "device-account", integrationConnectionId: data.toLowerCase() },
-        },
       ]),
     );
     expect(coveredPluginServers(grant)).toEqual([
-      { pluginId: server.pluginId, transportId: server.serverId, access: "read-write" },
+      {
+        pluginId: server.pluginId,
+        transportId: server.serverId,
+        deviceId: mac,
+        access: "read-write",
+      },
     ]);
     const named = JSON.stringify(grant);
     // Never the AI engine's sign-in profile, an archived one, or anything on another device.
@@ -468,10 +466,15 @@ describeStore("a grant's covering resources", (it) => {
     ).toBeNull();
     const mailOnMac = (approvalId: string, deviceId = mac) =>
       ({
-        kind: "computer-app",
-        approvalId,
+        kind: "device-thing",
         deviceId,
-        app: { kind: "mac-app", bundleId: "com.example.notes", teamId: null },
+        thing:
+          approvalId === app ? "app:macos:com.example.notes" : "app:macos:com.example.elsewhere",
+        app: {
+          displayName: "Notes",
+          bundleId: approvalId === app ? "com.example.notes" : "com.example.elsewhere",
+          teamId: null,
+        },
       }) as const;
     expect(authorizeTarget(execution, mailOnMac(app))).toBe("read-write");
     expect(authorizeTarget(execution, mailOnMac(elsewhere, otherMac))).toBeNull();
@@ -494,8 +497,8 @@ describeStore("a grant's covering resources", (it) => {
       });
 
     const lent = async () =>
-      (await grantedDeviceApprovals(database, f.userId, await held(id))).map(({ id }) => id);
-    expect((await lent()).sort()).toEqual([app, data].sort());
+      (await lentDeviceThings(database, f.userId, await held(id))).map(({ id }) => id);
+    expect(await lent()).toEqual([app]);
     expect(await reachesTarget(database, execution, mailOnMac(app))).toBe(true);
     expect(await reachesTarget(database, execution, mailOnMac(elsewhere, otherMac))).toBe(false);
 
@@ -507,9 +510,10 @@ describeStore("a grant's covering resources", (it) => {
     expect((await admit(id)).agentConnection!.grantRevision).toBe(revision);
     // A blocked approval is the person's last word on that app: covered or not, it lends nothing.
     await database
-      .updateTable("integrationConnections")
-      .set({ computerRule: "refuse" as const, status: "paused" })
-      .where("id", "=", later as never)
+      .updateTable("deviceRules")
+      .set({ rule: "refuse" })
+      .where("deviceId", "=", mac as never)
+      .where("thing", "=", "app:macos:com.example.maps")
       .execute();
     expect(await lent()).not.toContain(later);
     // An app never approved there is no approval row: nothing to lend, whatever the grant covers.
@@ -572,7 +576,7 @@ describeStore("a grant's covering resources", (it) => {
       await coveringFixture(storeFixture);
     const homed = await profile("person");
     const app = await approval(mac, "app", "notes");
-    const data = await approval(mac, "data");
+
     const screen = await approval(phone, "screen");
     const phoneData = await approval(phone, "data", "photos");
     await seedLocalServer(database, f.runnerId, f.userId);
@@ -584,7 +588,7 @@ describeStore("a grant's covering resources", (it) => {
       resources: [{ kind: "device-apps", deviceId: mac }],
     });
     expect(
-      (await grantedDeviceApprovals(database, f.userId, await held(apps))).map(({ id }) => id),
+      (await lentDeviceThings(database, f.userId, await held(apps))).map(({ id }) => id),
     ).toEqual([app]);
     const appsExecution = await admit(apps);
     expect(authorizeTarget(appsExecution, { kind: "guest-browser", deviceId: mac })).toBeNull();
@@ -598,16 +602,60 @@ describeStore("a grant's covering resources", (it) => {
     expect(authorizeTarget(guestExecution, { kind: "guest-browser", deviceId: mac })).toBe(
       "read-write",
     );
-    expect(await grantedDeviceApprovals(database, f.userId, await held(guest))).toEqual([]);
+    expect(await lentDeviceThings(database, f.userId, await held(guest))).toEqual([]);
 
     const wholePhone = await connect([{ kind: "device", deviceId: phone }]);
     const phoneGrant = await held(wholePhone);
+    expect(agentGrantToolFamilies(phoneGrant)).toEqual(new Set(["computer", "plugins"]));
     // A phone has no apps to cover and no Guest browser: its screen and its data, by name.
     expect(JSON.stringify(phoneGrant)).not.toMatch(/device-apps|guest-browser/u);
     expect(
-      (await grantedDeviceApprovals(database, f.userId, phoneGrant)).map(({ id }) => id).sort(),
+      (await lentDeviceThings(database, f.userId, phoneGrant)).map(({ id }) => id).sort(),
     ).toEqual([screen, phoneData].sort());
-    expect(JSON.stringify(phoneGrant)).not.toContain(data);
+
+    const photos = { kind: "device-thing", deviceId: phone, thing: "photos" } as const;
+    const limited = await held(
+      await connect([
+        { kind: "device", deviceId: phone },
+        { ...photos, access: "read" },
+      ]),
+    );
+    expect(agentGrantAccess(limited, photos)).toBe("read");
+    expect(agentGrantToolFamilies(limited)).toEqual(new Set(["computer", "plugins"]));
+
+    await database
+      .updateTable("devices")
+      .set({ platform: "android" })
+      .where("id", "=", phone)
+      .execute();
+    expect(agentGrantToolFamilies(await held(wholePhone))).toEqual(new Set(["computer"]));
+  });
+
+  it("judges mentioned apps by the device's current rules and the full identity in the grant", async ({
+    storeFixture,
+  }) => {
+    const { f, database, otherMac, approval, connect, held } = await coveringFixture(storeFixture);
+    await sql`update devices set access_policy = access_policy || '{"rules":{"preset":"allow","kept":{"browser":true,"runTasks":true,"forwarding":false}}}'::jsonb where id=${otherMac}`.execute(
+      database,
+    );
+    const app = { bundleId: "com.example.notes", displayName: "Notes", teamId: null };
+    const notes = { type: "computer-app", machineId: otherMac, name: "Notes", app } as const;
+    const outside = { ...notes, machineId: createId("device") };
+    const changed = { ...notes, app: { ...app, teamId: "ABCDEFGHIJ" } };
+    const hidden = { type: "text", text: ungrantedPlaceText };
+    const grant = await held(await connect([{ kind: "device-apps", deviceId: otherMac }]));
+    const read = () => grantedContent(database, f.userId, grant, [notes, outside, changed]);
+    const before = await read();
+    expect([notes, outside].map(before)).toEqual([notes, hidden]);
+    await approval(otherMac, "app", "notes");
+    const pinned = await read();
+    expect([notes, changed].map(pinned)).toEqual([notes, hidden]);
+    await database
+      .updateTable("deviceRules")
+      .set({ rule: "refuse" })
+      .where("deviceId", "=", otherMac)
+      .execute();
+    expect((await read())(notes)).toEqual(hidden);
   });
 
   it("a device agents may not use admits nothing there, though the grant still names it", async ({
@@ -615,7 +663,7 @@ describeStore("a grant's covering resources", (it) => {
   }) => {
     const { f, database, mac, approval, connect, held, admit } =
       await coveringFixture(storeFixture);
-    const calendar = await approval(mac, "data", "calendar");
+    const calendar = await approval(mac, "app", "calendar");
     const id = await connect([{ kind: "device", deviceId: mac }]);
     await database
       .updateTable("devices")
@@ -676,7 +724,11 @@ describeStore("a grant's covering resources", (it) => {
     expect(await held(id)).toEqual(heldWhileOn);
     expect(authorizeTarget(await admit(id), { kind: "shell", deviceId: mac })).toBe("read-write");
     expect(
-      (await grantedDeviceApprovals(database, f.userId, await held(id))).map(({ id }) => id),
+      (await lentDeviceThings(database, f.userId, await held(id))).map(({ id }) => id),
+    ).not.toContain(calendar);
+    // Discovery keeps the saved grant visible while the switch blocks calls above.
+    expect(
+      (await shownDeviceThings(database, f.userId, await held(id))).map(({ id }) => id),
     ).toContain(calendar);
   });
 
@@ -688,7 +740,7 @@ describeStore("a grant's covering resources", (it) => {
     const app = await approval(otherMac, "app", "mail");
     const id = await connect([{ kind: "device", deviceId: otherMac }]);
     expect(
-      (await grantedDeviceApprovals(database, f.userId, await held(id))).map(({ id }) => id),
+      (await lentDeviceThings(database, f.userId, await held(id))).map(({ id }) => id),
     ).toEqual([app]);
 
     await database
@@ -698,7 +750,7 @@ describeStore("a grant's covering resources", (it) => {
       .execute();
     // Its stored resource stays as the person left it; the Home holds nothing of it.
     expect(await held(id)).toEqual({ scope: "selected", tasks: false, resources: [] });
-    expect(await grantedDeviceApprovals(database, f.userId, await held(id))).toEqual([]);
+    expect(await lentDeviceThings(database, f.userId, await held(id))).toEqual([]);
     expect(authorizeTarget(await admit(id), { kind: "shell", deviceId: otherMac })).toBeNull();
     const stored = (await connections.list(f.userId)).find((row) => row.id === id)!;
     expect(stored.grant).toEqual({
@@ -710,7 +762,7 @@ describeStore("a grant's covering resources", (it) => {
     const replacement = createId("device");
     await seedDevice(database, { id: replacement, ownerUserId: f.userId, name: "Other Mac" });
     await approval(replacement, "app", "mail");
-    expect(await grantedDeviceApprovals(database, f.userId, await held(id))).toEqual([]);
+    expect(await lentDeviceThings(database, f.userId, await held(id))).toEqual([]);
 
     // The person may still change the rest of that grant without dropping it; it cannot be given
     // again.

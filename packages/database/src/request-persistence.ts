@@ -152,8 +152,7 @@ export function refreshRequestState(
         );
     }
     await refreshRequestAttention(tx, mutation, requestId);
-    if (row.kind === "browser.password-sign-in" || row.kind === "computer.app.access")
-      mutation.react({ type: "deadlinesChanged" });
+    if (row.kind === "browser.password-sign-in") mutation.react({ type: "deadlinesChanged" });
     return request;
   });
 }

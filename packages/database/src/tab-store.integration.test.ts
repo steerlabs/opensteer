@@ -1984,24 +1984,29 @@ integration("workspace tabs", () => {
     expect(await store.pageTabProfiles(createId("user"), [streamed])).toEqual(new Map());
 
     // A connected agent reads the page only when its grant names the profile the tab is in.
-    const part = { type: "browser-page", sessionId: noBrowserSessionId, tabId: streamed };
+    const part = BrowserPageContentPartSchema.parse({
+      type: "browser-page",
+      sessionId: noBrowserSessionId,
+      tabId: streamed,
+      title: "Cart",
+      url: page.url,
+    });
     const grant = (granted: BrowserProfileId): AgentGrant => ({
       scope: "selected",
       tasks: true,
       resources: [{ kind: "browser-profile", profileId: granted }],
     });
-    expect(await grantedContent(database, grant(profileId), [part])).toEqual([part]);
-    expect(await grantedContent(database, grant(createId("browserProfile")), [part])).toEqual([
-      { type: "text", text: ungrantedPlaceText },
-    ]);
+    const read = async (granted: BrowserProfileId) =>
+      (await grantedContent(database, ownerId, grant(granted), [part]))(part);
+    const hidden = { type: "text", text: ungrantedPlaceText };
+    expect(await read(profileId)).toEqual(part);
+    expect(await read(createId("browserProfile"))).toEqual(hidden);
     await database
       .updateTable("browserProfiles")
       .set({ archivedAt: new Date() })
       .where("id", "=", profileId)
       .execute();
     expect(await store.pageTabProfiles(ownerId, [streamed])).toEqual(new Map());
-    expect(await grantedContent(database, grant(profileId), [part])).toEqual([
-      { type: "text", text: ungrantedPlaceText },
-    ]);
+    expect(await read(profileId)).toEqual(hidden);
   });
 });

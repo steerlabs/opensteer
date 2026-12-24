@@ -907,7 +907,7 @@ async function homeStop(): Promise<void> {
       runnerId: home.manifest.runnerId,
     }),
     deviceHomes: async () => [],
-    selected: () => ({ deploymentId: home.manifest.deploymentId, devicesAvailable: true }),
+    selected: () => ({ deploymentId: home.manifest.deploymentId }),
     host: () => home.host,
     local: () => ({
       apps: [],

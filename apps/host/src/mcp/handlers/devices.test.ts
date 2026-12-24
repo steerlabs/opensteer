@@ -4,6 +4,7 @@ import { DeviceAccessRefusal } from "../../administration/device-access.js";
 import { ComputerReplService } from "../../computer-use/computer-repl/computer-repl-service.js";
 import type { DeviceNeedAnswer } from "../../devices/device-need-ask.js";
 import type { AgentCaller } from "../agent-caller.js";
+import { macAppTarget } from "../device-things.test-support.js";
 import { DeviceToolHandlers } from "./devices.js";
 
 /** A Run's caller as the MCP authenticator resolves it: with its lineage's connection, if any. */
@@ -70,10 +71,8 @@ it("refuses a missing app on computer_use before looking up the target", async (
       tasks: false,
       resources: [
         {
-          kind: "computer-app" as const,
-          deviceId,
-          approvalId: "con_test",
-          app: { kind: "mac-app" as const, bundleId: "com.apple.Notes", teamId: null },
+          ...macAppTarget(deviceId, "com.apple.Notes", "Notes"),
+          access: "read-write" as const,
         },
       ],
     },

@@ -107,7 +107,7 @@ export class AppIconOwner {
     const cached = this.#icons.get(key);
     if (cached && cached.retryAt > Date.now()) return cached.read;
     const entry = { machineId, retryAt: Infinity, read: Promise.resolve<string | null>(null) };
-    entry.read = this.#hostClient.rpc["integration.computer.apps.installed"]({
+    entry.read = this.#hostClient.rpc["computer.apps.installed"]({
       icons: true,
       limit: 20,
       offset: 0,

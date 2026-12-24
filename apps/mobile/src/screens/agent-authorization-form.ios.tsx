@@ -12,20 +12,19 @@ import {
   VStack,
 } from "@expo/ui/swift-ui";
 import {
-  accessibilityAddTraits,
   accessibilityLabel,
   autocorrectionDisabled,
   contentShape,
   disabled,
   font,
   foregroundStyle,
-  frame,
   lineLimit,
   shapes,
   dynamicTypeSize,
   keyboardType,
   monospacedDigit,
   textContentType,
+  tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { useEffect, type ReactNode } from "react";
 import { color, displayDynamicTypeLimit } from "../theme.js";
@@ -39,18 +38,20 @@ import { ExternalAgentMark } from "./external-agent-mark.js";
 import { NativeSettingsSections } from "./native-settings-page.ios.js";
 import { ErrorText, Footer, Lines } from "./settings-form-primitives.ios.js";
 import { SettingsPageLayout } from "./settings-page-layout.js";
+import { useStackedLayout } from "../ui/stacked-layout.js";
 
 const secondary = foregroundStyle({ type: "hierarchical", style: "secondary" });
 
 export function AgentAuthorizationForm(props: AgentAuthorizationFormProps): ReactNode {
   return (
-    <SettingsPageLayout>
+    <SettingsPageLayout modal>
       <Body {...props} />
     </SettingsPageLayout>
   );
 }
 
 function Body(props: AgentAuthorizationFormProps): ReactNode {
+  const stacked = useStackedLayout();
   if (props.kind === "loading")
     return (
       <Section>
@@ -65,7 +66,9 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
     return (
       <Section>
         <Lines detail={props.detail} title={props.title} />
-        {props.onRetry === null ? null : <Button label="Try again" onPress={props.onRetry} />}
+        {props.onRetry === null ? null : (
+          <Button label="Try again" modifiers={[tint(color.ember)]} onPress={props.onRetry} />
+        )}
       </Section>
     );
   if (props.kind === "done")
@@ -115,7 +118,8 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
               modifiers={[
                 font({ textStyle: "subheadline" }),
                 foregroundStyle(color.text),
-                lineLimit(1),
+                // A name cut off at a large text size could be any agent's.
+                lineLimit(stacked ? 4 : 1),
               ]}
             >
               {props.who.heading}
@@ -158,22 +162,7 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
           )}
         </VStack>
       </Section>
-      {props.sections === null ? (
-        <Section title="What it can do without asking">
-          {props.modes.map((option) => (
-            <Choice
-              key={option.mode}
-              detail={option.description}
-              disabled={busy}
-              selected={option.mode === props.mode}
-              title={option.label}
-              onPress={() => props.onMode(option.mode)}
-            />
-          ))}
-        </Section>
-      ) : (
-        <NativeSettingsSections sections={props.sections} />
-      )}
+      <NativeSettingsSections sections={props.sections} />
       <Section footer={<Footer text={props.finePrint} />} title={agentWords("consent.name.title")}>
         <Name busy={busy} label={props.label} onLabel={props.onLabel} />
       </Section>
@@ -200,11 +189,12 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
                 !props.label.trim() ||
                 props.code.value.length !== 6,
             ),
+            tint(color.ember),
           ]}
           onPress={props.onAllow}
         >
           <HStack modifiers={[contentShape(shapes.rectangle())]}>
-            <Text modifiers={[font({ weight: "semibold" })]}>
+            <Text modifiers={[font({ textStyle: "body", weight: "semibold" })]}>
               {props.busy === "allow"
                 ? agentWords("consent.allowing")
                 : agentWords("consent.allow")}
@@ -220,38 +210,6 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         />
       </Section>
     </>
-  );
-}
-
-function Choice(props: {
-  readonly detail: string | null;
-  readonly disabled: boolean;
-  readonly onPress: () => void;
-  readonly selected: boolean;
-  readonly title: string;
-}): ReactNode {
-  return (
-    <Button
-      modifiers={[
-        accessibilityLabel(props.detail === null ? props.title : `${props.title}, ${props.detail}`),
-        accessibilityAddTraits(props.selected ? ["isSelected"] : []),
-        disabled(props.disabled),
-      ]}
-      onPress={props.onPress}
-    >
-      <HStack alignment="center" modifiers={[contentShape(shapes.rectangle())]} spacing={12}>
-        <Lines detail={props.detail} title={props.title} />
-        <Spacer />
-        {props.selected ? (
-          <Image
-            color={color.ember}
-            modifiers={[frame({ width: 20 })]}
-            size={15}
-            systemName="checkmark"
-          />
-        ) : null}
-      </HStack>
-    </Button>
   );
 }
 

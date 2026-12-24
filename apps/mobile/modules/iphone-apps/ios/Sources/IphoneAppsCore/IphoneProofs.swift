@@ -20,7 +20,10 @@ public struct ProofChallenge {
 /// Swift signs the same canonical transcript that the Host verifies; no JS
 /// proxy ever holds a signing key or supplies signature bytes.
 public enum IphoneProofs {
-  public static let builtinPluginsCapability = "builtin-plugins-v1"
+  /// It serves its features over MCP, and says and looks again at what iOS allows them.
+  private static let capabilities = ["builtin-plugins-v1", "runner-device-facts-v2"]
+  /// `iphoneIntegrationsProtocolVersion` in `packages/protocol/src/iphone-apps.ts`.
+  private static let protocolVersion = 3
   private static let spkiPrefix = Data([0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00])
 
   public static func base64url(_ bytes: Data) -> String {
@@ -88,11 +91,11 @@ public enum IphoneProofs {
   }
 
   public static func descriptor(bootId: String, runnerId: String, name: String, runtimeVersion: String, browser: [String: Any]? = nil) -> [String: Any] {
-    var modules: [String: Any] = ["integrations": ["platform": "ios", "protocolVersion": 2] as [String: Any]]
+    var modules: [String: Any] = ["integrations": ["platform": "ios", "protocolVersion": Self.protocolVersion] as [String: Any]]
     if let browser { modules["browser"] = browser }
     return
     [
-      "bootId": bootId, "capabilities": [Self.builtinPluginsCapability],
+      "bootId": bootId, "capabilities": Self.capabilities,
       "device": ["form": "phone", "platform": "ios"],
       "modules": modules,
       "name": name, "runnerId": runnerId, "runnerKind": "local", "runtimeVersion": runtimeVersion,

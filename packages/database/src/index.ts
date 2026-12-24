@@ -3,15 +3,20 @@ export * from "./access-target.js";
 export { directDriverSlot } from "./device-driver-routing.js";
 export * from "./access-rule-store.js";
 export {
-  prepareDeviceDefinition,
-  saveBuiltinOperations,
   devicePlugins,
+  hasFeature,
+  computerRows,
+  deviceDefinition,
+  thingKey,
+  type RemovedComputerApp,
   deviceRules,
   ruledDevice,
   allowsAllApps,
   thingDecision,
   thingDefinitionId,
 } from "./device-access-compiler.js";
+export * from "./device-things.js";
+export { ComputerOperationStore } from "./computer-operation-store.js";
 export * from "./thread-output-images.js";
 export * from "./run-tool-admission.js";
 export * from "./attachment-store.js";
@@ -27,16 +32,12 @@ export * from "./node-control.js";
 export * from "./connection.js";
 export * from "./deployment-authority.js";
 export * from "./integration-auth-attempt-store.js";
-export * from "./integration-platform-store.js";
-export { listIntegrationConnections } from "./integration-connections.js";
-export * from "./integration-connections.js";
 export * from "./migrations.js";
 export * from "./deployment-adoption.js";
 export * from "./notification-state.js";
 export * from "./owner-profile-store.js";
 export * from "./notification-store.js";
 export * from "./request-store.js";
-export * from "./integration-request-store.js";
 export * from "./reference-store.js";
 export * from "./schema.js";
 export * from "./store.js";
@@ -109,6 +110,7 @@ export {
   effectiveDeviceOwner,
   personalDeploymentOwner,
   personalShellSessionState,
+  setDeviceKeepAwake,
   type ShellConnectionWitness,
   type ShellStopIdempotency,
 } from "./machine-store.js";
@@ -155,7 +157,7 @@ export { readTranscriptOverlays } from "./personal-overlay-store.js";
 
 export * from "./deployment-store.js";
 
-export { systemPrincipalId } from "./store-primitives.js";
+export { comparedDigest, systemPrincipalId } from "./store-primitives.js";
 
 export * from "./device-store.js";
 
@@ -216,14 +218,16 @@ export {
 export * from "./command-request-store.js";
 export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
-export { PluginStore, pluginListLimit } from "./plugin-store.js";
+export { installedUpstream, PluginStore, pluginListLimit } from "./plugin-store.js";
 export type {
+  CatalogSource,
   PluginActivateInput,
   PluginAdmission,
   PluginCommitInput,
   PluginCommitReceipt,
   PluginInventoryCursor,
   PluginInventoryInput,
+  PluginInventoryInstallation,
   PluginInventoryItem,
   PluginInventoryPage,
   PluginPageSource,
@@ -232,6 +236,7 @@ export type {
   PluginReservation,
   PluginReserveInput,
   PluginSandbox,
+  PluginUpstream,
   PluginVersion,
 } from "./plugin-store.js";
 export * from "./plugin-server-store.js";
@@ -244,3 +249,7 @@ export type {
   PluginKvEntry,
 } from "./plugin-hosting-store.js";
 export * from "./main-computer-store.js";
+
+export type { DefaultPluginDocuments } from "./one-plugin-migration.js";
+
+export * from "./computer-operation-store.js";

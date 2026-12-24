@@ -15,7 +15,7 @@ import {
   pluginScheduleApprovalsPageMax,
   type PluginResourceCategory,
 } from "@opensteer/protocol/plugins";
-import { pluginAskMessage, scopedAccountLinks } from "./plugin-decision.js";
+import { mayList, pluginAskMessage } from "./plugin-decision.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
 import {
   engineHomeCall,
@@ -29,12 +29,14 @@ import {
   sharedWebhook,
   agentScheduledRun,
   agentWorkflowRun,
-  detailSection,
   detailPreview,
+  skillsPage,
   previewOutput,
 } from "./engine-detail.js";
 import {
+  accountName,
   engineDeploymentOfBuild,
+  isUnnamedAccount,
   unknownEnginePageDeclarations,
   backgroundResourceChanges,
   engineOAuthAttempt,
@@ -53,6 +55,7 @@ import { createHash } from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import {
+  Clock,
   Option,
   Result,
   Context,
@@ -112,8 +115,11 @@ import {
   WebhookSetupView,
   RuntimeProtocolFailed,
   StorageError,
-  type AppCopyOrigin,
+  AccountRequired,
+  defaultToolListingPolicy,
+  makeDeclarationCache,
   type PluginEngine,
+  type ToolListOptions,
 } from "@opensteer/plugin-engine-sdk/core";
 import { filesystemBlobStore, workerdApps } from "@opensteer/plugin-engine-sdk/node";
 import { filesystemRepositories } from "@opensteer/plugin-source";
@@ -126,7 +132,7 @@ import {
   ScheduleAccessRevoked,
   deliverEvents,
 } from "@opensteer/plugin-engine-sdk/scheduling";
-import { createCatalog, deployedCopy, officialCatalogUrl } from "@opensteer/plugin-engine-catalog";
+import { generateCustomApp } from "@opensteer/plugin-engine-catalog";
 import { graphqlAppSource } from "@opensteer/plugin-engine-app-templates";
 import { DestinationRefused, safeHttpClient } from "@opensteer/plugin-engine-utils/safe-fetch";
 import {
@@ -145,12 +151,13 @@ import {
   engineAccounts,
   freeAppName,
   InstallAuthor,
+  KeepsAccounts,
   PublishSandbox,
   ActivateSandbox,
   SandboxPage,
   migrateEngineProduct,
+  renewConsents,
 } from "./engine-accounts.js";
-import { catalogPage } from "./catalog-page.js";
 import { pluginIconReader, readPluginIcons } from "./plugin-icon-reader.js";
 import { pluginIconSources } from "./plugin-icons.js";
 import { enginePages } from "./engine-pages.js";
@@ -170,8 +177,6 @@ import {
 import { z } from "zod";
 import { WorkflowFailure, type ElicitationHandler, type HostContext } from "apps/contracts";
 
-/** An account the engine named itself: "Default", then "Default 2". */
-const unnamedAccount = /^Default(?: (\d+))?$/u;
 const packagedSkills = (files: Schema.Schema.Type<typeof SourceFiles>) =>
   Effect.tryPromise({
     try: () =>
@@ -281,6 +286,15 @@ export async function startEngine(
       await managed.dispose();
     }
   };
+  /** What the rules say now of listing this version's tools; who wrote it counts. */
+  const listingRules = (app: string, version: string) =>
+    callback("authorize", {
+      caller: config.owner,
+      mode: "automatic",
+      operation: "prepareTools",
+      plugin: app,
+      version,
+    });
   try {
     const composed = await run(
       Effect.gen(function* () {
@@ -299,6 +313,7 @@ export async function startEngine(
                   yield* database.migrate;
                   phase("product-migrations");
                   yield* migrateEngineProduct(sql);
+                  yield* renewConsents(sql);
                   return database;
                 }),
               () =>
@@ -344,6 +359,17 @@ export async function startEngine(
           ...(config.npmRegistry === undefined ? {} : { npmRegistry: config.npmRegistry }),
           ...(config.selfOrigin === undefined ? {} : { selfOrigin: config.selfOrigin }),
         });
+        const listings = makeDeclarationCache();
+        /** What a plugin's listings were made from was replaced: they are gone, and the Home knows. */
+        const replaced = (app: string, at: number) => {
+          if (listings.outdated(app, at)) return;
+          listings.changed(app, at);
+          Effect.runFork(Effect.ignore(callback("toolsDropped", { plugin: app, at })));
+        };
+        const followCache = (app: string) =>
+          Effect.map(local.declarations.changed(app), (at) => {
+            if (at !== undefined) replaced(app, at);
+          });
         const scheduleAccess = (plugin: string, name: string) =>
           Effect.gen(function* () {
             const enabler = yield* CurrentScheduleEnabler;
@@ -366,10 +392,11 @@ export async function startEngine(
           blobs,
           diagnose: phase,
           purgeAccountData: (plugins) =>
-            Effect.forEach(plugins, ({ id }) => local.purgeCache(id), { discard: true }).pipe(
-              Effect.andThen(callback("purgeAccountData", { plugins })),
-              Effect.asVoid,
-            ),
+            Effect.forEach(
+              plugins,
+              ({ id }) => local.purgeCache(id).pipe(Effect.andThen(followCache(id))),
+              { discard: true },
+            ).pipe(Effect.andThen(callback("purgeAccountData", { plugins })), Effect.asVoid),
           authorizeBackground: (plugin) =>
             Effect.gen(function* () {
               const run = yield* ResolvingWorkflowRun;
@@ -383,7 +410,12 @@ export async function startEngine(
               const permission = yield* callback("authorize", {
                 caller: config.owner,
                 mode: "automatic",
-                operation: request ? "resolve" : "background",
+                operation:
+                  request?.operation === "prepareTools"
+                    ? request.operation
+                    : request
+                      ? "resolve"
+                      : "background",
                 plugin,
               });
               if (!permission.allowed)
@@ -598,6 +630,17 @@ export async function startEngine(
             });
           }).pipe(Effect.orDie);
         const nativeRuntime = toEffectRuntime(local.runtime, blobs);
+        const following = new Set<string>();
+        /** A run may have replaced what its plugin had cached, or do so just after it answered. */
+        const followRun = (app: string) =>
+          Effect.gen(function* () {
+            yield* followCache(app);
+            if (following.has(app)) return;
+            following.add(app);
+            yield* Effect.sleep("10 seconds");
+            following.delete(app);
+            yield* followCache(app);
+          }).pipe(Effect.forkIn(hostScope), Effect.asVoid);
         const dispatch = <A, E, R>(
           input: { app: string; build: string; tool?: string; name?: string } & HostContext,
           write: boolean,
@@ -628,7 +671,7 @@ export async function startEngine(
             yield* accountAdapter
               .recheckLinks(input.app, Redacted.value(input.accounts))
               .pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
-            return yield* work;
+            return yield* work.pipe(Effect.ensuring(followRun(input.app)));
           });
         /**
          * The Home lists a plugin's tools by itself, with accounts it chose a moment ago. A rule
@@ -639,19 +682,20 @@ export async function startEngine(
             const request = yield* CurrentPluginRequest;
             if (request?.operation === "prepareTools") {
               const refused = () => new RuntimeProtocolFailed({ reason: "unrecognized" });
-              const userAccounts = userAccountIds(Redacted.value(input.accounts));
-              const { allowed, accountAccess } = yield* callback("authorize", {
-                ...request.context,
-                operation: "background",
-                plugin: input.app,
-                userAccounts,
-              }).pipe(Effect.mapError(refused));
-              const accounts = userAccounts.map((id) => ({ id }));
-              const { chosen } = scopedAccountLinks(
-                { chosen: { cardinality: "many", accounts } },
-                accountAccess?.[input.app],
+              const version = yield* engineDeploymentOfBuild(sql, input.app, input.build).pipe(
+                Effect.mapError(refused),
               );
-              if (!allowed || chosen?.accounts.length !== accounts.length) return yield* refused();
+              if (!version) return yield* refused();
+              const permission = yield* listingRules(input.app, version).pipe(
+                Effect.mapError(refused),
+              );
+              const accounts = Redacted.value(input.accounts);
+              const used = {
+                user: userAccountIds(accounts),
+                app: Object.values(accounts.app).flat().length > 0,
+              };
+              if (!permission.allowed || !mayList(permission, input.app, used))
+                return yield* refused();
             }
             return yield* nativeRuntime.inspect(input);
           });
@@ -827,7 +871,10 @@ export async function startEngine(
               ).pipe(Effect.andThen(local.workflows.terminate(run))),
           },
           registry: memoryRegistry(),
-          cache: { durable: local.declarations },
+          cache: {
+            durable: local.declarations,
+            memory: { ...listings, changed: replaced },
+          },
           background: (work) =>
             Effect.flatMap(CurrentPluginRequest, (request) => {
               const target =
@@ -840,7 +887,7 @@ export async function startEngine(
                     work.pipe(
                       Effect.provideService(
                         CurrentPluginRequest,
-                        // The Home's own listing stays one when nobody waits for it.
+                        // The Home's own listing goes on as what it is once nobody waits for it.
                         request?.operation === "prepareTools" ? request : undefined,
                       ),
                     ),
@@ -927,8 +974,6 @@ export async function startEngine(
           () => scheduler?.wakeWebhookSources ?? Effect.void,
         );
         yield* Effect.forkScoped(deliverEvents(engine));
-        phase("catalog");
-        const catalog = createCatalog({ egress, feedUrl: config.catalogUrl ?? officialCatalogUrl });
         const readIcon = yield* pluginIconReader({
           catalog: egress,
           // A plugin names its own icon, so the Host reads it only from a public HTTPS address.
@@ -945,20 +990,14 @@ export async function startEngine(
           setAgentWorkStopped,
           scheduleWork,
           wakeWebhookSources,
-          catalog,
+          egress,
           readIcon,
           pages,
           blobs,
         };
       }),
     );
-    const { engine, owner, accountAdapter, catalog, readIcon, blobs } = composed;
-    /** The icons of the catalog as last read, so reading them never reads the feed again. */
-    let catalogIcons: readonly unknown[] | undefined;
-    const listedCatalog = (listing: Effect.Success<typeof catalog.list>) => {
-      if (listing.feed.status === "listed") catalogIcons = listing.apps.map((entry) => entry.icons);
-      return listing;
-    };
+    const { engine, owner, accountAdapter, readIcon, blobs } = composed;
     const startupMs = performance.now() - started;
     /**
      * The version whose source a plugin shows and exports by default: the active one, else the
@@ -997,32 +1036,41 @@ export async function startEngine(
         );
       }).pipe(Effect.ignore);
     /**
-     * Keeps a changed plugin's tools listed. The Home does it by itself, and an agent may have written
-     * this version, so it runs with just the accounts the person lets agents use without asking.
+     * Has the plugin's tools listed for every account they are listed for, or for these alone, unless
+     * a listing of the last day is there. Whether one is now; where a required account is missing
+     * there is nothing to list.
      */
-    const publishTools = (app: AppId) =>
+    const publishTools = (app: AppId, given?: readonly string[]) =>
       Effect.gen(function* () {
-        const permission = yield* callback("authorize", {
-          caller: config.owner,
-          mode: "automatic",
-          operation: "background",
-          plugin: app,
-        });
-        if (!permission.allowed) return;
+        const { activeVersion: version } = yield* engine.apps.get({ app, owner });
+        if (version === null) return false;
+        const permission = yield* listingRules(app, version);
+        if (given && !mayList(permission, app, { user: given, app: false })) return false;
         const accounts = yield* accountAdapter.accounts(
           app,
-          undefined,
-          permission.accountAccess?.[app],
+          version,
+          given?.map((accountId) => ({ accountId, access: "read" as const })) ??
+            permission.listedAccounts?.[app] ??
+            permission.accountAccess?.[app],
         );
-        yield* engine.tools.index({ app, accounts });
+        const newerThan = (yield* Clock.currentTimeMillis) - defaultToolListingPolicy.renewMillis;
+        const list = (options: ToolListOptions) =>
+          engine.tools.list({ app, version, accounts, limit: 1 }, options);
+        yield* list({ refreshStale: false, newerThan }).pipe(Effect.timeoutOption("5 seconds"));
+        yield* list({ storedOnly: true });
+        return true;
       }).pipe(
         Effect.provideService(CurrentPluginRequest, {
           context: { caller: config.owner, mode: "automatic" },
           operation: "prepareTools",
           plugin: app,
         }),
-        Effect.timeoutOption("5 seconds"),
-        Effect.ignore,
+        Effect.catch((error) =>
+          Effect.succeed(
+            Schema.is(AccountRequired)(error) ||
+              (error instanceof PluginServiceError && error.code === "forbidden"),
+          ),
+        ),
       );
     const savedAccounts = Effect.gen(function* () {
       const accounts = yield* engine.accounts.list({ owner });
@@ -1035,9 +1083,7 @@ export async function startEngine(
           info?.email || info?.username || info?.displayName,
         ]),
       );
-      // The engine calls an account nobody named "Default", then "Default 2". People tell accounts
-      // apart by who they are, or by the service until its check has said.
-      const providers = accounts.some(({ label }) => unnamedAccount.test(label))
+      const providers = accounts.some(({ label }) => isUnnamedAccount(label))
         ? new Map(
             (yield* engine.apps.list({ owner })).flatMap(({ requirements }) =>
               Object.values(requirements.accounts).map(
@@ -1048,11 +1094,8 @@ export async function startEngine(
         : undefined;
       return accounts.map((account) => {
         const identity = identities.get(account.id);
-        const unnamed = unnamedAccount.exec(account.label);
-        const service = unnamed && providers?.get(account.provider);
-        const label =
-          (unnamed && identity) ||
-          (service ? [service, unnamed[1]].filter(Boolean).join(" ") : account.label);
+        const service = providers?.get(account.provider);
+        const label = accountName({ label: account.label, identity, service });
         return { ...account, label, ...(identity ? { identity } : {}) };
       });
     });
@@ -1109,37 +1152,16 @@ export async function startEngine(
         switch (operation) {
           case "health":
             return { pid: process.pid, rss: process.memoryUsage().rss, startupMs };
-          case "catalogList": {
-            const listing = listedCatalog(yield* catalog.list);
-            const input = operations.catalogList.input.parse(raw);
-            // An unread feed has no pages: a cursor from before it failed cannot continue.
-            if (listing.feed.status !== "listed")
-              return { items: [], cursor: null, feed: { status: listing.feed.status } };
-            return { ...catalogPage(listing.apps, input), feed: { status: "listed" } };
-          }
-          case "catalogDetail": {
-            const input = operations.catalogDetail.input.parse(raw);
-            const entry = listedCatalog(yield* catalog.list).apps.find(
-              (entry) => entry.id === input.id,
-            );
-            if (!entry)
-              return yield* Effect.fail(
-                new PluginServiceError("invalid", "Catalog entry not found"),
-              );
-            return entry;
-          }
           case "icons": {
-            const { refs } = operations.icons.input.parse(raw);
+            const { refs, catalog } = operations.icons.input.parse(raw);
             const installed = yield* engine.apps.list({ owner });
             const sources = pluginIconSources(
               refs,
               installed.map((app) => app.requirements.icons),
               "plugin",
             );
-            if (sources.size < new Set(refs).size) {
-              if (catalogIcons === undefined) listedCatalog(yield* catalog.list);
-              pluginIconSources(refs, catalogIcons ?? [], "catalog", sources);
-            }
+            for (const [ref, src] of Object.entries(catalog ?? {}))
+              sources.set(ref, { src, origin: "catalog" });
             return { icons: yield* readPluginIcons(readIcon, sources) };
           }
           case "list": {
@@ -1216,7 +1238,6 @@ export async function startEngine(
               "plugin",
               Effect.gen(function* () {
                 let files: Schema.Schema.Type<typeof SourceFiles>;
-                let origin: AppCopyOrigin | undefined;
                 let name: string | undefined;
                 let warnings: string[] | undefined;
                 // The plugin the Host reserved: an engine app that has this ID takes the new
@@ -1238,13 +1259,11 @@ export async function startEngine(
                     };
                   files = Schema.decodeUnknownSync(SourceFiles)(input.files);
                   name = input.name;
-                } else if (input.kind === "catalog") {
-                  const prepared = yield* catalog.prepare({ entry: input.id });
-                  files = prepared.files;
-                  origin = prepared.origin;
-                  name = prepared.name;
                 } else if (input.kind === "mcp") {
-                  files = (yield* catalog.custom({ ...input, kind: "mcp" })).files;
+                  files = (yield* generateCustomApp(
+                    { ...input, kind: "mcp" },
+                    { egress: composed.egress },
+                  )).files;
                   name = input.name;
                 } else if (input.kind === "graphql") {
                   files = (yield* graphqlAppSource({
@@ -1301,36 +1320,10 @@ export async function startEngine(
                     status: "build-error" as const,
                     error: { code: "invalid-skills", message: validSkills.failure.message },
                   };
-                // A catalog install keeps where it came from: the document's address and SHA-256.
                 const deployNamed = (created: string) =>
-                  Effect.gen(function* () {
-                    return origin === undefined
-                      ? yield* app === undefined
-                          ? engine.apps.deployAs({ owner, id, name: created, files })
-                          : engine.apps.deploy({ owner, app, files })
-                      : yield* engine.apps
-                          .copyAs({
-                            owner,
-                            id,
-                            name: created,
-                            from: { files, origin, activation: "deploy" },
-                          })
-                          .pipe(
-                            Effect.flatMap(deployedCopy),
-                            Effect.flatMap((copied) =>
-                              engine.apps
-                                .version({ app: copied.id, owner, version: copied.activeVersion })
-                                .pipe(
-                                  Effect.map(
-                                    ({ id, code, owner, sourceCommit, build, createdAt }) => ({
-                                      app: copied,
-                                      version: { id, code, owner, sourceCommit, build, createdAt },
-                                    }),
-                                  ),
-                                ),
-                            ),
-                          );
-                  });
+                  app === undefined
+                    ? engine.apps.deployAs({ owner, id, name: created, files })
+                    : engine.apps.deploy({ owner, app, files });
                 // A new plugin's address is chosen, never refused (`freeAppName`). The engine's own
                 // uniqueness is the guard: an install that lost a race for it takes the next one.
                 const deployed =
@@ -1354,7 +1347,11 @@ export async function startEngine(
                 return yield* deployed.pipe(
                   Effect.provideService(
                     InstallAuthor,
-                    input.kind === "catalog" ? "catalog" : "agent",
+                    (input.kind === "files" && input.author) || "agent",
+                  ),
+                  Effect.provideService(
+                    KeepsAccounts,
+                    input.kind === "files" && input.keepsAccounts === true,
                   ),
                   Effect.provideService(PublishSandbox, input.publication),
                   Effect.provideService(
@@ -1398,7 +1395,6 @@ export async function startEngine(
             const selected = yield* accountAdapter.accounts(app).pipe(Effect.option);
             const read = <A, E>(effect: Effect.Effect<A, E>) =>
               effect.pipe(Effect.catch(() => Effect.succeed(null)));
-            const versions = yield* engine.apps.versions({ app, owner });
             const shown = yield* shownVersion(plugin);
             const { files } =
               shown === null
@@ -1421,7 +1417,6 @@ export async function startEngine(
               ...(warnings && warnings.length ? { importWarnings: warnings } : {}),
               plugin: { ...plugin, slug: pluginNamespace(plugin.slug) },
               ...(yield* accountAdapter.metadata(plugin)),
-              versions,
               schedules: Option.isSome(selected)
                 ? ((yield* read(
                     engine.schedules.definitions({
@@ -1436,32 +1431,19 @@ export async function startEngine(
               workflows: Option.isSome(selected)
                 ? yield* read(engine.apps.workflows.list({ app, accounts: selected.value }))
                 : null,
-              tools: Option.isSome(selected)
-                ? yield* read(engine.tools.index({ app, accounts: selected.value }))
-                : null,
               skills: Option.isSome(selected)
                 ? yield* read(engine.skills.list({ app, accounts: selected.value }))
                 : null,
               hasPage: files.some((file) => file.path === "ui/index.html"),
             });
           }
-          case "detailSection": {
-            const input = operations.detailSection.input.parse(raw);
+          case "skillsPage": {
+            const input = operations.skillsPage.input.parse(raw);
             const app = AppId.make(input.plugin);
             const plugin = yield* engine.apps.get({ app, owner });
-            const accounts =
-              input.section === "versions" ? undefined : yield* accountAdapter.accounts(app);
-            return detailSection(
-              {
-                plugin,
-                tools:
-                  input.section === "tools" ? yield* engine.tools.index({ app, accounts }) : null,
-                skills:
-                  input.section === "skills" ? yield* engine.skills.list({ app, accounts }) : null,
-                versions:
-                  input.section === "versions" ? yield* engine.apps.versions({ app, owner }) : [],
-              },
-              input.section,
+            const accounts = yield* accountAdapter.accounts(app);
+            return skillsPage(
+              { plugin, skills: yield* engine.skills.list({ app, accounts }) },
               input.cursor,
             );
           }
@@ -1527,15 +1509,23 @@ export async function startEngine(
                 owner,
               })
               .pipe(
-                Effect.provideService(ActivateSandbox, { expectedVersion: input.expectedVersion }),
+                Effect.provideService(ActivateSandbox, {
+                  expectedVersion: input.expectedVersion,
+                  publisher: input.publisher,
+                }),
               );
             yield* reconcileEnginePage(app, VersionId.make(input.version));
             yield* publishTools(app);
             return activated;
           }
-          case "prepareTools":
-            yield* publishTools(AppId.make(operations.prepareTools.input.parse(raw).plugin));
-            return null;
+          case "prepareTools": {
+            const input = operations.prepareTools.input.parse(raw);
+            return yield* Effect.forEach(
+              input.accounts,
+              (accounts) => publishTools(AppId.make(input.plugin), accounts),
+              { concurrency: "unbounded" },
+            );
+          }
           case "remove":
             return yield* engine.apps.remove({
               app: AppId.make(operations.remove.input.parse(raw).plugin),

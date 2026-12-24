@@ -1,5 +1,5 @@
 import { controlledClientSession } from "../test-support/client-connection.js";
-import { AgentConnectionIdSchema, UserIdSchema } from "@opensteer/core";
+import { AgentConnectionIdSchema, everythingAgentGrant, UserIdSchema } from "@opensteer/core";
 import type { AgentConnection } from "@opensteer/protocol";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { describe, expect, it, vi } from "vitest";
@@ -18,7 +18,9 @@ function connectionFixture(): AgentConnection {
     label: "My agent",
     clientName: "Example",
     accessMode: "approval-required",
-
+    grant: { scope: "selected", tasks: false, resources: [] },
+    grantRevision: 1,
+    state: "active",
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
     lastUsedAt: null,
@@ -65,6 +67,7 @@ describe("Settings connected agents", () => {
           kind: "approve" as const,
           label: "My agent",
           accessMode: "auto" as const,
+          grant: everythingAgentGrant,
         },
       };
       await host.dispatch(command);
@@ -108,7 +111,12 @@ describe("Settings connected agents", () => {
           type: "connection.authorize",
           requestId,
           idempotencyKey: key,
-          decision: { kind: "approve", label: "My agent", accessMode },
+          decision: {
+            kind: "approve",
+            label: "My agent",
+            accessMode,
+            grant: everythingAgentGrant,
+          },
         });
       await expect(approve("auto-accept-edits", "refused")).rejects.toMatchObject(refused);
       expect(unwrapRpcResult(await host.rpc["connections.list"]({})).connections).toEqual([]);
@@ -133,11 +141,7 @@ describe("Settings connected agents", () => {
   });
   it("adds no construction or attach reads; lists only when observed and revokes through commands", async () => {
     const row = connectionFixture();
-    const host = new MockHostClient({
-      latencyMs: 0,
-      connections: [row],
-      grantsAvailable: false,
-    });
+    const host = new MockHostClient({ latencyMs: 0, connections: [row] });
     const rpc = vi.fn(host.rpc["connections.list"]);
     Object.defineProperty(host.rpc, "connections.list", { value: rpc, configurable: true });
     const dispatch = vi.spyOn(host, "dispatch");
@@ -150,7 +154,11 @@ describe("Settings connected agents", () => {
       expect(dispatch).toHaveBeenCalledWith(
         expect.objectContaining({ type: "connection.revoke", connectionId: row.id }),
       );
-      expect(resource.getSnapshot().connections).toEqual([]);
+      await vi.waitFor(() =>
+        expect(resource.getSnapshot().connections).toMatchObject([
+          { id: row.id, state: "stopped" },
+        ]),
+      );
       expect(unwrapRpcResult(await host.rpc["connections.list"]({})).connections).toEqual([]);
       await host.dispatch({
         type: "connection.revoke",
@@ -167,7 +175,10 @@ describe("Settings connected agents", () => {
     const row = connectionFixture();
     let listed: AgentConnection[] = [];
     let changed: (() => void) | undefined;
-    const list = vi.fn(async () => ({ ok: true as const, data: { connections: listed } }));
+    const list = vi.fn(async () => ({
+      ok: true as const,
+      data: { connections: listed, endedConnections: [] },
+    }));
     const snapshot = {
       connection: "connected" as const,
       session: "authenticated" as const,
@@ -222,11 +233,7 @@ describe("Settings connected agents", () => {
   });
   it("fences an old list response after revocation and disposes pending reads", async () => {
     const row = connectionFixture();
-    const host = new MockHostClient({
-      latencyMs: 0,
-      connections: [row],
-      grantsAvailable: false,
-    });
+    const host = new MockHostClient({ latencyMs: 0, connections: [row] });
     let resolve:
       ((value: Awaited<ReturnType<(typeof host.rpc)["connections.list"]>>) => void) | undefined;
     Object.defineProperty(host.rpc, "connections.list", {
@@ -248,9 +255,9 @@ describe("Settings connected agents", () => {
         expect(resolve, "the admitted list read never started").toBeTypeOf("function"),
       );
       await resource.revoke(row.id);
-      resolve?.({ ok: true, data: { connections: [listed(row)] } });
+      resolve?.({ ok: true, data: { connections: [listed(row)], endedConnections: [] } });
       await resource.refresh();
-      expect(resource.getSnapshot().connections).toEqual([]);
+      expect(resource.getSnapshot().connections).toMatchObject([{ id: row.id, state: "stopped" }]);
       stop();
       const snapshot = resource.getSnapshot();
       await resource.refresh();
@@ -289,19 +296,15 @@ describe("external agent addresses", () => {
 function grantedFixture(patch: Partial<AgentConnection> = {}): AgentConnection {
   return {
     ...connectionFixture(),
-    grant: { scope: "selected", tasks: false, resources: [] },
-    grantRevision: 1,
     consentVersion: 2,
     client: { fingerprint: null, redirectOrigin: "https://grok.com" },
-    state: "active",
     lastActionUncertain: false,
     revokedAt: null,
-    stoppedAt: null,
     ...patch,
   };
 }
 
-describe("Connected agents with grants", () => {
+describe("Connected agents", () => {
   it("never takes a paused chat, or a state it does not know, as proof that a Disconnect happened", async () => {
     for (const state of ["paused"] as const) {
       const row = grantedFixture({ state: state as never });
@@ -325,65 +328,13 @@ describe("Connected agents with grants", () => {
     }
   });
 
-  it("lists ended connections only from a Home that keeps their outcome", async () => {
+  it("lists ended connections beside the others", async () => {
     const stopped = grantedFixture({ state: "stopped", revokedAt: new Date().toISOString() });
-    for (const grants of [true, false]) {
-      const host = new MockHostClient({
-        latencyMs: 0,
-        connections: [stopped],
-        grantsAvailable: grants,
-      });
-      const list = vi.fn(host.rpc["connections.list"]);
-      Object.defineProperty(host.rpc, "connections.list", { value: list, configurable: true });
-      const resource = new ConnectedAgentsClient(host);
-      const loaded = Promise.withResolvers<void>();
-      const unsubscribe = resource.subscribe(() => {
-        if (resource.getSnapshot().connections !== null) loaded.resolve();
-      });
-      const stop = resource.start();
-      try {
-        await loaded.promise;
-        expect(list.mock.calls.map(([input]) => input)).toEqual([{}]);
-        expect(resource.getSnapshot().grantsAvailable).toBe(grants);
-        expect(resource.getSnapshot().connections).toEqual(grants ? [listed(stopped)] : []);
-      } finally {
-        unsubscribe();
-        stop();
-        host.dispose();
-      }
-    }
-  });
-
-  it("resets only the plugin whose account limits the person removed", async () => {
-    const plugin = {
-      kind: "plugin",
-      target: { kind: "installed", pluginId: "calendar" },
-      access: "read",
-    } as const;
-    const extra = { ...plugin, target: { kind: "installed", pluginId: "mail" } } as const;
-    const row = grantedFixture({
-      grant: {
-        scope: "selected",
-        tasks: false,
-        resources: [{ ...plugin, accounts: [{ accountId: "acc_work", access: "read" }] }, extra],
-      },
-    });
-    const host = new MockHostClient({ latencyMs: 0, connections: [row] });
-    const dispatch = vi.spyOn(host, "dispatch");
+    const host = new MockHostClient({ latencyMs: 0, connections: [stopped] });
     const resource = new ConnectedAgentsClient(host);
     const stop = resource.start();
     try {
-      await vi.waitFor(() => expect(resource.getSnapshot().connections).toHaveLength(1));
-      expect(
-        await resource.update(row.id, {
-          expectedRevision: 1,
-          grant: { scope: "selected", tasks: false, resources: [plugin, extra] },
-        }),
-      ).toMatchObject({ kind: "saved" });
-      expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
-        type: "connection.update",
-        resetPluginAccounts: ["calendar"],
-      });
+      await vi.waitFor(() => expect(resource.getSnapshot().connections).toEqual([listed(stopped)]));
     } finally {
       stop();
       host.dispose();
@@ -465,56 +416,52 @@ describe("Connected agents with grants", () => {
     }
   });
 
-  it.each([true, false])(
-    "honors the consent response when grants support is %s",
-    async (grantsAvailable) => {
-      const host = new MockHostClient({
-        latencyMs: 0,
-        grantsAvailable,
-        connectionConsent: {
-          requestId: "r".repeat(43),
-          clientName: "Grok",
-          redirectUri: "https://grok.com/cb",
-          resource: "https://host.test/internal/v1/mcp",
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        },
+  it("approves with exactly the grant that was chosen", async () => {
+    const host = new MockHostClient({
+      latencyMs: 0,
+      connectionConsent: {
+        requestId: "r".repeat(43),
+        clientName: "Grok",
+        redirectUri: "https://grok.com/cb",
+        resource: "https://host.test/internal/v1/mcp",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    });
+    try {
+      const dispatch = vi.spyOn(host, "dispatch");
+      const profileId = await createDedicatedProfile(host, { name: "Grok", homeRunnerId: null });
+      expect(dispatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: "browser.profile.create", input: { name: "Grok" } }),
+      );
+      const consent = unwrapRpcResult(
+        await host.rpc["connections.authorization.get"]({ requestId: "r".repeat(43) }),
+      );
+      const grant = {
+        scope: "selected" as const,
+        tasks: false,
+        resources: [{ kind: "browser-profile" as const, profileId: profileId as never }],
+      };
+      await answerAgentConnection(host, consent, {
+        kind: "approve",
+        label: "Grok",
+        accessMode: "approval-required",
+        grant,
       });
-      try {
-        const dispatch = vi.spyOn(host, "dispatch");
-        const profileId = await createDedicatedProfile(host, { name: "Grok", homeRunnerId: null });
-        expect(dispatch).toHaveBeenLastCalledWith(
-          expect.objectContaining({ type: "browser.profile.create", input: { name: "Grok" } }),
-        );
-        const consent = unwrapRpcResult(
-          await host.rpc["connections.authorization.get"]({ requestId: "r".repeat(43) }),
-        );
-        const grant = {
-          scope: "selected" as const,
-          tasks: false,
-          resources: [{ kind: "browser-profile" as const, profileId: profileId as never }],
-        };
-        await answerAgentConnection(host, consent, {
-          kind: "approve",
-          label: "Grok",
-          accessMode: "approval-required",
-          grant,
-        });
-        expect(dispatch).toHaveBeenLastCalledWith(
-          expect.objectContaining({
-            type: "connection.authorize",
-            decision: {
-              kind: "approve",
-              label: "Grok",
-              accessMode: "approval-required",
-              ...(grantsAvailable ? { grant } : {}),
-            },
-          }),
-        );
-        const [connection] = unwrapRpcResult(await host.rpc["connections.list"]({})).connections;
-        expect(connection?.grant).toEqual(grantsAvailable ? grant : { scope: "everything" });
-      } finally {
-        host.dispose();
-      }
-    },
-  );
+      expect(dispatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "connection.authorize",
+          decision: {
+            kind: "approve",
+            label: "Grok",
+            accessMode: "approval-required",
+            grant,
+          },
+        }),
+      );
+      const [connection] = unwrapRpcResult(await host.rpc["connections.list"]({})).connections;
+      expect(connection?.grant).toEqual(grant);
+    } finally {
+      host.dispose();
+    }
+  });
 });

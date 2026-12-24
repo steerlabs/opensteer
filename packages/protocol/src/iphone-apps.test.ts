@@ -1,14 +1,14 @@
 import { channelProviderCatalog } from "@opensteer/channel-core";
 import { describe, expect, it } from "vitest";
 import { runnerDescriptorProfileRefusal } from "./iphone-apps.js";
-import { RunnerDescriptorSchema } from "./runner.js";
+import { RunnerDescriptorSchema, runnerDeviceFactsCapability } from "./runner.js";
 
 // Test-first admission matrix: schema recognition is not enrollment authority.
 const raw = {
   bootId: "rbt_00000000-0000-4000-8000-000000000001",
   capabilities: [],
   device: { form: "phone", platform: "ios" },
-  modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+  modules: { integrations: { platform: "ios", protocolVersion: 3 } },
   name: "iPhone",
   runnerId: "rnr_00000000-0000-4000-8000-000000000002",
   runnerKind: "local",
@@ -81,10 +81,10 @@ describe("immutable iPhone profile admission", () => {
       "runner-device-profile-mismatch",
     );
   });
-  it("admits built-in plugins on an iPhone", () => {
+  it("admits an iPhone that serves its features and reports what iOS allows", () => {
     const descriptor = RunnerDescriptorSchema.parse({
       ...raw,
-      capabilities: ["builtin-plugins-v1"],
+      capabilities: ["builtin-plugins-v1", runnerDeviceFactsCapability],
     });
     expect(runnerDescriptorProfileRefusal("iphone", descriptor)).toBeNull();
   });
@@ -149,7 +149,7 @@ describe("immutable iPhone profile admission", () => {
     }
   });
   it("gives the dedicated upgrade reason for protocol mismatches", () => {
-    for (const protocolVersion of [undefined, 1, 3, 4]) {
+    for (const protocolVersion of [undefined, 1, 2, 4]) {
       expect(
         runnerDescriptorProfileRefusal(
           "iphone",

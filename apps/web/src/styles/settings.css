@@ -526,6 +526,22 @@
     0 1px 2px var(--scrim-light);
 }
 
+.settings-switch-row {
+  cursor: pointer;
+}
+/* Its menu goes under the words and the switch, which then share the whole width. */
+@media (max-width: 600px) {
+  .card__row.settings-switch-row--menu {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .settings-switch-row--menu > select {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+}
+
 .settings-select {
   width: auto;
   max-width: 100%;
@@ -1066,13 +1082,6 @@ button.card__row > .card__row-body {
 .settings-content__inner .connected-apps__panel {
   overflow: visible;
 }
-.settings-plugin-attention .card__row-glyph,
-.settings-plugin-attention .card__row-detail {
-  color: var(--amber);
-}
-.settings-plugin-attention {
-  border-color: var(--amber-line);
-}
 
 .settings-content__inner > ul {
   margin: 0;
@@ -1216,7 +1225,7 @@ button.card__row > .card__row-body {
   transition: border-color var(--duration-fast) var(--ease-out);
 }
 .settings-search-field:focus-within {
-  border-color: var(--ember-line);
+  border-color: var(--ember);
   box-shadow: var(--ring-ember);
 }
 .settings-search-field > svg {
@@ -1308,14 +1317,6 @@ button.card__row > .card__row-body {
   height: 16px;
   margin-top: 2px;
   color: var(--muted);
-}
-.agent-consent__mode {
-  cursor: pointer;
-}
-.agent-consent__mode input {
-  flex: none;
-  margin: 0;
-  accent-color: var(--ember);
 }
 
 .agent-consent__identity {
@@ -1415,192 +1416,6 @@ button.card__row > .card__row-body {
 }
 .agent-grant > .settings-group {
   margin-top: 0;
-}
-.agent-grant__summary {
-  margin: var(--space-2) var(--space-2) 0;
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-  line-height: 1.5;
-}
-.agent-grant__group .settings-group__caption {
-  margin-top: calc(var(--space-6) * -1);
-}
-.agent-grant__group > .settings-footnote,
-.agent-grant__sub > .settings-footnote {
-  margin-top: 0;
-}
-.agent-grant__row {
-  min-width: 0;
-}
-label.agent-grant__row {
-  cursor: pointer;
-}
-.agent-grant__row .card__row-detail {
-  overflow: visible;
-  line-height: 1.45;
-}
-.agent-grant__row .card__row-title .chip {
-  font-weight: var(--weight-strong);
-}
-.agent-grant__level {
-  max-width: 140px;
-  padding: var(--space-4) var(--space-6);
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: var(--text-md);
-  cursor: pointer;
-}
-.agent-grant__level:hover,
-.agent-grant__level:focus-visible {
-  background: var(--fill-quiet);
-  color: var(--text-soft);
-}
-.agent-grant__level:focus-visible {
-  outline: 2px solid var(--ember);
-  outline-offset: 1px;
-}
-
-/* A device: the Devices row, opening its things below it. */
-.agent-grant__device + .agent-grant__device,
-.agent-grant__device + .agent-grant__removed {
-  border-top: 1px solid var(--line);
-}
-.agent-grant__device-head {
-  width: 100%;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.agent-grant__device-head:hover {
-  background: var(--fill-quiet);
-}
-.agent-grant__device-head:focus-visible {
-  outline: 2px solid var(--ember);
-  outline-offset: -2px;
-}
-.agent-grant__device-line {
-  flex: 0 1 auto;
-  max-width: 42%;
-  color: var(--muted);
-  font-size: var(--text-md);
-  text-align: right;
-}
-.agent-grant__chevron {
-  transition: transform var(--duration-fast) var(--ease-out);
-}
-.agent-grant__device[data-open] .agent-grant__chevron {
-  transform: rotate(180deg);
-}
-.agent-grant__device[data-open] .agent-grant__device-head {
-  background: var(--fill-quiet);
-}
-.agent-grant__device-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-18);
-  padding: var(--space-16) var(--space-16) var(--space-20) 46px;
-  border-top: 1px solid var(--line);
-}
-.agent-grant__master {
-  border-color: var(--rim-selected);
-  background: var(--sheen) var(--fill-plate-hover);
-}
-.agent-grant__master .card__row-title {
-  font-size: var(--text-2xl);
-}
-.agent-grant__sub {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-.agent-grant__sub-title {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-bold);
-}
-.agent-grant__sub .settings-group__caption {
-  margin-top: calc(var(--space-6) * -1);
-}
-.agent-grant__search {
-  max-width: 320px;
-}
-
-/* What a covering choice stands in for: one quiet line, never a list of locked rows. */
-.agent-grant__covered {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-8);
-  margin: 0;
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-  line-height: 1.5;
-}
-.agent-grant__covered > svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  margin-top: 2px;
-  color: var(--green);
-}
-.agent-grant__covered-detail {
-  color: var(--muted);
-}
-.agent-grant__quiet {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-md);
-}
-.agent-grant__more {
-  width: 100%;
-  justify-content: center;
-  gap: var(--space-6);
-  border: 0;
-  background: none;
-  color: var(--text-soft);
-  font: inherit;
-  font-size: var(--text-lg);
-  font-weight: var(--weight-strong);
-  cursor: pointer;
-}
-.agent-grant__more:hover {
-  background: var(--fill-quiet);
-}
-.agent-grant__more > svg {
-  width: 14px;
-  height: 14px;
-}
-.agent-grant__removed .devices-row__glyph {
-  color: var(--amber-text);
-}
-.agent-grant__empty .card__row-body {
-  flex: 1;
-}
-
-.agent-grant__device-line--under {
-  display: none;
-}
-
-@media (max-width: 600px) {
-  .agent-grant__device-line {
-    display: none;
-  }
-  .agent-grant__device-line--under {
-    display: block;
-    color: var(--text-soft);
-  }
-  .agent-grant__device-body {
-    padding: var(--space-14) var(--space-12) var(--space-16);
-  }
-  .agent-grant__search {
-    max-width: none;
-  }
 }
 
 /* Connected agents: one row per agent, opening its page. */
@@ -2111,10 +1926,6 @@ a.connected-agents__row:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--space-14);
-}
-.connect-safety {
-  display: flex;
-  width: 100%;
 }
 .connect-reveal {
   display: flex;

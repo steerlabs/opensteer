@@ -1,6 +1,6 @@
 import { spawn as spawnChild } from "node:child_process";
 import type { MacPermission } from "@opensteer/core";
-import type { Rectangle, Size } from "electron";
+import type { Rectangle, Size, SystemPreferences } from "electron";
 import { z } from "zod";
 
 /**
@@ -14,13 +14,27 @@ const settingsPages: Readonly<Record<MacPermission, string>> = {
   calendars: "Privacy_Calendars",
   contacts: "Privacy_Contacts",
   "full-disk-access": "Privacy_AllFiles",
-  messages: "Privacy_AllFiles",
   reminders: "Privacy_Reminders",
   "screen-recording": "Privacy_ScreenCapture",
 };
 
 export function macPermissionSettingsUrl(permission: MacPermission): string {
   return `x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?${settingsPages[permission]}`;
+}
+
+/** Calls `shown` each time System Settings comes to the front, for as long as this app runs. */
+export function onSystemSettingsShown(
+  preferences: Pick<SystemPreferences, "subscribeWorkspaceNotification">,
+  shown: () => void,
+): void {
+  preferences.subscribeWorkspaceNotification(
+    "NSWorkspaceDidActivateApplicationNotification",
+    (_event, userInfo) => {
+      // As AppKit describes an app: `<NSRunningApplication: 0x… (its.bundle.id - its pid) …>`.
+      const activated = String(userInfo?.NSWorkspaceApplicationKey ?? "");
+      if (activated.includes("(com.apple.systempreferences - ")) shown();
+    },
+  );
 }
 
 /**

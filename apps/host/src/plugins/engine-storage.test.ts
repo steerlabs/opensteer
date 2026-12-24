@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { Effect, Stream, Schedule } from "effect";
 import type { ReactiveStore } from "@opensteer/plugin-engine-reactivity";
-import { backgroundResourceChanges } from "./engine-storage.js";
+import { accountName, backgroundResourceChanges } from "./engine-storage.js";
 
 afterEach(() => vi.useRealTimers());
 test("continuous committed changes notify within the coalescing window", async () => {
@@ -38,4 +38,14 @@ test("continuous committed changes notify within the coalescing window", async (
     controller.abort();
     await running;
   }
+});
+
+test("an account nobody named goes by who it is, then by its service, and a name stays", () => {
+  const name = (label: string, identity: string | null, service: string | null = "Gmail") =>
+    accountName({ label, identity, service });
+  expect(name("Default", "me@example.com")).toBe("me@example.com");
+  expect(name("Default 2", null)).toBe("Gmail 2");
+  expect(name("Default", null)).toBe("Gmail");
+  expect(name("Default", null, null)).toBe("Default");
+  expect(name("Work", "me@example.com")).toBe("Work");
 });

@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { ToolError } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
-import { accessRequestCall } from "@opensteer/agent-tools/tools";
 import type { BrowserFixture } from "./cases.js";
 
 /** Tab state shared by the fake Host's tab tools and the fake Browser Harness. */
@@ -117,11 +116,11 @@ export class TabFixture {
         `${computer} is offline.`,
         `Reconnect ${computer} (computerId=${computerId}); no other computer can stand in.`,
       );
-    if (state.accessRequiredComputers.includes(computer))
+    if (state.noAccessComputers.includes(computer))
       return failure(
         "access_denied",
-        `Browser access is off on ${computer}.`,
-        `Call ${accessRequestCall({ kind: "computer", computerId, access: "browser" })}.`,
+        `Agents can't use ${computer}. Do not request access.`,
+        "Do not request access. Tell the person agents can't use that device; they can turn it on in Opensteer.",
       );
     return undefined;
   }

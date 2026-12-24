@@ -165,9 +165,9 @@ test.skipIf(process.platform === "win32")(
     });
     const host = await ownTestDatabaseProducer(clone.url, async () => {
       const runtime = await bundled.createHostRuntime(config, {
+        pluginCatalog: { url: registry.origin + "/catalog" },
         pluginEngine: {
           npmRegistry: registry.origin,
-          catalogUrl: registry.origin + "/catalog",
           selfOrigin: { origin: registry.origin, address: registry.address },
         },
       });

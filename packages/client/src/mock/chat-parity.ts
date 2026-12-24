@@ -161,8 +161,6 @@ export const chatParityOutside = {
     "Stops a connected agent until the person resumes it. The agent view tests cover Stop; the chat script connects no agent.",
   "agent.resume":
     "Lets a stopped connected agent work again. The agent view tests cover Resume; the chat script connects no agent.",
-  "integration.computer.apps.approved":
-    "Reads the names of the Mac apps the person approved, to show a connected agent's work by them; the agent-work tests cover it, and the chat script uses no Mac app.",
   "browser.profile.create":
     "Makes the browser profile a connected agent's new grant names, as Browser profiles makes one; this script runs no browser.",
 } as const;

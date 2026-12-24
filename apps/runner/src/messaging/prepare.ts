@@ -1,15 +1,10 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  IMessageHelperError,
-  createIMessageAdapter,
-  type IMessageCursorStore,
-  type IMessageHelperPort,
-} from "@opensteer/channel-imessage";
+import { createIMessageAdapter, type IMessageCursorStore } from "@opensteer/channel-imessage";
 import { MessagingModule } from "@opensteer/messaging-module";
 import type { RunnerMessagingModule } from "@opensteer/protocol";
-import { ComputerUseBridgeError } from "../computer-apps/computer-use-bridge-client.js";
-import type { ComputerUseHandler } from "../computer-apps/computer-use-handler.js";
+import type { PluginAppBridge } from "../computer-apps/plugin-app-session.js";
+import { MessagesApp } from "./messages-app.js";
 
 export interface PreparedMessagingModule {
   readonly descriptor: RunnerMessagingModule;
@@ -21,11 +16,12 @@ export interface PreparedMessagingModule {
  * can hold, which today is iMessage through its Messages. It carries no
  * adapter a Deployment's messaging service carries, so a channel reached any
  * other way never lands here, and one pinned here never lands anywhere else.
- * Without the desktop app there is no helper to read Messages, and the
- * adapter says so rather than reading it another way.
+ * Without the desktop app nothing here may read Messages, and the adapter says
+ * so rather than reading it another way.
  */
 export function prepareMessagingModule(options: {
-  readonly computerUse: ComputerUseHandler | undefined;
+  /** The desktop's bridge, on a Mac it supervises. */
+  readonly bridge: PluginAppBridge | undefined;
   readonly dataDirectory: string;
   readonly platform: NodeJS.Platform;
 }): PreparedMessagingModule | undefined {
@@ -35,30 +31,10 @@ export function prepareMessagingModule(options: {
       cursors: new FileIMessageCursorStore(
         path.join(options.dataDirectory, "messaging", "imessage-cursors.json"),
       ),
-      helper: options.computerUse ? helperPort(options.computerUse) : null,
+      messages: options.bridge ? new MessagesApp(options.bridge) : null,
     }),
   ]);
   return { descriptor: { capabilities: [...module.capabilities()] }, module };
-}
-
-function helperPort(computerUse: ComputerUseHandler): IMessageHelperPort {
-  const refused = (error: unknown): never => {
-    if (!(error instanceof ComputerUseBridgeError)) throw error;
-    throw new IMessageHelperError(
-      error.code === "permission-required" ||
-        error.code === "delivery-unconfirmed" ||
-        error.code === "outcome-unknown" ||
-        error.code === "busy"
-        ? error.code
-        : "failed",
-      error.message,
-    );
-  };
-  return {
-    account: async () => await computerUse.imessageAccount().catch(refused),
-    poll: async (params) => await computerUse.imessagePoll(params).catch(refused),
-    send: async (params) => await computerUse.imessageSend(params).catch(refused),
-  };
 }
 
 /**

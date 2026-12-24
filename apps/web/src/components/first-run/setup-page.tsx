@@ -44,10 +44,7 @@ export function SetupPage() {
     deploymentId === null || !hasCompletedSetupTelemetry(deploymentId),
   );
 
-  const steps = setupSteps({
-    onThisComputer,
-    accessRules: !!hostClient.accessRulesAvailable?.(),
-  });
+  const steps = setupSteps(onThisComputer);
   const [step, setStep] = useState(() =>
     resumeStep(steps, deploymentId ? pendingSetupStep(deploymentId) : null),
   );

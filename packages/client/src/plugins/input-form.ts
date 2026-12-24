@@ -107,14 +107,19 @@ export function pluginInputForm(schema: Record<string, unknown>): PluginInputFor
 /** One decision field can be answered directly using its exact server-supplied choice. */
 export function pluginInputApprovalField(form: PluginInputForm) {
   const [field] = form.fields;
-  return form.fields.length === 1 &&
-    form.unsupported.length === 0 &&
-    field?.kind === "choice" &&
-    field.id === "approval_choice" &&
-    field.choices.some(({ value }) => value === "DENY_ONCE") &&
-    field.choices.some(({ value }) => value === "ALLOW_ONCE")
-    ? field
-    : undefined;
+  if (
+    form.fields.length !== 1 ||
+    form.unsupported.length !== 0 ||
+    field?.kind !== "choice" ||
+    field.id !== "approval_choice"
+  )
+    return undefined;
+  const deny = field.choices.find(({ value }) => value === "DENY_ONCE");
+  const allow = field.choices.find(({ value }) => value === "ALLOW_ONCE");
+  if (!deny || !allow) return undefined;
+  // In the order of every card that asks: no first, and what allows it last.
+  const others = field.choices.filter((choice) => choice !== deny && choice !== allow);
+  return { ...field, choices: [deny, ...others, allow] };
 }
 
 /**

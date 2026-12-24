@@ -427,6 +427,8 @@ const toolBlocked = (tool: McpTool) =>
  */
 const withheld = (tool: McpTool, target: Place) =>
   tool.blocked !== undefined || target.blocked !== undefined;
+/** Whether the caller is told that a tool is there (see `McpTool`). */
+const told = ({ tool }: { readonly tool: McpTool }) => tool.unlisted !== true;
 /** The namespaces a tool's path sits in: its app, and its router when that has a title. */
 const namespacesOf = (
   target: Place,
@@ -773,11 +775,11 @@ const describeTools = <E>(described: Described<E>, paths: ReadonlyArray<string>)
     for (const [index, path] of paths.entries()) {
       const name = named[index] ?? "";
       const entry = byPath.get(name);
-      if (entry === undefined) {
+      if (entry === undefined || !told(entry)) {
         const closest = nearest(
           name,
           entries
-            .filter((candidate) => within(name, candidate.target.slug))
+            .filter((candidate) => told(candidate) && within(name, candidate.target.slug))
             .map((candidate) => candidate.path),
           3,
         );
@@ -1672,7 +1674,7 @@ const toolReportedError = (progress: ExecutionProgress) =>
   });
 
 /** The canonical path CodeMode's UnknownTool diagnostic names. */
-const unknownPath = (error: CodeMode.Diagnostic) =>
+export const unknownPath = (error: Pick<CodeMode.Diagnostic, "kind" | "message">) =>
   error.kind === "UnknownTool"
     ? /^(?:Unknown tool(?: namespace)? |Tool )'([^']*)'/.exec(error.message)?.[1]
     : undefined;
@@ -2070,7 +2072,7 @@ export function callTools(input: typeof CallInput.Type): Program {
               const closest = nearest(
                 path,
                 entries
-                  .filter((candidate) => within(path, candidate.target.slug))
+                  .filter((candidate) => told(candidate) && within(path, candidate.target.slug))
                   .map((candidate) => candidate.path),
                 3,
               );
@@ -2208,10 +2210,17 @@ export const searchCatalog = (backend: McpBackend<Error>, input: typeof SearchIn
     })),
   );
 
-/** The describe tool: full signatures for exact paths, as tools.search.describe returns them. */
+/**
+ * The describe tool: full signatures for exact paths, as tools.search.describe returns them, and
+ * the apps that could not be read where a path is missing.
+ */
 export const describeCatalog = (backend: McpBackend<Error>, input: typeof DescribeInput.Type) =>
   readCatalog(backend, (discovered) => describeTools(discovered.described, input.paths)).pipe(
-    Effect.map(({ value }) => value),
+    Effect.map(({ value, discovered }) => {
+      // A path may be missing only because its app could not be read.
+      const unavailableApps = value.missing.length ? discovered.unavailableApps() : [];
+      return { ...value, ...(unavailableApps.length ? { unavailableApps } : {}) };
+    }),
   );
 
 /**

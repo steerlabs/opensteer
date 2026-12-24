@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from "react";
-import type { ChannelProviderManifest } from "@opensteer/channel-core";
+import { Link } from "react-router";
+import type { ChannelComputer, ChannelProviderManifest } from "@opensteer/channel-core";
 import {
   agentWords,
-  messagingComputers,
+  computerChannelSetup,
   mutationIdempotencyKey,
   type ChatScreenHost,
 } from "@opensteer/client/host";
-import type { MachineSummary } from "@opensteer/protocol";
+import { pluginPath, pluginsPath } from "./plugins/plugin-paths.js";
 import { act, failureWords } from "./use-action.js";
 import { InlineFailure, Notice } from "./notice.js";
 
@@ -18,25 +19,28 @@ type Created = Extract<
 /**
  * Setting up a channel whose transport runs on one of your own computers —
  * iMessage through a Mac signed into an Apple account kept for the bot. There
- * is nothing to paste: the Mac is the credential, its Messages app connection
- * the permission. Who "me" is comes after, by a code sent from your own account.
+ * is nothing to paste: the Mac is the credential, its Messages plugin the
+ * permission. Which Macs can do it, and what one is missing, is what the Home
+ * says, read again while this is open. Who "me" is comes after, by a code sent
+ * from your own account.
  */
 export function ComputerChannelSetup({
+  computers,
   hostClient,
-  machines,
   onCancel,
   onCreated,
   provider,
 }: {
+  readonly computers: readonly ChannelComputer[];
   readonly hostClient: Pick<ChatScreenHost, "dispatch">;
-  readonly machines: readonly MachineSummary[];
   readonly onCancel: () => void;
   readonly onCreated: (created: Created) => void;
   readonly provider: ChannelProviderManifest;
 }) {
-  // Which Mac can do it: the one rule the phone uses too.
-  const eligible = messagingComputers(machines, provider);
-  const [runnerId, setRunnerId] = useState(eligible[0]?.id ?? "");
+  const { missing, ready } = computerChannelSetup(computers, provider.provider);
+  const [chosen, setChosen] = useState<string | null>(null);
+  // The Mac chosen, while it can still do it.
+  const runnerId = (ready.find((computer) => computer.runnerId === chosen) ?? ready[0])?.runnerId;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,25 +76,45 @@ export function ComputerChannelSetup({
   return (
     <form className="section" onSubmit={(event) => void submit(event)}>
       <p className="section__hint">
-        Sign a Mac into Messages with an Apple account kept for the bot, and turn on Messages for it
-        on its Devices page with reading and sending. Once it is connected, link your own iMessage
-        account with a code, then add a chat.
+        Sign a Mac into Messages with an Apple account kept for the bot. Once it is connected, link
+        your own iMessage account with a code, then add a chat.
       </p>
-      {eligible.length === 0 ? (
-        <Notice live>{agentWords("messaging.computer.none")}</Notice>
+      {missing ? (
+        <Notice live>
+          <p>
+            {missing.text}
+            {missing.link ? (
+              <>
+                {" "}
+                <Link
+                  className="settings-link"
+                  to={
+                    missing.link.pluginId
+                      ? pluginPath(missing.link.pluginId)
+                      : `${pluginsPath}/catalog`
+                  }
+                >
+                  {agentWords(
+                    missing.link.pluginId
+                      ? "messaging.computer.plugin"
+                      : "messaging.computer.catalog",
+                  )}
+                </Link>
+              </>
+            ) : null}
+          </p>
+        </Notice>
       ) : (
-        <>
-          <label className="field">
-            <span className="field__label">Mac</span>
-            <select onChange={(event) => setRunnerId(event.currentTarget.value)} value={runnerId}>
-              {eligible.map((machine) => (
-                <option key={machine.id} value={machine.id}>
-                  {machine.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </>
+        <label className="field">
+          <span className="field__label">Mac</span>
+          <select onChange={(event) => setChosen(event.currentTarget.value)} value={runnerId}>
+            {ready.map((computer) => (
+              <option key={computer.runnerId} value={computer.runnerId}>
+                {computer.name}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
       <div className="form-actions">
         {error ? <InlineFailure>{error}</InlineFailure> : null}

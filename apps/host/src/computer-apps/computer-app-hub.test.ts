@@ -167,31 +167,11 @@ describe("ComputerAppHub", () => {
     vi.useRealTimers();
   });
 
-  it("refreshes device tools on attachment and build changes and accepts their readiness", async () => {
-    const changed = vi.fn();
-    hub = new ComputerAppHub({
-      knownDefinitionIds: () => known,
-      onChanged: () => {},
-      onBuiltinPluginsChanged: changed,
-    });
+  it("accepts the readiness of an operation this Home does not know", async () => {
+    hub = new ComputerAppHub({ knownDefinitionIds: () => known, onChanged: () => {} });
     const peer = controlPeer();
-    const base = integrationsStream({ runnerId });
-    const stream: RunnerAuxiliaryStream = {
-      ...base,
-      identity: {
-        ...base.identity,
-        runtimeVersion: "1",
-        capabilities: ["builtin-plugins-v1"],
-        modules: {
-          integrations: { platform: "darwin", protocolVersion: runnerIntegrationsProtocolVersion },
-        },
-      },
-    };
+    const stream = integrationsStream({ runnerId });
     hub.attach(peer, stream);
-    hub.renew(peer, stream);
-    expect(changed).toHaveBeenCalledTimes(1);
-    hub.renew(peer, { ...stream, identity: { ...stream.identity, runtimeVersion: "2" } });
-    expect(changed).toHaveBeenCalledTimes(2);
     const app = ready(messages);
     app.operations[0]!.operation = "from_newer_build";
     await hub.handleMessage(peer, stream, statusFrame(stream, [app]));
@@ -214,7 +194,7 @@ describe("ComputerAppHub", () => {
     hub.attach(peer, stream);
     await expect(
       hub.openMcpSession({
-        launch: { type: "builtin", pluginId: "apple-calendar" },
+        launch: { type: "builtin", pluginId: "calendar" },
         runnerId,
         serverId: createIntegrationId("server"),
         beforeHandoff: async () => {
@@ -245,7 +225,7 @@ describe("ComputerAppHub", () => {
         },
       };
       hub.attach(peer, stream);
-      const launch = { type: "builtin" as const, pluginId: "iphone-photos" };
+      const launch = { type: "builtin" as const, pluginId: "photos" };
       const opening = hub.openMcpSession({
         launch,
         runnerId,
@@ -2843,7 +2823,9 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
       ...appBase,
       identity: {
         ...appBase.identity,
-        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+        modules: {
+          integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+        },
       },
     } as RunnerAuxiliaryStream;
     hub.attach(macPeer, macStream);
@@ -2976,7 +2958,9 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
       ...appBase,
       identity: {
         ...appBase.identity,
-        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+        modules: {
+          integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+        },
       },
     } as RunnerAuxiliaryStream;
     hub.attach(macPeer, macStream);
@@ -3071,7 +3055,9 @@ describe("one iPhone: its app's own apps and the screen a Mac drives", () => {
       ...appBase,
       identity: {
         ...appBase.identity,
-        modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+        modules: {
+          integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+        },
       },
     } as RunnerAuxiliaryStream;
     hub.attach(macPeer, macStream);

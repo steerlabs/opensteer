@@ -3,7 +3,7 @@ import type { MachineSummary } from "@opensteer/protocol";
 import { Alert } from "react-native";
 import type { AccountSignOutRemoval, MobileClient } from "../client/mobile-client.js";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
-import { phoneKeptBy } from "../iphone-apps/phone-kept.js";
+import { phoneKeepsScreen } from "../iphone-apps/phone-kept.js";
 
 /*
  * The one home for "this phone signs out", in two kinds:
@@ -54,9 +54,8 @@ export function phoneLeaves(noun: string, deploymentName: string, screen?: boole
 export type PhoneThere = { readonly screen?: boolean } | null;
 
 /**
- * Decided by the rule this phone's leave follows (`phoneKeptBy`), from the Opensteer as it is read
- * here: a phone whose screen control is set up stays even while its Mac is away. A Home not read,
- * or whose capabilities aren't read yet, says nothing, and the words say it is not known.
+ * Read from the Opensteer as this phone holds it: a phone whose screen control is set up stays
+ * even while its Mac is away. One not read, or not listing this phone, says nothing.
  */
 export function thisPhoneThere(
   enrollment:
@@ -64,17 +63,11 @@ export function thisPhoneThere(
     | null
     | undefined,
   deploymentId: string,
-  home:
-    | {
-        readonly machines: readonly MachineSummary[];
-        readonly unifiedPhonesAvailable?: boolean | undefined;
-      }
-    | null
-    | undefined,
+  home: { readonly machines: readonly MachineSummary[] } | null | undefined,
 ): PhoneThere {
   if (enrollment?.deploymentId !== deploymentId) return null;
-  const { screen } = phoneKeptBy(
-    home,
+  const screen = phoneKeepsScreen(
+    home?.machines,
     enrollment.state === "enrolled" ? enrollment.runnerId : null,
   );
   return screen === undefined ? {} : { screen };

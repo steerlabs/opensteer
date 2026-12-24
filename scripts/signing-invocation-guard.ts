@@ -193,6 +193,13 @@ function reviewed(file: string, tool: string, span: string, source: string): boo
     source.includes("readSigningMode")
   )
     return true;
+  if (
+    file === "scripts/mac-plugins/build.ts" &&
+    tool === "notarytool" &&
+    span.includes("...credentials") &&
+    source.includes("signing-input.cjs")
+  )
+    return true;
   // Short reviewed routing list; each exception is invocation-specific, so a
   // second bare call in the same file is still rejected.
   if (file === "scripts/release-mac.ts") {

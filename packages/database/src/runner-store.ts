@@ -1,6 +1,8 @@
-import { policyView } from "./device-access-compiler.js";
+import { revokeChannelConnectionsInTransaction } from "./channel-deliveries.js";
+import { lockGrantHolders, endGrantResource } from "./grant-end.js";
+import { deviceRules, policyView } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { computerConnectionDeviceId } from "./integration-connections.js";
+
 import {
   cancelRemovedDeviceRequestsInTransaction,
   lockDeviceRemovalInTransaction,
@@ -36,7 +38,7 @@ import {
   lockAdministrationCommand,
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
-import { type IntegrationConnectionId } from "@opensteer/channel-core";
+import type { DeviceThingId } from "@opensteer/core";
 import {
   type AuthSessionId,
   type BrowserProfileId,
@@ -70,7 +72,7 @@ import {
 } from "@opensteer/protocol";
 import { type Kysely, type Transaction, sql } from "kysely";
 import { TransactionScopeChanged } from "./connection.js";
-import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
+import { removeDeviceRules } from "./device-access-compiler.js";
 import { databaseOperationOptions } from "./operation-budget.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
@@ -110,6 +112,8 @@ export interface RunnerInventoryRecord {
   /** Set by a restore: refused until its owner signs in on it again (`bindDeviceSession`). */
   readonly signInRequiredAt: Date | null;
   readonly accessPolicy: MachineAccessPolicy;
+  /** What the person chose for it, which the policy alone no longer says. */
+  readonly accessRules: ReturnType<typeof deviceRules>;
   readonly accessPolicyRevision: number;
   readonly facts?: DeviceFacts;
   readonly factsReportedAt?: Date | null;
@@ -509,6 +513,7 @@ async function failRunsForRevokedRunner(
   }
   await lockRunProjectionRows(transaction, {
     ...(extraCommandIds.length > 0 ? { commandIds: extraCommandIds } : {}),
+    removedRunnerId: runnerId,
     runIds: affected.map(({ id }) => id),
     threadIds: affected.map(({ threadId }) => threadId),
   });
@@ -909,9 +914,11 @@ export async function listRunners(
     : [];
   const page = rows.slice(0, input.limit).map((row) => {
     const device = devices.find((device) => device.runnerId === row.id);
+    const policy = device?.accessPolicy ?? newDeviceAccessPolicy;
     return {
       ...row,
-      accessPolicy: policyView(device?.accessPolicy ?? newDeviceAccessPolicy),
+      accessPolicy: policyView(policy),
+      accessRules: deviceRules(policy),
       accessPolicyRevision: device?.accessPolicyRevision ?? 1,
       facts: DeviceFactsSchema.safeParse(device?.facts).data ?? emptyDeviceFacts,
       factsReportedAt: device?.factsReportedAt ?? null,
@@ -1055,7 +1062,7 @@ export async function revokeRunner(
     readonly ownerId: UserId;
   }[];
 
-  readonly revokedComputerConnectionIds: readonly IntegrationConnectionId[];
+  readonly revokedComputerConnectionIds: readonly DeviceThingId[];
 }> {
   const runs = (transaction: Transaction<DatabaseSchema>) =>
     transaction
@@ -1145,6 +1152,11 @@ export async function revokeRunner(
     }
   };
   return commitPersonalMutation(database, async (personalTransaction, mutation) => {
+    profileIds = (
+      await homes(personalTransaction).orderBy("id").execute(databaseOperationOptions())
+    ).map((row) => row.id);
+    for (const id of profileIds) await lockBrowserProfile(personalTransaction, id);
+    await lockGrantHolders(personalTransaction, ownerId, options.administration);
     const identity = await personalTransaction
       .selectFrom("runners")
       .select(["ownerKind", "ownerUserId", "publicKeyPem", "revokedAt"])
@@ -1205,10 +1217,6 @@ export async function revokeRunner(
       };
     }
     await (async (transaction) => {
-      profileIds = (await homes(transaction).orderBy("id").execute(databaseOperationOptions())).map(
-        (row) => row.id,
-      );
-      for (const id of profileIds) await lockBrowserProfile(transaction, id);
       await lockAdministrationCommand(transaction, options.administration);
       runIds = new Set(
         (
@@ -1243,6 +1251,8 @@ export async function revokeRunner(
           runnerId,
           ...(options.removeDeviceId ? { deviceId: options.removeDeviceId } : {}),
         });
+        for (const deviceId of deviceEffects.removedDeviceIds)
+          await endGrantResource(transaction, ownerId, { kind: "device", deviceId });
         // What the app held on a phone that stays goes with it, as on one removed.
         const appDeviceIds = [...deviceEffects.removedDeviceIds, ...deviceEffects.keptDeviceIds];
         const result = await transaction
@@ -1436,34 +1446,28 @@ export async function revokeRunner(
             .where("sessionId", "in", closedBrowserSessions)
             .execute(databaseOperationOptions());
         }
-        const revokedComputerConnections = await revokeComputerConnectionsInTransaction(
+        const revokedComputerConnectionIds = await removeDeviceRules(
           transaction,
-          {
-            runnerId,
-            deviceIds: deviceEffects.removedDeviceIds,
-          },
+          deviceEffects.removedDeviceIds,
         );
-
-        // A messaging service's accounts may move to another; a channel pinned
-        // to this computer went with its app connection above. Each set of rows is
-        // locked in id order before it changes.
-        await transaction
-          .selectFrom("integrationConnections")
-          .select("id")
+        const channels = await transaction
+          .selectFrom("channelConnections")
+          .select(["id", "transportKind"])
           .where("runnerId", "=", runnerId)
-          .where("connectionKind", "=", "channel")
-          .where("transportKind", "!=", "computer")
           .orderBy("id")
           .forNoKeyUpdate()
-          .execute(databaseOperationOptions());
+          .execute();
+        await revokeChannelConnectionsInTransaction(
+          transaction,
+          channels.filter((r) => r.transportKind === "computer").map((r) => r.id),
+        );
         await transaction
-          .updateTable("integrationConnections")
+          .updateTable("channelConnections")
           .set({
             runnerId: null,
             updatedAt: revokedAt,
           })
           .where("runnerId", "=", runnerId)
-          .where("connectionKind", "=", "channel")
           .where("transportKind", "!=", "computer")
           .execute(databaseOperationOptions());
         // A bridge's reply this computer held but never started goes to whichever takes over.
@@ -1641,13 +1645,10 @@ export async function revokeRunner(
             id,
             ownerId,
           })),
-          cancelledRequestIds: [
-            ...revokedComputerConnections.cancelledRequestIds,
-            ...cancelledDeviceRequestIds,
-          ],
+          cancelledRequestIds: [...cancelledDeviceRequestIds],
           closedBrowserSessions,
           revokedBrowserSources,
-          revokedComputerConnectionIds: revokedComputerConnections.connectionIds,
+          revokedComputerConnectionIds,
         };
       }))(personalTransaction);
   });
@@ -1708,25 +1709,6 @@ export async function renameRunner(
           name,
         })
         .where("runnerId", "=", runnerId)
-        .execute(databaseOperationOptions());
-      await transaction
-        .selectFrom("integrationConnections")
-        .select("id")
-        .where(computerConnectionDeviceId, "=", deviceId)
-        .where("connectionKind", "=", "computer")
-        .where("status", "!=", "revoked")
-        .orderBy("id", "asc")
-        .forNoKeyUpdate()
-        .execute(databaseOperationOptions());
-      await transaction
-        .updateTable("integrationConnections")
-        .set({
-          displayName: name,
-          updatedAt,
-        })
-        .where(computerConnectionDeviceId, "=", deviceId)
-        .where("connectionKind", "=", "computer")
-        .where("status", "!=", "revoked")
         .execute(databaseOperationOptions());
     }),
   );

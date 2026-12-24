@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { checkLive, previousChoice, type Manifest } from "./core.ts";
+import { checkLive, previousChoice } from "./core.ts";
 import { holdLock, separatePlaces, stageRelease } from "./disk.ts";
 
 const firebaseTools = "firebase-tools@15.34.2";
@@ -20,6 +20,8 @@ export interface PublishOptions {
   readonly siteUrl?: string | undefined;
   readonly ignoreInterval?: boolean | undefined;
   readonly dryRun?: boolean | undefined;
+  /** Who may sign the index; the pinned keys unless a test names its own. */
+  readonly keys?: readonly string[] | undefined;
 }
 
 /**
@@ -68,6 +70,7 @@ export async function publishRelease(
       staging,
       site: values.site,
       published: published.toISOString(),
+      keys: values.keys,
     });
     const manifestUrl = new URL("manifest.json", siteUrl).href;
     let live: Uint8Array | undefined;
@@ -90,9 +93,7 @@ export async function publishRelease(
         })}`,
       );
     }
-    const manifest = JSON.parse(
-      await readFile(join(places.dir!, "manifest.json"), "utf8"),
-    ) as Manifest;
+    const { manifest } = release;
     log(
       `${places.dir}: ${manifest.entries} entries, feed ${manifest.feed.sha256}; release of ${release.files} files, ${release.retained} kept from the previous release`,
     );

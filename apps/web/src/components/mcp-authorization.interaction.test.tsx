@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { mockConnectedAgents, mockSignInStatusFetch } from "@opensteer/client/mock";
-import { createId } from "@opensteer/core";
+import { everythingAgentGrant, createId } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -107,7 +107,7 @@ describe("signed-in MCP connection consent", () => {
   });
 
   it("discards an old approval response after the window receives another request", async () => {
-    host = new MockHostClient({ latencyMs: 0, grantsAvailable: false });
+    host = new MockHostClient({ latencyMs: 0 });
     Object.defineProperty(host.rpc, "connections.authorization.get", {
       value: vi.fn(async ({ requestId }: { requestId: string }) => ({
         ok: true,
@@ -123,11 +123,13 @@ describe("signed-in MCP connection consent", () => {
     });
     let finish:
       ((output: { type: "connection.authorize"; completionPath: string }) => void) | undefined;
-    vi.spyOn(host, "dispatch").mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
+    const dispatch = host.dispatch.bind(host);
+    vi.spyOn(host, "dispatch").mockImplementation((command) =>
+      command.type === "connection.authorize"
+        ? new Promise((resolve) => {
+            finish = resolve as never;
+          })
+        : dispatch(command),
     );
     const opened = vi.fn();
     const onClose = vi.fn();
@@ -145,8 +147,10 @@ describe("signed-in MCP connection consent", () => {
       ),
     );
     await typeCode(container, "123456");
+    await vi.waitFor(() => expect(button(container, "Allow").disabled).toBe(false));
     await act(async () => button(container, "Allow").click());
-    expect(finish).toBeTypeOf("function");
+    // Its new dedicated profile is made first.
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
     await act(async () =>
       root!.render(
         <McpAuthorization
@@ -189,14 +193,19 @@ describe("signed-in MCP connection consent", () => {
       root!.render(<McpAuthorization client={host!} requestId={"r".repeat(43)} />),
     );
     const ceiling = (mode: string) =>
-      container.querySelector<HTMLInputElement>(`input[type="radio"][value="${mode}"]`)!;
-    await act(async () => ceiling("full-access").click());
-    expect(ceiling("full-access").checked).toBe(true);
+      container.querySelector<HTMLElement>(
+        `[role="radiogroup"][aria-label="Before it makes changes"] [data-value="${mode}"]`,
+      );
+    await vi.waitFor(() => expect(ceiling("full-access")).not.toBeNull());
+    await act(async () => ceiling("full-access")!.click());
+    expect(ceiling("full-access")!.getAttribute("aria-checked")).toBe("true");
     await act(async () =>
       root!.render(<McpAuthorization client={host!} requestId={"s".repeat(43)} />),
     );
     expect(container.textContent).toContain("Second agent");
-    expect(ceiling("approval-required").checked).toBe(true);
+    await vi.waitFor(() =>
+      expect(ceiling("approval-required")?.getAttribute("aria-checked")).toBe("true"),
+    );
   });
   it("opens the installed client using request identifiers without granting access", async () => {
     const deploymentId = createId("deployment");
@@ -308,58 +317,6 @@ describe("signed-in MCP connection consent", () => {
     await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith(created!.id));
     expect(onConnected).toHaveBeenCalledOnce();
     expect(onClose).not.toHaveBeenCalled();
-  });
-  it("keeps the simple consent on a Home without grants, and defaults to an approval ceiling", async () => {
-    host = new MockHostClient({ latencyMs: 0, grantsAvailable: false });
-    Object.defineProperty(host.rpc, "connections.authorization.get", {
-      value: vi.fn(async () => ({
-        ok: true,
-        data: {
-          requestId: "r".repeat(43),
-          clientName: "Example agent",
-          redirectUri: "https://example.agent/callback",
-          resource: "https://host.example/internal/v1/mcp",
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        },
-      })),
-      configurable: true,
-    });
-    const dispatch = vi.spyOn(host, "dispatch").mockRejectedValue(new Error("refused"));
-    const container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () =>
-      root!.render(<McpAuthorization client={host!} requestId={"r".repeat(43)} />),
-    );
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(container.querySelector("h1, h2")?.textContent).toBe("An agent wants to connect");
-    expect(container.textContent).toContain("It calls itself: “Example agent”");
-    // Where access goes is said once, as the destination; not again as "Returns to".
-    expect(container.textContent).not.toContain("Returns to");
-    expect(container.textContent).toContain("Access goes to example.agent.");
-    expect(container.textContent).not.toContain("What it can use");
-    // The mode reads as it does for a connection: its work never runs with
-    // the person's own engine settings.
-    expect(container.textContent).not.toContain("a rule you set in the engine");
-    expect(container.textContent).toContain("Asks you before anything that changes something.");
-    expect(container.querySelector<HTMLInputElement>('input[type="radio"]:checked')!.value).toBe(
-      "approval-required",
-    );
-    await typeCode(container, "123456");
-    await act(async () => button(container, "Allow").click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "connection.authorize",
-        decision: {
-          kind: "approve",
-          label: "Example agent",
-          accessMode: "approval-required",
-          confirmationCode: "123456",
-        },
-      }),
-    );
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("approved");
   });
   it("never approves an expired or unreadable request", async () => {
     host = new MockHostClient({ latencyMs: 0 });
@@ -607,6 +564,7 @@ describe("the page that started a sign-in, signed out", () => {
           kind: "approve",
           label: "Example",
           accessMode: "approval-required",
+          grant: everythingAgentGrant,
           confirmationCode: "482913",
         },
       });
@@ -648,6 +606,7 @@ describe("the page that started a sign-in, signed out", () => {
               kind: "approve",
               label: "Example",
               accessMode: "approval-required",
+              grant: everythingAgentGrant,
               confirmationCode: "000000",
             },
           })

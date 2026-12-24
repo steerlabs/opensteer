@@ -2,10 +2,12 @@ import { ownerProfileView } from "../../administration/owner-profile.js";
 import { DefaultsReadOutputSchema } from "@opensteer/agent-tools/outputs";
 import { projectDeviceDrivers, projectMachines } from "../../runtime/machines.js";
 import {
+  allowedLevel,
+  readDeviceRulebook,
   readPersonalSettings,
   deviceAccessStates,
   deviceSwitchAdmits,
-  grantedDeviceApprovals,
+  shownDeviceThings,
   type PersonalEnvironmentRecord,
 } from "@opensteer/database";
 import { lentNow, lentPhoneDisplay } from "../lent-now.js";
@@ -21,11 +23,7 @@ import {
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
 } from "@opensteer/core";
-import {
-  androidPhoneDefinitionId,
-  iphoneScreenDefinitionId,
-  isPhoneDisplayDefinitionId,
-} from "@opensteer/core";
+import { androidPhoneDefinitionId, iphoneScreenDefinitionId } from "@opensteer/core";
 import { runnerMaxAsleepDurationMs } from "@opensteer/orchestration";
 import { deviceAccess, RunnerModuleNameSchema } from "@opensteer/protocol";
 import { AdministrationService } from "../../administration/administration-service.js";
@@ -45,7 +43,7 @@ export class AdministrationToolHandlers {
   /** What the caller's connection lineage is lent now, read once for the call. */
   #lent(caller: AgentCaller) {
     const database = this.service.dependencies.store.database;
-    return lentNow(caller, (owner, grant) => grantedDeviceApprovals(database, owner, grant));
+    return lentNow(caller, (owner, grant) => shownDeviceThings(database, owner, grant));
   }
   /** Home preferences and new-task defaults visible in opensteer_state settings. */
   async settingsView(caller: AgentCaller) {
@@ -99,7 +97,7 @@ export class AdministrationToolHandlers {
         code: "bad_request",
         message: "cursor is not from computer_list. Start again without it.",
       });
-    const [page, drivers, computers, connections] = await Promise.all([
+    const [page, drivers, computers, rules] = await Promise.all([
       store.listDevices({
         ...(after?.data ? { after: after.data } : {}),
         ownerId: caller.userId,
@@ -108,17 +106,16 @@ export class AdministrationToolHandlers {
       }),
       store.listDeviceDrivers({ includeDetached: true }),
       computerIds(store, caller.userId),
-      this.service.dependencies.integrations.devices.deviceConnections(caller.userId),
+      readDeviceRulebook(store.database, caller.userId),
     ]);
     // A selected grant sees only the Devices of what the one rule lends it now, scoped before
-    // anything is projected: an approval blocked, revoked, made again as a new row or whose
-    // signer changed names no Device.
+    // anything is projected: a thing refused, or an app whose signer changed, names no Device.
     const lent = await this.#lent(caller);
     const selectedLent = lent?.grant.scope === "selected" ? lent : null;
     const grantedDevices = selectedLent ? selectedLent.deviceIds : null;
     const grantedPhones = new Set(
-      (selectedLent?.approvals ?? []).flatMap(({ deviceId, target }) =>
-        target.kind === "computer-app" && target.app.kind === "phone-screen" ? [deviceId] : [],
+      (selectedLent?.things ?? []).flatMap(({ deviceId, thing }) =>
+        thing === "screen" ? [deviceId] : [],
       ),
     );
     let scoped = page;
@@ -226,14 +223,7 @@ export class AdministrationToolHandlers {
               hub.attached(device.id, iphoneScreenDefinitionId),
           screenStatus: hub.deviceStatus(device.id),
           ...(android ? { screenApps: hub.status(device.id) } : {}),
-          phoneAccess:
-            connections.find(
-              (entry) =>
-                entry.computer?.deviceId === device.id &&
-                entry.status !== "revoked" &&
-                !entry.computer.blockedAt &&
-                isPhoneDisplayDefinitionId(entry.definitionId),
-            )?.computer?.access ?? null,
+          phoneAccess: allowedLevel(rules.thing(device.id, "screen")),
         };
       }),
     });

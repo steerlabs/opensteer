@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
+import { publishTestPlugin } from "./plugin-publication.test-support.js";
+
 import {
   channelProviderCatalog,
   createChannelId,
@@ -89,6 +91,25 @@ describeStore("a chat is live, waiting or ended, and every layer reads which", (
       status: "connected",
     });
     expect(await statuses()).toEqual(["connected", "connected"]);
+
+    // One that needs attention is found by its next try, which would else report another reason.
+    const found = () =>
+      channels.runtimeConnection({
+        connectionId: configured.connection.id,
+        provider: configured.connection.provider,
+        runnerId: testMessagingRunnerId,
+      });
+    await channels.setRuntimeConnectionHealth({
+      connectionId: configured.connection.id,
+      detail: "Sending needs a permission.",
+      reason: "permissions",
+      runnerId: testMessagingRunnerId,
+      status: "needs-attention",
+    });
+    expect(await statuses()).toEqual(["needs-attention", "needs-attention"]);
+    expect(await found()).toMatchObject({ transportKind: configured.connection.transportKind });
+    await channels.setConnectionStatus(configured.connection.id, fixture.userId, "paused");
+    expect(await found()).toBeNull();
   });
 
   it("keeps a message that was waiting when its chat was paused, and decides it when it is back", async ({
@@ -402,20 +423,37 @@ describeStore("a chat is live, waiting or ended, and every layer reads which", (
     const { database, store } = storeFixture;
     // The chat's transport runs on the person's Mac, through its Messages app at read and send.
     const deviceId = await store.requireSelfDeviceId(fixture.runnerId);
-    const sourceId = `con_${randomUUID()}`;
-    await sql`insert into integration_connections(id, owner_user_id, connection_kind, provider,
-        connection_method, status, display_name, capabilities, integration_definition_id,
-        device_id, computer_access)
-      values (${sourceId}, ${fixture.userId}, 'computer', 'apple-messages', 'computer',
-        'connected', 'Messages', '[]'::jsonb, 'apple-messages', ${deviceId}, 'read-write')`.execute(
+    const { pluginId: sourceId } = await publishTestPlugin(database, {
+      ownerId: fixture.userId,
+      computerId: fixture.runnerId,
+      name: "Messages",
+      publishKey: "messages",
+      pageSource: null,
+      server: {
+        kind: "app",
+        platforms: ["macos"],
+        permissions: [],
+        tools: [],
+        launch: {
+          type: "mac-app",
+          bundleId: "com.opensteer.plugin.apple-messages",
+          name: "Messages",
+          build: 1,
+          sha256: "a".repeat(64),
+          size: 100,
+          url: "https://catalog.opensteer.com/blobs/" + "a".repeat(64) + ".zip",
+        },
+      },
+    });
+    await sql`update plugins set source=jsonb_build_object('origin','catalog','id','apple-messages','installed',jsonb_build_object('version',1,'digest','fixture')) where id=${sourceId}`.execute(
       database,
     );
     await database
-      .updateTable("integrationConnections")
+      .updateTable("channelConnections")
       .set({
         transportKind: "computer",
         runnerId: fixture.runnerId,
-        sourceConnectionId: sourceId as never,
+        pluginInstallationId: sourceId,
       })
       .where("id", "=", configured.connection.id)
       .execute();

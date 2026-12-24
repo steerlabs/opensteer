@@ -1,25 +1,24 @@
-import type { AccessDecision, DeviceReachRule } from "@opensteer/core";
-import type { AccessDeviceView } from "@opensteer/protocol";
+import type { AccessDecision, DeviceFeature, DeviceReachRule, ToolScope } from "@opensteer/core";
+import { accessNames, type AccessDeviceView } from "@opensteer/protocol";
+import { alsoCoversWords, nameList as accessList } from "@opensteer/protocol/command-review";
 
-export function accessList(items: readonly string[]) {
-  return items.length < 2 ? items.join("") : items.slice(0, -1).join(", ") + " and " + items.at(-1);
-}
+export { accessList };
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const someTools = (scope: ToolScope) =>
+  scope.kind === "selected" ? count(scope.names.length, "tool") : "read-only tools";
 const ask = "Asks the first time an agent needs it, then remembers your answer.";
-const refuse = "Don’t allow";
-const askFirst = "Ask first";
-const preset = { allow: "Full access", ask: askFirst, none: "No access" };
-const rule = { allow: "Allow", ask: askFirst, refuse };
+const { device: preset, rule } = accessNames;
+const { ask: askFirst, refuse } = rule;
 const apps = {
-  allow: ["Allow all apps", "Includes apps you install later."],
+  allow: [accessNames.apps.allow, "Includes apps you install later."],
   ask: [askFirst, "Asks the first time an agent needs an app, then remembers your answer."],
-  selected: ["Specific apps", "Only the apps you pick. Every other app is off."],
+  selected: [accessNames.apps.selected, "Only the apps you pick. Every other app is off."],
   refuse: [refuse, "Agents can’t see or control apps here."],
 } as const;
 const files = {
-  allow: ["All files and commands", "Anything you could do yourself in Terminal."],
+  allow: [accessNames.files.allow, "Anything you could do yourself in Terminal."],
   ask: [askFirst, ask],
-  selected: ["Specific folders", "Only the folders you pick. Commands are off."],
+  selected: [accessNames.files.selected, "Only the folders you pick. Commands are off."],
   refuse: [refuse, "Agents can’t open files or run commands here."],
 } as const;
 const tools = {
@@ -33,12 +32,12 @@ const tools = {
 
 export const accessCopy = {
   read: "access settings",
-  update: "Update Opensteer to change what agents can use.",
   conflict: "This setting changed on another device. Check it and try again.",
   confirmMore: (name?: string | null) =>
     name ? `let agents use more on ${name}` : "let agents use more",
   confirmPlugin: "let agents do more with a plugin",
   done: "Done",
+  changeSaved: "Saved",
   off: "Off",
   open: (name: string) => `Open ${name}`,
   ask,
@@ -62,27 +61,58 @@ export const accessCopy = {
   computer: "computer",
   pc: "PC",
   thisDevice: (kind: string) => `This ${kind}`,
-  runsTasks: "Runs your agents",
   mainNote: "Runs your agents",
-  deviceSummary: (access: AccessDeviceView["access"], changed: number) =>
-    preset[access] + (access !== "none" && changed ? `, ${changed} changed` : ""),
   deviceHeading: "What agents can use",
-  reset: (n: number) => `Reset ${n} changed`,
+  reset: (n: number) => `Reset ${count(n, "setting")}`,
+  resetTitle: (name: string) => `Reset ${name}?`,
+  resetConfirm: "Reset",
+  resetTo: (access: "allow" | "ask") =>
+    access === "allow"
+      ? "These go back to Full access, so agents can use them without asking."
+      : "These go back to Ask first.",
+  resetApps: (names: readonly string[]) => `Apps: ${accessList(names)}`,
+  resetPlugins: (names: readonly string[]) => `Plugins: ${accessList(names)}`,
+  // Never "your changes": a computer added before its access was one choice kept the files it
+  // shared then, and nothing stored tells that from a choice (`applyDeviceAccessRules`).
   presetNote: (access: AccessDeviceView["access"], changed: number, kind: string) =>
     access === "none"
-      ? `Agents can’t use this ${kind} or ask to. Your choices below are saved.`
+      ? `Agents can’t use this ${kind} or ask to.${changed ? " Its settings are saved." : ""}`
       : changed
-        ? "Your changes below still apply."
+        ? "What’s set below still applies."
         : access === "ask"
           ? ask
-          : "Includes apps and plugins you add later.",
-  disabled: (name: string) => `${name} is set to No access. Your choices are saved.`,
+          : "Includes what you add later.",
+  disabled: (name: string) => `${name} is set to No access. Its settings are saved.`,
   browserLine: "Agents can also use Opensteer’s browser here. It’s separate from your Chrome.",
   whoElse: (names: string[], kind: string) => `${accessList(names)} can also use this ${kind}.`,
   seeAgents: "See connected agents",
   computerUse: "Computer Use",
-  screen: "Phone screen",
-  screenNote: "Agents can see and control the whole screen.",
+  features: {
+    screen: "Screen",
+    photos: "Photos",
+    location: "Location",
+    calendar: "Calendar",
+    contacts: "Contacts",
+    reminders: "Reminders",
+  } satisfies Record<DeviceFeature, string>,
+  screenChosen: "Changed from Ask first",
+  offOnPhone: "Off in iPhone Settings",
+  notAskedOnPhone: "Not turned on yet",
+  turnOnAtPhone: (name: string) => `Open Opensteer on ${name} to turn it on.`,
+  limitedOnPhone: {
+    photos: "Only the photos you picked",
+    contacts: "Only the contacts you picked",
+    location: "Approximate location only",
+  },
+  writeOnlyOnPhone: "Agents can add, not read",
+  whileOpen: (screen: boolean) =>
+    `${screen ? "All but Screen" : "These"} work only while Opensteer is open on the iPhone.`,
+  phoneRemedy: {
+    ask: "Turn on",
+    photos: "Choose photos",
+    contacts: "Choose contacts",
+    settings: "Open Settings",
+  },
   appSummary: (value: DeviceReachRule, n: number) =>
     value === "selected" ? count(n, "app") : value === "allow" ? "All apps" : rule[value],
   appDetail: (n: number) => (n ? `${count(n, "app")} set differently` : "See and control apps"),
@@ -121,32 +151,19 @@ export const accessCopy = {
     `Everything inside a folder is included. Tasks run on ${main} instead of here, and an app you allow can still open files outside these folders.`,
   runTasks: "Run tasks here",
   runElsewhere: (main: string) => `Tasks run on ${main} instead of here.`,
+  plugin: "plugin",
   plugins: "Plugins",
-  pluginsNote: "What agents can do with your apps and accounts.",
-  seePlugins: "See all plugins",
-  pluginsLead: (kind: string) => `What agents can use on this ${kind}.`,
-  pluginsFromDevice: (kind: string) => `Comes with this ${kind}`,
-  pluginsSummary: (allowed: number, total: number) =>
-    allowed === total ? `All ${total} allowed` : `${allowed} of ${total} allowed`,
-  pluginsDetail: (asking: number, refused: number, off: string | null) =>
-    [
-      off,
-      asking && `${asking} ${asking === 1 ? "asks" : "ask"} first`,
-      refused && `${refused} not allowed`,
-    ]
-      .filter(Boolean)
-      .join(", ") || "Use apps and accounts",
-  searchPlugins: (n: number) => `Search ${count(n, "plugin")}`,
-  noPluginMatch: "No plugins match your search.",
-  noPlugins: "No plugins yet.",
+  pluginsOn: (kind: string) => `Plugins on this ${kind}`,
+  none: "None",
+  pluginRules: "What agents can do",
   on: (name: string) => `On ${name}`,
   varies: "Varies",
-  account: "Account",
   accounts: "Accounts",
-  computerHeading: "Computer",
   computersHeading: "Computers",
-  installed: "Installed by you",
-  comesWith: (n: number) => `Comes with your ${n === 1 ? "device" : "devices"}`,
+  everyComputer: "Every computer",
+  everyComputerNote: "What you choose here is set on every computer.",
+  everyComputerLimited: (scope: ToolScope) => `Every computer is limited to ${someTools(scope)}.`,
+  changeEveryComputer: "Change it for every computer",
   sourceOff: (name: string) => `${name} is set to No access.`,
   toolsHeading: "Tools",
   readOnly: "Read-only",
@@ -154,13 +171,18 @@ export const accessCopy = {
   toolCount: (n: number) => count(n, "tool"),
   onlyReads: (name: string) => `${name} only has read-only tools.`,
   toolsUnavailable: "Tools aren’t available yet.",
-  toolLimit: (names: string[]) =>
-    `You limit the tools for ${accessList(names)} in Plugins. That limit applies here too.`,
-  who: "Who can use it",
-  tasks: "Your tasks",
-  everything: "Everything you allow",
-  notSelected: "Not selected",
-  selectedAccess: "Selected access",
+  allYouAllow: "All tools you allow",
+  youAllow: (names: readonly string[], scope: ToolScope) =>
+    `You allow only ${someTools(scope)} for ${accessList(names)}.`,
+  toolsVary: "Not the same on every computer.",
+  limitedRule: (label: string, scope: ToolScope) =>
+    `${label}, ${scope.kind === "selected" ? count(scope.names.length, "tool") : "read-only"}`,
+  keepProfileOn: "Keep the profile on",
+  offlineAt: (name: string) => `${name} is offline.`,
+  pickAll: "Select all",
+  pickNone: "Clear all",
+  nothingGiven: "No tools are picked, so the agent can’t use it.",
+  nothingPicked: "Pick at least one tool. Nothing changes until you do.",
   agents: "Connected agents",
   agentsNote: "Agents outside Opensteer that can use what you allow.",
   noAgents: "No agents are connected. Connect one to let it use your devices and plugins.",
@@ -174,6 +196,11 @@ export const accessCopy = {
     },
     { value: "selected", label: "Selected access", note: "Only what you pick below." },
   ],
+  profileDetail: "Browser profile. It can use every site you’re signed in to there.",
+  profileOn: (device: string) =>
+    `Browser profile on ${device}. It can use every site you’re signed in to there.`,
+  tasksTitle: "Tasks",
+  tasksDetail: "The tasks it starts can read and change your files and run commands.",
   beforeChanges: "Before it makes changes",
   modes: [
     { value: "approval-required", label: "Ask me" },
@@ -205,9 +232,21 @@ export const accessCopy = {
   whole: "Everything on this device",
   allowedApps: (kind: string) => `Apps you allow on this ${kind}`,
   usePlugin: (name: string) => `Use ${name}`,
+  choosePlaces: (accounts: boolean, computers: boolean) =>
+    `Choose which ${accessList([...(accounts ? ["accounts"] : []), ...(computers ? ["computers"] : [])])} it can use.`,
+  /** Takes all of it away at once, and back while the page is open: said of what, read aloud. */
+  turnOff: ["Turn off", (name: string) => `Turn off ${name}`],
+  bringBack: ["Bring back", (name: string) => `Bring back ${name}`],
+  toolsFor: (place: string) => `Tools for ${place}`,
   blocked: "You don’t allow it",
   blockedNote: (name: string) => `You set ${name} to Don’t allow.`,
+  wholeDetail: "Turn this off to choose one by one.",
   covered: "Included with the device",
+  fixed: "Can’t be left out of the whole device",
+  /** What an agent has less of, in the row of the device it is on. */
+  less: (title: string, scope: ToolScope) =>
+    `${title} ${scope.kind === "selected" ? count(scope.names.length, "tool") : "read-only"}`,
+  without: (title: string) => `no ${title}`,
   coveredApps: "Included with Computer Use",
   missing: "Not available",
   savedChoices: "Other choices",
@@ -226,8 +265,10 @@ export const accessCopy = {
     main
       ? "Your agents and Opensteer’s browser run on this computer, so tasks can use its files and commands."
       : `Opensteer runs on ${where}. Choose what agents can use here.`,
-  setupFull: (kind: string, files: boolean) =>
-    `Agents can use supported ${files ? "apps, plugins, files and commands" : "apps and plugins"} on this ${kind}.`,
+  setupFull: (kind: string, uses: "apps" | "files" | "phone") =>
+    uses === "phone"
+      ? `Agents can use this ${kind} without asking.`
+      : `Agents can use ${uses === "files" ? "apps, files and commands" : "apps"} on this ${kind}.`,
   setupNone: (kind: string) => `You can open your tasks here. Agents can’t use this ${kind}.`,
   customize: (n: number) => (n ? `Customize (${n} changed)` : "Customize"),
   setupAgents: (names: string[], kind: string) =>
@@ -237,26 +278,32 @@ export const accessCopy = {
   thisTask: "this task",
   yourTasks: "your tasks",
   filesRequest: "files and commands",
-  screenRequest: "the screen",
   at: (thing: string, place: string) => `${thing} on ${place}`,
-  requestTitle: (who: string, what: string) => `Let ${who} use ${what}?`,
   requestNote: (others: readonly string[]) =>
-    "Always allow saves this for next time." +
-    (others.length ? ` It also covers ${accessList(others)}.` : ""),
+    ["Always allow saves this for next time.", alsoCoversWords(others) ?? []].flat().join(" "),
+  requestMore: "More below. Scroll to the end to answer.",
+  requestArming:
+    "Always allow is ready in a moment, so a tap meant for something else cannot choose it.",
   always: "Always allow",
   notNow: "Not now",
   agentSays: "The agent says",
   seeSetting: "See the setting",
   saving: "Saving this setting…",
   offline: "You’re offline. Reconnect to answer.",
-  saved: (what: string, plural: boolean) =>
-    `${what} ${plural ? "are" : "is"} now set to ${rule.allow}.`,
+  /** Of a thing that isn't in the settings any more, or not yet. */
+  unnamed: "This",
+  nowSet: (what: string, to: string, plural = false) =>
+    `${what} ${plural ? "are" : "is"} now set to ${to}.`,
   saveFailed: "Opensteer couldn’t save this setting.",
   saveUnknown: "Opensteer couldn’t confirm whether this setting was saved.",
-  cancelled: "This request was cancelled. Nothing was saved.",
+  cancelled: "This request was cancelled. It saved nothing.",
   withdrawn: "The agent withdrew this request. Nothing was saved.",
   expired: "This request expired. Nothing was saved.",
-  declined: "Nothing was saved. It can ask again next time.",
+  // A task's answer is for the turn that asked; its next one may ask again.
+  declined: "Nothing was saved. This task goes on without it for now.",
+  declinedAgent: "Nothing was saved. It can ask again next time.",
+  // A no to what an agent proposed itself is remembered; to what it needed for a call, it is not.
+  declinedForDay: "Nothing was saved. The same request gets a no for a day.",
   refused: (what: string, decision: AccessDecision | "none") =>
     `You set ${what} to ${decision === "none" ? preset.none : rule[decision]}, so you weren’t asked.`,
   folderRefused: (names: string[], device: string) =>

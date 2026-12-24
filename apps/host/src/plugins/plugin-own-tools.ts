@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, type DeviceId } from "@opensteer/core";
 import { pluginReads, type PluginCallResult } from "@opensteer/protocol";
 import type { z } from "zod";
 
@@ -22,6 +22,8 @@ export async function callOwnPluginTool(
   input: Record<string, unknown>,
   identity: {
     readonly version: number;
+    /** The computer that answers, for a plugin on several. */
+    readonly deviceId?: DeviceId;
     readonly generation: number;
     readonly operationKey: string;
     readonly signal?: AbortSignal;
@@ -30,6 +32,7 @@ export async function callOwnPluginTool(
   const parsed = ownToolInput.safeParse({
     pluginId,
     version: identity.version,
+    ...(identity.deviceId ? { deviceId: identity.deviceId } : {}),
     tool: name,
     input,
     idempotencyKey: createHash("sha256")

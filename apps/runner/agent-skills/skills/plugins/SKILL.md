@@ -13,9 +13,11 @@ A plugin is the one thing Opensteer installs: sandboxed tools, a page, a server 
 - The person alone links accounts and enters credentials and server secrets, finishes manual webhook setup (which can reveal a signing secret), and confirms provider-side webhook cleanup. An agent may ask for these, never attest them for the person.
 - A plugin's workflow runs stay readable and stoppable after its current version stops declaring them.
 
-A plugin's server can run on several computers. `opensteer_plugin_list` shows each copy in `server.installations`, with its `deviceId`, state and the `providerId` to call on that computer; `opensteer_command` `plugins.server.start` and `plugins.server.stop` take the chosen `deviceId`. An offline copy needs the person.
+A plugin's server can run on several computers. `opensteer_plugin_list` shows each copy in `server.installations`, with its `deviceId`, state and, if several, the `slug` to call on that computer; `opensteer_command` `plugins.server.start` and `plugins.server.stop` take the chosen `deviceId`. An offline copy needs the person.
 
-**Device data apps** are Calendar, Contacts, Reminders and Messages on a Mac, and Calendar, Contacts, Reminders, Photos and Location on an iPhone (through the Opensteer iPhone app). Their tools appear in `plugin_search` under their own namespaces; they are apps on the person's devices, not published plugins. To get one that isn't listed yet, or read-write on one, call `access_request` with `ask: { kind: "data-app", dataApp, access }`, the `computerId` it is on when known, and a one-sentence `reason`. Read [Apple Messages](references/apple-messages.md) before querying, exporting or sending in Messages.
+A plugin can need a Mac: Messages, Calendar, Contacts and Reminders do. `opensteer_plugin_catalog` names the computers it can run on in `runsOn`; install it with the `deviceId` of the Mac the person means, and macOS asks them there for what it needs. An iPhone with the Opensteer app lends its own Calendar, Contacts, Reminders, Photos and Location without a plugin; their tools appear in `plugin_search` under the iPhone's name. Read [Apple Messages](references/apple-messages.md) before querying, exporting or sending in Messages.
+
+The person sets each plugin, and each computer or account it works through, to Allow, Ask first or Don't allow. Just call the tool: under Ask first Opensteer asks them, and the call goes on once they choose Always allow. A tool they did not allow says so in `blocked`; tell them, and carry on without it.
 
 ## Building plugins
 

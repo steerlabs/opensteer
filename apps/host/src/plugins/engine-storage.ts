@@ -16,6 +16,7 @@ import {
   type EngineScheduledRunSchema,
 } from "./engine-feature-schemas.js";
 import { pluginOwnerId } from "./engine-protocol.js";
+import { storedRequirements } from "./account-consent.js";
 
 export type EngineDemand = { busy: boolean; dueInMs: number | null };
 
@@ -174,6 +175,21 @@ export async function hasUnfinishedPluginWorkflows(
     SELECT ${sql.raw(unfinishedWorkflows)} AS unfinished
   `.execute(database);
   return result.rows[0]?.unfinished !== false;
+}
+
+/** Whether a workflow, a scheduled run or its approval of this plugin is open in the engine. */
+export async function pluginRunsOpen(database: Kysely<DatabaseSchema>, plugin: string) {
+  const exists = await sql<{ present: boolean }>`
+    SELECT to_regclass('plugin_engine.plugin_engine_workflow_runs') IS NOT NULL AS present
+  `.execute(database);
+  if (!exists.rows[0]?.present) return false;
+  const { rows } = await sql<{ open: boolean }>`
+    SELECT EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_workflow_runs
+        WHERE app = ${plugin} AND status IN ('queued', 'running'))
+      OR EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_scheduled_runs
+        WHERE app = ${plugin} AND status IN ('running', 'ready', 'awaiting-approval')) AS open
+  `.execute(database);
+  return rows[0]?.open !== false;
 }
 
 /**
@@ -473,6 +489,24 @@ export const engineDeploymentOfBuild = (sql: SqlClient.SqlClient, app: string, b
     order by (deployment.id = app.active_deployment) desc
     limit 1`.pipe(Effect.map(([row]) => row?.deployment));
 
+/** An account the engine named itself: "Default", then "Default 2". */
+const unnamedAccount = /^Default(?: (\d+))?$/u;
+export const isUnnamedAccount = (label: string) => unnamedAccount.test(label);
+/**
+ * What people call an account. One nobody named goes by who it is, or by its service until a check
+ * has said, since "Default" tells it from no other.
+ */
+export function accountName(account: {
+  readonly label: string;
+  readonly identity: string | null | undefined;
+  readonly service: string | null | undefined;
+}): string {
+  const unnamed = unnamedAccount.exec(account.label);
+  if (!unnamed) return account.label;
+  const { identity, service } = account;
+  return identity || (service ? [service, unnamed[1]].filter(Boolean).join(" ") : account.label);
+}
+
 /** Read the active build's published tools and user links without running plugin code. */
 export async function installedPluginSources(database: Kysely<DatabaseSchema>, ids: string[]) {
   if (!ids.length) return [];
@@ -487,17 +521,32 @@ export async function installedPluginSources(database: Kysely<DatabaseSchema>, i
   const { rows } = await sql<{
     id: string;
     tools: { name: string; readOnly: boolean }[] | null;
-    accounts: { accountId: string; label: string }[];
-    missing: boolean;
+    accounts: {
+      accountId: string;
+      label: string;
+      identity: string | null;
+      service: string | null;
+    }[];
+    icons: unknown;
+    takesAccounts: boolean;
   }>`
-    select app.id,
+    select app.id, deployment.requirements::jsonb->'icons' as icons,
+      exists(select from jsonb_each(deployment.requirements::jsonb->'accounts') required
+        where required.value->>'scope'='user') as "takesAccounts",
       (select jsonb_agg(jsonb_build_object('name',name,'readOnly',read_only) order by name)
         from (select tool.name, bool_and(tool.read_only) as read_only
           from plugin_engine.plugin_engine_tool_search_listings listing
           join plugin_engine.plugin_engine_tool_search tool using(listing)
           where listing.app=app.id and listing.deployment=deployment.id and listing.superseded is null
           group by tool.name order by tool.name limit 1000) tools) as tools,
-      coalesce((select jsonb_agg(jsonb_build_object('accountId',account.id,'label',account.label) order by account.id)
+      coalesce((select jsonb_agg(jsonb_build_object('accountId',account.id,'label',account.label,
+          'identity',(select coalesce(nullif(checked.info->>'email',''),nullif(checked.info->>'username',''),nullif(checked.info->>'displayName',''))
+            from (select check_.account_info::jsonb as info from plugin_engine.plugin_engine_account_checks check_
+              where check_.account=account.id and check_.account_info is not null and check_.info_checked_at is not null
+              order by check_.info_checked_at desc limit 1) checked),
+          'service',(select required.value->'definition'->>'name'
+            from jsonb_each(deployment.requirements::jsonb->'accounts') required
+            where required.value->>'provider'=account.provider limit 1)) order by account.id)
         from plugin_engine.plugin_engine_accounts account
         where account.id in (
           select link.account from plugin_engine.opensteer_account_links link
@@ -506,14 +555,69 @@ export async function installedPluginSources(database: Kysely<DatabaseSchema>, i
             and (deployment.requirements::jsonb->'accounts'->link.requirement->>'cardinality'='many'
               or link.account=(select latest.account from plugin_engine.opensteer_account_links latest
                 where latest.app=app.id and latest.requirement=link.requirement and latest.scope='user'
-                order by latest.created_at desc,latest.account desc limit 1)))), '[]') as accounts,
-      exists(select 1 from jsonb_each(deployment.requirements::jsonb->'accounts') required
-        where required.value->>'cardinality'='one' and not exists (
-          select 1 from plugin_engine.opensteer_account_links link where link.app=app.id
-          and link.requirement=required.key and link.scope=required.value->>'scope')) as missing
+                order by latest.created_at desc,latest.account desc limit 1)))), '[]') as accounts
     from plugin_engine.plugin_engine_apps app
     join plugin_engine.plugin_engine_deployments deployment on deployment.id=app.active_deployment
     where app.owner=${pluginOwnerId} and app.id=any(${ids}::text[])
   `.execute(database);
+  return rows.map(({ accounts, ...row }) => ({
+    ...row,
+    accounts: accounts.map((account) => ({
+      accountId: account.accountId,
+      label: accountName(account),
+    })),
+  }));
+}
+
+/** What the tools of each active plugin depend on, without the engine: its version and its links. */
+export async function pluginListingSources(database: Kysely<DatabaseSchema>) {
+  const present = await sql<{
+    present: boolean;
+  }>`select to_regclass('plugin_engine.opensteer_account_links') is not null as present`.execute(
+    database,
+  );
+  if (!present.rows[0]?.present) return [];
+  const { rows } = await sql<{
+    id: string;
+    deployment: string;
+    links: { requirement: string; scope: "app" | "user"; account: string; signIn: number }[];
+  }>`
+    select app.id, app.active_deployment as deployment,
+      coalesce((select jsonb_agg(jsonb_build_object('requirement', link.requirement,
+          'scope', link.scope, 'account', link.account, 'signIn', account.credential_generation)
+          order by link.requirement, link.scope, link.account)
+        from plugin_engine.opensteer_account_links link
+        join plugin_engine.plugin_engine_accounts account on account.id = link.account
+        where link.app = app.id), '[]') as links
+    from plugin_engine.plugin_engine_apps app
+    where app.owner = ${pluginOwnerId} and app.active_deployment is not null
+  `.execute(database);
   return rows;
+}
+
+/** What each plugin's active version declares, and its links, without the engine. */
+export async function pluginAccountRecords(database: Kysely<DatabaseSchema>, ids: string[]) {
+  const records = new Map<string, ReturnType<typeof storedRequirements>>();
+  if (!ids.length) return records;
+  const present = await sql<{
+    present: boolean;
+  }>`select to_regclass('plugin_engine.opensteer_account_links') is not null as present`.execute(
+    database,
+  );
+  if (!present.rows[0]?.present) return records;
+  const { rows } = await sql<{
+    id: string;
+    requirements: unknown;
+    links: { requirement: string; scope: string; consent: string }[];
+  }>`
+    select app.id, deployment.requirements::jsonb as requirements,
+      coalesce((select jsonb_agg(jsonb_build_object(
+          'requirement', link.requirement, 'scope', link.scope, 'consent', link.consent))
+        from plugin_engine.opensteer_account_links link where link.app = app.id), '[]') as links
+    from plugin_engine.plugin_engine_apps app
+    join plugin_engine.plugin_engine_deployments deployment on deployment.id = app.active_deployment
+    where app.owner = ${pluginOwnerId} and app.id = any(${ids}::text[])
+  `.execute(database);
+  for (const row of rows) records.set(row.id, storedRequirements(row.requirements, row.links));
+  return records;
 }

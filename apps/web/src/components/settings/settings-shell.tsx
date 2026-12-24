@@ -41,10 +41,7 @@ import { SetupOpensteerSection } from "./sections/setup-opensteer.js";
 import { PluginsArea } from "../plugins/plugins-area.js";
 import { DevicesSection } from "../devices/devices-page.js";
 import { DeviceRulePage } from "../access/device.js";
-import { LegacyTool } from "../access/plugins.js";
 import { DevicePage } from "../devices/device-page.js";
-import { DeviceDataToolsPage } from "../devices/device-data-tools.js";
-import { OtherDevicePage } from "../devices/other-device-page.js";
 
 // Loaded with its page so connections cost nothing on attach.
 const ExternalAgentsSection = lazy(() =>
@@ -224,19 +221,9 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
       content = (
         <Routes>
           <Route index element={<DevicesSection />} />
-          <Route path="other/:pluginId" element={<OtherDevicePage />} />
           <Route path=":deviceId" element={<DevicePage />} />
-          {hostClient.accessRulesAvailable?.() ? (
-            <>
-              <Route path=":deviceId/apps" element={<DeviceRulePage page="apps" />} />
-              <Route path=":deviceId/files" element={<DeviceRulePage page="files" />} />
-              <Route path=":deviceId/plugins" element={<DeviceRulePage page="plugins" />} />
-            </>
-          ) : null}
-          <Route
-            path=":deviceId/tools/:connectionId"
-            element={hostClient.accessRulesAvailable?.() ? <LegacyTool /> : <DeviceDataToolsPage />}
-          />
+          <Route path=":deviceId/apps" element={<DeviceRulePage page="apps" />} />
+          <Route path=":deviceId/files" element={<DeviceRulePage page="files" />} />
         </Routes>
       );
       break;
@@ -262,7 +249,7 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
  * a way back to the list of sections sits above it.
  */
 export function SettingsPage({ children }: { readonly children: ReactNode }) {
-  const { openMobileNavigation, hostClient } = useShell();
+  const { openMobileNavigation } = useShell();
   const location = useLocation();
   const content = useRef<HTMLDivElement>(null);
 
@@ -272,10 +259,7 @@ export function SettingsPage({ children }: { readonly children: ReactNode }) {
     const apps = location.pathname.endsWith("/apps");
     if (location.hash && !apps) return;
     node.scrollTop = 0;
-    if (
-      !hostClient.accessRulesAvailable?.() ||
-      !["devices", "plugins", "external-agents"].includes(location.pathname.split("/")[2] ?? "")
-    )
+    if (!["devices", "plugins", "external-agents"].includes(location.pathname.split("/")[2] ?? ""))
       return;
     const focus = () => {
       if (location.hash) {
@@ -288,7 +272,9 @@ export function SettingsPage({ children }: { readonly children: ReactNode }) {
       const heading = node.querySelector<HTMLElement>("h1");
       if (!heading) return false;
       heading.tabIndex = -1;
-      heading.focus({ preventScroll: true });
+      // A window opened over the page keeps the keyboard, as the one connecting a new plugin does.
+      const over = document.activeElement?.closest('[role="dialog"]');
+      if (!over || over === node.closest('[role="dialog"]')) heading.focus({ preventScroll: true });
       return true;
     };
     if (focus()) return;
@@ -297,7 +283,7 @@ export function SettingsPage({ children }: { readonly children: ReactNode }) {
     });
     observer.observe(node, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [location, hostClient]);
+  }, [location]);
 
   return (
     <div className="page settings">

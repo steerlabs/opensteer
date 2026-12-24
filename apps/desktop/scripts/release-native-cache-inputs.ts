@@ -9,7 +9,7 @@ const output = process.env.GITHUB_OUTPUT;
 if (!directory || !output) throw Error("Native cache directory and Actions output are required");
 await mkdir(directory, { recursive: true, mode: 0o700 });
 await generateAppleDataTools();
-for (const kind of ["computer-use", "passwords", "dictation", "apple-data-helper"] as const) {
+for (const kind of ["computer-use", "passwords", "dictation"] as const) {
   await mkdir(path.join(directory, kind), { recursive: true, mode: 0o700 });
   // The cache is optional: without a proof the build compiles from source.
   const reason = await (async () => {

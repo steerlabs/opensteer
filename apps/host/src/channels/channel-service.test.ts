@@ -132,6 +132,35 @@ describe("ChannelService", () => {
     }
   });
 
+  it("has a computer open an app for its messages only once a restored Home goes on", async () => {
+    const runnerId = createId("runner");
+    const slack = { provider: "slack" };
+    const iMessage = { app: { bundleId: "com.opensteer.plugin.imessage" }, provider: "imessage" };
+    const request = vi.fn();
+    let restorePending = true;
+    const service = new ChannelService({
+      bridgeTools: () => ({ callTool: async () => ({}) }),
+      channels: { assignedRuntimeConnections: async () => [slack, iMessage] } as never,
+      credentials: {} as never,
+      relay: { connectedRunnerIds: () => [runnerId], request } as never,
+      restorePending: () => restorePending,
+      store: {} as never,
+    });
+    try {
+      await service.syncRuntimes();
+      expect(request).toHaveBeenLastCalledWith(runnerId, "connections.sync", {
+        connections: [slack],
+      });
+      restorePending = false;
+      await service.syncRuntimes();
+      expect(request).toHaveBeenLastCalledWith(runnerId, "connections.sync", {
+        connections: [slack, iMessage],
+      });
+    } finally {
+      await service.close();
+    }
+  });
+
   it("judges an unclaimable exhausted event at the pass's own time and backs off", async () => {
     vi.useFakeTimers();
     try {
@@ -187,6 +216,7 @@ describe("ChannelService", () => {
         claimIngress: async () => null,
         createConnection: async () => ({ account: { id: "cha_1" }, connection: { id: "inc_1" } }),
         dashboard,
+        messagesComputers: async () => [],
         nextIngressDeadline: async () => null,
         pruneHistory: async () => {},
         setRuntimeConnectionHealth: async () => {},

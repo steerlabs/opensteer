@@ -54,13 +54,13 @@ import {
 import { useAppForeground } from "../ui/foreground.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { actionLine, notDone, useScreenAction } from "../ui/client-feedback.js";
-import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets } from "../ui/screen.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { AnchorMark, ScheduleGroupHead } from "./automation-parts.js";
-import { ScheduleProblem, useShownSchedule } from "./schedules.js";
+import { HostPage } from "./host-page.js";
+import { scheduleLoading, ScheduleProblem, useShownSchedule } from "./schedules.js";
 
 /**
  * The `Schedule` route: one schedule, by the id the Host gave it. Anything
@@ -97,12 +97,18 @@ function ScheduleForHost(props: {
   readonly hostClient: HostClient;
   readonly triggerId: string;
 }): ReactNode {
-  const reader = useHostSelector(props.hostClient, selectReader);
+  const { deploymentId, hostClient } = props;
+  const reader = useHostSelector(hostClient, selectReader);
   if (reader === null) {
     return (
-      <Screen>
-        <PlaceholderRows />
-      </Screen>
+      <HostPage
+        deploymentId={deploymentId}
+        host={hostClient}
+        loading={scheduleLoading}
+        read={false}
+      >
+        {scheduleLoading}
+      </HostPage>
     );
   }
   return <ScheduleView key={`${reader}:${props.triggerId}`} {...props} />;
@@ -216,41 +222,48 @@ function ScheduleView(props: {
   );
 
   return (
-    <Screen edgeToEdge>
-      <ScrollView
-        contentContainerStyle={[styles.content, insets]}
-        contentInsetAdjustmentBehavior="automatic"
-        refreshControl={
-          <RefreshControl
-            // Android's spinner, on the app's raised ground in its accent. iOS reads only the tint.
-            colors={[color.ember]}
-            onRefresh={pull}
-            progressBackgroundColor={color.surfaceRaised}
-            refreshing={refreshing}
-            tintColor={color.muted}
-          />
-        }
-      >
-        {detail === null ? (
-          <ScheduleProblem onRetry={() => void reload()} state={state} />
-        ) : (
-          <>
-            {state.issue === null ? null : (
-              <ScheduleProblem onRetry={() => void reload()} state={state} />
-            )}
-            <ScheduleBody
-              detail={detail}
-              line={line}
-              onDismissLine={() => setAnswer(null)}
-              hostClient={hostClient}
-              onAct={act}
-              onOpenThread={openThread}
-              pending={pending}
+    <HostPage
+      deploymentId={deploymentId}
+      host={hostClient}
+      loading={scheduleLoading}
+      read={detail !== null}
+    >
+      <Screen edgeToEdge>
+        <ScrollView
+          contentContainerStyle={[styles.content, insets]}
+          contentInsetAdjustmentBehavior="automatic"
+          refreshControl={
+            <RefreshControl
+              // Android's spinner, on the app's raised ground in its accent. iOS reads only the tint.
+              colors={[color.ember]}
+              onRefresh={pull}
+              progressBackgroundColor={color.surfaceRaised}
+              refreshing={refreshing}
+              tintColor={color.muted}
             />
-          </>
-        )}
-      </ScrollView>
-    </Screen>
+          }
+        >
+          {detail === null ? (
+            <ScheduleProblem onRetry={() => void reload()} state={state} />
+          ) : (
+            <>
+              {state.issue === null ? null : (
+                <ScheduleProblem onRetry={() => void reload()} state={state} />
+              )}
+              <ScheduleBody
+                detail={detail}
+                line={line}
+                onDismissLine={() => setAnswer(null)}
+                hostClient={hostClient}
+                onAct={act}
+                onOpenThread={openThread}
+                pending={pending}
+              />
+            </>
+          )}
+        </ScrollView>
+      </Screen>
+    </HostPage>
   );
 }
 

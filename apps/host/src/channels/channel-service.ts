@@ -8,6 +8,7 @@ import {
   ChannelProviderSchema,
   IntegrationConnectionIdSchema,
   channelProviderCatalog,
+  type ChannelComputer,
   type ChannelDashboard,
   type ChannelProvider,
   type ChannelConnectionInspection,
@@ -29,6 +30,7 @@ import {
 } from "@opensteer/database";
 import {
   OpensteerError,
+  permissionIsOff,
   ThreadIdSchema,
   RunnerIdSchema,
   type AgentGrant,
@@ -50,10 +52,14 @@ import {
   DeadlineDrain,
   retryWithBackoff,
 } from "../runtime/deadline-drain.js";
+import { appPermissions } from "../plugins/app-permissions.js";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { resolveBridgeCaller } from "./bridge-caller.js";
 import type { MessagingRelayHub } from "./messaging-relay-hub.js";
 import type { CredentialService } from "../identity/credential-service.js";
+
+/** What a chat needs of macOS: to read Messages, and to send in it. Contacts only names people. */
+const channelPermissions: ReadonlySet<string> = new Set(["full-disk-access", "automation"]);
 
 interface ChannelServiceOptions {
   readonly onError?: (error: unknown) => void;
@@ -72,6 +78,10 @@ interface ChannelServiceOptions {
    * messaging provider.
    */
   readonly ensureRuntime?: () => Promise<void>;
+  /** Whether a computer is connected at all, whatever of it still starts. */
+  readonly online?: (runnerId: RunnerId) => boolean;
+  /** A restored Home waits for its owner: no computer opens an app to read messages until then. */
+  readonly restorePending?: () => boolean;
 }
 
 export class ChannelService {
@@ -84,6 +94,8 @@ export class ChannelService {
   readonly #onAccountEnded: () => void;
   readonly #onError: ((error: unknown) => void) | undefined;
   readonly #ensureRuntime: (() => Promise<void>) | undefined;
+  readonly #online: (runnerId: RunnerId) => boolean;
+  readonly #restorePending: () => boolean;
   #ensureRuntimeInFlight: Promise<void> | null = null;
   #closed = false;
   readonly #drains: DeadlineDrain;
@@ -99,6 +111,8 @@ export class ChannelService {
     this.#onAccountEnded = options.onAccountEnded ?? (() => {});
     this.#onError = options.onError;
     this.#ensureRuntime = options.ensureRuntime;
+    this.#online = options.online ?? ((runnerId) => this.#relay.isConnected(runnerId));
+    this.#restorePending = options.restorePending ?? (() => false);
     this.#drains = new DeadlineDrain({
       drain: () => this.#drainIngress(),
       ...(options.onError ? { onError: options.onError } : {}),
@@ -149,15 +163,68 @@ export class ChannelService {
    * provider — a computer never gets to describe one differently — and the
    * relay only answers whether some connected computer can actually carry it.
    */
-  dashboard(ownerUserId: UserId): Promise<ChannelDashboard> {
+  async dashboard(ownerUserId: UserId): Promise<ChannelDashboard> {
     const providers = channelProviderCatalog.map((provider) =>
       provider.availability === "available" &&
+      // What a computer transport still needs is said of each computer.
+      provider.defaultTransportKind !== "computer" &&
       !this.#relay.supports(provider.provider, provider.defaultTransportKind) &&
-      !(this.#ensureRuntime && provider.defaultTransportKind !== "computer")
+      !this.#ensureRuntime
         ? { ...provider, availability: "unavailable" as const }
         : provider,
     );
-    return this.#channels.dashboard(ownerUserId, providers, this.#relay.connectedRunnerIds());
+    const computers = await Promise.all(
+      channelProviderCatalog.map((provider) => this.#computers(ownerUserId, provider)),
+    );
+    return this.#channels.dashboard(
+      ownerUserId,
+      providers,
+      this.#relay.connectedRunnerIds(),
+      computers.flat().map(({ installationId: _installationId, ...computer }) => computer),
+    );
+  }
+
+  /**
+   * Where a channel can be set up through a computer: the list the person chooses from and what
+   * `createComputerConnection` takes are this one answer.
+   */
+  async #computers(
+    ownerUserId: UserId,
+    { computerApp, provider }: ChannelProviderManifest,
+  ): Promise<(ChannelComputer & { readonly installationId: string })[]> {
+    if (!computerApp) return [];
+    const computers = await this.#channels.messagesComputers(ownerUserId);
+    return computers.map((computer) => {
+      const { installationId, name, pluginId, runnerId, standing, version } = computer;
+      const online = this.#online(runnerId);
+      const off = appPermissions(computer, online).some(
+        ({ permission, state }) => channelPermissions.has(permission) && permissionIsOff(state),
+      );
+      const missing =
+        standing !== "on"
+          ? standing
+          : off
+            ? "permissions"
+            : !online
+              ? "offline"
+              : version === null || !this.#carries(provider, runnerId)
+                ? "starting"
+                : null;
+      return { installationId, missing, name: name.slice(0, 240), pluginId, provider, runnerId };
+    });
+  }
+
+  /** Whether this computer's messaging service is connected and can carry the provider. */
+  #carries(provider: ChannelProvider, runnerId: RunnerId): boolean {
+    return (
+      this.#relay.isConnected(runnerId) &&
+      this.#relay
+        .capabilities(runnerId)
+        .some(
+          (capability) =>
+            capability.provider === provider && capability.transportKinds.includes("computer"),
+        )
+    );
   }
 
   async createConnection(input: {
@@ -263,38 +330,46 @@ export class ChannelService {
       });
     }
     const runnerId = RunnerIdSchema.parse(input.runnerId);
-    const carries = this.#relay
-      .capabilities(runnerId)
-      .some(
-        (capability) =>
-          capability.provider === provider && capability.transportKinds.includes("computer"),
-      );
-    if (!carries || !this.#relay.isConnected(runnerId)) {
+    if (!this.#carries(provider, runnerId)) {
       throw new OpensteerError({
         code: "conflict",
         message: `That computer is not connected with ${manifest.label} yet. Try again once it is online.`,
         retryable: true,
       });
     }
-    const sourceConnectionId = await this.#channels.computerAppConnectionId({
-      definitionId: manifest.computerApp,
-      ownerUserId: input.createdBy,
-      runnerId,
-    });
-    if (!sourceConnectionId) {
+    const computer = (await this.#computers(input.createdBy, manifest)).find(
+      (candidate) => candidate.runnerId === runnerId,
+    );
+    if (!computer || computer.missing) {
       throw new OpensteerError({
         code: "forbidden",
-        message: `${manifest.label} needs its app on that computer turned on, allowed to read and send.`,
+        message:
+          computer?.missing === "permissions"
+            ? `${manifest.label} needs its app on that computer allowed in macOS.`
+            : `${manifest.label} needs its app on that computer turned on, allowed to read and send.`,
       });
     }
-    const inspection = InspectChannelConnectionResponseSchema.parse(
-      await this.#relay.request(runnerId, "connection.inspect", {
+    const pluginInstallationId = computer.installationId;
+    const app = await this.#channels.messagesApp(pluginInstallationId);
+    const answer = await this.#relay
+      .request(runnerId, "connection.inspect", {
+        ...(app ? { app } : {}),
         credentials: {},
         provider,
         transportKind: "computer",
-      }),
-    );
-    if (!inspection.ready || !inspection.identity) throw inspectionError(inspection);
+      })
+      .catch(() => {
+        // Nothing was set up by asking, so this is a refusal and never an unknown outcome.
+        throw new OpensteerError({
+          code: "conflict",
+          message: `${manifest.label} on that computer could not be reached.`,
+          reason: computerSetupReason(undefined),
+          retryable: true,
+        });
+      });
+    const inspection = InspectChannelConnectionResponseSchema.parse(answer);
+    if (!inspection.ready || !inspection.identity)
+      throw inspectionError(inspection, computerSetupReason(inspection.issues[0]?.code));
     const identity = inspection.identity;
     const externalAccountId = boundedExternalId(
       identity.externalAccountId,
@@ -316,7 +391,7 @@ export class ChannelService {
         externalTenantId: externalAccountId,
         provider,
         runnerId,
-        sourceConnectionId,
+        pluginInstallationId,
         transportKind: "computer",
       },
       createdBy: input.createdBy,
@@ -422,8 +497,12 @@ export class ChannelService {
             { connectionId, purpose: "transport", runnerId: connection.runnerId },
             credentialFieldsForPurpose(manifest, "transport"),
           );
+    const app = connection.pluginInstallationId
+      ? await this.#channels.messagesApp(connection.pluginInstallationId)
+      : undefined;
     const inspected = InspectChannelConnectionResponseSchema.parse(
       await this.#relay.request(connection.runnerId, "connection.inspect", {
+        ...(app ? { app } : {}),
         credentials,
         provider,
         transportKind: connection.transportKind,
@@ -706,7 +785,8 @@ export class ChannelService {
   }
 
   async #syncRuntime(runnerId: RunnerId): Promise<void> {
-    const connections = await this.#channels.assignedRuntimeConnections(runnerId);
+    const assigned = await this.#channels.assignedRuntimeConnections(runnerId);
+    const connections = this.#restorePending() ? assigned.filter(({ app }) => !app) : assigned;
     await this.#relay.request(runnerId, "connections.sync", { connections });
   }
 
@@ -934,12 +1014,22 @@ function credentialFieldsForPurpose(
   return fields;
 }
 
-function inspectionError(inspection: ChannelConnectionInspection): OpensteerError {
+/** Why Messages on a Mac can't carry a chat, for a page to say in its own words. */
+function computerSetupReason(issue: string | undefined): string {
+  return issue === "imessage.signed_out"
+    ? "messages-signed-out"
+    : issue === "imessage.permission"
+      ? "messages-permission"
+      : "messages-unreachable";
+}
+
+function inspectionError(inspection: ChannelConnectionInspection, reason?: string): OpensteerError {
   const issue = inspection.issues[0];
   const missing = issue?.missing.length ? ` Missing: ${issue.missing.join(", ")}.` : "";
   return new OpensteerError({
     code: "bad_request",
     message: `${issue?.message ?? "Messaging provider setup is incomplete."}${missing}`,
+    ...(reason ? { reason } : {}),
   });
 }
 

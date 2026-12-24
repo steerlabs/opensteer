@@ -39,7 +39,7 @@ export function homeOffersCommand(
  * its attempt under the last admission before it acts (`ActorCommandHandler.record`).
  */
 export const ownerCoreTypes = [
-  "settings.plugin.enabled.set",
+  "skill.enabled.set",
   "assignment.cancel",
   "thread.icon.set",
   "thread.group.set",
@@ -51,7 +51,8 @@ export const ownerCoreTypes = [
   "harness.delete",
   "harness.authentication.cancel",
   "harness.authentication.logout",
-  "machine.access.update",
+  "machine.keepAwake.set",
+  "computer.session.stop",
   "personal.remoteAccess.request",
   "session.revoke",
   "runner.enrollment.retire",
@@ -76,19 +77,6 @@ export function isOwnerCoreCommand(command: HostApiCommand): command is OwnerCor
 /** The other families' commands an agent runs as the owner, each by its family's own code. */
 export type OwnerCommand =
   | { readonly kind: "core"; readonly command: OwnerCoreCommand }
-  | {
-      readonly kind: "device";
-      readonly command: Extract<
-        HostApiCommand,
-        {
-          readonly type:
-            | "integration.computer.setup.cancel"
-            | "integration.computer.session.stop"
-            | "integration.computer.policy.set"
-            | "integration.computer.app.block";
-        }
-      >;
-    }
   | {
       readonly kind: "connection";
       readonly command: Extract<
@@ -120,10 +108,6 @@ export type OwnerCommandRun = (
 
 const ownerFamilies: Readonly<Record<string, OwnerCommand["kind"]>> = {
   ...Object.fromEntries(ownerCoreTypes.map((type) => [type, "core"])),
-  "integration.computer.setup.cancel": "device",
-  "integration.computer.session.stop": "device",
-  "integration.computer.policy.set": "device",
-  "integration.computer.app.block": "device",
   "connection.update": "connection",
   "connection.revoke": "connection",
   "connection.remove": "connection",

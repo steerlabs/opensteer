@@ -8,6 +8,8 @@ import {
   type EffectClass,
 } from "./command-table.js";
 
+import { taskModeNames } from "./access.js";
+
 /**
  * What each command is called where an agent lists them and where the person reviews one: plain
  * words, the screen's words, never the agent's. Exhaustive over the table, like the table itself.
@@ -79,7 +81,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "harness.authentication.browse": "Open an AI engine sign-in page",
   "harness.authentication.logout": "Sign out of an AI engine account",
   "access.set": "Change what agents may use",
-  "machine.access.update": "Change what agents may use on a device",
+  "machine.keepAwake.set": "Change whether a Mac stays awake while plugged in",
   "machine.rename": "Rename a device",
   "machine.revoke": "Remove a device",
   "machine.access.session.stop": "End a shell session on a device",
@@ -94,17 +96,8 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "runner.enrollment.createLocal": "Add a computer",
   "runner.enrollment.createPhone": "Add a phone",
   "runner.enrollment.retire": "Cancel adding a device",
-  "integration.computer.setup.request": "Ask to set up an app on a device",
-  "integration.computer.setup.respond": "Answer an app setup",
-  "integration.computer.setup.set": "Approve an app on a device",
-  "integration.computer.setup.cancel": "Cancel an app setup",
-  "integration.computer.session.stop": "Stop a computer-use session",
-  "integration.computer.policy.set": "Ask before agents use new apps on a device",
-  "integration.computer.app.block": "Block an app on a device",
-  "integration.grant.create": "Let an app use a device's data",
-  "integration.grant.revoke": "Stop an app using a device's data",
-  "integration.disconnect": "Disconnect a device app",
-  "settings.plugin.enabled.set": "Turn a plugin, device app or skill on or off",
+  "computer.session.stop": "Stop a computer-use session",
+  "skill.enabled.set": "Turn a skill on or off",
   "personal.remoteAccess.request": "Change whether your devices reach Opensteer",
   "personal.accountLink.approve": "Add Opensteer to an Opensteer account",
   "personal.accountLink.complete": "Finish adding Opensteer to an Opensteer account",
@@ -128,6 +121,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.publish": "Publish a plugin",
   "plugins.connection.set": "Change a plugin's connection",
   "plugins.install": "Install a plugin",
+  "plugins.update": "Update a plugin",
   "plugins.version.activate": "Switch a plugin's version",
   "plugins.remove": "Remove a plugin",
   "plugins.rename": "Rename a plugin",
@@ -143,7 +137,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.hosted.deploy": "Publish a plugin to Opensteer's cloud",
   "plugins.hosted.cancel": "Cancel a cloud plugin publish",
   "plugins.hosted.remove": "Remove a plugin's cloud copy",
-  "plugins.access.set": "Change what agents may do with a plugin",
   "plugins.account.create": "Add a plugin account",
   "plugins.account.update": "Rename a plugin account",
   "plugins.account.remove": "Remove a plugin account",
@@ -222,7 +215,6 @@ const familyEditors: { readonly [F in CommandFamily]: CommandEditor } = {
   settings: { screen: "general-settings" },
   engines: { screen: "ai-engines" },
   devices: { screen: "device-access" },
-  "device-apps": { screen: "device-apps" },
   home: { screen: "remote-access" },
   connections: { screen: "connected-agent" },
   plugins: { screen: "plugin" },
@@ -278,7 +270,9 @@ export function commandSentence(
   name: (resource: CommandResource) => string | null,
 ): string {
   const title =
-    command.type === "harness.update" || command.type === "harness.automaticUpdates.set"
+    command.type === "harness.update" ||
+    command.type === "harness.automaticUpdates.set" ||
+    command.type === "channel.chat.create"
       ? chosenTitle(command)
       : commandTitles[command.type];
   const resource = (commandTable[command.type].governs as (c: Command) => CommandResource)(command);
@@ -372,8 +366,13 @@ function chosenTitle(command: CommandWordsInput): string {
     readonly status?: string;
     readonly enabled?: boolean;
     readonly done?: boolean;
+    readonly senders?: string;
   };
   switch (command.type) {
+    case "channel.chat.create":
+      return input.senders === "owner"
+        ? "Start a chat with your agents"
+        : commandTitles[command.type];
     case "channel.connection.status.set":
       return input.status === "paused"
         ? "Pause a chat account"
@@ -398,10 +397,8 @@ function chosenTitle(command: CommandWordsInput): string {
       return input.enabled === false
         ? "Turn off an AI engine account"
         : "Turn on an AI engine account";
-    case "settings.plugin.enabled.set":
-      return input.enabled === false
-        ? "Turn off a plugin, device app or skill"
-        : "Turn on a plugin, device app or skill";
+    case "skill.enabled.set":
+      return input.enabled === false ? "Turn off a skill" : "Turn on a skill";
     case "thread.done.set":
       return input.done === false ? "Mark a task not done" : "Mark a task done";
     default:
@@ -482,8 +479,10 @@ export interface CommandAutomationContext {
 
 /**
  * What a command gives, and to whom, when it widens something, in the person's words; null when
- * it gives nothing to anyone. From the table and the input only, never the agent's description,
- * and, for a script an automation will run, the place the Home read (`place`) and automation facts.
+ * it gives nothing to anyone, or when only what is stored can tell: a change of access is compared
+ * with that by the Home, which says it itself. From the table and the input only, never the
+ * agent's description, and, for a script an automation will run, the place the Home read (`place`)
+ * and automation facts.
  */
 export function commandGives(
   command: Command,
@@ -492,27 +491,31 @@ export function commandGives(
   automation?: CommandAutomationContext | null,
 ): string | null {
   const shape = commandTable[command.type].faces[face];
-  if (!shape) return null;
+  if (!shape || shape.class === "narrow") return null;
   const input = command as unknown as Record<string, unknown>;
   switch (command.type) {
     case "browser.exit.set":
       return command.applyNow
         ? "This restarts the Cloud Browser for all tabs and agents. Unsaved page changes will be lost."
         : "All Cloud Browser tabs and agents will use this connection.";
-    case "connection.update":
-      return "It gives this connected agent more than it holds now: more of your things, or a higher access mode.";
+    case "device.exit.enable":
+      return "Sites the Cloud Browser opens could see that computer’s internet address.";
+    case "channel.connection.create":
+    case "channel.connection.computer.create":
+      return "Opensteer could receive and send messages with that account.";
     case "channel.chat.create":
       return input.senders === "anyone"
         ? "Anyone in that conversation could ask your agents to work."
         : "You could ask your agents to work from that conversation.";
     case "channel.connection.status.set":
       return "Its chats reach your agents again.";
-    case "access.set":
-      return "It lets agents use more than you allow now.";
-    case "machine.access.update":
-      return "It turns on something agents may use on this device.";
     case "personal.remoteAccess.request":
-      return "Your other devices could reach Opensteer over the internet.";
+      // The rest renews or repeats what the person set before.
+      return command.intent.action !== "configure"
+        ? null
+        : command.intent.mode === "private"
+          ? "Your other devices could reach Opensteer over your private network."
+          : "Your other devices could reach Opensteer over the internet.";
     case "runner.enrollment.createLocal":
     case "runner.enrollment.createPhone":
       return "It adds a device your agents may then use.";
@@ -525,7 +528,7 @@ export function commandGives(
     case "iphone.screen.attach":
       return "This Mac could connect to your iPhone screen.";
     case "phone.screen.attach":
-      return "Agents could use this phone's screen.";
+      return "Agents could use this phone's screen, as far as you allow it.";
     case "plugins.webhook.setup.complete":
       return "This plugin could receive events from the provider.";
     case "ui.activate":
@@ -533,15 +536,15 @@ export function commandGives(
         ? "The custom interface runs with your Opensteer session and can act on your behalf."
         : null;
     case "thread.access.update":
-      return `Agents in this task would act with ${String(input.accessMode)} access.`;
+      return `This task would be set to ${taskModeNames[command.accessMode]}.`;
     case "execution.preferences.remember": {
       const changes = [];
       if (command.accessMode !== undefined)
-        changes.push(`New tasks would start with ${command.accessMode} access.`);
+        changes.push(`New tasks would be set to ${taskModeNames[command.accessMode]}.`);
       if (command.allowedModels !== undefined)
         changes.push(
           command.allowedModels === null
-            ? "Agents could use all available models again."
+            ? "Agents could use all available models."
             : "Only the listed models and providers would be available to agents.",
         );
       if (command.defaultModel !== undefined)
@@ -550,32 +553,19 @@ export function commandGives(
             ? "New tasks would start with the model you used last."
             : `New tasks would start with ${command.defaultModel.modelSelection.modelId}.`,
         );
-      return changes.join(" ") || "New tasks would use the selected model.";
+      if (command.selection !== undefined) changes.push("New tasks would use the selected model.");
+      return changes.join(" ") || null;
     }
     case "plugins.schedule.configure":
-      return "Its scheduled runs would be approved automatically, without asking you.";
-    case "plugins.access.set":
-      if (command.access === "off") return "Agents could no longer use this plugin.";
-      if (command.accountAccess === null)
-        return "Agents could use all current and future user accounts linked to this plugin.";
-      if (command.accountAccess !== undefined) {
-        const writable = command.accountAccess.filter((row) => row.access === "read-write").length;
-        if (!command.accountAccess.length)
-          return "Agents could use this plugin without access to any linked user accounts.";
-        return writable
-          ? `Agents could make changes through ${writable} of the listed user accounts. Unlisted accounts would be off.`
-          : "Agents could only read through the listed user accounts. Unlisted accounts would be off.";
-      }
-      return "Agents could use this plugin with its existing account limits.";
-    case "settings.plugin.enabled.set":
+      return "Its scheduled runs would start by themselves.";
+    case "skill.enabled.set":
       return "Agents could use it again.";
-    case "integration.computer.setup.request":
-    case "integration.computer.setup.set":
-      return "Agents could use this app on that device.";
-    case "integration.grant.create":
-      return "That app could use this device's data.";
+    case "plugins.publish":
+      return command.pluginId ? "Its new code runs with all the access this plugin has." : null;
+    case "plugins.version.activate":
+      return "That version's code runs with all the access this plugin has.";
     case "plugins.share.grant":
-      return "Anyone who has the link could open this plugin's page, and each new version of it, without an Opensteer account, until you turn the link off.";
+      return `Anyone who has the link could open this plugin's page, and each new version of it, without an Opensteer account, until ${command.expiresAt ? "the link expires or " : ""}you turn the link off.`;
     case "plugins.hosted.exec":
       return "This can wake the server, read its secrets and change or delete live app data.";
     case "plugins.hosted.deploy":
@@ -645,18 +635,15 @@ export function commandGives(
       }
       return base;
     }
-    default:
-  }
-  switch (shape.class) {
-    case "widen-other":
-      return "It gives access to someone other than this agent.";
-    case "approve":
-      return "It lifts an approval you set.";
-    case "secret":
-      return "Only you type the value, on its own screen in Opensteer; the agent does not send it.";
-    case "identity":
+    case "thread.input.edit":
+      return "The changed message would be sent as yours.";
+    case "viewer.name.update":
+    case "personal.accountLink.resume":
+    case "personal.accountLink.unlink":
       return "It concerns who you are or your Opensteer account.";
     default:
-      return null;
+      return shape.class === "secret"
+        ? "Only you type the value, on its own screen in Opensteer; the agent does not send it."
+        : null;
   }
 }

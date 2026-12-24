@@ -128,7 +128,6 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       deviceId,
       online: true,
       asleep: false,
-      switches: { browser: true, apps: true, files: true },
       facts: { permissions: { accessibility: "denied" } },
     });
     expect(partial.requests).toEqual([]);
@@ -139,7 +138,6 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       deviceId,
       online: true,
       asleep: false,
-      switches: { browser: true, apps: true, files: true },
       facts: { permissions: { accessibility: "granted" } },
     });
     expect(settled.requests.map((entry) => entry.id)).toEqual([first.request.id]);
@@ -477,7 +475,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
   describe("what a task waits for on a device", () => {
     const permission = (
       deviceId: DeviceId,
-      name: "accessibility" | "screen-recording" | "messages",
+      name: "accessibility" | "screen-recording",
     ): DeviceNeed => osPermissionNeed({ deviceId, deviceName: "Studio Mac" }, name, "denied");
     const asks =
       (f: StoreFixture, deviceId: DeviceId) =>
@@ -506,7 +504,6 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
         deviceId: about,
         online: true,
         asleep: false,
-        switches: {},
         facts: { permissions },
       });
 
@@ -559,7 +556,12 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
         permission(deviceId, "screen-recording"),
         permission(deviceId, "accessibility"),
       ]);
-      const messages = await ask(task, "messages", [permission(deviceId, "messages")]);
+      const messages = await ask(task, "messages", [
+        osPermissionNeed({ deviceId, deviceName: "Studio Mac" }, "full-disk-access", "denied", {
+          bundleId: "com.opensteer.plugin.apple-messages",
+          name: "Opensteer Messages",
+        }),
+      ]);
 
       for (const permissions of [
         {},

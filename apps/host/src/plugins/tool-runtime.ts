@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { z } from "zod";
+import type { BlockedCall } from "@opensteer/core";
 import { AppId, invocationAccounts } from "@opensteer/plugin-engine-sdk/core";
 import { ElicitationResponse } from "apps/contracts";
 import {
@@ -14,10 +15,15 @@ import {
   InteractionId,
   type McpExecutionResult,
 } from "@opensteer/plugin-engine-mcp";
-import { isLocalProviderId } from "./provider-names.js";
+import { isLocalProviderId, localToolVersion } from "./provider-names.js";
 import { pluginAskMessage } from "./plugin-decision.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
-import { directOutcomeUnknown, projectDirectPluginTools } from "./engine-tool-results.js";
+import {
+  directOutcomeUnknown,
+  projectDirectPluginTools,
+  projectRefusedProgram,
+  unansweredPaths,
+} from "./engine-tool-results.js";
 import {
   type WriteReviews,
   compositeBackend,
@@ -95,6 +101,7 @@ export const toolRuntime = (
       publishedOnly = false,
       targets?: Map<string, PluginExecutionTarget>,
       reviews?: WriteReviews,
+      looking = false,
     ) =>
       compositeBackend(
         sandbox,
@@ -121,6 +128,7 @@ export const toolRuntime = (
         publishedOnly,
         targets && ((target) => targets.set(JSON.stringify(target), target)),
         reviews,
+        looking,
       );
     const executions = new Map<
       string,
@@ -183,9 +191,15 @@ export const toolRuntime = (
         executions.delete(record.view.id);
       return record.view;
     };
+    /** The person's setting that refuses a path no tool answered at; undefined when none does. */
+    const refusedAt = (context: PluginCaller, path: string) =>
+      authorize({ ...context, operation: "refusedTool", path }).pipe(
+        Effect.map(({ refused }) => refused),
+      );
     const completed = (
       record: {
         view: PluginExecution;
+        context: PluginCaller;
         direct: boolean;
         targets: Map<string, PluginExecutionTarget>;
         reviews: WriteReviews;
@@ -208,10 +222,22 @@ export const toolRuntime = (
         // answer and stays one; a program reads either as data and decides for itself.
         const unknown = record.direct ? directOutcomeUnknown(result) : undefined;
         const pending = result.status === "approval-required" || result.status === "input-required";
-        const presented =
-          record.direct && !pending
-            ? projectDirectPluginTools(result, catalog.blockedNamespace)
-            : result;
+        const refusals = new Map<string, BlockedCall>();
+        // The result stands without its reason when that can't be read.
+        for (const path of unansweredPaths(result, record.direct)) {
+          const refused = yield* refusedAt(record.context, path).pipe(
+            Effect.catch(() => Effect.succeed(undefined)),
+          );
+          if (refused) refusals.set(path, refused.blocked);
+        }
+        const presented = pending
+          ? result
+          : record.direct
+            ? projectDirectPluginTools(
+                result,
+                (path) => refusals.get(path) ?? catalog.blockedNamespace(path),
+              )
+            : projectRefusedProgram(result, (path) => refusals.get(path), record.reviews.refusals);
         const sizeLimit = pending
           ? interactionBytes
           : z.object({ hostPresentation: z.literal("mcp") }).safeParse(presented).success
@@ -279,9 +305,13 @@ export const toolRuntime = (
               false,
               () => providers,
               permission.connected,
+              undefined,
+              undefined,
+              true,
             );
-            if (operation === "resolveTools")
-              return yield* resolveCatalogTools(
+            if (operation === "resolveTools") {
+              const { paths } = operations.resolveTools.input.parse(raw);
+              const resolved = yield* resolveCatalogTools(
                 // A call is about one operation: each tool of a local provider carries its own
                 // reason here, its app's when it has none, where a listing says the app's once.
                 backend(
@@ -291,8 +321,15 @@ export const toolRuntime = (
                   () => Effect.map(providers, (listed) => listed.map(eachToolSaysWhy)),
                   permission.connected,
                 ),
-                operations.resolveTools.input.parse(raw).paths,
+                paths,
               );
+              const named = [];
+              for (const [index, entry] of resolved.entries()) {
+                const refused = entry ? undefined : yield* refusedAt(context, paths[index]!);
+                named.push(entry ?? (refused?.tool ? { ...refused, tool: refused.tool } : null));
+              }
+              return named;
+            }
             const result =
               operation === "search"
                 ? yield* searchCatalog(discovery, Schema.decodeUnknownSync(SearchInput)(raw))
@@ -329,6 +366,7 @@ export const toolRuntime = (
               reviews: {
                 pending: new Map(),
                 namespaces: new Map(),
+                refusals: [],
                 ...(operation === "call"
                   ? { approved: operations.call.input.parse(raw).reviewed }
                   : {}),
@@ -359,6 +397,7 @@ export const toolRuntime = (
                 false,
                 record.targets,
                 record.reviews,
+                !record.direct,
               );
               const result = yield* Effect.tryPromise({
                 try: () =>
@@ -439,15 +478,14 @@ export const toolRuntime = (
                 const providers = yield* providersFor(context);
                 if (
                   !providers.some(
-                    ({ id, version, blocked, tools }) =>
-                      id === target.plugin &&
-                      version === target.version &&
-                      !blocked &&
-                      (!target.tool ||
-                        tools.some(
-                          (tool) =>
-                            tool.name === target.tool && (tool.readOnly !== true) === target.write,
-                        )),
+                    (provider) =>
+                      provider.id === target.plugin &&
+                      !provider.blocked &&
+                      provider.tools.some(
+                        (tool) =>
+                          tool.name === target.tool &&
+                          localToolVersion(provider, tool) === target.version,
+                      ),
                   )
                 )
                   return false;
@@ -610,6 +648,7 @@ export const toolRuntime = (
                 false,
                 record.targets,
                 record.reviews,
+                !record.direct,
               );
               return yield* completed(
                 record,

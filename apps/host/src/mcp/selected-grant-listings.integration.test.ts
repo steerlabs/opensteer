@@ -15,9 +15,19 @@ import {
   type AgentConnectionId,
   type AgentGrant,
   type BrowserProfileId,
+  type DeviceId,
   type UserId,
 } from "@opensteer/core";
-import { AgentConnectionStore, PluginAgentStore, type OpensteerStore } from "@opensteer/database";
+import {
+  AgentConnectionStore,
+  connectionGrantsAsHeld,
+  grantedContent,
+  PluginAgentStore,
+  ungrantedPlaceText,
+  type OpensteerStore,
+} from "@opensteer/database";
+import { AccessAsk } from "../access/access-ask.js";
+import { accessView } from "../access/access-view.js";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 import { AgentWorkService } from "../agent-work/agent-work-service.js";
 import { requireDeviceAccess } from "../administration/device-access.js";
@@ -26,7 +36,6 @@ import { TabToolHandlers } from "./handlers/tabs.js";
 import { AgentPersonTools } from "./handlers/agent-person.js";
 import type { TabServicePort } from "../tabs/ports.js";
 import { authorizeTabTarget, tabReadAuthority } from "../tabs/tab-authority.js";
-import { createIntegrationId } from "@opensteer/integration-core";
 import { describeStore, enrollTestRunner } from "@opensteer/database/test-support/store";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
@@ -45,6 +54,12 @@ import type { ConnectionCaller } from "./agent-caller.js";
 import { connection, expectUnknownTool, serveMcp } from "./connection-caller.test-support.js";
 import { AdministrationToolHandlers } from "./handlers/administration.js";
 import { seedDevice, seedDeviceApproval } from "./device-approvals.test-support.js";
+import {
+  chooseAccess,
+  macAppTarget,
+  macAppThingId,
+  screenTarget,
+} from "./device-things.test-support.js";
 
 /** What a connection holding `grant` is, as the caller resolver builds it. */
 function selectedCaller(
@@ -77,52 +92,10 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     const [granted, other, phone, otherPhone] = [0, 1, 2, 3].map(() =>
       DeviceIdSchema.parse(createId("device")),
     );
-    const [notes, mail, safari, screen] = [0, 1, 2, 3].map(() => createIntegrationId("connection"));
-    const machine = (deviceId: string, name: string, apps: readonly (readonly string[])[]) => ({
-      deviceId,
-      definitionId: "macos-app",
-      name,
-      state: "ready",
-      appApproval: "ask",
-      apps: apps.map(([connectionId, appName, bundleId]) => ({
-        connectionId,
-        name: appName,
-        bundleId,
-        teamId: null,
-        access: "read-write",
-      })),
-    });
-    const inventory = {
-      machines: [
-        machine(granted!, "Granted Mac", [
-          [notes!, "Notes", "com.apple.Notes"],
-          [mail!, "Mail", "com.apple.mail"],
-        ]),
-        machine(other!, "Hidden Mac", [[safari!, "Safari", "com.apple.Safari"]]),
-      ],
-      phones: [
-        {
-          deviceId: phone,
-          definitionId: "iphone-screen",
-          name: "Granted iPhone",
-          state: "ready",
-          connection: { connectionId: screen, access: "read-write" },
-          blockedByOwner: false,
-        },
-        {
-          deviceId: otherPhone,
-          definitionId: "android-phone",
-          name: "Hidden Pixel",
-          state: "ready",
-          connection: null,
-          blockedByOwner: false,
-        },
-      ],
-    };
     const installed = [
-      { identity: { displayName: "Notes", bundleId: "com.apple.Notes" } },
-      { identity: { displayName: "Calculator", bundleId: "com.apple.calculator" } },
-      { identity: { displayName: "Mail", bundleId: "com.apple.mail" } },
+      { displayName: "Notes", bundleId: "com.apple.Notes", teamId: null },
+      { displayName: "Calculator", bundleId: "com.apple.calculator", teamId: null },
+      { displayName: "Mail", bundleId: "com.apple.mail", teamId: null },
     ];
     const windows = Array.from({ length: 51 }, (_, index) =>
       TabSchema.parse({
@@ -140,36 +113,37 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         updatedAt: new Date().toISOString(),
       }),
     );
-    // The approvals the grant names, as the Home stores them: what the one rule lends.
     for (const [deviceId, name, kind] of [
       [granted!, "Granted Mac", "computer"],
+      [other!, "Hidden Mac", "computer"],
       [phone!, "Granted iPhone", "phone"],
+      [otherPhone!, "Hidden Pixel", "phone"],
     ] as const)
       await seedDevice(storeFixture.database, { id: deviceId, ownerUserId: f.userId, name, kind });
-    await seedDeviceApproval(storeFixture.database, {
-      id: notes!,
-      ownerUserId: f.userId,
-      deviceId: granted!,
-      name: "Notes",
-      app: { bundleId: "com.apple.Notes", displayName: "Notes" },
-    });
-    await seedDeviceApproval(storeFixture.database, {
-      id: screen!,
-      ownerUserId: f.userId,
+    const allow = (deviceId: DeviceId, app: (typeof installed)[number]) =>
+      chooseAccess(storeFixture.database, f.userId, { kind: "app", deviceId, app, rule: "allow" });
+    await allow(granted!, installed[0]!);
+    await allow(granted!, installed[2]!);
+    await allow(other!, { displayName: "Safari", bundleId: "com.apple.Safari", teamId: null });
+    await chooseAccess(storeFixture.database, f.userId, {
+      kind: "screen",
       deviceId: phone!,
-      name: "Granted iPhone",
-      definitionId: "iphone-screen",
+      rule: "allow",
     });
     const url = await serveMcp(storeFixture, {
       discoverSources: {
         tabs: { project: async () => ({ tabs: windows, layout: { revision: 0, items: [] } }) },
       },
-      computerApps: {
-        computerUseInventory: async () => inventory,
-        installedComputerApps: (async (input: { offset: number; limit: number }) => ({
-          apps: installed.slice(input.offset, input.offset + input.limit),
-          total: installed.length,
-        })) as never,
+      computers: {
+        machines: [
+          { deviceId: granted!, name: "Granted Mac" },
+          { deviceId: other!, name: "Hidden Mac" },
+        ],
+        phones: [
+          { deviceId: phone!, name: "Granted iPhone", definitionId: "iphone-screen" },
+          { deviceId: otherPhone!, name: "Hidden Pixel", definitionId: "android-phone" },
+        ],
+        installed,
       },
     });
     const agent = await connection(storeFixture.store, url, {
@@ -179,22 +153,12 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         scope: "selected",
         tasks: false,
         resources: [
-          {
-            kind: "computer-app",
-            approvalId: notes!,
-            deviceId: granted!,
-            app: { kind: "mac-app", bundleId: "com.apple.Notes", teamId: null },
-          },
-          {
-            kind: "computer-app",
-            approvalId: screen!,
-            deviceId: phone!,
-            app: { kind: "phone-screen", definitionId: "iphone-screen" },
-          },
+          { ...macAppTarget(granted!, "com.apple.Notes", "Notes"), access: "read-write" },
+          { ...screenTarget(phone!), access: "read-write" },
         ],
       },
     });
-    const hidden = [other!, "Hidden Mac", "Safari", "Mail", mail!, otherPhone!, "Hidden Pixel"];
+    const hidden = [other!, "Hidden Mac", "Safari", "Mail", otherPhone!, "Hidden Pixel"];
     const overview = await agent.client.callTool({ name: "discover", arguments: {} });
     expect(overview.isError, JSON.stringify(overview.content)).not.toBe(true);
     expect(overview.structuredContent).toMatchObject({
@@ -251,72 +215,38 @@ describeStore("a selected grant's listings show only what it names", (it) => {
   }) => {
     const f = await storeFixture.startRunFixture("listing-covering");
     const [mac, other, phone] = [0, 1, 2].map(() => DeviceIdSchema.parse(createId("device")));
-    const [notes, mail, safari, screen] = [0, 1, 2, 3].map(() => createIntegrationId("connection"));
     for (const [deviceId, name, kind] of [
       [mac!, "Covered Mac", "computer"],
       [other!, "Hidden Mac", "computer"],
       [phone!, "Covered iPhone", "phone"],
     ] as const)
       await seedDevice(storeFixture.database, { id: deviceId, ownerUserId: f.userId, name, kind });
-    for (const [id, deviceId, name, bundleId] of [
-      [notes!, mac!, "Notes", "com.apple.Notes"],
-      [mail!, mac!, "Mail", "com.apple.mail"],
-      [safari!, other!, "Safari", "com.apple.Safari"],
+    for (const [deviceId, displayName, bundleId] of [
+      [mac!, "Notes", "com.apple.Notes"],
+      [mac!, "Mail", "com.apple.mail"],
+      [other!, "Safari", "com.apple.Safari"],
     ] as const)
-      await seedDeviceApproval(storeFixture.database, {
-        id,
-        ownerUserId: f.userId,
+      await chooseAccess(storeFixture.database, f.userId, {
+        kind: "app",
         deviceId,
-        name,
-        app: { bundleId, displayName: name },
+        app: { displayName, bundleId, teamId: null },
+        rule: "allow",
       });
-    await seedDeviceApproval(storeFixture.database, {
-      id: screen!,
-      ownerUserId: f.userId,
+    await chooseAccess(storeFixture.database, f.userId, {
+      kind: "screen",
       deviceId: phone!,
-      name: "Covered iPhone",
-      definitionId: "iphone-screen",
-    });
-    const app = (connectionId: string, name: string, bundleId: string) => ({
-      connectionId,
-      name,
-      bundleId,
-      teamId: null,
-      access: "read-write",
-    });
-    const machine = (deviceId: string, name: string, apps: readonly ReturnType<typeof app>[]) => ({
-      deviceId,
-      definitionId: "macos-app",
-      name,
-      state: "ready",
-      appApproval: "automatic",
-      apps,
+      rule: "allow",
     });
     const url = await serveMcp(storeFixture, {
       discoverSources: {
         tabs: { project: async () => ({ tabs: [], layout: { revision: 0, items: [] } }) },
       },
-      computerApps: {
-        computerUseInventory: async () => ({
-          machines: [
-            machine(mac!, "Covered Mac", [
-              app(notes!, "Notes", "com.apple.Notes"),
-              app(mail!, "Mail", "com.apple.mail"),
-            ]),
-            machine(other!, "Hidden Mac", [app(safari!, "Safari", "com.apple.Safari")]),
-          ],
-          phones: [
-            {
-              deviceId: phone,
-              definitionId: "iphone-screen",
-              name: "Covered iPhone",
-              state: "ready",
-              connection: { connectionId: screen, access: "read-write" },
-              blockedByOwner: false,
-            },
-          ],
-        }),
-        installedComputerApps: (async () => ({ apps: [], total: 0 })) as never,
+      computers: {
+        machines: [
+          { deviceId: mac!, name: "Covered Mac" },
+          { deviceId: other!, name: "Hidden Mac" },
+        ],
+        phones: [{ deviceId: phone!, name: "Covered iPhone", definitionId: "iphone-screen" }],
       },
     });
     const agent = await connection(storeFixture.store, url, {
@@ -331,8 +261,8 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         ],
       },
     });
-    // The public catalog supplies IDs for install requests. The whole phone also covers its
-    // device plugin sources, even while paused.
+    // The whole phone grants its built-in features, called through plugin tools.
+    // It grants no writable server or installed plugin for plugin_execute.
     const { tools } = await agent.client.listTools();
     expect(tools.map(({ name }) => name).sort()).toEqual(
       [
@@ -344,19 +274,24 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         "opensteer_plugin_catalog",
         "opensteer_request_read",
         "opensteer_state",
+        "plugin_call",
+        "plugin_resources",
+        "plugin_resume",
       ].sort(),
     );
     const overview = await agent.client.callTool({ name: "discover", arguments: {} });
     expect(overview.isError, JSON.stringify(overview.content)).not.toBe(true);
-    // Every app approved on the covered Mac (Mail was never named), and the covered phone.
-    expect(overview.structuredContent).toMatchObject({
-      items: [
-        { kind: "app", name: "Notes", use: { computerId: mac } },
-        { kind: "app", name: "Mail", use: { computerId: mac } },
-        { kind: "phone", id: phone },
-      ],
-    });
-    expect(names(overview, [other!, "Hidden Mac", "Safari", safari!])).toEqual([]);
+    // Every app allowed on the covered Mac (Mail was never named), and the covered phone.
+    const { items } = overview.structuredContent as { items: { name?: string }[] };
+    expect(items).toHaveLength(3);
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "app", name: "Notes" }),
+        expect.objectContaining({ kind: "app", name: "Mail" }),
+        expect.objectContaining({ kind: "phone", id: phone }),
+      ]),
+    );
+    expect(names(overview, [other!, "Hidden Mac", "Safari"])).toEqual([]);
     // A Mac it does not cover reads exactly as one that does not exist, in the fixed words.
     const foreign = await agent.client.callTool({ name: "discover", arguments: { id: other } });
     const unknown = await agent.client.callTool({
@@ -415,9 +350,9 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       tasks: false,
       resources: [{ kind: "device-apps", deviceId: mac }],
     });
-    // An app approved on that Mac, and one never approved there.
+    // An app allowed on that Mac, and one nobody chose there.
     await seedDeviceApproval(database, {
-      id: createIntegrationId("connection"),
+      id: randomUUID(),
       ownerUserId: f.userId,
       deviceId: mac,
       name: "Notes",
@@ -460,110 +395,56 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     expect(await window(whole, "com.apple.Notes")).toBe(false);
   });
 
-  it("discover: an approval blocked, or made again as a new row, reads exactly as one never made", async ({
+  it("discover: an app the person refuses reads exactly as one the grant does not name", async ({
     storeFixture,
   }) => {
-    const f = await storeFixture.startRunFixture("listing-blocked-approvals");
+    const f = await storeFixture.startRunFixture("listing-refused-apps");
     const mac = DeviceIdSchema.parse(createId("device"));
-    const [held, blocked, stale, renewed] = [0, 1, 2, 3].map(() =>
-      createIntegrationId("connection"),
-    );
     await seedDevice(storeFixture.database, { id: mac, ownerUserId: f.userId, name: "Studio Mac" });
-    const approve = (
-      id: string,
-      name: string,
-      bundleId: string,
-      more: { status?: "revoked"; blockedAt?: Date } = {},
-    ) =>
-      seedDeviceApproval(storeFixture.database, {
-        id,
-        ownerUserId: f.userId,
+    const choose = (displayName: string, bundleId: string, rule: "allow" | "refuse") =>
+      chooseAccess(storeFixture.database, f.userId, {
+        kind: "app",
         deviceId: mac,
-        name,
-        app: { bundleId, displayName: name },
-        ...more,
+        app: { displayName, bundleId, teamId: null },
+        rule,
       });
-    await approve(held!, "Notes", "com.apple.Notes");
-    // The person blocked Mail; Safari's approval was removed and made again, a new row.
-    await approve(blocked!, "Mail", "com.apple.mail", { blockedAt: new Date() });
-    await approve(stale!, "Safari", "com.apple.Safari", { status: "revoked" });
-    await approve(renewed!, "Safari", "com.apple.Safari");
-    const app = (connectionId: string, name: string, bundleId: string) => ({
-      connectionId,
-      name,
-      bundleId,
-      teamId: null,
-      access: "read-write",
-    });
-    // The person's whole inventory, as the Home lists it to them: Mail blocked, Safari's new row.
+    await choose("Notes", "com.apple.Notes", "allow");
+    await choose("Mail", "com.apple.mail", "refuse");
     const url = await serveMcp(storeFixture, {
-      computerApps: {
-        computerUseInventory: async () => ({
-          machines: [
-            {
-              deviceId: mac,
-              definitionId: "macos-app",
-              name: "Studio Mac",
-              state: "ready",
-              appApproval: "ask",
-              apps: [
-                app(held!, "Notes", "com.apple.Notes"),
-                app(blocked!, "Mail", "com.apple.mail"),
-                app(renewed!, "Safari", "com.apple.Safari"),
-              ],
-            },
-          ],
-          phones: [],
-        }),
-        installedComputerApps: (async () => ({ apps: [], total: 0 })) as never,
-      },
+      computers: { machines: [{ deviceId: mac, name: "Studio Mac" }] },
     });
-    const named = (approvalId: string, bundleId: string) => ({
-      kind: "computer-app" as const,
-      approvalId,
-      deviceId: mac,
-      app: { kind: "mac-app" as const, bundleId, teamId: null },
-    });
-    const agent = (resources: AgentGrant extends infer G ? G : never) =>
-      connection(storeFixture.store, url, {
+    /** Discover's root, the device and the second app the grant names, written as X. */
+    const read = async (grant: AgentGrant, second: string) => {
+      const { client } = await connection(storeFixture.store, url, {
         userId: f.userId,
         accessMode: "full-access",
-        grant: resources,
+        grant,
       });
-    const [inventedMail, inventedSafari] = [0, 1].map(() => createIntegrationId("connection"));
-    const selected = (mail: string, safari: string): AgentGrant => ({
-      scope: "selected",
-      tasks: false,
-      resources: [
-        named(held!, "com.apple.Notes"),
-        named(mail, "com.apple.mail"),
-        named(safari, "com.apple.Safari"),
-      ],
-    });
-    /** Discover's root, by device and by app, with the two named ids written as X and Y. */
-    const read = async (grant: AgentGrant, mail: string, safari: string) => {
-      const { client } = await agent(grant);
       const discover = (args: Record<string, unknown>) =>
         client.callTool({ name: "discover", arguments: args });
       const seen = [
         await discover({}),
         await discover({ id: mac }),
-        await discover({ id: mail }),
-        await discover({ id: safari }),
+        await discover({ id: macAppThingId(mac, second) }),
       ];
-      return JSON.stringify(seen).replaceAll(mail, "X").replaceAll(safari, "Y");
+      return JSON.stringify(seen).replaceAll(second.toLowerCase(), "X").replaceAll(second, "X");
     };
-    const shown = await read(selected(blocked!, stale!), blocked!, stale!);
-    expect(shown).toBe(
-      await read(selected(inventedMail!, inventedSafari!), inventedMail!, inventedSafari!),
-    );
+    const selected = (...bundleIds: string[]): AgentGrant => ({
+      scope: "selected",
+      tasks: false,
+      resources: bundleIds.map((id) => ({
+        ...macAppTarget(mac, id, id === "com.apple.Notes" ? "Notes" : id),
+        access: "read-write",
+      })),
+    });
+    const shown = await read(selected("com.apple.Notes", "com.apple.mail"), "com.apple.mail");
+    expect(shown).toBe(await read(selected("com.apple.Notes"), "com.example.missing"));
     expect(shown).toContain("Notes");
-    expect(shown).not.toMatch(/Mail|Safari/u);
-    // Everything: the blocked approval is not there at all; what the rule lends is.
-    const everything = await read({ scope: "everything" }, blocked!, renewed!);
+    expect(shown).not.toMatch(/Mail/u);
+    // Everything: the refused app is not there at all; what the person allows is.
+    const everything = await read({ scope: "everything" }, "com.apple.mail");
     expect(everything).not.toContain("Mail");
     expect(everything).toContain("Notes");
-    expect(everything).toContain("Safari");
   });
 
   it("computer_list and browser_profile_list: only granted Devices and profiles, no shells or sign-in sites", async ({
@@ -611,9 +492,9 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         name,
         tokenSuffix: runnerId,
       });
+    await storeFixture.database.updateTable("devices").set({ platform: "macos" }).execute();
     const [profile, hiddenProfile] = [createId("browserProfile"), createId("browserProfile")];
     const phoneId = createId("device");
-    const screenApproval = createIntegrationId("connection");
     const deployment = await storeFixture.database
       .selectFrom("deployments")
       .select("id")
@@ -634,12 +515,10 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         removedAt: null,
       })
       .execute();
-    await seedDeviceApproval(storeFixture.database, {
-      id: screenApproval,
-      ownerUserId: f.userId,
+    await chooseAccess(storeFixture.database, f.userId, {
+      kind: "screen",
       deviceId: phoneId,
-      name: "Shared iPhone",
-      definitionId: "iphone-screen",
+      rule: "allow",
     });
     await storeFixture.database
       .insertInto("deviceDrivers")
@@ -651,58 +530,28 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         detachedAt: null,
       })
       .execute();
-    const [approval, staleApproval] = [
-      createIntegrationId("connection"),
-      createIntegrationId("connection"),
-    ];
-    // As the Home stores them: Notes approved on the granted Mac, and the hidden Mac's approval
-    // since revoked. What the one rule lends decides what the grant is shown.
-    await seedDeviceApproval(storeFixture.database, {
-      id: approval,
-      ownerUserId: f.userId,
-      deviceId: await storeFixture.store.requireSelfDeviceId(granted),
-      name: "Notes",
-      app: { bundleId: "com.apple.Notes", displayName: "Notes" },
-    });
-    await seedDeviceApproval(storeFixture.database, {
-      id: staleApproval,
-      ownerUserId: f.userId,
-      deviceId: await storeFixture.store.requireSelfDeviceId(hidden),
-      name: "Notes",
-      app: { bundleId: "com.apple.Notes", displayName: "Notes" },
-      status: "revoked",
-    });
+    // Notes is allowed on the granted Mac, and refused on the hidden one: what the person allows
+    // decides what the grant is shown.
+    for (const [runnerId, rule] of [
+      [granted, "allow"],
+      [hidden, "refuse"],
+    ] as const)
+      await chooseAccess(storeFixture.database, f.userId, {
+        kind: "app",
+        deviceId: await storeFixture.store.requireSelfDeviceId(runnerId),
+        app: { displayName: "Notes", bundleId: "com.apple.Notes", teamId: null },
+        rule,
+      });
     const grant: AgentGrant = {
       scope: "selected",
       tasks: false,
       resources: [
-        // A stored grant names an app by its bundle id in lower case.
-        {
-          kind: "computer-app",
-          approvalId: approval,
-          deviceId: DeviceIdSchema.parse(granted),
-          app: { kind: "mac-app", bundleId: "com.apple.notes", teamId: null },
-        },
-        // Granted once, but the person has since revoked the app's approval on that Mac.
-        {
-          kind: "computer-app",
-          approvalId: staleApproval,
-          deviceId: DeviceIdSchema.parse(hidden),
-          app: { kind: "mac-app", bundleId: "com.apple.notes", teamId: null },
-        },
+        { ...macAppTarget(granted, "com.apple.Notes", "Notes"), access: "read-write" },
+        // Granted once, but the person has since refused the app on that Mac.
+        { ...macAppTarget(hidden, "com.apple.Notes", "Notes"), access: "read-write" },
         { kind: "browser-profile", profileId: profile },
       ],
     };
-    const approvals = [
-      { id: approval, status: "active", computer: { deviceId: granted, blockedAt: null } },
-      { id: staleApproval, status: "revoked", computer: { deviceId: hidden, blockedAt: null } },
-      {
-        id: screenApproval,
-        status: "active",
-        definitionId: "iphone-screen",
-        computer: { deviceId: phoneId, blockedAt: null, access: "read-write" },
-      },
-    ];
     // A shell on every computer: none of them is the selected agent's to see.
     const store = new Proxy(storeFixture.store, {
       get(target, property) {
@@ -729,7 +578,6 @@ describeStore("a selected grant's listings show only what it names", (it) => {
             moduleReadiness: () => "ready",
           },
           computerApps: { status: () => [], attached: () => false, deviceStatus: () => null },
-          integrations: { devices: { deviceConnections: async () => approvals } },
           browser: {
             listAgentProfiles: async () => [
               profileRow(profile, "Granted profile"),
@@ -782,12 +630,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       tasks: false,
       resources: [
         { kind: "browser-profile", profileId: profile },
-        {
-          kind: "computer-app",
-          approvalId: screenApproval,
-          deviceId: phoneId,
-          app: { kind: "phone-screen", definitionId: "iphone-screen" },
-        },
+        { ...screenTarget(phoneId), access: "read-write" },
       ],
     };
     const phoneCaller = selectedCaller(f.userId, createId("agentConnection"), phoneGrant);
@@ -908,25 +751,22 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         } as never,
         logins: {} as never,
       }),
-      computerApps: {
-        computerUseInventory: async () => ({
-          machines: [],
-          phones: [
-            {
-              deviceId: phoneId,
-              connectionId: screenApproval,
-              name: "Shared iPhone",
-              definitionId: "iphone-screen",
-              state: "unavailable",
-              availability: { state: "unavailable", reason: { kind: "driver-stopped" } },
-              setup: {
-                location: "driver-mac",
-                driverRunnerName: "Hidden Mac",
-                driverRunnerId: hidden,
-              },
+      computers: {
+        phones: [
+          {
+            deviceId: phoneId,
+            name: "Shared iPhone",
+            definitionId: "iphone-screen",
+            state: "unavailable",
+            ready: false,
+            availability: { state: "unavailable", reason: { kind: "driver-stopped" } },
+            setup: {
+              location: "driver-mac",
+              driverRunnerName: "Hidden Mac",
+              driverRunnerId: hidden,
             },
-          ],
-        }),
+          },
+        ],
       },
     });
     const agent = await connection(storeFixture.store, url, {
@@ -1040,13 +880,12 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       version: 1,
       hasPage: row.id === shownPlugin,
       server: {
-        computerId: f.runnerId,
-        state: "running",
+        kind: "attach",
         multiple: true,
         installations: [
           {
             deviceId: DeviceIdSchema.parse(createId("device")),
-            installationId: row.id,
+            name: "Home",
             providerId: row.provider,
             state: "running",
             desiredState: "running",
@@ -1076,6 +915,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         owner: async () => f.userId,
       }),
       service: { list: listInstalled, state: () => ({ status: "ready" }) } as never,
+      catalog: {} as never,
       localProviders: {
         providers: async () => [
           {
@@ -1191,6 +1031,15 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       runnerId: f.runnerId,
       name: "Shown server",
     });
+    await chooseAccess(storeFixture.database, f.userId, {
+      kind: "plugin",
+      pluginId: shownServer,
+      source: {
+        kind: "device",
+        deviceId: await storeFixture.store.requireSelfDeviceId(f.runnerId),
+      },
+      rule: "allow",
+    });
     const hiddenServer = `app_${randomUUID()}`;
     const shownPlugin = shownServer;
     const grant: AgentGrant = {
@@ -1257,6 +1106,208 @@ describeStore("a selected grant's listings show only what it names", (it) => {
     expect(names(listed, ["app_hidden", "hidden plugin", hiddenServer, "Hidden server"])).toEqual(
       [],
     );
+  });
+
+  it("what is taken out of a whole device reads everywhere as what does not exist", async ({
+    storeFixture,
+  }) => {
+    const { database } = storeFixture;
+    const f = await storeFixture.startRunFixture("listing-excluded");
+    const home = await storeFixture.store.requireSelfDeviceId(f.runnerId);
+    const [mac, phone, unknown] = [0, 1, 2].map(() => DeviceIdSchema.parse(createId("device")));
+    await seedDevice(database, { id: mac!, ownerUserId: f.userId, name: "Covered Mac" });
+    await seedDevice(database, {
+      id: phone!,
+      ownerUserId: f.userId,
+      name: "Covered iPhone",
+      kind: "phone",
+    });
+    const notes = { displayName: "Notes", bundleId: "com.apple.Notes", teamId: null };
+    const mail = { displayName: "Mail", bundleId: "com.apple.mail", teamId: null };
+    for (const app of [notes, mail])
+      await chooseAccess(database, f.userId, { kind: "app", deviceId: mac!, app, rule: "allow" });
+    await chooseAccess(database, f.userId, { kind: "screen", deviceId: phone!, rule: "allow" });
+    const [shownServer, hiddenServer] = [
+      await seedServerPlugin(database, {
+        ownerId: f.userId,
+        runnerId: f.runnerId,
+        name: "Shown server",
+      }),
+      await seedServerPlugin(database, {
+        ownerId: f.userId,
+        runnerId: f.runnerId,
+        name: "Hidden server",
+      }),
+    ];
+    for (const pluginId of [shownServer, hiddenServer])
+      await chooseAccess(database, f.userId, {
+        kind: "plugin",
+        pluginId,
+        source: { kind: "device", deviceId: home },
+        rule: "allow",
+      });
+    const none = { access: "read" as const, tools: [] };
+    const plugin = (pluginId: string, deviceId?: DeviceId) => ({
+      kind: "plugin" as const,
+      target: { kind: "installed" as const, pluginId, ...(deviceId ? { deviceId } : {}) },
+    });
+    const grant: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        ...[home, mac!, phone!].map((deviceId) => ({ kind: "device" as const, deviceId })),
+        { ...macAppTarget(mac!, mail.bundleId, mail.displayName), ...none },
+        { ...screenTarget(phone!), ...none },
+        { ...plugin(hiddenServer, home), ...none },
+        { ...plugin("app_hidden"), ...none },
+        { ...plugin("app_shown"), access: "read" as const },
+      ],
+    };
+    const hidden = ["Mail", mail.bundleId, "Hidden server", hiddenServer, "app_hidden"];
+    const url = await serveMcp(storeFixture, {
+      computers: {
+        machines: [{ deviceId: mac!, name: "Covered Mac" }],
+        phones: [{ deviceId: phone!, name: "Covered iPhone", definitionId: "iphone-screen" }],
+        installed: [notes, mail],
+      },
+    });
+    const agent = await connection(storeFixture.store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant,
+    });
+
+    // discover: the root, the Mac, and each hidden thing by its ID beside one that never was.
+    const discover = async (args: Record<string, unknown>, id = "") =>
+      JSON.stringify(await agent.client.callTool({ name: "discover", arguments: args }))
+        .replaceAll(id.toLowerCase() || "\0", "X")
+        .replaceAll(id || "\0", "X");
+    const root = await discover({});
+    expect(root).toContain("Notes");
+    expect(root).not.toContain('"kind":"phone"');
+    expect(names([root, await discover({ id: mac })], hidden)).toEqual([]);
+    const byId = (id: string, name: string) => discover({ id }, name);
+    const missing = "com.example.missing";
+    expect(await byId(macAppThingId(mac!, mail.bundleId), mail.bundleId)).toBe(
+      await byId(macAppThingId(mac!, missing), missing),
+    );
+    expect(await byId(phone!, phone!)).toBe(await byId(unknown!, unknown!));
+
+    // The plugin engine's listings, each for a hidden plugin and for one that never was.
+    const [held] = await connectionGrantsAsHeld(database, f.userId, [grant]);
+    const caller = {
+      ...selectedCaller(f.userId, agent.id, held!),
+      key: `connection:${agent.id}`,
+    };
+    const authority = new PluginAuthority({
+      store: storeFixture.store as OpensteerStore,
+      settings: new PluginAgentStore(database),
+      owner: async () => f.userId,
+    });
+    const app = (id: string) => ({
+      id: AppId.make(id),
+      slug: AppSlug.make(id.replace("app_", "")),
+      name: `${id} plugin`,
+      activeVersion: VersionId.make("dpl_fixture"),
+    });
+    await authority.scoped(caller, async () => {
+      const context = authority.admit(caller);
+      const backend = compositeBackend(
+        {
+          engine: {
+            apps: { list: () => Effect.succeed([app("app_shown"), app("app_hidden")]) },
+          } as never as PluginEngine,
+          accounts: {} as ReturnType<typeof engineAccounts>,
+          owner: OwnerId.make(f.userId),
+        },
+        context,
+        {
+          authorize: (input) => Effect.promise(() => authority.authorize({ ...context, ...input })),
+          providers: () =>
+            Effect.succeed(
+              [shownServer, hiddenServer].map((id) => ({
+                id: `app_server_${id}`,
+                name: id === shownServer ? "Shown server" : "Hidden server",
+                slug: `server-${id === shownServer ? "shown" : "hidden"}`,
+                version: "dpl_fixture",
+                tools: [],
+              })),
+            ),
+          call: () => Effect.die("Unexpected call"),
+        },
+      );
+      // What a search looks through is this list, so it finds nothing else either.
+      const listed = await Effect.runPromise(backend.listApps());
+      expect(listed.map(({ id }) => id)).toEqual(["app_shown", `app_server_${shownServer}`]);
+      expect(names(listed, hidden)).toEqual([]);
+      const answer = (work: Effect.Effect<unknown, unknown>, id: string) =>
+        Effect.runPromise(work).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error: String(error).replaceAll(id, "X") }),
+        );
+      for (const [there, never] of [
+        ["app_hidden", "app_missing"],
+        [`app_server_${hiddenServer}`, `app_server_app_${randomUUID()}`],
+      ] as const)
+        for (const read of [
+          (id: string) => answer(backend.listAccounts({ app: AppId.make(id) }), id),
+          (id: string) => answer(backend.listTools({ app: AppId.make(id) }), id),
+          (id: string) => answer(backend.searchableTools({ app: AppId.make(id) }), id),
+        ]) {
+          const refused = await read(there);
+          expect(refused).toHaveProperty("error");
+          expect(refused).toEqual(await read(never));
+        }
+    });
+
+    // The rules it may read.
+    const view = await accessView(database, f.userId, held!);
+    expect(names(view, hidden)).toEqual([]);
+    expect(names(view, ["Shown server", "Covered Mac", "Covered iPhone"])).toHaveLength(3);
+    const iphone = view.devices.find(({ deviceId }) => deviceId === phone);
+    expect(iphone?.features.map(({ kind }) => kind)).toEqual([
+      "photos",
+      "location",
+      "calendar",
+      "contacts",
+      "reminders",
+    ]);
+
+    // A message that mentions them.
+    const place = { type: "computer-app" as const, machineId: mac! };
+    const part = await grantedContent(database, f.userId, held!, [
+      { ...place, name: "Notes", app: notes },
+      { ...place, name: "Mail", app: mail },
+      { type: "phone", machineId: phone!, display: "Screen", name: "Covered iPhone" },
+    ]);
+    expect(part({ ...place, name: "Notes", app: notes })).toMatchObject({ name: "Notes" });
+    const left = { type: "text", text: ungrantedPlaceText };
+    expect(part({ ...place, name: "Mail", app: mail })).toEqual(left);
+    expect(
+      part({ type: "phone", machineId: phone!, display: "Screen", name: "Covered iPhone" }),
+    ).toEqual(left);
+
+    // Asking for one never reaches the person, and is answered as for a thing that never was.
+    const access = new AccessAsk(database, () => {
+      throw new Error("Nobody may be asked");
+    });
+    const asked = (target: Parameters<AccessAsk["ask"]>[1]) =>
+      access.ask(caller, target, { callKey: randomUUID() }).then(
+        (answer) => ({ answer }),
+        (error: OpensteerError) => ({ code: error.code, message: error.message }),
+      );
+    const never = await asked({ kind: "screen", deviceId: unknown! });
+    expect(never).toMatchObject({ code: "not_found" });
+    for (const target of [
+      { kind: "app", deviceId: mac!, app: mail },
+      { kind: "screen", deviceId: phone! },
+      { kind: "plugin", pluginId: hiddenServer, source: { kind: "device", deviceId: home } },
+      { kind: "plugin", pluginId: hiddenServer, source: { kind: "plugin" } },
+      { kind: "plugin", pluginId: `app_${randomUUID()}`, source: { kind: "plugin" } },
+    ] as const)
+      expect(await asked(target), JSON.stringify(target)).toEqual(never);
+    // What the device does give is there to use.
+    expect(await asked({ kind: "app", deviceId: mac!, app: notes })).toEqual({ answer: null });
   });
 
   it("asks whether the connection is live on every listing, as a prepared statement", async ({

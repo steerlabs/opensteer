@@ -1,9 +1,4 @@
-import {
-  createId,
-  DeviceIdSchema,
-  needPermission,
-  type DevicePermissionsMap,
-} from "@opensteer/core";
+import { createId, DeviceIdSchema, type DevicePermissionsMap } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import type { ProgramCaller, RunCaller } from "../mcp/agent-caller.js";
 import { DeviceNeedAsk, refusedDeviceNeeds, type DeviceNeeds } from "./device-need-ask.js";
@@ -21,7 +16,7 @@ const refused = (refusal: Refusal, permissions: DevicePermissionsMap = {}) =>
 describe("what a device's refusal asks the person for", () => {
   const asked = (refusal: Omit<Refusal, "code">, permissions: DevicePermissionsMap) =>
     refused({ code: "permission_required", ...refusal }, permissions)?.needs.map((need) =>
-      need.kind === "os-permission" ? [needPermission(need), need.state] : need.kind,
+      need.kind === "os-permission" ? [need.permission, need.state] : need.kind,
     );
 
   it("asks for both permissions Computer Use takes, whichever one refused", () => {
@@ -49,31 +44,40 @@ describe("what a device's refusal asks the person for", () => {
       ).toEqual([["screen-recording", "denied"]]);
     expect(
       asked(
-        { permission: "messages", also: ["messages", "contacts", "automation"] },
-        { messages: "denied", contacts: "granted", automation: "denied", calendars: "denied" },
+        { permission: "full-disk-access" },
+        { "full-disk-access": "denied", automation: "denied", calendars: "denied" },
       ),
-    ).toEqual([
-      ["messages", "denied"],
-      ["automation", "denied"],
+    ).toEqual([["full-disk-access", "denied"]]);
+  });
+
+  it("asks for a plugin's own permission under its name, whatever Opensteer itself has", () => {
+    const plugin = { bundleId: "com.opensteer.plugin.apple-calendar", name: "Opensteer Calendar" };
+    const needs = (plugins: Record<string, { calendars: "granted" | "denied" }>) =>
+      refusedDeviceNeeds({
+        code: "permission_required",
+        permission: "calendars",
+        plugin,
+        deviceId,
+        deviceName: "Studio Mac",
+        facts: { permissions: { calendars: "granted" }, plugins },
+      });
+    expect(needs({})).toMatchObject({
+      title: "Calendar is off on Studio Mac",
+      needs: [{ kind: "os-permission", permission: "calendars", plugin, state: "unknown" }],
+    });
+    expect(needs({ [plugin.bundleId]: { calendars: "granted" } })?.needs).toMatchObject([
+      { state: "denied" },
     ]);
   });
 
   it("believes the refusal over what the Mac said before it", () => {
-    expect(asked({ permission: "messages" }, { messages: "granted" })).toEqual([
-      ["messages", "denied"],
+    expect(asked({ permission: "full-disk-access" }, { "full-disk-access": "granted" })).toEqual([
+      ["full-disk-access", "denied"],
     ]);
   });
 
   it.each([
     [{ code: "device-asleep" }, { kind: "awake" }],
-    [
-      { code: "device-access-off", capability: "apps" },
-      { kind: "switch", capability: "apps" },
-    ],
-    [
-      { code: "device-access-off", capability: "files" },
-      { kind: "switch", capability: "files" },
-    ],
     [{ code: "update_required" }, { kind: "update" }],
   ])("asks for the one thing that answers %o", (refusal, need) => {
     expect(refused(refusal)?.needs).toEqual([expect.objectContaining({ ...need, deviceId })]);
@@ -82,7 +86,13 @@ describe("what a device's refusal asks the person for", () => {
   it("asks for nothing where the person has nothing to turn on", () => {
     // Windows and Linux name no permission: the driver's own sentence is the answer.
     expect(refused({ code: "permission_required" })).toBeNull();
-    for (const code of ["device-offline", "device-stopped", "unavailable", "failed"])
+    for (const code of [
+      "device-access-off",
+      "device-offline",
+      "device-stopped",
+      "unavailable",
+      "failed",
+    ])
       expect(refused({ code, permission: "accessibility" })).toBeNull();
   });
 });

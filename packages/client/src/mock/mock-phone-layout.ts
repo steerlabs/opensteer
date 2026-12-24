@@ -6,7 +6,7 @@ import {
   type UiPlatformState,
 } from "@opensteer/protocol";
 import { z } from "zod";
-import type { MockPlugin } from "./mock-plugins.js";
+import { mockPlugin, type MockPlugin } from "./mock-plugins.js";
 
 /**
  * The phone interface a mock Home can hold (`MockHostClientOptions.phoneLayout`): a sidebar whose
@@ -50,27 +50,17 @@ const threads: readonly Thread[] = [
 ];
 
 export function mockElsewherePlugin(): MockPlugin {
-  return {
+  return mockPlugin({
     id: mockElsewherePluginId,
     name: "Threads from elsewhere",
-    author: "agent",
-    access: "all",
-    activeVersion: "ver_elsewhere_1",
-    versions: [{ id: "ver_elsewhere_1", createdAt: "2026-11-20T08:00:00.000Z", author: "agent" }],
-    requirements: [],
-    links: [],
     tools: [
       { name: "sidebar", description: "The phone sidebar's tree.", readOnly: true },
       { name: "readThread", description: "One thread's messages.", readOnly: true },
       { name: "startThread", description: "Start a thread.", readOnly: false },
       { name: "archiveThread", description: "Archive a thread.", readOnly: false },
     ],
-    skills: [],
-    schedules: [],
-    workflows: [],
-    webhooks: [],
     hasPage: true,
-  };
+  });
 }
 
 /** `sidebar`'s value for these threads: the standard sidebar with the threads' section above Tasks. */

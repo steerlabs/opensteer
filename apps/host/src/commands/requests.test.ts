@@ -1,4 +1,4 @@
-import { AllowedModelsSchema } from "@opensteer/core";
+import { AllowedModelsSchema, DeviceIdSchema, deviceFeatures } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import {
   commandRow,
@@ -12,6 +12,7 @@ import {
   proposedCommand,
   titleFirst,
 } from "./requests.js";
+import { deviceThingWords } from "./grant-words.js";
 
 it("explains model limits and selected plugin account permissions independently", () => {
   const remember = { type: "execution.preferences.remember" as const, idempotencyKey: "test" };
@@ -22,23 +23,6 @@ it("explains model limits and selected plugin account permissions independently"
     ),
   ).toContain("listed models");
   expect(commandGives({ ...remember, allowedModels: null }, 0)).toContain("all available models");
-  const access = {
-    type: "plugins.access.set" as const,
-    idempotencyKey: "test",
-    pluginId: "mail",
-    access: "all" as const,
-  };
-  expect(commandGives({ ...access, accountAccess: null }, 1)).toContain("future");
-  expect(commandGives({ ...access, accountAccess: [] }, 1)).toContain("without access");
-  expect(
-    commandGives({ ...access, accountAccess: [{ accountId: "acc_work", access: "read" }] }, 1),
-  ).toContain("only read");
-  expect(
-    commandGives(
-      { ...access, accountAccess: [{ accountId: "acc_work", access: "read-write" }] },
-      1,
-    ),
-  ).toContain("make changes");
 });
 
 describe("a command Request's title (X3)", () => {
@@ -50,6 +34,20 @@ describe("a command Request's title (X3)", () => {
     expect(title.endsWith("…")).toBe(true);
     expect(titleFirst(sentence, " · short")).toBe(`${sentence} · short`);
   });
+});
+
+it("names each thing of a device a request asks for, and never as all its apps", () => {
+  const deviceId = DeviceIdSchema.parse("dev_00000000-0000-4000-8000-000000000001");
+  expect(deviceFeatures.map((kind) => deviceThingWords({ kind, deviceId }))).toEqual([
+    "the screen",
+    "Photos",
+    "Location",
+    "Calendar",
+    "Contacts",
+    "Reminders",
+  ]);
+  expect(deviceThingWords({ kind: "files", deviceId })).toBe("files and commands");
+  expect(deviceThingWords({ kind: "apps", deviceId })).toBe("all apps");
 });
 
 describe("an ask names only what the asking agent supplied (rule 5)", () => {

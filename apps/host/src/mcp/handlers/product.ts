@@ -34,7 +34,6 @@ type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
   };
 };
 import { accessUnavailable } from "../../access/access-ask.js";
-import type { DeviceAccessService } from "../../administration/device-access-service.js";
 import { threadWaitMaxMs, type AccessAskOf } from "@opensteer/agent-tools/tools";
 import {
   readAgentThreadRecent,
@@ -127,7 +126,7 @@ import type { SavedLoginService } from "../../browser/saved-logins.js";
 import type { PlaceContextService } from "../../computer-use/place-context-service.js";
 import type { ComputerUseService } from "../../computer-use/computer-use-service.js";
 
-import { taskRequestOrigin, type DeviceNeedAsk } from "../../devices/device-need-ask.js";
+import type { DeviceNeedAsk } from "../../devices/device-need-ask.js";
 import { delegationPlacement } from "../../agents/delegation-placement.js";
 import { automaticTaskDefault } from "../../agents/new-task-selection.js";
 import { aiAccountDiscovery } from "../ai-accounts.js";
@@ -140,8 +139,6 @@ import {
   callerThread,
   taskTargetId,
   type AgentCaller,
-  type ProgramCaller,
-  type RunCaller,
 } from "../agent-caller.js";
 import type { ToolCall } from "./types.js";
 import {
@@ -308,7 +305,6 @@ export class ProductToolHandlers {
   readonly #supportsLoginFill: (scope: RunToolScope) => boolean;
   readonly #browserSources: Pick<BrowserSourceService, "agentCopyChromeCookies">;
   readonly #savedLogins: Pick<SavedLoginService, "useSavedLogin" | "useCard">;
-  readonly #deviceAccess: Pick<DeviceAccessService, "request">;
   readonly #needAsk: Pick<DeviceNeedAsk, "open" | "permission">;
   readonly #browser: Pick<
     BrowserService,
@@ -346,7 +342,6 @@ export class ProductToolHandlers {
     readonly supportsLoginFill?: (scope: RunToolScope) => boolean;
     readonly browserSources: Pick<BrowserSourceService, "agentCopyChromeCookies">;
     readonly savedLogins: Pick<SavedLoginService, "useSavedLogin" | "useCard">;
-    readonly deviceAccess: Pick<DeviceAccessService, "request">;
     readonly needAsk: Pick<DeviceNeedAsk, "open" | "permission">;
     readonly browser: Pick<
       BrowserService,
@@ -383,7 +378,6 @@ export class ProductToolHandlers {
     this.#supportsLoginFill = options.supportsLoginFill ?? (() => false);
     this.#browserSources = options.browserSources;
     this.#savedLogins = options.savedLogins;
-    this.#deviceAccess = options.deviceAccess;
     this.#needAsk = options.needAsk;
     this.#browser = options.browser;
     this.#canRunHarness = options.canRunHarness;
@@ -2051,53 +2045,10 @@ export class ProductToolHandlers {
     return chromeCookiesAgentResult(result, request);
   }
 
-  /** A device switch, or macOS Full Disk Access, asked through `access_request`. */
-  async requestComputerAccess(
-    { caller, input, operationKey }: ToolCall<"access_request">,
-    ask: AccessAskOf<"computer">,
-  ) {
-    const activeCaller = caller.kind === "connection" ? requireRun(caller) : caller;
-    const callId = operationId(activeCaller, operationKey, "access_request");
-    if (ask.access === "full_disk_access")
-      return this.#requestFullDiskAccess(activeCaller, ask.computerId, callId, input.reason);
-    if (caller.kind === "run") {
-      await this.#store.admitRunToolCall(runAdmission(caller, "access_request", input, callId));
-    }
-    const result = await this.#deviceAccess.request({
-      callId,
-      machineId: ask.computerId,
-      access: ask.access,
-      reason: input.reason,
-      claims:
-        caller.kind === "run"
-          ? caller.claims
-          : {
-              threadId: callerThread(activeCaller).id,
-              requestedBy: caller.userId,
-              ...taskRequestOrigin(activeCaller),
-            },
-    });
-    return {
-      ...result,
-      link: result.requestId ? formatReferenceLink(result.requestId, "Computer access") : undefined,
-      next:
-        result.status === "pending"
-          ? requestPendingGuidance
-          : result.status === "fulfilled"
-            ? ask.access === "files"
-              ? "Files and Commands share this access switch. macOS Full Disk Access is separate."
-              : `${ask.access} access is on. Device and app permissions can still apply.`
-            : "The request is closed. Continue without this access.",
-    };
-  }
-
   /** Full Disk Access on a Mac this task works on: its own computer, or one it reaches over SSH. */
-  async #requestFullDiskAccess(
-    caller: RunCaller | ProgramCaller,
-    computerId: DeviceId,
-    callId: string,
-    reason: string,
-  ) {
+  async requestFullDiskAccess(call: ToolCall<"access_request">, computerId: DeviceId) {
+    const caller = call.caller.kind === "connection" ? requireRun(call.caller) : call.caller;
+    const callId = operationId(caller, call.operationKey, "access_request");
     const runnerId =
       caller.kind === "run"
         ? caller.claims.runnerId
@@ -2122,7 +2073,10 @@ export class ProductToolHandlers {
     const needs = await this.#needAsk.permission(deviceId, "full-disk-access");
     if (!needs)
       throw badRequest("Full Disk Access is already on there, or that computer is not a Mac.");
-    const { request, replayed } = await this.#needAsk.open(caller, needs, { id: callId, reason });
+    const { request, replayed } = await this.#needAsk.open(caller, needs, {
+      id: callId,
+      reason: call.input.reason,
+    });
     return {
       kind: "person.question" as const,
       replayed,
@@ -2133,7 +2087,7 @@ export class ProductToolHandlers {
         request.status === "pending"
           ? requestPendingGuidance
           : request.status === "fulfilled"
-            ? "macOS Full Disk Access is on. The Opensteer Files and Commands switch is separate."
+            ? "macOS Full Disk Access is on. What agents may use of its files in Opensteer is separate."
             : "The request is closed. Continue without this access.",
     };
   }

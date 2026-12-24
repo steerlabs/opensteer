@@ -58,7 +58,6 @@ async function fixture(context: { onTestFinished(fn: () => unknown): void }) {
     credentialKey: new Uint8Array(32).fill(1),
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
-    catalogUrl: registry.origin + "/catalog",
     idleMs: 0,
   };
   const open = async (extra: Partial<PluginServiceOptions> = {}) => {

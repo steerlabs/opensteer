@@ -284,23 +284,6 @@ describe("device platform presentation compatibility", () => {
       expect(
         IntegrationDefinitionSummaryViewSchema.parse({ ...summary, computerApp: view }),
       ).toEqual({ ...summary, computerApp: { ...view, platforms: expected } });
-      const catalog = [
-        {
-          definition: { ...summary, computerApp: view },
-          digest: "a".repeat(43),
-          installationId: null,
-        },
-      ];
-      const dashboard = hostApi["integration.platform.get"].success.parse({
-        authorizationSurface: "canonical",
-        catalog,
-        connections: [],
-        installations: [],
-      });
-      expect(dashboard.catalog[0]?.definition.computerApp).toEqual({
-        ...view,
-        platforms: expected,
-      });
     },
   );
 

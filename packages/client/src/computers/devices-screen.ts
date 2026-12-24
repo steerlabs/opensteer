@@ -1,6 +1,7 @@
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
-import type { DeploymentShape, AuthSessionSummary, HostRuntimeHomeKind } from "@opensteer/core";
+import type { AuthSessionSummary, HostRuntimeHomeKind } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
+import { accessCopy } from "../access/copy.js";
 import { phoneHasApp, phoneScreenMac, phoneScreenStatus } from "../integrations/phone-screen.js";
 import { cloudSuggestionAllowed } from "./cloud-computer.js";
 import { cloudWords } from "./cloud-computer-copy.js";
@@ -13,7 +14,7 @@ import {
 } from "./computers.js";
 import { deviceWords } from "./devices-copy.js";
 import {
-  deviceCapabilitiesView,
+  deviceChoice,
   deviceStoppedLabel,
   devicesView,
   isDeviceAsleep,
@@ -72,8 +73,8 @@ const cloudEntryDetails = {
 
 export function homeKind(input: {
   readonly exposure: "loopback" | "networked" | undefined;
-  /** What the Home's own configuration says it is; absent from older Homes. A Windows or
-   * Linux computer is a person's own computer, as a Mac is. */
+  /** What the Home's own configuration says it is; absent until it is read, and on a system it has
+   * no word for. A Windows or Linux computer is a person's own computer, as a Mac is. */
   readonly homeKind?: HostRuntimeHomeKind | undefined;
   readonly deploymentId: string | null;
   /** The Device this app runs on hosts the Home. */
@@ -130,10 +131,11 @@ export interface MainComputerView {
 export interface DeviceScreenRow {
   readonly machine: MachineSummary;
   readonly title: string;
-  /** Status first, then what is switched on. */
+  /** Its status, and the choice after it while the device is online. */
   readonly detail: string;
-  /** Surfaces with room for a separate status can show what is available under the name. */
-  readonly online?: { readonly label: string; readonly uses: string };
+  /** The two apart, for a list with room for each: how it is, and what agents may use there. */
+  readonly status: string;
+  readonly choice: string | null;
   readonly temporary: boolean;
   readonly tone: DeviceRowTone;
   readonly thisDevice: boolean;
@@ -157,7 +159,7 @@ export function isPhoneMachine(machine: Pick<MachineSummary, "kind" | "phoneDisp
   );
 }
 
-/** Older computers reported a placeholder build. Phones have their own update path. */
+/** A Runner started on its own reports `0.0.0`, no build. Phones have their own update path. */
 export function computerVersionLine(machine: MachineSummary): string | null {
   if (machine.kind !== "computer" && machine.kind !== "home") return null;
   const version = machine.runtimeVersion;
@@ -169,80 +171,77 @@ export function deviceScreenRow(
   machine: MachineSummary,
   options: {
     readonly thisDevice: boolean;
-    readonly devicesAvailable: boolean;
     readonly now: Date;
     readonly main?: boolean;
   },
 ): DeviceScreenRow {
-  const base = {
+  const { status, tone } = deviceRowStatus(machine, options.now);
+  const preset = deviceChoice(machine);
+  // A screen is never lent by its phone's choice: it asks until it is set itself. On a phone that is
+  // only its screen, "Full access" would say what is not so; No access still holds.
+  const choice =
+    preset && (preset === "none" || !isScreenOnly(machine)) ? accessCopy.preset[preset] : null;
+  return {
     machine,
     title: machine.name,
     temporary: isTemporaryComputer(machine),
     thisDevice: options.thisDevice,
     main: options.main ?? false,
+    detail: tone === "online" && choice ? `${status} · ${choice}` : status,
+    status,
+    choice,
+    tone,
   };
+}
+
+/** A phone agents know only by its screen, without the Opensteer app signed in on it. */
+function isScreenOnly(machine: MachineSummary): boolean {
+  return Boolean(machine.phoneDisplay) && !phoneHasApp(machine);
+}
+
+function deviceRowStatus(
+  machine: MachineSummary,
+  now: Date,
+): { readonly status: string; readonly tone: DeviceRowTone } {
   if (
     machine.status === "needs-update" ||
     machine.status === "updating" ||
     machine.status === "update-pending"
   )
     return {
-      ...base,
-      detail: deviceWords("devices.status.needsUpdate", { device: machine.name }),
+      status: deviceWords("devices.status.needsUpdate", { device: machine.name }),
       tone: "attention",
     };
   // Refused until its owner signs in on it again.
   if (machine.signInRequired)
-    return { ...base, detail: deviceWords("devices.status.signInAgain"), tone: "attention" };
+    return { status: deviceWords("devices.status.signInAgain"), tone: "attention" };
   // A Stop on the Device itself says more than its connection; its words are the Mac's.
-  const stopped = deviceStoppedLabel(machine, options.now);
-  if (stopped) return { ...base, detail: stopped, tone: "waiting" };
+  const stopped = deviceStoppedLabel(machine, now);
+  if (stopped) return { status: stopped, tone: "waiting" };
+  // "Awake", or "On" for a server, as the footer and Change… say it.
+  const status = computerStatus(machine, now);
   // A phone of only its screen is as its screen is; one with the app is as the phone is.
-  const screenOnly = Boolean(machine.phoneDisplay) && !phoneHasApp(machine);
-  const mac = screenOnly ? phoneScreenMac(machine) : null;
-  const screen = phoneScreenStatus(machine);
-  if (mac && screen) {
-    if (screen.tone !== "online")
+  if (isScreenOnly(machine)) {
+    const screen = phoneScreenStatus(machine);
+    const mac = phoneScreenMac(machine);
+    if (mac && screen?.tone === "online")
       return {
-        ...base,
-        detail: screen.label,
-        tone: screen.tone === "offline" ? "offline" : "waiting",
+        status: deviceWords("devices.status.screenThrough", { device: mac.name }),
+        tone: "online",
       };
-    const detail = deviceWords("devices.status.screenThrough", { device: mac.name });
+    // Without a Mac, its own screen controller says what it is doing.
+    const { label, tone } = mac && screen ? screen : status;
     return {
-      ...base,
-      detail,
-      tone: "online",
-      online: { label: deviceWords("devices.status.awake"), uses: detail },
+      status: label,
+      tone: tone === "online" ? "online" : tone === "offline" ? "offline" : "waiting",
     };
   }
-  // A phone with its own screen controller says what that controller is doing.
-  if (screenOnly) {
-    const status = computerStatus(machine, options.now);
-    return {
-      ...base,
-      detail: status.label,
-      tone: status.tone === "online" ? "online" : status.tone === "offline" ? "offline" : "waiting",
-    };
-  }
-  if (isDeviceAsleep(machine))
-    return { ...base, detail: computerStatus(machine, options.now).label, tone: "asleep" };
-  if (machine.status === "online") {
-    // "Awake", or "On" for a server, as the footer and Change… say it.
-    const label = computerStatus(machine, options.now).label;
-    const uses = machine.capabilities ? deviceCapabilitiesView(machine).summary : null;
-    return {
-      ...base,
-      detail: uses ? `${label} · ${uses}` : label,
-      ...(uses ? { online: { label, uses } } : {}),
-      tone: "online",
-    };
-  }
-  if (machine.status === "offline") {
-    const status = computerStatus(machine, options.now);
-    return { ...base, detail: status.label, tone: "offline" };
-  }
-  return { ...base, detail: computerStatus(machine, options.now).label, tone: "waiting" };
+  if (isDeviceAsleep(machine)) return { status: status.label, tone: "asleep" };
+  return {
+    status: status.label,
+    tone:
+      machine.status === "online" ? "online" : machine.status === "offline" ? "offline" : "waiting",
+  };
 }
 
 function mainMachineStatus(
@@ -469,7 +468,6 @@ export function devicesScreen(input: {
   readonly hereId: string | null;
   readonly home: HomeKindFact;
   readonly deploymentName: string;
-  readonly devicesAvailable: boolean;
   readonly now?: Date;
 }): DevicesScreen {
   const now = input.now ?? new Date();
@@ -490,7 +488,6 @@ export function devicesScreen(input: {
     const isMain = machine.id === homeMachine?.id;
     const row = deviceScreenRow(machine, {
       thisDevice,
-      devicesAvailable: input.devicesAvailable,
       now,
       main: isMain,
     });
@@ -630,17 +627,10 @@ export function asleepToolFailure(
   };
 }
 
-/** The Home page's facts for a server Home: its address, its version, who is signed in. */
-export function personalHomeShape(shape: DeploymentShape | null | undefined): boolean {
-  return shape != null;
-}
-
 export function serverHomeFacts(input: {
   readonly publicOrigin: string | null;
   readonly homeMachine: Pick<MachineSummary, "runtimeVersion"> | null;
-  /** A personal Home has one person, its owner. */
-  readonly personal: boolean;
-  /** The signed-in person's relation to the Home, when the Home said it. */
+  /** The signed-in person's relation to the Home, once it is read. */
   readonly role?: "owner" | "member" | undefined;
 }): {
   readonly address: { readonly label: string; readonly value: string } | null;
@@ -655,9 +645,6 @@ export function serverHomeFacts(input: {
       input.homeMachine?.runtimeVersion && input.homeMachine.runtimeVersion !== "0.0.0"
         ? { label: deviceWords("home.version"), value: input.homeMachine.runtimeVersion }
         : null,
-    owner:
-      (input.role ?? (input.personal ? "owner" : null)) === "owner"
-        ? deviceWords("home.owner")
-        : null,
+    owner: input.role === "owner" ? deviceWords("home.owner") : null,
   };
 }

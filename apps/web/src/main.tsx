@@ -198,9 +198,17 @@ async function renderOpensteer(): Promise<void> {
                   : {}),
                 ...(browserConnection ? { connectionController: browserConnection } : {}),
                 ...(browserUnanswered ? { unanswered: true } : {}),
-                // `?mock-access=many`: a MacBook with a long list of plugins.
-                accessRulesAvailable: search.has("mock-access"),
-                manyPlugins: search.get("mock-access") === "many",
+                // `?mock-access`: two agents ask for something, one of them from a task. With
+                // `=files` that one asks for a computer's files, which changes something else too;
+                // with `=plugin`, for a whole plugin.
+                ...(search.has("mock-access")
+                  ? {
+                      accessAsks:
+                        (["files", "plugin"] as const).find(
+                          (asked) => asked === search.get("mock-access"),
+                        ) ?? "seeded",
+                    }
+                  : {}),
                 ...(cloudScene ? { portalOrigin: "https://app.opensteer.example" } : {}),
                 ...(mockHome === "server" ||
                 mockHome === "cloud" ||
@@ -216,9 +224,14 @@ async function renderOpensteer(): Promise<void> {
                     : {}),
                 lifecycle: browserClientLifecycle(),
                 browserPreferencesStorage,
-                ...(search.has("mock-devices") ? { devices: "seeded" as const } : {}),
-                ...(search.get("mock-suggestions") === "offered"
-                  ? { suggestions: { setup: "offered" as const, items: [] } }
+                ...(search.get("mock-suggestions") === "offered" ||
+                search.get("mock-suggestions") === "started"
+                  ? {
+                      suggestions: {
+                        setup: search.get("mock-suggestions") as "offered" | "started",
+                        items: [],
+                      },
+                    }
                   : search.get("mock-suggestions") === "items"
                     ? {
                         suggestions: {
@@ -377,15 +390,24 @@ async function renderOpensteer(): Promise<void> {
                 host: client.rpc,
               });
               if (!bridge) return client;
-              if (client.accessRulesAvailable()) {
-                bridge.computerUseSetupApps = async (input) => {
-                  const runnerId = client.getSnapshot().machines.find((m) => m.kind === "home")!.id;
-                  return unwrapRpcResult(
-                    await client.rpc["integration.computer.apps.installed"]({ ...input, runnerId }),
-                  );
-                };
-                bridge.pickFolder = async () => ({ path: "/Users/alex/Documents" });
-              }
+              bridge.computerUseSetupApps = async (input) => {
+                const runnerId = client.getSnapshot().machines.find((m) => m.kind === "home")!.id;
+                return unwrapRpcResult(
+                  await client.rpc["computer.apps.installed"]({ ...input, runnerId }),
+                );
+              };
+              bridge.pickFolder = async () => ({ path: "/Users/alex/Documents" });
+              // A plugin's own app: the person allows it in macOS after a moment.
+              const turnOn = bridge.turnOnPermissions;
+              bridge.turnOnPermissions = async (input) => {
+                const { plugin } = input;
+                if (plugin === undefined) return turnOn(input);
+                const here =
+                  scenario === "this-mac"
+                    ? "rnr_33333333-3333-4333-8333-333333333333"
+                    : client.getSnapshot().machines.find((m) => m.kind === "home")!.id;
+                setTimeout(() => client.enginePlugins.allowApp(plugin, here), 900);
+              };
               if (cloud)
                 Object.assign(bridge, {
                   cloudComputerRead: () => cloud.read(),

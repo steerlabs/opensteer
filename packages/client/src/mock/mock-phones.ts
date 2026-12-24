@@ -5,7 +5,7 @@ import {
   type DeviceMachineSummary,
   type PhoneScreenAccess,
 } from "@opensteer/protocol";
-import { mockAgentPhoneRunnerId } from "./mock-integration-fixtures.js";
+import { mockAgentPhoneRunnerId } from "./mock-device-ids.js";
 import { mockIphoneRunnerId } from "./mock-places.js";
 import { mockIphoneScreenDriverId } from "./mock-screen-devices.js";
 
@@ -85,7 +85,6 @@ export function mockPhone(phone: MockPhone): DeviceMachineSummary {
               name: "Screen",
               allowed: apps,
               revocable: apps,
-              ...(phone.screen.access ? { level: phone.screen.access } : {}),
               ...control,
             },
           ]
@@ -113,11 +112,9 @@ export function mockPhone(phone: MockPhone): DeviceMachineSummary {
                   ],
                 }),
             control,
-            view: use ? ready : control,
-            input:
-              phone.screen.access === "read"
-                ? { state: "disabled", reason: { kind: "approval-required" } }
-                : control,
+            // The person can use their own phone's screen whatever agents may do with it.
+            view: ready,
+            input: ready,
             setup: android
               ? { location: "android-usb" }
               : {
@@ -140,6 +137,7 @@ export function mockPhone(phone: MockPhone): DeviceMachineSummary {
     access: {
       activeSessions: [],
       ownerReachAvailable: false,
+      preset: "allow",
       revision: 1,
       policy: {
         use,

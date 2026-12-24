@@ -5,12 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { agentWords, HostClientRequestError, mutationIdempotencyKey } from "@opensteer/client/host";
 import { HostTransportError } from "@opensteer/client/connections";
-import {
-  MockHostClient,
-  mockAgentWorkAgents,
-  mockConnectedAgents,
-  mockCoveringDevices,
-} from "@opensteer/client/mock";
+import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import type { AgentConnection } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "../../app-shell.js";
@@ -39,11 +34,19 @@ const shopHelper = "mcn_00000000-0000-4000-8000-000000000004";
 const oldNotes = "mcn_00000000-0000-4000-8000-000000000005";
 const oldSearch = "mcn_00000000-0000-4000-8000-000000000009";
 const base = "/settings/external-agents";
-/** The safety modes a connection's page offers, in order. */
+const modes = (page: HTMLElement) =>
+  page.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Before it makes changes"]');
+/** The ways a connection's page offers to work, in order. */
 const modeChoices = (page: HTMLElement) =>
-  [...page.querySelectorAll<HTMLInputElement>('input[name="agent-consent-mode"]')].map(
-    (input) => input.value,
+  [...modes(page)!.querySelectorAll<HTMLElement>("[data-value]")].map(
+    ({ dataset }) => dataset.value,
   );
+const chosenMode = (page: HTMLElement) =>
+  modes(page)!.querySelector<HTMLElement>('[aria-checked="true"]')!.dataset.value;
+const pickMode = (page: HTMLElement, mode: string) =>
+  act(async () => modes(page)!.querySelector<HTMLElement>(`[data-value="${mode}"]`)!.click());
+const toggle = (page: HTMLElement, label: string) =>
+  page.querySelector<HTMLInputElement>(`input[role="switch"][aria-label="${label}"]`);
 let path = "";
 
 function Where() {
@@ -110,20 +113,45 @@ async function showDisconnected(container: HTMLElement) {
   const toggle = container.querySelector<HTMLButtonElement>(".connected-agents__toggle");
   if (toggle?.getAttribute("aria-expanded") === "false") await act(async () => toggle.click());
 }
-/** A connection's page with its access open for changing. */
-async function mountEditing(client: MockHostClient, at: string) {
-  const page = await mount(client, at);
-  await editAccess(page);
-  return page;
-}
-/** Opens what it can use and how freely, as a person does with Edit. */
-async function editAccess(page: HTMLElement) {
-  const edit = () => page.querySelector<HTMLButtonElement>('button[aria-label="Edit Can use"]');
-  await vi.waitFor(() => expect(edit()).not.toBeNull());
-  await act(async () => edit()!.click());
-}
+/** Waits until what it can use has been read: it is changed in place. */
+const accessShown = (page: HTMLElement) =>
+  vi.waitFor(() => expect(modes(page)).not.toBeNull(), { timeout: 4000 });
+/** What it can be given, by group. */
+const groups = (page: HTMLElement) =>
+  [...page.querySelectorAll(".agent-grant__part section.settings-group > h2")].map(
+    ({ textContent }) => textContent,
+  );
 const status = (container: HTMLElement) =>
   container.querySelector(".connected-agent__status-label")?.closest(".notice")?.textContent ?? "";
+
+it("gives a plugin back as it was after all of it was taken away on the page", async () => {
+  host = new MockHostClient({ latencyMs: 0, accessAsks: "seeded" });
+  const id = "mcn_00000000-0000-4000-8000-000000000091";
+  const page = await mount(host, `${base}/${id}`);
+  await accessShown(page);
+  const grant = async () => {
+    const read = await host!.rpc["connections.list"]({});
+    if (!read.ok) throw new Error("No agents");
+    return read.data.connections.find((row) => row.id === id)!.grant;
+  };
+  const before = await grant();
+  expect(JSON.stringify(before)).toContain("acc_gmail_home");
+  const gmail = [...page.querySelectorAll<HTMLElement>(".rule-row")].find(({ textContent }) =>
+    textContent?.includes("Gmail"),
+  )!;
+  await act(async () => gmail.click());
+  const allOfIt = (label: string) =>
+    page.querySelector<HTMLButtonElement>(`button[aria-label="${label} Gmail"]`);
+  await act(async () => allOfIt("Turn off")!.click());
+  await vi.waitFor(async () => expect(JSON.stringify(await grant())).not.toContain("acc_gmail"));
+  await vi.waitFor(() => expect(allOfIt("Bring back")).not.toBeNull());
+  await vi.waitFor(() =>
+    expect(page.querySelector('.agent-grant__part[aria-busy="true"]')).toBeNull(),
+  );
+  await act(async () => allOfIt("Bring back")!.click());
+  await vi.waitFor(() => expect(allOfIt("Turn off")).not.toBeNull());
+  await vi.waitFor(async () => expect(await grant()).toEqual(before));
+});
 
 describe("Connected agents list", () => {
   it("says who is connected and what each can use, then the disconnected ones with their outcome", async () => {
@@ -134,12 +162,12 @@ describe("Connected agents list", () => {
     // The person's own list: names plain, the newest added first; one that has done nothing this
     // app knows of says what it can use.
     expect(rows(page, "Connected")).toEqual([
-      ["Grok", "Shopping profile · Supervised"],
-      ["Claude", "Everything · Full access"],
+      ["Grok", "Shopping profile · Asks before changes"],
+      ["Claude", "Everything · Doesn’t ask before changes"],
       ["Trip planner", "Tasks · Auto"],
-      ["Errand", "Nothing chosen · Supervised"],
+      ["Errand", "Nothing chosen · Asks before changes"],
       ["Claude Code", "Tasks · Auto"],
-      ["ChatGPT", "Nothing chosen · Supervised"],
+      ["ChatGPT", "Nothing chosen · Asks before changes"],
     ]);
     // Disconnected agents stay out of the way until asked for.
     expect(rows(page, "Disconnected")).toEqual([]);
@@ -161,7 +189,8 @@ describe("Connected agents list", () => {
   it("marks each active connection by what it does now and clears the mark when work ends", async () => {
     host = seeded();
     const page = await mount(host);
-    const row = (id: string) => page.querySelector(`a[href="${base}/${id}"]`);
+    // One that asks opens what it asks, any other its own page: the row is told by its agent.
+    const row = (id: string) => page.querySelector(`[data-connection-id="${id}"]`);
     const dot = (id: string) =>
       row(id)?.querySelector(".agent-row__end .agent-row__dot--working")
         ? "working"
@@ -227,7 +256,7 @@ describe("Connected agents list", () => {
 
   it("asks for nothing more than the list on open", async () => {
     host = seeded();
-    const reads = ["integration.computer.apps.approved", "plugins.installed.list"] as const;
+    const reads = ["computer.apps.installed", "plugins.installed.list"] as const;
     const spies = reads.map((name) => {
       const spy = vi.fn(host!.rpc[name]);
       Object.defineProperty(host!.rpc, name, { value: spy, configurable: true });
@@ -278,6 +307,22 @@ describe("one connected agent", () => {
     expect(path).toBe(`/agents/${claude}`);
   });
 
+  it("opens what an agent asks from its row, and its page from every other row", async () => {
+    host = seeded();
+    host.mockAgentWork();
+    const page = await mount(host);
+    const link = (id: string) =>
+      page.querySelector<HTMLAnchorElement>(`a[data-connection-id="${id}"]`);
+    await vi.waitFor(() =>
+      expect(link(mockAgentWorkAgents.waiting)?.getAttribute("href")).toBe(
+        `/agents/${mockAgentWorkAgents.waiting}`,
+      ),
+    );
+    expect(link(mockAgentWorkAgents.working)?.getAttribute("href")).toBe(
+      `${base}/${mockAgentWorkAgents.working}`,
+    );
+  });
+
   it("shows what it can use, who it says it is, and the honest empty activity", async () => {
     host = seeded();
     const page = await mount(host, `${base}/mcn_00000000-0000-4000-8000-000000000003`);
@@ -287,39 +332,30 @@ describe("one connected agent", () => {
     expect(page.textContent).toContain("TravelBot Agent");
     expect(page.textContent).toContain("trips.example");
     expect(page.textContent).not.toContain("doesn’t keep a list");
-    // What it can use and how freely read as one line each until Edit.
-    expect(page.textContent).toContain("Can useTasksEdit");
-    expect(page.textContent).toContain("SafetyAutoEdit");
-    expect(page.querySelector('[aria-labelledby="agent-grant-tasks"]')).toBeNull();
-    await editAccess(page);
-    expect(
-      page.querySelector<HTMLInputElement>('[aria-labelledby="agent-grant-tasks"]')!.checked,
-    ).toBe(true);
-    expect(page.querySelector<HTMLInputElement>('input[value="auto"]')!.checked).toBe(true);
-    // A connected agent is offered the three modes it may hold.
-    expect(modeChoices(page)).toEqual(["approval-required", "auto", "full-access"]);
+    await accessShown(page);
+    expect(toggle(page, "Tasks")!.checked).toBe(true);
+    expect(page.textContent).toContain(
+      "The tasks it starts can read and change your files and run commands.",
+    );
+    // Ask or not are the two answers offered; Auto is listed only where it is already set.
+    expect(chosenMode(page)).toBe("auto");
+    expect(modeChoices(page)).toEqual(["approval-required", "full-access", "auto"]);
   });
 
-  it("saves an edit against the revision it was made on", async () => {
+  it("saves each change as it is made, against the revision it was made on", async () => {
     host = seeded();
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host, `${base}/${grok}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Grok”"));
     expect(page.textContent).not.toContain("Save");
-    await editAccess(page);
-    await act(async () =>
-      page.querySelector<HTMLInputElement>('[aria-labelledby="agent-grant-tasks"]')!.click(),
-    );
-    await act(async () =>
-      page.querySelector<HTMLInputElement>('input[value="full-access"]')!.click(),
-    );
-    await act(async () => buttonNamed(page, "Save").click());
-    expect(dispatch).toHaveBeenCalledWith(
+    await accessShown(page);
+    toggle(page, "Tasks")!.focus();
+    await act(async () => toggle(page, "Tasks")!.click());
+    expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({
         type: "connection.update",
         connectionId: grok,
         expectedRevision: 1,
-        accessMode: "full-access",
         grant: {
           scope: "selected",
           tasks: true,
@@ -329,12 +365,120 @@ describe("one connected agent", () => {
         },
       }),
     );
+    // The keyboard stays on what it just changed.
+    expect(document.activeElement).toBe(toggle(page, "Tasks"));
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Saved. “Grok” uses this from its next action."),
+      expect(toggle(page, "Tasks")!.getAttribute("aria-disabled")).toBe("false"),
     );
-    // Saved, it reads as one line again.
-    expect(page.querySelector('input[value="full-access"]')).toBeNull();
-    await vi.waitFor(() => expect(page.textContent).toContain("SafetyFull accessEdit"));
+    await pickMode(page, "full-access");
+    const [last] = dispatch.mock.lastCall!;
+    expect(last).toMatchObject({
+      type: "connection.update",
+      expectedRevision: 2,
+      accessMode: "full-access",
+    });
+    expect(last).not.toHaveProperty("grant");
+    await vi.waitFor(() => expect(chosenMode(page)).toBe("full-access"));
+    expect(toggle(page, "Tasks")!.checked).toBe(true);
+  });
+
+  it("takes a plugin away once no tool is ticked, and keeps its list open for the next", async () => {
+    host = seeded();
+    const dispatch = vi.spyOn(host, "dispatch");
+    const page = await mount(host, `${base}/${grok}`);
+    await accessShown(page);
+    const plugins = () => {
+      const [last] = dispatch.mock.lastCall! as unknown as [
+        { readonly grant: { readonly resources: readonly { readonly kind: string }[] } },
+      ];
+      return last.grant.resources.filter(({ kind }) => kind === "plugin");
+    };
+    const settled = () =>
+      vi.waitFor(() =>
+        expect(page.querySelector('.agent-grant__part[aria-busy="true"]')).toBeNull(),
+      );
+    const linear = [...page.querySelectorAll<HTMLButtonElement>(".rule-fold > button")].find(
+      ({ textContent }) => textContent?.includes("Linear"),
+    )!;
+    await act(async () => linear.click());
+    await act(async () => toggle(page, "Use Linear")!.click());
+    await settled();
+    await act(async () => buttonNamed(page, "Specific tools").click());
+    await settled();
+    expect(plugins()).toHaveLength(1);
+    await act(async () => buttonNamed(page, "Clear all").click());
+    await settled();
+    expect(plugins()).toEqual([]);
+    expect(toggle(page, "Use Linear")!.checked).toBe(false);
+    const boxes = () => [...page.querySelectorAll<HTMLInputElement>(".rule-check input")];
+    expect(boxes().some(({ checked }) => checked)).toBe(false);
+    await act(async () => boxes()[0]!.click());
+    await settled();
+    expect(plugins()).toMatchObject([{ tools: [expect.any(String)] }]);
+    expect(toggle(page, "Use Linear")!.checked).toBe(true);
+  });
+
+  it("makes one profile for the agent, gives it, and shows it as on", async () => {
+    host = seeded();
+    const dispatch = vi.spyOn(host, "dispatch");
+    const page = await mount(host, `${base}/${grok}`);
+    await accessShown(page);
+    const make = toggle(page, "New dedicated profile")!;
+    make.focus();
+    await act(async () => {
+      make.click();
+      // A second press before the first one is done asks for nothing more.
+      make.click();
+    });
+    await vi.waitFor(() => expect(toggle(page, "Grok")?.checked).toBe(true));
+    const sent = () => dispatch.mock.calls.map(([command]) => command.type);
+    expect(sent()).toEqual(["browser.profile.create", "connection.update"]);
+    const profiles = () =>
+      host!.getSnapshot().browserProfiles.filter(({ name }) => name === "Grok");
+    expect(profiles()).toHaveLength(1);
+    expect(dispatch.mock.lastCall![0]).toMatchObject({
+      grant: {
+        resources: expect.arrayContaining([
+          { kind: "browser-profile", profileId: profiles()[0]!.id },
+        ]),
+      },
+    });
+    // The profile's own row stands where the switch was, with the keyboard on it.
+    expect(toggle(page, "New dedicated profile")).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(toggle(page, "Grok")));
+    // Turned off and on again it is the same profile.
+    await vi.waitFor(() =>
+      expect(page.querySelector('.agent-grant__part[aria-busy="true"]')).toBeNull(),
+    );
+    await act(async () => toggle(page, "Grok")!.click());
+    await vi.waitFor(() => expect(toggle(page, "Grok")?.checked).toBe(false));
+    expect(toggle(page, "New dedicated profile")).toBeNull();
+    expect(profiles()).toHaveLength(1);
+  });
+
+  it("says so when a profile was made and not given, and offers that one", async () => {
+    host = seeded();
+    const real = host.dispatch.bind(host);
+    const dispatch = vi.spyOn(host, "dispatch").mockImplementation(async (command) => {
+      if (command.type === "connection.update")
+        throw new HostClientRequestError({ code: "unavailable", message: "down", status: 503 });
+      return real(command);
+    });
+    const page = await mount(host, `${base}/${grok}`);
+    await accessShown(page);
+    await act(async () => toggle(page, "New dedicated profile")!.click());
+    await vi.waitFor(() =>
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+        "The browser profile was made, but this agent didn’t get it. Turn it on below to try again.",
+      ),
+    );
+    expect(toggle(page, "Grok")?.checked).toBe(false);
+    dispatch.mockImplementation(real);
+    await act(async () => toggle(page, "Grok")!.click());
+    await vi.waitFor(() => expect(toggle(page, "Grok")?.checked).toBe(true));
+    expect(
+      dispatch.mock.calls.filter(([command]) => command.type === "browser.profile.create"),
+    ).toHaveLength(1);
   });
 
   it("asks before limiting an agent that could do everything", async () => {
@@ -346,9 +490,8 @@ describe("one connected agent", () => {
       expect(page.querySelector(".agent-who__name")?.textContent).toBe("Verified"),
     );
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Claude”"));
-    await editAccess(page);
+    await accessShown(page);
     await act(async () => page.querySelector<HTMLInputElement>('input[value="selected"]')!.click());
-    await act(async () => buttonNamed(page, "Save").click());
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       "Limit “Claude” to what you choose?",
     );
@@ -372,15 +515,12 @@ describe("one connected agent", () => {
     });
     const page = await mount(host, `${base}/${grok}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Grok”"));
-    await editAccess(page);
-    await act(async () => page.querySelector<HTMLInputElement>('input[value="auto"]')!.click());
-    await act(async () => buttonNamed(page, "Save").click());
+    await accessShown(page);
+    await pickMode(page, "full-access");
     await vi.waitFor(() =>
       expect(page.textContent).toContain("This changed on another device. Showing what’s set now."),
     );
-    expect(page.querySelector<HTMLInputElement>('input[value="approval-required"]')!.checked).toBe(
-      true,
-    );
+    expect(chosenMode(page)).toBe("approval-required");
     expect(page.querySelector('[role="alert"]')).toBeNull();
   });
 
@@ -413,7 +553,13 @@ describe("one connected agent", () => {
         li.getAttribute("data-state"),
       ),
     ).toEqual(["done", "current", "pending"]);
-    expect(page.querySelector('[aria-labelledby="agent-grant-tasks"]')).toBeNull();
+    expect(modes(page)).toBeNull();
+    // Nothing is left to press where Disconnect was, so the keyboard is on what became of it.
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(
+        page.querySelector(".connected-agent__status-label")?.closest(".notice")?.parentElement,
+      ),
+    );
     Object.defineProperty(host.rpc, "connections.list", { value: list, configurable: true });
     await act(async () => {
       for (const release of held) release();
@@ -474,21 +620,6 @@ describe("one connected agent", () => {
       expect(page.textContent).toContain("This agent isn’t connected anymore."),
     );
   });
-
-  it("can't edit an agent on a Home without grants, and says why", async () => {
-    const scene = mockConnectedAgents("seeded");
-    host = new MockHostClient({
-      latencyMs: 0,
-      grantsAvailable: false,
-      connections: scene.connections.map(({ grant: _grant, ...row }) => row),
-    });
-    const page = await mount(host, `${base}/${grok}`);
-    await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Grok”"));
-    expect(page.textContent).toContain(
-      "Update Opensteer on the computer your agents run on to choose what this agent can use.",
-    );
-    expect(page.querySelector('[aria-labelledby="agent-grant-tasks"]')).toBeNull();
-  });
 });
 
 /** Pauses Workshop, as a person does on Messaging: its chats pause with it. */
@@ -516,7 +647,7 @@ describe("a chat, as a connected agent", () => {
     await vi.waitFor(() => expect(page.textContent).toContain("Slack · #team"));
     // Beside an ordinary connected agent; #team speaks through Workshop, which is connected.
     expect(rows(page, "Connected")).toEqual([
-      ["Claude", "Everything · Full access"],
+      ["Claude", "Everything · Doesn’t ask before changes"],
       ["Slack", "Direct messages to “Workshop” on Slack · Tasks · Supervised"],
       ["Slack · #team", "“#team” on Slack, through “Workshop” · Tasks · Supervised"],
       ["iMessage", "Paused · its replies are held until it’s back"],
@@ -569,9 +700,8 @@ describe("a chat, as a connected agent", () => {
     // Taken, and the task still runs until its device answers: it says so, and asks no second time.
     expect(buttonNamed(page, "Stopping…")).toMatchObject({ disabled: true });
     expect(buttonNamed(page, "Disconnect “Slack”")).toBeTruthy();
-    // What it can use is edited with the same grant editor as any connected agent.
-    await editAccess(page);
-    expect(page.querySelector('[aria-labelledby="agent-grant-tasks"]')).not.toBeNull();
+    // What it can use is changed in place, as with any connected agent.
+    await accessShown(page);
     expect(text).not.toMatch(/bridge|lineage|ingress|route|binding|waiting/iu);
   });
 
@@ -670,7 +800,7 @@ describe("a chat, as a connected agent", () => {
     expect(page.textContent).not.toMatch(/failed/iu);
     expect(
       [...page.querySelectorAll("button")].some((b) =>
-        /send again|resend/iu.test(b.textContent ?? ""),
+        /send again|resend it/iu.test(b.textContent ?? ""),
       ),
     ).toBe(false);
   });
@@ -679,14 +809,16 @@ describe("a chat, as a connected agent", () => {
     host = chats();
     const page = await mount(host, `${base}/${chat(2)}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Anyone who can write in “#team”"));
-    await editAccess(page);
+    await accessShown(page);
     expect(page.textContent).toContain(
       "Anyone who can write there can give this agent work. Their tasks run without your personal context, in a folder of their own instead of your Agent home. That folder is not a wall: a task can still reach other files on that computer, as far as its safety mode allows.",
     );
-    // Where its mode is chosen, each mode says what the people in #team can have it do.
+    // Where its mode is chosen, it says what the people in #team can have it do.
+    await pickMode(page, "auto");
     expect(page.textContent).toContain(
       "People in “#team” can have it act without asking you whenever the engine’s own safety check allows it. That can reach files outside its folder.",
     );
+    await pickMode(page, "full-access");
     expect(page.textContent).toContain(
       "Never asks. People in “#team” can have it do anything on its computer that your user account can.",
     );
@@ -707,12 +839,15 @@ describe("a chat, as a connected agent", () => {
           : row,
       ),
     });
-    const page = await mountEditing(host, `${base}/${chat(2)}`);
+    const page = await mount(host, `${base}/${chat(2)}`);
+    await accessShown(page);
+    await pickMode(page, "auto");
     await vi.waitFor(() =>
       expect(page.textContent).toContain(
         "People in “#Helper Disconnected” can have it act without asking you whenever the engine’s own safety check allows it. That can reach files outside its folder.",
       ),
     );
+    await pickMode(page, "full-access");
     expect(page.textContent).toContain(
       "Never asks. People in “#Helper Disconnected” can have it do anything on its computer that your user account can.",
     );
@@ -778,41 +913,25 @@ describe("a chat, as a connected agent", () => {
     expect(page.textContent).not.toMatch(/Says it is|an app on this computer/u);
   });
 
-  it("offers an anyone chat only what the Home says it may hold, and keeps Tasks on", async () => {
+  it("offers an anyone chat only what the Home says it may hold", async () => {
     host = chats();
     const page = await mount(host, `${base}/${chat(2)}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Anyone who can write in “#team”"));
-    await editAccess(page);
-    const text = page.textContent ?? "";
-    for (const id of [
-      "consent.scope.everything.label",
-      "grant.profiles.title",
-      "grant.apps.all",
-    ] as const)
-      expect(text, id).not.toContain(agentWords(id));
-    // No device as a whole, no profiles or apps: only plugins, and data on the devices that hold it.
-    expect(page.querySelector(".agent-grant__master")).toBeNull();
-    expect(text).toContain(agentWords("grant.accounts.title"));
-    const tasks = page.querySelector<HTMLInputElement>(
-      'input[aria-labelledby="agent-grant-tasks"]',
-    );
-    expect(tasks).toMatchObject({ checked: true, disabled: true });
-    expect(text).toContain("Always on: a chat can only start tasks.");
+    await accessShown(page);
+    // Only plugins: no everything, no device or profile, and nothing to say about tasks.
+    expect(page.querySelector('input[value="everything"]')).toBeNull();
+    expect(groups(page)).toEqual(["Plugins"]);
+    expect(toggle(page, "Tasks")).toBeNull();
   });
 
-  it("offers a chat for you alone everything a connected agent may hold, with Tasks still on", async () => {
+  it("offers a chat for you alone everything a connected agent may hold", async () => {
     host = chats();
     const page = await mount(host, `${base}/${chat(1)}`);
     await vi.waitFor(() => expect(page.textContent).toContain("You, as “Tim”"));
-    await editAccess(page);
-    expect(page.textContent).toContain(agentWords("consent.scope.everything.label"));
-    // Its Home's computer opens with the whole device, its profiles and its apps offered.
-    await vi.waitFor(() => expect(page.textContent).toContain(agentWords("grant.device.home")));
-    expect(page.textContent).toContain(agentWords("grant.profiles.title"));
-    expect(page.textContent).toContain(agentWords("grant.apps.all"));
-    expect(
-      page.querySelector<HTMLInputElement>('input[aria-labelledby="agent-grant-tasks"]'),
-    ).toMatchObject({ checked: true, disabled: true });
+    await accessShown(page);
+    expect(page.querySelector('input[value="everything"]')).not.toBeNull();
+    expect(groups(page)).toEqual(["Devices", "Plugins", "Browser profiles"]);
+    expect(toggle(page, "Tasks")).toBeNull();
     // A chat has no direct actions: each of the four modes means something for its tasks.
     expect(modeChoices(page)).toEqual([
       "approval-required",
@@ -832,7 +951,7 @@ describe("a chat, as a connected agent", () => {
     );
     const labels = [...page.querySelectorAll("button")].map((b) => b.textContent ?? "");
     expect(labels.some((label) => /resume|disconnect|stop$/iu.test(label))).toBe(false);
-    expect(page.querySelector('[aria-labelledby="agent-grant-tasks"]')).toBeNull();
+    expect(modes(page)).toBeNull();
   });
 
   it("previews a Home that can't be read: a chat's page says so, never that it is gone", async () => {
@@ -951,22 +1070,22 @@ describe("a chat, as a connected agent", () => {
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host, `${base}/${chat(2)}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Slack · #team”"));
-    await editAccess(page);
-    await act(async () => page.querySelector<HTMLInputElement>('input[value="auto"]')!.click());
-    await act(async () => buttonNamed(page, "Save").click());
+    await accessShown(page);
+    await pickMode(page, "auto");
     await vi.waitFor(() =>
       expect(dispatch).toHaveBeenCalledWith(
         expect.objectContaining({ type: "connection.update", accessMode: "auto" }),
       ),
     );
     expect(page.querySelector('[role="alert"]')).toBeNull();
-    await vi.waitFor(() => expect(page.textContent).toContain("Saved."));
-    await editAccess(page);
-    const accounts = 'section[aria-labelledby="agent-grant-accounts"] input[role="switch"]';
-    // The plugin engine starts on the first read; its plugins are listed once it says so.
-    await vi.waitFor(() => expect(page.querySelector(accounts)).not.toBeNull(), { timeout: 4000 });
-    await act(async () => page.querySelector<HTMLInputElement>(accounts)!.click());
-    await act(async () => buttonNamed(page, "Save").click());
+    await vi.waitFor(() => expect(chosenMode(page)).toBe("auto"));
+    const linear = [...page.querySelectorAll<HTMLButtonElement>(".rule-fold > button")].find(
+      ({ textContent }) => textContent?.includes("Linear"),
+    )!;
+    await act(async () => linear.click());
+    await act(async () =>
+      linear.parentElement!.querySelector<HTMLInputElement>('input[role="switch"]')!.click(),
+    );
     await vi.waitFor(() =>
       expect(dispatch).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -982,7 +1101,7 @@ describe("a chat, as a connected agent", () => {
     expect(page.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("narrows a chat that could do everything to what you choose, with Tasks kept on", async () => {
+  it("narrows a chat that could do everything to what you choose, keeping its tasks", async () => {
     const scene = mockConnectedAgents("chats");
     host = new MockHostClient({
       latencyMs: 0,
@@ -994,14 +1113,8 @@ describe("a chat, as a connected agent", () => {
     const dispatch = vi.spyOn(host, "dispatch");
     const page = await mount(host, `${base}/${chat(1)}`);
     await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Slack”"));
-    await editAccess(page);
+    await accessShown(page);
     await act(async () => page.querySelector<HTMLInputElement>('input[value="selected"]')!.click());
-    // What is drawn is what is saved.
-    expect(
-      page.querySelector<HTMLInputElement>('input[aria-labelledby="agent-grant-tasks"]')!.checked,
-    ).toBe(true);
-    expect(page.textContent).not.toContain("can’t use anything until you choose something");
-    await act(async () => buttonNamed(page, "Save").click());
     await act(async () => buttonNamed(page, "Limit").click());
     await vi.waitFor(() =>
       expect(dispatch).toHaveBeenCalledWith(
@@ -1014,7 +1127,7 @@ describe("a chat, as a connected agent", () => {
     expect(page.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("offers no Plugins where the chat's shape does not", async () => {
+  it("offers no plugins where the chat's shape does not", async () => {
     const scene = mockConnectedAgents("chats");
     host = new MockHostClient({
       latencyMs: 0,
@@ -1031,33 +1144,10 @@ describe("a chat, as a connected agent", () => {
           : row,
       ),
     });
-    const team = await mount(host, `${base}/${chat(2)}`);
-    await vi.waitFor(() => expect(team.textContent).toContain("Disconnect “Slack · #team”"));
-    await editAccess(team);
-    expect(team.textContent).toContain(agentWords("grant.accounts.title"));
-    act(() => root?.unmount());
-    const tasksOnly = await mount(host, `${base}/${chat(3)}`);
-    await vi.waitFor(() => expect(tasksOnly.textContent).toContain("Disconnect “iMessage”"));
-    await editAccess(tasksOnly);
-    expect(tasksOnly.textContent).not.toContain(agentWords("grant.accounts.title"));
-    expect(tasksOnly.textContent).not.toContain(agentWords("grant.devices.title"));
-  });
-
-  it("warns about Tasks only where Tasks is the person's choice, never on a chat", async () => {
-    host = chats();
-    const warning = agentWords("consent.tasks.warning", { home: "" }).slice(0, 30);
-    const team = await mount(host, `${base}/${chat(2)}`);
-    await vi.waitFor(() => expect(team.textContent).toContain("Disconnect “Slack · #team”"));
-    await editAccess(team);
-    expect(team.textContent).toContain("Only what you pick below.");
-    expect(team.textContent).not.toContain(warning);
-    act(() => root?.unmount());
-    host.dispose();
-    host = seeded();
-    const trips = await mount(host, `${base}/mcn_00000000-0000-4000-8000-000000000003`);
-    await vi.waitFor(() => expect(trips.textContent).toContain("Disconnect “Trip planner”"));
-    await editAccess(trips);
-    expect(trips.textContent).toContain(warning);
+    const page = await mount(host, `${base}/${chat(3)}`);
+    await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “iMessage”"));
+    await accessShown(page);
+    expect(groups(page)).toEqual([]);
   });
 
   it("offers Remove from list on an ended chat only, never on a live or paused one", async () => {
@@ -1085,225 +1175,5 @@ describe("a chat, as a connected agent", () => {
     await vi.waitFor(() => expect(page.textContent).toContain("Summarize my week"));
     expect(status(page)).not.toContain("Not doing anything");
     expect(status(page)).toContain("Summarize my week");
-  });
-});
-
-describe("what a connected agent may use, device by device", () => {
-  const helper = "mcn_00000000-0000-4000-8000-000000000010";
-  const designer = "mcn_00000000-0000-4000-8000-000000000011";
-  const deskAgent = "mcn_00000000-0000-4000-8000-000000000012";
-  const covering = () => new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("covering") });
-  const body = (page: HTMLElement, deviceId: string) =>
-    page.querySelector<HTMLElement>(`#agent-grant-device-${deviceId}`);
-  const toggle = (scope: ParentNode, label: string) =>
-    scope.querySelector<HTMLInputElement>(`input[role="switch"][aria-label="${label}"]`);
-  const lastGrant = (dispatch: ReturnType<typeof vi.spyOn>) =>
-    (dispatch.mock.lastCall![0] as { grant?: { resources: unknown[] } }).grant;
-
-  it("opens the Home's computer and leaves the rest closed, each saying what it shares", async () => {
-    host = covering();
-    const page = await mountEditing(host, `${base}/${helper}`);
-    await vi.waitFor(() => expect(body(page, mockCoveringDevices.macMini)).not.toBeNull());
-    const heads = [...page.querySelectorAll(".agent-grant__device-head")];
-    expect(heads.map((head) => head.getAttribute("aria-expanded"))).toEqual([
-      "true",
-      ...heads.slice(1).map(() => "false"),
-    ]);
-    expect(heads[0]?.querySelector(".agent-grant__device-line")?.textContent).toBe(
-      "Everything on Mac mini",
-    );
-    expect(page.querySelector(".agent-grant__summary")?.textContent).toBe(
-      "Shared: Everything on Mac mini · Shopping profile · Tasks",
-    );
-    // A second device opens beside the first.
-    await act(async () => buttonNamed(page, "Show what’s on Alex's MacBook Pro").click());
-    expect(body(page, mockCoveringDevices.macMini)).not.toBeNull();
-    expect(body(page, mockCoveringDevices.macBook)).not.toBeNull();
-    await act(async () => buttonNamed(page, "Show what’s on Mac mini").click());
-    expect(body(page, mockCoveringDevices.macMini)).toBeNull();
-  });
-
-  it("stands one line in for everything on a computer, and brings its rows back when turned off", async () => {
-    host = covering();
-    const dispatch = vi.spyOn(host, "dispatch");
-    const page = await mountEditing(host, `${base}/${helper}`);
-    await vi.waitFor(() => expect(body(page, mockCoveringDevices.macMini)).not.toBeNull());
-    const mini = body(page, mockCoveringDevices.macMini)!;
-    expect(toggle(mini, "Everything on this computer")?.checked).toBe(true);
-    expect(mini.querySelector(".agent-grant__covered")?.textContent).toContain(
-      "Included in Everything on Mac mini. Turn it off to choose things one by one.",
-    );
-    // No locked rows under it: one line stands for them.
-    expect(toggle(mini, "Personal")).toBeNull();
-    expect(mini.textContent).not.toContain(agentWords("grant.profiles.title"));
-    await act(async () => toggle(mini, "Everything on this computer")!.click());
-    const open = body(page, mockCoveringDevices.macMini)!;
-    expect(open.querySelector(".agent-grant__covered")).toBeNull();
-    expect(toggle(open, "Personal")?.checked).toBe(false);
-    expect(toggle(open, "Guest browser")?.checked).toBe(false);
-    // Taking a whole device away is saved as any edit is: Save, against its revision.
-    await act(async () => buttonNamed(page, "Save").click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "connection.update",
-        connectionId: helper,
-        expectedRevision: 1,
-        grant: {
-          scope: "selected",
-          tasks: true,
-          resources: [
-            { kind: "browser-profile", profileId: "bpr_00000000-0000-4000-8000-000000000003" },
-          ],
-        },
-      }),
-    );
-  });
-
-  it("turns everything on a computer on over what it names, which stays chosen under it", async () => {
-    host = covering();
-    const dispatch = vi.spyOn(host, "dispatch");
-    const page = await mountEditing(host, `${base}/${designer}`);
-    await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Design agent”"));
-    await act(async () => buttonNamed(page, "Show what’s on Alex's MacBook Pro").click());
-    const book = body(page, mockCoveringDevices.macBook)!;
-    expect(toggle(book, "Guest browser")?.checked).toBe(true);
-    await act(async () => toggle(book, "Everything on this computer")!.click());
-    expect(toggle(body(page, mockCoveringDevices.macBook)!, "Guest browser")).toBeNull();
-    await act(async () => buttonNamed(page, "Save").click());
-    const resources = lastGrant(dispatch)?.resources;
-    expect(resources).toHaveLength(3);
-    expect(resources).toEqual(
-      expect.arrayContaining([
-        { kind: "device", deviceId: mockCoveringDevices.macBook },
-        { kind: "device-apps", deviceId: mockCoveringDevices.macBook },
-        { kind: "guest-browser", deviceId: mockCoveringDevices.macBook },
-      ]),
-    );
-  });
-
-  it("stands one line in for the apps under All apps, and lists them, searchable, once it is off", async () => {
-    host = covering();
-    const dispatch = vi.spyOn(host, "dispatch");
-    const page = await mountEditing(host, `${base}/${designer}`);
-    await vi.waitFor(() => expect(page.textContent).toContain("Disconnect “Design agent”"));
-    await act(async () => buttonNamed(page, "Show what’s on Alex's MacBook Pro").click());
-    await vi.waitFor(() =>
-      expect(body(page, mockCoveringDevices.macBook)!.textContent).toContain(
-        "Included in All apps on Alex's MacBook Pro.",
-      ),
-    );
-    const book = () => body(page, mockCoveringDevices.macBook)!;
-    expect(toggle(book(), "Xcode")).toBeNull();
-    expect(book().querySelector('input[type="search"]')).toBeNull();
-    await act(async () => toggle(book(), "All apps")!.click());
-    // Eleven apps: the first eight, a search, and Show all.
-    expect(book().querySelectorAll('[aria-label="Search 11 apps"]')).toHaveLength(1);
-    expect(toggle(book(), "Xcode")).not.toBeNull();
-    expect(toggle(book(), "Finder")).toBeNull();
-    await act(async () => buttonNamed(page, "Show all 11 apps").click());
-    expect(toggle(book(), "Finder")).not.toBeNull();
-    const search = book().querySelector<HTMLInputElement>('input[type="search"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        search,
-        "fig",
-      );
-      search.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(
-      [...book().querySelectorAll('section[aria-labelledby$="-apps"] input[role="switch"]')].map(
-        (input) => input.getAttribute("aria-label"),
-      ),
-    ).toEqual(["All apps", "Figma"]);
-    await act(async () => toggle(book(), "Figma")!.click());
-    await act(async () => buttonNamed(page, "Save").click());
-    expect(lastGrant(dispatch)?.resources).toEqual([
-      expect.objectContaining({ kind: "computer-app", deviceId: mockCoveringDevices.macBook }),
-      { kind: "guest-browser", deviceId: mockCoveringDevices.macBook },
-    ]);
-  });
-
-  it("saves one account change even when another keeps the plugin writable", async () => {
-    host = covering();
-    const plugin = host.enginePlugins.find("plg_linear")!;
-    plugin.requirements = plugin.requirements.map((r) => ({
-      ...r,
-      scope: "user",
-      cardinality: "many",
-    }));
-    plugin.links.push({ requirement: "linear", account: "acc_linear_home" });
-    const dispatch = vi.spyOn(host, "dispatch");
-    const page = await mountEditing(host, `${base}/${helper}`);
-    await vi.waitFor(() => expect(toggle(page, "Linear")).not.toBeNull(), { timeout: 4000 });
-    await act(async () => toggle(page, "Linear")!.click());
-    await act(async () => buttonNamed(page, "Save").click());
-    await vi.waitFor(() =>
-      expect(page.querySelector('button[aria-label="Edit Can use"]')).not.toBeNull(),
-    );
-    await editAccess(page);
-    const work = () =>
-      page.querySelector<HTMLSelectElement>('select[aria-label="Access for Work workspace"]');
-    await vi.waitFor(() => expect(work()?.value).toBe("read-write"));
-    dispatch.mockClear();
-    await act(async () => {
-      const input = work()!;
-      input.value = "read";
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () => buttonNamed(page, "Save").click());
-    expect(lastGrant(dispatch)?.resources).toContainEqual(
-      expect.objectContaining({
-        kind: "plugin",
-        access: "read-write",
-        accounts: expect.arrayContaining([
-          { accountId: "acc_linear_work", access: "read" },
-          { accountId: "acc_linear_home", access: "read-write" },
-        ]),
-      }),
-    );
-  });
-
-  it("shares an account at the widest level its owner allows, with the level beside it", async () => {
-    host = covering();
-    const dispatch = vi.spyOn(host, "dispatch");
-    const page = await mountEditing(host, `${base}/${helper}`);
-    const accounts = () =>
-      page.querySelector<HTMLElement>('section[aria-labelledby="agent-grant-accounts"]')!;
-    await vi.waitFor(() => expect(toggle(accounts(), "GitHub")).not.toBeNull(), {
-      timeout: 4000,
-    });
-    // Its owner set it to All (a plugin is Off, and not offered, or All): no limit to say.
-    const stripe = toggle(accounts(), "Stripe")!.closest(".card__row")!;
-    expect(stripe.textContent).not.toContain("Read only");
-    expect(accounts().querySelector("select")).toBeNull();
-    await act(async () => toggle(accounts(), "GitHub")!.click());
-    const level = accounts().querySelector<HTMLSelectElement>(
-      'select[aria-label="Access for GitHub"]',
-    )!;
-    expect(level.value).toBe("read-write");
-    await act(async () => {
-      level.value = "read";
-      level.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () => buttonNamed(page, "Save").click());
-    expect(lastGrant(dispatch)?.resources).toContainEqual({
-      kind: "plugin",
-      target: { kind: "installed", pluginId: expect.any(String) },
-      access: "read",
-    });
-  });
-
-  it("says a removed device's choice gives nothing, and takes it off", async () => {
-    host = covering();
-    const dispatch = vi.spyOn(host, "dispatch");
-    const page = await mountEditing(host, `${base}/${deskAgent}`);
-    await vi.waitFor(() => expect(page.querySelector(".agent-grant__removed")).not.toBeNull());
-    const removed = page.querySelector(".agent-grant__removed")!;
-    expect(removed.textContent).toContain("Everything on a removed device");
-    expect(removed.textContent).toContain(agentWords("grant.device.removed"));
-    await act(async () => buttonNamed(page, "Take off: Everything on a removed device").click());
-    expect(page.querySelector(".agent-grant__removed")).toBeNull();
-    await act(async () => buttonNamed(page, "Save").click());
-    expect(lastGrant(dispatch)).toEqual({ scope: "selected", tasks: false, resources: [] });
   });
 });

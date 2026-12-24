@@ -1,7 +1,9 @@
 import type { CommandRequestPart, Request } from "@opensteer/core";
+import { commandReviewFields } from "@opensteer/protocol/command-review";
 import { describe, expect, it } from "vitest";
 import {
   commandApproval,
+  commandCardLines,
   commandDecline,
   commandDoneMyself,
   commandRequestView,
@@ -117,7 +119,7 @@ describe("a command Request as the person reviews it", () => {
         },
       },
     });
-    expect(view?.line).toBe(`You approved this, but the plugin did not build: ${message}`);
+    expect(view?.line).toBe(`You allowed this, but the plugin did not build: ${message}`);
     expect(view?.approve).toBeNull();
   });
 
@@ -150,6 +152,83 @@ describe("a command Request as the person reviews it", () => {
     expect(view.line).toBe(commandRequestWords.pending);
     expect(view.approve).toEqual({ label: "Allow" });
     expect(view.decline).toEqual({ label: "Not now" });
+  });
+
+  it("shows no data for what the Home said in words, and still every value it did not", () => {
+    const paths = commandReviewFields(part.command).map(({ path }) => path);
+    const words = { lines: ["It would lose your tasks."], paths };
+    const all = commandRequestView({ ...pending, command: { ...part, words } })!;
+    expect(all).toMatchObject({ gives: part.gives, lines: words.lines, rows: [] });
+    expect(all.rowsHeading).toBeNull();
+    expect(all.approve).toEqual({ label: "Allow" });
+    const more = commandRequestView({
+      ...pending,
+      command: { ...part, words, command: { ...part.command, grants: "x", label: "Helper" } },
+    })!;
+    // Only what is at a path said, not one that begins like it.
+    expect(more.rows.map(({ path }) => path)).toEqual(["/grants", "/label"]);
+    expect(more.rowsHeading).toContain("exactly as it would run");
+    // Nor what is under one: each value is said by itself, and the headings over the rest stay.
+    const some = commandRequestView({
+      ...pending,
+      command: { ...part, words: { ...words, paths: ["/grant", "/grant/tasks"] } },
+    })!;
+    expect(some.rows.map(({ path }) => path)).toEqual(
+      paths.filter((path) => path !== "/grant/tasks"),
+    );
+  });
+
+  it("says when a thing came to be there, where another has its name", () => {
+    const now = new Date(2026, 11, 23, 18).getTime();
+    const at = (day: number) => new Date(2026, 11, day, 15, 29).toISOString();
+    const named = (did: "connected" | "added", day: number) =>
+      commandRequestView(
+        {
+          ...pending,
+          command: {
+            ...part,
+            notes: [{ path: "/connectionId", name: "“Agent 4”", since: { did, at: at(day) } }],
+          },
+        },
+        now,
+      )!.rows.find(({ path }) => path === "/connectionId")!;
+    // Beside the ID, which stays.
+    expect(named("connected", 23)).toMatchObject({
+      value: '"mcn_1"',
+      name: expect.stringMatching(/^“Agent 4”, connected today \S*:29/u),
+    });
+    expect(named("added", 22).name).toMatch(/^“Agent 4”, added yesterday /u);
+    expect(named("added", 3).name).toMatch(/^“Agent 4”, added \S/u);
+  });
+
+  it("draws the Home's words as headings and lists, just as they are", () => {
+    const texts: [string, string][] = [
+      ["heading", "It could also use"],
+      ["item", "• Your tasks"],
+      ["item", "• “Mail”"],
+      ["under", "– “Personal”: all tools"],
+      ["heading", "It would lose"],
+      ["item", "• “Calendar”"],
+      ["heading", "It keeps nothing else."],
+      ["plain", "“All tools” includes tools added later."],
+    ];
+    const [gives, ...lines] = texts.map(([, text]) => text);
+    const drawn = texts.map(([look, text]) => ({ look, text }));
+    expect(commandCardLines({ gives: gives!, lines })).toEqual(drawn);
+    expect(commandCardLines({ gives: null, lines: [gives!, ...lines] })).toEqual(drawn);
+    expect(commandCardLines({ gives: "It could also use your tasks.", lines: [] })).toEqual([
+      { look: "plain", text: "It could also use your tasks." },
+    ]);
+    // Whom a change of access covers comes after them, and closes no list.
+    const { covers } = commandRequestView({
+      ...pending,
+      command: { ...part, alsoCovers: ["your tasks", "“Codex”"] },
+    })!;
+    expect(covers).toBe("It also covers your tasks and “Codex”.");
+    expect(commandCardLines({ gives: null, lines: [gives!, ...lines], covers })).toEqual([
+      ...drawn,
+      { look: "plain", text: covers },
+    ]);
   });
 
   it("says whose ask it is, for which connected agent, how old, and what approving leads to", () => {

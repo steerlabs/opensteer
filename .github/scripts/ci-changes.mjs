@@ -123,7 +123,7 @@ const rootConfig = (p) =>
   p.startsWith("patches/");
 // Outside any workspace: the files that import or name them decide their lanes.
 const loose = (p) =>
-  /^(scripts|tests|deploy|tooling)\//.test(p) ||
+  /^(scripts|tests|deploy|tooling|plugins)\//.test(p) ||
   /^(vitest(\.[\w-]+)?\.config\.ts|\.oxlintrc\.json|\.prettierrc\.json|\.prettierignore|\.gitignore|\.dockerignore|\.env\.example)$/.test(
     p,
   );

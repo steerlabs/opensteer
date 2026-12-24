@@ -7,6 +7,7 @@ import {
   ChannelProviderSchema,
   ChannelTransportKindSchema,
   IntegrationConnectionIdSchema,
+  MacAppLaunchSchema,
   NormalizedChannelEventSchema,
 } from "@opensteer/channel-core";
 import {
@@ -41,6 +42,8 @@ export const InspectChannelConnectionResponseSchema = ChannelConnectionInspectio
 
 export const RuntimeConnectionDescriptorSchema = z.strictObject({
   accountId: ChannelAccountIdSchema,
+  /** `ChannelConnectionAdapter.run`'s `app`. */
+  app: MacAppLaunchSchema.optional(),
   connectionId: IntegrationConnectionIdSchema,
   credentialGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   externalAccountId: z.string().trim().min(1).max(512),
@@ -63,6 +66,7 @@ export const HostChannelRequestSchema = z.discriminatedUnion("operation", [
   HostRequestBaseSchema.extend({
     operation: z.literal("connection.inspect"),
     payload: z.strictObject({
+      app: MacAppLaunchSchema.optional(),
       credentials: z.record(z.string().max(128), z.string().min(1).max(65_536)),
       provider: ChannelProviderSchema,
       transportKind: ChannelTransportKindSchema,

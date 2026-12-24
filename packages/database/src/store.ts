@@ -102,7 +102,6 @@ import {
   type DurableWindow,
   type HarnessInstanceCatalog,
   type HostedBrowserSessionState,
-  type MachineAccessPolicy,
   type RunnerDescriptor,
   type RunnerModuleName,
   type ShellAuditEvent,
@@ -185,7 +184,6 @@ import {
   type ProgramPersonMessageInput,
 } from "./person-message-store.js";
 import { RequestStore } from "./request-store.js";
-import { IntegrationRequestStore } from "./integration-request-store.js";
 import { listRunAttempts } from "./run-attempts.js";
 import { type RevokedRunGrant } from "./run-grants.js";
 import * as runnerEventStore from "./runner-event-store.js";
@@ -252,7 +250,6 @@ export class OpensteerStore {
   readonly #executionNow: () => number;
   readonly requests: RequestStore;
   /** Device data app and local-server access Requests, settled with their grants. */
-  readonly integrationRequests: IntegrationRequestStore;
   readonly notificationState: NotificationStateStore;
   readonly ownerProfile: OwnerProfileStore;
   readonly browserHistory: BrowserHistoryStore;
@@ -268,7 +265,6 @@ export class OpensteerStore {
     this.#executionNow = options.executionClock?.now ?? (() => Date.now());
     setExecutionClock(database, this.#executionNow);
     this.requests = new RequestStore(database, this.#links, this.#executionNow);
-    this.integrationRequests = new IntegrationRequestStore(database, this.requests);
     this.notificationState = new NotificationStateStore(database);
     this.ownerProfile = new OwnerProfileStore(database);
     this.browserHistory = new BrowserHistoryStore(database);
@@ -547,40 +543,6 @@ export class OpensteerStore {
     } = {},
   ): Promise<void> {
     return runnerStore.renameRunner(this.#database, runnerId, ownerId, name, options);
-  }
-  async updateDeviceAccessPolicy(
-    input: Parameters<typeof machineStore.updateDeviceAccessPolicy>[1],
-  ) {
-    return machineStore.updateDeviceAccessPolicy(this.#database, input);
-  }
-  async updateMachineAccessPolicy(input: {
-    readonly allowDeployment: boolean;
-    readonly expectedRevision: number;
-    readonly idempotency?: {
-      readonly key: string;
-      readonly requestedBy: UserId;
-    };
-    readonly ownerId: UserId;
-    readonly policy: MachineAccessPolicy;
-    readonly runnerId: RunnerId;
-  }): Promise<
-    | {
-        readonly outcome: "conflict";
-        readonly replayed: boolean;
-      }
-    | {
-        readonly outcome: "updated";
-        readonly replayed: boolean;
-        readonly revision: number;
-        readonly fulfilledRequestIds: readonly import("@opensteer/core").RequestId[];
-        readonly changed: {
-          readonly shell: boolean;
-          readonly browser: boolean;
-          readonly apps: boolean;
-        };
-      }
-  > {
-    return machineStore.updateMachineAccessPolicy(this.#database, input);
   }
   async effectiveDeviceOwners(
     ids: Parameters<typeof machineStore.effectiveDeviceOwners>[1],
@@ -1146,6 +1108,8 @@ export class OpensteerStore {
 
   async driveConnectionCleanups(
     options: {
+      /** Only this connection's cleanup and those of the plugins it gave access to. */
+      readonly connectionId?: string;
       readonly stopper?: ConnectionAttemptStopper;
       readonly onCleanup?: (cleanup: ConnectionCleanup) => Promise<void>;
     } = {},
@@ -1163,7 +1127,7 @@ export class OpensteerStore {
         failures.push(error);
       }
     };
-    for (const connectionId of await openCleanups(this.#database)) {
+    for (const connectionId of await openCleanups(this.#database, options.connectionId)) {
       const cleanup = await claimConnectionCleanup(this.#database, connectionId);
       if (!cleanup) continue;
       const { userId, token, reason } = cleanup;
@@ -1856,6 +1820,7 @@ export class OpensteerStore {
   async updateThreadAccessMode(input: {
     readonly person?: true;
     readonly accessMode: ThreadAccessMode;
+    readonly compared?: string | undefined;
     readonly requestedBy: UserId;
     readonly threadId: ThreadId;
   }): Promise<ThreadUpdateResult> {

@@ -5,7 +5,6 @@ import {
   accessTokenSetup,
   addMcpCommand,
   agentBrowserOptions,
-  agentHomeName,
   agentSentence,
   agentSignInRow,
   agentWords,
@@ -15,16 +14,12 @@ import {
   connectAddress,
   connectAgent,
   connectBlocked,
-  connectionAccessModeOptions,
-  connectionModeDescriptions,
   connectTiles,
   createAccessToken,
   createDedicatedProfile,
   expectAgentConnection,
   genericConnectAddress,
-  grantDevices,
   grantFromDraft,
-  grantSummaryParts,
   moreAgents,
   quietAttempt,
   remoteAccessFailureMessage,
@@ -51,7 +46,7 @@ import { ExternalLink } from "../../external-link.js";
 import { Icon } from "../../icon.js";
 import { AgentConsent } from "../../mcp-authorization.js";
 import { SentenceText } from "../../../ui/address-text.js";
-import { AgentGrantEditor } from "../agent-grant-editor.js";
+import { restoreFocus } from "../../restore-focus.js";
 import { SettingsError } from "../primitives.js";
 
 export type ConnectTab = "agent" | "prompt" | "command" | "url" | "token";
@@ -103,6 +98,8 @@ export function ConnectAgentDialog({
   // The token being written: held by the dialog, so switching tabs neither loses nor reopens it.
   const [tokenForm, setTokenForm] = useState<TokenForm>(emptyTokenForm);
   const [tokenError, setTokenError] = useState<string | null>(null);
+  /** What a token can use is read and stands: until then there is nothing to make one of. */
+  const [tokenReady, setTokenReady] = useState(false);
   // The token made here, shown once: held by the dialog, so nothing but Done or closing loses it.
   const [made, setMade] = useState<MadeToken | null>(null);
   const madeRef = useRef<MadeToken | null>(null);
@@ -214,6 +211,13 @@ export function ConnectAgentDialog({
     made !== null ? (connections?.find(({ id }) => id === made.id) ?? null) : null;
   const madeConnected =
     madeConnection !== null && madeConnection.lastUsedAt !== null ? madeConnection.label : null;
+  // The ways to connect are shown: no token, sign-in or connected agent has taken their place.
+  const choosing =
+    made === null &&
+    consentFor === null &&
+    done === null &&
+    reach.kind !== "unavailable" &&
+    !(reach.kind === "off" && reach.thisComputer === null);
   const body =
     made !== null ? (
       // Until Done, nothing replaces the token: no tab, sign-in or arrival takes its place.
@@ -306,13 +310,11 @@ export function ConnectAgentDialog({
             </>
           ) : (
             <TokenTab
-              address={tokenAddress}
               busy={creating}
               client={client}
-              error={tokenError}
               form={tokenForm}
               onChange={changeToken}
-              onCreate={() => void createToken()}
+              onReady={setTokenReady}
             />
           )}
           {tab !== "token" ? (
@@ -335,15 +337,29 @@ export function ConnectAgentDialog({
   return (
     <Dialog
       footer={
-        <button
-          className={done !== null || made !== null ? "btn btn--primary" : "btn"}
-          onClick={onClose}
-          type="button"
-        >
-          {done !== null || made !== null
-            ? agentWords("agents.connect.done")
-            : agentWords("common.close")}
-        </button>
+        <>
+          {choosing && tab === "token" ? <SettingsError message={tokenError} /> : null}
+          <button
+            className={done !== null || made !== null ? "btn btn--primary" : "btn"}
+            onClick={onClose}
+            type="button"
+          >
+            {done !== null || made !== null
+              ? agentWords("agents.connect.done")
+              : agentWords("common.close")}
+          </button>
+          {choosing && tab === "token" ? (
+            <button
+              className="btn btn--primary"
+              aria-disabled={creating}
+              disabled={!tokenForm.name.trim() || !tokenAddress || !tokenReady}
+              onClick={() => void createToken()}
+              type="button"
+            >
+              {creating ? agentWords("agents.token.creating") : agentWords("agents.token.create")}
+            </button>
+          ) : null}
+        </>
       }
       holdsSecret={made !== null || creating}
       onClose={onClose}
@@ -960,40 +976,27 @@ const emptyTokenForm: TokenForm = { name: "", draft: selectNone, mode: "approval
 /**
  * An access token for an agent that can't sign in: a name, what it can use and how freely
  * (the same defaults as a consent), then the token, shown once. The dialog holds the form and
- * the create, so a tab switch while it is being made neither loses it nor starts another.
+ * the create, so a tab switch while it is being made neither loses it nor starts another, and its
+ * button stands beside Close however long this is.
  */
 function TokenTab({
-  address,
   busy,
   client,
-  error,
   form,
   onChange,
-  onCreate,
+  onReady,
 }: {
-  readonly address: string | null;
   /** A token is being made: the form waits for its answer. */
   readonly busy: boolean;
   readonly client: HostClient;
-  readonly error: string | null;
   readonly form: TokenForm;
   /** What the token is for changed: the next create is a new token, with a new key. */
   readonly onChange: (next: TokenForm) => void;
-  readonly onCreate: () => void;
+  readonly onReady: (ready: boolean) => void;
 }) {
   const { snapshot } = useShell();
   const { name, draft, mode } = form;
-  const [rulesReady, setRulesReady] = useState(false);
-  const [editing, setEditing] = useState(false);
   const browser = agentBrowserOptions(snapshot);
-  const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
-  const parts = [
-    ...(draft.scope === "selected" && draft.newProfile
-      ? [agentWords("consent.browser.newProfile")]
-      : []),
-    ...grantSummaryParts(grantFromDraft(draft), names),
-  ];
-  const summary = parts.length ? parts.join(" · ") : agentWords("agents.row.nothing");
   return (
     <div className="connect-token">
       <label className="field">
@@ -1007,89 +1010,16 @@ function TokenTab({
           value={name}
         />
       </label>
-      {client.accessRulesAvailable?.() ? (
-        <AgentRules
-          onReady={setRulesReady}
-          client={client}
-          browser={browser}
-          draft={draft}
-          mode={mode}
-          disabled={busy}
-          onChange={(next) => onChange({ ...form, draft: next })}
-          onMode={(next) => onChange({ ...form, mode: next })}
-        />
-      ) : (
-        <>
-          {" "}
-          <div className="card">
-            <div className="card__row">
-              <span className="card__row-body">
-                <span className="card__row-title">{agentWords("agents.token.canUse")}</span>
-                <span className="card__row-detail">{summary}</span>
-              </span>
-              <span className="card__row-actions">
-                <button
-                  aria-expanded={editing}
-                  className="btn btn--small"
-                  onClick={() => setEditing(!editing)}
-                  type="button"
-                >
-                  {editing ? agentWords("agents.token.hide") : agentWords("agents.token.change")}
-                </button>
-              </span>
-            </div>
-          </div>
-          {editing ? (
-            <AgentGrantEditor
-              agent={name.trim() ? { name: name.trim() } : agentWords("agents.row.token")}
-              browser={browser}
-              client={client}
-              disabled={busy}
-              draft={draft}
-              home={agentHomeName(snapshot)}
-              onChange={(next) => onChange({ ...form, draft: next })}
-            />
-          ) : null}
-          <div className="field">
-            <span className="field__label" id="connect-token-safety">
-              {agentWords("agents.token.safety")}
-            </span>
-            <div
-              aria-labelledby="connect-token-safety"
-              className="segmented connect-safety"
-              role="radiogroup"
-            >
-              {connectionAccessModeOptions("agent").map((option) => (
-                <button
-                  aria-checked={mode === option.mode}
-                  className="segmented__option"
-                  disabled={busy}
-                  key={option.mode}
-                  onClick={() => onChange({ ...form, mode: option.mode })}
-                  role="radio"
-                  type="button"
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            <span className="field__hint">{connectionModeDescriptions[mode]}</span>
-          </div>
-        </>
-      )}{" "}
-      <SettingsError message={error} />
-      <div className="form-actions">
-        <button
-          className="btn btn--primary"
-          disabled={
-            busy || !name.trim() || !address || (client.accessRulesAvailable?.() && !rulesReady)
-          }
-          onClick={onCreate}
-          type="button"
-        >
-          {busy ? agentWords("agents.token.creating") : agentWords("agents.token.create")}
-        </button>
-      </div>
+      <AgentRules
+        onReady={onReady}
+        client={client}
+        browser={browser}
+        draft={draft}
+        mode={mode}
+        disabled={busy}
+        onChange={(next) => onChange({ ...form, draft: next })}
+        onMode={(next) => onChange({ ...form, mode: next })}
+      />
     </div>
   );
 }
@@ -1118,8 +1048,17 @@ function TokenReveal({
 }) {
   const [format, setFormat] = useState<TokenFormat>("json");
   const setup = accessTokenSetup(url, token);
+  // It takes the place of what asked for it, and its keyboard.
+  const reveal = useRef<HTMLDivElement>(null);
+  useEffect(() => restoreFocus(null, () => reveal.current), []);
   return (
-    <div className="connect-reveal">
+    <div
+      aria-label={agentWords("agents.connect.tab.tokenLabel")}
+      className="connect-reveal"
+      ref={reveal}
+      role="group"
+      tabIndex={-1}
+    >
       <p className="connect-reveal__once" role="note">
         <Icon name="key" />
         <span>{agentWords("agents.token.once")}</span>

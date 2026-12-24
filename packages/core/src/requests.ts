@@ -1,23 +1,8 @@
-import {
-  DeviceIdSchema,
-  isPhoneDisplayDefinitionId,
-  PhoneDisplayDefinitionIdSchema,
-} from "./devices.js";
-import {
-  DeviceCapabilitySwitchSchema,
-  DeviceNeedSchema,
-  osPermissionNeed,
-} from "./device-facts.js";
+import { DeviceIdSchema } from "./devices.js";
+import { DeviceNeedSchema } from "./device-facts.js";
 import { z } from "zod";
 import { AgentOperationTargetViewSchema } from "./agent-work.js";
 import { BrowserSiteSchema } from "./browser-sources.js";
-import {
-  ComputerAppIdentitySchema,
-  PortableDesktopAppIdentitySchema,
-  PortableDesktopAppIdentityViewSchema,
-  desktopAppKey,
-  splitDesktopAppSlotValid,
-} from "./computer-app.js";
 import {
   AgentConnectionIdSchema,
   AgentOperationIdSchema,
@@ -52,11 +37,11 @@ export const RequestKindSchema = z.enum([
   "harness.approval",
   "harness.input",
   "browser.access",
-  // Historical payloads/events only; the Host refuses new writes.
-  "browser.sign-in",
   "browser.password-sign-in",
+  // History only: nothing opens or answers one. A rule is asked for as an `access.set` command, and
+  // a permission of the device's own system as `person.question` with `device-needs`.
+  "browser.sign-in",
   "integration.access",
-  // Only a released Home still sends it: `person.question` with `device-needs` took its place.
   "machine.full-disk-access",
   "device.access",
   "computer.app.access",
@@ -116,6 +101,8 @@ export const RequestOptionHintSchema = z.enum([
 export const requestTitleMaxLength = 240;
 /** The longest a Request's detail or a form field's prompt may be, in UTF-16 units. */
 export const requestTextMaxLength = 20_000;
+/** The most lines a card's words may hold, the longest one, and the most values they may say. */
+export const commandWordsMax = { lines: 200, length: 16_000, paths: 2_000 } as const;
 export const requestOperationContextMaxLength = 1_024;
 export const requestOperationCallsHeading = "\n\nWhat it will run:\n";
 export const requestOperationCallsMaxLength =
@@ -465,21 +452,7 @@ const BrowserAccessSuggestionViewSchema = z.discriminatedUnion("kind", [
 ]);
 export type BrowserAccessSuggestion = z.infer<typeof BrowserAccessSuggestionSchema>;
 
-const IntegrationIdentifierSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .refine((value) => !value.includes("\0"), "Integration identifiers cannot contain a null byte");
-
-const computerAppIdentityShape = {
-  ...ComputerAppIdentitySchema.shape,
-  displayName: z.string().trim().min(1).max(255),
-} as const;
-
-/**
- * The longest reason any Request carries. A computer-app request may become an
- * ordinary `integration.access` grant request, so every kind shares one bound.
- */
+/** The longest reason any Request carries. */
 export const requestReasonMaxLength = 4_000;
 const RequestReasonSchema = z.string().trim().min(1).max(requestReasonMaxLength);
 
@@ -490,15 +463,6 @@ const requestPayloadVariants = [
     kind: z.literal("browser.access"),
     reason: RequestReasonSchema,
     suggestion: BrowserAccessSuggestionSchema,
-  }),
-  z.strictObject({
-    access: z.enum(["read", "read-write"]),
-    installationId: IntegrationIdentifierSchema.nullable(),
-    kind: z.literal("integration.access"),
-    manifest: RequestJsonObjectSchema.nullable(),
-    reason: RequestReasonSchema,
-    requestedConnectionId: IntegrationIdentifierSchema.nullable(),
-    requestedServerId: IntegrationIdentifierSchema.nullable(),
   }),
   z.strictObject({
     kind: z.literal("machine.full-disk-access"),
@@ -513,19 +477,6 @@ const requestPayloadVariants = [
     sessionId: z.string().min(1).max(128),
     site: BrowserSiteSchema,
   }),
-  /**
-   * An agent wants to see and operate one app on one Mac, or the whole screen
-   * of one Android phone. A Mac app's identity is copied in at creation — the
-   * bundle identifier, the signing team, and the display name the helper
-   * resolved — so the card, the approval panel on that Mac and the
-   * continuation all name the app the person was asked about, even after it is
-   * renamed; a phone has no app, because its connection is the display. It
-   * pairs with a `computer_app_setup_requests` row, named here so declining
-   * either declines both, and it resolves only from that row being consumed on
-   * the Mac itself for app access. Phone access may be approved by the owner
-   * from any connected client.
-   */
-
   z.strictObject({
     /** The approving Runner and its computer name when the Request was opened. */
     computerName: z.string().trim().min(1).max(160),
@@ -539,42 +490,6 @@ const requestPayloadVariants = [
     scope: z.literal("personal"),
     permissionVersion: z.literal(6),
     site: BrowserSiteSchema,
-  }),
-  z
-    .strictObject({
-      access: z.enum(["read", "read-write"]),
-      app: z.strictObject(computerAppIdentityShape).nullable(),
-      /**
-       * A Windows or Linux app, with `app: null`. `macos-app` is the stable id of desktop
-       * computer use on every OS; a Mac app's request never carries this field.
-       */
-      desktopApp: PortableDesktopAppIdentitySchema.optional(),
-      definitionId: z.union([z.literal("macos-app"), PhoneDisplayDefinitionIdSchema]),
-      kind: z.literal("computer.app.access"),
-      reason: RequestReasonSchema,
-      deviceId: DeviceIdSchema,
-      setupRequestId: z.uuid(),
-    })
-    .superRefine((payload, context) => {
-      const namesApp = payload.app !== null || payload.desktopApp !== undefined;
-      if (
-        !splitDesktopAppSlotValid(payload) ||
-        namesApp === isPhoneDisplayDefinitionId(payload.definitionId)
-      ) {
-        context.addIssue({
-          code: "custom",
-          message: "A desktop app access request names one app; a phone access request names none",
-          path: ["app"],
-        });
-      }
-    }),
-  z.strictObject({
-    kind: z.literal("device.access"),
-    machineId: DeviceIdSchema,
-    machineName: z.string().trim().min(1).max(160),
-    /** The capability the device reports and the person may allow: browser, apps, files or commands. */
-    access: DeviceCapabilitySwitchSchema,
-    reason: RequestReasonSchema,
   }),
   /**
    * An agent asked the person something with `ask_person`. Its questions are
@@ -598,22 +513,11 @@ const requestPayloadVariants = [
     executionId: RequestIdentifierSchema,
     interactionId: RequestIdentifierSchema,
   }),
+  // Old transcripts show these from their presentation alone, so only the kind is read.
+  z.object({ kind: z.enum(["integration.access", "device.access", "computer.app.access"]) }),
 ] as const;
-const canonicalRequestPayloadSchema = z.discriminatedUnion("kind", requestPayloadVariants);
-export const LegacyComputerAppAccessPayloadSchema = z
-  .strictObject({ ...requestPayloadVariants[7].shape, runnerId: RunnerIdSchema })
-  .omit({ deviceId: true });
-function normalizeLegacyComputerAccess(value: unknown) {
-  const legacy = LegacyComputerAppAccessPayloadSchema.safeParse(value);
-  if (!legacy.success) return value;
-  const { runnerId, ...payload } = legacy.data;
-  return { ...payload, deviceId: DeviceIdSchema.parse(runnerId) };
-}
-export const RequestPayloadSchema = z.preprocess(
-  normalizeLegacyComputerAccess,
-  canonicalRequestPayloadSchema,
-);
-const canonicalRequestPayloadViewSchema = z.discriminatedUnion("kind", [
+export const RequestPayloadSchema = z.discriminatedUnion("kind", requestPayloadVariants);
+const RequestPayloadViewSchema = z.discriminatedUnion("kind", [
   z.object(requestPayloadVariants[0].shape),
   z.object(requestPayloadVariants[1].shape),
   z.object({
@@ -626,22 +530,12 @@ const canonicalRequestPayloadViewSchema = z.discriminatedUnion("kind", [
   z.object(requestPayloadVariants[6].shape),
   z.object({
     ...requestPayloadVariants[7].shape,
-    app: z.object(computerAppIdentityShape).nullable(),
-    desktopApp: PortableDesktopAppIdentityViewSchema.optional(),
+    consent: PluginAccountConsentViewSchema,
   }),
   z.object(requestPayloadVariants[8].shape),
   z.object(requestPayloadVariants[9].shape),
-  z.object({
-    ...requestPayloadVariants[10].shape,
-    consent: PluginAccountConsentViewSchema,
-  }),
-  z.object(requestPayloadVariants[11].shape),
-  z.object(requestPayloadVariants[12].shape),
+  requestPayloadVariants[10],
 ]);
-const RequestPayloadViewSchema = z.preprocess(
-  normalizeLegacyComputerAccess,
-  canonicalRequestPayloadViewSchema,
-);
 export type RequestPayload = z.infer<typeof RequestPayloadSchema>;
 
 export const RequestSettlementModeSchema = z.enum([
@@ -778,10 +672,26 @@ export const CommandRequestPartSchema = z.object({
   summary: z.string().min(1).max(requestTitleMaxLength),
   /** The change in the Home's own words alone, as every rewrite of the card begins. */
   sentence: z.string().min(1).max(requestTitleMaxLength).optional(),
-  /** What it gives to whom, when it widens something; null when it does not. */
+  /** What it gives to whom, when it widens something; null when it does not, or its question says it. */
   gives: z.string().max(1_000).nullable(),
+  /**
+   * The rest of the change in the Home's own words, a line each, and the path of each value in
+   * `command` that the sentence, `gives` or these say. A card shows every other value as it was
+   * sent: a path is that of the value itself, never of an object or a list it is in.
+   */
+  words: z
+    .object({
+      lines: z.array(z.string().min(1).max(commandWordsMax.length)).max(commandWordsMax.lines),
+      paths: z.array(z.string().min(1).max(400)).max(commandWordsMax.paths),
+    })
+    .optional(),
   /** Everyone else who can use the thing once it is allowed, as the person knows them. */
   alsoCovers: z.array(z.string().min(1).max(200)).max(201).optional(),
+  /**
+   * A call needed the thing, and the Home asked for it. Without this an agent proposed the change
+   * itself. Not now means another thing for each (`answeredBeforeAsking`).
+   */
+  fromCall: z.literal(true).optional(),
   /** The command as proposed, without its key and without anything only the person types. */
   command: RequestJsonObjectSchema,
   /**
@@ -802,6 +712,14 @@ export const CommandRequestPartSchema = z.object({
   askKey: z.string().regex(/^[0-9a-f]{64}$/u),
   /** The arguments as proposed, as a digest: the same ask with other arguments is a conflict. */
   argumentsDigest: z.string().regex(/^[0-9a-f]{64}$/u),
+  /**
+   * All that a change of access was compared with when this was written, as a digest: a yes is to
+   * just that, and one given over something else is asked for again.
+   */
+  compared: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/u)
+    .optional(),
   proposer: z.object({
     kind: z.enum(["run", "program", "connection"]),
     /** The agent as the person knows it: an engine, an automation, a connected agent's label. */
@@ -833,6 +751,9 @@ export const CommandRequestPartSchema = z.object({
       z.object({
         path: z.string().min(1).max(400),
         name: z.string().min(1).max(240).optional(),
+        since: z
+          .object({ did: z.enum(["connected", "added", "started"]), at: z.string().max(40) })
+          .optional(),
         current: z.string().min(1).max(16_000).optional(),
       }),
     )
@@ -917,6 +838,7 @@ const sharedCommandResults = z.discriminatedUnion("type", [
     version: z.number().int().positive(),
   }),
   z.object({ type: z.literal("plugins.server.install"), version: z.number().int().positive() }),
+  z.object({ type: z.literal("plugins.update"), version: z.number().int().positive() }),
   z.object({ type: z.literal("plugins.share.revoke"), revoked: z.number().int().min(0) }),
   z.object({
     type: z.literal("harness.install"),
@@ -958,7 +880,7 @@ export function commandRequestReportedFailure(
   outcome: CommandRequestOutcome | undefined,
 ): string | undefined {
   if (outcome?.status !== "failed" || outcome.result === undefined) return undefined;
-  return `You approved this, but ${outcome.message[0]?.toLowerCase() ?? ""}${outcome.message.slice(1)}`;
+  return `You allowed this, but ${outcome.message[0]?.toLowerCase() ?? ""}${outcome.message.slice(1)}`;
 }
 
 const requestBaseShape = {
@@ -1114,17 +1036,6 @@ function validateRequestInvariants(
       code: "custom",
       message: "Request payload kind must match the Request kind",
       path: ["payload", "kind"],
-    });
-  }
-  if (
-    request.payload.kind === "integration.access" &&
-    (request.payload.installationId === null) === (request.payload.manifest === null)
-  ) {
-    context.addIssue({
-      code: "custom",
-      message:
-        "An access Request targets exactly one installed app or server, or one device app to install",
-      path: ["payload", "installationId"],
     });
   }
   const expectedMode = request.kind.startsWith("harness.") ? "live" : "durable";
@@ -1405,7 +1316,7 @@ export function requestOutcomeText(request: Request): string {
       case "declined":
         return "You declined this. Opensteer did not run it.";
       case "approved-running":
-        return "You approved this. Opensteer is still running it.";
+        return "You allowed this. Opensteer is still running it.";
       case "approved-done": {
         const started = commandStartedWork(request.command.type);
         if (started) return started;
@@ -1414,13 +1325,13 @@ export function requestOutcomeText(request: Request): string {
       case "approved-failed":
         return (
           commandRequestReportedFailure(request.command.outcome) ??
-          "You approved this, but the change did not happen."
+          "You allowed this, but the change did not happen."
         );
       case "approved-unknown": {
         const outcome = request.command.outcome;
         return outcome?.status === "unknown" && outcome.progress
           ? outcome.progress.message
-          : "You approved this. Opensteer could not confirm what happened.";
+          : "You allowed this. Opensteer could not confirm what happened.";
       }
     }
   }
@@ -1456,73 +1367,13 @@ function externalDecisionLabel(decision: unknown): string | null {
   return decision === "declined" ? "Declined" : null;
 }
 
-/**
- * Authoritative settlement descriptor for any Request (explicit `request.settlement` if
- * recorded, otherwise cleanly derived from legacy kinds so Web and Mobile use one renderer).
- */
+/** How a Request settles: what the Home recorded, or what its kind says. */
 export function deriveRequestSettlement(
   request: Pick<Request, "kind" | "mode" | "payload" | "presentation" | "settlement">,
 ): RequestSettlement {
   if (request.settlement) return request.settlement;
   if (request.mode === "live") return { mode: "engine-live" };
   switch (request.payload.kind) {
-    case "machine.full-disk-access": {
-      const { machineId: deviceId, machineName: deviceName } = request.payload;
-      return {
-        mode: "device-report",
-        subjectKind: "device-needs",
-        deviceId,
-        deviceName,
-        needs: [osPermissionNeed({ deviceId, deviceName }, "full-disk-access", "denied")],
-      };
-    }
-    case "device.access": {
-      const deviceId = request.payload.machineId;
-      const deviceName = request.payload.machineName;
-      return {
-        mode: "owner-tap",
-        subjectKind: "device-needs",
-        deviceId,
-        deviceName,
-        needs: [
-          {
-            kind: "switch",
-            deviceId,
-            deviceName,
-            capability: request.payload.access,
-            settledOn: "any-client",
-          },
-        ],
-      };
-    }
-    case "computer.app.access": {
-      const deviceId = request.payload.deviceId;
-      const isPhone = isPhoneDisplayDefinitionId(request.payload.definitionId);
-      const desktopApp = request.payload.desktopApp;
-      const deviceName = isPhone ? "Phone" : desktopApp ? "Computer" : "Mac";
-      return {
-        mode: isPhone ? "owner-tap" : "owner-on-device",
-        subjectKind: "device-needs",
-        deviceId,
-        deviceName,
-        needs: [
-          {
-            kind: "app-approval",
-            deviceId,
-            deviceName,
-            appName:
-              request.payload.app?.displayName ??
-              desktopApp?.displayName ??
-              request.payload.definitionId,
-            bundleId: request.payload.app?.bundleId ?? null,
-            ...(desktopApp ? { appKey: desktopAppKey(desktopApp) } : {}),
-            definitionId: request.payload.definitionId,
-            offerAlwaysAllow: !isPhone,
-            settledOn: "device",
-          },
-        ],
-      };
-    }
     case "browser.password-sign-in":
       return {
         mode: "vault",

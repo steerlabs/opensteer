@@ -90,11 +90,9 @@ function externalAnswerable(request: Request): boolean {
   )
     return true;
   switch (request.payload.kind) {
-    case "computer.app.access":
     case "browser.sign-in":
     case "browser.password-sign-in":
     case "browser.access":
-    case "device.access":
       return true;
     default:
       return false;

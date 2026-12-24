@@ -377,8 +377,8 @@ function within(child: string, parent: string): boolean {
 
 /**
  * Whether this launch runs the native helpers. A trial runs none of them, on any platform: the
- * computer use helper, Opensteer Apple Data, Opensteer Passwords and Opensteer Dictation each
- * install, listen and keep their grants inside the installed Opensteer's folder, at paths their
+ * computer use helper, the plugins that are Mac apps, Opensteer Passwords and Opensteer Dictation
+ * each install, listen and keep their grants inside the installed Opensteer's folder, at paths their
  * native code fixes (`helper-paths.ts`), so a trial must meet them as a computer without them does.
  */
 export function nativeHelpersEnabled(config: Pick<DesktopConfiguration, "trial">): boolean {

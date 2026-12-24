@@ -552,7 +552,7 @@ integration("Machine access audit, transfer and realtime", () => {
       await updateAccessPolicy(host, {
         expectedRevision: 2,
         key: "changed-policy",
-        policy: { commands: true, forwarding: false, reach: "deployment", shares: [] },
+        policy: { commands: false, forwarding: false, reach: "nobody", shares: [] },
         runnerId: target.runnerId,
       });
       await settle("access policy update");

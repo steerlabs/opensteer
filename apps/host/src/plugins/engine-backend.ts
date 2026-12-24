@@ -2,13 +2,29 @@ import {
   isLocalProviderId,
   localNamespace,
   localToolPath,
+  localToolVersion,
   pluginNamespace,
 } from "./provider-names.js";
 import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { pluginDecision, pluginAskMessage, scopedAccountLinks } from "./plugin-decision.js";
-import { intersectToolNames, type Blocked, type RuledTool } from "@opensteer/core";
-import { Effect, Schema } from "effect";
+import {
+  accountAsksFirst,
+  askingAccounts,
+  mayList,
+  nameOneAccount,
+  noAccountServes,
+  pluginAsksFirst,
+  pluginDecision,
+  programAsksFirst,
+  scopedAccountLinks,
+} from "./plugin-decision.js";
+import {
+  intersectToolNames,
+  type Blocked,
+  type BlockedCall,
+  type RuledTool,
+} from "@opensteer/core";
+import { Cause, Effect, Schema } from "effect";
 import {
   AppId,
   ToolName,
@@ -22,12 +38,16 @@ import {
   type OwnerId,
   type PluginEngine,
   type ToolSearchInput,
-  type ToolSearchPage,
   type ToolListOptions,
 } from "@opensteer/plugin-engine-sdk/core";
 import { UserFacingError } from "@opensteer/plugin-engine-utils/user-facing-error";
-import type { ElicitationHandler } from "apps/contracts";
-import { CurrentMcpExecution, type McpBackend, type McpTool } from "@opensteer/plugin-engine-mcp";
+import { HostEvaluationFailed, type ElicitationHandler } from "apps/contracts";
+import {
+  CurrentMcpExecution,
+  type McpBackend,
+  type McpSearchPage,
+  type McpTool,
+} from "@opensteer/plugin-engine-mcp";
 import { runPermission } from "@opensteer/plugin-engine-authorization";
 import {
   grantAuthorization,
@@ -35,10 +55,18 @@ import {
   restrictMcpBackend,
   type Grant,
 } from "@opensteer/plugin-engine-mcp-auth";
-import { pluginAccessBlocked, pluginToolReason } from "./target-blocked.js";
+import {
+  localToolGone,
+  outsideGrant,
+  pluginAccessBlocked,
+  pluginListedOnceAllowed,
+  pluginNotListed,
+  pluginToolReason,
+} from "./target-blocked.js";
 import type { engineAccounts } from "./engine-accounts.js";
 import {
   JsonSchema,
+  pluginFailure,
   PluginServiceError,
   type PluginCaller,
   type PluginHostProvider,
@@ -75,10 +103,34 @@ export const HostToolFailed = UserFacingError.define({
   }),
   recorded: () => "Host tool failed",
 });
-const hostFailure = (error: Error) =>
-  error instanceof PluginServiceError && error.code === "tool"
+const said = ({ code, message, next }: Blocked) =>
+  new HostToolFailed({ explanation: message, next, reason: code });
+/**
+ * The engine tells an agent only of an error that was made to be read, and names any other: the
+ * Home's own would all reach it as "Error". The engine's own errors pass as they are.
+ */
+const hostFailure = (read: boolean) => (cause: Cause.Cause<Error>) => {
+  if (Cause.hasInterrupts(cause)) return Effect.failCause(cause);
+  const thrown = Cause.squash(cause);
+  const error = thrown instanceof Error ? thrown : new Error("Unexpected failure");
+  return Effect.fail(inWords(error, read));
+};
+const inWords = (error: Error, read: boolean) => {
+  if (Schema.isSchema(error.constructor)) return error;
+  return error instanceof PluginServiceError && error.code === "tool"
     ? new HostToolFailed({ explanation: error.message })
-    : error;
+    : said(pluginFailure(error, read));
+};
+const outsideTools: Blocked = {
+  code: "access_denied",
+  message: "This tool is outside the tools allowed for this plugin.",
+  next: "Continue with the tools you can use.",
+};
+const changedSinceReview: Blocked = {
+  code: "conflict",
+  message: "This tool changed after the person was asked about the call, so it did not run.",
+  next: "Look at the tool again, then call it to ask the person anew.",
+};
 
 export interface EngineHostCallbacks {
   authorize(input: {
@@ -97,6 +149,7 @@ export interface EngineHostCallbacks {
       execution: string;
       plugin: string;
       tool: string;
+      version: string;
       input: PluginJson;
     },
     elicitation: ElicitationHandler | undefined,
@@ -112,7 +165,8 @@ function sameBlocked(left: Blocked, right: Blocked) {
 type GrantApp = Extract<Grant["policy"], { kind: "tools" }>["apps"][number];
 
 /** One entry must cover the entire invocation. A read can span both readable and
- * writable accounts, whereas a mutation receives only the writable subset. */
+ * writable accounts, whereas a mutation receives only the writable subset. Without a tool's name it
+ * is about reading the plugin as a whole, which an account limited to some tools serves as well. */
 function engineGrantPolicy(
   permission: PluginAuthorizationResult,
   apps: readonly AppId[],
@@ -133,13 +187,19 @@ function engineGrantPolicy(
         rule?.tools.kind === "selected" ? rule.tools.names : undefined,
       );
       const readOnly = access === "read-only" || rule?.tools.kind === "readOnly";
+      const serves = (names: readonly string[] | undefined, read: boolean) =>
+        !names || (toolName ? names.includes(toolName) : read && names.length > 0);
+      // Whoever may use none of its tools reads nothing of it either.
+      const alone = (!rule || rule.decision === "allow") && serves(names, true);
+      if (
+        !alone &&
+        !selection?.some((row) => serves(intersectToolNames(givenTools?.[app], row.tools), true))
+      )
+        return [];
       const entries: GrantApp[] = [];
       // The app target covers only calls without user accounts. Without account
       // overrides the same rule also covers all links, including future ones.
-      if (
-        (!rule || rule.decision === "allow") &&
-        (!readOnly || !names || (toolName && names.includes(toolName)))
-      ) {
+      if (alone) {
         entries.push({
           app,
           tools: readOnly
@@ -155,14 +215,9 @@ function engineGrantPolicy(
       // before granting a query so a name and a read ceiling stay conjunctive.
       for (const read of [true, false]) {
         if (!read && access === "read-only") continue;
-        const given = givenTools?.[app];
-        if (given && (!toolName || !given.includes(toolName))) continue;
+        if (!serves(givenTools?.[app], read)) continue;
         const targets = selection
-          .filter(
-            (row) =>
-              (read || row.access === "read-write") &&
-              (!row.tools || (toolName && row.tools.includes(toolName))),
-          )
+          .filter((row) => (read || row.access === "read-write") && serves(row.tools, read))
           .map(({ accountId }) => ({ kind: "account" as const, id: AccountId.make(accountId) }));
         if (targets.length)
           entries.push({
@@ -184,6 +239,8 @@ function engineGrantPolicy(
 export interface WriteReviews {
   readonly pending: Map<string, PluginWriteReview>;
   readonly namespaces: Map<string, string>;
+  /** The settings that refused this execution's calls: a program's failure keeps only the words. */
+  readonly refusals: BlockedCall[];
   approved?: PluginWriteReview;
 }
 
@@ -203,6 +260,8 @@ export function compositeBackend(
   publishedOnly = false,
   recordTarget?: (target: PluginExecutionTarget) => void,
   reviews?: WriteReviews,
+  /** Only lists tools. A call says itself which account may not be used, and by whose word. */
+  looking = false,
 ) {
   const requireSandbox = () => {
     if (!sandbox) throw new PluginServiceError("invalid", "This tool needs a sandbox");
@@ -212,6 +271,8 @@ export function compositeBackend(
   /** What keeps each app, as this backend last listed it. */
   const appBlockers = new Map<string, Blocked>();
   const retained = new Map<string, readonly Tool[]>();
+  /** Each local tool as this execution was last told of it. */
+  const told = new Map<string, string>();
   /**
    * A tool that cannot be called now is listed as it is, with one marker saying why, which the
    * engine shows wherever discovery lists it: plugin_search, plugin_describe and a program's own
@@ -233,17 +294,8 @@ export function compositeBackend(
         next: permission.accessNext,
       };
     if (decision.answer === "ask" || (!permission.allowed && permission.reason === "plugin-ask"))
-      return {
-        code: "access_denied" as const,
-        message: pluginAskMessage,
-        next: "Call the tool. Opensteer asks the person before it starts.",
-      };
-    if (decision.because === "tools")
-      return {
-        code: "access_denied" as const,
-        message: "This tool is outside the tools allowed for this plugin.",
-        next: "Continue with the tools you can use.",
-      };
+      return pluginAsksFirst;
+    if (decision.because === "tools") return outsideTools;
     return pluginToolReason({
       tool: tool.name,
       write: !tool.readOnly,
@@ -257,16 +309,24 @@ export function compositeBackend(
     permission: PluginAuthorizationResult,
     local?: PluginHostProvider,
   ): McpTool => {
-    const blocked = blocker(
-      permission,
-      tool.app,
-      { name: tool.name, readOnly: tool.readOnly === true },
-      local,
-    );
+    const { name, inputSchema } = tool;
+    const ruled = { name, readOnly: tool.readOnly === true, inputSchema };
+    const blocked =
+      blocker(permission, tool.app, ruled, local) ??
+      (accountAsksFirst(permission, tool.app, ruled)
+        ? pluginAsksFirst
+        : looking && noAccountServes(permission, tool.app, ruled)
+          ? // What a grant leaves out is not told of. The person's own limit is.
+            permission.selected
+            ? outsideGrant
+            : outsideTools
+          : undefined);
     const access = permission.grants?.[tool.app];
     const appLine =
       access === "off" ? pluginAccessBlocked(access, tool.readOnly !== true) : local?.blocked;
-    return blocked && !(appLine && sameBlocked(blocked, appLine)) ? { ...tool, blocked } : tool;
+    if (!blocked || (appLine && sameBlocked(blocked, appLine))) return tool;
+    const unlisted = permission.selected && blocked.code === outsideGrant.code;
+    return { ...tool, blocked, ...(unlisted ? { unlisted } : {}) };
   };
 
   const permissionFor = (
@@ -314,9 +374,7 @@ export function compositeBackend(
       });
       if (!resolved.allowed)
         return yield* Effect.fail(
-          resolved.reason === "plugin-ask"
-            ? new PluginServiceError("forbidden", pluginAskMessage)
-            : forbidden(),
+          resolved.reason === "plugin-ask" ? said(pluginAsksFirst) : forbidden(),
         );
       const tool = { name, readOnly: !write };
       const policy = grantAuthorization(engineGrantPolicy(resolved, [app], name));
@@ -348,7 +406,7 @@ export function compositeBackend(
         const approved = reviews.approved;
         delete reviews.approved;
         if (canonicalJson(approved) !== canonicalJson(review))
-          return yield* Effect.fail(forbidden());
+          return yield* Effect.fail(said(changedSinceReview));
         return;
       }
       const token = randomUUID();
@@ -393,29 +451,35 @@ export function compositeBackend(
         )
       : Effect.succeed(undefined);
   const hostTools = (provider: PluginHostProvider) =>
-    provider.tools.map((tool) =>
-      Schema.decodeUnknownSync(Tool)({ ...tool, app: provider.id, version: provider.version }),
-    );
+    provider.tools.map((tool) => {
+      const version = localToolVersion(provider, tool);
+      told.set(localToolPath(provider.id, tool.name), version);
+      return Schema.decodeUnknownSync(Tool)({ ...tool, app: provider.id, version });
+    });
   /**
    * A call the Host refuses: a direct call answers with the blocker as its value; inside a program
    * the call fails with the Host's code, message and next step, so the program cannot read a
    * refusal as a result. A lost answer (`outcome_unknown`) travels the same way; the engine then
    * ends the direct call that holds one as interrupted, not completed (`directOutcomeUnknown`).
    */
-  const refused = (blocked: Blocked) =>
-    direct
+  const refused = (blocked: BlockedCall) => {
+    if (blocked.access) reviews?.refusals.push(blocked);
+    return direct
       ? Effect.succeed({
           status: "completed" as const,
-          value: { kind: "blocked" as const, blocked },
+          value: JsonSchema.parse({ kind: "blocked", blocked }),
           toolError: true as const,
         })
-      : Effect.fail(
-          new HostToolFailed({
-            explanation: blocked.message,
-            next: blocked.next,
-            reason: blocked.code,
-          }),
-        );
+      : Effect.fail(said(sameBlocked(blocked, pluginAsksFirst) ? programAsksFirst : blocked));
+  };
+  /**
+   * The words a tool's listing gave, with the setting itself. One that asks first is refused only
+   * where nobody can be asked, which the refusal says.
+   */
+  const inItsWords = (blocked: Blocked | undefined, refusal: BlockedCall | undefined) =>
+    blocked && (!refusal || (blocked.code === refusal.code && blocked !== pluginAsksFirst))
+      ? { ...blocked, ...(refusal ? { access: refusal.access } : {}) }
+      : refusal;
   const wrapDirectResult = <T extends { status: string }>(result: T): T =>
     direct && result.status === "completed" && "value" in result
       ? { ...result, value: { kind: "value", value: result.value } }
@@ -448,16 +512,56 @@ export function compositeBackend(
     permission: PluginAuthorizationResult,
   ) =>
     Effect.gen(function* () {
-      const selection = yield* selectionFor(input, permission);
-      return yield* requireSandbox().engine.tools.list(
-        { ...input, accounts: selection },
-        off ? { ...options, storedOnly: true } : options,
+      const { app } = input;
+      const listed = permission.listedAccounts?.[app];
+      const unlisted =
+        !listed &&
+        !permission.accountAccess?.[app]?.length &&
+        !!permission.askAccounts?.[app]?.length;
+      const selection = yield* selectionFor(
+        input,
+        listed ? { ...permission, accountAccess: { [app]: listed } } : permission,
+      ).pipe(
+        Effect.catchIf(
+          (error) => unlisted && error instanceof PluginServiceError && error.code === "forbidden",
+          () => Effect.fail(said(pluginListedOnceAllowed)),
+        ),
       );
+      const { tools } = requireSandbox().engine;
+      const target = { ...input, accounts: selection };
+      const page = yield* off || listed
+        ? tools.list(target, { ...options, storedOnly: true }).pipe(
+            Effect.catchTag("StorageError", () =>
+              Effect.fail(
+                said(
+                  mayList(permission, app, {
+                    user: Object.values(selection.user ?? {}).flat(),
+                    app: Object.values(selection.app).flat().length > 0,
+                  })
+                    ? pluginNotListed
+                    : pluginListedOnceAllowed,
+                ),
+              ),
+            ),
+          )
+        : tools.list(target, options);
+      if (!unlisted) return page;
+      // What needs no account is listed, and the rest says why it is not.
+      const root = page.routers.find(({ path }) => path === "");
+      const { message } = pluginListedOnceAllowed;
+      const error = new HostEvaluationFailed({ source: "app", errorName: "NotListed", message });
+      return {
+        ...page,
+        routers: [
+          ...page.routers.filter((router) => router !== root),
+          { path: "", ...root, error },
+        ],
+      };
     });
   const searchHost = (
     input: ToolSearchInput,
-    providers: ReadonlyMap<string, { name: string; tools: readonly Tool[] }>,
-  ): ToolSearchPage => {
+    providers: ReadonlyMap<string, { name: string; tools: readonly McpTool[] }>,
+  ): McpSearchPage => {
     const words = input.query.toLowerCase().split(/\W+/u).filter(Boolean);
     const items = input.targets.flatMap((target, index) => {
       const provider = providers.get(target.app);
@@ -525,11 +629,7 @@ export function compositeBackend(
             // The person's setting first, then what keeps a local provider.
             const blocked =
               (pluginDecision(permission, app.id).answer === "ask"
-                ? {
-                    code: "access_denied" as const,
-                    message: pluginAskMessage,
-                    next: "Call the tool. Opensteer asks the person before it starts.",
-                  }
+                ? pluginAsksFirst
                 : pluginAccessBlocked(grants?.[app.id], false)) ??
               providers.find((entry) => entry.id === app.id)?.blocked;
             if (blocked) appBlockers.set(app.id, blocked);
@@ -539,13 +639,30 @@ export function compositeBackend(
       }),
     listAccounts: (input) =>
       Effect.gen(function* () {
-        const { grants, accountAccess } = yield* checked("listAccounts", input.app);
-        return grants?.[input.app] === "off" || (yield* provider(input.app))
-          ? {}
-          : scopedAccountLinks(
-              yield* userLinks(input.app, input.version),
-              accountAccess?.[input.app],
-            );
+        const permission = yield* checked("listAccounts", input.app);
+        const { accountAccess, askAccounts, grants, visible } = permission;
+        if (grants?.[input.app] === "off" || (yield* provider(input.app))) return {};
+        const allowed = accountAccess?.[input.app];
+        const asks = askAccounts?.[input.app] ?? [];
+        const links = scopedAccountLinks(
+          yield* userLinks(input.app, input.version),
+          allowed && [...allowed, ...asks],
+        );
+        if (!visible || !asks.length) return links;
+        // A grant tells of an account that asks first by its ID alone.
+        return Object.fromEntries(
+          Object.entries(links).map(([name, slot]) => [
+            name,
+            {
+              ...slot,
+              accounts: slot.accounts.map((account) =>
+                asks.some(({ accountId }) => accountId === account.id)
+                  ? { ...account, label: "asks first", description: null }
+                  : account,
+              ),
+            },
+          ]),
+        );
       }),
     listTools: (input, options) =>
       Effect.gen(function* () {
@@ -591,7 +708,8 @@ export function compositeBackend(
             routers: [],
           };
         const component = yield* componentFor(input.app, serverComponent, input.version);
-        if (component || publishedOnly || grants?.[input.app] === "off") {
+        const asks = !!permission.askAccounts?.[input.app]?.length;
+        if (component || publishedOnly || asks || grants?.[input.app] === "off") {
           const page = yield* listCloud(
             input,
             { unboundedPages: true },
@@ -630,7 +748,8 @@ export function compositeBackend(
               ...input,
               targets: remoteTargets.map(({ target }) => target),
               offset: 0,
-              limit: input.offset + input.limit,
+              // What this grant is not told of comes out below, so all of them are counted.
+              limit: permission.selected ? 100_000 : input.offset + input.limit,
             })
           : { items: [], remaining: 0, missing: [] };
         const hostCatalog = new Map(
@@ -657,7 +776,7 @@ export function compositeBackend(
             also: item.also.map((index) => remoteTargets[index]!.index),
           })),
           ...local.items,
-        ];
+        ].filter(({ tool }) => !tool.unlisted);
         return {
           items: all.slice(input.offset, input.offset + input.limit),
           remaining: Math.max(0, all.length + remote.remaining - input.offset - input.limit),
@@ -667,14 +786,19 @@ export function compositeBackend(
     callTool: (input, options) =>
       Effect.gen(function* () {
         const supplied = input.input;
+        const accountId =
+          supplied && typeof supplied === "object" && "accountId" in supplied
+            ? supplied.accountId
+            : undefined;
+        // One that can be no account's ID still names none, so that nobody is asked about another.
+        const requestedAccountId =
+          accountId === undefined
+            ? undefined
+            : typeof accountId === "string" && accountId && accountId.length <= 240
+              ? accountId
+              : "unknown";
         let permission = yield* permissionFor("callTool", input.app, input.tool, {
-          ...(supplied &&
-          typeof supplied === "object" &&
-          "accountId" in supplied &&
-          typeof supplied.accountId === "string" &&
-          supplied.accountId.length <= 240
-            ? { requestedAccountId: supplied.accountId }
-            : {}),
+          ...(requestedAccountId ? { requestedAccountId } : {}),
           version: input.version,
           ...(input.kind ? { write: input.kind !== "query" } : {}),
         });
@@ -694,45 +818,42 @@ export function compositeBackend(
                   "Plugin version changed; discover it again before calling",
                 ),
               );
-            return yield* raw.callTool(
-              { ...input, app: AppId.make(component.id), version: version(component) },
-              options,
-            );
+            const { version: _version, ...call } = input;
+            return yield* raw.callTool({ ...call, app: AppId.make(component.id) }, options);
           }
         }
         const local = yield* provider(input.app);
-        const listed = local
-          ? hostTools(local).find((tool) => tool.name === input.tool)
-          : undefined;
+        // A program that found this tool earlier is told so, in words it can act on.
+        if (!local && isLocalProviderId(input.app))
+          return yield* refused(permission.refusal ?? localToolGone);
+        const listed = local?.tools.find((tool) => tool.name === input.tool);
         const write = listed ? listed.readOnly !== true : input.kind !== "query";
+        const toolVersion = local && listed && localToolVersion(local, listed);
+        // Its plugin may be at another version by now. Only another tool is not called.
+        if (
+          local &&
+          (!toolVersion ||
+            [permission.pinnedTool, told.get(localToolPath(input.app, input.tool))].some(
+              (expected) => expected !== undefined && expected !== toolVersion,
+            ) ||
+            (input.kind !== undefined && input.kind !== (write ? "mutation" : "query")))
+        )
+          return yield* refused(permission.refusal ?? localToolGone);
         const tool = { name: input.tool, readOnly: !write };
         const blocked = blocker(permission, input.app, tool, local);
-        if (blocked) return yield* refused(blocked);
+        const kept = inItsWords(blocked, permission.refusal);
+        if (kept) return yield* refused(kept);
         if (!permission.allowed) return yield* Effect.fail(forbidden());
-        if (local) {
-          const current = listed;
-          if (
-            !current ||
-            ((permission.pinnedVersion ?? input.version) !== undefined &&
-              (permission.pinnedVersion ?? input.version) !== local.version) ||
-            (input.kind !== undefined &&
-              input.kind !== (current.readOnly === true ? "query" : "mutation"))
-          )
-            return yield* Effect.fail(
-              new PluginServiceError(
-                "invalid",
-                "Host tool changed; discover it again before calling",
-              ),
-            );
+        if (local && toolVersion) {
           const execution = yield* CurrentMcpExecution;
           if (!execution)
             return yield* Effect.fail(
               new PluginServiceError("invalid", "Host tool call has no execution identity"),
             );
-          yield* authorizeTool(input.app, input.tool, local.version, write, []);
+          yield* authorizeTool(input.app, input.tool, undefined, write, []);
           const target = {
             plugin: input.app,
-            version: local.version,
+            version: toolVersion,
             tool: input.tool,
             userAccounts: [],
             write,
@@ -740,21 +861,22 @@ export function compositeBackend(
           recordTarget?.(target);
           if (write && context.mode === "ask") {
             yield* reviewWrite(target, input.input, options?.elicitation, local.componentOf);
-            if ((yield* provider(input.app))?.version !== local.version)
-              return yield* Effect.fail(forbidden());
-            yield* authorizeTool(input.app, input.tool, local.version, true, []);
+            const now = yield* provider(input.app);
+            const same = now?.tools.find(({ name }) => name === input.tool);
+            if (!now || !same || localToolVersion(now, same) !== toolVersion)
+              return yield* Effect.fail(said(changedSinceReview));
+            yield* authorizeTool(input.app, input.tool, undefined, true, []);
           }
-          const result = yield* host
-            .call(
-              {
-                execution,
-                plugin: input.app,
-                tool: input.tool,
-                input: JsonSchema.parse(input.input ?? null),
-              },
-              options?.elicitation,
-            )
-            .pipe(Effect.mapError(hostFailure));
+          const result = yield* host.call(
+            {
+              execution,
+              plugin: input.app,
+              tool: input.tool,
+              version: toolVersion,
+              input: JsonSchema.parse(input.input ?? null),
+            },
+            options?.elicitation,
+          );
           switch (result.kind) {
             case "blocked":
               return yield* refused(result.blocked);
@@ -768,7 +890,7 @@ export function compositeBackend(
               return { status: "completed", value: direct ? result : result.value };
           }
         }
-        if (!sandbox || isLocalProviderId(input.app)) return yield* Effect.fail(forbidden());
+        if (!sandbox) return yield* Effect.fail(forbidden());
         const { engine, accounts, owner } = sandbox;
         const pinned = permission.pinnedVersion;
         if (pinned && (yield* engine.apps.get({ app: input.app, owner })).activeVersion !== pinned)
@@ -780,8 +902,10 @@ export function compositeBackend(
           engineVersion ??
           (recordTarget ? (yield* engine.apps.get({ app: input.app, owner })).activeVersion : null);
         const ask = permission.askAccounts?.[input.app];
+        // One the call names is asked for above. Naming another asks for none in its place.
         const asking =
           ask &&
+          !requestedAccountId &&
           (yield* accounts.askingAccount(
             input.app,
             selectedVersion ?? engineVersion,
@@ -795,7 +919,7 @@ export function compositeBackend(
             write,
             requestedAccountId: asking,
           });
-          const waiting = blocker(permission, input.app, tool);
+          const waiting = inItsWords(blocker(permission, input.app, tool), permission.refusal);
           if (waiting) return yield* refused(waiting);
           if (!permission.allowed) return yield* Effect.fail(forbidden());
         }
@@ -829,8 +953,8 @@ export function compositeBackend(
               version: selectedVersion,
               write,
             });
+            if (!fresh.allowed) return yield* Effect.fail(forbidden());
             if (
-              !fresh.allowed ||
               (yield* engine.apps.get({ app: input.app, owner })).activeVersion !==
                 selectedVersion ||
               accountSelectionDigest(
@@ -842,7 +966,7 @@ export function compositeBackend(
                 ),
               ) !== target.accountSelection
             )
-              return yield* Effect.fail(forbidden());
+              return yield* Effect.fail(said(changedSinceReview));
             yield* authorizeTool(input.app, input.tool, selectedVersion, write, userAccounts);
           }
         } else if (write && context.mode === "ask") return yield* Effect.fail(forbidden());
@@ -855,7 +979,21 @@ export function compositeBackend(
             },
             options,
           )
-          .pipe(Effect.map(wrapDirectResult));
+          .pipe(
+            Effect.map(wrapDirectResult),
+            // The tools of accounts that ask first are listed, and not there for a call without one.
+            Effect.catchTag("ToolNotFound", (error) =>
+              Effect.gen(function* () {
+                const asks = requestedAccountId ? [] : askingAccounts(permission, input.app, tool);
+                if (!asks.length) return yield* Effect.fail(error);
+                return yield* refused({
+                  code: "access_denied",
+                  message: "The plugin call did not run.",
+                  next: nameOneAccount(asks),
+                });
+              }),
+            ),
+          );
       }),
     resumeInvocation: (pending, response, options) =>
       Effect.gen(function* () {
@@ -908,10 +1046,8 @@ export function compositeBackend(
       ),
     listSkills: (input, options) =>
       Effect.gen(function* () {
-        const permission = yield* checked("listSkills", input.app);
-        const selection = yield* selectionFor(input, permission);
         const catalog = yield* requireSandbox().engine.skills.list(
-          { ...input, accounts: selection },
+          input,
           publishedOnly ? { publishedOnly: true } : options,
         );
         return {
@@ -921,9 +1057,8 @@ export function compositeBackend(
       }),
     readSkill: (input) =>
       Effect.gen(function* () {
-        const permission = yield* checked("readSkill", input.app);
         const document = yield* requireSandbox().engine.skills.read(
-          { ...input, accounts: yield* selectionFor(input, permission) },
+          input,
           publishedOnly ? { publishedOnly: true } : undefined,
         );
         return {
@@ -960,7 +1095,7 @@ export function compositeBackend(
   };
   const grant = (ids?: readonly AppId[], toolName?: string) =>
     Effect.gen(function* () {
-      const allowed = yield* checked("grant");
+      const allowed = yield* checked("grant", ids?.length === 1 ? ids[0] : undefined);
       const apps = !allowed.grants
         ? []
         : (ids ?? [
@@ -978,25 +1113,52 @@ export function compositeBackend(
   // A named operation already has the ids its live setting applies to.
   const restricted = (ids?: readonly AppId[], toolName?: string) =>
     restrictMcpBackend(raw, grant(ids, toolName));
-  const named = (id: AppId) => restricted([id]);
+  /**
+   * Skills are read with the accounts the caller may use now, and the grant is checked for just
+   * those. The accounts it is told of hold those that ask first too, which nothing read here uses.
+   */
+  const withUsable = <Input extends { app: AppId; version?: VersionId | undefined }>(
+    operation: string,
+    input: Input,
+  ) =>
+    checked(operation, input.app).pipe(
+      Effect.flatMap((permission) => selectionFor(input, permission)),
+      Effect.map((accounts) => ({ ...input, accounts })),
+    );
+  const worded =
+    <Input extends readonly unknown[], Output, Needs>(
+      work: (...input: Input) => Effect.Effect<Output, Error, Needs>,
+      read: (...input: Input) => boolean = () => true,
+    ) =>
+    (...input: Input) =>
+      Effect.catchCause(work(...input), hostFailure(read(...input)));
   const backend: McpBackend<Error> = {
     ...restricted(),
-    listApps: raw.listApps,
-    listAccounts: raw.listAccounts,
-    listTools: raw.listTools,
-    searchableTools: raw.searchableTools,
-    searchTools: raw.searchTools,
-    callTool: raw.callTool,
-    resumeInvocation: (pending, response, options) =>
-      restricted([pending.invocation.app], pending.invocation.tool).resumeInvocation(
-        pending,
-        response,
-        options,
-      ),
+    listApps: worded(raw.listApps),
+    listAccounts: worded(raw.listAccounts),
+    listTools: worded(raw.listTools),
+    searchableTools: worded(raw.searchableTools),
+    searchTools: worded(raw.searchTools),
+    callTool: worded(raw.callTool, ({ kind }) => kind === "query"),
+    resumeInvocation: worded(
+      (pending, response, options) =>
+        restricted([pending.invocation.app], pending.invocation.tool).resumeInvocation(
+          pending,
+          response,
+          options,
+        ),
+      ({ invocation }) => invocation.kind === "query",
+    ),
     authorizeElicitation: (input) =>
       restricted([input.app], input.tool).authorizeElicitation(input),
-    listSkills: (input, options) => named(input.app).listSkills(input, options),
-    readSkill: (input) => named(input.app).readSkill(input),
+    listSkills: (input, options) =>
+      Effect.flatMap(withUsable("listSkills", input), (usable) =>
+        restricted([input.app]).listSkills(usable, options),
+      ),
+    readSkill: (input) =>
+      Effect.flatMap(withUsable("readSkill", input), (usable) =>
+        restricted([input.app]).readSkill(usable),
+      ),
   };
   return {
     ...backend,

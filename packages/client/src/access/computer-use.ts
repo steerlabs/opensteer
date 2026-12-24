@@ -11,6 +11,7 @@ import { accessTargetKey, type AccessChange, type AccessDeviceView } from "@open
 import type { HostClient } from "../host/client.js";
 import { unwrapRpcResult } from "../host/rpc-result.js";
 import { accessCopy as words } from "./copy.js";
+import { openDevice } from "./destinations.js";
 
 function appRules(device: AccessDeviceView): RuledDevice {
   return {
@@ -81,7 +82,7 @@ export async function readAppPage(
   if (!device.apps || !runnerId.success)
     return { apps: [], total: 0, unavailableReason: "not-ready" };
   return unwrapRpcResult(
-    await client.rpc["integration.computer.apps.installed"](
+    await client.rpc["computer.apps.installed"](
       { runnerId: runnerId.data, query, offset, limit: 50, icons: true },
       signal ? { signal } : undefined,
     ),
@@ -114,7 +115,7 @@ export function appPickerView(
 }
 
 export function computerUseView(device: AccessDeviceView) {
-  const { deviceId, apps, screen } = device;
+  const { deviceId, apps } = device;
   const off = device.access === "none";
   const rule =
     off || !apps ? "refuse" : apps.rule === "allow" && !apps.canAllowAll ? "ask" : apps.rule;
@@ -141,43 +142,20 @@ export function computerUseView(device: AccessDeviceView) {
       rule: device.access === value ? null : value,
     } satisfies AccessChange,
   }));
-  const screenDecision = off ? "refuse" : (screen?.decision ?? "ask");
   return {
     title: words.computerUse,
     disabled: off,
     rule,
     choices,
     rows,
-    note: off
-      ? words.disabled(device.name)
-      : screen
-        ? words.screenNote
-        : apps && !apps.canAllowAll
-          ? words.sharedInput
-          : null,
-    screen: screen
-      ? {
-          title: words.screen,
-          decision: screenDecision,
-          summary: words.rule[screenDecision],
-          choices: off
-            ? []
-            : words.decisions.map((choice) => ({
-                ...choice,
-                change: {
-                  kind: "screen",
-                  deviceId,
-                  rule: choice.value === "ask" ? null : choice.value,
-                } satisfies AccessChange,
-              })),
-        }
-      : null,
+    note: off ? words.disabled(device.name) : apps && !apps.canAllowAll ? words.sharedInput : null,
+    link: off ? openDevice(device) : null,
     heading: rule === "selected" ? words.selectedApps : words.changedApps,
     choose:
       rule === "refuse"
         ? null
         : { title: words.chooseApps, detail: rows.length ? null : words.chooseHint[rule] },
-    summary: screen ? words.rule[screenDecision] : words.appSummary(rule, rows.length),
-    detail: screen ? words.screen : words.appDetail(rule === "selected" ? 0 : rows.length),
+    summary: off ? words.preset.none : words.appSummary(rule, rows.length),
+    detail: words.appDetail(rule === "selected" ? 0 : rows.length),
   };
 }

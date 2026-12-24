@@ -1,13 +1,12 @@
-import { deviceTasksChanged } from "./device-tasks-changed.js";
-import { compileDeviceAccess, policyView, deviceRules } from "./device-access-compiler.js";
-import { deviceRulesAfterPolicyEdit, compileDevicePolicy } from "@opensteer/protocol";
-import { requireRunnerHomeDeviceId } from "./device-inventory-store.js";
+import { policyView } from "./device-access-compiler.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import type { DeviceId, DeviceKind } from "@opensteer/core";
 import { commitPersonalMutation } from "./personal-mutation.js";
-import { assertRequestRevision } from "./request-persistence.js";
-import { fulfillDeviceAccessRequestsInTransaction } from "./request-store.js";
 import { withDatabaseTransaction } from "./connection.js";
+import {
+  administrationCommand,
+  type AdministrationCommandIdentity,
+} from "./administration-command.js";
 import { type CommandRow, type DatabaseSchema, type DeploymentRow } from "./schema.js";
 import { liveConnection } from "./connection-liveness.js";
 import { deviceSwitchAdmits, lineageEndedMessage } from "./resource-access.js";
@@ -25,7 +24,6 @@ import {
   type RunnerId,
   type RunId,
   type ThreadId,
-  type RequestId,
   DeviceFactsSchema,
   fullDiskAccessOf,
   OpensteerError,
@@ -33,10 +31,6 @@ import {
   type ThreadAccessMode,
 } from "@opensteer/core";
 import {
-  deviceAccess,
-  deviceAllowed,
-  mainComputerPolicyRefusal,
-  isDevicePolicyCapability,
   type MachineAccessPolicy,
   type RunnerShellModule,
   type MachineAccessShare,
@@ -57,10 +51,8 @@ import {
   type MachineOwnershipRecord,
 } from "./machine-ownership.js";
 
-const noPolicyChanges = { shell: false, browser: false, apps: false, agents: false };
-
-/** The two machine-access commands whose results are recorded for replay. */
-type MachineAccessCommandType = "machine.access.session.stop" | "machine.access.update";
+/** The machine-access command whose result is recorded for replay. */
+type MachineAccessCommandType = "machine.access.session.stop";
 
 interface MachineAccessCommandPayload {
   readonly request: unknown;
@@ -282,217 +274,30 @@ function decodeShellHistoryCursor(cursor: string): {
  * retried click must return the revision the first one produced rather than
  * bumping a second.
  */
-export async function updateMachineAccessPolicy(
+/** Whether a Mac stays awake while plugged in. What agents may use, and its revision, stay. */
+export async function setDeviceKeepAwake(
   database: Kysely<DatabaseSchema>,
-  input: Omit<Parameters<typeof updateDeviceAccessPolicy>[1], "deviceId" | "legacyRunnerId"> & {
-    readonly runnerId: RunnerId;
-  },
-) {
-  const deviceId = await requireRunnerHomeDeviceId(database, input.runnerId);
-  return updateDeviceAccessPolicy(database, { ...input, deviceId, legacyRunnerId: input.runnerId });
-}
-
-export async function updateDeviceAccessPolicy(
-  database: Kysely<DatabaseSchema>,
-  input: {
-    readonly allowDeployment: boolean;
-    readonly expectedRevision: number;
-    readonly idempotency?: { readonly key: string; readonly requestedBy: UserId };
-    readonly ownerId: UserId;
-    readonly policy: MachineAccessPolicy;
-    readonly deviceId: DeviceId;
-    readonly legacyRunnerId?: RunnerId;
-    readonly requestReview?: { readonly requestId: RequestId; readonly revision: string };
-  },
-): Promise<
-  | { readonly outcome: "conflict"; readonly replayed: boolean }
-  | {
-      readonly outcome: "updated";
-      readonly replayed: boolean;
-      readonly revision: number;
-      readonly fulfilledRequestIds: readonly RequestId[];
-      readonly effects?: import("./access-rule-store.js").DeviceAccessEffects;
-      readonly changed: {
-        readonly shell: boolean;
-        readonly browser: boolean;
-        readonly apps: boolean;
-        readonly agents: boolean;
-      };
-    }
-> {
-  const request = {
-    expectedRevision: input.expectedRevision,
-    policy: input.policy,
-    ...(input.requestReview ? { requestReview: input.requestReview } : {}),
-    ...(input.legacyRunnerId ? { runnerId: input.legacyRunnerId } : { deviceId: input.deviceId }),
-  };
-  return commitPersonalMutation(database, async (transaction, mutation) => {
-    if (input.idempotency) {
-      const { key, requestedBy } = input.idempotency;
-      await lockCommandIdempotency(transaction, requestedBy, key);
-      const existing = await findCommandByIdempotency(transaction, requestedBy, key);
-      if (existing) {
-        const stored = machineAccessCommandPayload(existing, "machine.access.update", key);
-        if (!isDeepStrictEqual(stored.request, request)) throw idempotencyConflict(key);
-        // Said as well as answered. A replay committed nothing: the caller
-        // reads the same outcome, but anything the first commit set in
-        // motion — live sessions closed because the policy they opened under
-        // is gone — must not happen a second time to sessions that started
-        // after it and are running under the policy this replay describes.
-        const result = stored.result as
-          | { readonly outcome: "conflict" }
-          | { readonly outcome: "updated"; readonly revision: number };
-        return result.outcome === "conflict"
-          ? { ...result, replayed: true }
-          : { ...result, changed: noPolicyChanges, fulfilledRequestIds: [], replayed: true };
-      }
-    }
-    const stored = await transaction
-      .selectFrom("devices")
-      .select(["accessPolicy", "accessPolicyRevision", "kind", "ownerKind"])
-      .where("id", "=", input.deviceId)
-      .where("removedAt", "is", null)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    const ownership = await deviceOwnershipIn(transaction, input.deviceId);
-    if (!ownership || !machineIsManagedBy(ownership, input.ownerId)) {
-      throw new OpensteerError({ code: "not_found", message: "Active computer not found" });
-    }
-    // "My agents" has to name somebody. A Deployment-owned machine normally
-    // names nobody, so saving owner reach on one would publish a setting that
-    // admits no Run at all and reads as if it admitted the person looking.
-    if (input.policy.reach === "owner" && ownership.effectiveOwner === null) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message:
-          "This computer belongs to the Deployment rather than to a person, so it cannot be limited to its owner's agents.",
-      });
-    }
-    if (!stored)
-      throw new OpensteerError({ code: "not_found", message: "Active computer not found" });
-    // A main computer's policy always holds `mainComputerPolicyFixed`.
-    const mainRefusal = stored.kind === "home" ? mainComputerPolicyRefusal(input.policy) : null;
-    if (mainRefusal) throw new OpensteerError({ code: "bad_request", message: mainRefusal });
-    const previous = deviceAllowed(stored.accessPolicy);
-    const keepAwakeWhilePluggedIn =
-      input.policy.keepAwakeWhilePluggedIn ?? stored.accessPolicy.keepAwakeWhilePluggedIn;
-    const edited = {
-      ...input.policy,
-      use: stored.kind === "home" ? true : (input.policy.use ?? previous.use),
-      browser: input.policy.browser ?? previous.browser,
-      apps: input.policy.apps ?? previous.apps,
-      agents: input.policy.agents ?? previous.agents,
-      ...(keepAwakeWhilePluggedIn !== undefined ? { keepAwakeWhilePluggedIn } : {}),
-    };
-    const policy = compileDevicePolicy({
-      ...edited,
-      main: stored.kind === "home",
-      ...deviceRulesAfterPolicyEdit(
-        { ...stored.accessPolicy, rules: deviceRules(stored.accessPolicy) },
-        edited,
-      ),
+  input: { readonly deviceId: DeviceId; readonly ownerId: UserId; readonly on: boolean },
+  identity?: AdministrationCommandIdentity,
+): Promise<{ readonly type: "machine.keepAwake.set" }> {
+  return commitPersonalMutation(database, async (tx, mutation) => {
+    const result = await administrationCommand(tx, identity, async () => {
+      const ownership = await deviceOwnershipIn(tx, input.deviceId);
+      if (!ownership || !machineIsManagedBy(ownership, input.ownerId))
+        throw new OpensteerError({ code: "not_found", message: "Device not found." });
+      await tx
+        .updateTable("devices")
+        .set({
+          accessPolicy: sql`jsonb_set(access_policy, '{keepAwakeWhilePluggedIn}', to_jsonb(${input.on}::boolean))`,
+          updatedAt: new Date(),
+        })
+        .where("id", "=", input.deviceId)
+        .where("removedAt", "is", null)
+        .execute();
+      return { type: "machine.keepAwake.set" as const };
     });
-    if (input.requestReview) {
-      const request = await transaction
-        .selectFrom("requests")
-        .selectAll()
-        .where("id", "=", input.requestReview.requestId)
-        .where("requestedBy", "=", input.ownerId)
-        .where("status", "=", "pending")
-        .executeTakeFirst();
-      if (
-        request?.payload.kind !== "device.access" ||
-        request.payload.machineId !== input.deviceId ||
-        !isDevicePolicyCapability(request.payload.access) ||
-        !deviceAccess(policy)[request.payload.access]
-      )
-        throw new OpensteerError({
-          code: "conflict",
-          message: "The device Request is unavailable",
-        });
-      assertRequestRevision(request, input.requestReview.revision);
-    }
-    const self = await transaction
-      .selectFrom("deviceDrivers")
-      .select("runnerId")
-      .where("deviceId", "=", input.deviceId)
-      .where("role", "=", "self")
-      .where("detachedAt", "is", null)
-      .executeTakeFirst();
-    if (
-      !self &&
-      (deviceAllowed(policy).browser ||
-        policy.reach !== "nobody" ||
-        policy.commands ||
-        policy.forwarding ||
-        policy.shares.length > 0)
-    )
-      throw new OpensteerError({
-        code: "bad_request",
-        message: "This device supports Apps access only",
-      });
-    const {
-      use: _oldUse,
-      browser: _oldBrowser,
-      apps: _oldApps,
-      agents: _oldAgents,
-      keepAwakeWhilePluggedIn: _oldKeepAwake,
-      ...oldShell
-    } = policyView(stored.accessPolicy);
-    const {
-      use: _use,
-      browser: _browser,
-      apps: _apps,
-      agents: _agents,
-      keepAwakeWhilePluggedIn: _keepAwake,
-      ...newShell
-    } = policyView(policy);
-    const before = deviceAccess(stored.accessPolicy);
-    const after = deviceAccess(policy);
-    const changed = {
-      // Effective access: the master switch moves every capability with it.
-      shell: !isDeepStrictEqual(oldShell, newShell) || before.files !== after.files,
-      browser: before.browser !== after.browser,
-      apps: before.apps !== after.apps,
-      agents: before.agents !== after.agents,
-    };
-    const updated =
-      stored.accessPolicyRevision === input.expectedRevision
-        ? await compileDeviceAccess(transaction, input.deviceId, { policy, forceRevision: true })
-        : null;
-    const result = updated
-      ? { outcome: "updated" as const, revision: updated.revision, changed }
-      : { outcome: "conflict" as const };
-    if (updated) {
-      mutation.bumpResource("machine");
-      if (changed.browser) {
-        mutation.bumpResource("browser-availability");
-        mutation.bumpResource("browser-placement");
-      }
-      // Whether each computer runs tasks is read with the places tasks run, and its watches start
-      // or stop with it.
-      if (changed.agents) await deviceTasksChanged(transaction, mutation, input.deviceId);
-    }
-    if (input.idempotency) {
-      await recordMachineAccessCommand(transaction, {
-        idempotency: input.idempotency,
-        request,
-        result,
-        type: "machine.access.update",
-      });
-    }
-    return result.outcome === "updated"
-      ? {
-          ...result,
-          replayed: false,
-          effects: { before: stored.accessPolicy, after: policy, narrowed: updated!.narrowed },
-          fulfilledRequestIds: await fulfillDeviceAccessRequestsInTransaction(
-            transaction,
-            input.deviceId,
-            policy,
-          ),
-        }
-      : { ...result, replayed: false };
+    mutation.bumpResource("machine");
+    return result;
   });
 }
 

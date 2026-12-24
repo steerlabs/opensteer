@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accessRead } from "@opensteer/client/access";
 import type { ThreadPlacementOption } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { PluginIdSchema } from "@opensteer/core";
 import { desktopWithPermissions } from "../devices/device-permissions.test-support.js";
 import type { AddHarnessAccount } from "../account-sign-in-dialog.js";
 import { HomeSetupStep } from "../devices/home-setup-step.js";
@@ -300,6 +301,11 @@ function onThisMac(bridge: unknown, access: object) {
   shell.deploymentAccess = access;
 }
 
+/** Past what agents can use here, which this computer is asked first. */
+function atAiStep() {
+  localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "ai");
+}
+
 it("finishes on the ready AI, named for the app, with one press", async () => {
   shell.snapshot.environments = [{ ...mainEnvironment(), name: "Studio Mac" }];
   await mount();
@@ -372,6 +378,7 @@ it("signs a plan in through its own way in, skipping the API-key choice", async 
 it("offers to get a plan's app when it is not installed, and looks again on return", async () => {
   const { access, bridge } = desktopBridge();
   onThisMac(bridge, access);
+  atAiStep();
   shell.placements = [codex()];
   shell.snapshot.environments = [
     mainEnvironment([
@@ -393,6 +400,7 @@ it("offers to get a plan's app when it is not installed, and looks again on retu
 it("installs a missing CLI in place without leaving the app and handles install failure", async () => {
   const { access, bridge } = desktopBridge();
   onThisMac(bridge, access);
+  atAiStep();
   shell.placements = [codex()];
   shell.snapshot.environments = [
     mainEnvironment([
@@ -510,6 +518,7 @@ it("keeps the step open with the reason when the choice cannot be saved", async 
 it("goes straight from the AI step into Home on a Mac without up-front permissions or phone steps", async () => {
   const { access, bridge } = desktopBridge();
   onThisMac(bridge, access);
+  atAiStep();
   const key = `opensteer.setup.v1:${shell.snapshot.deploymentId}`;
   await mount();
   expect(container.textContent).toContain("Signed in on this computer");
@@ -523,10 +532,22 @@ it("goes straight from the AI step into Home on a Mac without up-front permissio
   expect(localStorage.getItem(key)).toBeNull();
 });
 
-/** The computer the agents run on, with a Home that keeps access rules. */
+const slack = { displayName: "Slack", bundleId: "com.tinyspeck.slackmacgap", teamId: "BQR82RBBHL" };
+const messagesPlugin = PluginIdSchema.parse("plg_apple_messages");
+
+/** The computer the agents run on. */
 async function onHomeWithRules(permission: "granted" | "denied") {
-  const host = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 });
+  const host = new MockHostClient({ latencyMs: 0 });
   await host.load();
+  // Slack asks and the Messages plugin is off here: choices of its own beside the preset.
+  const { deviceId } = (await host.getAccess()).devices.find((device) => device.main)!;
+  await host.setAccess({ kind: "app", deviceId, app: slack, rule: "ask" });
+  await host.setAccess({
+    kind: "plugin",
+    pluginId: messagesPlugin,
+    source: { kind: "device", deviceId },
+    rule: "refuse",
+  });
   (shell as { hostClient: unknown }).hostClient = host;
   (shell as { snapshot: unknown }).snapshot = host.getSnapshot();
   const { access, bridge } = desktopBridge(permission);
@@ -588,14 +609,12 @@ it("stops when access here changes elsewhere after the person chose, and starts 
   const main = (await host.getAccess()).devices.find((device) => device.main)!;
   const shown = (label: string) =>
     container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)?.value;
-  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!;
-  expect(slack.rule).toBe("ask");
   await act(async () => preset("Ask first").click());
   // Meanwhile Slack is turned off for agents from another device. Ask first replaces every
   // choice under it, so the screen alone would never show that.
   const save = vi.spyOn(host, "setAccess");
   await act(async () => {
-    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack.app, rule: "refuse" });
+    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack, rule: "refuse" });
   });
   await act(async () => button("Continue").click());
   await act(async () => {
@@ -629,7 +648,6 @@ it("stops when access here changes elsewhere after the person chose, and starts 
 it("shows what holds after saving, so Back from macOS never hides a change made elsewhere", async () => {
   const { host } = await onHomeWithRules("denied");
   const main = (await host.getAccess()).devices.find((device) => device.main)!;
-  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
   await act(async () => preset("Ask first").click());
   await act(async () => button("Continue").click());
   await act(async () => {
@@ -661,7 +679,6 @@ it("shows what holds after saving, so Back from macOS never hides a change made 
 it("keeps the choices after a failed save, and stops if access here changed before the retry", async () => {
   const { host } = await onHomeWithRules("granted");
   const main = (await host.getAccess()).devices.find((device) => device.main)!;
-  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
   await act(async () => preset("Ask first").click());
   vi.spyOn(host, "setAccess").mockRejectedValueOnce(new Error("Offline"));
   await act(async () => button("Continue").click());
@@ -690,7 +707,6 @@ it("keeps the choices after a failed save, and stops if access here changed befo
 it("stops when a change made on another device lands as Continue is pressed, and shows it", async () => {
   const { host } = await onHomeWithRules("granted");
   const main = (await host.getAccess()).devices.find((device) => device.main)!;
-  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
   const shown = (label: string) =>
     container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)?.value;
   const pick = async (label: string, value: string) => {
@@ -808,6 +824,7 @@ describe("Reaching this Mac from other devices", () => {
       deployments: [],
       personalAccountLink: { status: "unlinked" },
     });
+    atAiStep();
     await mount();
     await act(async () => {
       await vi.waitFor(
@@ -827,7 +844,7 @@ describe("Reaching this Mac from other devices", () => {
   });
 });
 
-it("surfaces the onboarding telemetry toggle on Step 1, acknowledges notice on leave, and does not re-emit on re-entry", async () => {
+it("surfaces the onboarding telemetry toggle on the AI step, acknowledges notice on leave, and does not re-emit on re-entry", async () => {
   let telemetryState = {
     available: true,
     enabled: true,
@@ -871,6 +888,7 @@ it("surfaces the onboarding telemetry toggle on Step 1, acknowledges notice on l
   onThisMac(bridgeWithTelemetry, access);
   shell.placements = [placement({})];
 
+  atAiStep();
   await mount();
   const privacySwitch = container.querySelector<HTMLInputElement>('input[role="switch"]');
   expect(privacySwitch).not.toBeNull();
@@ -907,6 +925,7 @@ it("surfaces the onboarding telemetry toggle on Step 1, acknowledges notice on l
 
   // Re-opening Setup from the computer menu after finishing must not re-fire funnel events.
   recorded.length = 0;
+  atAiStep();
   await mount();
   await act(async () => button("Finish setup").click());
   for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
@@ -947,7 +966,7 @@ it("keeps what was chosen for this computer's plugins whichever preset is picked
         .map(({ own, tools }) => ({ id: plugin.pluginId, own, tools })),
     );
   const before = await own();
-  expect(before).toContainEqual(expect.objectContaining({ id: "apple-messages", own: "refuse" }));
+  expect(before).toContainEqual(expect.objectContaining({ id: messagesPlugin, own: "refuse" }));
   expect(container.textContent).toContain(
     "What you chose for this computer’s plugins stays as it is. Change it in Plugins.",
   );
@@ -1042,7 +1061,6 @@ it("asks macOS only if an app is allowed, whatever Other apps is", async () => {
   });
   expect(container.textContent).not.toContain("Allow Computer Use");
   // One app allowed is enough to need it.
-  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
   await act(async () => {
     await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack, rule: "ask" });
   });

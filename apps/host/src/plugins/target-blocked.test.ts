@@ -1,8 +1,6 @@
 import { expect, it } from "vitest";
 import { BlockedSchema } from "@opensteer/core";
 import { pluginTargetBlocked } from "./target-blocked.js";
-import { localTargetBlocked } from "../devices/target-blocked.js";
-import { createIntegrationId } from "@opensteer/integration-core";
 
 it("names the missing plugin account without suggesting credentials or another identity", () => {
   const input = {
@@ -45,56 +43,3 @@ it("names the missing plugin account without suggesting credentials or another i
     next: expect.stringContaining("Plugins"),
   });
 });
-it.each([{ dataApp: "Calendar", computerId: "dev_mac" }, { server: "Issues" }])(
-  "keeps a local target's grant remedy separate from the task ceiling (%j)",
-  (target) => {
-    const readiness = {
-      code: "ACCESS_GRANT_REQUIRED" as const,
-      connectionId: null,
-      serverId: createIntegrationId("server"),
-      detail: null,
-      requiredAccess: "read-write" as const,
-    };
-    const blocked = localTargetBlocked(readiness, "Local", target)!;
-    expect(BlockedSchema.parse(blocked).code).toBe("access_required");
-    expect(blocked.next).toBe(
-      "dataApp" in target
-        ? "Ask the person to manage this data app in the device's settings in Opensteer."
-        : "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
-    );
-    expect(blocked).toMatchObject({
-      code: "access_required",
-      next: expect.stringMatching(/^Ask the person .*Opensteer/),
-    });
-    expect(blocked?.next).not.toMatch(/task|owner|access_request/u);
-    const readOnly = localTargetBlocked(
-      { ...readiness, code: "READ_ONLY_TASK", requiredAccess: null },
-      "Local",
-      target,
-    )!;
-    expect(readOnly).toMatchObject({
-      code: "read_only_task",
-      next: expect.stringContaining("cannot raise this task's ceiling"),
-    });
-    expect(readOnly.next).not.toContain("access_request");
-    expect(
-      localTargetBlocked({ ...readiness, code: "READY", requiredAccess: null }, "Local", target),
-    ).toBeUndefined();
-    expect(
-      localTargetBlocked(
-        {
-          ...readiness,
-          code: "INTEGRATION_UNAVAILABLE",
-          requiredAccess: null,
-          detail: "Computer is offline.",
-        },
-        "Local",
-        target,
-      ),
-    ).toEqual({
-      code: "unavailable",
-      message: "Local is unavailable: Computer is offline.",
-      next: "Continue without it and tell the person what the message says.",
-    });
-  },
-);

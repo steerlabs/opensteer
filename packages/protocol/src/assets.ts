@@ -1,13 +1,9 @@
 import { transcriptMediaTypes, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { FileSourceSchema } from "./file-sources.js";
-import {
-  imagePathMaxLength,
-  ThreadIdSchema,
-  ToolOutputImageMediaTypeSchema,
-} from "@opensteer/core";
+import { ThreadIdSchema, ToolOutputImageMediaTypeSchema } from "@opensteer/core";
 import { z } from "zod";
 
-/** Paths one `asset.urls` call can resolve, so a screen of images costs one round trip. */
+/** Files one `asset.urls` call can resolve, so a screen of images costs one round trip. */
 export const assetUrlsMaxPaths = 32;
 
 /**
@@ -33,21 +29,10 @@ export const AssetSourceSchema = z.union([
 export type AssetSource = z.infer<typeof AssetSourceSchema>;
 
 export const AssetUrlsInputSchema = z.strictObject({
-  /** Optional owning task context; paths are decoded and the Host decides containment. */
+  /** Optional owning task context; the Host decides containment. */
   threadId: ThreadIdSchema.optional(),
   assets: z
-    .array(
-      z
-        .strictObject({
-          /** A file path, in the shape Hosts before `source` read; send paths this way. */
-          path: z.string().min(1).max(imagePathMaxLength).optional(),
-          source: AssetSourceSchema.optional(),
-          variant: AssetVariantSchema,
-        })
-        .refine((item) => (item.path === undefined) !== (item.source === undefined), {
-          message: "Name a file by exactly one of path or source",
-        }),
-    )
+    .array(z.strictObject({ source: AssetSourceSchema, variant: AssetVariantSchema }))
     .min(1)
     .max(assetUrlsMaxPaths),
 });
@@ -89,7 +74,7 @@ export const AssetUrlSchema = assetUrl(
 export type AssetUrl = z.infer<typeof AssetUrlSchema>;
 
 export const AssetUrlsSchema = z.object({
-  /** One result per requested path, in request order. */
+  /** One result per requested file, in request order. */
   assets: z.array(AssetUrlSchema).max(assetUrlsMaxPaths),
 });
 export type AssetUrls = z.infer<typeof AssetUrlsSchema>;

@@ -60,7 +60,7 @@ async function mountServer(
         <PopUpProvider>
           <PluginServer
             plugin={data.plugin}
-            server={data.server!}
+            server={data.plugin.server!}
             reload={() => {
               void readDetail().then((fresh) => {
                 data = fresh;
@@ -73,7 +73,7 @@ async function mountServer(
     );
   };
   await act(async () => render());
-  const section = () => node.querySelector<HTMLElement>('[aria-label="Server"]')!;
+  const section = () => node.querySelector<HTMLElement>("section")!;
   const buttons = (container: ParentNode = section()) => [
     ...container.querySelectorAll<HTMLButtonElement>("button"),
   ];
@@ -120,19 +120,25 @@ async function mountServer(
   };
 }
 
-it("renders one launch installation like before, with Add to another computer and Remove", async () => {
+const withServer =
+  (change: (server: PluginServerView) => PluginServerView) =>
+  (detail: InstalledPluginView): InstalledPluginView => ({
+    ...detail,
+    plugin: { ...detail.plugin, server: change(detail.plugin.server!) },
+  });
+
+it("shows the one computer it is on, and offers another", async () => {
   const ui = await mountServer();
   const rows = [...ui.section().querySelectorAll(".card__row")];
-  expect(rows[0]?.querySelector(".card__row-title")?.textContent).toBe("Running");
   const link = rows[0]?.querySelector<HTMLAnchorElement>("a");
   expect(link?.textContent).toBe("Mac mini");
   expect(link?.getAttribute("href")).toContain(macMini);
-  expect(ui.button("Stop server")).toBeDefined();
-  expect(ui.button("Remove")).toBeDefined();
+  expect(rows[0]?.textContent).toContain("Running");
+  expect(ui.button("Stop on Mac mini")).toBeDefined();
+  expect(ui.button("Edit secrets on Mac mini")).toBeDefined();
+  // Taking it off its only computer is removing it, which the page has its own way to do.
+  expect(ui.button("Remove from Mac mini")).toBeUndefined();
   expect(ui.section().textContent).toContain("Add to another computer");
-  expect(ui.button("Add")).toBeDefined();
-  expect(ui.section().textContent).toContain("Secrets");
-  expect(ui.button("Edit secrets")).toBeDefined();
 
   // The select offers only computers that do not already have this plugin.
   const options = [...ui.section().querySelectorAll<HTMLOptionElement>("select option")].map(
@@ -141,6 +147,7 @@ it("renders one launch installation like before, with Add to another computer an
   expect(options).toEqual(["", macBook, studioMac]);
 
   await ui.selectComputer(macBook);
+  ui.button("Add")!.focus();
   await ui.click("Add");
   expect(ui.dispatch).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -149,48 +156,38 @@ it("renders one launch installation like before, with Add to another computer an
       deviceId: macBook,
     }),
   );
+  // Add has nothing left to add, so the keyboard goes to the list it added to.
+  await vi.waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe("Computers"));
 });
 
 it("renders two installations with independent state, errors, start/stop, secrets, and remove", async () => {
   const ui = await mountServer({
-    mutate: (detail) => ({
-      ...detail,
-      server: {
-        ...detail.server!,
-        installations: [
-          {
-            deviceId: macMini,
-            state: "running",
-            desiredState: "running",
-            lastError: null,
-            version: 1,
-          },
-          {
-            deviceId: macBook,
-            state: "failed",
-            desiredState: "running",
-            lastError: "API key rejected",
-            version: 1,
-          },
-        ],
-      },
-    }),
+    mutate: withServer((server) => ({
+      ...server,
+      installations: [
+        ...server.installations,
+        {
+          ...server.installations[0]!,
+          deviceId: macBook,
+          name: "Alex's MacBook Pro",
+          state: "failed",
+          lastError: "API key rejected",
+        },
+      ],
+    })),
   });
   const text = ui.section().textContent ?? "";
   expect(text).toContain("Mac mini");
   expect(text).toContain("Running");
   expect(text).toContain("Alex's MacBook Pro");
   expect(text).toContain("Failed · API key rejected");
-  expect(text).toContain("Ask an agent to check this server");
-  // Standalone Secrets row disappears when secrets are shown per computer.
-  expect(text).not.toContain("declared");
   // The Add select excludes both computers that already have the plugin.
   const remaining = [...ui.section().querySelectorAll<HTMLOptionElement>("select option")].map(
     (option) => option.value,
   );
   expect(remaining).toEqual(["", studioMac]);
 
-  await ui.click("Stop server on Mac mini");
+  await ui.click("Stop on Mac mini");
   expect(ui.dispatch).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: "plugins.server.stop",
@@ -208,7 +205,7 @@ it("renders two installations with independent state, errors, start/stop, secret
   });
   ui.dispatch.mockClear();
 
-  await ui.click("Start server on Alex's MacBook Pro");
+  await ui.click("Start on Alex's MacBook Pro");
   expect(ui.dispatch).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: "plugins.server.start",
@@ -220,7 +217,7 @@ it("renders two installations with independent state, errors, start/stop, secret
   await ui.click("Edit secrets on Alex's MacBook Pro");
   await vi.waitFor(() =>
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "Edit server secrets — Alex's MacBook Pro",
+      "Secrets on Alex's MacBook Pro",
     ),
   );
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -237,17 +234,14 @@ it("renders two installations with independent state, errors, start/stop, secret
     }),
   );
 
-  // Removing asks first: its stored data on that computer goes with it.
+  // Removing asks first.
   await ui.click("Remove from Alex's MacBook Pro");
   expect(ui.dispatch).not.toHaveBeenLastCalledWith(
     expect.objectContaining({ type: "plugins.server.uninstall" }),
   );
-  expect(document.body.textContent).toContain("Remove from Alex's MacBook Pro?");
-  await ui.click("Cancel");
-  expect(document.body.textContent).not.toContain("Remove from Alex's MacBook Pro?");
-  await ui.click("Remove from Alex's MacBook Pro");
-  // The other computer's own Remove reads the same; the confirming one is the row's red button.
-  await act(async () => document.querySelector<HTMLButtonElement>("button.btn--danger")!.click());
+  const question = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(question.textContent).toContain("Remove Notes search from Alex's MacBook Pro?");
+  await ui.click("Remove", question);
   expect(ui.dispatch).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: "plugins.server.uninstall",
@@ -264,7 +258,7 @@ it("keeps Move wording and omits Remove for a start server", async () => {
   expect(ui.section().textContent).toContain("Run on another computer");
   expect(ui.button("Move")).toBeDefined();
   expect(ui.button("Add")).toBeUndefined();
-  expect(ui.button("Remove")).toBeUndefined();
+  expect(ui.button("Remove from Mac mini")).toBeUndefined();
 
   await ui.selectComputer(macBook);
   await ui.click("Move");
@@ -279,19 +273,12 @@ it("keeps Move wording and omits Remove for a start server", async () => {
 
 it("keeps Move wording and omits Remove for a launch server with multiple: false", async () => {
   const ui = await mountServer({
-    mutate: (detail) => ({
-      ...detail,
-      server: {
-        ...detail.server!,
-        kind: "launch",
-        multiple: false,
-      },
-    }),
+    mutate: withServer((server) => ({ ...server, multiple: false })),
   });
   expect(ui.section().textContent).toContain("Run on another computer");
   expect(ui.button("Move")).toBeDefined();
   expect(ui.button("Add")).toBeUndefined();
-  expect(ui.button("Remove")).toBeUndefined();
+  expect(ui.button("Remove from Mac mini")).toBeUndefined();
 
   await ui.selectComputer(macBook);
   await ui.click("Move");
@@ -330,7 +317,7 @@ it("requests the selected computer's secrets list and shows its own stored state
   await ui.click("Edit secrets on Alex's MacBook Pro");
   await vi.waitFor(() =>
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "Edit server secrets — Alex's MacBook Pro",
+      "Secrets on Alex's MacBook Pro",
     ),
   );
   const macBookDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -351,9 +338,7 @@ it("requests the selected computer's secrets list and shows its own stored state
   secretsList.mockClear();
   await ui.click("Edit secrets on Mac mini");
   await vi.waitFor(() =>
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "Edit server secrets — Mac mini",
-    ),
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Secrets on Mac mini"),
   );
   const macMiniDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   await vi.waitFor(() =>
@@ -411,24 +396,17 @@ it("shows Home refusals with the Home's own reason", async () => {
       status: 503,
     }),
   );
-  await ui.click("Stop server");
+  await ui.click("Stop on Mac mini");
   await vi.waitFor(() =>
     expect(ui.section().querySelector('[role="alert"]')?.textContent).toBe(offlineReason),
   );
 });
 
-it("shows No computer chosen and lets the person add one when zero installations remain", async () => {
+it("lets the person choose a computer when it is on none", async () => {
   const ui = await mountServer({
-    mutate: (detail) => ({
-      ...detail,
-      server: {
-        ...(detail.server as PluginServerView),
-        installations: [],
-      },
-    }),
+    mutate: withServer((server) => ({ ...server, installations: [] })),
   });
-  expect(ui.section().textContent).toContain("No computer chosen");
   expect(ui.section().textContent).toContain("Run on a computer");
   expect(ui.button("Add")).toBeDefined();
-  expect(ui.button("Edit secrets")).toBeUndefined();
+  expect(ui.button("Edit secrets on Mac mini")).toBeUndefined();
 });

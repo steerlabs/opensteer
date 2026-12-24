@@ -81,7 +81,11 @@ export interface DesktopBridgeOptions {
   >;
   /** What this computer's system lets agents do, and the guide that turns it on here. */
   readonly permissions: Pick<DevicePermissions, "read" | "subscribe"> & {
-    readonly turnOn: (permissions: readonly DevicePermissionKey[]) => Promise<void>;
+    /** Opensteer's own, or those of the plugin with this bundle identifier. */
+    readonly turnOn: (
+      permissions: readonly DevicePermissionKey[],
+      plugin?: string,
+    ) => Promise<void>;
     readonly guide: Pick<PermissionGuide, "close" | "current" | "dragItem" | "subscribe"> & {
       /** The picture macOS shows under the pointer while one file is dragged. */
       readonly dragIcon: (file: string) => Promise<NativeImage>;

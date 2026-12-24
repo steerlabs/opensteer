@@ -10,7 +10,7 @@ import {
 import {
   deviceAccess,
   machineAccessWidens,
-  mainComputerPolicyRefusal,
+  mainComputerPolicyFixed,
   newDeviceAccessPolicy,
   type MachineAccessPolicy,
 } from "./shell.js";
@@ -113,9 +113,9 @@ describe("compiling a device's rules", () => {
   it("always compiles a main computer's policy it may hold", () => {
     for (const saved of everyRules)
       for (const off of bools)
-        expect(
-          mainComputerPolicyRefusal(compileDevicePolicy(input({ main: true, off, rules: saved }))),
-        ).toBeNull();
+        expect(compileDevicePolicy(input({ main: true, off, rules: saved }))).toMatchObject(
+          mainComputerPolicyFixed,
+        );
   });
 
   it("compiles the same policy again from what it wrote", () => {

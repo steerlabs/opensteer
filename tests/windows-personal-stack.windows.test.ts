@@ -477,8 +477,8 @@ describe("the personal stack from source", () => {
     const start = windows
       ? `set "GREETING=hello from cmd" && node server.cjs`
       : `export GREETING="hello from cmd" && node server.cjs`;
-    const { devices } = await rpc("devices.overview.get", {});
-    const targetDeviceId = devices.find(({ drivers }) =>
+    const { machines } = await rpc("machines.list", {});
+    const targetDeviceId = machines.find(({ drivers }) =>
       drivers?.some((driver) => driver.runnerId === runnerId),
     )?.id;
     if (!targetDeviceId) throw new Error(`No computer is driven by Runner ${runnerId}`);
@@ -540,10 +540,10 @@ describe("the personal stack from source", () => {
       page.kind === "page" ? page.items.find((item) => item.kind === "plugin") : null;
     if (published?.kind !== "plugin") throw new Error("The task never published its plugin");
     const pluginId = published.pluginId;
-    expect(await rpc("plugins.get", { pluginId })).toMatchObject({
-      plugin: { name: "Greeting" },
-      server: { kind: "start", state: "running" },
-    });
+    const { plugin } = await rpc("plugins.get", { pluginId });
+    expect(plugin.name).toBe("Greeting");
+    expect(plugin.server?.kind).toBe("start");
+    expect(plugin.server?.installations.map(({ state }) => state)).toEqual(["running"]);
     expect((await rpc("tabs.state", {})).tabs).toEqual([]);
 
     // The page is reached through the Host, which tunnels to the Runner's loopback server.

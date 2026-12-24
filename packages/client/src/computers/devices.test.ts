@@ -1,17 +1,23 @@
-import { mockDeviceMachine } from "../mock/mock-device-machine.js";
-import { deviceAccessCommand } from "../host/device-commands.js";
 import { mockIphoneScreenDevice } from "../mock/mock-screen-devices.js";
 import { describe, expect, it } from "vitest";
 import { createId, type AuthSessionSummary } from "@opensteer/core";
 import { MachineSummarySchema, deviceAccess } from "@opensteer/protocol";
-import { withDeviceSwitch } from "./device-access-request.js";
+import { phoneScreenStatus } from "../integrations/phone-screen.js";
 import {
-  deviceCapabilitiesView,
+  computerStatus,
+  deviceAsleepDetail,
+  deviceAsleepExplanation,
+  deviceChoice,
   deviceMembership,
-  deviceSwitchOn,
   devicesView,
+  deviceStoppedLabel,
+  deviceTemporaryDetail,
+  deviceWords,
+  isDeviceAsleep,
+  isDeviceStopped,
+  isTemporaryComputer,
   type DeviceMembershipInput,
-} from "./devices.js";
+} from "./index.js";
 const base: DeviceMembershipInput = {
   applicable: true,
   hosting: false,
@@ -105,15 +111,7 @@ const session = (
     expiresAt: "2026-11-12T12:00:00Z",
     lastSeenAt: "2026-11-12T12:00:00Z",
   }) as AuthSessionSummary;
-it("groups bound sessions without losing legacy sessions or plugin equipment", () => {
-  const plugin = {
-    pluginId: "lights",
-    name: "Lamp",
-    kind: "light" as const,
-    computer: null,
-    issue: null,
-    setupThreadId: null,
-  };
+it("groups bound sessions without losing legacy sessions", () => {
   const view = devicesView({
     machines: [machine("other", "computer"), machine("home", "home"), machine("here", "computer")],
     sessions: [
@@ -125,7 +123,6 @@ it("groups bound sessions without losing legacy sessions or plugin equipment", (
       session("gone", "removed-device"),
     ],
     hereId: "here",
-    otherDevices: [plugin],
   });
   // A session is never a device row: only machines are, and every session lands once.
   expect(view.devices.map((row) => row.label)).toEqual(["here", "home", "other"]);
@@ -140,7 +137,6 @@ it("groups bound sessions without losing legacy sessions or plugin equipment", (
     ["phone", "Update to finish setup"],
     ["gone", "Signed in"],
   ]);
-  expect(view.otherDevices).toEqual([plugin]);
 });
 it("reads legacy switches without widening files access", () => {
   expect(deviceAccess({ reach: "nobody" })).toEqual({
@@ -174,212 +170,7 @@ it("lets agents use nothing while the device's master switch is off", () => {
     agents: false,
   });
 });
-it("turns a switch off and on again without widening what was saved underneath", () => {
-  const saved = {
-    browser: true,
-    apps: true,
-    reach: "owner" as const,
-    commands: false,
-    forwarding: false,
-    shares: [{ path: "/Users/person/Projects", mode: "read" as const }],
-  };
-  const off = withDeviceSwitch(saved, "files", false);
-  expect(off).toEqual({
-    reach: "nobody",
-    commands: false,
-    forwarding: false,
-    shares: saved.shares,
-  });
-  expect(withDeviceSwitch(off, "files", true)).toEqual({
-    reach: "owner",
-    commands: false,
-    forwarding: false,
-    shares: saved.shares,
-  });
-  // The other optional switch stays out, so the Host keeps whatever it is now.
-  expect(withDeviceSwitch(saved, "browser", false)).toEqual({
-    reach: "owner",
-    commands: false,
-    forwarding: false,
-    shares: saved.shares,
-    browser: false,
-  });
-  expect(withDeviceSwitch(saved, "agents", false)).toEqual({
-    reach: "owner",
-    commands: false,
-    forwarding: false,
-    shares: saved.shares,
-    agents: false,
-  });
-});
-
-describe("device capabilities view", () => {
-  const unreported = { checkedAt: null, detail: null, readiness: "unavailable" as const };
-  const device = (input: {
-    readonly allowedModules: readonly string[];
-    readonly modules: readonly string[];
-    readonly device: { readonly form: string; readonly platform: string; readonly app?: string };
-    readonly status?: "online" | "offline";
-    readonly use?: boolean;
-  }) =>
-    mockDeviceMachine(
-      MachineSummarySchema.parse({
-        ...machine("rnr_device", "computer"),
-        access: {
-          activeSessions: [],
-          ownerReachAvailable: true,
-          revision: 1,
-          policy: {
-            ...(input.use === undefined ? {} : { use: input.use }),
-            apps: false,
-            reach: "owner",
-            commands: false,
-            forwarding: true,
-            shares: [],
-          },
-        },
-        allowedModules: input.allowedModules,
-        device: input.device,
-        modules: Object.fromEntries(input.modules.map((name) => [name, unreported])),
-        status: input.status ?? "online",
-      }),
-    );
-  const mac = { form: "laptop", platform: "macos" };
-
-  it("lists what the person allowed, with Revoke, and what agents still ask for", () => {
-    const view = deviceCapabilitiesView(
-      device({
-        allowedModules: ["agents", "browser", "integrations", "shell"],
-        modules: ["agents", "browser", "integrations", "shell"],
-        device: mac,
-      }),
-    );
-    expect(view.use).toEqual({ label: "Let agents use this Mac", on: true });
-    expect(view.allowed.map(({ name, revoke }) => [name, revoke])).toEqual([
-      ["Browser", { kind: "policy", capability: "browser" }],
-      ["Files", { kind: "policy", capability: "files" }],
-      ["Run tasks", { kind: "policy", capability: "agents" }],
-    ]);
-    expect(view.notYet).toBe("Not yet: Screen & apps, Run commands (agents ask first)");
-    expect(view.protectedLine).toBeNull();
-    expect(view.summary).toBe("Agents can use Browser, Files, Run tasks");
-  });
-
-  it("says agents can't use a device whose switch is off, keeping what was allowed", () => {
-    const view = deviceCapabilitiesView(
-      device({
-        allowedModules: ["browser", "shell"],
-        modules: ["browser", "shell"],
-        device: mac,
-        use: false,
-      }),
-    );
-    expect(view.use).toEqual({ label: "Let agents use this Mac", on: false });
-    expect(view.allowed.map(({ id }) => id)).toEqual(["browser", "files"]);
-    expect(view.summary).toBe("Agents can't use this Mac");
-  });
-
-  it("has no entry for what a device does not report", () => {
-    const phone = device({
-      allowedModules: ["browser", "integrations"],
-      modules: ["browser"],
-      device: { form: "phone", platform: "android", app: "opensteer" },
-    });
-    expect(phone.capabilities?.map(({ id }) => id)).toEqual(["browser"]);
-    expect(deviceCapabilitiesView(phone).use?.label).toBe("Let agents use this phone");
-  });
-
-  it("leaves a phone's Screen to its own section, set up or still to set up", () => {
-    const iphone = device({
-      allowedModules: ["browser", "integrations"],
-      modules: ["browser"],
-      device: { form: "phone", platform: "ios" },
-    });
-    const view = deviceCapabilitiesView({
-      ...iphone,
-      capabilities: [
-        ...(iphone.capabilities ?? []),
-        {
-          id: "iphone-screen",
-          name: "Screen",
-          allowed: false,
-          revocable: false,
-          detail: "Not yet: plug this iPhone into Studio Mac",
-          state: "unavailable",
-          reason: { kind: "setup-required" },
-        },
-      ],
-    });
-    expect(view.setUp).toEqual([]);
-    expect(view.allowed.map(({ id }) => id)).toEqual(["browser"]);
-    expect(view.notYet ?? "").not.toContain("Screen");
-  });
-
-  it("renders a capability the client has never heard of by the name it arrives with", () => {
-    const laptop = device({ allowedModules: ["browser"], modules: ["browser"], device: mac });
-    const view = deviceCapabilitiesView({
-      ...laptop,
-      capabilities: [
-        ...(laptop.capabilities ?? []),
-        {
-          id: "apple-calendar",
-          name: "Calendar",
-          allowed: true,
-          level: "read",
-          detail: "Write-only",
-          revocable: true,
-          approvalId: "icn_calendar",
-          state: "ready",
-          reason: null,
-        },
-        {
-          id: "acme-sensor",
-          name: "Acme sensor",
-          allowed: false,
-          revocable: false,
-          state: "ready",
-          reason: null,
-        },
-      ],
-    });
-    expect(view.allowed.at(-1)).toEqual({
-      id: "apple-calendar",
-      name: "Calendar",
-      detail: "Read only · Write-only",
-      revoke: { kind: "approval", approvalId: "icn_calendar" },
-      protected: false,
-    });
-    expect(view.notYet).toBe("Not yet: Acme sensor (agents ask first)");
-  });
-
-  it("gives the main computer no switch, fixed rows, and its one protection line", () => {
-    const home = mockDeviceMachine(
-      MachineSummarySchema.parse({
-        ...machine("rnr_home", "home"),
-        allowedModules: ["agents", "browser", "integrations", "shell"],
-        modules: {
-          agents: unreported,
-          browser: unreported,
-          integrations: unreported,
-          shell: unreported,
-        },
-        ownership: "deployment",
-        revocable: false,
-      }),
-    );
-    const view = deviceCapabilitiesView(home);
-    expect(view.use).toBeNull();
-    expect(view.allowed.find(({ id }) => id === "files")).toMatchObject({
-      revoke: null,
-      protected: true,
-    });
-    expect(view.protectedLine).toBe(
-      "Files and Run commands on the computer your agents run on are only for agents with full access.",
-    );
-  });
-});
-
-it("uses Host Device capabilities even when a screen Device has no modules", () => {
+it("lists a screen Device that has no modules of its own", () => {
   const phone = mockIphoneScreenDevice();
   const canonical = { ...phone, ownership: "deployment" as const };
   expect(
@@ -387,41 +178,20 @@ it("uses Host Device capabilities even when a screen Device has no modules", () 
       ({ machine }) => machine.id,
     ),
   ).toEqual([phone.id]);
-  // Its Screen has a section of its own on its page, and still counts in what agents can use.
-  expect(deviceCapabilitiesView(phone)).toMatchObject({
-    allowed: [],
-    summary: "Agents can use Screen",
-  });
-  expect(deviceCapabilitiesView({ ...phone, capabilities: [] }).summary).toBe("Agents ask first");
 });
 
-it("takes the Apps switch from the policy and respects whether the device supports it", () => {
-  const ready = mockIphoneScreenDevice();
-  const off = mockIphoneScreenDevice("apps-off");
-  expect(deviceSwitchOn({ ...ready, access: off.access }, "apps")).toBe(false);
-  expect(deviceSwitchOn({ ...off, access: ready.access }, "apps")).toBe(true);
-  expect(deviceSwitchOn({ ...ready, access: null }, "apps")).toBeNull();
-  expect(deviceSwitchOn(ready, "browser")).toBe(false);
-});
-
-it("addresses self and attached screen access by their Device ids", () => {
+it("reads the person's one choice for a device from its row", () => {
   const phone = mockIphoneScreenDevice();
-  const input = {
-    deviceId: "rnr_11111111-1111-4111-8111-111111111111",
-    expectedRevision: 1,
-    policy: phone.access!.policy,
-  };
-  expect(deviceAccessCommand(input, "self")).toHaveProperty("deviceId", input.deviceId);
-  expect(deviceAccessCommand({ ...input, deviceId: phone.id }, "screen")).toHaveProperty(
-    "deviceId",
-    phone.id,
-  );
+  const access = phone.access!;
+  expect(deviceChoice(phone)).toBe("allow");
+  expect(deviceChoice({ access: { ...access, preset: "ask" } })).toBe("ask");
+  // Off keeps what it goes back to when it is turned on again.
+  const off = { ...access, preset: "ask" as const, policy: { ...access.policy, use: false } };
+  expect(deviceChoice({ access: off })).toBe("none");
+  expect(deviceChoice({ access: null })).toBeNull();
 });
 
-it("projects asleep devices with calm status and explanation in devicesView and computerStatus", async () => {
-  const { computerStatus, deviceAsleepDetail, deviceAsleepExplanation, isDeviceAsleep } =
-    await import("./index.js");
-  const { phoneScreenStatus } = await import("../integrations/phone-screen.js");
+it("projects asleep devices with calm status and explanation in devicesView and computerStatus", () => {
   const now = new Date("2026-04-12T10:35:00.000Z");
   const asleepSince = "2026-04-12T10:15:00.000Z";
   const sleeping = MachineSummarySchema.parse({
@@ -473,8 +243,7 @@ it("projects asleep devices with calm status and explanation in devicesView and 
   });
 });
 
-it("says a Device whose person stopped agents on it is stopped, with the time, online or not", async () => {
-  const { computerStatus, deviceStoppedLabel, isDeviceStopped } = await import("./index.js");
+it("says a Device whose person stopped agents on it is stopped, with the time, online or not", () => {
   const now = new Date("2026-11-20T11:00:00");
   const agentsStoppedSince = new Date("2026-11-20T10:42:00").toISOString();
   const time = new Date(agentsStoppedSince).toLocaleTimeString("en-US", {
@@ -509,7 +278,6 @@ it("says a Device whose person stopped agents on it is stopped, with the time, o
 });
 
 it("marks temporary computers in devicesView with their one-sentence explanation and never hides them", async () => {
-  const { deviceTemporaryDetail, deviceWords, isTemporaryComputer } = await import("./index.js");
   const temporary = MachineSummarySchema.parse({
     ...machine("rnr_temp", "computer"),
     lifecycle: "temporary",

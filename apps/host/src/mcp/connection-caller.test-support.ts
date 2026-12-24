@@ -1,7 +1,12 @@
 import { z } from "zod";
-import { gatherComputerAccess } from "../devices/computer-access.js";
+import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
+import { DeviceAppResolver } from "../devices/device-app-resolver.js";
+import type {
+  DeviceComputerOption,
+  DeviceComputerUseGateway,
+} from "../devices/device-computer-gateway.js";
+import { gatherComputerAccess, type DeviceRequester } from "../devices/computer-access.js";
 import { DeviceToolHandlers } from "./handlers/devices.js";
-import { IntegrationPlatformStore, type IntegrationRequester } from "@opensteer/database";
 import { TriggerStore } from "@opensteer/database";
 import { TriggerService } from "../triggers/trigger-service.js";
 import { TriggerToolHandlers } from "./handlers/triggers.js";
@@ -16,6 +21,8 @@ import {
   ThreadIdSchema,
   type AgentConnectionId,
   type AgentGrant,
+  type DesktopAppIdentity,
+  type DeviceId,
   type ThreadAccessMode,
   type UserId,
 } from "@opensteer/core";
@@ -65,6 +72,34 @@ afterEach(async () => {
 });
 
 /** The real Host spine for connected agents: the store, resolver and MCP service. */
+type ComputerFixture = Pick<DeviceComputerOption, "deviceId" | "name"> &
+  Partial<DeviceComputerOption>;
+/** Computers and phones as the computer-use service lists them, ready unless they say otherwise. */
+function computersOf({
+  machines = [],
+  phones = [],
+  installed = [],
+}: NonNullable<NonNullable<Parameters<typeof serveMcp>[1]>["computers"]> = {}) {
+  const ready = { ready: true, state: "ready" };
+  const macs = machines.map((machine) => ({ definitionId: "macos-app", ...ready, ...machine }));
+  return {
+    eligibleInventory: async () => ({
+      machines: macs,
+      phones: phones.map((phone) => ({ ...ready, ...phone })),
+    }),
+    eligibleMachines: async () => macs,
+    holders: () => new Map(),
+    installedApps: async (
+      _device: DeviceId,
+      _owner: UserId,
+      { limit = 50, offset = 0 }: { readonly limit?: number; readonly offset?: number },
+    ) => ({
+      apps: installed.slice(offset, offset + limit).map((identity) => ({ identity })),
+      total: installed.length,
+    }),
+  } as unknown as DeviceComputerUseGateway;
+}
+
 export async function serveMcp(
   fixture: Awaited<ReturnType<typeof createStoreFixture>>,
   options: {
@@ -98,9 +133,11 @@ export async function serveMcp(
     readonly commands?: import("./handlers/commands.js").CommandTools;
     readonly onToolError?: (error: unknown, tool: string) => void;
     /** The person's Macs and phones as the computer-use service reports them. */
-    readonly computerApps?: {
-      readonly computerUseInventory: (owner: UserId) => Promise<unknown>;
-      readonly installedComputerApps?: (...args: never[]) => Promise<unknown>;
+    readonly computers?: {
+      readonly machines?: readonly ComputerFixture[];
+      readonly phones?: readonly ComputerFixture[];
+      /** What every Mac here says is installed. */
+      readonly installed?: readonly DesktopAppIdentity[];
     };
   } = {},
 ) {
@@ -234,19 +271,28 @@ export async function serveMcp(
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("MCP test did not listen");
   const url = new URL(`http://127.0.0.1:${address.port}${mcpResourcePath}`);
-  const integrationStore = new IntegrationPlatformStore(store.database);
   const platform = {
-    store: integrationStore,
-    listCallableTools: (input: IntegrationRequester) => integrationStore.listCallableTools(input),
+    requesterGrant: async ({ ownerUserId, connectionId }: DeviceRequester) =>
+      (
+        await store.admitExecution({
+          ownerUserId,
+          subject: connectionId
+            ? { kind: "connection", agentConnectionId: connectionId as AgentConnectionId }
+            : { kind: "person" },
+        })
+      ).agentConnection?.grant ?? null,
     computerToolEnabled: () => false,
     computerUseVersion: async () => undefined,
     localDeviceAccessBlocked: async () => undefined,
     deviceLink: () => undefined,
-    computerAppApprovals: {
-      computerUseInventory: async () => ({ machines: [], phones: [] }),
-      computerAppHolders: () => new Map(),
-      ...options.computerApps,
-    },
+    // The rule of each app and screen is the database's; only the devices' own words are given.
+    appResolver: new DeviceAppResolver({
+      database: store.database,
+      definitions: deviceDefinitions,
+      computerApps: {} as never,
+      onConnectionsChanged: () => undefined,
+      computerUse: computersOf(options.computers),
+    }),
   } as unknown as Parameters<typeof gatherComputerAccess>[0];
   const devices = new DeviceToolHandlers({
     devices: {
@@ -361,7 +407,8 @@ export async function connection(
   input: {
     readonly userId: Parameters<AgentConnectionStore["create"]>[0]["userId"];
     readonly accessMode: ThreadAccessMode;
-    readonly grant?: AgentGrant;
+    /** What this agent was given: a test says it, as a person does. */
+    readonly grant: AgentGrant;
   },
 ) {
   const connections = new AgentConnectionStore(store.database);

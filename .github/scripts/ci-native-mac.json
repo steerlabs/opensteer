@@ -70,11 +70,11 @@
       "vitest": [
         "tests/apple-data-plugin-tools.test.ts",
         "packages/protocol/src/computer-use-helper-wire.test.ts",
-        "packages/protocol/src/apple-data-helper-wire.test.ts",
+        "packages/protocol/src/plugin-apps.test.ts",
         "packages/protocol/src/passwords-broker-wire.test.ts",
-        "apps/desktop/src/apple-data/",
         "apps/desktop/src/computer-use/",
-        "apps/desktop/src/passwords/"
+        "apps/desktop/src/passwords/",
+        "apps/desktop/src/plugin-apps/"
       ],
       "extra": [
         ".github/scripts/ci-access-trace.mjs",
@@ -84,8 +84,11 @@
         "scripts/mac-app-tree.py",
         "scripts/install.sh",
         "apps/desktop/native/computer-use/Tests/Fixtures/helper-wire.json",
-        "apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json",
-        "apps/desktop/native/apple-data-helper/Tests/Fixtures/apple-data-wire.json",
+        "plugins/apple-calendar/Sources/App/tools.json",
+        "plugins/apple-contacts/Sources/App/tools.json",
+        "plugins/apple-messages/Sources/App/tools.json",
+        "plugins/apple-messages/Tests/Fixtures/messages-wire.json",
+        "plugins/apple-reminders/Sources/App/tools.json",
         "apps/desktop/native/passwords/Tests/Fixtures/passwords-wire.json",
         "packages/core/src/fixtures/notification-preview-v1.json",
         "packages/media/fixtures/wire-vectors.json",
@@ -143,16 +146,21 @@
       "extra": ["apps/desktop/package.json"]
     },
     {
-      "task": "apple-data-helper",
-      "timeout": 10,
+      "task": "mac-plugins",
+      "timeout": 12,
       "swift": [
-        "apps/desktop/native/apple-data-helper",
+        "apps/desktop/native/plugin-app-guard",
         "packages/apple-data",
-        "packages/macos-signing"
+        "packages/mac-plugin-kit",
+        "packages/macos-signing",
+        "plugins/apple-calendar",
+        "plugins/apple-contacts",
+        "plugins/apple-messages",
+        "plugins/apple-reminders"
       ],
-      "tests": ["apps/desktop/native/apple-data-helper"],
-      "scripts": ["apps/desktop/scripts/build-apple-data-helper.ts"],
-      "extra": ["apps/desktop/package.json", "apps/web/public/computer-use.png"]
+      "tests": ["packages/mac-plugin-kit", "plugins/apple-messages"],
+      "scripts": ["apps/desktop/scripts/build-plugin-app-guard.ts", "scripts/mac-plugins/build.ts"],
+      "extra": ["apps/desktop/package.json"]
     },
     {
       "task": "release-native",
@@ -163,7 +171,7 @@
         "apps/desktop/native/computer-use",
         "apps/desktop/native/passwords",
         "apps/desktop/native/dictation",
-        "apps/desktop/native/apple-data-helper",
+        "apps/desktop/native/plugin-app-guard",
         "packages/apple-data",
         "packages/apple-dictation",
         "packages/macos-signing"
@@ -173,8 +181,7 @@
         "apps/desktop/scripts/release-native-cache-inputs.ts",
         "apps/desktop/scripts/build-computer-use-helper.ts",
         "apps/desktop/scripts/build-passwords-broker.ts",
-        "apps/desktop/scripts/build-dictation-helper.ts",
-        "apps/desktop/scripts/build-apple-data-helper.ts"
+        "apps/desktop/scripts/build-dictation-helper.ts"
       ],
       "extra": ["apps/desktop/native/passkeys"]
     }

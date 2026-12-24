@@ -66,10 +66,9 @@ type Phase =
       readonly runnerId: string | null;
     }
   | {
-      /** The phone whose screen it is; null from an older Home, where it is its own phone. */
-      readonly deviceId: string | null;
+      /** The phone whose screen it is. */
+      readonly deviceId: string;
       readonly kind: "done";
-      readonly runnerId: string;
     }
   | { readonly kind: "failed"; readonly message: string };
 
@@ -344,17 +343,12 @@ export function AddPhoneDialog({
               });
             },
             runnerName: phoneName ?? (chosen.name?.trim() || "Android phone"),
-            // A Home that serves phones whole makes the helper this phone's screen as it pairs.
-            ...(client.getSnapshot().unifiedPhonesAvailable === true
-              ? {
-                  screen: {
-                    access: "read-write" as const,
-                    target: target
-                      ? { deviceId: DeviceIdSchema.parse(target.id), kind: "phone" as const }
-                      : { kind: "new" as const },
-                  },
-                }
-              : {}),
+            screen: {
+              access: "read-write",
+              target: target
+                ? { deviceId: DeviceIdSchema.parse(target.id), kind: "phone" }
+                : { kind: "new" },
+            },
             signal: abort.signal,
           }),
       );
@@ -366,7 +360,7 @@ export function AddPhoneDialog({
       if (!isCurrent(session)) return;
       setPhase(
         result.outcome === "done"
-          ? { deviceId: result.deviceId, kind: "done", runnerId: result.runnerId }
+          ? { deviceId: result.deviceId, kind: "done" }
           : { issue: result.issue, kind: "issue", runnerId: result.runnerId },
       );
     } catch (reason) {
@@ -395,15 +389,9 @@ export function AddPhoneDialog({
     setPhase({ choice: null, kind: "choosing" });
   }
 
-  // The phone as its Home lists it now: by the phone the Home named, else the row its screen
-  // control drives (an older Home's own row for it).
+  // The phone as its Home lists it now.
   const finished =
-    phase.kind === "done"
-      ? (machines.find((machine) => machine.id === phase.deviceId) ??
-        machines.find((machine) => machine.phoneDisplay?.driver?.runnerId === phase.runnerId) ??
-        machines.find((machine) => machine.id === phase.runnerId) ??
-        null)
-      : null;
+    phase.kind === "done" ? machines.find((machine) => machine.id === phase.deviceId) : undefined;
 
   /** What the dialog shows for the phase it is in. */
   function stage(): StageProps {

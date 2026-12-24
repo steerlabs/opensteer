@@ -82,7 +82,6 @@ export const BrowserSourcesStateSchema = z.object({
   sites: z.array(BrowserSiteGrantSchema).max(1_024),
   sources: z.array(BrowserSourceSummarySchema).max(64),
   /** True when this Host supports targeted `replaceSourceId` re-pair links. */
-  supportsReplaceSource: z.boolean().optional(),
 });
 export type BrowserSourcesState = z.infer<typeof BrowserSourcesStateSchema>;
 
@@ -100,8 +99,6 @@ export const BrowserSourceInspectionSchema = z.object({
     )
     .max(64),
   site: BrowserSiteSchema,
-  /** True when this Host accepts `{ decision: "skip" }` and grant-guarded automatic retries. */
-  supportsSkip: z.boolean().optional(),
 });
 export type BrowserSourceInspection = z.infer<typeof BrowserSourceInspectionSchema>;
 

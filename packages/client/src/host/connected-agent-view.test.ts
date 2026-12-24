@@ -1,18 +1,13 @@
 import { AgentConnectionIdSchema, UserIdSchema, type AgentGrant } from "@opensteer/core";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { hostApi, type AgentConnection, type PluginsInstalledView } from "@opensteer/protocol";
+import { hostApi, type AgentConnection } from "@opensteer/protocol";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import { describe, expect, it } from "vitest";
 import { accessModeOptions, connectionAccessModeOptions } from "./access-modes.js";
 import { agentClaim } from "./agent-identity.js";
 import { chatFacts, chatTasksNow, messagingAccountView } from "./chat-view.js";
 import { isolatedPlainSentence, plainSentence, type SentencePart } from "./sentence-parts.js";
-import {
-  agentAppOptions,
-  agentBrowserOptions,
-  agentPluginOptions,
-  readAgentPluginOptions,
-} from "./connected-agent-options.js";
+import { agentBrowserOptions } from "./connected-agent-options.js";
 import {
   connectedAgentDetail,
   connectedAgentPhase,
@@ -21,12 +16,11 @@ import {
   connectedAgentsView,
   draftChoosesSomething,
   draftFromGrant,
-  draftPluginAccess,
   draftSharedProfiles,
   grantFromDraft,
   grantSummary,
   sameGrant,
-  setDraftPluginAccess,
+  shownDraft,
   toggleDraftResource,
   taskOriginLabels,
   type AgentGrantDraft,
@@ -40,7 +34,6 @@ import {
 const now = new Date("2026-11-19T12:00:00Z");
 const profile = "bpr_00000000-0000-4000-8000-000000000003";
 const names = { profiles: [{ id: profile, name: "Shopping" }] };
-const appApproval = "con_00000000-0000-4000-8000-0000000000aa";
 const device = "dev_00000000-0000-4000-8000-0000000000d1";
 
 /** A connection as the Home lists it; `id` in the patch is the connection's own, as written. */
@@ -134,7 +127,6 @@ describe("connected agents list", () => {
         },
       });
     const slack = connectedAgentDetail(chat({ pausedBy: "you", pausedMessages: "lost" }), names, {
-      grantsAvailable: true,
       now,
     });
     expect(slack.row.phase).toBe("paused");
@@ -157,7 +149,7 @@ describe("connected agents list", () => {
         pausedMessages: "kept",
       }),
       names,
-      { grantsAvailable: true, now },
+      { now },
     );
     expect(imessage.status.detail).toBe(
       "Paused because tim@example.com needs attention. Its replies are held to be sent in order when it’s back. Messages sent while this is paused arrive when it’s back; one sent more than an hour before is answered that it came too late. It says: Messages isn’t signed in. Fix that on its messaging account, then check it again.",
@@ -182,7 +174,7 @@ describe("connected agents list", () => {
         },
       });
     // No cause and no transport fact: only that it is paused and its replies are held.
-    const paused = connectedAgentDetail(chat({}), names, { grantsAvailable: true, now });
+    const paused = connectedAgentDetail(chat({}), names, { now });
     expect(paused.status.detail).toBe(
       "This chat is paused. Its replies are held to be sent in order when it’s back.",
     );
@@ -192,7 +184,7 @@ describe("connected agents list", () => {
       const ended = connectedAgentDetail(
         chat(endedBy === undefined ? {} : { endedBy: endedBy as never }, "stopped"),
         names,
-        { grantsAvailable: true, now },
+        { now },
       );
       expect(chatFacts(ended.row.connection, ended.row.phase)?.ended).toBe(
         "This chat has ended. To use it again, add the chat again on Messaging.",
@@ -216,7 +208,6 @@ describe("connected agents list", () => {
 
   it("shows a state it does not know as unknown, never as active", () => {
     const detail = connectedAgentDetail(connection({ state: "resting" as never }), names, {
-      grantsAvailable: true,
       now,
     });
     expect(detail.row.phase).toBe("unknown");
@@ -227,15 +218,13 @@ describe("connected agents list", () => {
   it("offers three modes to agents and all four to chats, and explains Auto for direct actions", () => {
     const options = (detail: ReturnType<typeof connectedAgentDetail>) =>
       detail.modeOptions.map(({ mode, label }) => [mode, label]);
-    expect(
-      options(connectedAgentDetail(connection(), names, { grantsAvailable: true, now })),
-    ).toEqual([
+    expect(options(connectedAgentDetail(connection(), names, { now }))).toEqual([
       ["approval-required", "Supervised"],
       ["auto", "Auto"],
       ["full-access", "Full access"],
     ]);
     const chat = mockConnectedAgents("chats", now).connections.find(({ bridge }) => bridge)!;
-    expect(options(connectedAgentDetail(chat, names, { grantsAvailable: true, now }))).toEqual(
+    expect(options(connectedAgentDetail(chat, names, { now }))).toEqual(
       accessModeOptions.map(({ mode, label }) => [mode, label]),
     );
     // The person's own tasks are offered all four.
@@ -271,10 +260,10 @@ describe("connected agents list", () => {
             resources: [
               { kind: "browser-profile", profileId: profile as never },
               {
-                kind: "computer-app",
-                approvalId: appApproval,
+                kind: "device-thing",
                 deviceId: device as never,
-                app: { kind: "mac-app", bundleId: "com.apple.notes", teamId: null },
+                thing: "calendar",
+                access: "read",
               },
               {
                 kind: "plugin",
@@ -294,10 +283,10 @@ describe("connected agents list", () => {
       now,
     );
     expect(view.connected.map((row) => row.line)).toEqual([
-      "Shopping profile · Supervised",
-      "Everything · Full access",
+      "Shopping profile · Asks before changes",
+      "Everything · Doesn’t ask before changes",
       "Shopping profile · 1 app · +2 · Auto",
-      "Nothing chosen · Supervised",
+      "Nothing chosen · Asks before changes",
     ]);
     expect(view.disconnected).toEqual([]);
   });
@@ -343,15 +332,6 @@ describe("connected agents list", () => {
       ["expired", "Expired", true, "neutral"],
       ["stopped", "Disconnected: its sign-in was used from two places", true, "attention"],
     ]);
-  });
-
-  it("reads a connection listed without a grant as holding nothing, never as everything", () => {
-    const { grant: _grant, grantRevision: _revision, state: _state, ...old } = connection();
-    const [row] = connectedAgentsView([old], names, new Set(), now).connected;
-    expect(row!.line).toBe("Nothing chosen · Supervised");
-    const detail = connectedAgentDetail(old, names, { grantsAvailable: false, now });
-    expect(detail.legacy).toBe(true);
-    expect(detail.editable).toBe(false);
   });
 });
 
@@ -429,7 +409,6 @@ describe("connected agent detail", () => {
   it("says Stopped while the person has stopped it, and how it stands once resumed", () => {
     const stoppedAt = "2026-11-19T11:30:00.000Z";
     const stopped = connectedAgentDetail(connection({ stoppedAt }), names, {
-      grantsAvailable: true,
       now,
     });
     expect(stopped.status).toEqual({
@@ -440,13 +419,12 @@ describe("connected agent detail", () => {
     });
     // Its access can still be changed while it is stopped.
     expect(stopped.editable).toBe(true);
-    expect(
-      connectedAgentDetail(connection(), names, { grantsAvailable: true, now }).status.label,
-    ).toBe("Not doing anything");
+    expect(connectedAgentDetail(connection(), names, { now }).status.label).toBe(
+      "Not doing anything",
+    );
     // Disconnected outranks stopped.
     expect(
       connectedAgentDetail(connection({ stoppedAt }), names, {
-        grantsAvailable: true,
         now,
         revoked: new Set([connection().id]),
       }).status.label,
@@ -454,7 +432,7 @@ describe("connected agent detail", () => {
   });
 
   it("is idle and editable while active", () => {
-    const detail = connectedAgentDetail(connection(), names, { grantsAvailable: true, now });
+    const detail = connectedAgentDetail(connection(), names, { now });
     expect(detail.status).toMatchObject({
       label: "Not doing anything",
       detail: "Last used 2h ago.",
@@ -475,7 +453,7 @@ describe("connected agent detail", () => {
     const detail = connectedAgentDetail(
       connection({ label: "Trips", clientName: "TravelBot Agent" }),
       names,
-      { grantsAvailable: true, now },
+      { now },
     );
     // A name it chose: drawn as a name; the row's whole value, so unquoted, as the web draws it.
     expect(detail.about[0]).toMatchObject({
@@ -487,7 +465,6 @@ describe("connected agent detail", () => {
 
   it("walks Revoked, Stopping and Stopped, and keeps last action uncertain a separate fact", () => {
     const revoked = connectedAgentDetail(connection(), names, {
-      grantsAvailable: true,
       revoked: new Set([connection().id]),
       now,
     });
@@ -499,7 +476,7 @@ describe("connected agent detail", () => {
     const stopping = connectedAgentDetail(
       connection({ state: "stopping", revokedAt: "2026-11-19T11:00:00Z" }),
       names,
-      { grantsAvailable: true, now },
+      { now },
     );
     expect(stopping.status.label).toBe("Stopping its work");
     expect(stopping.status.detail).toContain("“Grok” already can’t use anything");
@@ -507,7 +484,7 @@ describe("connected agent detail", () => {
     const stopped = connectedAgentDetail(
       connection({ state: "stopped", revokedAt: "2026-11-19T11:00:00Z" }),
       names,
-      { grantsAvailable: true, now },
+      { now },
     );
     expect(stopped.status).toMatchObject({ label: "Disconnected", tone: "good" });
     expect(stopped.row.removable).toBe(true);
@@ -520,13 +497,12 @@ describe("connected agent detail", () => {
         revokedAt: "2026-11-19T11:00:00Z",
       }),
       names,
-      { grantsAvailable: true, now },
+      { now },
     );
     expect(uncertain.status.label).toBe("Disconnected");
     expect(uncertain.uncertain?.label).toBe("Check its last action");
 
     const expired = connectedAgentDetail(connection({ state: "expired" }), names, {
-      grantsAvailable: true,
       now,
     });
     expect(expired.status.label).toBe("Expired");
@@ -547,9 +523,12 @@ describe("grant drafts", () => {
       { kind: "browser-profile", profileId: profile as never },
       true,
     );
-    draft = setDraftPluginAccess(draft, { kind: "installed", pluginId: "calendar" }, "read-write");
-    draft = setDraftPluginAccess(draft, { kind: "installed", pluginId: "calendar" }, "read");
-    expect(draftPluginAccess(draft, { kind: "installed", pluginId: "calendar" })).toBe("read");
+    const calendar = {
+      kind: "plugin",
+      target: { kind: "installed", pluginId: "calendar" },
+    } as const;
+    draft = toggleDraftResource(draft, { ...calendar, access: "read-write" }, true);
+    draft = toggleDraftResource(draft, { ...calendar, access: "read" }, true);
     draft = { ...draft, tasks: true, newProfile: { homeRunnerId: null } };
     const created = "bpr_00000000-0000-4000-8000-000000000009";
     expect(grantFromDraft(draft, created)).toEqual({
@@ -561,7 +540,7 @@ describe("grant drafts", () => {
         { kind: "plugin", access: "read", target: { kind: "installed", pluginId: "calendar" } },
       ],
     });
-    draft = setDraftPluginAccess(draft, { kind: "installed", pluginId: "calendar" }, "off");
+    draft = toggleDraftResource(draft, { ...calendar, access: "read" }, false);
     const after = grantFromDraft(draft);
     expect(after.scope === "selected" ? after.resources : []).toHaveLength(1);
     expect(grantFromDraft({ ...draft, scope: "everything" })).toEqual({ scope: "everything" });
@@ -579,46 +558,66 @@ describe("grant drafts", () => {
     expect(draftSharedProfiles({ ...shared, scope: "everything" }, names)).toEqual([]);
   });
 
-  it.each(["read", "read-write"] as const)(
-    "saves account-only edits to an existing %s connection",
-    (access) => {
-      const target = { kind: "installed", pluginId: "calendar" } as const;
-      const work = { accountId: "acc_work", access };
-      const home = { accountId: "acc_home", access };
-      const all = setDraftPluginAccess(empty, target, access);
-      const onlyWork = setDraftPluginAccess(all, target, access, [work]);
-      const both = setDraftPluginAccess(all, target, access, [work, home]);
-      const saved = grantFromDraft(onlyWork);
-      expect(sameGrant(grantFromDraft(all), saved)).toBe(false);
-      expect(sameGrant(grantFromDraft(both), saved)).toBe(false);
-      expect(
-        sameGrant(grantFromDraft(setDraftPluginAccess(onlyWork, target, access, null)), saved),
-      ).toBe(false);
-      expect(
-        sameGrant(grantFromDraft(setDraftPluginAccess(all, target, access, [home])), saved),
-      ).toBe(false);
-      expect(
-        sameGrant(
-          grantFromDraft(setDraftPluginAccess(all, target, access, [home, work])),
-          grantFromDraft(both),
-        ),
-      ).toBe(true);
-      if (access === "read-write") {
-        const changed = setDraftPluginAccess(both, target, access, [
-          work,
-          { ...home, access: "read" },
-        ]);
-        expect(sameGrant(grantFromDraft(changed), grantFromDraft(both))).toBe(false);
-      }
-    },
-  );
-
   it("round-trips a stored grant and compares grants by content", () => {
     const grant: AgentGrant = connection().grant!;
     expect(sameGrant(grantFromDraft(draftFromGrant(grant)), grant)).toBe(true);
     expect(sameGrant(grant, { scope: "everything" })).toBe(false);
     expect(grantSummary({ scope: "selected", tasks: false, resources: [] }, names)).toBe(
       "Nothing chosen",
+    );
+  });
+
+  it("tells a phone feature's tools apart, whatever order they are named in", () => {
+    const photos = (extra: object): AgentGrant => ({
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "device-thing", deviceId: device as never, thing: "photos", ...extra } as never,
+      ],
+    });
+    const all = photos({ access: "read-write" });
+    expect(sameGrant(all, photos({ access: "read" }))).toBe(false);
+    expect(sameGrant(all, photos({ access: "read-write", tools: ["a"] }))).toBe(false);
+    expect(
+      sameGrant(
+        photos({ access: "read-write", tools: ["a", "b"] }),
+        photos({ access: "read-write", tools: ["b", "a"] }),
+      ),
+    ).toBe(true);
+    // Emptied, it is not given; the draft stands for that, and keeps its open list.
+    const emptied = draftFromGrant(photos({ access: "read-write", tools: [] }));
+    const nothing: AgentGrant = { scope: "selected", tasks: false, resources: [] };
+    expect(grantFromDraft(emptied)).toEqual(nothing);
+    expect(draftChoosesSomething(emptied)).toBe(false);
+    expect(shownDraft(emptied, nothing)).toEqual(emptied);
+    expect(shownDraft(emptied, all)).toEqual(draftFromGrant(all));
+  });
+
+  it("counts a plugin on two computers once", () => {
+    const on = (pluginId: string, deviceId: string) => ({
+      kind: "plugin" as const,
+      target: { kind: "installed" as const, pluginId, deviceId: deviceId as never },
+      access: "read-write" as const,
+    });
+    const grant = (...resources: ReturnType<typeof on>[]): AgentGrant => ({
+      scope: "selected",
+      tasks: false,
+      resources,
+    });
+    const messages = [on("plg_messages", "dev_one"), on("plg_messages", "dev_two")];
+    expect(grantSummary(grant(...messages), names)).toBe("1 plugin");
+    expect(grantSummary(grant(...messages, on("plg_calendar", "dev_one")), names)).toBe(
+      "2 plugins",
+    );
+    // One that only has less than the whole device it is on is no thing more.
+    const whole = { kind: "device" as const, deviceId: "dev_one" as never };
+    const limited: AgentGrant = {
+      scope: "selected",
+      tasks: false,
+      resources: [whole, { ...on("plg_calendar", "dev_one"), access: "read" }],
+    };
+    expect(grantSummary(limited, names)).toBe(
+      grantSummary({ ...limited, resources: [whole] }, names),
     );
   });
 });
@@ -688,116 +687,6 @@ describe("consent option sources", () => {
     expect(
       agentBrowserOptions({ browserProfiles: [], browserProfileHomes: [], machines }).homes,
     ).toEqual([]);
-  });
-
-  it("states approved apps and phone screens exactly, and leaves out what it can't", () => {
-    const options = agentAppOptions(
-      [
-        {
-          connectionId: appApproval,
-          machineId: device,
-          name: "Notes",
-          iconPng: null,
-          target: {
-            kind: "app",
-            app: { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null },
-          },
-        },
-        {
-          connectionId: "con_00000000-0000-4000-8000-0000000000ab",
-          machineId: "dev_00000000-0000-4000-8000-0000000000d2",
-          name: "iPhone Screen",
-          iconPng: null,
-          target: { kind: "phone", display: "main" },
-        },
-        {
-          connectionId: "con_00000000-0000-4000-8000-0000000000ac",
-          machineId: "dev_00000000-0000-4000-8000-0000000000ff",
-          name: "Gone phone",
-          iconPng: null,
-          target: { kind: "phone", display: "main" },
-        },
-      ] as never,
-      machines,
-    );
-    expect(options.map((option) => [option.name, option.detail, option.resource.app])).toEqual([
-      ["Notes", "MacBook Pro", { kind: "mac-app", bundleId: "com.apple.notes", teamId: null }],
-      [
-        "iPhone Screen",
-        "through MacBook Pro",
-        { kind: "phone-screen", definitionId: "iphone-screen" },
-      ],
-    ]);
-  });
-
-  it.each([false, true])(
-    "reads plugin choices from a Home with account selection %s",
-    async (supported) => {
-      const calls: unknown[] = [];
-      const result = await readAgentPluginOptions({
-        pluginAccountAccessAvailable: () => supported,
-        rpc: {
-          "plugins.installed.list": async (input: unknown) => {
-            calls.push(input);
-            return {
-              ok: true,
-              data: {
-                engine: { state: "ready" },
-                plugins: [{ id: "calendar", name: "Calendar", access: "all" }],
-                local: [],
-                cursor: null,
-              },
-            };
-          },
-        } as never,
-      });
-      expect(calls).toEqual([supported ? { includeAccounts: true } : {}]);
-      expect(result.options.map((o) => o.name)).toEqual(["Calendar"]);
-    },
-  );
-
-  it("offers only plugins agents may use, writable only where their owner allows it", () => {
-    const view = {
-      engine: { state: "ready" },
-      cursor: "next",
-      plugins: [
-        { id: "calendar", name: "Calendar", access: "all" },
-        { id: "off", name: "Off plugin", access: "off" },
-      ],
-      local: [
-        {
-          id: "app_device_con_00000000-0000-4000-8000-0000000000c1",
-          kind: "device-app",
-          title: "Contacts",
-          computer: { id: "x", name: "iPhone" },
-          access: "all",
-          toolCount: 2,
-          readOnlyToolCount: 2,
-        },
-        {
-          id: "app_server_isv_00000000-0000-4000-8000-0000000000e1",
-          pluginId: "app_00000000-0000-4000-8000-0000000000e1",
-          kind: "local-server",
-          title: "DNS server",
-          computer: { id: "y", name: "MacBook Pro" },
-          access: "all",
-          toolCount: 3,
-          readOnlyToolCount: 1,
-        },
-      ],
-    } as unknown as PluginsInstalledView;
-    const { options, more } = agentPluginOptions(view);
-    expect(more).toBe(true);
-    expect(options.map((option) => [option.name, option.writable, option.target.kind])).toEqual([
-      ["Calendar", true, "installed"],
-      ["Contacts", false, "device-account"],
-      ["DNS server", true, "installed"],
-    ]);
-    expect(options.find(({ name }) => name === "DNS server")?.target).toEqual({
-      kind: "installed",
-      pluginId: "app_00000000-0000-4000-8000-0000000000e1",
-    });
-    expect(options.find(({ name }) => name === "DNS server")?.local).toBe(true);
   });
 });
 
@@ -876,7 +765,6 @@ describe("a chat's address, as parts", () => {
 
   it("keeps outside names as parts in Disconnect, paused, and uncertain notices", () => {
     const revokedDetail = connectedAgentDetail(connection({ label: "Grok" }), names, {
-      grantsAvailable: true,
       now,
       revoked: new Set([connection().id]),
     });
@@ -886,7 +774,7 @@ describe("a chat's address, as parts", () => {
     const stoppingDetail = connectedAgentDetail(
       connection({ label: "Shop helper", state: "stopping", lastActionUncertain: true }),
       names,
-      { grantsAvailable: true, now },
+      { now },
     );
     expect(stoppingDetail.status.detailParts).toContainEqual({ name: "Shop helper" });
     expect(plainSentence(stoppingDetail.status.detailParts!)).toBe(stoppingDetail.status.detail);
@@ -898,14 +786,14 @@ describe("a chat's address, as parts", () => {
     const expiredDetail = connectedAgentDetail(
       connection({ label: "Old search agent", state: "expired" }),
       names,
-      { grantsAvailable: true, now },
+      { now },
     );
     expect(expiredDetail.status.detailParts).toContainEqual({ name: "Old search agent" });
     expect(plainSentence(expiredDetail.status.detailParts!)).toBe(expiredDetail.status.detail);
 
     const chats = mockConnectedAgents("chats").connections;
     const onCall = chats.find(({ label }) => label === "Slack · On-call")!;
-    const pausedDetail = connectedAgentDetail(onCall, names, { grantsAvailable: true, now });
+    const pausedDetail = connectedAgentDetail(onCall, names, { now });
     expect(pausedDetail.status.detailParts).toContainEqual({ name: "On-call" });
     expect(plainSentence(pausedDetail.status.detailParts!)).toBe(pausedDetail.status.detail);
   });
@@ -923,7 +811,7 @@ describe("what the Home recorded under Check its last action (F3)", () => {
         revokedAt: "2026-11-19T11:00:00Z",
       }),
       names,
-      { grantsAvailable: true, now },
+      { now },
     ).uncertain!;
   const recorded = (reason: string, device: string | null) => ({
     at: "2026-11-19T11:00:00Z",

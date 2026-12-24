@@ -432,16 +432,14 @@ export async function createStoreFixture(
         readonly conversation?: { readonly id: string; readonly name: string };
         readonly grant?: import("@opensteer/core").AgentGrant;
         readonly linkOwner?: boolean;
-        readonly database?: Kysely<DatabaseSchema>;
       } = {},
     ) {
-      const bridgeDatabase = options.database ?? database;
       const { ChannelStore } = await import("./channel-store.js");
       const { AgentConnectionStore } = await import("./agent-connection-store.js");
       const ingress = await import("./bridge-ingress.js");
       const fixture = await createRunFixture(`bridge-${suffix}`);
       await enrollMessagingRunner(testMessagingRunnerId, "Test messaging service");
-      const channels = new ChannelStore(bridgeDatabase);
+      const channels = new ChannelStore(database);
       const configured = await channels.createConnection({
         account: {
           displayName: `Bridge ${suffix}`,
@@ -474,7 +472,7 @@ export async function createStoreFixture(
         runnerId: testMessagingRunnerId,
         status: "connected",
       });
-      const bridge = await new AgentConnectionStore(bridgeDatabase).createBridge({
+      const bridge = await new AgentConnectionStore(database).createBridge({
         userId: fixture.userId,
         accountId: configured.account.id,
         ...(options.conversation ? { conversation: options.conversation } : {}),
@@ -532,7 +530,7 @@ export async function createStoreFixture(
         const claimed = await claim(input);
         return {
           claimed,
-          decision: await ingress.decideBridgeIngress(bridgeDatabase, {
+          decision: await ingress.decideBridgeIngress(database, {
             ingressId: claimed.id,
             claimToken: claimed.claimToken,
           }),
@@ -540,7 +538,7 @@ export async function createStoreFixture(
       };
       // "Me" is whoever sends the code Opensteer shows the person, from their own account.
       if (options.linkOwner !== false) {
-        const { code } = await ingress.startBridgeOwnerLink(bridgeDatabase, {
+        const { code } = await ingress.startBridgeOwnerLink(database, {
           userId: fixture.userId,
           accountId: configured.account.id,
         });
@@ -559,7 +557,7 @@ export async function createStoreFixture(
               });
               const claimed = await channels.claimIngress(`bridge-worker-${suffix}`);
               expect(claimed?.id).toBe(committed.ingressId);
-              return ingress.decideBridgeIngress(bridgeDatabase, {
+              return ingress.decideBridgeIngress(database, {
                 ingressId: claimed!.id,
                 claimToken: claimed!.claimToken,
               });

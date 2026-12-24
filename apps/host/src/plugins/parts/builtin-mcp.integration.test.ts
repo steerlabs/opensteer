@@ -1,23 +1,23 @@
-import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
-import {
-  createDatabase,
-  IntegrationPlatformStore,
-  requireSelfDeviceId,
-  setAccessRule,
-} from "@opensteer/database";
+import { deviceThingId } from "@opensteer/core";
+import { createDatabase, requireSelfDeviceId } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { RunnerAuxiliaryStreamIdSchema } from "@opensteer/protocol";
 import { expect, it, vi } from "vitest";
-import { accessView } from "../../access/access-view.js";
+import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
 import { ComputerAppHub } from "../../computer-apps/computer-app-hub.js";
 import { DeviceService } from "../../devices/device-service.js";
+import { chooseAccess } from "../../mcp/device-things.test-support.js";
+import { iphoneFeatureTools } from "../../runtime/swift-plugin-responder.test-support.js";
 import { BuiltinMcp } from "./builtin-mcp.js";
 
-it("uses the device's tools across access edits, calls, reconnect and downgrade", async (test) => {
+const pluginId = "calendar";
+const dentist = { title: "Dentist", start: "2026-10-01T09:00", end: "2026-10-01T10:00" };
+
+it("calls an iPhone's own feature over one session, opened by its first call", async (test) => {
   const clone = await cloneTestDatabase("host");
   const db = createDatabase({ connectionString: clone.url });
   test.onTestFinished(async () => {
@@ -26,54 +26,32 @@ it("uses the device's tools across access edits, calls, reconnect and downgrade"
   });
   const { runnerId, userId } = await seedPersonalFixture(db, "/tmp/builtin-mcp");
   const deviceId = await requireSelfDeviceId(db, runnerId);
-  await db.updateTable("devices").set({ platform: "macos" }).where("id", "=", deviceId).execute();
-  const pluginId = "apple-calendar";
-  const edit = async (rule: "allow" | "ask") => {
-    const idempotencyKey = randomUUID();
-    const change = {
-      kind: "plugin" as const,
-      pluginId,
-      source: { kind: "device" as const, deviceId },
-      rule,
-    };
-    await setAccessRule(
-      db,
-      { type: "access.set", idempotencyKey, change },
-      {
-        ownerUserId: userId,
-        identity: {
-          type: "access.set",
-          idempotencyKey,
-          requestedBy: userId,
-          authoritySource: { kind: "person" },
-          request: { change },
-        },
-      },
-    );
-  };
   await db
-    .updateTable("runners")
-    .set({
-      capabilities: sql`'["builtin-plugins-v1"]'::jsonb`,
-      moduleDescriptors: sql`'{"integrations":{"platform":"darwin","protocolVersion":2}}'::jsonb`,
-    })
-    .where("id", "=", runnerId)
+    .updateTable("devices")
+    .set({ platform: "ios", name: "Test iPhone" })
+    .where("id", "=", deviceId)
     .execute();
-  await edit("allow");
+  const choose = (rule: "allow" | "refuse") =>
+    chooseAccess(db, userId, { kind: "calendar", deviceId, rule });
+  await choose("allow");
   const hub = new ComputerAppHub({
     knownDefinitionIds: () => new Set([pluginId]),
     onChanged: () => {},
   });
-  const peer = {
+  test.onTestFinished(() => hub.close());
+  const stream = (capable = true) => ({
     connection: RunnerAuxiliaryStreamIdSchema.parse("rax_" + randomUUID()),
     build: "1",
-    capable: true,
-  };
+    capable,
+  });
+  let peer: ReturnType<typeof stream> | undefined = stream();
   vi.spyOn(hub, "builtinPeer").mockImplementation(() => peer);
   const sent: string[] = [];
-  let code: string | undefined;
+  const phone: { refusal?: string; quits?: true; tools: (typeof iphoneFeatureTools)[string] } = {
+    tools: iphoneFeatureTools[pluginId]!,
+  };
   const opens = vi.spyOn(hub, "openMcpSession").mockImplementation(async (input) => {
-    expect(input.launch.type).toBe("builtin");
+    expect(input.launch).toEqual({ type: "builtin", pluginId });
     expect(input.secrets).toEqual({});
     return {
       close: async () => {},
@@ -81,138 +59,111 @@ it("uses the device's tools across access edits, calls, reconnect and downgrade"
         const message = JSONRPCMessageSchema.parse(payload);
         if (!("method" in message) || !("id" in message)) return;
         sent.push(message.method);
+        if (message.method === "tools/call" && phone.quits) return input.onclose(null);
         const result =
           message.method === "initialize"
             ? {
                 protocolVersion: "2025-06-18",
                 capabilities: { tools: {} },
-                serverInfo: { name: pluginId, version: peer.build },
+                serverInfo: { name: pluginId, version: "1" },
               }
             : message.method === "tools/list"
               ? {
-                  tools: [
-                    {
-                      name: "from_device_" + peer.build,
-                      title: "From device",
-                      description: "Read",
-                      inputSchema: { type: "object" },
-                      outputSchema: {
-                        type: "object",
-                        properties: { success: { type: "boolean" } },
-                        required: ["success"],
-                      },
-                      annotations: { readOnlyHint: true },
-                    },
-                  ],
+                  tools: phone.tools.map(({ readOnly, ...tool }) => ({
+                    ...tool,
+                    annotations: { readOnlyHint: readOnly },
+                  })),
                 }
               : {
                   content: [{ type: "text", text: "answer" }],
-                  isError: !!code,
-                  structuredContent: code
-                    ? { error: { code, message: "Allow Calendar.", remedy: "calendars" } }
-                    : { success: true },
+                  isError: !!phone.refusal,
+                  structuredContent: phone.refusal
+                    ? { error: { code: phone.refusal, message: "Allow Calendar." } }
+                    : { calendars: [] },
                 };
         input.onmessage({ id: message.id, jsonrpc: "2.0", result });
       },
     };
   });
-  const store = new IntegrationPlatformStore(db);
-  const builtins = new BuiltinMcp(db, hub);
   const service = new DeviceService({
-    builtins,
+    database: db,
+    builtins: new BuiltinMcp(hub),
     computerApps: hub,
-    store,
     definitions: deviceDefinitions,
     servers: { endRun: () => {} },
     onConnectionsChanged: () => {},
-    listConnections: async () => [],
     isRunnerConnected: () => true,
   });
-  const list = store.listCallableTools.bind(store);
-  vi.spyOn(store, "listCallableTools").mockImplementation(() =>
-    list({ kind: "person", ownerUserId: userId }),
-  );
-  const calendar = async () =>
-    (await list({ kind: "person", ownerUserId: userId })).filter(
-      (t) => t.installation.name === pluginId,
-    );
-  expect(await calendar()).toEqual([]);
+  test.onTestFinished(() => service.close());
+  // Whose call it is, and what its grant lends, is iphone-apps.integration.test.ts.
+  vi.spyOn(service, "requesterGrant").mockResolvedValue(null);
   const caller = { run: null, agentBindingId: "test", authorize: vi.fn(async () => {}) };
-  await builtins.refresh(runnerId);
-  expect((await calendar()).map((t) => t.tool.name)).toEqual(["from_device_1"]);
-  const previous = (await calendar())[0]!;
-  await edit("ask");
-  expect(await calendar()).toEqual([]);
-  expect(
-    (await accessView(db, userId)).plugins.find((p) => p.pluginId === pluginId)?.tools,
-  ).toEqual([{ name: "from_device_1", title: "From device", readOnly: true }]);
-  await edit("allow");
-  const tool = (await calendar())[0]!;
-  expect(tool.grant.connectionId).toBe(previous.grant.connectionId);
-  const count = opens.mock.calls.length;
-  expect(await service.callTool(tool, {}, caller)).toMatchObject({
-    structuredContent: { success: true },
-  });
-  code = "permission-required";
-  expect(await service.callTool(tool, {}, caller)).toMatchObject({
+  const call = (name = "list_calendars", args = {}, as = caller) =>
+    service.callFeature(userId, deviceThingId(deviceId, "calendar"), name, args, as);
+  const calls = () => sent.filter((method) => method === "tools/call").length;
+
+  // Listing it opens nothing; the calls that arrive together share the one session they open.
+  expect(await service.features(userId, null, false)).toHaveLength(5);
+  expect(opens).not.toHaveBeenCalled();
+  expect(await Promise.all([call(), call()])).toMatchObject([
+    { structuredContent: { calendars: [] } },
+    { structuredContent: { calendars: [] } },
+  ]);
+  expect(opens).toHaveBeenCalledTimes(1);
+
+  phone.refusal = "permission-required";
+  expect(await call()).toMatchObject({
     isError: true,
-    content: [{ text: "Allow Calendar on Hosting computer." }],
+    content: [{ text: "Allow Calendar on Test iPhone." }],
   });
-  code = "invalid-arguments";
-  expect(await service.callTool(tool, {}, caller)).toMatchObject({
+  phone.refusal = "invalid-arguments";
+  expect(await call()).toMatchObject({
     isError: true,
     content: [{ text: "Allow Calendar." }],
+    structuredContent: { error: { code: "invalid-arguments" } },
   });
-  expect(caller.authorize).toHaveBeenCalledTimes(3);
-  await expect(
-    service.callTool(
-      tool,
-      {},
-      {
-        ...caller,
-        authorize: async () => {
-          throw new Error("revoked");
-        },
-      },
-    ),
-  ).rejects.toThrow("revoked");
-  expect(sent.filter((m) => m === "tools/call")).toHaveLength(3);
-  expect(opens).toHaveBeenCalledTimes(count);
-  // Turning a device's access off ends its sessions. Every call made once it is on again is
-  // answered, the ones that arrive while the plugin's session is still opening too.
-  code = undefined;
-  for (const [{ launch, onclose }] of opens.mock.calls.slice())
-    if (launch.type === "builtin" && launch.pluginId === pluginId) onclose(null);
-  const together = await Promise.all([
-    service.callTool(tool, {}, caller),
-    service.callTool(tool, {}, caller),
-  ]);
-  expect(together).toMatchObject([
-    { structuredContent: { success: true } },
-    { structuredContent: { success: true } },
-  ]);
-  expect(opens).toHaveBeenCalledTimes(count + 1);
-  peer.build = "2";
-  peer.connection = RunnerAuxiliaryStreamIdSchema.parse("rax_" + randomUUID());
-  await builtins.refresh(runnerId);
-  expect((await calendar()).map((t) => t.tool.name)).toEqual(["from_device_2"]);
-  expect(sent.filter((m) => m === "tools/list")).toHaveLength(count * 2 + 1);
-  peer.capable = false;
-  await db
-    .updateTable("runners")
-    .set({ capabilities: sql`'[]'::jsonb` })
-    .where("id", "=", runnerId)
-    .execute();
-  await builtins.refresh(runnerId);
-  expect(opens).toHaveBeenCalledTimes(count * 2 + 1);
-  expect(await calendar()).toEqual([]);
-  await expect(service.callTool(tool, {}, caller)).rejects.toThrow("Update Opensteer on this Mac");
-  expect(
-    await db
-      .selectFrom("integrationTools")
-      .select("id")
-      .where("connectionId", "=", tool.grant.connectionId!)
-      .execute(),
-  ).toEqual([]);
-  hub.close();
+  delete phone.refusal;
+  expect(caller.authorize).toHaveBeenCalledTimes(4);
+
+  // Nothing is sent for a caller whose authority ended, or once the person refuses the feature.
+  const before = calls();
+  const ended = {
+    ...caller,
+    authorize: vi.fn(async () => {
+      throw new Error("revoked");
+    }),
+  };
+  await expect(call("list_calendars", {}, ended)).rejects.toThrow("revoked");
+  await choose("refuse");
+  await expect(call()).rejects.toMatchObject({ code: "forbidden" });
+  await choose("allow");
+  expect(calls()).toBe(before);
+
+  // The phone's app closes with a write under way: unknown, and never sent again. A read is safe
+  // to repeat, and says so.
+  phone.quits = true;
+  await expect(call("create_event", dentist)).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+  expect(calls()).toBe(before + 1);
+  expect(await call()).toMatchObject({
+    isError: true,
+    content: [{ text: "Test iPhone did not answer. Try again." }],
+  });
+  delete phone.quits;
+  const opened = opens.mock.calls.length;
+  expect(await call()).toMatchObject({ structuredContent: { calendars: [] } });
+  expect(opens).toHaveBeenCalledTimes(opened + 1);
+
+  // A build without a tool, or with none of this at all, needs an update; a closed app, opening.
+  phone.tools = [];
+  peer = stream();
+  const update = [{ text: expect.stringContaining("Update Opensteer on Test iPhone") }];
+  expect(await call()).toMatchObject({ isError: true, content: update });
+  peer = stream(false);
+  expect(await call()).toMatchObject({ isError: true, content: update });
+  peer = undefined;
+  await expect(call()).rejects.toMatchObject({
+    blocked: {
+      message: "Test iPhone is not reachable. It works while Opensteer is open on it.",
+    },
+  });
 });

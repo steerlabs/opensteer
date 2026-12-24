@@ -52,7 +52,6 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
       runId: p.runId,
       ownerId: p.userId,
       callerKey: p.runId,
-      source: { origin: "files" },
     };
     const server = {
       kind: "start",
@@ -113,6 +112,7 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
     expect(html.retiredServer).toMatchObject({ generation: stopped.generation });
     expect(await servers.get(p.userId, pluginId)).toMatchObject({
       retired: true,
+      suspended: true,
       desiredState: "stopped",
     });
     const page = () =>

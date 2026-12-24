@@ -67,7 +67,7 @@ export const computerGuestLibrary = String.raw`
   class Phone {
     constructor(entry) {
       Object.defineProperty(this,"tabId",{value:entry.tabId,enumerable:true});
-      this.id=entry.connectionId ?? entry.id;
+      this.id=entry.thingId ?? entry.id;
       this.name=entry.name;
       this.computerId=entry.computerId;
       this.#updateFacts(entry);
@@ -118,10 +118,10 @@ export const computerGuestLibrary = String.raw`
     const result = await call("tab",tabId);
     if (result.kind === "phone") return new Phone(result);
     const info = result.window;
-    const key = result.connectionId + ":" + info.ref;
+    const key = result.thingId + ":" + info.ref;
     let state = windowStates.get(key);
     if (!state) {state={snapshot:null,ref:info.ref};windowStates.set(key,state);}
-    return new Window(result.connectionId,info,state,result.tabId);
+    return new Window(result.thingId,info,state,result.tabId);
   };
   if (globalThis.__computerConnection) {
     delete globalThis.__computerConnection;

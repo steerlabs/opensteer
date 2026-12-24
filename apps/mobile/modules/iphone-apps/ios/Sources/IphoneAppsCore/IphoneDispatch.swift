@@ -7,7 +7,7 @@ public enum IphoneDispatchFailure: Error, Equatable, Sendable {
   case helper(HelperError)
 }
 
-/// The production path of every built-in plugin's tool call, which the MCP sessions drive.
+/// The production path of every feature's tool call, which the MCP sessions drive.
 /// iOS supplies the real EventKit/Contacts actors; the non-simulator journey
 /// supplies explicitly fake OS actors.
 public final class IphoneDispatch: @unchecked Sendable {
@@ -50,8 +50,8 @@ public final class IphoneDispatch: @unchecked Sendable {
     self.onWorkChange = onWorkChange
   }
 
-  public func serves(_ definitionId: String) -> Bool {
-    PluginRules.apps.contains(definitionId) && providers[definitionId] != nil
+  public func serves(_ feature: String) -> Bool {
+    PhoneFeatures.all.contains(feature) && providers[feature] != nil
   }
 
   /// Registers a live MCP session token so admission and write-start can atomically
@@ -231,7 +231,7 @@ public final class IphoneDispatch: @unchecked Sendable {
     if requests[callId]?.ticket == ticket { requests.removeValue(forKey: callId) }
   }
 
-  /// Runs one built-in plugin tool call through the admission, permission, effect,
+  /// Runs one feature's tool call through the admission, permission, effect,
   /// concurrency, work-budget and write-fence gates.
   public func execute(
     callId: String,
@@ -240,7 +240,7 @@ public final class IphoneDispatch: @unchecked Sendable {
     fence: AuxiliaryFence,
     receivedAt: UInt64,
     timeoutMs: Int,
-    definitionId: String,
+    feature: String,
     operation: String,
     effect: DataEffect,
     arguments: [String: JSONValue],
@@ -263,24 +263,19 @@ public final class IphoneDispatch: @unchecked Sendable {
     onWorkChange?()
     defer { forget(callId, ticket: ticket); onWorkChange?() }
 
-    if let refusal = PluginRules.validate(definitionId: definitionId, operation: operation,
+    if let refusal = PhoneFeatures.validate(feature: feature, operation: operation,
       effect: effect, permission: permission) {
       guard gate.complete(ticket) else { return .failure(.dropped) }
       switch refusal {
       case .unsupported:
         return .failure(.helper(HelperError(.unsupported, "This operation is not supported.")))
-      case .permissionRequired:
-        let status = PluginRules.permissionStatus(permission, app: definitionId)
-        return .failure(.helper(HelperError(
-          .permissionRequired,
-          status.detail ?? "Allow this app in iPhone Settings.",
-          remedy: status.remedy
-        )))
+      case .permissionRequired(let sentence):
+        return .failure(.helper(HelperError(.permissionRequired, sentence)))
       }
     }
-    guard let provider = providers[definitionId] else {
+    guard let provider = providers[feature] else {
       guard gate.complete(ticket) else { return .failure(.dropped) }
-      return .failure(.helper(HelperError(.unsupported, "This iPhone does not serve that app.")))
+      return .failure(.helper(HelperError(.unsupported, "This iPhone does not serve that.")))
     }
     let budget = WorkBudget(requestEnd: Date().addingTimeInterval(Double(max(0, remainingMs - 1_000)) / 1_000),
       writeStart: { [self] in
@@ -299,7 +294,7 @@ public final class IphoneDispatch: @unchecked Sendable {
       let value = try await task.value
       guard gate.complete(ticket) else { return .failure(.dropped) }
       return .success(value)
-    } catch let error as IphoneArgumentsError {
+    } catch let error as PluginArgumentsError {
       guard gate.complete(ticket) else { return .failure(.dropped) }
       return .failure(.invalidArguments(error.message))
     } catch let error as HelperError {
@@ -307,7 +302,7 @@ public final class IphoneDispatch: @unchecked Sendable {
       return .failure(.helper(error))
     } catch {
       guard gate.complete(ticket) else { return .failure(.dropped) }
-      let mapped = PluginRules.providerError(effect: effect)
+      let mapped = PhoneFeatures.providerError(effect: effect)
       let code: HelperErrorCode = mapped.code == .outcomeUnknown ? .outcomeUnknown : .failed
       return .failure(.helper(HelperError(code, mapped.message)))
     }

@@ -3,6 +3,7 @@ import {
   opensteer_plugin_resource_update,
 } from "@opensteer/agent-tools/plugin-resources";
 import {
+  BlockedCallSchema,
   BlockedSchema,
   AccessDecisionSchema,
   ToolScopeSchema,
@@ -105,26 +106,6 @@ export const RawResponseSchema = z.strictObject({
   body: z.string(),
   stream: z.string().optional(),
 });
-export const CatalogEntrySchema = z.object({
-  id,
-  package: id,
-  name: id,
-  description: z.string(),
-  category: z.string().optional(),
-  icons: z.array(object),
-  auth: z.array(object),
-});
-export const CatalogPageInputSchema = z.strictObject({
-  search: z.string().optional(),
-  cursor: z.string().optional(),
-  limit: z.number().int().min(1).max(100).optional(),
-});
-export const CatalogPageSchema = z.strictObject({
-  items: z.array(CatalogEntrySchema),
-  cursor: z.string().nullable(),
-  /** `unavailable`: the feed could not be read, and the page is empty. */
-  feed: z.object({ status: z.enum(["listed", "unavailable", "off"]) }),
-});
 export const PluginSummarySchema = z.object({
   id,
   name: id,
@@ -181,16 +162,6 @@ export const EngineAccountMetadataSchema = z.object({
 });
 export type EngineAccountMetadata = z.infer<typeof EngineAccountMetadataSchema>;
 export const VersionSchema = z.object({ id }).catchall(JsonSchema);
-const toolIndex = z
-  .object({
-    version: id,
-    items: z.array(
-      z
-        .object({ name: id, description: z.string().optional(), readOnly: z.boolean().optional() })
-        .catchall(JsonSchema),
-    ),
-  })
-  .catchall(JsonSchema);
 const interaction = z
   .object({
     status: z.enum(["approval-required", "input-required"]),
@@ -335,11 +306,15 @@ export const operations = {
     input: z.strictObject({}),
     output: z.strictObject({ pid: z.number().int(), rss: z.number(), startupMs: z.number() }),
   },
-  catalogList: { input: CatalogPageInputSchema, output: CatalogPageSchema },
-  catalogDetail: { input: z.strictObject({ id }), output: CatalogEntrySchema },
-  /** Images for refs the owner's plugins and the catalog list; a ref with none is left out. */
+  /**
+   * Images for refs the owner's plugins declare, and for the catalog's, whose addresses the Host
+   * gives by ref; a ref with none is left out.
+   */
   icons: {
-    input: z.strictObject({ refs: z.array(id).min(1).max(pluginIconsMaxRefs) }),
+    input: z.strictObject({
+      refs: z.array(id).min(1).max(pluginIconsMaxRefs),
+      catalog: z.record(id, id).optional(),
+    }),
     output: z.strictObject({
       icons: z.array(z.strictObject({ ref: id, image: z.string() })).max(pluginIconsMaxRefs),
     }),
@@ -367,25 +342,18 @@ export const operations = {
     input: plugin,
     output: z.strictObject({
       plugin: PluginSchema,
-      tools: toolIndex.nullable(),
       skills: EngineSkillCatalogSchema.nullable(),
       ...EngineAccountMetadataSchema.shape,
-      versions: z.array(VersionSchema),
       schedules: z.array(EngineScheduleSchema),
       webhooks: z.array(EngineWebhookSchema),
       workflows: z.array(EngineWorkflowSchema).nullable(),
       hasPage: z.boolean(),
       importWarnings: z.array(z.string().min(1).max(1_000)).optional(),
-      toolCount: z.number().int(),
       skillCount: z.number().int(),
-      versionCount: z.number().int(),
     }),
   },
-  detailSection: {
-    input: plugin.extend({
-      section: z.enum(["tools", "skills", "versions"]),
-      cursor: id.optional(),
-    }),
+  skillsPage: {
+    input: plugin.extend({ cursor: id.optional() }),
     output: z.object({ items: z.array(object), cursor: z.string().nullable() }),
   },
   install: {
@@ -394,12 +362,10 @@ export const operations = {
         kind: z.literal("files"),
         files,
         name: id.optional(),
-        key: id.optional(),
-        publication: SandboxPublicationSchema,
-      }),
-      z.strictObject({
-        kind: z.literal("catalog"),
-        id,
+        /** Reviewed upstream; without it, code an agent or the person gave. */
+        author: z.literal("catalog").optional(),
+        /** Refuse (`pluginAccountsChanged`) a version an account linked now would not fit. */
+        keepsAccounts: z.literal(true).optional(),
         key: id.optional(),
         publication: SandboxPublicationSchema,
       }),
@@ -416,7 +382,7 @@ export const operations = {
         status: z.literal("installed"),
         plugin: PluginSchema,
         version: VersionSchema,
-        origin: z.enum(["files", "catalog", "mcp", "openapi", "graphql"]),
+        origin: z.enum(["files", "mcp", "openapi", "graphql"]),
         warnings: z.array(z.string().min(1).max(1_000)).optional(),
       }),
       z.strictObject({ status: z.literal("build-error"), error: object }),
@@ -430,11 +396,11 @@ export const operations = {
       plugin: id,
       version: id,
       expectedVersion: z.number().int().positive(),
+      /** Who asked for it, whom the engine's commit admits again in its own transaction. */
+      publisher: z.custom<PluginPublisherStanding>(isRecord),
     }),
     output: JsonSchema,
   },
-  /** Lists the plugin's tools for the accounts agents may use now. */
-  prepareTools: { input: plugin, output: z.null() },
   remove: { input: plugin, output: JsonSchema },
   accounts: { input: z.strictObject({}), output: z.array(AccountSchema) },
   createApiKeyAccount: {
@@ -527,6 +493,11 @@ export const operations = {
     }),
     output: AccountSchema,
   },
+  /** Has a plugin's tools listed for each of these sets of its accounts; whether each is there. */
+  prepareTools: {
+    input: z.strictObject({ plugin: id, accounts: z.array(z.array(id)) }),
+    output: z.array(z.boolean()),
+  },
   cancelOAuth: { input: z.strictObject({ connection: id }), output: JsonSchema },
   oauthStatus: { input: z.strictObject({ connection: id }), output: object },
   saveOAuthApp: {
@@ -594,7 +565,7 @@ export const operations = {
           version: id,
           readOnly: z.boolean(),
           /** There, but kept from running now: what keeps it, in the Home's words. */
-          blocked: BlockedSchema.optional(),
+          blocked: BlockedCallSchema.optional(),
         })
         .nullable(),
     ),
@@ -690,6 +661,8 @@ export const AuthorizationSchema = z.strictObject({
   operation: id,
   plugin: id.optional(),
   tool: id.optional(),
+  /** `refusedTool`: a path no tool answered at, which one of the person's settings may refuse. */
+  path: id.optional(),
   execution: id.optional(),
   write: z.boolean().optional(),
   version: id.optional(),
@@ -702,9 +675,30 @@ export const AuthorizationResultSchema = z.strictObject({
   rules: z
     .record(z.string(), z.object({ decision: AccessDecisionSchema, tools: ToolScopeSchema }))
     .optional(),
+  /** The tools the person allows of a plugin on one computer, beside the plugin's own scope. */
+  installedTools: z.record(z.string(), ToolScopeSchema).optional(),
   givenTools: z.record(z.string(), z.array(id)).optional(),
   askAccounts: z.record(z.string(), PluginAccountAccessSchema).optional(),
+  /**
+   * The accounts a plugin's tools are listed for, where one of them asks first. Such a listing is
+   * read as the Home prepared it: to make one runs the plugin with that account.
+   */
+  listedAccounts: z.record(z.string(), PluginAccountAccessSchema).optional(),
   allowed: z.boolean(),
+  /** The person's own setting that refuses this call; never a limit of the agent's grant. */
+  refusal: BlockedCallSchema.optional(),
+  /** What the `path` of `refusedTool` names, where the person's setting refuses it. */
+  refused: z
+    .strictObject({
+      plugin: id,
+      /** Absent when the path names the whole plugin. */
+      tool: id.optional(),
+      name: id,
+      version: id,
+      readOnly: z.boolean(),
+      blocked: BlockedCallSchema,
+    })
+    .optional(),
   /** Advice for a call that already asked for access while resolving a tool. */
   accessNext: z.string().optional(),
   reason: z
@@ -718,9 +712,13 @@ export const AuthorizationResultSchema = z.strictObject({
   grants: z.record(z.string(), z.enum(["all", "read-only", "off"])).optional(),
   /** For a connection's selected grant: the only apps it may learn exist. */
   visible: z.array(z.string()).optional(),
+  /** A connection's grant of chosen things, not of everything. */
+  selected: z.literal(true).optional(),
   /** Apps a connection's grant holds for reading only: their writes read as absent. */
   readOnlyGrant: z.array(z.string()).optional(),
   pinnedVersion: id.optional(),
+  /** The version of the local tool that a connected agent's work was admitted with. */
+  pinnedTool: id.optional(),
   serverComponent: z.strictObject({ id, deployment: id }).optional(),
   connected: z.literal(true).optional(),
 });
@@ -737,11 +735,18 @@ export const HostProviderSchema = z.strictObject({
   name: id,
   slug: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u),
   version: id,
+  /** Of a server: its installation and computer, which its name does not tell. No agent reads it. */
+  place: id.optional(),
   componentOf: id.optional(),
   /** Always listed, whatever keeps an agent from calling them now. */
   tools: z.array(HostToolSchema),
   /** Why none of its tools can be called now, said once for all of them. */
   blocked: BlockedSchema.optional(),
+  /**
+   * What the person still has to turn on for it in macOS, as its app last said or never said. Said
+   * in the plugin list and never held against a call: that goes to the app, which knows.
+   */
+  needs: BlockedSchema.optional(),
   /** Why one tool cannot be called now, where the rest can. */
   toolBlockers: z.record(z.string(), BlockedSchema).optional(),
 });
@@ -841,7 +846,7 @@ export const LocalMcpResultSchema = z.object({
 export const HostToolResultSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("value"), value: JsonSchema }),
   z.strictObject({ kind: z.literal("mcp"), result: LocalMcpResultSchema }),
-  z.strictObject({ kind: z.literal("blocked"), blocked: BlockedSchema }),
+  z.strictObject({ kind: z.literal("blocked"), blocked: BlockedCallSchema }),
 ]);
 export type HostToolResult = z.infer<typeof HostToolResultSchema>;
 
@@ -906,6 +911,8 @@ export const callbackOperations = {
       execution: id,
       plugin: id,
       tool: id,
+      /** What the tool was as this call was allowed (`localToolVersion`). */
+      version: id,
       input: JsonSchema,
     }),
     output: HostToolResultSchema,
@@ -933,6 +940,8 @@ export const callbackOperations = {
   },
   /** `ctx.opensteer.changed()`: the plugin's data changed. Needs no connection. */
   changed: { input: z.strictObject({ plugin: id }), output: z.null() },
+  /** A plugin replaced what it had cached, so its listings from before `at` are gone. */
+  toolsDropped: { input: z.strictObject({ plugin: id, at: z.number() }), output: z.null() },
 } as const;
 export type PluginCallback = keyof typeof callbackOperations;
 export const EngineErrorSchema = z.strictObject({
@@ -961,6 +970,36 @@ export class PluginServiceError extends Error {
     this.tag = tag;
   }
 }
+/**
+ * A failure of the Home's own in words for an agent. Only a sentence written for one is passed on:
+ * of anything else, such as a fault of ours, it learns that the work did not complete.
+ */
+export function pluginFailure(error: Error, read: boolean) {
+  const { code, message, tag } =
+    error instanceof PluginServiceError ? error : new PluginServiceError("engine", "");
+  if (code === "forbidden")
+    return {
+      code: "access_denied",
+      message: "Plugin operation is unavailable to this caller.",
+      next: "The person controls plugin access.",
+    };
+  return {
+    code: code === "interrupted" ? "outcome_unknown" : "plugin_unavailable",
+    message:
+      code === "interrupted"
+        ? tag === "engine-killed"
+          ? "The plugin engine was killed before it replied."
+          : "Plugin engine stopped; the program was interrupted."
+        : ["invalid", "consent-changed", "unavailable"].includes(code)
+          ? message
+          : "Plugin operation could not complete.",
+    next: read
+      ? "No result was returned. You can retry this read."
+      : "Earlier calls may have taken effect. Check current state before repeating a change.",
+  };
+}
+/** The tag of a refused install: an account the plugin has would need linking again. */
+export const pluginAccountsChanged = "PluginAccountsChanged";
 export class PluginExecutionRefused extends PluginServiceError {}
 export const EngineInitSchema = z.strictObject({
   databaseUrl: id,
@@ -978,7 +1017,6 @@ export const EngineInitSchema = z.strictObject({
       machineId: id.optional(),
     })
     .optional(),
-  catalogUrl: z.string().url().optional(),
   npmRegistry: z.string().url().optional(),
   selfOrigin: z.strictObject({ origin: id, address: id }).optional(),
   limits: z.strictObject({

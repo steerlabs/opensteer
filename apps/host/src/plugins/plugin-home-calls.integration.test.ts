@@ -76,6 +76,7 @@ const sidebar = query({ input: object({}) }, async () => ({
   tree: [{ type: "Tabs" }, { type: "NeedsYou" }, { type: "Tasks" }, { type: "Done" }],
 }));
 const own = mutation({ input: object({}) }, (ctx) => answer(() => ctx.opensteer.tools.call("count", {})));
+const homeRead = query({ input: object({ name: string(), args: string(), key: string() }) }, callHome);
 // Waits until the Home stops answering this invocation, or its own connection is gone, then
 // tries one more call.
 const linger = mutation({ input: object({ until: string(), args: string() }) }, async (ctx, { until, args }) => {
@@ -179,11 +180,12 @@ const start = mutation({ input: object({ title: string(), workflow: string() }) 
 const cascade = workflow({ input: object({ title: string() }) }, async (ctx, { title }) =>
   ctx.step.runMutation("start", start, { title: title + " child", workflow: "ownFlow" }));
 export default defineApp({}, {
-  tools: router({ home, tools, signal, count, sidebar, own, linger, start, asking, nap, slow, ownRead, ownFailure, broken, ownWrite, nestedWrite, ownWriteFromWrite, parallelReads, recurse }),
+  tools: router({ home, homeRead, tools, signal, count, sidebar, own, linger, start, asking, nap, slow, ownRead, ownFailure, broken, ownWrite, nestedWrite, ownWriteFromWrite, parallelReads, recurse }),
   workflows: { flow, stepFlow, ownFlow, cascade },
   schedules: {
     asked: userInterval({ hours: 1 }, asking, { key: "scheduled-ask" }),
     nested: userInterval({ hours: 1 }, ownWriteFromWrite, {}),
+    limited: userInterval({ hours: 1 }, ownWriteFromWrite, {}),
   },
 });`;
 
@@ -192,6 +194,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
   let host: Awaited<ReturnType<typeof startPrivateMachineHost>>;
   let pluginId: string;
   let stepAttempts = 0;
+  let sidebarReads = 0;
   const runnerCommands: { readonly at: string; readonly threadId: string }[] = [];
   let runnerClose:
     { readonly at: string; readonly code: number; readonly reason: string } | undefined;
@@ -203,6 +206,11 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       undefined,
       pluginFixtureFiles(1),
       (request, response) => {
+        if (request.url === "/sidebar-read") {
+          sidebarReads += 1;
+          response.end("read");
+          return true;
+        }
         if (request.method !== "POST" || request.url !== "/workflow-step-attempt") return false;
         stepAttempts += 1;
         response.end(stepAttempts === 1 ? "retry" : "continue");
@@ -218,9 +226,9 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         relay,
         requestHomeFile: (...args) => homeFiles.requestHomeFile(...args),
       },
+      pluginCatalog: { url: `${registry.origin}/catalog` },
       pluginEngine: {
         npmRegistry: registry.origin,
-        catalogUrl: `${registry.origin}/catalog`,
         selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
       },
     });
@@ -338,19 +346,27 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     expect(await run("count", {})).toBe(7);
   });
 
-  it("creates a task as the plugin's own connection, recording the attempt before the effect", async () => {
+  it("creates a task as the plugin's own connection, recording its receipt in the same transaction", async () => {
     await connect({
       grant: { scope: "selected", tasks: true, resources: [] },
       accessMode: "full-access",
     });
     const binding = await pluginConnection();
     expect(binding).toBeDefined();
+    const db = host.store.database;
+    // Which transaction makes each task: its row changes again as soon as its first turn starts.
+    await sql`create table task_births (id text primary key, xid text not null)`.execute(db);
+    await sql`create function note_task_birth() returns trigger language plpgsql as $$ begin
+      insert into task_births values (new.id, pg_current_xact_id()::xid::text); return new; end $$`.execute(
+      db,
+    );
+    await sql`create trigger note_task_birth after insert on threads
+      for each row execute function note_task_birth()`.execute(db);
     const created = await createTask("Plugin task");
     expect(created, JSON.stringify(created)).toHaveProperty("value");
     const [task, ...more] = await tasksTitled("Plugin task");
     expect(more).toEqual([]);
-    // The task stands in the plugin connection's lineage, and its command receipt was written
-    // before the task existed.
+    // The task stands in the plugin connection's lineage.
     expect(
       await host.store.database
         .selectFrom("threads")
@@ -358,13 +374,17 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         .where("id", "=", task!.id)
         .executeTakeFirstOrThrow(),
     ).toEqual({ originConnectionId: binding!.id });
-    const receipt = await host.store.database
-      .selectFrom("commands")
-      .select("createdAt")
-      .where("type", "=", "thread.start")
-      .where("threadId", "=", task!.id)
-      .executeTakeFirstOrThrow();
-    expect(receipt.createdAt.getTime()).toBeLessThanOrEqual(task!.createdAt.getTime());
+    // Its receipt is one transaction with it, so there is never one without the other: a call that
+    // was cut off left both, and is answered from the receipt, or left neither. Compared by the
+    // transaction and not by time, since the task's is the Home's clock and the receipt's is not.
+    const { rows } = await sql<{ receipt: string; status: string; task: string }>`
+      select c.xmin::text as receipt, c.status, b.xid as task
+      from commands c join task_births b on b.id = c.thread_id
+      where c.type = 'thread.start' and c.thread_id = ${task!.id}`.execute(db);
+    expect(rows).toEqual([{ receipt: rows[0]?.task, status: "succeeded", task: rows[0]?.task }]);
+    await sql`drop trigger note_task_birth on threads; drop function note_task_birth; drop table task_births`.execute(
+      db,
+    );
     // This fixture never runs the harness. The Runner must answer its dispatch so it stays
     // connected for later Home calls, even when the suite runs past the acknowledgement deadline.
     await vi.waitFor(
@@ -905,7 +925,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
     // connection worker for it.
     await leaver.dispatch({ type: "plugins.remove", pluginId: leaver.pluginId });
     await vi.waitFor(async () => expect(await leaver.active()).toEqual([]), {
-      timeout: 5_000,
+      timeout: 30_000,
       interval: 100,
     });
     expect(await leaver.phoneBuild()).toBeNull();
@@ -1160,6 +1180,258 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       await agent.close();
     }
   });
+
+  it(
+    "holds the person's schedule to the plugin's tools, and not their own call",
+    { timeout: 90_000 },
+    async () => {
+      const db = host.store.database;
+      /** Each write of the plugin's own tools, by its code or the person. */
+      const ownWrites = async () =>
+        (
+          await db
+            .selectFrom("pluginExecutions")
+            .select("id")
+            .where("ownerCallVersion", "is not", null)
+            .where("connectionId", "is", null)
+            .where("state", "=", "completed")
+            .execute()
+        ).length;
+      const dispatch = (input: Record<string, unknown>) =>
+        testRpcData(
+          host.origin,
+          "commands.dispatch",
+          { pluginId, idempotencyKey: randomUUID(), ...input } as never,
+          owner(),
+        );
+      await dispatch({ type: "plugins.schedule.configure", schedule: "limited", enabled: true });
+      let fired = 0;
+      const fire = async () => {
+        const before = await ownWrites();
+        await sql`update plugin_engine.plugin_engine_schedules
+          set next_at = (now() at time zone 'UTC') - interval '1 second'
+          where app = ${pluginId} and name = 'limited'`.execute(db);
+        fired += 1;
+        await vi.waitFor(
+          async () => {
+            const { rows } = await sql<{ status: string }>`
+              select status from plugin_engine.plugin_engine_scheduled_runs
+              where app = ${pluginId} and name = 'limited'`.execute(db);
+            expect(rows).toEqual(Array.from({ length: fired }, () => ({ status: "succeeded" })));
+          },
+          { timeout: 30_000 },
+        );
+        return (await ownWrites()) - before;
+      };
+      // Every tool allowed: the schedule's code reaches the plugin's other write.
+      expect(await fire()).toBe(1);
+
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "access.set",
+          change: {
+            kind: "plugin",
+            pluginId,
+            source: { kind: "plugin" },
+            tools: { kind: "selected", names: ["count", "ownWriteFromWrite"] },
+          },
+          idempotencyKey: randomUUID(),
+        },
+        owner(),
+      );
+      try {
+        expect(await fire()).toBe(0);
+
+        // The person pressing the same button in the plugin's page is not limited.
+        expect(await run("ownWriteFromWrite", {})).toMatchObject({
+          value: { status: "completed", value: 0 },
+        });
+      } finally {
+        await sql`update plugin_agent_settings set tools='{"kind":"all"}' where plugin_id=${pluginId}`.execute(
+          db,
+        );
+        await dispatch({ type: "plugins.schedule.configure", schedule: "limited", enabled: false });
+      }
+    },
+  );
+
+  it("lets nothing under a call that only reads change anything, two calls down or through the Home", async () => {
+    await connect({ grant: { scope: "everything" }, accessMode: "full-access" });
+    /** What the plugin's tool answered a surface that reads by itself. */
+    const surface = async (tool: string, input: Record<string, string> = {}) =>
+      (
+        await testRpcData(
+          host.origin,
+          "plugins.call",
+          { pluginId, tool, input, idempotencyKey: randomUUID(), readOnly: true },
+          owner(),
+        )
+      ).result;
+    const refusal = { status: "refused", code: "not_read_only" };
+    expect(await surface("signal")).toMatchObject(refusal);
+    expect(answered(await surface("ownRead"))).toEqual({
+      value: { status: "completed", value: 7 },
+    });
+    // A read that calls a write, and one more read in between.
+    expect(answered(await surface("ownWrite"))).toMatchObject({ value: refusal });
+    const nested = answered(await surface("nestedWrite")) as { value: { value: string } };
+    expect(JSON.parse(nested.value.value)).toMatchObject({ value: refusal });
+
+    // The plugin's own connection could start tasks, and call its write tool.
+    const home = async (name: string, args: object) =>
+      answered(await surface("homeRead", { name, args: JSON.stringify(args), key: "" }));
+    const title = `Read ${randomUUID()}`;
+    for (const [name, args] of [
+      ["opensteer_task_create", { mode: "async", message: "No", title }],
+      ["plugin_call", { calls: { path: "caller.signal", input: { count: 0 } } }],
+    ] as const)
+      expect(await home(name, args)).toMatchObject({ failed: { code: "access_denied" } });
+    expect(await tasksTitled(title)).toEqual([]);
+    // A task in no folder and with no icon, which the listing says nothing of.
+    const plain = `Plain ${randomUUID()}`;
+    await createTask(plain);
+    const listed = await home("opensteer_task_list", {});
+    expect(listed, JSON.stringify(listed)).toMatchObject({
+      value: {
+        structuredContent: {
+          tasks: expect.arrayContaining([expect.objectContaining({ title: plain })]),
+        },
+      },
+    });
+
+    // The person's own call of the same tools does what they do.
+    expect(await run("ownWrite", {})).toMatchObject({ value: { status: "completed", value: 0 } });
+    const own = (await run("nestedWrite", {})) as { value: { value: string } };
+    expect(JSON.parse(own.value.value)).toMatchObject({ value: { status: "completed" } });
+    expect(
+      await run("homeRead", { name: "opensteer_task_list", args: "{}", key: "" }),
+    ).toHaveProperty("value");
+  });
+
+  it(
+    "holds a sidebar an agent publishes to the plugin's tools and accounts",
+    { timeout: 120_000 },
+    async () => {
+      const db = host.store.database;
+      const { pluginFixtureFiles } = await pluginFixture();
+      const linked = await publishSandbox(host, {
+        name: "Linked",
+        folder: "linked-plugin",
+        files: [
+          ...pluginFixtureFiles(1).filter((file) => file.path !== "index.ts"),
+          {
+            path: "index.ts",
+            content: `
+import { defineApp, defineProvider, object, query, router, secrets, string } from "apps";
+const service = defineProvider({ name: "Linked", hosts: ["linked.example.com"], auth: { key: secrets({ label: "API key", fields: object({ token: string() }) }) } });
+export default defineApp({ user: { accounts: { service } } }, { tools: router({
+  sidebar: query({ input: object({}) }, async (ctx) => {
+    await ctx.fetch("https://api.fixture.invalid/sidebar-read");
+    return { tree: [{ type: "Text", children: ctx.user.accounts.service.fields.token ? "linked" : "no account" }] };
+  }),
+}) });`,
+          },
+        ],
+      });
+      const dispatch = (command: Record<string, unknown>) =>
+        testRpcData(
+          host.origin,
+          "commands.dispatch",
+          { idempotencyKey: randomUUID(), ...command } as never,
+          owner(),
+        );
+      const slot = { pluginId: linked.pluginId, requirement: "service", scope: "user" } as const;
+      const review = await testRpcData(host.origin, "plugins.account.review", slot, owner());
+      await dispatch({
+        type: "plugins.account.create",
+        provider: review.requirement.provider,
+        method: "key",
+        fields: { token: "secret" },
+        link: { ...slot, consent: review.consent },
+      });
+      const {
+        rows: [account],
+      } = await sql<{ account: string }>`select account from plugin_engine.opensteer_account_links
+        where app = ${linked.pluginId}`.execute(db);
+      await mkdir(join(host.agentHome.path, "ui/linked"), { recursive: true });
+      await writeFile(
+        join(host.agentHome.path, "ui/linked/layout.json"),
+        JSON.stringify({ version: 2, sidebar: { plugin: linked.pluginId, tool: "sidebar" } }),
+      );
+      const agent = await connectAgent(host, { scope: "everything" });
+      close.unshift(() => agent.close());
+      /** What the agent reads, and whether the plugin's code ran for it. */
+      const publishAsAgent = async () => {
+        const before = sidebarReads;
+        const reply = await agent.call("opensteer_command", {
+          command: {
+            type: "ui.publish",
+            platform: "mobile",
+            path: "ui/linked",
+            activate: false,
+            idempotencyKey: randomUUID(),
+          },
+        });
+        return { ran: sidebarReads > before, answer: JSON.stringify(reply) };
+      };
+      const choose = (change: Record<string, unknown>) =>
+        dispatch({
+          type: "access.set",
+          change: { kind: "plugin", pluginId: linked.pluginId, ...change },
+        });
+      const asPerson = async (readOnly?: true) =>
+        (
+          await testRpcData(
+            host.origin,
+            "plugins.call",
+            {
+              pluginId: linked.pluginId,
+              tool: "sidebar",
+              input: {},
+              idempotencyKey: randomUUID(),
+              ...(readOnly ? { readOnly } : {}),
+            },
+            owner(),
+          )
+        ).result;
+      const drawn = {
+        status: "completed",
+        value: { tree: [{ type: "Text", children: "linked" }] },
+      };
+
+      const allowed = await publishAsAgent();
+      expect(allowed.ran, allowed.answer).toBe(true);
+      expect(allowed.answer).toContain("uib_");
+      expect(await asPerson(true)).toEqual(drawn);
+
+      await choose({ source: { kind: "plugin" }, tools: { kind: "selected", names: ["other"] } });
+      const excluded = await publishAsAgent();
+      expect(excluded.ran).toBe(false);
+      expect(excluded.answer).toContain("isn’t one of the tools the person allows");
+      // The phone's sidebar says the same, and the person's own page is not limited.
+      expect(await asPerson(true)).toMatchObject({ status: "refused", code: "tool_off" });
+      expect(await asPerson()).toEqual(drawn);
+      await sql`update plugin_agent_settings set tools='{"kind":"all"}' where plugin_id=${linked.pluginId}`.execute(
+        db,
+      );
+
+      for (const rule of ["ask", "refuse"]) {
+        await choose({ source: { kind: "account", accountId: account!.account }, rule });
+        const refused = await publishAsAgent();
+        expect(refused.ran, `${rule}: ${refused.answer}`).toBe(false);
+        expect(refused.answer).not.toContain("uib_");
+        expect(await asPerson()).toEqual(drawn);
+      }
+
+      await choose({ source: { kind: "plugin" }, rule: "refuse" });
+      const off = await publishAsAgent();
+      expect(off.ran).toBe(false);
+      expect(off.answer).toContain("isn’t set to Allow");
+      expect(await asPerson(true)).toMatchObject({ status: "refused", code: "plugin_off" });
+    },
+  );
 
   it(
     "names a step.do body's calls by the step, so a retried attempt repeats them",

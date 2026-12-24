@@ -1,0 +1,12 @@
+{
+  "name": "@opensteer-plugins/suggestions",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "apps": "*"
+  },
+  "pluginEngine": {
+    "title": "Suggestions",
+    "description": "Task suggestions and setup state for your Home, which agents keep through its tools."
+  }
+}

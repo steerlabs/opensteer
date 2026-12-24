@@ -7,7 +7,6 @@ export const devicePermissionKeys = [
   "accessibility",
   "screen-recording",
   "full-disk-access",
-  "messages",
   "automation",
   "calendars",
   "contacts",
@@ -24,6 +23,10 @@ export type DevicePermissionKey = z.infer<typeof DevicePermissionKeySchema>;
 
 export const DevicePermissionStateSchema = z.enum([
   "granted",
+  /** On for part of it, as iOS offers: the photos or contacts the person picked. */
+  "limited",
+  /** On for adding and never reading, as iOS offers for Calendar. */
+  "write-only",
   "requestable",
   "denied",
   "needs_restart",
@@ -36,7 +39,6 @@ export const DevicePermissionsMapSchema = z.object({
   accessibility: DevicePermissionStateSchema.optional(),
   "screen-recording": DevicePermissionStateSchema.optional(),
   "full-disk-access": DevicePermissionStateSchema.optional(),
-  messages: DevicePermissionStateSchema.optional(),
   automation: DevicePermissionStateSchema.optional(),
   calendars: DevicePermissionStateSchema.optional(),
   contacts: DevicePermissionStateSchema.optional(),
@@ -49,6 +51,33 @@ export const DevicePermissionsMapSchema = z.object({
 });
 export type DevicePermissionsMap = z.infer<typeof DevicePermissionsMapSchema>;
 
+/**
+ * What a plugin that is a Mac app can need of macOS, in the order a person is taken through it.
+ * Each app has its own: Full Disk Access for Opensteer Messages is a switch of its own, and never
+ * Opensteer's.
+ */
+export const macPluginPermissionKeys = [
+  "full-disk-access",
+  "contacts",
+  "calendars",
+  "reminders",
+  "automation",
+] as const satisfies readonly DevicePermissionKey[];
+export const MacPluginPermissionSchema = z.enum(macPluginPermissionKeys);
+export type MacPluginPermission = z.infer<typeof MacPluginPermissionSchema>;
+export const MacPluginPermissionsSchema = z.partialRecord(
+  MacPluginPermissionSchema,
+  DevicePermissionStateSchema,
+);
+export type MacPluginPermissions = z.infer<typeof MacPluginPermissionsSchema>;
+
+/** The plugin a permission is for, as macOS lists its app. */
+export const MacPluginAppSchema = z.object({
+  bundleId: z.string().min(1).max(255),
+  name: z.string().min(1).max(120),
+});
+export type MacPluginApp = z.infer<typeof MacPluginAppSchema>;
+
 export const DevicePowerStateSchema = z.enum(["awake", "asleep"]);
 export type DevicePowerState = z.infer<typeof DevicePowerStateSchema>;
 
@@ -59,6 +88,8 @@ export type DevicePowerState = z.infer<typeof DevicePowerStateSchema>;
  */
 export const DeviceFactsSchema = z.object({
   permissions: DevicePermissionsMapSchema.default({}),
+  /** What macOS allows each plugin that is a Mac app of its own, by its bundle identifier. */
+  plugins: z.record(z.string().min(1).max(255), MacPluginPermissionsSchema).optional(),
   power: DevicePowerStateSchema.optional(),
   asleepSince: IsoTimestampSchema.nullable().optional(),
   runtimeVersion: z.string().min(1).max(120).nullable().optional(),
@@ -77,6 +108,7 @@ export function hasReportedDeviceFacts(facts: DeviceFacts | null | undefined): b
   if (facts.reportedAt) return true;
   if (facts.power !== undefined || facts.asleepSince || facts.runtimeVersion) return true;
   if (facts.passwordsAvailable !== undefined && facts.passwordsAvailable !== null) return true;
+  if (Object.keys(facts.plugins ?? {}).length > 0) return true;
   return Object.values(facts.permissions ?? {}).some((value) => value !== undefined);
 }
 
@@ -86,63 +118,30 @@ export function fullDiskAccessOf(facts: DeviceFacts | null | undefined): boolean
   return state === undefined || state === "unknown" ? null : state === "granted";
 }
 
+/** Whether a system has said it keeps something off. What it allows in part is on. */
+export function permissionIsOff(state: DevicePermissionState | undefined): boolean {
+  return !["granted", "limited", "write-only", "unknown", undefined].includes(state);
+}
+
 /**
- * Which of these the device has said its system keeps off. One it can't answer for yet, such as a
- * Mac's sending messages while Messages is closed, isn't off.
+ * Which of these the device has said its system keeps off. One it can't answer for isn't off.
  */
 export function devicePermissionsOff<Key extends DevicePermissionKey>(
   permissions: DevicePermissionsMap | null | undefined,
   wanted: readonly Key[],
 ): readonly Key[] {
-  return wanted.filter((permission) => {
-    const state = permissions?.[permission] ?? "unknown";
-    return state !== "granted" && state !== "unknown";
-  });
+  return wanted.filter((permission) => permissionIsOff(permissions?.[permission]));
 }
 
-/** A policy-backed capability a device reports, by its open id ("browser", "files", "commands", …). */
-export const DeviceCapabilitySwitchSchema = z
-  .string()
-  .min(1)
-  .max(120)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u);
-export type DeviceCapabilitySwitch = z.infer<typeof DeviceCapabilitySwitchSchema>;
-
-/**
- * One concrete unmet requirement on a device, carrying where it must be satisfied:
- * either from any signed-in owner client (`any-client`) or physically on that device (`device`).
- */
+/** One thing only a person can do, on the device itself, before work there goes on. */
 export const DeviceNeedSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("switch"),
-    deviceId: DeviceIdSchema,
-    deviceName: z.string().min(1).max(120),
-    capability: DeviceCapabilitySwitchSchema,
-    settledOn: z.literal("any-client"),
-  }),
-  z.object({
-    kind: z.literal("app-approval"),
-    deviceId: DeviceIdSchema,
-    deviceName: z.string().min(1).max(120),
-    appName: z.string().min(1).max(160),
-    bundleId: z.string().min(1).max(255).nullable().default(null),
-    /**
-     * A Windows or Linux app's opaque `desktopAppKey`, which has no bundle id; absent for a Mac
-     * app, which `bundleId` names exactly as before.
-     */
-    appKey: z.string().min(1).max(1_100).optional(),
-    definitionId: z.string().min(1).max(120).optional(),
-    offerAlwaysAllow: z.boolean().optional(),
-    settledOn: z.literal("device"),
-  }),
   z.object({
     kind: z.literal("os-permission"),
     deviceId: DeviceIdSchema,
     deviceName: z.string().min(1).max(120),
-    // Read it with `needPermission`: released apps know Messages' own switch only as the Full Disk
-    // Access it is, so `messages` beside it says which of the two it is.
-    permission: DevicePermissionKeySchema.exclude(["messages"]),
-    messages: z.literal(true).optional(),
+    permission: DevicePermissionKeySchema,
+    /** The plugin whose own app needs it; absent when Opensteer itself does. */
+    plugin: MacPluginAppSchema.optional(),
     state: DevicePermissionStateSchema,
     settledOn: z.literal("device"),
   }),
@@ -167,23 +166,16 @@ export function osPermissionNeed(
   device: Pick<OsPermissionNeed, "deviceId" | "deviceName">,
   permission: DevicePermissionKey,
   state: DevicePermissionState,
+  plugin?: MacPluginApp,
 ): OsPermissionNeed {
   return {
     kind: "os-permission",
     ...device,
-    ...(permission === "messages"
-      ? { permission: "full-disk-access" as const, messages: true as const }
-      : { permission }),
+    ...(plugin ? { plugin } : {}),
+    permission,
     state,
     settledOn: "device",
   };
-}
-
-/** The permission a need waits for. */
-export function needPermission(
-  need: Pick<OsPermissionNeed, "messages" | "permission">,
-): DevicePermissionKey {
-  return need.messages ? "messages" : need.permission;
 }
 
 export function mergeDeviceFacts(
@@ -195,10 +187,14 @@ export function mergeDeviceFacts(
     ...base.permissions,
     ...incoming.permissions,
   };
+  const plugins = { ...base.plugins };
+  for (const [bundleId, said] of Object.entries(incoming.plugins ?? {}))
+    plugins[bundleId] = { ...plugins[bundleId], ...said };
   return {
     ...base,
     ...incoming,
     permissions,
+    ...(Object.keys(plugins).length > 0 ? { plugins } : {}),
     reportedAt: incoming.reportedAt ?? base.reportedAt ?? null,
   };
 }
@@ -210,14 +206,14 @@ export function deviceFactsChanged(
   if (!previous) return true;
   const normalize = (facts: DeviceFacts) => {
     const { reportedAt: _ignored, ...rest } = facts;
-    const sortedPermissions = Object.fromEntries(
-      Object.entries(rest.permissions ?? {})
+    const sorted = <Value>(map: Readonly<Record<string, Value>> | undefined) =>
+      Object.entries(map ?? {})
         .filter(([, value]) => value !== undefined)
-        .sort(([a], [b]) => a.localeCompare(b)),
-    );
+        .sort(([a], [b]) => a.localeCompare(b));
     return JSON.stringify({
       ...rest,
-      permissions: sortedPermissions,
+      permissions: sorted(rest.permissions),
+      plugins: sorted(rest.plugins).map(([bundleId, said]) => [bundleId, sorted(said)]),
     });
   };
   return normalize(previous) !== normalize(next);
@@ -227,15 +223,7 @@ export interface DeviceNeedEvaluationState {
   readonly deviceId: DeviceId;
   readonly online: boolean;
   readonly asleep: boolean;
-  /** What agents may use there now, by capability id: off while the device's master switch is. */
-  readonly switches: Readonly<Record<string, boolean>>;
   readonly facts: DeviceFacts | null;
-  readonly appApprovalMode?: "ask" | "automatic" | null;
-  readonly approvedBundleIds?: ReadonlySet<string>;
-  readonly pausedBundleIds?: ReadonlySet<string>;
-  /** Approved Windows and Linux apps by their opaque `desktopAppKey`. */
-  readonly approvedAppKeys?: ReadonlySet<string>;
-  readonly approvedDefinitionIds?: ReadonlySet<string>;
   readonly runtimeVersion?: string | null;
   readonly updateRequired?: boolean;
 }
@@ -249,21 +237,17 @@ export function isDeviceNeedMet(need: DeviceNeed, state: DeviceNeedEvaluationSta
   switch (need.kind) {
     case "awake":
       return state.online && !state.asleep;
-    case "switch":
-      return state.switches[need.capability] === true;
-    case "os-permission":
-      return state.facts?.permissions[needPermission(need)] === "granted";
-    case "app-approval":
-      if (
-        need.bundleId &&
-        state.appApprovalMode === "automatic" &&
-        (!need.definitionId || need.definitionId === "macos-app")
-      )
-        return !state.pausedBundleIds?.has(need.bundleId.toLowerCase());
-      if (need.definitionId && state.approvedDefinitionIds?.has(need.definitionId)) return true;
-      if (need.bundleId && state.approvedBundleIds?.has(need.bundleId.toLowerCase())) return true;
-      if (need.appKey && state.approvedAppKeys?.has(need.appKey)) return true;
-      return false;
+    case "os-permission": {
+      // Limited is an answer too: iOS shares the photos or contacts the person picked.
+      if (!need.plugin)
+        return ["granted", "limited"].includes(
+          state.facts?.permissions[need.permission] ?? "unknown",
+        );
+      const held = MacPluginPermissionSchema.safeParse(need.permission);
+      return (
+        held.success && state.facts?.plugins?.[need.plugin.bundleId]?.[held.data] === "granted"
+      );
+    }
     case "update": {
       if (!state.online) return false;
       if (!need.minVersion) return state.updateRequired === false;
@@ -287,12 +271,8 @@ export function deviceNeedsKey(needs: readonly DeviceNeed[]): string {
       switch (need.kind) {
         case "awake":
           return `awake:${need.deviceId}`;
-        case "switch":
-          return `switch:${need.deviceId}:${need.capability}`;
         case "os-permission":
-          return `os:${need.deviceId}:${needPermission(need)}`;
-        case "app-approval":
-          return `app:${need.deviceId}:${(need.bundleId ?? need.appKey ?? need.definitionId ?? need.appName).toLowerCase()}`;
+          return `os:${need.deviceId}:${need.permission}${need.plugin ? `:${need.plugin.bundleId}` : ""}`;
         case "update":
           return `update:${need.deviceId}:${need.minVersion ?? ""}`;
       }
@@ -309,8 +289,6 @@ export function devicePermissionLabel(permission: DevicePermissionKey): string {
       return "Screen Recording";
     case "full-disk-access":
       return "Full Disk Access";
-    case "messages":
-      return "Messages";
     case "automation":
       return "Automation";
     case "calendars":

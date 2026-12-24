@@ -1,6 +1,12 @@
 import Fastify from "fastify";
 import { apiVersionHeaders, hostApiVersion } from "@opensteer/deployment-authority";
-import { createId, OpensteerError, type AuthenticatedSession } from "@opensteer/core";
+import {
+  createId,
+  everythingAgentGrant,
+  OpensteerError,
+  type AuthenticatedSession,
+} from "@opensteer/core";
+import { allowWith } from "../mcp/connections/connection-approval.test-support.js";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import {
   expectedMutationSessionHeader,
@@ -39,11 +45,7 @@ const commands = [
   {
     type: "connection.authorize",
     requestId: "r".repeat(43),
-    decision: {
-      kind: "approve",
-      label: "Agent",
-      accessMode: "approval-required",
-    },
+    decision: allowWith(everythingAgentGrant),
   },
   { type: "session.revoke", sessionId: createId("authSession") },
   { type: "plugins.remove", pluginId: "plg_fixture" },
@@ -279,9 +281,6 @@ it("accepts additive fields from a newer app without weakening credentials, appr
     const attached = await post("commands.dispatch", attach);
     expect(attached.statusCode, attached.body).toBe(200);
     expect(dispatch).toHaveBeenLastCalledWith(attach, expect.anything());
-    expect(
-      (await post("attention.get", { ...extra, deviceAccessRequests: "invalid" })).statusCode,
-    ).toBe(400);
     expect(
       (await post("commands.dispatch", { ...commands[3], idempotencyKey: "approval", ...extra }))
         .statusCode,

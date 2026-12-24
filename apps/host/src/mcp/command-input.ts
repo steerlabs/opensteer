@@ -161,9 +161,11 @@ export function commandInputSources(
   }
   // These are complete value objects. They may refer to several resources
   // of different kinds. There is no single ID that identifies the whole input.
-  from("grant", "opensteer_state connections → connections[].grant");
+  const grantSource =
+    "opensteer_state connections → connections[].grant. It replaces the whole grant: read it first and send all of it back with your change. accounts left out is every account, tools left out is every tool, files left out is none.";
+  from("grant", grantSource);
   if (type === "plugins.connection.set" || type === "plugins.publish")
-    from("connection.grant", "opensteer_state connections → connections[].grant");
+    from("connection.grant", grantSource);
   from("agentConnectionId", "opensteer_state connections → connections[].id");
   if (type.startsWith("connection."))
     from("connectionId", "opensteer_state connections → connections[].id");
@@ -185,7 +187,7 @@ export function commandInputSources(
       from(
         "deviceId",
         connected
-          ? "discover → plugin detail item.server.installations[].deviceId"
+          ? "discover → plugin detail item.computerId"
           : "opensteer_plugin_list → plugins[].server.installations[].deviceId",
       );
     if (type === "plugin.oauthApp.save")
@@ -343,47 +345,13 @@ export function commandInputSources(
       "opensteer_state engines → harnesses[].environmentId or drivers[].environmentId",
     );
     from("enrollmentId", "opensteer_state devices → machines[].enrollmentId");
-    if (family === "device-apps") {
-      from("connectionId", "opensteer_state device-apps → connections[].id");
-      from("grantId", "opensteer_state device-apps → grants[].id");
-      const setupRequests = "opensteer_state device-apps → setupRequests[].id";
-      from("setupRequestId", setupRequests);
-      if (type === "integration.computer.setup.cancel") from("requestId", setupRequests);
-      if (type === "integration.grant.create") {
-        from("input.connectionId", "opensteer_state device-apps → connections[].id or null");
-        from("input.installationId", "opensteer_state device-apps → installations[].id");
-      }
-      if (
-        type === "integration.computer.setup.request" ||
-        type === "integration.computer.setup.set"
-      ) {
-        from("input.deviceId", "opensteer_state devices → machines[].id");
-        from("input.definitionId", "opensteer_state device-apps → installations[].definitionId");
-        from(
-          "input.app",
-          connected
-            ? "opensteer_state device-apps → connections[].app"
-            : "computer_apps → installed Mac app identity",
-        );
-        from(
-          "input.desktopApp",
-          connected
-            ? "opensteer_state device-apps → connections[].desktopApp"
-            : "computer_apps → installed Windows or Linux app identity",
-        );
-      }
-      if (type.startsWith("integration.computer."))
-        from("input.runnerId", "opensteer_state devices → machines[].selfRunnerId");
-    }
-    if (type === "machine.access.update")
-      from("expectedRevision", "opensteer_state devices → machines[].access.revision");
-    if (type === "settings.plugin.enabled.set") {
-      from("target", "opensteer_state device-apps → placements[].target");
-      from("expectedRevision", "opensteer_state device-apps → placements[].revision");
+    if (type === "skill.enabled.set") {
+      from("name", "opensteer_state settings → skills[].name");
+      from("expectedRevision", "opensteer_state settings → skills[].revision");
     }
     if (type === "machine.access.session.stop")
       from("sessionId", "opensteer_state devices → machines[].access.activeSessions[].id");
-    if (type === "integration.computer.session.stop")
+    if (type === "computer.session.stop")
       from("sessionId", "opensteer_state devices → machines[].computerUse.sessions[].sessionId");
     if (type === "viewer.name.update")
       from("expectedVersion", "opensteer_state settings → ownerNameVersion, including null");

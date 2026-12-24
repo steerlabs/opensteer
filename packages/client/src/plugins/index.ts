@@ -2,11 +2,10 @@ import { homeFailureText } from "../host/failure-text.js";
 import { requestDecision } from "../host/client.js";
 import cronstrue from "cronstrue";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import type { Request, RequestResponse, PluginAccountAccess } from "@opensteer/core";
+import type { DeviceId, Request, RequestResponse } from "@opensteer/core";
 import { LocalMcpSecretValueSchema } from "@opensteer/integration-core/local-mcp";
 import type {
   InstalledPluginView,
-  PluginAccess,
   PluginAccountFieldView,
   PluginAuthor,
   PluginCatalogEntryView,
@@ -16,23 +15,16 @@ import type {
   PluginCommandResult,
   PluginConsentView,
   PluginEngineStateView,
-  PluginLocalToolSummaryView,
-  PluginLocalToolView,
   PluginRequirementTarget,
   PluginScheduleView,
   PluginScheduledRunView,
   PluginServerSecretView,
   PluginSkillView,
-  PluginSummaryView,
-  PluginToolView,
   PluginVersionView,
   PluginWorkflowRunView,
+  SkillView,
 } from "@opensteer/protocol";
-import {
-  PluginCallResultSchema,
-  pluginStaleRunText,
-  type PluginCallResult,
-} from "@opensteer/protocol";
+import { pluginStaleRunText, type PluginCallResult } from "@opensteer/protocol";
 import { isHostRefusal, type HostClient } from "../host/client.js";
 import { hostSnapshotStore } from "../host/host-snapshot-store.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
@@ -45,13 +37,11 @@ import { pluginInputForm, type PluginInputForm } from "./input-form.js";
 export type {
   ConnectedAccountView,
   InstalledPluginView,
-  PluginAccess,
   PluginAccountReviewView,
   PluginCatalogEntryView,
   PluginEngineStateView,
   PluginRequirementTarget,
   PluginServerSecretView,
-  PluginServerSummaryView,
   PluginServerView,
   PluginSummaryView,
   PluginsInstalledFilter,
@@ -64,32 +54,19 @@ export * from "./connect.js";
 
 /**
  * Runs a declared tool as the signed-in owner: the version that answered and the call's result,
- * a read and a write alike (`PluginCallResultSchema`). Embedded pages use their own bridge.
+ * a read and a write alike. Embedded pages use their own bridge.
  */
 export async function callPluginTool(
   client: Pick<HostClient, "rpc">,
   input: Parameters<HostClient["rpc"]["plugins.call"]>[0],
   signal?: AbortSignal,
 ): Promise<{ readonly version: number; readonly result: PluginCallResult }> {
-  const { version, result } = unwrapRpcResult(
-    await client.rpc["plugins.call"](input, signal ? { signal } : undefined),
-  );
-  // The Host answers this one shape; the wire still declares any JSON for older apps.
-  return { version, result: PluginCallResultSchema.parse(result) };
+  return unwrapRpcResult(await client.rpc["plugins.call"](input, signal ? { signal } : undefined));
 }
 
 /* ---- Reads ---- */
 
-/** All of a plugin's tools, skills or versions, a page at a time, past the detail's first few. */
-export function pluginToolsReader(client: PluginsHost, pluginId: string) {
-  return async (cursor: string | null): Promise<KeysetPage<PluginToolView>> => {
-    const page = await client.rpc["plugins.tools.list"]({
-      pluginId,
-      ...(cursor ? { cursor } : {}),
-    }).then(unwrapRpcResult);
-    return { items: page.tools, nextCursor: page.cursor };
-  };
-}
+/** All of a plugin's skills or versions, a page at a time, past the detail's first few. */
 export function pluginSkillsReader(client: PluginsHost, pluginId: string) {
   return async (cursor: string | null): Promise<KeysetPage<PluginSkillView>> => {
     const page = await client.rpc["plugins.skills.list"]({
@@ -258,46 +235,54 @@ async function command<T extends PluginCommand["type"]>(
   return result as Extract<PluginCommandResult, { type: T }>;
 }
 
+/** The account a plugin asks for next, to open its sign-in at once; null for none. */
+async function accountAsked(
+  client: PluginsHost,
+  pluginId: string,
+  asks: (requirement: InstalledPluginView["requirements"][number]) => boolean,
+): Promise<PluginRequirementTarget | null> {
+  // The plugin is in, whatever this read says, and its page asks for the same account.
+  const detail = await client.rpc["plugins.get"]({ pluginId })
+    .then(unwrapRpcResult)
+    .catch(() => null);
+  const asked = detail?.requirements.find(asks);
+  return asked ? { pluginId, requirement: asked.name, scope: asked.scope } : null;
+}
 /**
  * Installs a plugin and says which account it needs next, so connecting it can follow at once.
- * The plugin is installed either way: when that can't be read, its page asks for the account.
+ * `deviceId` is where one that runs on a computer goes.
  */
 export async function installPlugin(
   client: PluginsHost,
   source: CommandInput<"plugins.install">["source"],
+  deviceId?: DeviceId,
 ) {
-  const { result } = await command(client, "plugins.install", { source });
+  const { result } = await command(client, "plugins.install", {
+    source,
+    ...(deviceId ? { deviceId } : {}),
+  });
   if (result.status !== "installed") return result;
-  const { pluginId } = result;
-  const detail = await client.rpc["plugins.get"]({ pluginId })
-    .then(unwrapRpcResult)
-    .catch(() => null);
-  const needed = detail?.requirements.find(({ consent, links }) => consent && !links.length);
   return {
     ...result,
-    needs: needed ? { pluginId, requirement: needed.name, scope: needed.scope } : null,
+    needs: await accountAsked(
+      client,
+      result.pluginId,
+      ({ consent, links }) => consent !== null && !links.length,
+    ),
   };
+}
+/**
+ * Takes the catalog's newest version, over a changed one or one that waits for a sign-in, and says
+ * which account the person signs in to before it works again.
+ */
+export async function updatePlugin(client: PluginsHost, pluginId: string) {
+  await command(client, "plugins.update", { pluginId });
+  return accountAsked(client, pluginId, ({ readiness }) => readiness !== "usable");
 }
 export const activatePluginVersion = (client: PluginsHost, pluginId: string, version: number) =>
   command(client, "plugins.version.activate", { pluginId, version });
 export const removePlugin = (client: PluginsHost, pluginId: string) =>
   command(client, "plugins.remove", { pluginId });
-export const setPluginAccess = (client: PluginsHost, pluginId: string, access: PluginAccess) =>
-  command(client, "plugins.access.set", { pluginId, access });
-/** Account edits replace the selection. Compare the same snapshot the person saw. */
-export const setPluginAccountAccess = (
-  client: PluginsHost,
-  detail: InstalledPluginView,
-  accountAccess: PluginAccountAccess | null,
-) =>
-  command(client, "plugins.access.set", {
-    pluginId: detail.plugin.id,
-    access: "all",
-    accountAccess,
-    ...(detail.checksAccountAccess
-      ? { expectedAccountAccess: detail.plugin.accountAccess ?? null }
-      : {}),
-  });
 export const createPluginAccount = (
   client: PluginsHost,
   input: CommandInput<"plugins.account.create">,
@@ -395,22 +380,7 @@ export function respondToPluginRequest(
   });
 }
 
-/* ---- How a plugin reads ---- */
-
-export type PluginTone = "ok" | "attention" | "muted" | "error";
-
-/** One plugin's state as a short label, from what the Host reported. */
-export function pluginStatusView(plugin: PluginSummaryView): {
-  readonly label: string;
-  readonly tone: PluginTone;
-} {
-  if (plugin.status === "not-built") return { label: "Didn't build", tone: "error" };
-  if (plugin.status === "needs-account" && plugin.accountReadiness === "consent-needs-review")
-    return { label: "Review account access", tone: "attention" };
-  if (plugin.status === "needs-account") return { label: "Connect an account", tone: "attention" };
-  if (plugin.access === "off") return { label: "Off for agents", tone: "muted" };
-  return { label: "On", tone: "ok" };
-}
+/* ---- The plugin engine ---- */
 
 /**
  * What the engine's state means to someone waiting on it; null when nothing
@@ -462,21 +432,8 @@ export function pluginEngineRefusal(error: unknown): PluginEngineStateView | nul
     : null;
 }
 
-export const pluginAccessChoices: readonly {
-  readonly value: PluginAccess;
-  readonly label: string;
-  readonly detail: string;
-}[] = [
-  {
-    value: "all",
-    label: "On",
-    detail: "Agents can use this plugin. Each agent's grant and task mode decide what it may do.",
-  },
-  { value: "off", label: "Off", detail: "Agents can't see or use this plugin." },
-];
-
 export function pluginAuthorText(author: PluginAuthor) {
-  return author === "catalog" ? "From the plugin catalog" : "Written by an agent";
+  return author === "catalog" ? "From the catalog" : "Made by an agent";
 }
 
 /**
@@ -504,7 +461,7 @@ export function pluginConsentLines(input: {
   );
   const code: PluginConsentLine =
     input.author === "catalog"
-      ? { key: "author", tone: "plain", text: "From the plugin catalog", note: null, sites: [] }
+      ? { key: "author", tone: "plain", text: "From the catalog", note: null, sites: [] }
       : {
           key: "author",
           tone: "warn",
@@ -604,6 +561,7 @@ export function pluginAccountComplete(
 }
 export * from "./input-form.js";
 export * from "./server.js";
+export * from "./view.js";
 export * from "./webhooks.js";
 export * from "./accounts.js";
 export * from "./runs.js";
@@ -770,116 +728,6 @@ export function pluginWorkflowRunLabel(run: PluginWorkflowRunView) {
   }
 }
 
-/** Whether a catalog entry is installed: uses the Host's exact ID match, or name on older Hosts. */
-export function pluginCatalogInstalled(
-  entry: Pick<PluginCatalogEntryView, "name" | "installed">,
-  installed: readonly Pick<PluginSummaryView, "name">[],
-) {
-  if (entry.installed !== undefined) return entry.installed;
-  const name = entry.name.toLocaleLowerCase();
-  return installed.some((plugin) => plugin.name.toLocaleLowerCase() === name);
-}
-
-/** Groups the installed list the way it reads: what needs the person first. */
-export function pluginInstalledGroups(plugins: readonly PluginSummaryView[]) {
-  const attention = plugins.filter((plugin) => plugin.status !== "ready");
-  const ready = plugins.filter((plugin) => plugin.status === "ready");
-  return [
-    { id: "attention", title: "Needs attention", plugins: attention },
-    { id: "installed", title: "Installed", plugins: ready },
-  ].filter((group) => group.plugins.length > 0);
-}
-
-/** What the requirement needs before its tools can run; null when it is satisfied. */
-export function pluginRequirementIssue(
-  requirement: InstalledPluginView["requirements"][number],
-): string | null {
-  if (requirement.readiness === "consent-needs-review")
-    return "This plugin changed what it asks for. Review the account again.";
-  if (requirement.readiness === "required-but-missing")
-    return `Connect a ${requirement.providerName} account to use this plugin.`;
-  return null;
-}
-
-export function pluginEmptyToolsText(data: {
-  plugin: Pick<PluginSummaryView, "access" | "status">;
-  tools: InstalledPluginView["tools"];
-}) {
-  if (data.plugin.access === "off") return "Tools are off for agents.";
-  if (data.tools === null)
-    return data.plugin.status === "not-built"
-      ? "Tools appear once a version builds."
-      : "Tools appear once its accounts are connected.";
-  return data.tools.length === 0 ? "This plugin has no tools." : null;
-}
-
-/* ---- Device data apps and local servers beside plugins ---- */
-
-export type { PluginLocalToolSummaryView, PluginLocalToolView } from "@opensteer/protocol";
-
-/** A local tool's state as a short label: why agents can't reach it first. */
-export function pluginLocalToolStatus(tool: PluginLocalToolSummaryView): {
-  readonly label: string;
-  readonly tone: PluginTone;
-} {
-  if (tool.access === "off") return { label: "Off for agents", tone: "muted" };
-  if (tool.unavailable) return { label: tool.unavailable, tone: "attention" };
-  return { label: "On", tone: "ok" };
-}
-
-/** What a local tool offers, counted the way access reads them. */
-export function pluginLocalToolSummary(
-  tool: Pick<PluginLocalToolSummaryView, "toolCount" | "readOnlyToolCount">,
-) {
-  const reads = tool.readOnlyToolCount;
-  const writes = tool.toolCount - reads;
-  if (!tool.toolCount) return "No tools right now";
-  return `${tool.toolCount} ${tool.toolCount === 1 ? "tool" : "tools"}: ${reads} ${
-    reads === 1 ? "reads" : "read"
-  }, ${writes} ${writes === 1 ? "writes" : "write"}`;
-}
-
-/**
- * What a local tool row says under its title, in a person's words. A device
- * app's title already names its computer; a local server's says where it runs.
- */
-export function pluginLocalToolDetail(tool: PluginLocalToolSummaryView): string {
-  return [pluginLocalToolStatus(tool).label, pluginLocalToolWhere(tool)]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-/** Where a local server runs; null for a device app, whose title says it. */
-export function pluginLocalToolWhere(
-  tool: Pick<PluginLocalToolView, "kind" | "computer">,
-): string | null {
-  if (tool.kind === "device-app") return null;
-  return tool.computer ? `Runs on ${tool.computer.name}` : "No computer to run on";
-}
-
-/**
- * The record a local tool stands for. Its id is the Host's stable provider id:
- * `app_device_<connection>` for a device data app, `app_server_<server>` for a
- * local server.
- */
-export function pluginLocalToolSource(
-  tool: Pick<PluginLocalToolView, "id">,
-):
-  | { readonly kind: "device-app"; readonly connectionId: string }
-  | { readonly kind: "local-server"; readonly serverId: string }
-  | null {
-  if (tool.id.startsWith("app_device_"))
-    return { kind: "device-app", connectionId: tool.id.slice("app_device_".length) };
-  if (tool.id.startsWith("app_server_"))
-    return { kind: "local-server", serverId: tool.id.slice("app_server_".length) };
-  return null;
-}
-
-/** How agents address it in a program; for a line about exactly that, not for choosing access. */
-export function pluginLocalToolAddress(tool: Pick<PluginLocalToolView, "name">) {
-  return /^[a-z_$][a-z0-9_$]*$/iu.test(tool.name) ? `tools.${tool.name}` : `tools["${tool.name}"]`;
-}
-
 /* ---- Plugin server secrets ---- */
 
 /**
@@ -913,14 +761,22 @@ export function pluginServerSecretsToSend(
 
 /* ---- Skills in Agent home ---- */
 
-/** The skills in the agent home folder, from the plugins overview, each with its switch. */
-export function agentHomeSkills<Row extends { readonly target: { readonly kind: string } }>(
-  rows: readonly Row[],
-): readonly (Row & { readonly target: { readonly kind: "skill"; readonly fullName: string } })[] {
-  return rows.filter(
-    (
-      row,
-    ): row is Row & { readonly target: { readonly kind: "skill"; readonly fullName: string } } =>
-      row.target.kind === "skill",
-  );
+/** The skills in the agent home folder, each with its switch. */
+export async function readSkills(client: PluginsHost): Promise<readonly SkillView[]> {
+  return unwrapRpcResult(await client.rpc["skills.list"]({})).skills;
+}
+/** `skill` is the row the person saw; a retry of one press repeats its key. */
+export async function setSkillEnabled(
+  client: PluginsHost,
+  skill: Pick<SkillView, "name" | "revision">,
+  enabled: boolean,
+  idempotencyKey = mutationIdempotencyKey("skill-enabled"),
+): Promise<void> {
+  await client.dispatch({
+    type: "skill.enabled.set",
+    idempotencyKey,
+    name: skill.name,
+    enabled,
+    expectedRevision: skill.revision,
+  });
 }

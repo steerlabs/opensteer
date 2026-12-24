@@ -25,8 +25,6 @@ export const mainComputerCopy = {
   "export.running": "Preparing…",
   "export.phone": "Export from a computer",
   "deletion.exportFirst": "Download everything in your Opensteer first. Deleting can’t be undone.",
-  "here.agents":
-    "Agents can run commands and use files here only if you gave them Everything Opensteer can do, because this computer holds Opensteer itself.",
   "change.title": "Change where your agents run",
   "change.lead": "Where should your agents run?",
   "change.macOnline": "Mac · Awake",

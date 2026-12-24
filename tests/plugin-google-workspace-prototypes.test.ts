@@ -1,7 +1,7 @@
 import { createAppHandler, hostContext, type HostContext } from "apps/host";
 import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import calendarApp from "../experiments/google-calendar-review/index.ts";
+import calendarApp from "../plugins/google-calendar-mcp/index.ts";
 import driveApp from "../experiments/google-drive-review/index.ts";
 import gmailApp from "../experiments/google-gmail-review/index.ts";
 import type { ElicitationResponse } from "../packages/plugin-engine/apps/src/contracts/elicitation.ts";

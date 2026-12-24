@@ -120,7 +120,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, limited to what you may see. view: the foreground app during a live call. settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume and taskGroups[].id (task-list sections). ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. access: devices, apps, folders and plugin rules you may see. device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
+    "description": "See what is set up in Opensteer now, limited to what you may see. view: the foreground app during a live call. settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id (task-list sections) and skills in Agent home with their switch. ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. access: devices, apps, folders and plugin rules you may see. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -133,7 +133,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "connections",
             "devices",
             "access",
-            "device-apps",
             "chats",
             "engines",
             "sessions",
@@ -188,7 +187,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask ahead for one thing this task needs. Normal calls already ask when needed. Choose a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. Use the ids from discovery. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
+    "description": "Ask ahead for one thing this task needs. Normal calls already ask when needed. Choose a computer's apps or files, one desktop app, a phone's screen, a plugin account or a browser profile. A plugin set to Ask first asks when you call it. Use the ids from discovery. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -197,16 +196,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "One switch a computer or phone reports as off, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. Never for an offline device or one agents can't use.",
+              "description": "What agents may use on a computer as a whole. full_disk_access is macOS's own, for authorized SSH work that needs protected files when the other-computers note says it is off. Never for an offline device or one set to No access.",
               "properties": {
                 "access": {
-                  "description": "The capability id the device reports, or full_disk_access.",
+                  "description": "apps is Computer Use. files is files and commands.",
                   "enum": [
-                    "browser",
                     "apps",
                     "files",
-                    "commands",
-                    "agents",
                     "full_disk_access",
                   ],
                   "type": "string",
@@ -222,7 +218,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
-                  "description": "Computer or phone from the refusal or computer_list.",
+                  "description": "Computer from the refusal or computer_list.",
                 },
                 "kind": {
                   "const": "computer",
@@ -281,7 +277,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             },
             {
               "additionalProperties": false,
-              "description": "A whole phone screen, operated through computer_use. A Mac-driven iPhone screen needs its own approval.",
+              "description": "A phone's screen, operated through computer_use. What its Mac allows never covers an iPhone's screen.",
               "properties": {
                 "access": {
                   "description": "read observes; read-write also acts.",
@@ -312,49 +308,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "required": [
                 "kind",
                 "computerId",
-                "access",
-              ],
-              "type": "object",
-            },
-            {
-              "additionalProperties": false,
-              "description": "A device data app, whose tools appear in plugin_search.",
-              "properties": {
-                "access": {
-                  "description": "read observes; read-write also acts.",
-                  "enum": [
-                    "read",
-                    "read-write",
-                  ],
-                  "type": "string",
-                },
-                "computerId": {
-                  "anyOf": [
-                    {
-                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                    {
-                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                  ],
-                  "description": "Name the device when more than one offers this plugin.",
-                },
-                "dataApp": {
-                  "description": "calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
-                  "maxLength": 64,
-                  "minLength": 1,
-                  "type": "string",
-                },
-                "kind": {
-                  "const": "data-app",
-                  "type": "string",
-                },
-              },
-              "required": [
-                "kind",
-                "dataApp",
                 "access",
               ],
               "type": "object",
@@ -1276,7 +1229,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. Device data tools appear under their own namespaces.",
+    "description": "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. A plugin on several computers, and what an iPhone lends, has a namespace for each device.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1313,7 +1266,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions and required account methods. Pass cursor to continue. Supply the id as source.catalogId with plugins.install via opensteer_command. Installation leaves existing grants and account links unchanged.",
+    "description": "Find plugins available to install by service name or purpose. Returns catalog ids, names, one-line descriptions, required account methods and, for an installed one, its pluginId. runsOn names the computers a plugin needs and the permissions its system asks the person for; without it the Home runs the plugin. Pass cursor to continue. Supply the id as source.catalogId with plugins.install via opensteer_command. Installation leaves existing grants and account links unchanged.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1631,7 +1584,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. plugin_execute can chain calls and filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. If the plugin returns a pending executionId, wait for the person to answer in the task, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
+    "description": "Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. plugin_execute can chain calls and filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. If the plugin returns a pending executionId, wait for the person to answer in Opensteer, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -1741,7 +1694,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). First read opensteer:plugins and its code mode reference. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. If the plugin returns a pending executionId, wait for the person to answer in the task, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
+    "description": "Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). First read opensteer:plugins and its code mode reference. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. If the plugin returns a pending executionId, wait for the person to answer in Opensteer, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1766,7 +1719,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Collect or continue an execution by executionId after the person answers in the task. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
+    "description": "Collect or continue an execution by executionId after the person answers in Opensteer. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1791,7 +1744,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. For plugins.access.set, copy accountAccess (null allows all) to expectedAccountAccess and preserve unrelated entries. The person selects hidden accounts in Plugins. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. Each server installation names its deviceId and tool providerId. plugins.server.install adds a copy if server.multiple is true and moves the server otherwise. With a selected grant, links omit identities and only reachable installations appear. With Home-wide access a server includes its computer and a page server its localUrl.",
+    "description": "List installed plugins you can reach. An app is a plugin with a page: pass hasPage true for those. Filter by name with query, or pass a plugin ID to see its versions. opensteer_state access shows its rules and access.set proposes a change. links[].access shows effective access. Pass the returned cursor to continue. Use the tool namespace (slug) with plugin_search. When details say load on use, use plugin_describe to check a tool's readiness. Each server installation names its deviceId; if several, a slug. plugins.server.install adds a copy if server.multiple is true and moves the server otherwise. With a selected grant, links omit identities and only reachable installations appear. A server of kind app is a Mac app that opens when called. With Home-wide access a page server includes its localUrl.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1825,11 +1778,23 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Install from a catalog ID or an MCP, OpenAPI or GraphQL URL. Use opensteer_plugin_publish for your own code. Installation leaves accounts unlinked. Build errors and import warnings are returned with the result.",
+    "description": "Install from a catalog ID or an MCP, OpenAPI or GraphQL URL. Pass deviceId for a catalog plugin with runsOn when several computers can run it; installing it again there adds that computer. Use opensteer_plugin_publish for your own code. Installation leaves accounts unlinked. Build errors and import warnings are returned with the result.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "deviceId": {
+          "anyOf": [
+            {
+              "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+            {
+              "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+          ],
+        },
         "source": {
           "oneOf": [
             {
@@ -1973,8 +1938,15 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                               {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "access": {
+                                    "enum": [
+                                      "read",
+                                      "read-write",
+                                    ],
+                                    "type": "string",
+                                  },
                                   "app": {
-                                    "oneOf": [
+                                    "anyOf": [
                                       {
                                         "additionalProperties": false,
                                         "properties": {
@@ -1983,8 +1955,9 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                             "minLength": 1,
                                             "type": "string",
                                           },
-                                          "kind": {
-                                            "const": "mac-app",
+                                          "displayName": {
+                                            "maxLength": 255,
+                                            "minLength": 1,
                                             "type": "string",
                                           },
                                           "teamId": {
@@ -2000,8 +1973,8 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                           },
                                         },
                                         "required": [
-                                          "kind",
                                           "bundleId",
+                                          "displayName",
                                           "teamId",
                                         ],
                                         "type": "object",
@@ -2009,29 +1982,164 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                       {
                                         "additionalProperties": false,
                                         "properties": {
-                                          "definitionId": {
-                                            "enum": [
-                                              "android-phone",
-                                              "iphone-screen",
+                                          "bundleId": {
+                                            "maxLength": 255,
+                                            "minLength": 1,
+                                            "type": "string",
+                                          },
+                                          "displayName": {
+                                            "maxLength": 255,
+                                            "minLength": 1,
+                                            "type": "string",
+                                          },
+                                          "platform": {
+                                            "const": "macos",
+                                            "type": "string",
+                                          },
+                                          "teamId": {
+                                            "anyOf": [
+                                              {
+                                                "pattern": "^[A-Z0-9]{10}$",
+                                                "type": "string",
+                                              },
+                                              {
+                                                "type": "null",
+                                              },
                                             ],
+                                          },
+                                        },
+                                        "required": [
+                                          "platform",
+                                          "bundleId",
+                                          "displayName",
+                                          "teamId",
+                                        ],
+                                        "type": "object",
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "appUserModelId": {
+                                            "anyOf": [
+                                              {
+                                                "maxLength": 1024,
+                                                "minLength": 1,
+                                                "type": "string",
+                                              },
+                                              {
+                                                "type": "null",
+                                              },
+                                            ],
+                                          },
+                                          "displayName": {
+                                            "maxLength": 255,
+                                            "minLength": 1,
+                                            "type": "string",
+                                          },
+                                          "executableIdentity": {
+                                            "maxLength": 1024,
+                                            "minLength": 1,
                                             "type": "string",
                                           },
                                           "kind": {
-                                            "const": "phone-screen",
+                                            "enum": [
+                                              "packaged",
+                                              "desktop",
+                                            ],
+                                            "type": "string",
+                                          },
+                                          "packageFamily": {
+                                            "anyOf": [
+                                              {
+                                                "maxLength": 1024,
+                                                "minLength": 1,
+                                                "type": "string",
+                                              },
+                                              {
+                                                "type": "null",
+                                              },
+                                            ],
+                                          },
+                                          "platform": {
+                                            "const": "windows",
+                                            "type": "string",
+                                          },
+                                          "publisherIdentity": {
+                                            "anyOf": [
+                                              {
+                                                "maxLength": 1024,
+                                                "minLength": 1,
+                                                "type": "string",
+                                              },
+                                              {
+                                                "type": "null",
+                                              },
+                                            ],
+                                          },
+                                        },
+                                        "required": [
+                                          "platform",
+                                          "kind",
+                                          "appUserModelId",
+                                          "packageFamily",
+                                          "executableIdentity",
+                                          "publisherIdentity",
+                                          "displayName",
+                                        ],
+                                        "type": "object",
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "desktopId": {
+                                            "anyOf": [
+                                              {
+                                                "maxLength": 1024,
+                                                "minLength": 1,
+                                                "type": "string",
+                                              },
+                                              {
+                                                "type": "null",
+                                              },
+                                            ],
+                                          },
+                                          "displayName": {
+                                            "maxLength": 255,
+                                            "minLength": 1,
+                                            "type": "string",
+                                          },
+                                          "executableIdentity": {
+                                            "maxLength": 1024,
+                                            "minLength": 1,
+                                            "type": "string",
+                                          },
+                                          "packageIdentity": {
+                                            "anyOf": [
+                                              {
+                                                "maxLength": 1024,
+                                                "minLength": 1,
+                                                "type": "string",
+                                              },
+                                              {
+                                                "type": "null",
+                                              },
+                                            ],
+                                          },
+                                          "platform": {
+                                            "const": "linux",
                                             "type": "string",
                                           },
                                         },
                                         "required": [
-                                          "kind",
-                                          "definitionId",
+                                          "platform",
+                                          "desktopId",
+                                          "packageIdentity",
+                                          "executableIdentity",
+                                          "displayName",
                                         ],
                                         "type": "object",
                                       },
                                     ],
-                                  },
-                                  "approvalId": {
-                                    "pattern": "^con_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                    "type": "string",
                                   },
                                   "deviceId": {
                                     "anyOf": [
@@ -2046,15 +2154,43 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                     ],
                                   },
                                   "kind": {
-                                    "const": "computer-app",
+                                    "const": "device-thing",
                                     "type": "string",
+                                  },
+                                  "thing": {
+                                    "anyOf": [
+                                      {
+                                        "enum": [
+                                          "screen",
+                                          "photos",
+                                          "location",
+                                          "calendar",
+                                          "contacts",
+                                          "reminders",
+                                        ],
+                                        "type": "string",
+                                      },
+                                      {
+                                        "pattern": "^app:[\\s\\S]{1,}$",
+                                        "type": "string",
+                                      },
+                                    ],
+                                  },
+                                  "tools": {
+                                    "items": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string",
+                                    },
+                                    "maxItems": 500,
+                                    "type": "array",
                                   },
                                 },
                                 "required": [
                                   "kind",
-                                  "approvalId",
                                   "deviceId",
-                                  "app",
+                                  "thing",
+                                  "access",
                                 ],
                                 "type": "object",
                               },
@@ -2110,45 +2246,35 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                     "type": "string",
                                   },
                                   "target": {
-                                    "oneOf": [
-                                      {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "kind": {
-                                            "const": "installed",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "deviceId": {
+                                        "anyOf": [
+                                          {
+                                            "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                             "type": "string",
                                           },
-                                          "pluginId": {
-                                            "maxLength": 200,
-                                            "minLength": 1,
+                                          {
+                                            "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                             "type": "string",
                                           },
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "pluginId",
                                         ],
-                                        "type": "object",
                                       },
-                                      {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "integrationConnectionId": {
-                                            "pattern": "^con_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string",
-                                          },
-                                          "kind": {
-                                            "const": "device-account",
-                                            "type": "string",
-                                          },
-                                        },
-                                        "required": [
-                                          "kind",
-                                          "integrationConnectionId",
-                                        ],
-                                        "type": "object",
+                                      "kind": {
+                                        "const": "installed",
+                                        "type": "string",
                                       },
+                                      "pluginId": {
+                                        "maxLength": 200,
+                                        "minLength": 1,
+                                        "type": "string",
+                                      },
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "pluginId",
                                     ],
+                                    "type": "object",
                                   },
                                   "tools": {
                                     "items": {
@@ -2266,15 +2392,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "object",
                     },
                   ],
-                },
-                "resetPluginAccounts": {
-                  "items": {
-                    "maxLength": 200,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                  "maxItems": 64,
-                  "type": "array",
                 },
               },
               "required": [

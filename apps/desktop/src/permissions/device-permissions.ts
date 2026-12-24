@@ -1,12 +1,16 @@
-import type { DevicePermissionsMap, DevicePermissionState, MacPermission } from "@opensteer/core";
-import {
-  computerUseDataGrantPermission,
-  type ComputerUseDataGrant,
-  type ComputerUseDataGrants,
-  type ComputerUsePermissionPane,
-  type ComputerUsePermissions,
+import type {
+  DevicePermissionsMap,
+  DevicePermissionState,
+  MacPermission,
+  MacPluginPermission,
+} from "@opensteer/core";
+import type {
+  ComputerUsePermissionPane,
+  ComputerUsePermissions,
+  PluginAppsState,
 } from "@opensteer/protocol";
 import type { DesktopDevicePermissions } from "@opensteer/protocol/desktop";
+import type { PluginApps } from "../plugin-apps/plugin-apps.js";
 
 export interface DevicePermissionsOptions {
   /** macOS 27.3 and later; see `macAsksHowMuch`. */
@@ -21,12 +25,8 @@ export interface DevicePermissionsOptions {
     /** Why it can't be turned on here at all, or null. */
     readonly off: () => Promise<string | null>;
   };
-  /** Opensteer Apple Data, which holds the apps' own grants. */
-  readonly appleData: {
-    readonly read: () => Promise<ComputerUseDataGrants>;
-    readonly ask: () => Promise<ComputerUseDataGrants>;
-    readonly request: (grant: ComputerUseDataGrant) => Promise<ComputerUseDataGrants>;
-  };
+  /** The plugins that are Mac apps, each with permissions of its own. */
+  readonly pluginApps: Pick<PluginApps, "permissions" | "recheck" | "request" | "state">;
   /** Opensteer's own Full Disk Access, for files and commands. */
   readonly fullDiskAccess: () => Promise<boolean>;
   /** A permission changed: every Runner here reads them again. */
@@ -34,26 +34,12 @@ export interface DevicePermissionsOptions {
   readonly platform: NodeJS.Platform;
 }
 
-type Holder = "computer-use" | "apple-data" | "opensteer";
-
-const holders: Readonly<Record<MacPermission, Holder>> = {
-  accessibility: "computer-use",
-  automation: "apple-data",
-  calendars: "apple-data",
-  contacts: "apple-data",
-  "full-disk-access": "opensteer",
-  messages: "apple-data",
-  reminders: "apple-data",
-  "screen-recording": "computer-use",
-};
-
-const dataGrants = Object.fromEntries(
-  Object.entries(computerUseDataGrantPermission).map(([grant, permission]) => [permission, grant]),
-) as Readonly<Partial<Record<MacPermission, ComputerUseDataGrant>>>;
+/** What a permission belongs to: Opensteer, or the plugin with this bundle identifier. */
+export type PermissionHolder = string | null;
 
 /**
  * What this computer's system lets agents do: the one place in the app that reads it or asks for
- * it, whichever of Opensteer's three apps a permission belongs to.
+ * it, whichever app a permission belongs to.
  *
  * Reading never prompts, never installs anything and never waits behind a holder that is slow:
  * each one's last answer stays until it gives another.
@@ -62,8 +48,11 @@ export class DevicePermissions {
   readonly #options: DevicePermissionsOptions;
   readonly #listeners = new Set<(state: DesktopDevicePermissions) => void>();
   #permissions: DevicePermissionsMap = {};
+  #plugins: PluginAppsState | undefined;
   #computerUseOff: string | null = null;
   #reading: Promise<DesktopDevicePermissions> | null = null;
+  /** System Settings was in front since the person was last here. */
+  #settingsShown = false;
 
   constructor(options: DevicePermissionsOptions) {
     this.#options = options;
@@ -84,26 +73,36 @@ export class DevicePermissions {
     };
   }
 
-  /** The person may have been in their settings: whoever shows or uses a permission reads again. */
+  /** System Settings came to the front: what each plugin's app said may not hold after it. */
+  inSystemSettings(): void {
+    this.#settingsShown = true;
+  }
+
+  /** The person is back, maybe from their settings: whoever shows or uses a permission reads again. */
   refresh(): void {
+    if (this.#settingsShown) this.#options.pluginApps.recheck();
+    this.#settingsShown = false;
     this.#options.announce();
     if (this.#listeners.size > 0) void this.read();
   }
 
+  /** What macOS allows a plugin changed, as its app just said. */
+  async pluginsChanged(): Promise<void> {
+    this.#options.announce();
+    this.#plugins = await this.#options.pluginApps.state();
+    this.#tell();
+  }
+
   /** One permission, from the app that holds it, started if need be. Rejects when it can't say. */
-  async state(permission: MacPermission): Promise<DevicePermissionState> {
-    const { appleData, computerUse, fullDiskAccess } = this.#options;
-    switch (holders[permission]) {
-      case "computer-use":
-        this.#learn(fromComputerUse(await computerUse.ask()));
-        break;
-      case "apple-data":
-        this.#learn(fromAppleData(await appleData.ask()));
-        break;
-      case "opensteer":
-        this.#learn(fromFullDiskAccess(await fullDiskAccess()));
-        break;
-    }
+  async state(
+    permission: MacPermission,
+    holder: PermissionHolder = null,
+  ): Promise<DevicePermissionState> {
+    const { computerUse, fullDiskAccess, pluginApps } = this.#options;
+    if (holder !== null)
+      return (await pluginApps.permissions(holder))[permission as MacPluginPermission] ?? "unknown";
+    if (permission === "full-disk-access") this.#learn(fromFullDiskAccess(await fullDiskAccess()));
+    else this.#learn(fromComputerUse(await computerUse.ask()));
     return this.#permissions[permission] ?? "unknown";
   }
 
@@ -113,28 +112,33 @@ export class DevicePermissions {
    * app listed in System Settings. Full Disk Access has no question; before macOS 27.3, looking is
    * what lists the app there.
    */
-  async request(permission: MacPermission): Promise<DevicePermissionState> {
-    const { appleData, computerUse } = this.#options;
-    if (permission === "accessibility" || permission === "screen-recording") {
-      this.#learn(fromComputerUse(await computerUse.request(permission)));
-      return this.#permissions[permission] ?? "unknown";
+  async request(
+    permission: MacPermission,
+    holder: PermissionHolder = null,
+  ): Promise<DevicePermissionState> {
+    const { computerUse, pluginApps } = this.#options;
+    if (holder !== null) {
+      const asked = permission as MacPluginPermission;
+      return (await pluginApps.request(holder, asked))[asked] ?? "unknown";
     }
-    const grant = dataGrants[permission];
-    if (!grant) return await this.state(permission);
-    this.#learn(fromAppleData(await appleData.request(grant)));
+    if (permission !== "accessibility" && permission !== "screen-recording")
+      return await this.state(permission);
+    this.#learn(fromComputerUse(await computerUse.request(permission)));
     return this.#permissions[permission] ?? "unknown";
   }
 
   async #readAll(): Promise<DesktopDevicePermissions> {
-    const { appleData, computerUse, fullDiskAccess, platform } = this.#options;
+    const { computerUse, fullDiskAccess, platform, pluginApps } = this.#options;
     this.#computerUseOff = await computerUse.off().catch(() => this.#computerUseOff);
     // Each is learned as it answers: held for a slower one, it could undo what changed meanwhile.
     await Promise.allSettled([
       computerUse.read().then((read) => this.#learn(fromComputerUse(read))),
       ...(platform === "darwin"
         ? [
-            appleData.read().then((read) => this.#learn(fromAppleData(read))),
             fullDiskAccess().then((read) => this.#learn(fromFullDiskAccess(read))),
+            pluginApps.state({ fresh: true }).then((plugins) => {
+              this.#plugins = plugins;
+            }),
           ]
         : []),
     ]);
@@ -144,6 +148,16 @@ export class DevicePermissions {
   #state(): DesktopDevicePermissions {
     return {
       permissions: { ...this.#permissions },
+      ...(this.#plugins
+        ? {
+            plugins: Object.fromEntries(
+              Object.entries(this.#plugins).map(([plugin, { permissions }]) => [
+                plugin,
+                permissions,
+              ]),
+            ),
+          }
+        : {}),
       ...(this.#options.asksHowMuch ? { asksHowMuch: true } : {}),
       ...(this.#computerUseOff === null ? {} : { computerUseOff: this.#computerUseOff }),
     };
@@ -159,6 +173,10 @@ export class DevicePermissions {
     // The first answer is news to the pages, not to the Runners, which read for themselves.
     if (changed.some(([permission]) => before[permission as MacPermission] !== undefined))
       this.#options.announce();
+    this.#tell();
+  }
+
+  #tell(): void {
     const state = this.#state();
     for (const listener of this.#listeners) listener(state);
   }
@@ -169,15 +187,6 @@ function fromComputerUse(permissions: ComputerUsePermissions): DevicePermissions
     accessibility: permissions.accessibility,
     "screen-recording": permissions.screenRecording,
   };
-}
-
-function fromAppleData(grants: ComputerUseDataGrants): DevicePermissionsMap {
-  return Object.fromEntries(
-    Object.entries(computerUseDataGrantPermission).map(([grant, permission]) => [
-      permission,
-      grants[grant as ComputerUseDataGrant],
-    ]),
-  );
 }
 
 function fromFullDiskAccess(granted: boolean): DevicePermissionsMap {

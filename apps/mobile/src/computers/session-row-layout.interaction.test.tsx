@@ -38,14 +38,12 @@ vi.mock("expo-haptics", () => ({
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 // The block's other parts, which a session's row does not draw.
-vi.mock("./app-mark.js", () => ({ MacAppIcon: () => null }));
-vi.mock("./computer-app-approval.js", () => ({ useComputerAppApproval: () => ({}) }));
 vi.mock("@opensteer/client/react", async (actual) => ({
   ...(await actual<typeof import("@opensteer/client/react")>()),
   useComputerUseStop: () => null,
 }));
 
-const { ComputerUseSessionRow } = await import("./computer-use-block.js");
+const { ComputerUseSessionRow } = await import("./session-row.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

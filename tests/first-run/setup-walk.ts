@@ -5,6 +5,9 @@
  * these to the steps' own source and order.
  */
 export const setupMoves: Readonly<Record<string, string>> = {
+  // `home-setup-step.tsx`, then the macOS step a Mac that hasn't allowed Computer Use adds to it.
+  "What can agents use on this computer?": "Continue",
+  "Allow Computer Use": "Skip for now",
   // `setup-ai-step.tsx`: the setup footer's Skip, named "Skip for now" there.
   "Which AI should your agents use?": "Skip for now",
 };

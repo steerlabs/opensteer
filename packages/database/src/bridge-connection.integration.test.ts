@@ -126,6 +126,15 @@ describeStore("a messaging bridge is a connection", (it) => {
         },
       }),
     ).rejects.toMatchObject({ constraint: "agent_connections_bridge" });
+    // Nor a computer's files, which are not a resource of their own.
+    await expect(
+      insertBridgeRow(database, {
+        ...base,
+        conversationId: "C-files",
+        senders: "anyone",
+        grant: { scope: "selected", tasks: true, resources: [], files: [`dev_${randomUUID()}`] },
+      }),
+    ).rejects.toMatchObject({ constraint: "agent_connections_bridge" });
     // A grant without tasks can always be written (a policy taking tasks away must never fail);
     // such a bridge is simply not live.
     await insertBridgeRow(database, {

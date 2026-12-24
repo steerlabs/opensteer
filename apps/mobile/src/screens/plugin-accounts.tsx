@@ -1,12 +1,12 @@
 import {
   updatePluginAccount,
   type ConnectedAccountView,
+  type PluginAccountView,
   installPlugin,
   matchingSignIns,
   ownAppInstallFailure,
   pluginAccountRemoval,
   pluginAccountRowDetail,
-  pluginCatalogInstalled,
   pluginCatalogReader,
   pluginOwnAppRemoval,
   readPluginAccounts,
@@ -14,22 +14,24 @@ import {
   removePluginOwnApp,
   signInPluginsText,
   subscribePluginCatalogInvalidation,
+  type PluginOwnAppView,
   type PluginRequirementTarget,
   type PluginSignInView,
 } from "@opensteer/client/plugins";
 import type { HostClient } from "@opensteer/client/host";
-import {
-  useDebouncedValue,
-  usePagedList,
-  usePluginEngine,
-  usePluginsList,
-} from "@opensteer/client/react";
+import { useDebouncedValue, usePagedList, usePluginEngine } from "@opensteer/client/react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { note } from "./access-settings.js";
 import { confirmDestructive } from "./confirm.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { HostSettingsPage } from "./host-settings-page.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
-import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import type {
+  NativeSettingsAction,
+  NativeSettingsRow,
+  NativeSettingsSection,
+} from "./native-settings-page.types.js";
 import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import { engineSection, usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
@@ -62,8 +64,7 @@ function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: Ho
     "your accounts",
   );
   const engine = usePluginEngine(host, null);
-  const canEdit = host.pluginAccountAccessAvailable?.();
-  const [editing, setEditing] = useState<ConnectedAccountView | null>(null);
+  const [editing, setEditing] = useState<PluginAccountView | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const action = useScreenAction(host, "remove-plugin-account", {
     label: "remove this account",
@@ -81,7 +82,22 @@ function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: Ho
         : { kind: "confirmed", value: undefined };
     },
   });
+  const remove = (row: PluginAccountView) => {
+    const text = pluginAccountRemoval(row);
+    confirmDestructive({
+      title: text.title,
+      message: text.message,
+      confirm: text.confirm,
+      onConfirm: () => {
+        setEditing(null);
+        setRemoving(row.id);
+        void action.run(row.id).finally(() => setRemoving(null));
+      },
+    });
+  };
   const [adding, setAdding] = useState(false);
+  const [shown, setShown] = useState<PluginOwnAppView | null>(null);
+  const [target, setTarget] = useState<PluginRequirementTarget | null>(null);
   const removeApp = useScreenAction(host, "remove-own-app", {
     label: "remove your app",
     done: "removed",
@@ -117,18 +133,6 @@ function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: Ho
         ]
       : accounts.data.accounts.map((row) => {
           const label = row.label || row.id;
-          const remove = () => {
-            const text = pluginAccountRemoval(row);
-            confirmDestructive({
-              title: text.title,
-              message: text.message,
-              confirm: text.confirm,
-              onConfirm: () => {
-                setRemoving(row.id);
-                void action.run(row.id).finally(() => setRemoving(null));
-              },
-            });
-          };
           return {
             key: row.id,
             kind: "button",
@@ -136,12 +140,8 @@ function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: Ho
             detail: pluginAccountRowDetail(row),
             mark: { definitionId: row.provider, name: row.providerName },
             disabled: action.running,
-            onPress: canEdit ? () => setEditing(row) : remove,
-            opens: !!canEdit,
-            actions: [
-              ...(canEdit ? [{ label: "Edit", onPress: () => setEditing(row) }] : []),
-              { label: "Remove", destructive: true, onPress: remove },
-            ],
+            opens: true,
+            onPress: () => setEditing(row),
           } satisfies NativeSettingsRow;
         });
   sections.push({
@@ -149,47 +149,51 @@ function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: Ho
     title: "Connected accounts",
     rows,
     footer: settingsFooter(action.line) ?? {
-      text: canEdit
-        ? "Saved on this computer for your plugins. Tap to edit the name and description across plugins. Use the account menu to remove it."
-        : "Saved on this computer for your plugins. Tap an account to remove it.",
+      text: "The sign-ins and keys your plugins use.",
     },
   });
   const { ownApps, signIns = [] } = accounts.data ?? {};
-  const setUp = (target: PluginRequirementTarget) => {
-    setAdding(false);
+  const onGone = target
+    ? () => {
+        setAdding(false);
+        setShown(null);
+      }
+    : undefined;
+  // Its codes are pasted through a plugin that signs in there, once no sheet is open: the one it
+  // was chosen in is away, or was closed meanwhile.
+  useEffect(() => {
+    if (!target || adding || shown) return;
+    setTarget(null);
     navigation.navigate("PluginConnect", { deploymentId, ...target, purpose: "own-app" });
+  }, [adding, deploymentId, navigation, shown, target]);
+  const removeOwn = (app: PluginOwnAppView) => {
+    const text = pluginOwnAppRemoval(app);
+    confirmDestructive({
+      title: text.title,
+      message: text.message,
+      confirm: text.confirm,
+      onConfirm: () => {
+        setShown(null);
+        void removeApp.run(app.id);
+      },
+    });
   };
   if (ownApps)
     sections.push({
       key: "own-apps",
       title: "Your own apps",
       rows: [
-        ...ownApps.map((app): NativeSettingsRow => {
-          const text = pluginOwnAppRemoval(app);
-          const remove = () =>
-            confirmDestructive({
-              title: text.title,
-              message: text.message,
-              confirm: text.confirm,
-              onConfirm: () => void removeApp.run(app.id),
-            });
-          // Its codes are pasted through a plugin that signs in there.
-          const { target } = app;
-          return {
-            key: app.id,
-            kind: "button",
-            label: app.service.name,
-            detail: app.clientId,
-            mark: { definitionId: app.service.name.toLocaleLowerCase(), name: app.service.name },
-            disabled: removeApp.running,
-            onPress: target ? () => setUp(target) : remove,
-            opens: target !== undefined,
-            actions: [
-              ...(target ? [{ label: "Replace codes", onPress: () => setUp(target) }] : []),
-              { label: "Remove", destructive: true, onPress: remove },
-            ],
-          };
-        }),
+        ...ownApps.map((app): NativeSettingsRow => ({
+          key: app.id,
+          kind: "button",
+          label: app.service.name,
+          detail: app.clientId,
+          oneLine: true,
+          mark: { definitionId: app.service.name.toLocaleLowerCase(), name: app.service.name },
+          disabled: removeApp.running,
+          opens: true,
+          onPress: () => setShown(app),
+        })),
         { key: "add", kind: "button", label: "Add an app", onPress: () => setAdding(true) },
       ],
       footer: settingsFooter(removeApp.line) ?? {
@@ -198,19 +202,56 @@ function PluginAccounts({ deploymentId, host }: { deploymentId: string; host: Ho
     });
   return (
     <>
-      <NativeSettingsPage sections={sections} />
+      <HostSettingsPage
+        deploymentId={deploymentId}
+        host={host}
+        read={accounts.data !== null}
+        sections={sections}
+      />
       {adding ? (
         <ChooseService
           host={host}
-          onChoose={setUp}
+          onChoose={setTarget}
           onClose={() => setAdding(false)}
+          onGone={onGone}
           signIns={signIns}
+        />
+      ) : null}
+      {shown ? (
+        <NativeSettingsPage
+          sheet={{ title: shown.service.name, onClose: () => setShown(null), onGone }}
+          sections={[
+            {
+              key: "actions",
+              title: "",
+              rows: [
+                ...(shown.target
+                  ? [
+                      {
+                        key: "replace",
+                        kind: "button" as const,
+                        label: "Replace codes",
+                        onPress: () => setTarget(shown.target!),
+                      },
+                    ]
+                  : []),
+                {
+                  key: "remove",
+                  kind: "button",
+                  label: "Remove",
+                  destructive: true,
+                  onPress: () => removeOwn(shown),
+                },
+              ],
+            },
+          ]}
         />
       ) : null}
       {editing ? (
         <EditPluginAccount
           host={host}
           account={editing}
+          actions={[{ label: "Remove", destructive: true, onPress: () => remove(editing) }]}
           onClose={() => setEditing(null)}
           onSaved={accounts.reload}
         />
@@ -224,16 +265,17 @@ function ChooseService({
   host,
   onChoose,
   onClose,
+  onGone,
   signIns,
 }: {
   host: HostClient;
   onChoose: (target: PluginRequirementTarget) => void;
   onClose: () => void;
+  onGone: (() => void) | undefined;
   signIns: readonly PluginSignInView[];
 }) {
   const [query, setQuery] = useState("");
   const search = useDebouncedValue(query.trim());
-  const installed = usePluginsList(host).state;
   const list = usePagedList(
     search ? pluginCatalogReader(host, search) : null,
     `own-app-catalog:${search}`,
@@ -244,16 +286,19 @@ function ChooseService({
   const found = matchingSignIns(signIns, query);
   const catalog = search
     ? list.items
-        .filter(
-          (entry) =>
-            entry.auth.some(({ kind }) => kind === "oauth2") &&
-            !pluginCatalogInstalled(entry, installed.plugins ?? []),
-        )
+        .filter(({ auth, pluginId }) => !pluginId && auth.some(({ kind }) => kind === "oauth2"))
         .slice(0, 6)
     : [];
+  const nothing =
+    search !== "" &&
+    search === query.trim() &&
+    !found.length &&
+    !catalog.length &&
+    !list.loading &&
+    !list.error;
   return (
     <NativeSettingsPage
-      sheet={{ title: "Which service?", onClose }}
+      sheet={{ title: "Which service?", onClose, onGone }}
       sections={[
         {
           key: "search",
@@ -316,19 +361,23 @@ function ChooseService({
               },
             ]
           : []),
+        ...(nothing ? [note("nothing", `Nothing matches “${search}”.`)] : []),
       ]}
     />
   );
 }
 
+/** One saved account: its name for agents, and what else can be done with it from here. */
 export function EditPluginAccount({
   host,
   account,
+  actions,
   onClose,
   onSaved,
 }: {
   host: HostClient;
   account: ConnectedAccountView;
+  actions: readonly NativeSettingsAction[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -381,6 +430,18 @@ export function EditPluginAccount({
                 ? "Use up to 120 characters for the name and 500 for the description."
                 : "These details are visible to agents in every plugin that uses the account.",
           },
+        },
+        {
+          key: "actions",
+          title: "",
+          rows: actions.map(({ label, destructive, onPress }) => ({
+            key: label,
+            kind: "button" as const,
+            label,
+            ...(destructive ? { destructive } : {}),
+            disabled: !!action.pending,
+            onPress,
+          })),
         },
       ]}
     />

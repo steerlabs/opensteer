@@ -1,12 +1,11 @@
 import type { MachineSummary } from "@opensteer/protocol";
-import { isHomeDevice } from "./devices.js";
 
 /**
  * One thing a computer holds for agents that is not a switch: Chrome sign-ins on any computer the
- * app runs on, and on a Mac its saved passwords and cards and iMessage.
+ * app runs on, and on a Mac its saved passwords and cards.
  */
 export interface OnThisMacRow {
-  readonly id: "passwords" | "chrome" | "imessage";
+  readonly id: "passwords" | "chrome";
   readonly title: string;
   readonly detail: string;
   /** Opens the Passwords window here, goes to the page that manages it, or nothing. */
@@ -25,14 +24,6 @@ export interface OnThisMacInput {
     readonly sources: readonly { readonly name: string; readonly connected: boolean }[];
     readonly sites: readonly unknown[];
   } | null;
-  /** The iMessage accounts agents answer through; null while unread. */
-  readonly imessage:
-    | readonly {
-        readonly displayName: string;
-        readonly handle: string | null;
-        readonly status: "connected" | "needs-attention" | "paused" | "revoked";
-      }[]
-    | null;
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -56,7 +47,7 @@ export function onThisComputerTitle(machine: MachineSummary): string | null {
 /**
  * The "On this Mac" rows on a computer's page. Null for anything the app does not run on.
  * Passwords and cards stay in the Mac's own Passwords window: only the Mac itself opens it, and
- * only a Mac has it or iMessage. Chrome sign-ins pair with Chrome on any of them.
+ * only a Mac has it. Chrome sign-ins pair with Chrome on any of them.
  */
 export function onThisMacRows(input: OnThisMacInput): readonly OnThisMacRow[] | null {
   const { machine } = input;
@@ -85,23 +76,6 @@ export function onThisMacRows(input: OnThisMacInput): readonly OnThisMacRow[] | 
           ? "No Chrome connected"
           : `${count(siteCount, "site", "sites")} · ${count(connected, "Chrome profile", "Chrome profiles")} connected`,
       action: { kind: "go", label: "Manage", to: "/settings/sign-ins/chrome" },
-    });
-  }
-  const imessage = (input.imessage ?? []).filter((account) => account.status !== "revoked");
-  const account = imessage[0];
-  if (mac && (account || isHomeDevice(machine))) {
-    rows.push({
-      id: "imessage",
-      title: "iMessage",
-      detail: !account
-        ? "Not connected"
-        : account.status === "connected"
-          ? // The account's handle is an address: Messaging draws it as one, so it is not said here.
-            "Connected"
-          : account.status === "paused"
-            ? "Paused"
-            : "Needs attention",
-      action: { kind: "go", label: account ? "Manage" : "Set up", to: "/settings/messaging" },
     });
   }
   return rows;

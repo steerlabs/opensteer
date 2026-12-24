@@ -1,5 +1,4 @@
 import { resolveHostHomeKind } from "@opensteer/core";
-import { personalHomeShape } from "@opensteer/client/computers";
 import {
   deviceWords,
   homeKind,
@@ -43,7 +42,6 @@ export function HomeFacts({ machine }: { readonly machine: MachineSummary }) {
   const facts = serverHomeFacts({
     publicOrigin: snapshot.identityConfig?.publicOrigin ?? null,
     homeMachine: machine,
-    personal: personalHomeShape(snapshot.deploymentShape),
     role: snapshot.role,
   });
   if (!facts.address && !facts.version && !facts.owner) return null;

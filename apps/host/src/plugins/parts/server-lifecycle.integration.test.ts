@@ -1,18 +1,29 @@
 import { pluginAccessView } from "../../access/plugin-access-view.js";
 import { PluginCatalogue, agentInventory } from "../plugin-catalogue.js";
-import { accessSubject, setAccessRule } from "@opensteer/database";
+import {
+  accessSubject,
+  decideInstallation,
+  setAccessRule,
+  setPluginRule,
+} from "@opensteer/database";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
 import { JSONRPCMessageSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { createId, OpensteerError } from "@opensteer/core";
+import {
+  allTools,
+  coversTool,
+  createId,
+  OpensteerError,
+  readOnlyTools,
+  type ToolScope,
+} from "@opensteer/core";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import {
   AgentConnectionStore,
   connectionGrantsAsHeld,
   coveredPluginServers,
   createDatabase,
-  IntegrationPlatformStore,
   migrateToLatest,
   OpensteerStore,
   PluginAgentStore,
@@ -46,6 +57,8 @@ import { isConfirmedCommandFailure } from "../../commands/command-effect.js";
 import { ComputerWakes, type ComputerWakesOptions } from "../../identity/computer-wakes.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
 import { HostProviders } from "../host-providers.js";
+import { localToolVersion } from "../provider-names.js";
+import { localToolGone } from "../target-blocked.js";
 import { PluginAuthority } from "../plugin-authority.js";
 import { PluginExecutions } from "../plugin-executions.js";
 import { PluginService } from "../plugin-service.js";
@@ -161,8 +174,9 @@ async function fixture(test: TestContext) {
     canFetchSnapshot: async () => false,
   });
   /** A server part as a Home's start makes it: nothing in memory, only what the database holds. */
-  const boot = () => {
+  const boot = (restorePending = false) => {
     const booted = new ServerPart({
+      restorePending: () => restorePending,
       store,
       sources,
       tunnels: tunnel,
@@ -224,7 +238,6 @@ async function fixture(test: TestContext) {
     callerKey,
     publishKey: "first",
     name: "Server fixture",
-    source: { origin: "files" },
   });
   if (draft.kind !== "reserved") throw new Error("Expected the first version to reserve a draft");
   const { pluginId } = draft;
@@ -319,6 +332,11 @@ async function fixture(test: TestContext) {
   };
 }
 
+/** Nothing here installs from the catalog. */
+const noCatalog: Pick<PluginPublisherOptions, "catalog" | "computers"> = {
+  catalog: { release: () => Promise.reject(new Error("There is no catalog here")) },
+  computers: async () => [],
+};
 /**
  * The real publisher over a server part. `install` stands for the engine's build and commit, and
  * `removed` for the cloud's answer that a plugin's copy is gone.
@@ -354,6 +372,7 @@ function publisherOver(
     },
     server,
     hosting: { endVisits: () => {}, removed: stands.removed ?? (async () => {}) },
+    ...noCatalog,
     agentHome: async () => f.home.agentHome,
     deviceRunner: async () => f.home.runnerId,
     revoked: () => {},
@@ -822,7 +841,6 @@ it("does not repeat stale MCP stop attempts on reconcile while a Runner lacks pl
     callerKey: "mcp-reconcile",
     publishKey,
     name: "MCP reconcile fixture",
-    source: { origin: "files" },
   });
   if (draft.kind !== "reserved") throw new Error("Expected reserved draft");
   const { pluginId } = draft;
@@ -1100,9 +1118,23 @@ it("refuses to reinstall source on target on a different computer", async (test)
   );
 });
 
+/** No iPhone is in these fixtures. */
+const noFeatures = {
+  deviceLink: () => undefined,
+  features: async () => [],
+  callFeature: async () => {
+    throw new Error("This is a server tool");
+  },
+};
+
 async function twoInstallations(test: TestContext) {
   const f = await fixture(test);
   const { otherRunnerId, otherDeviceId } = await otherComputer(f, f.deviceId);
+  // Both computers at Full access, so only a choice about the plugin changes what holds.
+  const rules = { preset: "allow", kept: { browser: true, runTasks: true, forwarding: false } };
+  await sql`update devices set access_policy = access_policy || ${JSON.stringify({ rules })}::jsonb`.execute(
+    f.database,
+  );
   const owner = f.home.userId;
   const pluginId = await versioned(f, [attached]);
   const online = new Set([otherRunnerId, f.home.runnerId]);
@@ -1185,7 +1217,10 @@ async function twoInstallations(test: TestContext) {
   expect(opened).toEqual([otherRunnerId]);
   const id = await server.selectInstallation(owner, pluginId, otherDeviceId);
   expect(id).not.toBe(pluginId);
-  await expect(server.selectInstallation(owner, pluginId)).rejects.toThrow(/Choose a device/);
+  await expect(server.selectInstallation(owner, pluginId)).rejects.toMatchObject({
+    code: "bad_request",
+    message: expect.stringContaining(otherDeviceId),
+  });
   const view = () =>
     pluginAccessView(f.database, owner, null).then((rows) =>
       rows.find((row) => row.pluginId === pluginId)!,
@@ -1234,6 +1269,8 @@ async function twoInstallations(test: TestContext) {
     plugins: f.plugins,
     server,
     hosting: { detail: async () => null } as never,
+    settings: new PluginAgentStore(f.database),
+    accounts: async () => new Map(),
   });
   const summary = async () => (await catalogue.row(owner, pluginId))!.summary.server!;
   expect((await summary()).installations).toMatchObject([
@@ -1273,7 +1310,10 @@ it("reads secret status only for the chosen installation", async (test) => {
     f.database,
   );
   const read = vi.spyOn(f.store, "readSecrets");
-  await expect(server.secrets.list(owner, pluginId)).rejects.toThrow("Choose a device");
+  await expect(server.secrets.list(owner, pluginId)).rejects.toMatchObject({
+    code: "bad_request",
+    message: expect.stringContaining(otherDeviceId),
+  });
   expect(read).not.toHaveBeenCalled();
   expect(await server.secrets.list(owner, pluginId, otherDeviceId)).toEqual([
     { name: "TOKEN", title: "Token", stored: false },
@@ -1374,45 +1414,65 @@ it("moves a sandbox server on install and keeps one installation", async (test) 
     multiple: false,
     installations: [{ deviceId: install.deviceId }],
   });
-  expect((await catalogue.detail(owner, pluginId))?.server?.multiple).toBe(false);
+  expect((await catalogue.detail(owner, pluginId))?.row.summary.server?.multiple).toBe(false);
 });
 
-it("retires the source and clears its device state on a same-version sandbox move", async (test) => {
-  const { f, owner, pluginId, server, install, id, otherRunnerId } = await twoInstallations(test);
-  const deviceId = f.deviceId;
-  await server.uninstall({
-    owner,
-    pluginId,
-    deviceId,
-    command: { type: "plugins.server.uninstall", pluginId, deviceId, idempotencyKey: "remove" },
-  });
-  await sql`update plugin_versions set sandbox='{"deploymentId":"fixture"}'::jsonb where plugin_id=${pluginId}`.execute(
-    f.database,
-  );
-  const source = await f.store.get(owner, id);
-  expect(source).toMatchObject({ accessRule: "ask" });
-  await f.store.writeSecrets({
-    ownerId: owner,
-    pluginId,
-    installationId: id,
-    computerId: otherRunnerId,
-    generation: source!.generation,
-    transportId: pluginId,
-    update: async () => Buffer.from("sealed"),
-  });
-  await expect(
-    server.install({
-      ...install,
+it.for([
+  ["ask", "allow", "ask"],
+  ["refuse", "allow", "refuse"],
+  ["allow", "allow", "allow"],
+  // The computer it comes to asks first for everything not allowed there.
+  ["allow", "ask", null],
+] as const)(
+  "retires the source on a same-version sandbox move, and keeps its %s where the new computer is set to %s",
+  async ([saved, preset, kept], test) => {
+    const { f, owner, pluginId, server, install, id, otherRunnerId } = await twoInstallations(test);
+    const deviceId = f.deviceId;
+    await server.uninstall({
+      owner,
+      pluginId,
       deviceId,
-      command: { ...install.command, deviceId, idempotencyKey: "move" },
-    }),
-  ).resolves.toEqual({ version: 1 });
-  expect(await f.store.installations(owner, pluginId)).toMatchObject([
-    { installationId: pluginId, computerId: f.home.runnerId, accessRule: null },
-  ]);
-  expect(await f.store.get(owner, id)).toMatchObject({ retired: true, accessRule: null });
-  expect(await f.store.readSecrets(owner, id, otherRunnerId, pluginId)).toBeNull();
-});
+      command: { type: "plugins.server.uninstall", pluginId, deviceId, idempotencyKey: "remove" },
+    });
+    await sql`update plugin_versions set sandbox='{"deploymentId":"fixture"}'::jsonb where plugin_id=${pluginId}`.execute(
+      f.database,
+    );
+    const source = await f.store.get(owner, id);
+    await sql`update plugin_servers set access_rule = ${saved} where installation_id = ${id}`.execute(
+      f.database,
+    );
+    await sql`update devices set access_policy = jsonb_set(access_policy, '{rules,preset}', ${JSON.stringify(preset)}::jsonb) where id = ${deviceId}`.execute(
+      f.database,
+    );
+    await f.store.writeSecrets({
+      ownerId: owner,
+      pluginId,
+      installationId: id,
+      computerId: otherRunnerId,
+      generation: source!.generation,
+      transportId: pluginId,
+      update: async () => Buffer.from("sealed"),
+    });
+    await expect(
+      server.install({
+        ...install,
+        deviceId,
+        command: { ...install.command, deviceId, idempotencyKey: "move" },
+      }),
+    ).resolves.toEqual({ version: 1 });
+    expect(await f.store.installations(owner, pluginId)).toMatchObject([
+      {
+        installationId: pluginId,
+        computerId: f.home.runnerId,
+        accessRule: kept,
+        accessLevel: "read",
+        accessTools: null,
+      },
+    ]);
+    expect(await f.store.get(owner, id)).toMatchObject({ retired: true, accessRule: null });
+    expect(await f.store.readSecrets(owner, id, otherRunnerId, pluginId)).toBeNull();
+  },
+);
 
 it("asks before widening a saved installation rule while the plugin is off", async (test) => {
   const { f, owner, pluginId, change, view } = await twoInstallations(test);
@@ -1459,7 +1519,245 @@ it("asks before widening a saved installation rule while the plugin is off", asy
       .where("pluginId", "=", pluginId)
       .executeTakeFirst(),
   ).toEqual({ decision: "ask" });
+
+  // The access screen must show both computers at Allow, even with an Ask first preset.
+  await set("device-ask", { kind: "device", deviceId: f.deviceId, access: "ask" });
+  const every = { kind: "plugin", pluginId, source: { kind: "plugin" } } as const;
+  await set("allow-everywhere", { ...every, rule: "allow" });
+  expect((await view()).sources.map((s) => s.decision)).toEqual(["allow", "allow"]);
+  await set("default", { ...every, rule: null });
+  expect((await view()).sources).toMatchObject([{ decision: "ask", own: null }, { own: null }]);
 });
+
+it("lifting Off leaves an uninstalled copy forgotten, even when it is reinstalled", async (test) => {
+  const { f, server, owner, pluginId, install, id } = await twoInstallations(test);
+  await server.uninstall({
+    ...install,
+    command: { ...install.command, type: "plugins.server.uninstall", idempotencyKey: "remove" },
+  });
+  const set = (
+    source: { kind: "plugin" } | { kind: "device"; deviceId: typeof f.deviceId },
+    rule: "allow" | "refuse",
+  ) =>
+    setPluginRule(
+      f.database,
+      {
+        type: "access.set",
+        idempotencyKey: randomUUID(),
+        change: { kind: "plugin", pluginId, source, rule },
+      },
+      { ownerUserId: owner },
+    );
+  await set({ kind: "plugin" }, "refuse");
+  await set({ kind: "device", deviceId: f.deviceId }, "allow");
+  expect(await f.store.get(owner, id)).toMatchObject({ retired: true, accessRule: null });
+  await server.install({ ...install, command: { ...install.command, idempotencyKey: "again" } });
+  expect(await f.store.get(owner, id)).toMatchObject({
+    retired: false,
+    accessRule: null,
+    accessLevel: null,
+  });
+});
+
+it("allows one account or one computer of a plugin that was off, and nothing else of it", async (test) => {
+  const { f, owner, pluginId, id, view, otherDeviceId } = await twoInstallations(test);
+  const set = (edit: object) =>
+    setPluginRule(
+      f.database,
+      {
+        type: "access.set",
+        change: { kind: "plugin", pluginId, ...edit } as never,
+        idempotencyKey: randomUUID(),
+      },
+      { ownerUserId: owner },
+    );
+  const whole = { kind: "plugin" } as const;
+  const account = (accountId: string) => ({ kind: "account", accountId }) as const;
+  const computer = { kind: "device", deviceId: f.deviceId } as const;
+  const saved = async () => {
+    const rules = await f.database
+      .selectFrom("pluginAgentSettings")
+      .select("accountRules")
+      .where("pluginId", "=", pluginId)
+      .executeTakeFirstOrThrow();
+    return {
+      computers: (await view()).sources
+        .filter(({ source }) => source.kind === "device")
+        .map(({ decision }) => decision),
+      accounts: Object.fromEntries(
+        rules.accountRules.map(({ accountId, decision }) => [accountId, decision]),
+      ),
+    };
+  };
+  const allowAll = async () => {
+    await set({ source: whole, rule: "allow" });
+    await f.database
+      .updateTable("pluginServers")
+      .set({ accessRule: "allow" })
+      .where("pluginId", "=", pluginId)
+      .execute();
+    for (const name of ["acc_a", "acc_b"]) await set({ source: account(name), rule: "allow" });
+    expect(await saved()).toEqual({
+      computers: ["allow", "allow"],
+      accounts: { acc_a: "allow", acc_b: "allow" },
+    });
+    await set({ source: whole, rule: "refuse" });
+  };
+
+  await allowAll();
+  await set({ source: account("acc_a"), rule: "allow" });
+  expect(await saved()).toEqual({
+    computers: ["refuse", "refuse"],
+    accounts: { acc_a: "allow", acc_b: "refuse" },
+  });
+
+  await allowAll();
+  await set({ source: computer, rule: "ask" });
+  const { computers, accounts } = await saved();
+  expect(computers.toSorted()).toEqual(["ask", "refuse"]);
+  expect(accounts).toEqual({ acc_a: "refuse", acc_b: "refuse" });
+
+  // A copy with nothing to run now keeps its choice for later, so it stays off as well.
+  await allowAll();
+  await f.database
+    .updateTable("pluginServers")
+    .set({ retired: true, suspended: true })
+    .where("installationId", "=", id)
+    .execute();
+  await set({ source: account("acc_a"), rule: "allow" });
+  expect(await f.store.get(owner, id)).toMatchObject({ accessRule: "refuse" });
+  await f.database
+    .updateTable("devices")
+    .set({ removedAt: new Date() })
+    .where("id", "=", otherDeviceId)
+    .execute();
+  expect(await f.store.get(owner, id)).toMatchObject({
+    retired: true,
+    accessRule: null,
+    accessLevel: null,
+    accessTools: null,
+  });
+});
+
+/** A plugin on two computers with tools that read and one that writes, and its tool limits. */
+async function limitedInstallations(test: TestContext) {
+  const { f, owner, pluginId, id, otherDeviceId } = await twoInstallations(test);
+  const tools = [
+    { name: "read_mail", reads: true },
+    { name: "search_mail", reads: true },
+    { name: "send_mail", reads: false },
+  ].map((tool) => ({ ...tool, id: createIntegrationId("tool") }));
+  await sql`insert into plugin_server_tools
+    select (jsonb_populate_record(existing, jsonb_build_object('id', added.id, 'name', added.name,
+      'title', added.name, 'annotations', jsonb_build_object('readOnlyHint', added.reads)))).*
+    from plugin_server_tools existing
+      cross join jsonb_to_recordset(${JSON.stringify(tools)}::jsonb) as added(id text, name text, reads boolean)
+    where existing.installation_id = ${id} and existing.status = 'active'`.execute(f.database);
+  const one = {
+    kind: "plugin",
+    pluginId,
+    source: { kind: "device", deviceId: otherDeviceId },
+  } as const;
+  const every = { kind: "plugin", pluginId, source: { kind: "plugin" } } as const;
+  const choose = async (where: typeof one | typeof every, chosen: ToolScope) => {
+    const change = { ...where, tools: chosen };
+    const idempotencyKey = randomUUID();
+    await setAccessRule(
+      f.database,
+      { type: "access.set", change, idempotencyKey },
+      {
+        ownerUserId: owner,
+        identity: {
+          type: "access.set",
+          idempotencyKey,
+          requestedBy: owner,
+          authoritySource: { kind: "person" },
+          request: { change },
+        },
+      },
+    );
+  };
+  // It starts at Ask first with read-only tools.
+  await choose(one, allTools);
+  return { f, owner, pluginId, otherDeviceId, one, every, choose };
+}
+const only = (...names: string[]): ToolScope => ({ kind: "selected", names });
+
+it("replaces local tool choices for Every computer and limits later choices on one computer", async (test) => {
+  const { f, owner, one, every, choose } = await limitedInstallations(test);
+  const shown = async () => {
+    const [view] = await pluginAccessView(f.database, owner, null, undefined, one.pluginId);
+    const { tools } = view!.sources.find(
+      ({ source }) => source.kind === "device" && source.deviceId === one.source.deviceId,
+    )!;
+    // What it says of each tool is what a call of it there is told.
+    const { installation, parent } = (await accessSubject(f.database, owner, one))!.installed!;
+    expect(view!.tools).toHaveLength(4);
+    for (const tool of view!.tools!)
+      expect([tool.name, coversTool(tools, tool)]).toEqual([
+        tool.name,
+        decideInstallation(parent, installation, { given: allTools, tool }).answer !== "refuse",
+      ]);
+    return { limit: view!.limit, tools };
+  };
+  expect(await shown()).toEqual({ limit: allTools, tools: allTools });
+  await choose(every, readOnlyTools);
+  expect(await shown()).toEqual({ limit: readOnlyTools, tools: readOnlyTools });
+  await choose(one, only("read_mail", "send_mail"));
+  expect(await shown()).toEqual({ limit: readOnlyTools, tools: only("read_mail") });
+  // One more under the limit is one more it says.
+  await choose(one, only("read_mail", "search_mail"));
+  expect(await shown()).toEqual({
+    limit: readOnlyTools,
+    tools: only("read_mail", "search_mail"),
+  });
+  // Each whole-plugin edit replaces earlier local choices, including when lifting the limit.
+  await choose(every, allTools);
+  expect(await shown()).toEqual({ limit: allTools, tools: allTools });
+  await choose(one, only("read_mail", "send_mail"));
+  await choose(every, readOnlyTools);
+  expect(await shown()).toEqual({ limit: readOnlyTools, tools: readOnlyTools });
+  await choose(every, only("search_mail", "send_mail"));
+  expect(await shown()).toEqual({
+    limit: only("search_mail", "send_mail"),
+    tools: only("search_mail", "send_mail"),
+  });
+  await choose(one, readOnlyTools);
+  expect(await shown()).toEqual({
+    limit: only("search_mail", "send_mail"),
+    tools: only("search_mail"),
+  });
+}, 60_000);
+
+it("never names a limited tool to a connected agent that was not given it", async (test) => {
+  const { f, owner, pluginId, otherDeviceId, every, choose } = await limitedInstallations(test);
+  const seen = async () => {
+    const [grant] = await connectionGrantsAsHeld(f.database, owner, [
+      {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          {
+            kind: "plugin",
+            target: { kind: "installed", pluginId, deviceId: otherDeviceId },
+            access: "read-write",
+            tools: ["read_mail"],
+          },
+        ],
+      },
+    ]);
+    const [view] = await pluginAccessView(f.database, owner, grant!, undefined, pluginId);
+    expect(JSON.stringify(view)).not.toMatch(/search_mail|send_mail|identify/u);
+    expect(view!.tools?.map(({ name }) => name)).toEqual(["read_mail"]);
+    return { limit: view!.limit, tools: view!.sources.map(({ tools }) => tools) };
+  };
+  await choose(every, only("read_mail", "search_mail"));
+  expect(await seen()).toEqual({ limit: only("read_mail"), tools: [only("read_mail")] });
+  await choose(every, only("search_mail"));
+  expect(await seen()).toEqual({ limit: only(), tools: [only()] });
+  await choose(every, readOnlyTools);
+  expect(await seen()).toEqual({ limit: readOnlyTools, tools: [readOnlyTools] });
+}, 60_000);
 
 it("activates an earlier version while one running installation is offline", async (test) => {
   const { f, owner, server, pluginId, online, otherRunnerId, summary } =
@@ -1745,6 +2043,7 @@ it("refuses publish, stage, install and activate before reserving, fencing, snap
     },
     server,
     hosting: { endVisits: () => {}, removed: async () => {} },
+    ...noCatalog,
     agentHome: async () => f.home.agentHome,
     deviceRunner: async (id) => (id === otherDeviceId ? otherRunnerId : f.home.runnerId),
     revoked: () => {},
@@ -1919,7 +2218,6 @@ it("refuses publish, stage, install and activate before reserving, fencing, snap
     callerKey: "activate-test",
     publishKey: actKey1,
     name: "Activate refusal fixture",
-    source: { origin: "files" },
   });
   if (actDraft1.kind !== "reserved") throw new Error("Expected reserved");
   await commitPersonalMutation(f.database, async (tx) => {
@@ -1952,7 +2250,6 @@ it("refuses publish, stage, install and activate before reserving, fencing, snap
     callerKey: "activate-test",
     publishKey: actKey2,
     name: "Activate refusal fixture",
-    source: { origin: "files" },
   });
   await commitPersonalMutation(f.database, async (tx) => {
     const current = await new PluginServerStore(tx).get(f.home.userId, actDraft1.pluginId);
@@ -2213,9 +2510,14 @@ it("coalesces both list_changed notifications on the MCP session already opened 
     },
     secrets: async () => ({}),
     deviceId: async () => deviceId,
+    settled: async (server) => server,
     beginHttpCall: async () => {
       throw new Error("This fixture opens the Runner MCP transport");
     },
+    beginAppSession: async () => {
+      throw new Error("This fixture opens the Runner MCP transport");
+    },
+    appSessionFailed: async () => {},
     validateHandoff: async () => {},
     confirmStop: async () => {},
     authorize: async () => {},
@@ -2276,19 +2578,7 @@ it("settles the owner's unconfirmed server write as unknown and replays its rece
   const store = new OpensteerStore(f.database);
   const authority = new PluginAuthority({ store, settings: records, owner: async () => owner });
   const providers = new HostProviders({
-    store: new IntegrationPlatformStore(f.database),
-    devices: {
-      withAvailability: async (entries) => [...entries],
-      callTool: async () => {
-        throw new Error("This is a server tool");
-      },
-      localDeviceAccessBlocked: async () => undefined,
-      deviceLink: () => undefined,
-      localDiscoveryFacts: () => ({
-        connectionFor: async () => null,
-        localServers: async () => [],
-      }),
-    },
+    devices: noFeatures,
     servers: f.part,
     serverStore: f.store,
     plugins: f.plugins,
@@ -2359,6 +2649,27 @@ it("finds and calls a server's tools by its exact provider ID behind more plugin
       outputSchema: null,
     },
   ]);
+  const run = { kind: "run", userId: owner, key: "lookup-run" };
+  const providers = new HostProviders({
+    devices: noFeatures,
+    servers: f.part,
+    serverStore: f.store,
+    plugins: f.plugins,
+    authority: {
+      caller: () => run,
+      session: () => undefined,
+      authorize: async () => ({ allowed: true }),
+    } as unknown as PluginAuthority,
+  });
+  const context = { caller: run.key, mode: "automatic" } as const;
+  const provider = `app_server_${pluginId}`;
+  // Told of the tool while the listing still had room for it.
+  const [offered] = await providers.providers(context);
+  const version = localToolVersion(
+    offered!,
+    offered!.tools.find(({ name }) => name === "read")!,
+  );
+
   // An upgraded Home: more plugins than one listing holds, all sorting before this server.
   await sql`
     with original as (select * from plugins where id = ${pluginId}),
@@ -2384,42 +2695,17 @@ it("finds and calls a server's tools by its exact provider ID behind more plugin
   const listed = await f.plugins.inventoryPage(owner, { limit: pluginListLimit });
   expect(listed.items.map(({ id }) => id)).not.toContain(pluginId);
 
-  const run = { kind: "run", userId: owner, key: "lookup-run" };
-  const providers = new HostProviders({
-    store: new IntegrationPlatformStore(f.database),
-    devices: {
-      withAvailability: async (entries) => [...entries],
-      callTool: async () => {
-        throw new Error("This is a server tool");
-      },
-      localDeviceAccessBlocked: async () => undefined,
-      deviceLink: () => undefined,
-      localDiscoveryFacts: () => ({
-        connectionFor: async () => null,
-        localServers: async () => [],
-      }),
-    },
-    servers: f.part,
-    serverStore: f.store,
-    plugins: f.plugins,
-    authority: {
-      caller: () => run,
-      session: () => undefined,
-      authorize: async () => ({ allowed: true }),
-    } as unknown as PluginAuthority,
-  });
   const reply = { content: [{ type: "text" as const, text: "found" }] };
   const read = vi.spyOn(f.part.mcp, "call").mockImplementation(async (call) => {
     expect(call).toMatchObject({ name: "read", effect: "read" });
     return reply;
   });
   test.onTestFinished(() => read.mockRestore());
-  const context = { caller: run.key, mode: "automatic" } as const;
-  const provider = `app_server_${pluginId}`;
+  expect(await providers.providers(context)).toEqual([]);
   expect(await providers.name(context, provider)).toBe("Server fixture");
   await expect(
     providers.call(
-      { ...context, execution: "lookup", plugin: provider, tool: "read", input: {} },
+      { ...context, execution: "lookup", plugin: provider, tool: "read", version, input: {} },
       AbortSignal.timeout(5_000),
       async () => ({ action: "decline" }),
     ),
@@ -2470,27 +2756,10 @@ it("wakes a sleeping computer for a call to its server, only once nothing else r
   });
   const run = { kind: "run", userId: owner, key: "sleeping-run" };
   const authorize = vi.fn(async () => ({ allowed: true }));
-  const make = (wakes?: ComputerWakes) =>
+  const make = (wakes?: ComputerWakes, servers = f.part) =>
     new HostProviders({
-      // No device's own apps: only this plugin's server is listed and called.
-      store: {
-        pausedDevicePlugins: async () => [],
-        listDiscoveryInventory: async () => [],
-        listCallableTools: async () => [],
-      } as unknown as IntegrationPlatformStore,
-      devices: {
-        withAvailability: async (entries) => [...entries],
-        callTool: async () => {
-          throw new Error("This is a server tool");
-        },
-        localDeviceAccessBlocked: async () => undefined,
-        deviceLink: () => undefined,
-        localDiscoveryFacts: () => ({
-          connectionFor: async () => null,
-          localServers: async () => [],
-        }),
-      },
-      servers: f.part,
+      devices: noFeatures,
+      servers,
       serverStore: f.store,
       plugins: f.plugins,
       authority: {
@@ -2500,13 +2769,12 @@ it("wakes a sleeping computer for a call to its server, only once nothing else r
       } as unknown as PluginAuthority,
       ...(wakes ? { wakes } : {}),
     });
-  const providers = make(
-    new ComputerWakes({
-      runners: { wakesForWork: () => sleeps },
-      ask,
-      name: async () => "Ubuntu",
-    }),
-  );
+  const wakes = new ComputerWakes({
+    runners: { wakesForWork: () => sleeps },
+    ask,
+    name: async () => "Ubuntu",
+  });
+  const providers = make(wakes);
   const served = vi.spyOn(f.part.mcp, "call").mockImplementation(async (call) => {
     expect(call.server.generation).toBeGreaterThan(before);
     expect(f.part.settled(call.server)).toBe(true);
@@ -2515,9 +2783,21 @@ it("wakes a sleeping computer for a call to its server, only once nothing else r
   test.onTestFinished(() => served.mockRestore());
   const context = { caller: run.key, mode: "automatic" } as const;
   const provider = `app_server_${pluginId}`;
+  const version = async () => {
+    const [listed] = await providers.providers(context);
+    return localToolVersion(listed!, listed!.tools[0]!);
+  };
+  const allowed = await version();
   const call = (from = providers) =>
     from.call(
-      { ...context, execution: "sleeping", plugin: provider, tool: "read", input: {} },
+      {
+        ...context,
+        execution: "sleeping",
+        plugin: provider,
+        tool: "read",
+        version: allowed,
+        input: {},
+      },
       AbortSignal.timeout(20_000),
       async () => ({ action: "decline" }),
     );
@@ -2529,13 +2809,17 @@ it("wakes a sleeping computer for a call to its server, only once nothing else r
 
   // Where the Home wakes nothing, the computer is offline as before.
   expect(await call(make())).toEqual(blocked("computer_offline", expect.any(String)));
+  // Nor does a restored Home wake it while it waits for its person.
+  expect(await call(make(wakes, f.boot(true)))).toEqual(
+    blocked("computer_offline", expect.any(String)),
+  );
   // Looking wakes nothing, and the tool reads as one that can be called.
   const [listed] = await providers.providers(context);
   expect(listed).toMatchObject({ id: provider, tools: [{ name: "read" }] });
   expect(listed).not.toHaveProperty("blocked");
   // Nor does a call the agent may not make, or one the person's switch keeps off.
   authorize.mockResolvedValueOnce({ allowed: false });
-  await expect(call()).rejects.toMatchObject({ code: "not_found" });
+  expect(await call()).toEqual({ kind: "blocked", blocked: localToolGone });
   const device = f.database.selectFrom("devices").where("id", "=", f.deviceId);
   const { accessPolicy } = await device.select("accessPolicy").executeTakeFirstOrThrow();
   const switches = (policy: unknown) =>
@@ -2561,6 +2845,18 @@ it("wakes a sleeping computer for a call to its server, only once nothing else r
   expect(ask).toHaveBeenCalledTimes(2);
   expect(ask).toHaveBeenLastCalledWith(runnerId, owner, expect.any(AbortSignal));
   expect(served).toHaveBeenCalledOnce();
+
+  // It started again as its computer woke, with another tool under that name: the call that was
+  // allowed for the first is not made, and one for the new tool is.
+  await sleep();
+  offered.mockResolvedValue({
+    tools: tools.map((tool) => ({ ...tool, description: "Reads something else" })),
+    definitions: {},
+  } as never);
+  expect(await call()).toEqual({ kind: "blocked", blocked: localToolGone });
+  expect(ask).toHaveBeenCalledTimes(3);
+  expect(served).toHaveBeenCalledOnce();
+  expect(await version()).not.toBe(allowed);
 });
 
 it("preserves terminal stop evidence when the Runner confirms that removing data failed", async (test) => {

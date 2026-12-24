@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
-import { usePlugin } from "./use-tabs.js";
+import { usePlugin, usePluginsList } from "./use-tabs.js";
 
 it("reports a plugin read failure and retries without a Host change", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -50,3 +50,54 @@ it("reports a plugin read failure and retries without a Host change", async () =
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["plugins.get", "plugins.installed.list"] as const)(
+  "asks again for a plugin and the list once a Home that was off is reached, though %s still hangs",
+  async (slow) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = new MockHostClient({ latencyMs: 0 });
+    const { connection } = host;
+    connection.stop();
+    let off = true;
+    const failed = (): Promise<never> => Promise.reject(new Error("Network request failed"));
+    // One fails at once; the other hangs, and fails only after the Home is back.
+    let give!: () => void;
+    const hung = new Promise<void>((resolve) => (give = resolve));
+    for (const name of ["plugins.get", "plugins.installed.list"] as const) {
+      const call = host.rpc[name] as (input: unknown) => Promise<unknown>;
+      Object.defineProperty(host.rpc, name, {
+        configurable: true,
+        value: (input: unknown) =>
+          !off ? call(input) : name === slow ? hung.then(failed) : failed(),
+      });
+    }
+    let one!: ReturnType<typeof usePlugin>;
+    let all!: ReturnType<typeof usePluginsList>;
+    function Reader() {
+      one = usePlugin(host, "plg_linear");
+      all = usePluginsList(host);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Reader)));
+      expect(one.plugin).toBeNull();
+      expect(all.state.plugins).toBeNull();
+
+      off = false;
+      await act(async () => connection.start());
+      await act(async () => give());
+      await vi.waitFor(async () => {
+        await act(async () => undefined);
+        expect(one.plugin?.plugin.id).toBe("plg_linear");
+        expect(all.state.plugins?.length).toBeGreaterThan(0);
+      });
+      expect(one.error).toBeNull();
+      expect(all.state.error).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      host.dispose();
+      vi.unstubAllGlobals();
+    }
+  },
+);

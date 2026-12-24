@@ -1,21 +1,18 @@
-import { computerConnectionDeviceId } from "./device-drivers.js";
 import {
+  canonicalDesktopAppIdentity,
+  deviceThingKey,
   OpensteerError,
-  isPhoneDisplayDefinitionId,
   sameOwner,
+  type DesktopAppIdentity,
   type ContentPart,
   type PlaceContentPart,
   type Thread,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
-import type { DeviceIntegrationConnectionSummary } from "@opensteer/integration-core/models";
-import {
-  computerAppIdentitiesEqual,
-  computerConnectionApp,
-} from "@opensteer/integration-core/computer-app";
+import { decideDeviceThing, readDeviceThing, type OpensteerStore } from "@opensteer/database";
 import type { BrowserService } from "../browser/browser-service.js";
+import { observeTool } from "../devices/computer-access.js";
 import type { DeviceService } from "../devices/device-service.js";
 import type { ComputerUseService } from "./computer-use-service.js";
 
@@ -24,11 +21,8 @@ type ComputerUseInventory = Awaited<ReturnType<ComputerUseService["eligibleInven
 interface PlaceContextDependencies {
   readonly browser: Pick<BrowserService, "assertPagesIncludable" | "assertPagesUsable">;
   readonly computerUse: Pick<ComputerUseService, "eligibleInventory" | "sessionsForRunner">;
-  readonly connections: {
-    listConnections(owner: UserId): Promise<readonly DeviceIntegrationConnectionSummary[]>;
-  };
-  readonly integrations: Pick<DeviceService, "listCallableTools">;
-  readonly store: Pick<OpensteerStore, "hasHumanIncludedPlace" | "getDeviceSelfRunnerId">;
+  readonly devices: Pick<DeviceService, "requesterGrant">;
+  readonly store: Pick<OpensteerStore, "database" | "hasHumanIncludedPlace">;
 }
 
 /** References are checked against current authority, without opening or borrowing a session. */
@@ -76,9 +70,8 @@ export class PlaceContextService {
     );
     if (!native.length) return;
     const inventory = await this.#dependencies.computerUse.eligibleInventory(input.ownerId);
-    const connections = await this.#dependencies.connections.listConnections(input.ownerId);
-    // Re-read the owner's grants for the target task and current Run.
-    const tools = await this.#dependencies.integrations.listCallableTools({
+    // Read again for the target task and its current Run.
+    const grant = await this.#dependencies.devices.requesterGrant({
       ownerUserId: input.ownerId,
       threadId: input.threadId,
     });
@@ -107,33 +100,19 @@ export class PlaceContextService {
               "The included phone is busy with another task. Release it there before forwarding or including it here.",
           });
       }
-      const connection = connections.find(
-        (candidate) =>
-          candidate.status === "connected" &&
-          candidate.computer !== null &&
-          computerConnectionDeviceId(candidate) === (machine.deviceId ?? machine.runnerId) &&
-          !candidate.computer.blockedAt &&
-          (part.type === "computer-app"
-            ? candidate.definitionId === "macos-app" &&
-              computerConnectionApp(candidate.computer) !== null &&
-              computerAppIdentitiesEqual(computerConnectionApp(candidate.computer), part.app)
-            : isPhoneDisplayDefinitionId(candidate.definitionId) &&
-              (machine.definitionId === undefined ||
-                candidate.definitionId === machine.definitionId) &&
-              computerConnectionApp(candidate.computer) === null),
+      const app: DesktopAppIdentity | null = part.type === "computer-app" ? part.app : null;
+      const subject = await readDeviceThing(
+        this.#dependencies.store.database,
+        input.ownerId,
+        { deviceId: part.machineId, thing: app ? deviceThingKey(app) : "screen" },
+        app && canonicalDesktopAppIdentity(app),
       );
-      if (
-        !connection ||
-        !tools.some(
-          (tool) => tool.grant.connectionId === connection.id && tool.tool.name === "observe",
-        )
-      ) {
+      if (!subject || decideDeviceThing(subject, grant, observeTool).answer !== "allow")
         throw new OpensteerError({
           code: "forbidden",
           message:
             "This task cannot see the included app or phone. Its task must obtain access through its own explicit request before it can use this reference.",
         });
-      }
     }
   }
 

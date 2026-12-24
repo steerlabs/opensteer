@@ -1,43 +1,20 @@
 import { expect, it } from "vitest";
 import { createId } from "./ids.js";
-import { DeviceIdSchema } from "./devices.js";
 import { RequestPayloadSchema, RequestViewSchema } from "./requests.js";
 import { PhoneContentPartSchema } from "./models.js";
 import { PlaceIdentitySchema } from "./places.js";
 
-it("normalizes retained computer access Requests without changing their persisted payload", () => {
-  const runnerId = createId("runner");
-  const legacy = {
-    kind: "computer.app.access",
-    runnerId,
-    definitionId: "android-phone",
-    app: null,
-    access: "read",
-    reason: "Read the phone",
-    setupRequestId: crypto.randomUUID(),
-  };
-  const before = JSON.stringify(legacy);
-  expect(RequestPayloadSchema.parse(legacy)).toEqual({
-    kind: legacy.kind,
-    deviceId: DeviceIdSchema.parse(runnerId),
-    definitionId: legacy.definitionId,
-    app: null,
-    access: legacy.access,
-    reason: legacy.reason,
-    setupRequestId: legacy.setupRequestId,
-  });
+it("reads a Request of a kind no longer asked by its kind alone, whatever its payload held", () => {
   const request = {
     id: createId("request"),
-    kind: legacy.kind,
     status: "pending",
-    callId: "legacy-call",
+    callId: "earlier-call",
     mode: "durable",
     originatingRunId: createId("run"),
     originatingOccurrenceId: null,
     originatingThreadId: createId("thread"),
     requestedBy: createId("user"),
     createdAt: "2026-08-22T12:00:00.000Z",
-    payload: legacy,
     requiredActor: "requester",
     cancellationReason: null,
     resolvedAt: null,
@@ -46,16 +23,21 @@ it("normalizes retained computer access Requests without changing their persiste
     presentation: {
       kind: "choice",
       title: "Read phone",
-      options: [
-        { hint: "allow-once", id: "allow", label: "Allow once" },
-        { hint: "reject-once", id: "reject", label: "Reject" },
-      ],
+      options: [{ hint: "allow-once", id: "allow", label: "Allow once" }],
     },
   };
-  expect(RequestViewSchema.parse(request).payload).toMatchObject({ deviceId: runnerId });
-  expect(JSON.stringify(legacy)).toBe(before);
+  for (const [kind, held] of [
+    ["computer.app.access", { runnerId: createId("runner"), definitionId: "android-phone" }],
+    ["integration.access", { installationId: null, manifest: { kind: "catalog" } }],
+    ["device.access", { machineId: createId("runner"), access: "files" }],
+  ] as const) {
+    const parsed = RequestViewSchema.parse({ ...request, kind, payload: { kind, ...held } });
+    expect(parsed).toMatchObject({ kind, presentation: { title: "Read phone" } });
+    expect(parsed.payload).toEqual({ kind });
+    expect(RequestPayloadSchema.parse({ kind, ...held })).toEqual({ kind });
+  }
 });
-it("reads old and new Device targets and keeps the phone approval boundary", () => {
+it("reads old and new Device targets", () => {
   for (const id of [createId("runner"), createId("device")]) {
     expect(
       PhoneContentPartSchema.parse({ type: "phone", machineId: id, name: "Phone", display: "main" })
@@ -65,20 +47,4 @@ it("reads old and new Device targets and keeps the phone approval boundary", () 
       PlaceIdentitySchema.parse({ kind: "phone", machineId: id, display: "main" }),
     ).toMatchObject({ machineId: id });
   }
-  const payload = {
-    kind: "computer.app.access",
-    deviceId: createId("device"),
-    definitionId: "iphone-screen",
-    app: null,
-    access: "read",
-    reason: "Read the phone",
-    setupRequestId: crypto.randomUUID(),
-  };
-  expect(RequestPayloadSchema.safeParse(payload).success).toBe(true);
-  expect(
-    RequestPayloadSchema.safeParse({
-      ...payload,
-      app: { bundleId: "com.example.app", displayName: "App", teamId: null },
-    }).success,
-  ).toBe(false);
 });

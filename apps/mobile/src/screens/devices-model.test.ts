@@ -4,16 +4,19 @@ import { describe, expect, it, vi } from "vitest";
 import { mockDeviceMachine, mockIphoneScreenDevice } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
 import type { IphoneAppsState } from "../iphone-apps/controller.js";
+import type { IphoneStatusLine } from "../iphone-apps/model.js";
 import { deviceListSections, phoneHere } from "./devices-model.js";
 
 // Where this phone stands with a Home, as setup decides it: each case names it.
 const membership = vi.hoisted(() => ({
   current: { state: "none" } as { state: string; deploymentName?: string },
 }));
-vi.mock("../phone-setup/phone-setup.js", () => ({ phoneMembership: () => membership.current }));
+vi.mock("../phone-setup/phone-membership.js", () => ({
+  phoneMembership: () => membership.current,
+}));
 
 const macHome: HomeKindFact = { kind: "mac", from: "exposure" };
-const common = { home: macHome, deploymentName: "Opensteer", devicesAvailable: true };
+const common = { home: macHome, deploymentName: "Opensteer", live: true };
 const flat = (sections: ReturnType<typeof deviceListSections>) =>
   sections.map((section) => ({
     title: section.title,
@@ -85,7 +88,7 @@ const session = (overrides: Partial<Omit<AuthSessionSummary, "id">> & { readonly
   }) as AuthSessionSummary;
 
 describe("Devices on the phone", () => {
-  it("lists where your agents run once, other Computers, Phones (with This device first), then Also signed in", () => {
+  it("lists where your agents run once, the other devices with this phone first, then Also signed in", () => {
     const sections = deviceListSections({
       ...common,
       here: { state: "member", runnerId: phone },
@@ -122,16 +125,14 @@ describe("Devices on the phone", () => {
     expect(flat(sections)).toEqual([
       { title: "Your agents run on", rows: ["Mac mini — Awake"] },
       {
-        title: "Computers",
-        rows: ["Studio Mac — Awake", "MacBook Pro (2) — Awake"],
-      },
-      {
-        title: "Phones",
+        title: "Other devices",
         rows: [
           "Alex's iPhone — This device · Awake",
           "Pixel 9 — Awake",
           "Pixel 7 — Connecting…",
           "Work iPhone — iPhone Screen · through Alex’s MacBook Pro",
+          "Studio Mac — Awake",
+          "MacBook Pro (2) — Awake",
         ],
       },
       {
@@ -139,14 +140,55 @@ describe("Devices on the phone", () => {
         rows: ["Chrome on Mac — Signed in", "Opensteer for iPhone — Update to finish setup"],
       },
     ]);
-    expect(sections[0]?.footer).toBe(
-      "Opensteer runs on Mac mini. Agents reach your other devices through it.",
-    );
-    expect(sections[3]?.footer).toBe(
+    expect(sections[0]?.footer).toBe("Where agents can work.");
+    expect(sections[2]?.footer).toBe(
       "Signed in to Opensteer in a browser. Agents can’t use these.",
     );
     expect(sections[0]?.rows.map(({ symbol }) => symbol)).toEqual(["macmini"]);
-    expect(sections[2]?.rows[0]?.symbol).toBe("smartphone");
+    expect(sections[1]?.rows[0]?.symbol).toBe("smartphone");
+  });
+
+  it("says of this phone what it knows of itself, not what its Home last heard", () => {
+    const here = (hereStatus: IphoneStatusLine) =>
+      flat(
+        deviceListSections({
+          ...common,
+          here: { state: "member", runnerId: phone },
+          hereStatus,
+          machines,
+          noun: "iPhone",
+          sessions: [],
+        }),
+      )[1]?.rows[0];
+    expect(here({ text: "Update Opensteer on this iPhone", tone: "amber" })).toBe(
+      "Alex's iPhone — This device · Update Opensteer on this iPhone",
+    );
+    expect(here({ text: "Online", tone: "green" })).toBe("Alex's iPhone — This device · Online");
+  });
+
+  it("says how no device is now while the Home can't be reached, but what this phone knows of itself", () => {
+    const sections = deviceListSections({
+      ...common,
+      live: false,
+      here: { state: "member", runnerId: phone },
+      hereStatus: { text: "Can’t reach Opensteer on Mac mini", tone: "amber" },
+      machines: machines.map((each) =>
+        each.id === laptop ? { ...each, status: "offline", asleepSince: each.lastSeenAt } : each,
+      ),
+      noun: "iPhone",
+      sessions: [],
+    });
+    expect(flat(sections).map(({ rows }) => rows)).toEqual([
+      ["Mac mini — "],
+      [
+        "Alex's iPhone — This device · Can’t reach Opensteer on Mac mini",
+        "Studio Mac — ",
+        "MacBook Pro (2) — ",
+      ],
+    ]);
+    expect(
+      sections.flatMap(({ rows }) => rows.flatMap(({ title, tone }) => (tone ? [title] : []))),
+    ).toEqual(["Alex's iPhone"]);
   });
 
   it("lists this phone once as This device when its app joined the phone its screen control made", () => {
@@ -182,12 +224,12 @@ describe("Devices on the phone", () => {
       noun: "phone",
       sessions: [],
     });
-    const phones = sections.find(({ title }) => title === "Phones")!.rows;
-    expect(phones.map(({ title }) => title)).toEqual(["Pixel 7", "Alex's iPhone"]);
+    const phones = sections.find(({ key }) => key === "others")!.rows;
+    expect(phones.slice(0, 2).map(({ title }) => title)).toEqual(["Pixel 7", "Alex's iPhone"]);
     expect(phones[0]?.detail).toMatch(/^This device/u);
   });
 
-  it("omits the Computers section when the main computer is the only computer", () => {
+  it("lists no other devices when the main computer is the only computer", () => {
     const sections = deviceListSections({
       ...common,
       here: { state: "none" },
@@ -198,7 +240,7 @@ describe("Devices on the phone", () => {
     expect(sections.find(({ key }) => key === "main")?.rows.map(({ title }) => title)).toEqual([
       "Mac mini",
     ]);
-    expect(sections.find(({ key }) => key === "computers")).toBeUndefined();
+    expect(sections.find(({ key }) => key === "others")).toBeUndefined();
   });
 
   it("carries the restored main computer's sign-in warning and attention tone onto its single Main computer row", () => {
@@ -214,7 +256,7 @@ describe("Devices on the phone", () => {
       detail: "Needs to sign in again",
       tone: "attention",
     });
-    expect(sections.find(({ key }) => key === "computers")).toBeUndefined();
+    expect(sections.find(({ key }) => key === "others")).toBeUndefined();
   });
 
   it("offers an explicit move for a phone set up with another Opensteer, never a second device row", () => {
@@ -225,7 +267,7 @@ describe("Devices on the phone", () => {
       noun: "iPhone",
       sessions: [session({ current: true, id: "ses_here", deviceLabel: "Opensteer for iPhone" })],
     });
-    const phones = sections.find((section) => section.key === "phones");
+    const phones = sections.find((section) => section.key === "others");
     expect(phones?.rows[0]).toMatchObject({
       title: "This iPhone",
       detail: "Set up with Studio",
@@ -243,7 +285,7 @@ describe("Devices on the phone", () => {
       noun: "iPhone",
       sessions: [],
     });
-    const phones = sections.find((section) => section.key === "phones");
+    const phones = sections.find((section) => section.key === "others");
     expect(phones?.rows[0]).toMatchObject({
       detail: "This device · Finish setting up",
       opens: { kind: "set-up" },
@@ -275,16 +317,12 @@ describe("Devices on the phone", () => {
       now,
       sessions: [],
     });
-    const computers = sections.find(({ key }) => key === "computers");
-    const phones = sections.find(({ key }) => key === "phones");
-    expect(computers?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
+    const others = sections.find(({ key }) => key === "others");
+    expect(others?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
+      "Work iPhone — Asleep on Alex’s MacBook Pro",
       "Studio Mac — Asleep · seen 20m",
     ]);
-    expect(computers?.rows.map(({ tone }) => tone)).toEqual(["attention"]);
-    expect(phones?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
-      "Work iPhone — Asleep on Alex’s MacBook Pro",
-    ]);
-    expect(phones?.rows.map(({ tone }) => tone)).toEqual([undefined]);
+    expect(others?.rows.map(({ tone }) => tone)).toEqual([undefined, "attention"]);
   });
 
   it("shows a Mac whose person stopped agents on it as stopped, main or not, and its iPhone too", () => {
@@ -351,7 +389,6 @@ describe("Devices on the phone", () => {
       detail: "On",
       symbol: "cloud",
     });
-    expect(cloud?.footer).toContain("runs on your Cloud Computer.");
   });
 
   it("marks a Device asleep or needing an update in amber, and says which", () => {
@@ -366,14 +403,14 @@ describe("Devices on the phone", () => {
       noun: "iPhone",
       sessions: [],
     });
-    const computers = sections.find(({ key }) => key === "computers");
+    const computers = sections.find(({ key }) => key === "others");
     expect(computers?.rows.map(({ detail, tone }) => [detail, tone])).toEqual([
       ["Update Opensteer on Air", "attention"],
       ["Asleep", undefined],
     ]);
   });
 
-  it("carries a quiet Temporary marker on temporary computers with no Server badge, and invites a phone when none exist", () => {
+  it("carries a quiet Temporary marker on temporary computers with no Server badge", () => {
     const sections = deviceListSections({
       ...common,
       here: { state: "none" },
@@ -397,18 +434,11 @@ describe("Devices on the phone", () => {
       noun: "iPhone",
       sessions: [],
     });
-    const computers = sections.find(({ key }) => key === "computers");
+    const computers = sections.find(({ key }) => key === "others");
     expect(computers?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
       "Cloud GPU — Temporary · Awake",
       "Build box — Temporary · On",
     ]);
-    const phones = sections.find(({ key }) => key === "phones");
-    expect(phones).toEqual({
-      key: "phones",
-      title: "",
-      footer: "No phones yet. Add a phone to use Opensteer on the go.",
-      rows: [],
-    });
   });
 });
 
@@ -425,23 +455,25 @@ describe("this phone, with a Home", () => {
 
   it("is one of its devices only once setup is ready and it is enrolled", () => {
     membership.current = { state: "ready" };
-    expect(
-      phoneHere({ deploymentId: "dep_home", iphoneAppsAvailable: true, iphone: iphone(enrolled) }),
-    ).toEqual({ state: "member", runnerId: phone });
+    expect(phoneHere({ deploymentId: "dep_home", iphone: iphone(enrolled) })).toEqual({
+      state: "member",
+      runnerId: phone,
+    });
     membership.current = { state: "finish-setup" };
-    expect(
-      phoneHere({ deploymentId: "dep_home", iphoneAppsAvailable: true, iphone: iphone(enrolled) }),
-    ).toEqual({ state: "needs-setup", deviceName: "Alex's iPhone" });
+    expect(phoneHere({ deploymentId: "dep_home", iphone: iphone(enrolled) })).toEqual({
+      state: "needs-setup",
+      deviceName: "Alex's iPhone",
+    });
     membership.current = { state: "none" };
-    expect(
-      phoneHere({ deploymentId: "dep_home", iphoneAppsAvailable: true, iphone: iphone(null) }),
-    ).toEqual({ state: "none" });
+    expect(phoneHere({ deploymentId: "dep_home", iphone: iphone(null) })).toEqual({
+      state: "none",
+    });
   });
 
   it("names the other Home it was set up with as this phone lists it, else as it was set up", () => {
     membership.current = { state: "elsewhere", deploymentName: "Old name" };
     const other = { ...enrolled, deploymentId: "dep_other" };
-    const input = { deploymentId: "dep_home", iphoneAppsAvailable: true, iphone: iphone(other) };
+    const input = { deploymentId: "dep_home", iphone: iphone(other) };
     expect(phoneHere({ ...input, deploymentName: () => "Studio" })).toEqual({
       state: "elsewhere",
       deploymentId: "dep_other",

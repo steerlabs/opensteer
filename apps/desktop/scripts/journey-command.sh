@@ -65,7 +65,7 @@ journey() {
     # BackgroundInputLiveTests is opt-in tooling; the signing check needs a running team-signed app the guest never has.
     live-swift)
       swift test --package-path native/computer-use --filter ComputerUseLiveTests --skip 'BackgroundInputLiveTests|testRunningTeamSignedAppsMatchTheirOwnBundleIdentity' || return
-      swift test --package-path native/apple-data-helper --filter AppleDataHelperLiveTests ;;
+      swift test --package-path ../../plugins/apple-messages --filter AppleMessagesLiveTests ;;
   esac
 }
 journey "$1"

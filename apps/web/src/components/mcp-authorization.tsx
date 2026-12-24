@@ -15,18 +15,15 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./icon.js";
 import { SectionHeader, SettingsRow } from "./settings/primitives.js";
 import {
-  connectionAccessModeOptions,
   agentClaim,
   agentConsentHeading,
   workWords,
   agentBrowserOptions,
-  agentHomeName,
   agentWords,
   agentSignInFacts,
   answerAgentConnection,
   connectedAgentIdentity,
   connectionDestination,
-  connectionModeDescriptions,
   consentVerificationChanged,
   createDedicatedProfile,
   grantFromDraft,
@@ -46,7 +43,6 @@ import {
   isPresenceCancelled,
 } from "@opensteer/client/host";
 import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
-import { AgentGrantEditor, ConnectionModeChoices } from "./settings/agent-grant-editor.js";
 import { SentenceText } from "../ui/address-text.js";
 import { AgentMark } from "./settings/agent-mark.js";
 import { QrCode } from "./first-run/qr-code.js";
@@ -87,7 +83,6 @@ type Answered =
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 const selectProfileHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
-const selectIdentity = (snapshot: HostSnapshot) => snapshot.identityConfig;
 
 function failureCode(error: unknown): string {
   return classifyClientFailure(error).code;
@@ -140,9 +135,8 @@ export function McpAuthorization({
 }
 
 /**
- * The consent itself, wherever it is shown. With a Home that stores grants the person chooses
- * what it can use, defaulting to a new dedicated profile; an older Home keeps the simple consent
- * it understands. Only the browser that started the sign-in can read its code, so it approves in
+ * The consent itself, wherever it is shown. The person chooses what the agent can use, defaulting
+ * to a new dedicated profile. Only the browser that started the sign-in can read its code, so it approves in
  * one tap and finishes the sign-in itself; any other device asks for the code and never opens the
  * completion (it would fail without that browser's cookie): the starting page finishes by itself.
  */
@@ -166,7 +160,6 @@ export function AgentConsent({
   const profiles = useHostSelector(client, selectProfiles);
   const profileHomes = useHostSelector(client, selectProfileHomes);
   const machines = useHostSelector(client, selectMachines);
-  const identityConfig = useHostSelector(client, selectIdentity);
   const signIns = useAgentSignIns(client);
   const agents = useConnectedAgents(client);
   const browser = agentBrowserOptions({
@@ -174,9 +167,7 @@ export function AgentConsent({
     ...(profileHomes === undefined ? {} : { browserProfileHomes: profileHomes }),
     machines,
   });
-  const home = agentHomeName({ machines, identityConfig });
   const [load, setLoad] = useState<Load>({ kind: "loading" });
-  const grantsAvailable = load.kind === "ready" && load.consent.grantsAvailable === true;
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   // The Home refused an approval because who the agent is changed: it was read again.
@@ -264,28 +255,20 @@ export function AgentConsent({
     setCodeWrong(false);
     const stale = () => current !== revision.current;
     try {
-      let grant;
-      if (approve && grantsAvailable) {
-        if (chosen.scope === "selected" && chosen.newProfile && !createdProfile.current) {
-          try {
-            createdProfile.current = await createDedicatedProfile(client, {
-              name: label,
-              homeRunnerId: chosen.newProfile.homeRunnerId,
-            });
-          } catch {
-            if (stale()) return;
-            setError(agentWords("consent.error.newProfile"));
-            setBusy(null);
-            return;
-          }
+      const newProfile = chosen.scope === "selected" ? chosen.newProfile : null;
+      if (approve && newProfile && !createdProfile.current) {
+        try {
+          createdProfile.current = await createDedicatedProfile(client, {
+            name: label,
+            homeRunnerId: newProfile.homeRunnerId,
+          });
+        } catch {
           if (stale()) return;
+          setError(agentWords("consent.error.newProfile"));
+          setBusy(null);
+          return;
         }
-        grant = grantFromDraft(
-          chosen,
-          chosen.scope === "selected" && chosen.newProfile
-            ? (createdProfile.current ?? undefined)
-            : undefined,
-        );
+        if (stale()) return;
       }
       const listed = agents.connections;
       const completion = await answerAgentConnection(
@@ -296,7 +279,10 @@ export function AgentConsent({
               kind: "approve",
               label,
               accessMode: mode,
-              ...(grant ? { grant } : {}),
+              grant: grantFromDraft(
+                chosen,
+                newProfile ? (createdProfile.current ?? undefined) : undefined,
+              ),
               confirmationCode: ownCode ?? code,
             }
           : { kind: "deny" },
@@ -428,20 +414,13 @@ export function AgentConsent({
           consent={load.consent}
           error={error}
           facts={agentSignInFacts(signIns, load.consent.requestId)}
-          grants={
-            grantsAvailable
-              ? {
-                  browser,
-                  client,
-                  draft: chosen,
-                  home,
-                  onDraft: setDraft,
-                }
-              : null
-          }
+          browser={browser}
+          client={client}
+          draft={chosen}
           label={label}
           mode={mode}
           onDecide={(approve) => void decide(approve)}
+          onDraft={setDraft}
           onLabel={setLabel}
           onMode={setMode}
         />
@@ -539,16 +518,19 @@ function ConsentHeading({
 }
 
 function ConsentForm({
+  browser,
   busy,
   changed,
+  client,
   code,
   consent,
+  draft,
   error,
   facts,
-  grants,
   label,
   mode,
   onDecide,
+  onDraft,
   onLabel,
   onMode,
   embedded,
@@ -567,16 +549,13 @@ function ConsentForm({
   readonly error: string | null;
   /** What the list of waiting sign-ins says about this one; null while it is not known. */
   readonly facts: ReturnType<typeof agentSignInFacts>;
-  readonly grants: {
-    readonly browser: ReturnType<typeof agentBrowserOptions>;
-    readonly client: HostClient;
-    readonly draft: AgentGrantDraft;
-    readonly home: string;
-    readonly onDraft: (draft: AgentGrantDraft) => void;
-  } | null;
+  readonly browser: ReturnType<typeof agentBrowserOptions>;
+  readonly client: HostClient;
+  readonly draft: AgentGrantDraft;
   readonly label: string;
   readonly mode: ThreadAccessMode;
   readonly onDecide: (approve: boolean) => void;
+  readonly onDraft: (draft: AgentGrantDraft) => void;
   readonly onLabel: (label: string) => void;
   readonly onMode: (mode: ThreadAccessMode) => void;
 }) {
@@ -684,60 +663,16 @@ function ConsentForm({
           {code.wrong ? <InlineFailure>{agentWords("consent.code.mismatch")}</InlineFailure> : null}
         </div>
       ) : null}
-      {grants?.client.accessRulesAvailable?.() ? (
-        <AgentRules
-          onReady={setRulesReady}
-          client={grants.client}
-          browser={grants.browser}
-          draft={grants.draft}
-          mode={mode}
-          disabled={disabled}
-          onChange={grants.onDraft}
-          onMode={onMode}
-        />
-      ) : grants ? (
-        <>
-          <AgentGrantEditor
-            agent={agent}
-            browser={grants.browser}
-            client={grants.client}
-            disabled={disabled}
-            draft={grants.draft}
-            home={grants.home}
-            onChange={grants.onDraft}
-          />
-          <ConnectionModeChoices
-            disabled={disabled}
-            mode={mode}
-            onChange={onMode}
-            showSettingsNote={grants.draft.scope === "everything"}
-          />
-        </>
-      ) : (
-        <fieldset className="settings-group" disabled={disabled}>
-          <legend className="settings-group__title">What it can change</legend>
-          <div className="card">
-            {connectionAccessModeOptions("agent").map((option) => (
-              <label className="card__row agent-consent__mode" key={option.mode}>
-                <input
-                  checked={mode === option.mode}
-                  name="agent-consent-mode"
-                  onChange={() => onMode(option.mode)}
-                  type="radio"
-                  value={option.mode}
-                />
-                <span className="card__row-body">
-                  <span className="card__row-title">{option.label}</span>
-                  {/* Describe what a connected agent's direct actions and tasks may change. */}
-                  <span className="card__row-detail">
-                    {connectionModeDescriptions[option.mode]}
-                  </span>
-                </span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      )}
+      <AgentRules
+        onReady={setRulesReady}
+        client={client}
+        browser={browser}
+        draft={draft}
+        mode={mode}
+        disabled={disabled}
+        onChange={onDraft}
+        onMode={onMode}
+      />
       <label className="field">
         <span className="field__label">{agentWords("consent.name.title")}</span>
         <input
@@ -750,13 +685,7 @@ function ConsentForm({
         />
       </label>
       <p className="settings-footnote">
-        {grants ? (
-          <SentenceText
-            parts={agentSentence(consentFinePrintId(grants.draft.scope, mode), { agent })}
-          />
-        ) : (
-          agentWords("consent.legacyFinePrint")
-        )}
+        <SentenceText parts={agentSentence(consentFinePrintId(draft.scope, mode), { agent })} />
       </p>
       {changed ? (
         <Notice live tone="caution">
@@ -771,10 +700,7 @@ function ConsentForm({
         <button
           className="btn btn--primary"
           disabled={
-            disabled ||
-            (grants?.client.accessRulesAvailable?.() && !rulesReady) ||
-            !label.trim() ||
-            (code !== null && code.value.length !== 6)
+            disabled || !rulesReady || !label.trim() || (code !== null && code.value.length !== 6)
           }
           onClick={() => onDecide(true)}
           type="button"

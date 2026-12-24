@@ -29,7 +29,7 @@ const aliases: Partial<Record<SettingsSection, string>> = {
   devices:
     "computers phones mac iphone android signed in computer use apps folders files commands screen app approval rules ask first full access no access permissions",
   plugins:
-    "tools accounts rules agent access read only specific tools device data integrations apple services",
+    "tools accounts rules agent access read only specific tools integrations services install catalog update messages calendar contacts reminders",
   "external-agents": "external agents grant selected access ask me",
   account: "sign out",
   messaging: "slack imessage",
@@ -45,16 +45,22 @@ function ruleTargets(view: AccessView): SearchTarget[] {
       suffix: base,
       keywords: ["rules", accessCopy.preset[d.access], d.changed ? "reset" : ""].join(" "),
     });
-    if (d.apps || d.screen)
+    for (const feature of d.features)
+      rows.push({
+        section: "devices",
+        label: accessCopy.features[feature.kind] + " · " + d.name,
+        suffix: base + "#" + feature.kind,
+        keywords: accessCopy.rule[feature.decision],
+      });
+    if (d.apps)
       rows.push({
         section: "devices",
         label: "Computer Use · " + d.name,
         suffix: base + "/apps",
         keywords: [
-          d.screen ? accessCopy.screen : "apps",
-          d.screen && accessCopy.rule[d.screen.decision],
-          d.apps && accessCopy.apps[d.apps.rule][0],
-          ...(d.apps?.set.flatMap((a) => [a.app.displayName, accessCopy.rule[a.rule]]) ?? []),
+          "apps",
+          accessCopy.apps[d.apps.rule][0],
+          ...d.apps.set.flatMap((a) => [a.app.displayName, accessCopy.rule[a.rule]]),
         ].join(" "),
       });
     if (d.files)
@@ -76,6 +82,7 @@ function ruleTargets(view: AccessView): SearchTarget[] {
       suffix: "/installed/" + encodeURIComponent(p.pluginId),
       keywords: [
         "tools",
+        p.mark === "apple-messages" ? "imessage" : "",
         ...p.sources.flatMap((s) => [
           s.name,
           accessCopy.rule[s.decision],

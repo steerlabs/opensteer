@@ -5,14 +5,20 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./contracts": "./src/contracts/index.ts"
+    "./contracts": "./src/contracts/index.ts",
+    "./defaults": "./src/defaults.ts",
+    "./feed": "./src/feed.ts"
   },
   "dependencies": {
+    "@opensteer/core": "workspace:*",
+    "@opensteer/integration-core": "workspace:*",
     "@opensteer/plugin-engine-app-templates": "workspace:*",
     "@opensteer/plugin-engine-sdk": "workspace:*",
     "@opensteer/plugin-engine-utils": "workspace:*",
+    "@opensteer/shared": "workspace:*",
     "effect": "4.1.4",
-    "typescript-5": "npm:typescript@5.9.3"
+    "typescript-5": "npm:typescript@5.9.3",
+    "zod": "catalog:"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

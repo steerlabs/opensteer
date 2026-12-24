@@ -1,10 +1,12 @@
 /**
- * The MCP tool lists the Mac helper and the iPhone pod compile in, generated from the catalog's
- * definitions, so each device reports the tools its own build has.
+ * The MCP tool lists the Mac's Apple plugins and the iPhone app compile in, generated from one set
+ * of definitions, so Calendar is the same tools on both. A Mac plugin's `tools.json` is its
+ * `tools/list` itself: the app serves it and its catalog document carries it.
  */
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { deviceFeatures } from "../packages/core/src/device-thing.js";
 
 const sharedToolsOutput = path.resolve(
   fileURLToPath(
@@ -14,18 +16,20 @@ const sharedToolsOutput = path.resolve(
     ),
   ),
 );
-const macMessagesToolsOutput = path.resolve(
-  fileURLToPath(
-    new URL(
-      "../apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json",
-      import.meta.url,
-    ),
-  ),
-);
+/** The phone's own, beside its screen, which a Mac or a helper app drives. */
+const iphoneFeatures = deviceFeatures.filter((feature) => feature !== "screen");
+const macPluginIds = [
+  "apple-calendar",
+  "apple-contacts",
+  "apple-messages",
+  "apple-reminders",
+] as const;
+export const macPluginToolsPath = (pluginId: string): string =>
+  fileURLToPath(new URL(`../plugins/${pluginId}/Sources/App/tools.json`, import.meta.url));
 const iphoneToolsOutput = path.resolve(
   fileURLToPath(
     new URL(
-      "../apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphonePluginTools.generated.swift",
+      "../apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphoneFeatureTools.generated.swift",
       import.meta.url,
     ),
   ),
@@ -51,34 +55,46 @@ export async function generateAppleDataTools(): Promise<void> {
   const [
     { format, resolveConfig },
     { getDeviceDefinition },
-    { isComputerAppDefinition },
+    { isComputerAppDefinition, parseComputerAppConfig },
     { computerAppTools },
     { createIntegrationId },
-    { computerUseDataApps, iphoneDataAppIds },
   ] = await Promise.all([
     import("prettier"),
     import("../packages/integration-catalog/src/devices.js"),
     import("../packages/integration-core/src/computer-app.js"),
     import("../packages/integration-core/src/computer-app-tools.js"),
     import("../packages/integration-core/src/ids.js"),
-    import("../packages/protocol/src/computer-use.js"),
   ]);
   const placeholderConnectionId = createIntegrationId("connection");
-  const toolsForDefinition = (definitionId: string): readonly GeneratedPluginTool[] => {
+  const definitionOf = (definitionId: string) => {
     const definition = getDeviceDefinition(definitionId);
     if (!definition || !isComputerAppDefinition(definition)) {
-      throw new Error(
-        `The Apple data package serves ${definitionId}, which the catalog has no computer app for`,
-      );
+      throw new Error(`A device serves ${definitionId}, which the catalog has no computer app for`);
     }
-    return computerAppTools(definition, "read-write", placeholderConnectionId).map((tool) => ({
-      name: tool.name,
-      title: tool.title,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      ...(tool.outputSchema !== null ? { outputSchema: tool.outputSchema } : {}),
-      readOnly: tool.annotations.readOnlyHint === true,
-    }));
+    return definition;
+  };
+  const toolsForDefinition = (definitionId: string): readonly GeneratedPluginTool[] =>
+    computerAppTools(definitionOf(definitionId), "read-write", placeholderConnectionId).map(
+      (tool) => ({
+        name: tool.name,
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        ...(tool.outputSchema !== null ? { outputSchema: tool.outputSchema } : {}),
+        readOnly: tool.annotations.readOnlyHint === true,
+      }),
+    );
+  /** As `tools/list` says them. */
+  const macPluginTools = (pluginId: string) => {
+    const { operations } = parseComputerAppConfig(definitionOf(pluginId));
+    return toolsForDefinition(pluginId).map(({ readOnly, ...tool }) => {
+      const files = operations.find(({ name }) => name === tool.name)?.files;
+      return {
+        ...tool,
+        annotations: { readOnlyHint: readOnly },
+        ...(files ? { _meta: { "opensteer/files": files === "export" ? "receive" : "send" } } : {}),
+      };
+    });
   };
   const formatJsonForPath = async (targetPath: string, value: unknown): Promise<string> => {
     const config = await resolveConfig(targetPath);
@@ -88,16 +104,7 @@ export async function generateAppleDataTools(): Promise<void> {
       parser: "json",
     });
   };
-  // Contract tables an older checkout generated; they name types the packages no longer have.
-  await Promise.all(
-    [
-      "../packages/apple-data/Sources/OpensteerAppleData/DataContracts.generated.swift",
-      "../apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphoneContracts.generated.swift",
-    ].map((stale) => rm(new URL(stale, import.meta.url), { force: true })),
-  );
-  const sharedApplePluginIds = Object.keys(computerUseDataApps).filter(
-    (id) => id !== "apple-messages",
-  );
+  const sharedApplePluginIds = macPluginIds.filter((id) => id !== "apple-messages");
   await writeFile(
     sharedToolsOutput,
     await formatJsonForPath(
@@ -105,26 +112,23 @@ export async function generateAppleDataTools(): Promise<void> {
       Object.fromEntries(sharedApplePluginIds.map((id) => [id, toolsForDefinition(id)])),
     ),
   );
-  await mkdir(path.dirname(macMessagesToolsOutput), { recursive: true });
-  await writeFile(
-    macMessagesToolsOutput,
-    await formatJsonForPath(macMessagesToolsOutput, {
-      "apple-messages": toolsForDefinition("apple-messages"),
-    }),
-  );
+  for (const pluginId of macPluginIds) {
+    const file = macPluginToolsPath(pluginId);
+    await writeFile(file, await formatJsonForPath(file, macPluginTools(pluginId)));
+  }
   const iphoneToolsJson = JSON.stringify(
-    Object.fromEntries(iphoneDataAppIds.map((id) => [id, toolsForDefinition(id)])),
+    Object.fromEntries(iphoneFeatures.map((id) => [id, toolsForDefinition(id)])),
     null,
     2,
   );
   await writeFile(
     iphoneToolsOutput,
     "// Generated by scripts/generate-apple-data-tools.ts. Do not edit.\n" +
-      "import Foundation\nimport OpensteerAppleData\n\npublic enum IphonePluginTools {\n" +
+      "import Foundation\nimport OpensteerAppleData\n\npublic enum IphoneFeatureTools {\n" +
       `  public static let jsonData = Data(\n${swiftRawMultilineString(iphoneToolsJson)}.utf8\n  )\n` +
       "  public static let tools: [String: [PluginTool]] = {\n" +
       "    do { return try PluginTools.decodeTable(from: jsonData) }\n" +
-      '    catch { preconditionFailure("Invalid generated iPhone plugin tool table: \\(error)") }\n' +
+      '    catch { preconditionFailure("Invalid generated iPhone tool table: \\(error)") }\n' +
       "  }()\n}\n",
     { encoding: "utf8", mode: 0o644 },
   );
@@ -132,13 +136,14 @@ export async function generateAppleDataTools(): Promise<void> {
 
 const usage = `Usage: pnpm exec tsx scripts/generate-apple-data-tools.ts [--help]
 
-Regenerates the catalog-derived MCP tool lists compiled by the Mac helper and iPhone pod:
+Regenerates the MCP tool lists compiled by the Mac's Apple plugins and the iPhone app:
   - packages/apple-data/Sources/OpensteerAppleData/Resources/tools.json
-  - apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json
-  - apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphonePluginTools.generated.swift
+  - plugins/apple-{calendar,contacts,messages,reminders}/Sources/App/tools.json
+  - apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphoneFeatureTools.generated.swift
 
 Verify afterwards:
   swift test --package-path packages/apple-data
+  swift test --package-path plugins/apple-messages --filter AppleMessagesTests
   swift test --package-path apps/mobile/modules/iphone-apps/ios
   swift build --package-path apps/mobile/modules/iphone-apps/ios --product IphoneAppsVectors
   OPENSTEER_IPHONE_APPS_NATIVE_TESTS=1 pnpm exec vitest run tests/iphone-apps-wire.test.ts apps/host/src/plugins/parts/builtin-mcp-wire.test.ts tests/apple-data-plugin-tools.test.ts

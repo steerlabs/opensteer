@@ -1,7 +1,8 @@
-import { accessCopy as words, deviceAccessRows, type AccessView } from "@opensteer/client/access";
+import { accessCopy as words } from "@opensteer/client/access";
 import type { AuthSessionSummary } from "@opensteer/core";
 import {
   computerGlyph,
+  deviceStoppedLabel,
   deviceWords,
   devicesScreen,
   isPhoneMachine,
@@ -9,9 +10,10 @@ import {
   type DeviceScreenRow,
   type HomeKindFact,
 } from "@opensteer/client/computers";
-import type { MachineSummary, OtherDevice } from "@opensteer/protocol";
+import type { MachineSummary } from "@opensteer/protocol";
 import type { IphoneAppsState } from "../iphone-apps/controller.js";
-import { phoneMembership } from "../phone-setup/phone-setup.js";
+import type { IphoneStatusLine } from "../iphone-apps/model.js";
+import { phoneMembership } from "../phone-setup/phone-membership.js";
 import type { SFSymbolName } from "../ui/symbol.js";
 import { isThisPhone } from "./phone-screen-model.js";
 import { computerSymbols } from "./settings-model.js";
@@ -34,7 +36,7 @@ export interface DeviceListRow {
 }
 
 interface DeviceListSection {
-  readonly key: "main" | "computers" | "phones" | "signed-in";
+  readonly key: "main" | "others" | "signed-in";
   readonly title: string;
   readonly footer: string | null;
   readonly rows: readonly DeviceListRow[];
@@ -53,16 +55,11 @@ export type PhoneHere =
  */
 export function phoneHere(input: {
   readonly deploymentId: string;
-  readonly iphoneAppsAvailable: boolean;
   readonly iphone: IphoneAppsState;
   /** How this phone lists another Opensteer, where it does. */
   readonly deploymentName?: (deploymentId: string) => string | undefined;
 }): PhoneHere {
-  const membership = phoneMembership({
-    deploymentId: input.deploymentId,
-    host: { iphoneAppsAvailable: input.iphoneAppsAvailable },
-    iphone: input.iphone,
-  });
+  const membership = phoneMembership({ deploymentId: input.deploymentId, iphone: input.iphone });
   const enrollment = input.iphone.snapshot.enrollment;
   if (membership.state === "elsewhere" && enrollment !== null)
     return {
@@ -79,18 +76,18 @@ export function phoneHere(input: {
 
 const homeSymbols = { server: "server.rack", cloud: "cloud" } as const;
 
-/** The phone's Devices screen: Main computer, Computers, Phones, then Also signed in. */
+/** The phone's Devices screen: the main computer, every other device, then Also signed in. */
 export function deviceListSections(input: {
   readonly machines: readonly MachineSummary[];
   readonly sessions: readonly AuthSessionSummary[];
   readonly here: PhoneHere;
+  /** How this phone knows itself to be, which its Home may not have heard. */
+  readonly hereStatus?: IphoneStatusLine;
+  /** False while the Home can't be reached: how its devices are now is then not known. */
+  readonly live: boolean;
   readonly noun: string;
   readonly home: HomeKindFact;
   readonly deploymentName: string;
-  readonly devicesAvailable: boolean;
-  /** Undefined for an older Home, null while reading the rules. */
-  readonly access?: AccessView | null;
-  readonly otherDevices?: readonly OtherDevice[];
   readonly now?: Date;
 }): readonly DeviceListSection[] {
   const runnerId = input.here.state === "member" ? input.here.runnerId : null;
@@ -99,31 +96,19 @@ export function deviceListSections(input: {
     runnerId === null
       ? null
       : (input.machines.find((machine) => isThisPhone(machine, runnerId))?.id ?? runnerId);
-  const rules = input.access !== undefined;
-  const access = new Map(
-    input.access
-      ? deviceAccessRows(input.access, hereId).map((row) => [
-          String(row.device.deviceId),
-          row.summary,
-        ])
-      : [],
-  );
   const screen = devicesScreen({
     machines: input.machines,
     sessions: input.sessions,
     hereId,
     home: input.home,
     deploymentName: input.deploymentName,
-    devicesAvailable: input.devicesAvailable,
     ...(input.now ? { now: input.now } : {}),
   });
   const homeMachine = input.machines.find(({ id }) => id === screen.main.machineId) ?? null;
   const mainRow: DeviceListRow = {
     key: screen.main.machineId ?? "main",
     title: screen.main.title,
-    detail: [access.get(screen.main.machineId ?? ""), screen.main.detail]
-      .filter(Boolean)
-      .join(" · "),
+    detail: input.live ? screen.main.detail : "",
     symbol:
       screen.main.symbol === "laptop"
         ? homeMachine === null
@@ -132,7 +117,7 @@ export function deviceListSections(input: {
         : homeSymbols[screen.main.symbol],
     opens:
       screen.main.machineId === null ? null : { kind: "device", machineId: screen.main.machineId },
-    ...(attention(screen.main.tone) ? { tone: "attention" as const } : {}),
+    ...(input.live && attention(screen.main.tone) ? { tone: "attention" as const } : {}),
   };
   const row = (device: DeviceScreenRow): DeviceListRow => {
     const tags = [
@@ -140,21 +125,19 @@ export function deviceListSections(input: {
       device.thisDevice ? deviceWords("devices.tag.thisDevice") : null,
       device.temporary ? deviceWords("devices.temporary.badge") : null,
     ];
+    const own = device.thisDevice && !deviceStoppedLabel(device.machine) ? input.hereStatus : null;
+    const status = own
+      ? [own.text, own.tone === "green" ? device.choice : null]
+      : [input.live ? device.detail : null];
     return {
       key: device.machine.id,
       title: device.title,
-      detail: [
-        ...tags,
-        access.get(device.machine.id),
-        rules && device.online && !device.machine.phoneDisplay
-          ? device.online.label
-          : device.detail,
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      detail: [...tags, ...status].filter(Boolean).join(" · "),
       symbol: deviceSymbol(device.machine, device.thisDevice),
       opens: { kind: "device", machineId: device.machine.id },
-      ...(attention(device.tone) ? { tone: "attention" as const } : {}),
+      ...((own ? own.tone === "amber" : input.live && attention(device.tone))
+        ? { tone: "attention" as const }
+        : {}),
     };
   };
   const computerRows = screen.computers.filter((device) => !device.main).map(row);
@@ -201,39 +184,19 @@ export function deviceListSections(input: {
     {
       key: "main",
       title: deviceWords("devices.section.main"),
-      footer: rules ? words.devicesNote : screen.lead,
+      footer: words.devicesNote,
       rows: [mainRow],
     },
-    ...(!rules && computerRows.length > 0
+    ...(phoneRows.length + computerRows.length > 0
       ? [
           {
-            key: "computers" as const,
-            title: deviceWords("devices.section.computers"),
+            key: "others" as const,
+            title: words.others,
             footer: null,
-            rows: computerRows,
+            rows: [...phoneRows, ...computerRows],
           },
         ]
       : []),
-    rules
-      ? {
-          key: "phones",
-          title: words.others,
-          footer: null,
-          rows: [...phoneRows, ...computerRows],
-        }
-      : phoneRows.length > 0
-        ? {
-            key: "phones",
-            title: deviceWords("devices.section.phones"),
-            footer: null,
-            rows: phoneRows,
-          }
-        : {
-            key: "phones",
-            title: "",
-            footer: deviceWords("devices.phones.empty"),
-            rows: [],
-          },
     ...(signedIn.length > 0
       ? [
           {
@@ -252,7 +215,7 @@ function attention(tone: DeviceRowTone): boolean {
   return tone === "asleep" || tone === "attention";
 }
 
-function deviceSymbol(machine: MachineSummary, thisDevice: boolean): SFSymbolName {
+export function deviceSymbol(machine: MachineSummary, thisDevice = false): SFSymbolName {
   if (thisDevice || isPhoneMachine(machine)) return "smartphone";
   if (machine.kind === "server") return "server.rack";
   return computerSymbols[computerGlyph(machine)];

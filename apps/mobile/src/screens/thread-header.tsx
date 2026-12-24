@@ -19,6 +19,7 @@ import { useBarConnectionStatus } from "../ui/connection-status.js";
 import { GlassSurface, useLiquidGlass } from "../ui/glass.js";
 import { useHostUserId } from "../ui/mobile-client-context.js";
 import { useConnectionInBar } from "../ui/shell-gate.js";
+import { useTalkRoom } from "../ui/talk-room.js";
 
 interface ScopedHeader {
   readonly header: ThreadHeaderState;
@@ -155,7 +156,7 @@ function ThreadTitle(
   const navigation = useNavigation();
   // Live folded pages live in the thumb-zone FloatingWorkingControl above the composer,
   // giving the navigation bar its full width for the thread title on narrow & Duo screens.
-  const maxWidth = useBarTitleWidth(0);
+  const maxWidth = useBarTitleWidth(useTalkRoom());
   const { deploymentId, hostClient, threadId } = props;
   useLayoutEffect(() => {
     navigation.setOptions(trailingOptions(null));

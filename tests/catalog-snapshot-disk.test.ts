@@ -16,7 +16,6 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
-  buildSnapshot,
   checkLive,
   previousChoice,
   publishedManifest,
@@ -32,7 +31,7 @@ import {
   holdLock,
   lockOf,
   readFirstParty,
-  readTree,
+  readPluginFolder,
   recoverBeside,
   refuseLinks,
   replaceDirectory,
@@ -40,8 +39,15 @@ import {
   stageRelease,
   stagingBeside,
   writeFileAtomic,
-  writeTree,
 } from "../scripts/catalog-snapshot/disk.ts";
+import { signSnapshot } from "../scripts/catalog-snapshot/sign.ts";
+import {
+  buildFiles,
+  macPlugin,
+  readTree,
+  testKey,
+  writeTree,
+} from "./catalog-snapshot.test-support.ts";
 
 let root: string;
 beforeEach(async () => {
@@ -59,7 +65,17 @@ const documentFor = (id: string, note = "") => ({
     { path: "package.json", content: JSON.stringify({ name: `@acme.sh/${id}` }) },
   ],
 });
-async function snapshotFiles(note = "") {
+const key = testKey();
+const archive = (note: string) => new TextEncoder().encode(`a signed app ${note}`);
+const blobOf = (note: string) => `blobs/${sha256(archive(note))}.zip`;
+/**
+ * A signed snapshot of two apps and a Mac plugin; `note` changes both a document and the app.
+ * It holds the apps of the snapshots `before` it.
+ */
+async function snapshotFiles(note = "", epoch = 1, before: readonly string[] = []) {
+  const shipped = (await Promise.all(before.map(readTree))).flatMap((tree) =>
+    [...tree].filter(([path]) => path.startsWith("blobs/")),
+  );
   const apps = ["mail", "chat"].map((id) => ({
     id,
     package: `@acme.sh/${id}`,
@@ -69,17 +85,20 @@ async function snapshotFiles(note = "") {
     icons: id === "mail" ? [{ src: "icons/mail.svg" }] : [],
     source: `apps/${id}.json`,
   }));
-  const { files, failures } = await buildSnapshot({
+  const { files, failures } = await buildFiles({
     feed: JSON.stringify({ version: 1, apps }),
     readSource: async (id) => JSON.stringify(documentFor(id, note)),
     readIcon: async () => new TextEncoder().encode("<svg/>"),
+    local: [macPlugin(archive(note))],
+    archive: archive(note),
+    shipped: new Map(shipped),
+    epoch,
   });
   expect(failures).toEqual([]);
-  return files;
+  return key.sign(files);
 }
-async function snapshotAt(path: string, note = "") {
-  await mkdir(path, { recursive: true });
-  await writeTree(path, await snapshotFiles(note));
+async function snapshotAt(path: string, note = "", epoch = 1, ...before: string[]) {
+  await writeTree(path, await snapshotFiles(note, epoch, before));
   return path;
 }
 
@@ -384,7 +403,14 @@ describe("the snapshot tool", () => {
 describe("assembling a release", () => {
   const stage = async (snapshot: string, previous: string[] = []) => {
     const staging = await mkdtemp(join(root, "staging-"));
-    const result = await stageRelease({ snapshot, previous, staging, site: "s", published });
+    const result = await stageRelease({
+      snapshot,
+      previous,
+      staging,
+      site: "s",
+      published,
+      keys: key.keys,
+    });
     return { staging, result };
   };
 
@@ -406,10 +432,13 @@ describe("assembling a release", () => {
       ),
     ).toEqual({
       "/index.json": "public, max-age=300, must-revalidate",
+      "/index.json.sig": "public, max-age=300, must-revalidate",
       "/manifest.json": "public, max-age=300, must-revalidate",
       "/apps/*.json": "public, max-age=300, must-revalidate",
       "/apps/*/*.json": "public, max-age=31536000, immutable",
+      "/local/*/*.json": "public, max-age=31536000, immutable",
       "/icons/*": "public, max-age=31536000, immutable",
+      "/blobs/*": "public, max-age=31536000, immutable",
     });
     expect(result.retained).toBe(0);
     // The release's manifest is the snapshot's, recording when it was published.
@@ -421,18 +450,52 @@ describe("assembling a release", () => {
     expect([...(await readTree(snapshot)).keys()].sort()).toEqual(listing.sort());
   });
 
-  test("keeps the previous release's documents so an index cached from it still resolves", async () => {
+  test("keeps the previous release's documents and apps so an index cached from it still resolves", async () => {
     const previous = await snapshotAt(join(root, "previous"), "old");
-    const snapshot = await snapshotAt(join(root, "snapshot"), "new");
+    const snapshot = await snapshotAt(join(root, "snapshot"), "new", 2, previous);
     const { staging, result } = await stage(snapshot, [previous]);
     const deployed = await readTree(join(staging, "public"));
     const old = JSON.parse(await readFile(join(previous, "index.json"), "utf8"));
-    for (const app of old.apps) expect(sha256(deployed.get(app.source)!)).toBe(app.sha256);
+    for (const entry of [...old.apps, ...old.local])
+      expect(sha256(deployed.get(entry.source)!)).toBe(entry.sha256);
+    for (const note of ["old", "new"]) expect(deployed.get(blobOf(note))).toEqual(archive(note));
     // The index and the legacy paths are the new release's.
     expect(deployed.get("index.json")).toEqual(
       new Uint8Array(await readFile(join(snapshot, "index.json"))),
     );
-    expect(result.retained).toBe(2);
+    expect(result.retained).toBe(3);
+  });
+
+  test("serves the app of every release there ever was, and refuses one that drops an app", async () => {
+    const first = await snapshotAt(join(root, "first"), "one", 1);
+    const second = await snapshotAt(join(root, "second"), "two", 2, first);
+    const third = await snapshotAt(join(root, "third"), "three", 3, second);
+    const { staging } = await stage(third, [second]);
+    const deployed = await readTree(join(staging, "public"));
+    for (const note of ["one", "two", "three"])
+      expect(deployed.get(blobOf(note)), note).toEqual(archive(note));
+    // Somebody may be at the version of any of them.
+    const forgetful = await snapshotAt(join(root, "forgetful"), "four", 4);
+    await expect(stage(forgetful, [third])).rejects.toThrow(
+      `take it again with --previous ${third}`,
+    );
+  });
+
+  test("refuses a snapshot nobody pinned signed, or one no newer than the live release", async () => {
+    const snapshot = await snapshotAt(join(root, "snapshot"), "new", 2);
+    await expect(stage(snapshot, [await snapshotAt(join(root, "same"), "old", 2)])).rejects.toThrow(
+      "is not newer than",
+    );
+    const keyFile = join(root, "key.pem");
+    await writeFile(keyFile, testKey().pem);
+    await expect(signSnapshot(snapshot, keyFile, key.keys)).rejects.toThrow("is not a key");
+    await rm(join(snapshot, "index.json.sig"));
+    await expect(stage(snapshot)).rejects.toThrow("index.json.sig is missing");
+    await writeFile(join(snapshot, "index.json.sig"), "AAAA");
+    await expect(stage(snapshot)).rejects.toThrow("not a signature of index.json by a pinned key");
+    await writeFile(keyFile, key.pem);
+    expect(await signSnapshot(snapshot, keyFile, key.keys)).toEqual({ snapshot, epoch: 2 });
+    await stage(snapshot);
   });
 
   test("refuses an unlisted symlink, a listed dotfile and a hash fixed up in the manifest", async () => {
@@ -447,7 +510,7 @@ describe("assembling a release", () => {
       const manifest = JSON.parse(new TextDecoder().decode(files.get("manifest.json")));
       manifest.files = Object.fromEntries(
         [...files]
-          .filter(([path]) => path !== "manifest.json")
+          .filter(([path]) => !["manifest.json", "index.json.sig"].includes(path))
           .map(([path, bytes]) => [path, { sha256: sha256(bytes), bytes: bytes.byteLength }]),
       );
       manifest.feed = manifest.files["index.json"];
@@ -483,7 +546,14 @@ describe("assembling a release", () => {
     const deploys: string[] = [];
     // An address nothing listens on: a dry run must not read it.
     await publishRelease(
-      { dir: snapshot, site: "s", first: true, dryRun: true, siteUrl: "http://127.0.0.1:9/" },
+      {
+        dir: snapshot,
+        site: "s",
+        first: true,
+        dryRun: true,
+        siteUrl: "http://127.0.0.1:9/",
+        keys: key.keys,
+      },
       (line) => lines.push(line),
       (command) => void deploys.push(command.join(" ")),
     );
@@ -535,8 +605,8 @@ describe("publishing over the live release", () => {
 
   test("deploys only over the live release it was given, long enough after it", async () => {
     const previous = await snapshotAt(join(root, "previous"), "old");
-    const snapshot = await snapshotAt(join(root, "snapshot"), "new");
     const other = await snapshotAt(join(root, "other"), "other");
+    const snapshot = await snapshotAt(join(root, "snapshot"), "new", 2, previous, other);
     let live: Uint8Array | undefined;
     const server = createServer((request, response) => {
       if (request.url === "/manifest.json" && live !== undefined) response.end(live);
@@ -552,6 +622,7 @@ describe("publishing over the live release", () => {
           site: `s-${basename(root)}`,
           project: "example-project",
           siteUrl,
+          keys: key.keys,
           ...options,
         },
         () => {},
@@ -599,7 +670,7 @@ describe("publishing over the live release", () => {
 
   test("publishes to a site one at a time, and only over the release it checked", async () => {
     const previous = await snapshotAt(join(root, "previous"), "old");
-    const snapshot = await snapshotAt(join(root, "snapshot"), "new");
+    const snapshot = await snapshotAt(join(root, "snapshot"), "new", 2, previous);
     const other = await snapshotAt(join(root, "other"), "other");
     const live = publishedManifest(
       await readFile(join(previous, "manifest.json")),
@@ -621,7 +692,7 @@ describe("publishing over the live release", () => {
     let deployed = 0;
     const publish = () =>
       publishRelease(
-        { dir: snapshot, site, project: "example-project", siteUrl, previous },
+        { dir: snapshot, site, project: "example-project", siteUrl, previous, keys: key.keys },
         () => {},
         () => {
           deployed++;
@@ -695,60 +766,64 @@ describe("first-party overlay on disk", () => {
     }
   });
 
-  test("allows optional README.md and refuses symlinks, repo escapes, and extra files", async () => {
+  test("packages every file the engine accepts, and refuses symlinks and binary code", async () => {
     const repo = join(root, "repo");
-    const appDir = join(repo, "experiments/demo");
-    await mkdir(appDir, { recursive: true });
-    await writeFile(join(appDir, "index.ts"), "export default {};\n");
-    await writeFile(join(appDir, "package.json"), pkgJson("demo"));
-    await writeFile(join(appDir, "README.md"), "# Demo\n");
+    const appDir = join(repo, "plugins/demo");
+    const files = {
+      "index.ts": 'import "./tools/main";\nexport default {};\n',
+      "migrations/0001_first.sql": "create table notes (id text);\n",
+      "package.json": pkgJson("demo"),
+      "tools/main.ts": "export const x = 1;\n",
+      "ui/index.html": "<h1>Demo</h1>",
+      "ui/public/logo.png": "\ufffd",
+    };
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(join(appDir, path, ".."), { recursive: true });
+      await writeFile(join(appDir, path), content);
+    }
+    await writeFile(join(appDir, "ui/public/logo.png"), Buffer.from([0x89, 0x50]));
+    // The folder's own: not the package's.
+    for (const path of ["README.md", "icon.svg", ".DS_Store"])
+      await writeFile(join(appDir, path), "x");
     const configPath = join(repo, "first-party.json");
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        version: 1,
-        apps: [{ id: "demo", directory: "experiments/demo", auth: [] }],
-        remove: [],
-      }),
+    const configured = (id: string) =>
+      writeFile(
+        configPath,
+        JSON.stringify({ version: 1, apps: [{ id, auth: [] }], rename: [], remove: [] }),
+      );
+    await configured("demo");
+    const loaded = await readFirstParty(configPath, repo);
+    expect(loaded.apps[0]!.document.files).toEqual(
+      Object.entries(files).map(([path, content]) =>
+        path === "ui/public/logo.png"
+          ? { path, content: "iVA=", encoding: "base64" }
+          : { path, content },
+      ),
     );
 
-    const loaded = await readFirstParty(configPath, repo);
-    expect(loaded.apps).toHaveLength(1);
-    expect(loaded.apps[0]!.document.files.map((f) => f.path)).toEqual(["index.ts", "package.json"]);
+    // Code is text.
+    await writeFile(join(appDir, "tools/data.bin"), Buffer.from([0xff]));
+    await expect(readPluginFolder(repo, "demo")).rejects.toThrow("tools/data.bin is not UTF-8");
+    await rm(join(appDir, "tools/data.bin"));
 
-    // Extra unshipped source file is refused.
-    await writeFile(join(appDir, "helper.ts"), "export const x = 1;\n");
-    await expect(readFirstParty(configPath, repo)).rejects.toThrow("unexpected file helper.ts");
-    await rm(join(appDir, "helper.ts"));
-
-    // Symlinked config file is refused.
+    // Symlinked config file, file and plugin directory are refused.
     const linkedConfig = join(root, "linked-first-party.json");
     await symlink(configPath, linkedConfig);
     await expect(readFirstParty(linkedConfig, repo)).rejects.toThrow("symlinks are refused");
-
-    // Symlinked app directory pointing outside the repo is refused.
-    const outside = join(root, "outside-app");
-    await mkdir(outside, { recursive: true });
-    await writeFile(join(outside, "index.ts"), "export default {};\n");
-    await writeFile(join(outside, "package.json"), pkgJson("demo"));
-    await symlink(outside, join(repo, "experiments/linked"));
-    const escapeConfig = join(repo, "escape.json");
-    await writeFile(
-      escapeConfig,
-      JSON.stringify({
-        version: 1,
-        apps: [{ id: "demo", directory: "experiments/linked", auth: [] }],
-        remove: [],
-      }),
-    );
-    await expect(readFirstParty(escapeConfig, repo)).rejects.toThrow("symlinks are refused");
+    await symlink(configPath, join(appDir, "extra.ts"));
+    await expect(readFirstParty(configPath, repo)).rejects.toThrow("symlinks are refused");
+    await rm(join(appDir, "extra.ts"));
+    await rename(appDir, join(root, "outside-app"));
+    await symlink(join(root, "outside-app"), join(repo, "plugins/linked"));
+    await configured("linked");
+    await expect(readFirstParty(configPath, repo)).rejects.toThrow("reached through a symlink");
   });
 
   test("stageRelease retains content-addressed documents and icons for entries removed in the new snapshot", async () => {
     const previous = join(root, "previous");
     await mkdir(previous, { recursive: true });
     // Previous release has a duplicate display name (like Dec 3 live) and an entry that will be removed.
-    const prevBuilt = await buildSnapshot({
+    const prevBuilt = await buildFiles({
       feed: JSON.stringify({
         version: 1,
         apps: [
@@ -777,11 +852,26 @@ describe("first-party overlay on disk", () => {
     });
     // buildSnapshot rejects duplicate names, while the files on disk still validate as a historical snapshot.
     expect(prevBuilt.failures).toHaveLength(1);
+    // As the site served it before the index had an epoch, a signature or plugins for a computer.
+    const {
+      epoch: _epoch,
+      local: _local,
+      ...oldIndex
+    } = JSON.parse(new TextDecoder().decode(prevBuilt.files.get("index.json")));
+    const oldBytes = new TextEncoder().encode(serialize(oldIndex));
+    const oldRecord = { sha256: sha256(oldBytes), bytes: oldBytes.byteLength };
+    const oldManifest = {
+      ...prevBuilt.manifest,
+      feed: oldRecord,
+      files: { ...prevBuilt.manifest.files, "index.json": oldRecord },
+    };
+    prevBuilt.files.set("index.json", oldBytes);
+    prevBuilt.files.set("manifest.json", new TextEncoder().encode(serialize(oldManifest)));
     await writeTree(previous, prevBuilt.files);
 
     const next = join(root, "next");
     await mkdir(next, { recursive: true });
-    const nextBuilt = await buildSnapshot({
+    const nextBuilt = await buildFiles({
       feed: JSON.stringify({
         version: 1,
         apps: [
@@ -800,7 +890,7 @@ describe("first-party overlay on disk", () => {
       readIcon: async (path) => new TextEncoder().encode(`<svg id="${path}"/>`),
     });
     expect(nextBuilt.failures).toEqual([]);
-    await writeTree(next, nextBuilt.files);
+    await writeTree(next, key.sign(nextBuilt.files));
 
     const staging = join(root, "staging");
     const staged = await stageRelease({
@@ -809,6 +899,7 @@ describe("first-party overlay on disk", () => {
       staging,
       site: "opensteer-catalog",
       published,
+      keys: key.keys,
     });
     const publicFiles = await readTree(join(staging, "public"));
     const prevIndex = JSON.parse(await readFile(join(previous, "index.json"), "utf8")) as {
@@ -833,6 +924,11 @@ describe("first-party overlay on disk", () => {
         takeSnapshot({ out, offline: true, firstParty: badPath }, () => {}),
       ).rejects.toThrow("which the tool writes or may remove");
     }
+    // The snapshot this one replaces is gone by the time it is published.
+    await expect(takeSnapshot({ out, offline: true, previous: out }, () => {})).rejects.toThrow(
+      "which the tool writes or may remove",
+    );
+    const live = await snapshotAt(join(root, "live"), "live");
 
     const feed = {
       version: 1,
@@ -874,12 +970,25 @@ describe("first-party overlay on disk", () => {
           icons: [{ src: "icons/you2.svg", mimeType: "image/svg+xml" }],
           source: "apps/youcom.json",
         },
+        {
+          id: "apple-calendar",
+          package: "@acme.sh/apple-calendar",
+          name: "Apple Calendar",
+          description: "Calendars over CalDAV",
+          auth: [{ kind: "secrets", method: "appPassword" }],
+          icons: [],
+          source: "apps/apple-calendar.json",
+        },
       ],
     };
+    const mac = macPlugin(archive(""));
+    await writeFile(join(root, "lock.json"), JSON.stringify({ epoch: 1, plugins: [mac.plugin] }));
     const server = createServer((request, response) => {
       if (request.url === "/index.json") response.end(JSON.stringify(feed));
       else if (request.url === "/apps/yousearch.json")
         response.end(JSON.stringify(documentFor("yousearch")));
+      else if (request.url === "/apps/apple-calendar.json")
+        response.end(JSON.stringify(documentFor("apple-calendar")));
       else if (request.url?.startsWith("/icons/")) response.end("<svg/>");
       else response.writeHead(404).end();
     });
@@ -887,17 +996,32 @@ describe("first-party overlay on disk", () => {
     const feedUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/index.json`;
     const repoRoot = join(import.meta.dirname, "..");
     try {
+      // The one Mac plugin has no folder here, so no icon: said, with nothing written.
+      const lines: string[] = [];
+      await expect(
+        takeSnapshot({ out, feed: feedUrl, local: join(root, "lock.json") }, (line) =>
+          lines.push(line),
+        ),
+      ).rejects.toThrow("Nothing was written");
+      expect(lines.join("\n")).toContain("demo-mac: it has no icon.svg or icon.png");
+      expect(await readdir(root)).not.toContain("out");
+      const before = Math.floor(Date.now() / 1000);
       await takeSnapshot(
         {
           out,
           feed: feedUrl,
           firstParty: join(repoRoot, "scripts/catalog-snapshot/first-party.json"),
+          previous: live,
         },
         () => {},
       );
+      // Its index lists no Mac plugin now; the app of the one before is still in it.
+      expect((await readTree(out)).get(blobOf("live"))).toEqual(archive("live"));
       const built = JSON.parse(await readFile(join(out, "index.json"), "utf8")) as {
+        epoch: number;
         apps: { id: string; name: string; category?: string }[];
       };
+      expect(built.epoch).toBeGreaterThanOrEqual(before);
       expect(
         built.apps.map((app) => ({ id: app.id, name: app.name, category: app.category })),
       ).toEqual([
@@ -911,6 +1035,7 @@ describe("first-party overlay on disk", () => {
           name: "You.com",
           category: undefined,
         },
+        { id: "icloud-calendar", name: "iCloud Calendar", category: undefined },
       ]);
     } finally {
       await new Promise((done) => server.close(done));

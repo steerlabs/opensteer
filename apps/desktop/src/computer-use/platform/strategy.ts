@@ -9,7 +9,7 @@ import type { DriverBackend, computerUseHelperProtocolVersion } from "@opensteer
  * - Windows and Linux run a native driver that speaks protocol 12 directly over
  *   a per-user local endpoint — a named pipe or a Unix socket — with the binary
  *   media wire beside it. Nothing Apple-only (Locked Use, protected login text,
- *   password sign-in, card use, Apple data grants) exists there.
+ *   password sign-in, card use) exists there.
  *
  * The bridge server (`computer-use-bridge-server.ts`) and worker drain sit above
  * every strategy unchanged.

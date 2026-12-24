@@ -41,20 +41,23 @@ async function shown(
   if (!detail.ok) throw new Error("Missing mock plugin");
   let data = change({
     ...detail.data,
-    plugin: { ...detail.data.plugin, name, version: 3, hasPage: true },
-    server:
-      name === "Trip budget"
-        ? null
-        : {
-            kind: "start",
-            multiple: false,
-            installations: [],
-            state: "running",
-            desiredState: "running",
-            computerId: null,
-            lastError: null,
-            secretCount: 0,
-          },
+    plugin: {
+      ...detail.data.plugin,
+      name,
+      version: 3,
+      hasPage: true,
+      server:
+        name === "Trip budget"
+          ? null
+          : {
+              kind: "start",
+              app: null,
+              platforms: null,
+              multiple: false,
+              installations: [],
+              secretCount: 0,
+            },
+    },
     share: { available: false, hostedAvailable: true, entries: [] },
   });
   const logs = vi.fn<HostClient["rpc"]["plugins.hosted.logs"]>(async ({ pluginId }) => {
@@ -82,7 +85,7 @@ async function shown(
         data = {
           ...data,
           hosted: {
-            ...hostedServer({ kind: data.server ? "server" : "static" })(data).hosted!,
+            ...hostedServer({ kind: data.plugin.server ? "server" : "static" })(data).hosted!,
             live: { sourceVersion: version, deployedAt: new Date().toISOString() },
             envKeys: [...(data.hosted?.envKeys ?? []), ...Object.keys(command.env ?? {})],
           },
@@ -100,7 +103,7 @@ async function shown(
           data.hosted?.live
             ? data
             : hostedServer({
-                kind: data.server ? "server" : "static",
+                kind: data.plugin.server ? "server" : "static",
                 live: { sourceVersion: 3, deployedAt: new Date().toISOString() },
               })(data),
         );

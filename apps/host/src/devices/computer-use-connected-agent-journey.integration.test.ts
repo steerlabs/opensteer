@@ -4,7 +4,6 @@ import {
   admitExecution,
   agentWorkBinding,
   agentWorkOpen,
-  integrationConnectionGrantTarget,
   reachesTarget,
   createDatabase,
 } from "@opensteer/database";
@@ -26,15 +25,13 @@ import { AgentWorkService, connectionCleanupEnding } from "../agent-work/agent-w
 import { DisplayStreamHub } from "../computer-use/display-stream-hub.js";
 import { agentToolFailure } from "../mcp/agent-tool-failure.js";
 import type { ConnectionCaller } from "../mcp/agent-caller.js";
+import { macAppTarget, screenTarget } from "../mcp/device-things.test-support.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { agentWorkComputerKey, endAgentWorkComputers } from "./device-service.js";
 import { type DeviceServicesTestOptions } from "../devices/device-services.test-support.js";
-import { IntegrationConnectionIdSchema } from "@opensteer/integration-core/ids";
-import { MachineAccessPolicyViewSchema, machineAccessPolicyDefault } from "@opensteer/protocol";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { sql } from "kysely";
-import pg from "pg";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComputerUseService } from "../computer-use/computer-use-service.js";
@@ -97,21 +94,14 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     options: {
       target?: "mac";
       scope?: "selected" | "everything";
+      /** How much the grant holds of a Mac app, or what the person allows of the phone's screen. */
       access?: "read";
+      /** What the app calls itself, and the name the person's choice for it was saved under. */
       appLabel?: string;
+      savedName?: string;
       computerReplTime?: DeviceServicesTestOptions["computerReplTime"];
       releasedMac?: boolean;
       onSessionEnded?: ConstructorParameters<typeof ComputerUseService>[0]["onSessionEnded"];
-      /**
-       * The app was approved the way the person adds one from the device page: their own
-       * request for the app, answered on the Mac, with no task asking for it.
-       */
-      personApproved?: boolean;
-      /**
-       * Before the person approves Notes from the device page, one of their own tasks asked for
-       * it at this access and was allowed: a personal grant of the person's own agents on the row.
-       */
-      ownTaskAsked?: "read" | "read-write";
     } = {},
   ) {
     const stoppedDevices = new Set<DeviceId>();
@@ -126,30 +116,37 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       ...(options.releasedMac ? { releasedMacCapabilities: true } : {}),
     });
     const onMac = options.target === "mac";
-    const definitionId = onMac ? "macos-app" : "android-phone";
-    if (options.ownTaskAsked && onMac) await world.allowMac("Notes", options.ownTaskAsked);
-    if (onMac) await world.allowMac("Notes", options.access ?? "read-write");
+    if (onMac) await world.allowMac("Notes");
     else await world.allowPhone(options.access ?? "read-write");
-    if (options.appLabel)
+    if (options.appLabel) {
+      world.fakeMac.labels.set("com.apple.notes", options.appLabel);
+      // The Home reads the app's own name whenever anyone names it by hand.
+      await world.platform.devices.appResolver.resolveComputerApp({
+        deviceId: world.macDevice,
+        app: apps.notes.bundleId,
+      });
+    }
+    if (options.savedName)
       await database
-        .updateTable("integrationConnections")
+        .updateTable("deviceRules")
         .set({
-          computerApp: sql`${JSON.stringify({ ...apps.notes, displayName: options.appLabel })}::jsonb`,
+          app: sql`${JSON.stringify({ ...apps.notes, displayName: options.savedName })}::jsonb`,
         })
-        .where("integrationDefinitionId", "=", definitionId)
+        .where("deviceId", "=", world.macDevice)
         .execute();
-    const row = await database
-      .selectFrom("integrationConnections")
-      .select(["id", "deviceId", "computerApp", "integrationDefinitionId"])
-      .where("integrationDefinitionId", "=", definitionId)
-      .where("status", "!=", "revoked")
-      .executeTakeFirstOrThrow();
-    const target = integrationConnectionGrantTarget(row);
-    if (target.kind !== "computer-app") throw new Error("Expected a computer app");
+    const target = onMac
+      ? macAppTarget(world.macDevice, apps.notes.bundleId, "Notes")
+      : screenTarget(world.phoneId!);
     const grant = AgentGrantSchema.parse(
       options.scope === "everything"
         ? { scope: "everything" }
-        : { scope: "selected", tasks: false, resources: [target] },
+        : {
+            scope: "selected",
+            tasks: false,
+            resources: [
+              { ...target, access: (onMac ? options.access : undefined) ?? "read-write" },
+            ],
+          },
     );
     const agents = new AgentConnectionStore(database);
     const record = await agents.create({
@@ -200,7 +197,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         bridgeSenders: null,
       },
     };
-    const computerId = DeviceIdSchema.parse(row.deviceId);
+    const computerId = target.deviceId;
     /** The tool's answer as the agent reads it: the content, and the receipt beside it. */
     const call = async (
       input: Record<string, unknown>,
@@ -286,7 +283,6 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       call,
       caller,
       handlers,
-      approvalId: row.id,
       apps: listApps,
       operation,
       answer,
@@ -480,7 +476,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   }
 
   it("supersedes a connected agent's older browser place when the Mac receives computer work", async () => {
-    const s = await connectedAgent("full-access", { target: "mac", personApproved: true });
+    const s = await connectedAgent("full-access", { target: "mac" });
     try {
       await s.call({ code: "return 1" }, "work-place-task");
       const { connectionId, generation } = await s.operation("work-place-task");
@@ -683,7 +679,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   it("lets a connected agent use an app the person approved from the device page and shared with it", async () => {
     // As the person does it: Add app on the Mac's page, Allow, then a selected grant naming the
     // app at the connection's consent. No task of theirs ever asked for the app.
-    const s = await connectedAgent("full-access", { target: "mac", personApproved: true });
+    const s = await connectedAgent("full-access", { target: "mac" });
     try {
       const listed = await s.apps({ query: "Notes" });
       expect(JSON.stringify(listed)).toContain("Notes");
@@ -701,10 +697,9 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     }
   });
 
-  it("holds a connected agent to the access the person approved an app with, shared from the device page", async () => {
+  it("holds a connected agent to the access it was given of an app", async () => {
     const s = await connectedAgent("full-access", {
       target: "mac",
-      personApproved: true,
       access: "read",
     });
     try {
@@ -733,7 +728,6 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     // Mac's page and Allow is all it takes, with no task of theirs asking for the app.
     const s = await connectedAgent("full-access", {
       target: "mac",
-      personApproved: true,
       scope: "everything",
     });
     try {
@@ -753,27 +747,12 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     }
   });
 
-  it.each([
-    ["everything", "blocked"],
-    ["everything", "removed"],
-    ["selected", "blocked"],
-    ["selected", "removed"],
-  ] as const)(
-    "lends a %s connection nothing of an approval the person %s",
-    async (scope, change) => {
-      const s = await connectedAgent("full-access", { target: "mac", personApproved: true, scope });
+  it.each(["everything", "selected"] as const)(
+    "lends a %s connection nothing of an app the person refuses",
+    async (scope) => {
+      const s = await connectedAgent("full-access", { target: "mac", scope });
       try {
-        const approval = {
-          connectionId: IntegrationConnectionIdSchema.parse(s.approvalId),
-          ownerUserId: s.world.owner.userId,
-          requestId: `${change}-notes`,
-        };
-        if (change === "blocked")
-          await s.world.platform.devices.computerAppApprovals.blockComputerApp(approval);
-        else
-          await s.world.platform.devices.computerAppApprovals.disconnectComputerConnection(
-            approval,
-          );
+        await s.world.allowMac("Notes", "refuse");
         // Discover may still show a blocked app, as one the agent cannot use; never a usable one.
         const listed = await s
           .apps({ query: "Notes" })
@@ -789,7 +768,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
               code: 'const w = await (await app("Notes")).window(); print(await w.observe())',
               readOnly: true,
             },
-            `${scope}-${change}-read`,
+            `${scope}-refused-read`,
           )
           .catch((error: unknown) => ({ thrown: String(error) }));
         expect(read, JSON.stringify(read)).not.toMatchObject({ status: "completed" });
@@ -803,16 +782,9 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   it.each(["everything", "selected"] as const)(
     "refuses a %s connection an app approved from the device page while the Mac's apps are off",
     async (scope) => {
-      const s = await connectedAgent("full-access", { target: "mac", personApproved: true, scope });
+      const s = await connectedAgent("full-access", { target: "mac", scope });
       try {
-        await database
-          .updateTable("devices")
-          .set({
-            accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, apps: false })}::jsonb`,
-            accessPolicyRevision: sql`access_policy_revision + 1`,
-          })
-          .where("id", "=", s.computerId)
-          .execute();
+        await s.world.setRule({ kind: "apps", deviceId: s.computerId, rule: "refuse" });
         const read = await s
           .call(
             {
@@ -823,7 +795,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           )
           .catch((error: unknown) => ({ thrown: String(error) }));
         expect(JSON.stringify(read)).toContain(
-          `Screen & apps access is off on ${mac}. The person can turn it on in Opensteer.`,
+          "The person's access settings do not allow this operation.",
         );
         expect(JSON.stringify(read)).not.toContain("access_request");
         expect(s.world.fakeMac.frames.some(({ operation }) => operation === "bind")).toBe(false);
@@ -835,71 +807,6 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
 
   const actInNotes =
     'const w = await (await app("Notes")).window(); await w.observe(); await w.key("cmd+a")';
-  /** The person's own agents' grants on Notes, and what the person approved Notes with. */
-  const notesStanding = async (approvalId: string) => ({
-    approval: (
-      await database
-        .selectFrom("integrationConnections")
-        .select("computerAccess")
-        .where("id", "=", approvalId as never)
-        .executeTakeFirstOrThrow()
-    ).computerAccess,
-    ownGrants: (
-      await database
-        .selectFrom("integrationGrants")
-        .select("access")
-        .where("connectionId", "=", approvalId as never)
-        .where("status", "=", "active")
-        .execute()
-    ).map(({ access }) => access),
-  });
-
-  it.each(["everything", "selected"] as const)(
-    "raises the personal grant with the device-page approval for a %s connection",
-    async (scope) => {
-      const s = await connectedAgent("full-access", {
-        target: "mac",
-        ownTaskAsked: "read",
-        personApproved: true,
-        scope,
-      });
-      try {
-        expect(await notesStanding(s.approvalId)).toEqual({
-          approval: "read-write",
-          ownGrants: ["read-write"],
-        });
-        const acted = await s.call({ code: actInNotes }, `${scope}-act-over-narrower-own-grant`);
-        expect(acted, JSON.stringify(acted)).toMatchObject({ status: "completed" });
-        expect(s.world.fakeMac.frames.some(({ operation }) => operation === "act")).toBe(true);
-      } finally {
-        await s.world.close();
-      }
-    },
-  );
-
-  it.each(["everything", "selected"] as const)(
-    "never gives a %s connection more than the device-page approval, over a wider grant of the person's own task",
-    async (scope) => {
-      const s = await connectedAgent("full-access", {
-        target: "mac",
-        ownTaskAsked: "read-write",
-        personApproved: true,
-        access: "read",
-        scope,
-      });
-      try {
-        const standing = await notesStanding(s.approvalId);
-        expect(standing.approval).toBe("read");
-        await expect(
-          s.call({ code: actInNotes }, `${scope}-act-over-wider-own-grant`),
-        ).rejects.toThrow("This target allows observation only. Use readOnly: true.");
-        expect(s.world.fakeMac.frames.some(({ operation }) => operation === "act")).toBe(false);
-      } finally {
-        await s.world.close();
-      }
-    },
-  );
-
   const waitingRequests = () =>
     database.selectFrom("requests").select("id").where("status", "=", "pending").execute();
 
@@ -908,7 +815,6 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     async (scope) => {
       const s = await connectedAgent("approval-required", {
         target: "mac",
-        personApproved: true,
         scope,
       });
       try {
@@ -939,12 +845,10 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     },
   );
 
-  it("refuses a supervised connection's act in a see-only Mac app, asking nobody", async () => {
+  it("refuses a supervised connection's act in a Mac app it was given for reading, asking nobody", async () => {
     const s = await connectedAgent("approval-required", {
       target: "mac",
-      personApproved: true,
       access: "read",
-      scope: "everything",
     });
     try {
       await expect(s.call({ code: actInNotes }, "supervised-see-only")).rejects.toThrow(
@@ -960,18 +864,10 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   it("tells a connected agent discovering a Mac whose apps are off that the switch is the person's", async () => {
     const s = await connectedAgent("full-access", {
       target: "mac",
-      personApproved: true,
       scope: "everything",
     });
     try {
-      await database
-        .updateTable("devices")
-        .set({
-          accessPolicy: sql`${JSON.stringify({ ...machineAccessPolicyDefault, apps: false })}::jsonb`,
-          accessPolicyRevision: sql`access_policy_revision + 1`,
-        })
-        .where("id", "=", s.computerId)
-        .execute();
+      await s.world.setRule({ kind: "apps", deviceId: s.computerId, rule: "refuse" });
       const listed = await s
         .apps({ id: s.computerId })
         .catch((error: unknown) =>
@@ -987,7 +883,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   });
 
   it("refuses computer_use after the person turns Apps off and before the Mac reports again", async () => {
-    const s = await connectedAgent("full-access", { target: "mac", personApproved: true });
+    const s = await connectedAgent("full-access", { target: "mac" });
     let closeHost: (() => Promise<unknown>) | undefined;
     try {
       const { world } = s;
@@ -1049,24 +945,14 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           readOnly: true,
         });
       const absent = "No app or phone screen shared with this agent matches";
-      const device = await database
-        .selectFrom("devices")
-        .select(["accessPolicy", "accessPolicyRevision"])
-        .where("id", "=", s.computerId)
-        .executeTakeFirstOrThrow();
-      const setApps = async (apps: boolean, expectedRevision: number) => {
+      const setApps = async (apps: boolean) => {
         const response = await injectRpcRequest(host, "commands.dispatch", {
-          type: "machine.access.update",
-          deviceId: s.computerId,
+          type: "access.set",
           idempotencyKey: `apps-switch-${apps}`,
-          expectedRevision,
-          policy: { ...MachineAccessPolicyViewSchema.parse(device.accessPolicy), apps },
+          change: { kind: "apps", deviceId: s.computerId, rule: apps ? "ask" : "refuse" },
         });
         expect(response.statusCode, response.body).toBe(200);
-        expect(response.json()).toMatchObject({
-          ok: true,
-          data: { outcome: "updated", revision: expectedRevision + 1 },
-        });
+        expect(response.json()).toMatchObject({ ok: true, data: { outcome: "saved" } });
       };
       const expectOff = async () => {
         const off = await observe().catch((error: unknown) => agentToolFailure(error, "read"));
@@ -1078,11 +964,11 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
         });
         expect(JSON.stringify(off)).not.toContain("needs-you");
       };
-      await setApps(false, device.accessPolicyRevision);
+      await setApps(false);
       await expectOff();
       await world.fakeMac.reportStatus();
       await expectOff();
-      await setApps(true, device.accessPolicyRevision + 1);
+      await setApps(true);
       s.world.fakeMac.detach();
       const offline = await observe().catch((error: unknown) => agentToolFailure(error, "read"));
       expect(offline).toMatchObject({
@@ -1103,7 +989,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   it.each(["everything", "selected"] as const)(
     "restores a %s connection's selection when the person allows the same Mac app again",
     async (scope) => {
-      const s = await connectedAgent("full-access", { target: "mac", personApproved: true, scope });
+      const s = await connectedAgent("full-access", { target: "mac", scope });
       try {
         const reached = async (target: typeof s.target) =>
           reachesTarget(
@@ -1115,241 +1001,15 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
             target,
           );
         expect(await reached(s.target)).toBe(true);
-        await s.world.platform.devices.computerAppApprovals.disconnectComputerConnection({
-          connectionId: IntegrationConnectionIdSchema.parse(s.approvalId),
-          ownerUserId: s.world.owner.userId,
-          requestId: "remove-notes",
-        });
-        await s.world.platform.devices.computerAppApprovals.requestComputerAppSetup({
-          access: "read-write",
-          actorUserId: s.world.owner.userId,
-          app: apps.notes,
-          definitionId: "macos-app",
-          kind: "app",
-          runnerId: s.world.macId,
-        });
+        await s.world.allowMac("Notes", "refuse");
         expect(await reached(s.target)).toBe(false);
-        const setup = (
-          await s.world.persistence.listComputerAppSetupRequests(s.world.owner.userId)
-        ).find((request) => request.definitionId === "macos-app");
-        if (!setup) throw new Error("Missing the new approval");
-        await s.world.approveOnMac(setup);
-        const row = await database
-          .selectFrom("integrationConnections")
-          .select(["id", "deviceId", "computerApp", "integrationDefinitionId"])
-          .where("integrationDefinitionId", "=", "macos-app")
-          .where("status", "=", "connected")
-          .executeTakeFirstOrThrow();
-        expect(row.id).toBe(s.approvalId);
+        await s.world.allowMac("Notes");
         expect(await reached(s.target)).toBe(true);
-        expect(await reached(integrationConnectionGrantTarget(row) as typeof s.target)).toBe(true);
       } finally {
         await s.world.close();
       }
     },
   );
-
-  it("lends nothing a grant narrowed between the lending and the standing excludes", async () => {
-    const s = await connectedAgent("full-access", {
-      target: "mac",
-      personApproved: true,
-      scope: "everything",
-    });
-    try {
-      // The grant store the listing runs on, with its resolving step watched.
-      const store = s.world.platform.devices.store.grants;
-      const watched = store as unknown as {
-        resolveCallableTools: (input: unknown, grants?: unknown) => Promise<unknown>;
-      };
-      const resolve = watched.resolveCallableTools.bind(store);
-      let narrowed = false;
-      // The person narrows the connection to nothing right after its lending was read.
-      watched.resolveCallableTools = async (input, grants) => {
-        const resolved = await resolve(input, grants);
-        if (grants !== undefined && !narrowed) {
-          narrowed = true;
-          const { grantRevision } = await database
-            .selectFrom("agentConnections")
-            .select("grantRevision")
-            .where("id", "=", s.record.id)
-            .executeTakeFirstOrThrow();
-          await s.agents.update(s.world.owner.userId, {
-            connectionId: s.record.id,
-            expectedRevision: grantRevision,
-            grant: { scope: "selected", tasks: false, resources: [] },
-          });
-        }
-        return resolved;
-      };
-      const tools = await store.listCallableTools({
-        ownerUserId: s.world.owner.userId,
-        connectionId: s.record.id,
-      });
-      expect(narrowed).toBe(true);
-      expect(tools.filter(({ grant }) => grant.connectionId === s.approvalId)).toEqual([]);
-    } finally {
-      await s.world.close();
-    }
-  });
-
-  /**
-   * The grant store's listing for `requester`, with `change` made right after the lending was
-   * read and before the listing reads where the connection stands again; every statement it
-   * sends is kept.
-   */
-  const listedAcrossChange = async (
-    s: Awaited<ReturnType<typeof connectedAgent>>,
-    requester: Parameters<typeof s.world.platform.devices.store.grants.listCallableTools>[0],
-    change: () => Promise<unknown>,
-  ) => {
-    const store = s.world.platform.devices.store.grants;
-    const watched = store as unknown as {
-      resolveCallableTools: (input: unknown, grants?: unknown) => Promise<unknown>;
-    };
-    const resolve = watched.resolveCallableTools.bind(store);
-    let changed = false;
-    watched.resolveCallableTools = async (input, grants) => {
-      const resolved = await resolve(input, grants);
-      if (grants !== undefined && !changed) {
-        changed = true;
-        await change();
-      }
-      return resolved;
-    };
-    const sent: string[] = [];
-    const prototype: { query(...args: unknown[]): unknown } = pg.Client.prototype;
-    const query = prototype.query;
-    const spy = vi.spyOn(prototype, "query").mockImplementation(function (
-      this: pg.Client,
-      ...args: unknown[]
-    ) {
-      const first = args[0];
-      sent.push(
-        typeof first === "string"
-          ? first
-          : first && typeof first === "object" && "text" in first
-            ? String(first.text)
-            : "",
-      );
-      return Reflect.apply(query, this, args);
-    });
-    try {
-      const listed = await store.listCallableTools(requester).then(
-        (tools) => ({ tools }),
-        (error: unknown) => ({ error }),
-      );
-      expect(changed).toBe(true);
-      return { ...listed, sent };
-    } finally {
-      spy.mockRestore();
-      delete (watched as { resolveCallableTools?: unknown }).resolveCallableTools;
-    }
-  };
-
-  it("refuses the listing of a connection revoked between the lending and the standing, in the words a revoked connection reads", async () => {
-    const s = await connectedAgent("full-access", {
-      target: "mac",
-      personApproved: true,
-      scope: "everything",
-    });
-    try {
-      const requester = { ownerUserId: s.world.owner.userId, connectionId: s.record.id };
-      const across = await listedAcrossChange(s, requester, () =>
-        s.agents.revoke(s.world.owner.userId, s.record.id),
-      );
-      const fresh = await s.world.platform.devices.store.grants.listCallableTools(requester).then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      expect(fresh).toBeInstanceOf(Error);
-      expect(across).not.toHaveProperty("tools");
-      expect(String((across as { error: unknown }).error)).toBe(String(fresh));
-    } finally {
-      await s.world.close();
-    }
-  });
-
-  it("answers the listing of a connection whose mode was lowered between the lending and the standing from the new mode", async () => {
-    const s = await connectedAgent("full-access", {
-      target: "mac",
-      personApproved: true,
-      scope: "everything",
-    });
-    try {
-      const requester = { ownerUserId: s.world.owner.userId, connectionId: s.record.id };
-      const across = await listedAcrossChange(s, requester, async () => {
-        const { grantRevision } = await database
-          .selectFrom("agentConnections")
-          .select("grantRevision")
-          .where("id", "=", s.record.id)
-          .executeTakeFirstOrThrow();
-        await s.agents.update(s.world.owner.userId, {
-          connectionId: s.record.id,
-          expectedRevision: grantRevision,
-          accessMode: "approval-required",
-        });
-      });
-      // Read again in full (the owner's check follows the one-statement read of where the
-      // connection stands), and the same answer a listing under the new mode gives.
-      const lending = across.sent.findIndex((sql) =>
-        /from "integration_connections" inner join "integration_servers".*inner join "devices"/su.test(
-          sql,
-        ),
-      );
-      expect(lending).toBeGreaterThan(0);
-      const reread = across.sent.findIndex(
-        (sql, index) =>
-          index > lending &&
-          sql.startsWith(
-            'select "agent_connections"."id", "agent_connections"."label", "agent_connections"."grant", "agent_connections"."grant_revision"',
-          ) &&
-          sql.includes('from "agent_connections" left join "agent_connections" as "parent"'),
-      );
-      expect(reread).toBeGreaterThan(lending);
-      // Admitted again in full. A listing starts nothing, so it never asks whether this Home may
-      // start work: it is answered while the Home waits.
-      expect(across.sent[reread + 1]).toMatch(/from "deployments"/u);
-      const fresh = await s.world.platform.devices.store.grants.listCallableTools(requester);
-      const names = (tools: readonly { readonly tool: { readonly name: string } }[]) =>
-        tools.map(({ tool }) => tool.name).sort();
-      expect(names((across as { tools: typeof fresh }).tools)).toEqual(names(fresh));
-    } finally {
-      await s.world.close();
-    }
-  });
-
-  it("refuses the listing of an agent the person stopped between the lending and the standing", async () => {
-    const s = await connectedAgent("full-access", {
-      target: "mac",
-      personApproved: true,
-      scope: "everything",
-    });
-    try {
-      const read = await s.call(
-        {
-          code: 'const w = await (await app("Notes")).window(); print(await w.observe())',
-          readOnly: true,
-        },
-        "work-before-stop",
-      );
-      expect(read, JSON.stringify(read)).toMatchObject({ status: "completed" });
-      const { connectionId, generation } = await s.operation("work-before-stop");
-      const across = await listedAcrossChange(
-        s,
-        {
-          ownerUserId: s.world.owner.userId,
-          agentBindingId: agentWorkBinding(connectionId, generation),
-        },
-        () => s.agentWork.stop({ ownerUserId: s.world.owner.userId, connectionId }),
-      );
-      expect(across).not.toHaveProperty("tools");
-      expect(String((across as { error: unknown }).error)).toContain(
-        "Task authority is no longer available",
-      );
-    } finally {
-      await s.world.close();
-    }
-  });
 
   it("sends a connected agent's own paste chord in a Mac app like any other key", async () => {
     const s = await connectedAgent("full-access", { target: "mac" });
@@ -1526,39 +1186,13 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     }
   });
 
-  it("names an app approved from its device page by the name it was approved under, with its identifier", async () => {
-    // Real Mac: Safari added from the Mac's own page (no personal grant, so no recorded alias);
-    // the Request asked "Let 'Sol tester 7' use com.apple.Safari on Managed's Virtual Machine?".
-    const s = await connectedAgent("approval-required", { target: "mac" });
+  it("shows the name a Mac app was allowed under on one line, capped at 60 characters", async () => {
+    const capped = "Notes ".padEnd(60, "x");
+    const s = await connectedAgent("approval-required", {
+      target: "mac",
+      savedName: `Notes \n\u202e${capped.slice(6)}discarded`,
+    });
     try {
-      await database
-        .updateTable("integrationGrants")
-        .set({ revokedAt: new Date() })
-        .where("ownerUserId", "=", s.world.owner.userId)
-        .where("connectionId", "=", s.approvalId)
-        .executeTakeFirstOrThrow();
-      const pending = await s.call({ code: "await (await (await target).window()).type('Hello')" });
-      expect(pending.status).toBe("pending");
-      expect(await s.world.store.requests.get(pending.requestId as RequestId)).toMatchObject({
-        presentation: {
-          title: `Let “\u2068Test agent\u2069” use ${apps.notes.displayName} (${apps.notes.bundleId}) on ${mac}?`,
-        },
-      });
-    } finally {
-      await s.world.close();
-    }
-  });
-
-  it("shows the recorded Mac app name on one line, capped at 60 characters", async () => {
-    const s = await connectedAgent("approval-required", { target: "mac" });
-    try {
-      const capped = "Notes ".padEnd(60, "x");
-      await database
-        .updateTable("integrationGrants")
-        .set({ alias: `Notes \n\u202e${capped.slice(6)}discarded` })
-        .where("ownerUserId", "=", s.world.owner.userId)
-        .where("connectionId", "=", s.approvalId)
-        .executeTakeFirstOrThrow();
       const pending = await s.call({ code: "await (await (await target).window()).type('Hello')" });
       expect(pending.status).toBe("pending");
       expect(await s.world.store.requests.get(pending.requestId as RequestId)).toMatchObject({
@@ -1588,16 +1222,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
             .where("role", "=", "screen")
             .executeTakeFirstOrThrow();
         } else {
-          for (const access of ["read", "read-write"] as const)
-            await s.world.platform.devices.computerAppApprovals.setComputerConnection({
-              access,
-              actorUserId: s.world.owner.userId,
-              app: null,
-              definitionId: "android-phone",
-              kind: "app",
-              requestId: randomUUID(),
-              deviceId: s.computerId,
-            });
+          for (const access of ["read", "read-write"] as const) await s.world.allowPhone(access);
         }
         await s.answer(first.requestId as string, "allow");
         const refreshed = await s.call({ code: tapScript }, key);
@@ -2063,7 +1688,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   it("never names a Mac outside the grant, its page or what is off there", async () => {
     const s = await connectedAgent("full-access");
     try {
-      await s.world.allowMac("Notes", "read-write");
+      await s.world.allowMac("Notes");
       s.world.fakeMac.windowAnswer = async () => {
         throw new MacError("permission-required", "Allow Accessibility on this Mac.");
       };
@@ -2096,7 +1721,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     const s = await connectedAgent("full-access");
     try {
       // The person's own task has Notes approved on their Mac.
-      await s.world.allowMac("Notes", "read-write");
+      await s.world.allowMac("Notes");
       const macId = DeviceIdSchema.parse(s.world.macId);
       const notes = s.call({ code: "return 1", computerId: macId, app: "Notes" });
       const nothing = s.call({ code: "return 1", computerId: macId, app: "Nothing" });

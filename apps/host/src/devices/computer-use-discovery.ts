@@ -5,32 +5,9 @@ import {
   type PhoneDisplayView,
 } from "@opensteer/protocol";
 import type { PhoneDisplayDefinitionId } from "@opensteer/core";
-import type { CallableIntegrationTool } from "@opensteer/database";
-import type { IntegrationAccess, IntegrationConnectionId } from "@opensteer/integration-core";
-import type { Blocked } from "@opensteer/core";
+import type { IntegrationAccess } from "@opensteer/integration-core";
+import type { AccessDecision, Blocked } from "@opensteer/core";
 import { deviceAppUnavailable, permissionBlocked } from "./target-blocked.js";
-
-function toolReference(callable: CallableIntegrationTool): string {
-  return `${callable.grant.id}.${callable.tool.id}.${callable.tool.schemaDigest}`;
-}
-
-/**
- * The session operations of one computer connection this task may call.
- * A phone also has `release`; a Mac's app does not, because a Mac's sessions
- * hold one app among the person's own and need no letting go to share it.
- */
-export function computerToolRefs(
-  tools: readonly CallableIntegrationTool[],
-  connectionId: IntegrationConnectionId,
-): { observe?: string; act?: string; release?: string } {
-  const refs: { observe?: string; act?: string; release?: string } = {};
-  for (const tool of tools) {
-    if (tool.grant.connectionId !== connectionId) continue;
-    if (tool.tool.name === "observe" || tool.tool.name === "act" || tool.tool.name === "release")
-      refs[tool.tool.name] = toolReference(tool);
-  }
-  return refs;
-}
 
 export const noPhone = "No phone screens are visible to this caller.";
 
@@ -101,7 +78,6 @@ export function computerMachineProblem(
       blocked: permissionBlocked({
         permission: "accessibility",
         device: machine.name,
-        tool: "computer_use",
         link: machine.link,
       }),
     };
@@ -120,13 +96,10 @@ export function computerMachineProblem(
     );
   return null;
 }
-export function pendingOnComputerNextAction(machine: string) {
-  return `The person can answer the pending request for ${machine} in Opensteer. A pending request grants nothing yet.`;
-}
 interface CommonFacts {
-  readonly callable: boolean;
-  readonly canAct?: boolean;
-  readonly pendingPersonalGrant: boolean;
+  /** What this caller may do now: the person's rule, within what a connected agent was given. */
+  readonly decision: AccessDecision;
+  readonly canAct: boolean;
   readonly heldByAnotherRun: boolean;
   /** A connected agent reads this, not one of the person's own agents. */
   readonly connectedAgent?: boolean;
@@ -137,22 +110,16 @@ interface ComputerAppDiscoveryFacts extends CommonFacts {
   readonly machine: {
     name: string;
     state: string;
-    appApproval: "ask" | "automatic";
     macSession?: MacSessionState;
     computerToolEnabled?: boolean;
     computerUseVersion?: number | null;
     detail?: string | undefined;
     link?: string | undefined;
   };
-  readonly approval: {
-    readonly status: "approved" | "blocked";
-    readonly access: IntegrationAccess;
-  } | null;
-  readonly pendingOnMac: boolean;
 }
 export function computerAppDiscovery(facts: ComputerAppDiscoveryFacts): ComputerAccess {
   const name = `${facts.app} on ${facts.machine.name}`;
-  if (facts.approval?.status === "blocked")
+  if (facts.decision === "refuse")
     return blocked(
       "blocked_by_owner",
       `${name} is blocked by its owner.`,
@@ -160,15 +127,8 @@ export function computerAppDiscovery(facts: ComputerAppDiscoveryFacts): Computer
     );
   const problem = computerMachineProblem(facts.machine);
   if (problem) return problem;
-  if (facts.callable && !facts.heldByAnotherRun)
-    return { access: facts.canAct ? "read-write" : "read" };
-  if (facts.pendingOnMac || facts.pendingPersonalGrant)
-    return blocked(
-      "access_pending",
-      `Access to ${name} is pending.`,
-      pendingOnComputerNextAction(name),
-    );
   if (facts.heldByAnotherRun) return busy(name);
+  if (facts.decision === "allow") return { access: facts.canAct ? "read-write" : "read" };
   return blocked(
     "access_required",
     `${name} asks first.`,
@@ -185,9 +145,6 @@ export interface PhoneDiscoveryFacts extends CommonFacts {
     readonly availability?: DeviceAvailability;
     readonly setup?: PhoneDisplayView["setup"];
   };
-  readonly connection: { readonly access: IntegrationAccess } | null;
-  readonly pendingPhoneAccess: boolean;
-  readonly blockedByOwner?: boolean;
 }
 function busy(name: string): ComputerAccess {
   return blocked(
@@ -198,7 +155,7 @@ function busy(name: string): ComputerAccess {
 }
 export function phoneDiscovery(facts: PhoneDiscoveryFacts): ComputerAccess {
   const name = facts.phone.name;
-  if (facts.blockedByOwner)
+  if (facts.decision === "refuse")
     return blocked(
       "blocked_by_owner",
       `${name} is blocked by its owner.`,
@@ -209,15 +166,8 @@ export function phoneDiscovery(facts: PhoneDiscoveryFacts): ComputerAccess {
   // when the authorized task calls observe(), wake(), or installedApps().
   const problem = phoneProblem(facts.phone, facts.connectedAgent);
   if (problem) return problem;
-  if (facts.callable && !facts.heldByAnotherRun)
-    return { access: facts.canAct ? "read-write" : "read" };
-  if (facts.pendingPhoneAccess || facts.pendingPersonalGrant)
-    return blocked(
-      "access_pending",
-      `Access to ${name} is pending.`,
-      pendingOnComputerNextAction(name),
-    );
   if (facts.heldByAnotherRun) return busy(name);
+  if (facts.decision === "allow") return { access: facts.canAct ? "read-write" : "read" };
   return blocked(
     "access_required",
     `${name} asks first.`,

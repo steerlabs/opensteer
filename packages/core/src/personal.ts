@@ -34,8 +34,8 @@ export const PersonalSettingsSchema = z.strictObject({
   agentHome: ComputerFolderSchema,
   voiceThreadId: ThreadIdSchema.nullable(),
   /**
-   * The plugin the Home installed for each default it ships, by key (`suggestions`), which
-   * clients find it by. The entry stays when the person removes the plugin.
+   * The plugin the Home installed for each default it ships, by catalog ID (`suggestions`), which
+   * clients find it by. One the person removed is left out.
    */
   defaultPlugins: z.record(z.string().min(1).max(64), z.string().min(1).max(240)).optional(),
 });

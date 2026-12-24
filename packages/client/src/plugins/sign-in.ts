@@ -99,13 +99,10 @@ function methodLabel(method: string) {
 }
 
 /** The browser sign-ins a preparation offers. API keys are offered by the review. */
-export function pluginSignInChoices(
-  prepared: PluginOAuthMethods,
-  providerName: string,
-): PluginSignInChoices {
+export function pluginSignInChoices(prepared: PluginOAuthMethods): PluginSignInChoices {
   const offered = prepared.methods.flatMap((entry) => {
-    const { setup } = entry;
-    if (setup.kind !== "oauth2" || setup.grant !== "authorization_code") return [];
+    const { service, setup } = entry;
+    if (!service || setup.kind !== "oauth2" || setup.grant !== "authorization_code") return [];
     // The newest: saving another for the service leaves an earlier one until it is removed.
     const own = (Array.isArray(setup.clients) ? setup.clients : [])
       .flatMap((client) =>
@@ -115,31 +112,30 @@ export function pluginSignInChoices(
       )
       .at(-1);
     const app = own ? "own" : setup.mode === "automatic" ? "ready" : "needed";
-    if (app === "needed" && entry.ownApp === false) return [];
+    if (app === "needed" && !entry.ownApp) return [];
     return [
       {
         accountNeeded: app === "needed" && setup.oneClickUnavailable === "account-not-linked",
         method: {
           method: entry.method,
           review: entry.review,
-          service: entry.service ?? { name: providerName, appsUrl: null },
+          service,
           app,
           either: app === "own" && setup.mode === "automatic",
           client: own ? { id: own } : null,
-          ownApp:
-            entry.ownApp === false
-              ? null
-              : {
-                  issuer: text(setup.issuer),
-                  redirectUri: prepared.redirectUri,
-                  scopes: strings(setup.scopes),
-                  secret:
-                    setup.tokenEndpointAuthMethod === "none"
-                      ? "none"
-                      : setup.tokenEndpointAuthMethod === undefined
-                        ? "optional"
-                        : "required",
-                },
+          ownApp: entry.ownApp
+            ? {
+                issuer: text(setup.issuer),
+                redirectUri: prepared.redirectUri,
+                scopes: strings(setup.scopes),
+                secret:
+                  setup.tokenEndpointAuthMethod === "none"
+                    ? "none"
+                    : setup.tokenEndpointAuthMethod === undefined
+                      ? "optional"
+                      : "required",
+              }
+            : null,
         } satisfies Omit<PluginSignInMethod, "label">,
       },
     ];
@@ -368,7 +364,6 @@ export class PluginSignInFlow {
   readonly #client: PluginSignInClient;
   readonly #surface: PluginSignInSurface;
   readonly #target: PluginRequirementTarget;
-  readonly #providerName: string;
   readonly #pollIntervalMilliseconds: number | undefined;
   readonly #listeners = new Set<() => void>();
   #state: PluginSignInState = { step: "preparing" };
@@ -382,13 +377,11 @@ export class PluginSignInFlow {
     readonly client: PluginSignInClient;
     readonly surface: PluginSignInSurface;
     readonly target: PluginRequirementTarget;
-    readonly providerName: string;
     readonly pollIntervalMilliseconds?: number;
   }) {
     this.#client = options.client;
     this.#surface = options.surface;
     this.#target = options.target;
-    this.#providerName = options.providerName;
     this.#pollIntervalMilliseconds = options.pollIntervalMilliseconds;
   }
 
@@ -439,7 +432,7 @@ export class PluginSignInFlow {
         const result = await this.#client.dispatch(command);
         if (result.type !== "plugin.authorization.prepare")
           throw new Error("The Host answered a different command.");
-        return pluginSignInChoices(result, this.#providerName);
+        return pluginSignInChoices(result);
       },
     });
     return new Promise<void>((resolve) => {

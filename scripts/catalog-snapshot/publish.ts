@@ -13,7 +13,9 @@
  * site serves a manifest. A private staging directory is then assembled from the checked bytes
  * alone: the snapshot, its manifest recording the publish time, the live release's
  * content-addressed documents and icons (so an index cached from it still resolves), and the
- * Hosting configuration with each path's cache lifetime. The deploy runs from there; nothing is
+ * Hosting configuration with each path's cache lifetime. The snapshot must hold every app of the
+ * live one (`pnpm catalog:snapshot --previous`). The snapshot must be signed by a key this
+ * repository pins (`pnpm catalog:sign`) and newer than the live one. The deploy runs from there; nothing is
  * written into a snapshot. `--dry-run` stops before deploying, needs no credentials and does not
  * read the live site. A publish holds a lock per site on this machine and reads the live
  * `manifest.json` again just before deploying, refusing if it changed; publish from one machine
@@ -29,7 +31,7 @@ const usage = `Usage:
                        [--project <id>] [--site-url <URL>] [--ignore-interval] [--dry-run]
 
 Options:
-  --dir <snapshot>       Snapshot directory to publish
+  --dir <snapshot>       Signed snapshot directory to publish (pnpm catalog:sign)
   --site <site id>       Firebase Hosting site ID (e.g. opensteer-catalog)
   --previous <snapshot>  Currently live snapshot (must match live manifest.json)
   --first                Initial publish before the site serves a manifest

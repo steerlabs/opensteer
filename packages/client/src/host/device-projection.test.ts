@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MachineSummarySchema, hostApi } from "@opensteer/protocol";
-import {
-  computerTargetId,
-  deviceDriverKey,
-  deviceReasonLabel,
-  machineSelfRunnerId,
-} from "./device-projection.js";
+import { MachineSummarySchema } from "@opensteer/protocol";
+import { deviceDriverKey, deviceReasonLabel, machineSelfRunnerId } from "./device-projection.js";
 
 import { devicesView } from "../computers/devices.js";
 
@@ -43,34 +38,6 @@ describe("scoped device facts", () => {
     expect(machineSelfRunnerId(current)).toBe(runner);
     expect(deviceDriverKey(current)).toBe(JSON.stringify([runner, runner, 4, true]));
   });
-
-  it("reads the typed target from the shared setup request", () => {
-    expect(computerTargetId({ deviceId: runner })).toBe(runner);
-    expect(computerTargetId({ runnerId: runner })).toBe(runner);
-    expect(
-      hostApi["machines.list"].success.parse({ machines: [{ ...legacy, pinnedThreads: 0 }] })
-        .machines[0]?.id,
-    ).toBe(runner);
-  });
-});
-
-it("never offers screen control from phone platform or Device kind alone", () => {
-  const phones = (["android", "ios"] as const).map((platform) =>
-    MachineSummarySchema.parse({
-      ...legacy,
-      id: platform,
-      device: { platform, form: "phone", app: "opensteer" },
-      kind: "agent-phone",
-      allowedModules: ["browser", "integrations"],
-      phoneDisplay: null,
-    }),
-  );
-  expect(phones.map(machineSelfRunnerId)).toEqual([null, null]);
-  expect(
-    devicesView({ machines: phones, sessions: [], hereId: null }).devices.map(
-      ({ capabilitySummary }) => capabilitySummary,
-    ),
-  ).toEqual([null, null]);
 });
 
 it("keeps an explicitly advertised Android display and its offline reason", () => {
@@ -94,7 +61,6 @@ it("keeps an explicitly advertised Android display and its offline reason", () =
   });
   const row = devicesView({ machines: [phone], sessions: [], hereId: null }).devices[0];
   expect(row?.machine).toBe(phone);
-  expect(row?.capabilitySummary).toBe("Screen control");
   expect(row?.machine.phoneDisplay).toMatchObject({
     definitionId: "android-phone",
     control: unavailable,

@@ -6,7 +6,6 @@ import {
   type AccessChange,
   type AccessDecision,
   type AccessDeviceView,
-  type AccessView,
 } from "@opensteer/client/access";
 import type { DesktopAppIdentity } from "@opensteer/core";
 
@@ -155,18 +154,6 @@ export function appChoice(device: AccessDeviceView, identity: DesktopAppIdentity
       return [...opened, appRow(after.devices[0]!, identity).change(next)];
     },
   };
-}
-
-/** Whether a computer's plugins have choices of their own, which setup keeps as they are. */
-export function pluginsCustomized(view: AccessView, deviceId: string): boolean {
-  return view.plugins.some((plugin) =>
-    plugin.sources.some(
-      ({ own, source, tools }) =>
-        source.kind === "device" &&
-        source.deviceId === deviceId &&
-        (own !== null || tools.kind !== "all"),
-    ),
-  );
 }
 
 /** Whether agents may use any app here, which is what macOS's own permissions are for. */

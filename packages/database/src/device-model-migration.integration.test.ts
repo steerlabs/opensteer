@@ -1,3 +1,4 @@
+import { beforePluginCutover } from "./migration-replay.test-support.js";
 import { createId, type RunnerId, DeviceIdSchema } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core";
 import { sql } from "kysely";
@@ -11,8 +12,8 @@ import {
   RetiredTeamServerDatabaseError,
 } from "./migrations.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
+import type { PrePluginTables } from "./schema.js";
 import { OpensteerStore } from "./store.js";
-import { IntegrationPlatformStore } from "./integration-platform-store.js";
 let clone: TestDatabase;
 let db: ReturnType<typeof createDatabase>;
 beforeEach(async () => {
@@ -142,7 +143,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
   await sql`insert into personal_tabs(id,owner_id,kind,computer_id,title,opened_by) values(${tabId},${fixture.userId},'phone',${ids[2]},'Retained tombstone','"person"')`.execute(
     db,
   );
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
   const devices = await db.selectFrom("devices").selectAll().execute();
   expect(devices.find((d) => d.id === DeviceIdSchema.parse(fixture.runnerId))?.kind).toBe("home");
   for (const [index, entry] of cases.entries()) {
@@ -169,6 +170,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
   }
   expect((await db.selectFrom("computerUseStops").selectAll().execute())[0]?.runnerId).toBe(ids[0]);
   const connections = await db
+    .withTables<import("./schema.js").PrePluginTables>()
     .selectFrom("integrationConnections")
     .select(["id", "deviceId", "runnerId"])
     .where("id", "in", [computerConnection, channelConnection])
@@ -182,6 +184,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
   );
   expect(
     await db
+      .withTables<PrePluginTables>()
       .selectFrom("computerAppSetupRequests")
       .select(["runnerId as deviceId", "definitionDigest"])
       .where("id", "=", setupRequestId)
@@ -207,7 +210,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
   ).toBe(ids[0]);
   const upgraded = await catalog();
   await sql`drop schema public cascade; create schema public`.execute(db);
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
   expect(await catalog()).toEqual(upgraded);
 });
 /** Each table's row count and a digest of its rows, and the migration ledger. */
@@ -254,7 +257,7 @@ it("keeps the previous Host's writes readable after expanding the device model",
   await migrateToLatest(db, migrationProvider({ personalCurrentState: false }));
   const deviceId = DeviceIdSchema.parse(fixture.runnerId);
   const store = new OpensteerStore(db);
-  const integrations = new IntegrationPlatformStore(db);
+
   await sql`select access_policy,access_policy_revision from runners where id=${fixture.runnerId}`.execute(
     db,
   );
@@ -281,21 +284,27 @@ it("keeps the previous Host's writes readable after expanding the device model",
     values(${setupRequestId},'app',${fixture.deploymentId},${fixture.userId},${fixture.runnerId},'android-phone','old-image','read',now()+interval '1 hour')`.execute(
     db,
   );
-  expect(await integrations.getDeviceComputerAppSetupRequest({ setupRequestId })).toMatchObject({
-    deviceId,
-    definitionDigest: "old-image",
-  });
+  expect(
+    await db
+      .withTables<PrePluginTables>()
+      .selectFrom("computerAppSetupRequests")
+      .select(["runnerId", "definitionDigest"])
+      .where("id", "=", setupRequestId)
+      .executeTakeFirst(),
+  ).toMatchObject({ runnerId: deviceId, definitionDigest: "old-image" });
   const connectionId = createIntegrationId("connection");
   await sql`insert into integration_connections(id,owner_user_id,connection_kind,provider,connection_method,status,display_name,capabilities,integration_definition_id,runner_id,computer_access)
     values(${connectionId},${fixture.userId},'computer','test','computer','connected','Previous Host','[]','android-phone',${fixture.runnerId},'read')`.execute(
     db,
   );
   expect(
-    await integrations.getDeviceComputerConnectionForCall({
-      connectionId,
-      ownerUserId: fixture.userId,
-    }),
-  ).toMatchObject({ deviceId, connection: { computer: { deviceId, access: "read" } } });
+    await db
+      .withTables<import("./schema.js").PrePluginTables>()
+      .selectFrom("integrationConnections")
+      .select([sql`coalesce(device_id,runner_id)`.as("deviceId"), "computerAccess"])
+      .where("id", "=", connectionId)
+      .executeTakeFirst(),
+  ).toMatchObject({ deviceId, computerAccess: "read" });
   await expect(
     sql`insert into integration_connections(id,owner_user_id,connection_kind,provider,connection_method,status,display_name,capabilities,integration_definition_id,device_id,computer_access)
     values(${createIntegrationId("connection")},${fixture.userId},'computer','test','computer','connected','New Host','[]','android-phone',${deviceId},'read')`.execute(
@@ -336,9 +345,11 @@ it("discards disposable orphan targets and authority rows before adding constrai
   await sql`insert into personal_tabs(id,owner_id,kind,computer_id,title,opened_by) values(${createId("tab")},${fixture.userId},'phone',${missing},'Orphan','"person"')`.execute(
     db,
   );
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
   for (const table of ["computerUseStops", "computerAppSetupRequests", "personalTabs"] as const)
-    expect(await db.selectFrom(table).selectAll().execute()).toEqual([]);
+    expect(await db.withTables<PrePluginTables>().selectFrom(table).selectAll().execute()).toEqual(
+      [],
+    );
 });
 
 it("upgrades the last switch-based Home without granting any new device authority", async () => {
@@ -426,12 +437,14 @@ it("upgrades the last switch-based Home without granting any new device authorit
       );
       expect(
         await db
+          .withTables<import("./schema.js").PrePluginTables>()
           .selectFrom("integrationConnections")
           .selectAll()
           .where("id", "=", connection)
           .executeTakeFirst(),
       ).toMatchObject({ computerRule: rule, status, computerAccess: access });
       const g = await db
+        .withTables<import("./schema.js").PrePluginTables>()
         .selectFrom("integrationGrants")
         .selectAll()
         .where("connectionId", "=", connection)
@@ -445,7 +458,7 @@ it("upgrades the last switch-based Home without granting any new device authorit
         });
     });
   }
-  await migrateToLatest(db);
+  await migrateToLatest(db, beforePluginCutover);
   for (const verify of check) await verify();
   expect(
     await db

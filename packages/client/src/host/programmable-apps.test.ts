@@ -8,10 +8,9 @@ import { unwrapRpcResult } from "./host-session-client.js";
 describe("programmable page plugins client & mock", () => {
   it("lists and activates page plugin versions, with KV and no Home tools on an unbound plugin", async () => {
     const client = new MockHostClient();
-    expect(client.getSnapshot().programmableAppsAvailable).toBe(true);
 
     const listed = unwrapRpcResult(await client.rpc["plugins.installed.list"]({ hasPage: true }));
-    const room = listed.plugins?.find((entry) => entry.id === mockLinkedInRoomAppId);
+    const room = listed.plugins.find((entry) => entry.id === mockLinkedInRoomAppId);
     expect(room).toBeDefined();
     expect(room?.hasPage).toBe(true);
     expect(room?.version).toBe(2);
@@ -102,11 +101,11 @@ describe("programmable page plugins client & mock", () => {
       const pageOnly = unwrapRpcResult(
         await client.rpc["plugins.installed.list"]({ hasPage: true }),
       );
-      expect(pageOnly.plugins?.every((plugin) => plugin.hasPage)).toBe(true);
-      expect(pageOnly.plugins?.some((plugin) => plugin.id === "plg_notes_search")).toBe(false);
+      expect(pageOnly.plugins.every((plugin) => plugin.hasPage)).toBe(true);
+      expect(pageOnly.plugins.some((plugin) => plugin.id === "plg_notes_search")).toBe(false);
 
       const all = unwrapRpcResult(await client.rpc["plugins.installed.list"]({}));
-      const notes = all.plugins?.find((plugin) => plugin.id === "plg_notes_search");
+      const notes = all.plugins.find((plugin) => plugin.id === "plg_notes_search");
       expect(notes).toBeDefined();
       expect(notes?.hasPage).toBe(false);
       expect(notes?.server?.installations?.[0]?.state).toBe("running");
@@ -179,8 +178,8 @@ describe("programmable page plugins client & mock", () => {
       });
       expect(client.getSnapshot().pluginViewVersions?.[ferryId]).toBe(beforeStopView + 1);
       expect(
-        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).server
-          ?.installations?.[0]?.state,
+        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).plugin.server
+          ?.installations[0]?.state,
       ).toBe("stopped");
       await client.dispatch({
         type: "plugins.server.start",
@@ -188,8 +187,8 @@ describe("programmable page plugins client & mock", () => {
         idempotencyKey: "test-start",
       });
       expect(
-        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).server
-          ?.installations?.[0]?.state,
+        unwrapRpcResult(await client.rpc["plugins.get"]({ pluginId: ferryId })).plugin.server
+          ?.installations[0]?.state,
       ).toBe("running");
 
       // Hosted deploy, logs, and remove.
@@ -221,12 +220,15 @@ describe("programmable page plugins client & mock", () => {
       const pageMatches = unwrapRpcResult(
         await client.rpc["plugins.installed.list"]({ hasPage: true, query: "  SYNC " }),
       );
-      expect(pageMatches.plugins?.map((plugin) => plugin.name)).toEqual(["Inventory sync"]);
+      expect(pageMatches.plugins.map((plugin) => plugin.name)).toEqual(["Inventory sync"]);
 
       const nonPageMatches = unwrapRpcResult(
         await client.rpc["plugins.installed.list"]({ hasPage: false, query: "notes" }),
       );
-      expect(nonPageMatches.plugins?.map((plugin) => plugin.id)).toEqual(["plg_notes_search"]);
+      expect(nonPageMatches.plugins.map((plugin) => plugin.id)).toEqual([
+        "plg_notes_search",
+        "plg_weather",
+      ]);
 
       // A page-bearing plugin does not show under hasPage: false, and an unmatched query returns [].
       expect(

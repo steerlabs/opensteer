@@ -903,15 +903,6 @@ describe("human Passwords settlement", () => {
         commands: { enqueueThreadInput } as unknown as ConstructorParameters<
           typeof ContinuationService
         >[0]["commands"],
-        integrations: {
-          listDiscoveryInventory: async () => [],
-          listCallableTools: async () => [],
-          computerAccess: async () => {
-            throw new Error("No computer access fixture");
-          },
-          computerUseMachines: async () => [],
-          computerUsePhones: async () => [],
-        },
         passwordSignIn: (operationId) => h.service.continuationState(operationId),
         onError: (error) => {
           throw error;
@@ -985,15 +976,6 @@ describe("human Passwords settlement", () => {
       await vi.advanceTimersByTimeAsync(0);
       const continuations = new ContinuationService({
         commands: { enqueueThreadInput: vi.fn() },
-        integrations: {
-          listDiscoveryInventory: async () => [],
-          listCallableTools: async () => [],
-          computerAccess: async () => {
-            throw new Error("No computer access fixture");
-          },
-          computerUseMachines: async () => [],
-          computerUsePhones: async () => [],
-        },
         passwordSignIn: (id) => h.service.continuationState(id),
         requests: {
           get: async () => h.request(),

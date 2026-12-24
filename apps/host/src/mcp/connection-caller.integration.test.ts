@@ -15,6 +15,7 @@ import {
 import type { RunnerIdentity } from "@opensteer/orchestration";
 import { WatchService, type WatchServiceOptions } from "../triggers/watch-service.js";
 import {
+  everythingAgentGrant,
   createId,
   runTerminationUnprovenCode,
   ModelSelectionSchema,
@@ -128,6 +129,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const selected = await connection(storeFixture.store, url, {
       userId: f.userId,
@@ -235,6 +237,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const cautious = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
     });
     expect(
       errorText(
@@ -269,6 +272,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
     });
     const result = await agent.client.callTool({
       name: "opensteer_task_create",
@@ -423,6 +427,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
     });
     const catalog = testReadyHarnessCatalog(f.harnessInstance.id);
     await storeFixture.store.recordHarnessCatalogs({
@@ -545,6 +550,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     for (const name of ["opensteer_ai_account_list", "opensteer_request_list", "computer_apps"]) {
       await expectUnknownTool(agent.client, name);
@@ -588,6 +594,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const unlistedModel = { providerId: "openai", modelId: "not-offered", options: {} };
     await expectUnknownTool(agent.client, "opensteer_task_configure", {
@@ -651,6 +658,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const cautious = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
     });
     await expectUnknownTool(cautious.client, "opensteer_task_configure", {
       taskId: f.thread.id,
@@ -684,6 +692,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: target.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const sendNative = async (message: string) => {
       const result = await native.callTool({
@@ -758,6 +767,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(store, url, {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const task = { taskId: f.thread.id };
     const stopped = await agent.client.callTool({
@@ -895,6 +905,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
     });
     const timed = await agent.client.callTool({
       name: "opensteer_task_wait",
@@ -977,6 +988,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
     });
     const waiting = agent.client.callTool({
       name: "opensteer_task_wait",
@@ -1035,6 +1047,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const send = (message: string) =>
       agent.client.callTool({
@@ -1140,6 +1153,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const agent = await connection(storeFixture.store, url, {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const waiting = agent.client.callTool({
       name: "opensteer_task_wait",
@@ -1562,6 +1576,7 @@ describeStore("connection grants and lineage", (it) => {
     const agent = await connection(store, await serveMcp(storeFixture), {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const task = await ownerTask(storeFixture, f, "lineage-provider-session");
     const read = () =>
@@ -1608,6 +1623,7 @@ describeStore("connection grants and lineage", (it) => {
     const agent = await connection(store, await serveMcp(storeFixture), {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const task = await ownerTask(storeFixture, f, "provider-bind-narrowing");
     expect((await send(agent, task, "provider-bind-narrowing")).isError).not.toBe(true);
@@ -1844,6 +1860,47 @@ describeStore("connection grants and lineage", (it) => {
         },
       }),
     ).rejects.toThrow("may no longer start tasks");
+  });
+
+  it("stops only its own agent's work before a change is answered, and leaves the rest to maintenance", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("grant-narrow-own");
+    const url = await serveMcp(storeFixture);
+    const { database, store } = storeFixture;
+    const agents = [];
+    for (const key of ["edited", "earlier"]) {
+      const agent = await connection(store, url, {
+        userId: f.userId,
+        accessMode: "full-access",
+        grant: tasksOnly,
+      });
+      const run = await queuedRun(storeFixture, await createTask(agent, f, key));
+      await startPersonalQueuedRunFixture(store, run.id);
+      agents.push({ id: agent.id, runId: run.id });
+    }
+    const [edited, earlier] = agents as [(typeof agents)[0], (typeof agents)[0]];
+    const stopped = async () =>
+      (
+        await database
+          .selectFrom("commands")
+          .select("runId")
+          .where("type", "=", "run.interrupt")
+          .execute()
+      ).map(({ runId }) => runId);
+    const nothing = { scope: "selected", tasks: false, resources: [] } as const;
+    // Another agent's change is committed, and its work not stopped yet.
+    await new AgentConnectionStore(database).update(f.userId, {
+      connectionId: earlier.id,
+      expectedRevision: 1,
+      grant: nothing,
+    });
+    const host = commands(storeFixture, f.userId);
+    await host.update(edited.id, { grant: nothing });
+    expect(await stopped()).toEqual([edited.runId]);
+    await host.effects.driveCleanups();
+    expect((await stopped()).toSorted()).toEqual([edited.runId, earlier.runId].toSorted());
+    expect(host.failures).toEqual([]);
   });
 
   it("disconnects one agent's lineage and leaves the person's and a second agent's work running", async ({
@@ -2528,7 +2585,11 @@ describeStore("connection grants and lineage", (it) => {
     const f = await storeFixture.startRunFixture("plugin-before-ipc");
     const { database, store } = storeFixture;
     const url = await serveMcp(storeFixture);
-    const agent = await connection(store, url, { userId: f.userId, accessMode: "full-access" });
+    const agent = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: everythingAgentGrant,
+    });
     const checked = Promise.withResolvers<void>();
     const continueSubmission = Promise.withResolvers<void>();
     const execute = vi.fn(async () => {
@@ -2582,6 +2643,7 @@ describeStore("connection grants and lineage", (it) => {
     const agent = await connection(store, await serveMcp(storeFixture), {
       userId: f.userId,
       accessMode: "full-access",
+      grant: everythingAgentGrant,
     });
     const ipc = vi.fn();
     const execute = vi.fn(
@@ -2646,7 +2708,11 @@ describeStore("connection grants and lineage", (it) => {
     const f = await storeFixture.startRunFixture("late-plugin");
     const url = await serveMcp(storeFixture);
     const { database, store } = storeFixture;
-    const agent = await connection(store, url, { userId: f.userId, accessMode: "full-access" });
+    const agent = await connection(store, url, {
+      userId: f.userId,
+      accessMode: "full-access",
+      grant: everythingAgentGrant,
+    });
     const pluginId = "late-plugin-execution";
     const writeStarted = Promise.withResolvers<void>();
     const commitWrite = Promise.withResolvers<void>();

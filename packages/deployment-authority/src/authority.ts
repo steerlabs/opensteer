@@ -65,14 +65,14 @@ export function windowCompatibility(
  * with Host capabilities. Use a feature beyond the negotiated version only
  * when the Home advertises it.
  */
-export const hostApiVersion = 80;
+export const hostApiVersion = 81;
 /**
  * The oldest API this tree speaks as either an app or a Home. Additive changes
  * never move this floor. Ship a breaking change over two releases (expand, then
  * contract). Keep the oldest supported API available even after all stores
  * list a newer release. See docs/releases.md before retiring a protocol.
  */
-export const minimumHostApiVersion = 80;
+export const minimumHostApiVersion = 81;
 /**
  * The interface epoch: each interface build records the one of the source it was made from, and
  * is served only while it is the Home's and its `hostApiVersion` meets `minimumHostApiVersion`. A
@@ -152,31 +152,7 @@ export function statesApiVersion(headers: Headers): boolean {
  * advertise capabilities an older client has never heard of.
  */
 export const HostCapabilitySchema = z.enum([
-  /** Device setup and switches, plus explicit opt-in to device-access Request reads. */
-  "devices-v1",
-  /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
-  "device-drivers-v1",
-  /**
-   * One iPhone Device can be paired with multiple Mac screen drivers:
-   * `iphone.screen.attach` accepts `identityHash`, `iphone.screen.detach`
-   * accepts `driverRunnerId` and reports `remainingDrivers`.
-   */
-  "multi-mac-screen-drivers-v1",
-  /**
-   * One phone is one device: the Android screen helper is the phone's screen driver, never a
-   * device of its own. `runner.enrollment.createPhone` accepts `screen`, `iphone.screen.attach`
-   * accepts `screen`, and `phone.screen.attach` / `phone.screen.detach` exist.
-   */
-  "unified-phones-v1",
   "automatic-models-v1",
-  "plugin-account-access-v1",
-  /**
-   * A plugin's server can be on several computers: `plugins.server.install` and
-   * `plugins.server.uninstall` exist, and a plugin's views list its `installations`.
-   */
-  "plugin-installations-v1",
-  /** One set of rules for what agents may use: `access.get` and `access.set`. */
-  "access-rules-v1",
   "model-access-v1",
   "notification-preview-v1",
   "tab-reopen-v1",
@@ -185,7 +161,6 @@ export const HostCapabilitySchema = z.enum([
   "tab-close-generation-v1",
   /** A message can include a page by its tab alone (`noBrowserSessionId`). */
   "page-by-tab-v1",
-  "iphone-apps-v1",
   "ownerViewWindows",
   /** Browser viewers can observe a target without requesting pictures. */
   "browser-target-control-v1",
@@ -203,11 +178,6 @@ export const HostCapabilitySchema = z.enum([
    * instead of the browser signing into the Opensteer Account.
    */
   "integration-app-finish-v1",
-  /**
-   * Static multi-file app bundles, version history & rollback, same-origin
-   * App Bridge SDK (`/__opensteer/*`), per-app KV, and swappable UI surfaces.
-   */
-  "programmable-apps-v1",
   /**
    * `integration.*.authorization.begin` accepts `appReturnPort`, so a desktop
    * app's listener can receive that proof without a click.

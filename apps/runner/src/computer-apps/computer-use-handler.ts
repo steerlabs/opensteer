@@ -12,7 +12,6 @@ import {
   macWindowVideoParams,
   displayMaxEnvelopeBytes,
   computerUseBridgePasswordsResults,
-  ComputerUseBridgeDataStatusResultSchema,
   ComputerUseBridgePermissionsResultSchema,
   type ComputerUseBridgeDriver,
   type PasswordSignInAuthorityCommand,
@@ -30,18 +29,12 @@ import {
   ComputerUseDispatchObserveParamsSchema,
   ComputerUseInstalledAppsParamsSchema,
   ComputerUseResolveAppParamsSchema,
-  appleDataHelperResults,
   computerUseHelperResults,
-  type AppleDataPluginsMcpParams,
+  pluginAppBridgeResults,
+  type PluginAppsState,
   computerUseRequestMayHaveEffect,
   type ComputerUseBridgeEvent,
   type ComputerUseBridgeMethod as AllComputerUseBridgeMethods,
-  type ComputerUseDataGrants,
-  type ComputerUseIMessageAccountResultSchema,
-  type ComputerUseIMessagePollParamsSchema,
-  type ComputerUseIMessagePollResult,
-  type ComputerUseIMessageSendParamsSchema,
-  type ComputerUseIMessageSendResultSchema,
   type ComputerUsePermissions,
   type ComputerUseSessionApp,
   type ComputerUseSessionId,
@@ -79,16 +72,14 @@ const rememberedStoppedSessions = 64;
  * own rather than the helper's, so they are the entries the helper's table
  * does not have; main acknowledges each at once.
  */
-/** Reading `chat.db` and asking Messages its account are quick; a send waits on Messages. */
-const imessageReadTimeoutMs = 15_000;
-const imessageSendTimeoutMs = 45_000;
+/** A plugin's app finishes what is under way before it goes. */
+const pluginAppRemoveTimeoutMs = 60_000;
 
 const bridgeResults = {
   ...computerUseHelperResults,
-  ...appleDataHelperResults,
+  ...pluginAppBridgeResults,
   // The bridge's own answer: a desktop with a v12 driver names it to a Runner that opted in.
   "permissions.get": ComputerUseBridgePermissionsResultSchema,
-  "data.status": ComputerUseBridgeDataStatusResultSchema,
   ...computerUseBridgePasswordsResults,
 } satisfies Readonly<Record<ComputerUseBridgeMethod, z.ZodType>>;
 
@@ -149,17 +140,10 @@ export class ComputerUseHandler {
   #macSession: MacSessionState | undefined;
   readonly #sessionListeners = new Set<() => void>();
   readonly #grantListeners = new Set<() => void>();
-  #lastDataGrants: ComputerUseDataGrants | undefined;
   readonly #readinessListeners = new Set<(reason: ReadinessChange) => void>();
   readonly #driverListeners = new Set<() => void>();
   /** The driver capabilities last announced, so each description is announced once. */
   #describedDriver: string | undefined;
-  readonly #pluginListeners = new Set<() => void>();
-  /** What the desktop last said of `plugins.mcp`; an older desktop says nothing. */
-  #servesPlugins = false;
-  /** Bumped when this end lets the bridge go, which says nothing about the desktop. */
-  #releases = 0;
-  #releasing = false;
   readonly #now: () => number;
   #readinessEpoch = 0;
   /** Bumped with the epoch when the bridge's readiness is dropped outright, never on a hint. */
@@ -198,8 +182,6 @@ export class ComputerUseHandler {
       onEvent: (event) => this.#receiveEvent(event),
       onLost: () => {
         this.#bridgeLost();
-        // A desktop that only restarted is asked at once; one that is gone withdraws itself.
-        if (this.#servesPlugins && !this.#releasing) void this.dataGrants().catch(() => undefined);
         for (const listener of this.#iphoneConnections) listener("lost");
       },
       token: options.bridge.token,
@@ -531,88 +513,17 @@ export class ComputerUseHandler {
     );
   }
 
-  /** The helper's data grants, read as `permissions` reads its own two. */
-  async dataGrants(
-    options: { readonly deadline?: number; readonly fresh?: boolean } = {},
-  ): Promise<ComputerUseDataGrants> {
-    const deadline = options.deadline ?? this.#now() + computerUsePermissionsTimeoutMs;
-    const releases = this.#releases;
-    try {
-      const result = await this.#request("data.status", options.fresh ? { fresh: true } : {}, {
-        deadline,
-      });
-      this.#setServesPlugins(result.pluginsMcp === 1);
-      const previous = this.#lastDataGrants;
-      this.#lastDataGrants = result.grants;
-      if (
-        previous &&
-        (Object.keys(result.grants) as (keyof ComputerUseDataGrants)[]).some(
-          (key) => previous[key] !== result.grants[key],
-        )
-      )
-        for (const listener of this.#grantListeners) listener();
-      return result.grants;
-    } catch (error) {
-      // Only a desktop that says it cannot, or is not there, withdraws the plugins: a slow or
-      // failed read of the grants is no reason to.
-      const refused =
-        error instanceof ComputerUseBridgeError &&
-        (error.code === "incompatible-version" || error.code === "unsupported");
-      if (refused || (releases === this.#releases && !this.#client.connected))
-        this.#setServesPlugins(false);
-      throw error;
-    }
+  /** What macOS allows each plugin that is a Mac app, as far as the desktop knows. */
+  async pluginApps(options: { readonly fresh?: boolean } = {}): Promise<PluginAppsState> {
+    const deadline = this.#now() + computerUsePermissionsTimeoutMs;
+    const params = options.fresh ? { fresh: true } : {};
+    return (await this.#request("plugin-apps.permissions", params, { deadline })).plugins;
   }
 
-  /** Whether the desktop can serve the plugins that come with this Mac, as it last said. */
-  servesPlugins(): boolean {
-    return this.#servesPlugins;
-  }
-
-  onServesPluginsChanged(listener: () => void): () => void {
-    this.#pluginListeners.add(listener);
-    return () => this.#pluginListeners.delete(listener);
-  }
-
-  #setServesPlugins(serves: boolean): void {
-    if (this.#servesPlugins === serves) return;
-    this.#servesPlugins = serves;
-    for (const listener of this.#pluginListeners) listener();
-  }
-
-  /** One JSON-RPC message of a plugin that comes with this Mac, and its answer. */
-  async pluginsMcp(
-    params: AppleDataPluginsMcpParams,
-    options: RequestOptions,
-  ): Promise<AppleDataPluginsMcpParams["message"] | null> {
-    return (await this.#request("plugins.mcp", params, options)).message;
-  }
-
-  /** The Apple account this Mac's Messages uses for iMessage, and its newest row. */
-  async imessageAccount(): Promise<z.infer<typeof ComputerUseIMessageAccountResultSchema>> {
-    return await this.#request(
-      "imessage.account",
-      {},
-      { deadline: this.#now() + imessageReadTimeoutMs },
-    );
-  }
-
-  /** The iMessage channel's next rows, renewing its claim on the account. */
-  async imessagePoll(
-    params: z.infer<typeof ComputerUseIMessagePollParamsSchema>,
-  ): Promise<ComputerUseIMessagePollResult> {
-    return await this.#request("imessage.poll", params, {
-      deadline: this.#now() + imessageReadTimeoutMs,
-    });
-  }
-
-  /** One iMessage reply, sent once for its key however often it is asked. */
-  async imessageSend(
-    params: z.infer<typeof ComputerUseIMessageSendParamsSchema>,
-  ): Promise<z.infer<typeof ComputerUseIMessageSendResultSchema>> {
-    return await this.#request("imessage.send", params, {
-      deadline: this.#now() + imessageSendTimeoutMs,
-    });
+  /** The plugin left this Mac: its app quits, and everything it kept here goes. */
+  async removePluginApp(bundleId: string): Promise<void> {
+    const deadline = this.#now() + pluginAppRemoveTimeoutMs;
+    await this.#request("plugin-apps.remove", { bundleId }, { deadline });
   }
 
   /**
@@ -788,10 +699,7 @@ export class ComputerUseHandler {
     this.#readiness = undefined;
     this.#forgetEverySession();
     this.#passwordCapabilities = { authority: null, receiver: null };
-    this.#releases += 1;
-    this.#releasing = true;
     this.#client.disconnect();
-    this.#releasing = false;
   }
 
   onEvent(listener: (event: ComputerUseSessionEvent) => void): () => void {
@@ -1065,7 +973,6 @@ export class ComputerUseHandler {
     this.#readinessEpoch += 1;
     this.#readinessResets += 1;
     this.#readiness = undefined;
-    this.#lastDataGrants = undefined;
     this.#announceReadinessChanged("readiness-unknown");
     for (const listener of this.#grantListeners) listener();
     const sessions = [...this.#sessions.keys()];

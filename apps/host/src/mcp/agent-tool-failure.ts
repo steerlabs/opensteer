@@ -13,8 +13,7 @@ import { isBrowserNotOpened } from "../browser/browser-not-opened.js";
 import { BrowserCdpConnectionEnded } from "../browser/browser-service.js";
 import { ComputerMcpSessionError } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseError } from "../computer-use/computer-use-service.js";
-import { IntegrationAuthorizationRequiredError } from "../devices/integration-authorization-required.js";
-import { pluginTargetUnavailableReason } from "../plugins/engine-protocol.js";
+import { pluginFailure, pluginTargetUnavailableReason } from "../plugins/engine-protocol.js";
 import { PluginServiceError } from "../plugins/plugin-service.js";
 
 export const internalToolFailureCode = "internal";
@@ -56,31 +55,7 @@ export function agentToolFailure(
   )
     return { code: "not_found", message: hiddenTargetMessage, retryable: false };
   if (error instanceof PluginServiceError)
-    return {
-      code:
-        error.code === "forbidden"
-          ? "access_denied"
-          : error.code === "interrupted"
-            ? "outcome_unknown"
-            : "plugin_unavailable",
-      message:
-        error.code === "forbidden"
-          ? "Plugin operation is unavailable to this caller."
-          : error.code === "interrupted"
-            ? error.tag === "engine-killed"
-              ? "The plugin engine was killed before it replied."
-              : "Plugin engine stopped; the program was interrupted."
-            : ["invalid", "consent-changed", "unavailable"].includes(error.code)
-              ? error.message
-              : "Plugin operation could not complete.",
-      next:
-        error.code === "forbidden"
-          ? "The person controls plugin access."
-          : access === "read"
-            ? "No result was returned. You can retry this read."
-            : "Earlier calls may have taken effect. Check current state before repeating a change.",
-      retryable: false,
-    };
+    return { ...pluginFailure(error, access === "read"), retryable: false };
   if (error instanceof Error && error.name === "AbortError")
     return {
       code: "outcome_unknown",
@@ -126,10 +101,7 @@ export function agentToolFailure(
   if (error instanceof ComputerUseError) {
     return { code: "conflict", message: error.message, retryable: error.retryable };
   }
-  if (
-    error instanceof ComputerMcpSessionError ||
-    error instanceof IntegrationAuthorizationRequiredError
-  ) {
+  if (error instanceof ComputerMcpSessionError) {
     return { code: "conflict", message: error.message, retryable: false };
   }
   if (error instanceof BrowserCdpConnectionEnded) {

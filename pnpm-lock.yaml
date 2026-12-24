@@ -252,6 +252,9 @@ importers:
       fastify:
         specifier: 'catalog:'
         version: 5.12.9
+      fflate:
+        specifier: 'catalog:'
+        version: 0.8.3
       kysely:
         specifier: 'catalog:'
         version: 0.29.4
@@ -2773,6 +2776,12 @@ importers:
 
   packages/plugin-engine/catalog:
     dependencies:
+      '@opensteer/core':
+        specifier: workspace:*
+        version: link:../../core
+      '@opensteer/integration-core':
+        specifier: workspace:*
+        version: link:../../integration-core
       '@opensteer/plugin-engine-app-templates':
         specifier: workspace:*
         version: link:../app-templates
@@ -2782,12 +2791,18 @@ importers:
       '@opensteer/plugin-engine-utils':
         specifier: workspace:*
         version: link:../utils
+      '@opensteer/shared':
+        specifier: workspace:*
+        version: link:../../shared
       effect:
         specifier: 4.1.4
         version: 4.1.4(patch_hash=d3dd52230f18736912b3a1538980466a1fb6dad19a2248f77ada49d3a8013d64)
       typescript-5:
         specifier: npm:typescript@5.9.3
         version: typescript@5.9.3
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

@@ -3,7 +3,6 @@
   "apps": [
     {
       "id": "google-calendar-mcp",
-      "directory": "experiments/google-calendar-review",
       "auth": [
         {
           "kind": "oauth2",
@@ -11,6 +10,13 @@
         }
       ],
       "replaces": "google-calendar"
+    }
+  ],
+  "rename": [
+    {
+      "id": "apple-calendar",
+      "to": "icloud-calendar",
+      "name": "iCloud Calendar"
     }
   ],
   "remove": [

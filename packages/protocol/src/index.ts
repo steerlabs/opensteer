@@ -16,6 +16,7 @@ export * from "./common.js";
 export * from "./android-phone.js";
 export * from "./computer-apps.js";
 export * from "./computer-use.js";
+export * from "./plugin-apps.js";
 export * from "./computer-use-driver.js";
 export * from "./computer-use-result-text.js";
 export * from "./tool-step.js";
@@ -82,7 +83,6 @@ export {
 } from "./browser-agent.js";
 
 export {
-  DeviceCapabilitySwitchSchema,
   DeviceFactsSchema,
   DeviceNeedSchema,
   DevicePermissionKeySchema,
@@ -98,7 +98,6 @@ export {
   hasReportedDeviceFacts,
   isDeviceNeedMet,
   mergeDeviceFacts,
-  type DeviceCapabilitySwitch,
   type DeviceFacts,
   type DeviceNeed,
   type DeviceNeedEvaluationState,

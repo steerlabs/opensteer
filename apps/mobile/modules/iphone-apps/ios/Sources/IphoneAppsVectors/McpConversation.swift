@@ -10,7 +10,7 @@ private struct EchoProvider: DataProvider {
     operation: String, arguments: [String: JSONValue], budget: WorkBudget
   ) async throws -> JSONValue {
     switch arguments["fail"] {
-    case .string("arguments"): throw IphoneArgumentsError("These arguments are wrong.")
+    case .string("arguments"): throw PluginArgumentsError("These arguments are wrong.")
     case .string("helper"): throw HelperError(.failed, "This iPhone could not do that.")
     case .string("unexpected"): throw Unexpected()
     default:
@@ -23,7 +23,7 @@ private struct EchoProvider: DataProvider {
 enum McpConversation {
   /// Contacts is the app iOS has not shared; the rest are.
   private static let permission: @Sendable (String) -> IphonePermission = {
-    $0 == "apple-contacts" ? .denied : .granted
+    $0 == "contacts" ? .denied : .granted
   }
 
   static func run() async throws {
@@ -40,7 +40,7 @@ enum McpConversation {
         let dispatch = IphoneDispatch(
           gate: gate, clock: clock,
           providers: Dictionary(
-            uniqueKeysWithValues: PluginRules.apps.map { ($0, EchoProvider()) }))
+            uniqueKeysWithValues: PhoneFeatures.all.map { ($0, EchoProvider()) }))
         serving = (IphoneMcpSessions(dispatch: dispatch, serverVersion: "0.1.999"), gate, fence)
       }
       guard let (sessions, gate, fence) = serving else { continue }

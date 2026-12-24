@@ -227,174 +227,189 @@ describe("LocalRunnerService", () => {
     running.service.dispose();
   });
 
-  it("uses authenticated legacy removal before discarding the session and can rejoin after Account sign-out", async () => {
+  it.each(
+    ([true, false, null, undefined, { later: 1 }] as const).flatMap((devicesAvailable) =>
+      (["leaving it", "signing out of the account"] as const).map((how) => ({
+        devicesAvailable,
+        how,
+      })),
+    ),
+  )(
+    "sends a signed leave on $how, from a file that says devicesAvailable: $devicesAvailable",
+    async ({ devicesAvailable, how }) => {
+      const directory = await temporaryDirectory();
+      const targets = mutableTargetAuthority();
+      const target = targets.add("https://earlier.opensteer.test");
+      const identityDirectory = path.join(directory, "runner", "deployments", target.deploymentId);
+      await mkdir(identityDirectory, { recursive: true });
+      writeTestIdentity(identityDirectory, true);
+      const { publicKeyPem, runnerId } = JSON.parse(
+        await readFile(identityPath(identityDirectory), "utf8"),
+      ) as { publicKeyPem: string; runnerId: RunnerId };
+      const file = await saveEarlierMembership(directory, target, {
+        devicesAvailable,
+        provenance: {
+          kind: "account",
+          issuer: "https://accounts.opensteer.test",
+          subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
+        },
+        runnerId,
+      });
+      // The catalog no longer lists this Home, so what the file says is all there is.
+      targets.remove(target.deploymentId);
+      const delivered = vi.fn<typeof fetch>(async () => Response.json({ outcome: "removed" }));
+      const running = fixture(await configuration(directory), targets, undefined, undefined, {
+        leaveFetch: delivered,
+      });
+      if (how === "leaving it")
+        await running.service.leaveDeployment({ deploymentId: target.deploymentId });
+      else await running.service.leaveAccountMemberships();
+      expect(delivered).toHaveBeenCalledOnce();
+      const [endpoint, request] = delivered.mock.calls[0]!;
+      expect(endpoint).toBe(`${target.hostUrl}/v1/runner/leave`);
+      const proof = JSON.parse(String(request?.body)) as Parameters<
+        typeof verifyDeviceLeaveSignature
+      >[1];
+      expect(proof).toMatchObject({ deploymentId: target.deploymentId, runnerId });
+      expect(verifyDeviceLeaveSignature(publicKeyPem, proof)).toBe(true);
+      expect(running.host.api).not.toHaveBeenCalled();
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
+        state: "removed",
+        leaveUnconfirmed: false,
+      });
+      expect(await readFile(file, "utf8")).not.toContain("devicesAvailable");
+      await running.service.shutdown();
+      running.service.dispose();
+    },
+  );
+
+  it("leaves a Home whose address was never saved, and tells it once the catalog lists it", async () => {
     const directory = await temporaryDirectory();
-    const config = await configuration(directory);
     const targets = mutableTargetAuthority();
-    const target = targets.add("https://legacy.opensteer.test");
-    targets.restore({
-      ...target,
-      devicesAvailable: false,
-      source: {
-        kind: "account",
-        issuer: "https://accounts.opensteer.test",
-        subject: ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`),
-      },
+    const target = targets.add("https://unsaved.opensteer.test");
+    const identityDirectory = path.join(directory, "runner", "deployments", target.deploymentId);
+    await mkdir(identityDirectory, { recursive: true });
+    writeTestIdentity(identityDirectory, true);
+    const { publicKeyPem } = JSON.parse(
+      await readFile(identityPath(identityDirectory), "utf8"),
+    ) as { publicKeyPem: string };
+    const file = path.join(directory, "runner", "desktop-runner.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 4,
+        runners: {
+          [target.deploymentId]: { enrolled: true, runAgents: false, runnerName: "Saved Mac" },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    targets.remove(target.deploymentId);
+    const delivered = vi.fn<typeof fetch>(async () => Response.json({ outcome: "removed" }));
+    const running = fixture(await configuration(directory), targets, undefined, undefined, {
+      leaveFetch: delivered,
     });
-    let sessionExists = true;
-    const revoke = vi.fn(async () => {
-      if (!sessionExists) throw new Error("Host requires authentication");
-    });
-    const leaveFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }));
-    const running = fixture(config, targets, undefined, undefined, {
-      leaveFetch,
-      revokeLegacyRunner: revoke,
-      clearDeploymentSession: async () => {
-        sessionExists = false;
-      },
-    });
-    const joining = running.service.start(startInput(target.deploymentId));
-    await eventually(() => running.children.length === 1);
-    const child = childAt(running.children, 0);
-    connect(child);
-    const original = (await joining).runner.runnerId;
-    const leaving = running.service.leaveAccountMemberships();
-    await eventually(() => hasStopMessage(child));
-    child.emit("exit", 0);
-    await leaving;
-    expect(revoke).toHaveBeenCalledWith(target.deploymentId, target.hostUrl, original);
-    expect(leaveFetch).not.toHaveBeenCalled();
+    await running.service.leaveDeployment({ deploymentId: target.deploymentId });
+    // It is gone from this Mac at once, and nothing is sent to a Home nobody has verified.
+    expect(existsSync(identityPath(identityDirectory))).toBe(false);
+    expect(delivered).not.toHaveBeenCalled();
     expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
-      state: "removed",
-      leaveUnconfirmed: false,
+      state: "leaving",
+      leaveUnconfirmed: true,
     });
-    sessionExists = true;
+
+    targets.restore(target);
+    await eventually(
+      async () => (await readMemberships(file)).runners[target.deploymentId]?.state === "removed",
+    );
+    expect(delivered).toHaveBeenCalledOnce();
+    expect(
+      verifyDeviceLeaveSignature(
+        publicKeyPem,
+        JSON.parse(String(delivered.mock.calls[0]![1]?.body)),
+      ),
+    ).toBe(true);
+    expect(running.fork).not.toHaveBeenCalled();
+    await running.service.shutdown();
+    running.service.dispose();
+  });
+
+  it("finishes a removal an earlier version left waiting for a sign-in, without blocking rejoin", async () => {
+    const directory = await temporaryDirectory();
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://unfinished.opensteer.test");
+    const oldId = createId("runner");
+    await saveEarlierMembership(directory, target, {
+      devicesAvailable: false,
+      legacyLeaves: [{ runnerId: oldId, enrollmentId: null, authority: target.authority }],
+      runnerId: oldId,
+      state: "removed",
+    });
+    let signedIn = false;
+    const removed: string[] = [];
+    const running = fixture(await configuration(directory), targets, undefined, undefined, {
+      revokeLegacyRunner: async (_id, _origin, runnerId) => {
+        if (!signedIn) throw new Error("No authenticated session");
+        removed.push(runnerId);
+      },
+    });
+    await running.service.startIfEnabled();
+    const waiting = await running.service.status(target.deploymentId);
+    expect(waiting.membership).toMatchObject({ state: "removed", leaveUnconfirmed: true });
+    expect(waiting.runner.detail).toContain("older Host");
     await running.service.setUpDevice({
       deploymentId: target.deploymentId,
       runnerName: "Mac",
     });
-    const joiningAgain = running.service.start(startInput(target.deploymentId));
-    await eventually(() => running.children.length === 2);
-    connect(childAt(running.children, 1));
-    expect((await joiningAgain).runner.runnerId).not.toBe(original);
-    const stopped = running.service.shutdown();
-    running.children.forEach((child) => child.kill());
-    await stopped;
-    running.service.dispose();
-  });
-
-  it("retains unresolved legacy removal across restart, then finishes it after sign-in without blocking rejoin", async () => {
-    const directory = await temporaryDirectory();
-    const config = await configuration(directory);
-    const targets = mutableTargetAuthority();
-    const initial = targets.add("https://legacy-offline.opensteer.test");
-    const target = { ...initial, devicesAvailable: false };
-    targets.restore(target);
-    let signedIn = false;
-    const removed: string[] = [];
-    const revokeLegacyRunner = vi.fn(async (_id: string, _origin: string, runnerId: string) => {
-      if (!signedIn) throw new Error("No authenticated session");
-      removed.push(runnerId);
-    });
-    const first = fixture(config, targets, undefined, undefined, { revokeLegacyRunner });
-    const starting = first.service.start(startInput(target.deploymentId));
-    await eventually(() => first.children.length === 1);
-    const child = childAt(first.children, 0);
-    connect(child);
-    const oldId = (await starting).runner.runnerId!;
-    const leaving = first.service.leaveDeployment({ deploymentId: target.deploymentId });
-    await eventually(() => hasStopMessage(child));
-    child.emit("exit", 0);
-    await leaving;
-    expect((await first.service.status(target.deploymentId)).membership).toMatchObject({
-      state: "removed",
-      leaveUnconfirmed: true,
-    });
-    await first.service.shutdown();
-    first.service.dispose();
-    const restarted = fixture(config, targets, undefined, undefined, { revokeLegacyRunner });
-    await restarted.service.startIfEnabled();
-    expect((await restarted.service.status(target.deploymentId)).membership?.leaveUnconfirmed).toBe(
-      true,
-    );
-    expect((await restarted.service.status(target.deploymentId)).runner.detail).toContain(
-      "older Host",
-    );
-    await restarted.service.setUpDevice({
-      deploymentId: target.deploymentId,
-      runnerName: "Mac",
-    });
-    expect((await restarted.service.status(target.deploymentId)).membership?.leaveUnconfirmed).toBe(
+    expect((await running.service.status(target.deploymentId)).membership?.leaveUnconfirmed).toBe(
       true,
     );
     signedIn = true;
-    const rejoining = restarted.service.start(startInput(target.deploymentId));
-    await eventually(() => restarted.children.length === 1);
-    connect(childAt(restarted.children, 0));
+    const rejoining = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    connect(childAt(running.children, 0));
     expect((await rejoining).membership).toMatchObject({
       state: "active",
       leaveUnconfirmed: false,
     });
     expect(removed).toEqual([oldId]);
-    const stopping = restarted.service.shutdown();
-    restarted.children.forEach((child) => child.kill());
+    const stopping = running.service.shutdown();
+    running.children.forEach((child) => child.kill());
     await stopping;
-    restarted.service.dispose();
+    running.service.dispose();
   });
 
   it.each(["retired", "consumed"] as const)(
-    "reconciles legacy pending setup before discarding the session when retirement reports %s",
+    "finishes a setup an earlier version left pending as it removed this Mac, when retirement reports %s",
     async (state) => {
       const directory = await temporaryDirectory();
-      const config = await configuration(directory);
       const targets = mutableTargetAuthority();
-      const target = targets.add("https://legacy-pending.opensteer.test");
-      targets.restore({ ...target, devicesAvailable: false });
-      let sessionExists = true;
-      const retireEnrollment = vi.fn(async () => {
-        expect(sessionExists).toBe(true);
-        return state;
+      const target = targets.add("https://unfinished-setup.opensteer.test");
+      const runnerId = createId("runner");
+      const enrollmentId = "unfinished-setup";
+      await saveEarlierMembership(directory, target, {
+        devicesAvailable: false,
+        legacyLeaves: [{ runnerId, enrollmentId, authority: target.authority }],
+        pendingEnrollment: { id: enrollmentId, expiresAt: "2099-01-01T00:00:00.000Z" },
+        runnerId,
+        state: "removed",
       });
-      const revokeLegacyRunner = vi.fn(async () => {
-        expect(sessionExists).toBe(true);
-      });
-      const running = fixture(config, targets, undefined, undefined, {
+      const retireEnrollment = vi.fn(async () => state);
+      const revokeLegacyRunner = vi.fn(async () => undefined);
+      const running = fixture(await configuration(directory), targets, undefined, undefined, {
         retireEnrollment,
         revokeLegacyRunner,
-        clearDeploymentSession: async () => {
-          sessionExists = false;
-        },
       });
-      const receipt = {
-        type: "runner.enrollment.createLocal" as const,
-        enrollmentId: "legacy-pending",
-        token: "l".repeat(64),
-        expiresAt: "2099-01-01T00:00:00.000Z",
-      };
-      await running.service.observeHostCommand(
-        target.deploymentId,
-        { type: receipt.type, name: "Mac", allowedModules: ["shell"], idempotencyKey: "pending" },
-        receipt,
-      );
-      const starting = running.service
-        .start({ ...startInput(target.deploymentId), enrollmentToken: receipt.token })
-        .catch((error: unknown) => error);
-      await eventually(() => running.children.length === 1);
-      const child = childAt(running.children, 0);
-      const id = readTestIdentity(child.dataDirectory)!.runnerId;
-      const leaving = running.service.leaveDeployment({ deploymentId: target.deploymentId });
-      await eventually(() => hasStopMessage(child));
-      child.emit("exit", 0);
-      expect(await starting).toBeInstanceOf(Error);
-      await leaving;
-      expect(retireEnrollment).toHaveBeenCalledWith(
+      await running.service.startIfEnabled();
+      expect(retireEnrollment).toHaveBeenCalledExactlyOnceWith(
         target.deploymentId,
         target.hostUrl,
-        receipt.enrollmentId,
+        enrollmentId,
       );
-      expect(revokeLegacyRunner).toHaveBeenCalledTimes(state === "consumed" ? 1 : 0);
-      if (state === "consumed")
-        expect(revokeLegacyRunner).toHaveBeenCalledWith(target.deploymentId, target.hostUrl, id);
+      // Only a token that was used made a device to take away.
+      expect(revokeLegacyRunner.mock.calls).toEqual(
+        state === "consumed" ? [[target.deploymentId, target.hostUrl, runnerId]] : [],
+      );
       expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
         state: "removed",
         leaveUnconfirmed: false,
@@ -785,8 +800,6 @@ describe("LocalRunnerService", () => {
     const config = await configuration(directory);
     const targets = mutableTargetAuthority();
     const target = targets.add("https://auto-bind.opensteer.test");
-    const legacy = targets.add("https://legacy-home.opensteer.test");
-    targets.restore({ ...legacy, devicesAvailable: false });
     let bindMode: "transient-once" | "terminal" | "succeed" = "transient-once";
     let transientThrown = false;
     const running = fixture(config, targets, undefined, undefined, {
@@ -809,20 +822,12 @@ describe("LocalRunnerService", () => {
         }
       },
     });
-    const starts = [target, legacy].map((entry) =>
-      running.service.start(startInput(entry.deploymentId)),
-    );
-    await eventually(() => running.children.length === 2);
-    running.children.forEach((child) => connect(child));
-    await Promise.all(starts);
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    connect(childAt(running.children, 0));
+    await start;
 
-    // 1. Legacy Host (`devicesAvailable: false`): skipped cleanly without bind-failed.
-    await running.service.sessionEstablished(legacy.deploymentId);
-    expect((await running.service.status(legacy.deploymentId)).membership?.sessionState).toBe(
-      "ready",
-    );
-
-    // 2. Transient error on first attempt retries automatically and converges to ready without any renderer call.
+    // 1. Transient error on first attempt retries automatically and converges to ready without any renderer call.
     await running.service.sessionEstablished(target.deploymentId);
     await eventually(
       async () =>
@@ -831,12 +836,12 @@ describe("LocalRunnerService", () => {
           2,
     );
 
-    // 3. Terminal error on a new unbound session surfaces `bind-failed` + `sessionDetail`, and retryDeviceConnection recovers it.
+    // 2. Terminal error on a new unbound session surfaces `bind-failed` + `sessionDetail`, and retryDeviceConnection recovers it.
     bindMode = "terminal";
     // Reset current session binding by enrolling a fresh target for terminal test.
     const failing = targets.add("https://terminal-bind.opensteer.test");
     const failingStart = running.service.start(startInput(failing.deploymentId));
-    await eventually(() => running.children.length === 3);
+    await eventually(() => running.children.length === 2);
     connect(childFor(running.children, failing.hostUrl));
     await failingStart;
 
@@ -851,7 +856,7 @@ describe("LocalRunnerService", () => {
       "ready",
     );
 
-    // 4. A prepared-but-not-enrolled device (abandoned setup) must NOT attempt session binding.
+    // 3. A prepared-but-not-enrolled device (abandoned setup) must NOT attempt session binding.
     const preparedOnly = targets.add("https://prepared-only.opensteer.test");
     await running.service.prepareDeviceSetup({
       deploymentId: preparedOnly.deploymentId,
@@ -2921,6 +2926,7 @@ describe("LocalRunnerService", () => {
       runnerName: "Legacy v5 Mac",
     });
     expect(migrated.runners[target.deploymentId]).not.toHaveProperty("runAgents");
+    expect(migrated.runners[target.deploymentId]).not.toHaveProperty("devicesAvailable");
 
     const running = fixture(await configuration(directory), targets);
     const restoring = running.service.startIfEnabled();
@@ -4315,7 +4321,6 @@ function mutableTargetAuthority(): DesktopLocalRunnerTargetAuthority & {
         keys,
       );
       const target: DesktopLocalRunnerTarget = {
-        devicesAvailable: true,
         authority,
         accessRoute,
         source: { kind: "manual" },
@@ -4361,6 +4366,32 @@ function mutableTargetAuthority(): DesktopLocalRunnerTargetAuthority & {
       return () => listeners.delete(listener);
     },
   };
+}
+
+/** A membership file as an earlier version wrote it, whose row for `target` says `row` as well. */
+async function saveEarlierMembership(
+  directory: string,
+  target: DesktopLocalRunnerTarget,
+  row: object,
+): Promise<string> {
+  const file = path.join(directory, "runner", "desktop-runner.json");
+  await mkdir(path.dirname(file), { recursive: true });
+  const saved = {
+    state: "active",
+    generation: 1,
+    runnerId: null,
+    provenance: target.source,
+    hostAuthority: target.authority,
+    lastVerifiedRoute: { origin: target.hostUrl, accessRoute: target.accessRoute },
+    runnerName: "Studio Mac",
+    erasePending: false,
+    leaveProof: null,
+    ...row,
+  };
+  await writeFile(file, JSON.stringify({ version: 6, runners: { [target.deploymentId]: saved } }), {
+    mode: 0o600,
+  });
+  return file;
 }
 
 function startInput(deploymentId: DeploymentId, runnerName = "Studio Mac") {

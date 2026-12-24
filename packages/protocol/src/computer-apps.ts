@@ -19,7 +19,6 @@ import {
   AppIdSchema,
   DeviceIdSchema,
   DeviceDriverGenerationSchema,
-  type MacPermission,
   PhoneDisplayDefinitionIdSchema,
   isPhoneDisplayDefinitionId,
   iphoneScreenDefinitionId,
@@ -36,6 +35,7 @@ import {
   IntegrationDefinitionIdSchema,
   IntegrationServerIdSchema,
   LocalMcpLaunchSchema,
+  LocalToolFilesSchema,
   McpIdentifierSchema,
 } from "@opensteer/integration-core";
 import { z } from "zod";
@@ -129,11 +129,6 @@ export const ComputerAppRemedySchema = z.enum([
   "reminders",
 ]);
 export type ComputerAppRemedy = z.infer<typeof ComputerAppRemedySchema>;
-
-/** The permission that gives it. The one app here that takes Full Disk Access is Messages. */
-export function remedyPermission(remedy: ComputerAppRemedy): MacPermission {
-  return remedy === "full-disk-access" ? "messages" : remedy;
-}
 
 export const ComputerAppOperationStatusSchema = z.strictObject({
   /**
@@ -315,6 +310,12 @@ export const ComputerAppFilesSchema = z.union([
   z.strictObject({ transfers: z.array(RunFileTransferSchema).min(1).max(runFileMaxPerCall) }),
 ]);
 export type ComputerAppFiles = z.infer<typeof ComputerAppFilesSchema>;
+/** What the Host's `tools/call` carries in `_meta["opensteer/files"]` for a tool that moves files. */
+export const LocalToolCallFilesSchema = z.union([
+  ComputerAppFilesSchema.options[0].extend({ move: LocalToolFilesSchema }),
+  ComputerAppFilesSchema.options[1].extend({ move: LocalToolFilesSchema }),
+]);
+export type LocalToolCallFiles = z.infer<typeof LocalToolCallFilesSchema>;
 
 export const HostIntegrationsInvokeSchema = z.strictObject({
   ...integrationsFrameBase,
@@ -497,6 +498,8 @@ export const HostIntegrationsMcpOpenSchema = z.strictObject({
   packageSource: z.strictObject({ token: z.string().max(4096) }).optional(),
   ...integrationsFrameBase,
   launch: LocalMcpLaunchSchema,
+  /** A Mac app's launch is only downloaded and checked, beside the version that answers there. */
+  prepare: z.literal(true).optional(),
   serverId: z.union([AppIdSchema, IntegrationServerIdSchema]),
   sessionId: McpSessionIdSchema,
   type: z.literal("host.integrations.mcp.open"),
@@ -652,10 +655,13 @@ export const RunnerIntegrationsMcpClosedSchema = z.strictObject({
 });
 export type RunnerIntegrationsMcpClosed = z.infer<typeof RunnerIntegrationsMcpClosedSchema>;
 
-const PluginDataIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,120}$/u);
+/** A plugin's data folder, or the bundle ID of a plugin that is a Mac app. */
+const PluginDataIdSchema = z
+  .string()
+  .regex(/^(?:[a-zA-Z0-9_-]{1,120}|com\.opensteer\.plugin\.[a-z0-9-]{1,100})$/u);
 /**
  * A plugin was removed: end its sessions here and delete what its servers kept
- * on this computer, such as a device's pairing. Sent only to a Runner that
+ * on this computer, such as a device's pairing, or the app the plugin is. Sent only to a Runner that
  * advertises `pluginDataRemoval`, and again until it confirms.
  */
 export const HostIntegrationsPluginDataRemoveSchema = z.strictObject({

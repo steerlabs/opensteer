@@ -166,6 +166,8 @@ import {
   type TestCertificateAuthority,
   type TlsFrontDoor,
   type ToolResult,
+  phoneScreen,
+  setPhoneScreen,
 } from "./agent-phone-device.test-support.js";
 
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
@@ -512,16 +514,6 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
     return (await phoneMachine(runnerId))?.computerUse?.sessions ?? [];
   }
 
-  async function phoneConnection(runnerId: RunnerId) {
-    const { connections } = await testRpcData(host.origin, "integrations.get", {}, owner());
-    return connections.find(
-      (connection) =>
-        connection.definitionId === androidPhoneDefinitionId &&
-        connection.computer?.runnerId === runnerId &&
-        connection.status !== "revoked",
-    );
-  }
-
   const waitForOnline = (runnerId: RunnerId, timeoutMs: number) =>
     waitForPhoneOnline(phone(), host, runnerId, timeoutMs);
 
@@ -549,40 +541,6 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
     return lines
       .slice(start + 1, end === -1 ? undefined : end)
       .some((line) => /\bfl=[^\n]*\bSECURE\b/u.test(line));
-  }
-
-  /** The owner lets a Workspace use the phone, as the Workspace's integration settings do. */
-  async function grantPhone(runnerId: RunnerId, access: "read" | "read-write") {
-    const connection = await phoneConnection(runnerId);
-    if (!connection) throw new Error("The phone has no connection to grant.");
-    const installation = (
-      await host.store.database
-        .selectFrom("integrationInstallations")
-        .select(["id", "provenance"])
-        .execute()
-    ).find(
-      ({ provenance }) =>
-        (provenance as { definitionId?: unknown }).definitionId === androidPhoneDefinitionId,
-    );
-    if (!installation) throw new Error("The Android phone definition is not installed.");
-    const created = await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        idempotencyKey: `grant-${randomUUID()}`,
-        input: {
-          access,
-          alias: phoneName,
-          connectionId: connection.id,
-          installationId: installation.id,
-          isDefault: false,
-        },
-        type: "integration.grant.create",
-      },
-      owner(),
-    );
-    if (created.type !== "integration.grant.create") throw new Error("Grant command mismatch.");
-    return created.grant;
   }
 
   async function newCaller(key: string, restartsRuns = false): Promise<CallerMachine> {
@@ -966,9 +924,9 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
         ownerKind: "user",
         ownerUserId: host.ownerId,
       });
-      expect(await phoneConnection(runnerId)).toMatchObject({
-        computer: { access: "read-write", app: null, runnerId },
-        status: "connected",
+      expect(await phoneScreen(host, runnerId)).toMatchObject({
+        own: "allow",
+        access: "read-write",
       });
       await assertNoPhoneApprovalActivity(device);
     });
@@ -1449,7 +1407,6 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
     });
 
     // ---- 3. Concurrency ----------------------------------------------------
-    const grantB = await grantPhone(runnerId, "read-write");
     let agentB = await startAgent(caller, { title: "Order lunch" });
     let refsB!: PhoneCommands;
 
@@ -1481,8 +1438,8 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
     });
 
     // ---- 4. Read-only ------------------------------------------------------
-    await step("a read-only grant sees, cannot act, and can let go", async () => {
-      await grantPhone(runnerId, "read");
+    await step("a phone allowed to be seen only sees, cannot act, and can let go", async () => {
+      await setPhoneScreen(host, runnerId, "allow", "read");
       const agentC = await startAgent(caller, {
         title: "Track the delivery",
       });
@@ -2033,23 +1990,7 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
       // The owner narrows the phone to seeing only, which ends the session acting on it.
       const { acting } = await startWaitingBatch(agentA3, refsA3);
       const narrowedAt = Date.now();
-      const narrowed = await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          idempotencyKey: `narrow-${randomUUID()}`,
-          input: {
-            access: "read",
-            app: null,
-            definitionId: androidPhoneDefinitionId,
-            kind: "app",
-            runnerId,
-          },
-          type: "integration.computer.setup.set",
-        },
-        owner(),
-      );
-      expect(narrowed.type).toBe("integration.computer.setup.set");
+      await setPhoneScreen(host, runnerId, "allow", "read");
       expect(await phoneSessions(runnerId)).toEqual([]);
       expect(refusalOf(await acting)).toContain("ended before this answer arrived");
       expect(Date.now() - narrowedAt).toBeLessThan(promptStopMs);
@@ -2063,7 +2004,7 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
           reason: "Pay the restaurant bill.",
         }),
       );
-      expect(asked).toMatchObject({ kind: "computer.app.access", status: "pending" });
+      expect(asked).toMatchObject({ kind: "person.question", status: "pending" });
       const setup = await runAgentPhoneSetup({
         artifact,
         device,
@@ -2074,32 +2015,11 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
       });
       expect(setup.outcome, "setup rerun completes after owner lowered access").toBe("done");
       expect(
-        (await phoneConnection(runnerId))?.computer?.access,
+        (await phoneScreen(host, runnerId)).access,
         "setup must preserve owner-lowered read access",
       ).toBe("read");
-      await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          type: "integration.computer.setup.set",
-          idempotencyKey: randomUUID(),
-          input: {
-            kind: "app",
-            definitionId: androidPhoneDefinitionId,
-            runnerId,
-            app: null,
-            access: "read-write",
-          },
-        },
-        owner(),
-      );
+      await setPhoneScreen(host, runnerId, "allow");
       await assertNoPhoneApprovalActivity(device);
-      await eventually(
-        "the phone to allow control again",
-        async () =>
-          (await phoneConnection(runnerId))?.computer?.access === "read-write" ? true : undefined,
-        30_000,
-      );
       const widened = await phoneRow(agentA3, runnerId);
       expect(widened).toMatchObject({ access: "read-write" });
       refsA3 = phoneCommands(widened);
@@ -2382,7 +2302,7 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
     }
 
     // ---- 11. Revoke --------------------------------------------------------
-    await step("revoking a holding Workspace's grant ends its session at once", async () => {
+    await step("setting the phone to Ask first ends the task holding it at once", async () => {
       const restartedCaller = await newCaller("caller-3");
       agentB = await startAgent(restartedCaller, {
         title: "Order lunch again",
@@ -2394,24 +2314,14 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
       const { acting } = await startWaitingBatch(agentB, refsB);
       expect(await phoneSessions(runnerId)).toHaveLength(1);
       const revokedAt = Date.now();
-      const revoked = await testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          grantId: grantB.id,
-          idempotencyKey: `revoke-${randomUUID()}`,
-          type: "integration.grant.revoke",
-        },
-        owner(),
-      );
-      expect(revoked.type).toBe("integration.grant.revoke");
+      await setPhoneScreen(host, runnerId, "ask");
       expect(await phoneSessions(runnerId)).toEqual([]);
       expect(refusalOf(await acting)).toContain("ended before this answer arrived");
       expect(Date.now() - revokedAt).toBeLessThan(promptStopMs);
       expect(counts(await readReceipts(device))).toEqual({ button_tap: 1 });
-      expect(refusalOf(await act(agentB, refsB, [{ to: "home", type: "navigate" }]))).toBe(
-        "Integration operation is no longer available; search again",
-      );
+      const asked = await act(agentB, refsB, [{ to: "home", type: "navigate" }]);
+      expect(JSON.stringify(asked)).toContain("pending");
+      expect(counts(await readReceipts(device))).toEqual({ button_tap: 1 });
     });
 
     // ---- 12. Remove --------------------------------------------------------

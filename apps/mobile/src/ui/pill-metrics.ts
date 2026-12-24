@@ -1,7 +1,7 @@
 import { space } from "../theme.js";
+import { pillHeight } from "./pill-room.js";
 
-/** The connection pill's height, which a bar row centres it in. */
-export const pillHeight = 36;
+export { pillHeight };
 
 /**
  * Room a transcript leaves under its bar for the pill, kept whether or not the

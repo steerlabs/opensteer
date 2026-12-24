@@ -13,13 +13,9 @@ import {
   readPluginWebhookSetup,
   removePluginWebhook,
   confirmPluginWebhookRemoval,
-  accountAccessRows,
-  setPluginAccess,
-  setPluginAccountAccess,
   pluginAccountComplete,
   createPluginAccountAttempt,
   pluginAccountValues,
-  pluginCatalogInstalled,
   pluginCatalogListView,
   pluginCatalogReader,
   pluginCatalogUnavailable,
@@ -37,8 +33,6 @@ import {
   pluginConsentLines,
   signInPluginsText,
   pluginEngineNotice,
-  pluginEmptyToolsText,
-  pluginLocalToolStatus,
   pluginServerSecretsToSend,
   pluginWebhookSetupCompletion,
   pluginWebhookSetupForm,
@@ -48,9 +42,8 @@ import {
   type PluginCatalogEntryView,
   type PluginsHost,
   pluginWebhookStatusText,
-  pluginInstalledGroups,
 } from "./index.js";
-import type { PluginSummaryView, PluginWorkflowRunView } from "@opensteer/protocol";
+import type { PluginWorkflowRunView } from "@opensteer/protocol";
 
 describe("plugin input forms", () => {
   const form = pluginInputForm(mockPluginRequests.input.schema);
@@ -66,9 +59,9 @@ describe("plugin input forms", () => {
       },
     };
     expect(pluginInputApprovalField(pluginInputForm(schema))?.choices).toEqual([
-      { value: "ALLOW_ONCE", label: "Yes" },
-      { value: "ALLOW_RESOURCE_ALWAYS", label: "Always for this calendar" },
       { value: "DENY_ONCE", label: "Keep blocked" },
+      { value: "ALLOW_RESOURCE_ALWAYS", label: "Always for this calendar" },
+      { value: "ALLOW_ONCE", label: "Yes" },
     ]);
     expect(pluginRequestResponses.inputCancelled).toEqual({
       kind: "external",
@@ -285,13 +278,19 @@ describe("catalog paging", () => {
   });
 });
 
+it("keeps a catalog plugin's own mark", () => {
+  expect(bundledIntegrationIcon("google-calendar-mcp")).toBe("google-calendar");
+});
+
 describe("a catalog the Host can't reach", () => {
   const entry: PluginCatalogEntryView = {
     id: "mail",
     name: "Mail",
     description: "d",
-    icon: null,
+    iconRef: null,
     auth: [],
+    runsOn: null,
+    pluginId: null,
   };
   function host(pages: { items: PluginCatalogEntryView[]; catalog?: "listed" | "unavailable" }[]) {
     return {
@@ -380,7 +379,7 @@ describe("a catalog the Host can't reach", () => {
     }
   });
 
-  it("says empty or no match only after a read that listed, including from an older Host", async () => {
+  it("says empty or no match only after a read that listed", async () => {
     for (const page of [{ items: [], catalog: "listed" as const }, { items: [] }]) {
       const list = new PagedList(controlledClientSession(), pluginCatalogReader(host([page]), "x"));
       const stop = list.subscribe(() => {});
@@ -439,24 +438,6 @@ describe("mock Host plugin Requests", () => {
 });
 
 describe("plugin page and webhook clients", () => {
-  it("sends only fields supported by the Home that supplied the plugin detail", async () => {
-    const mock = new MockPlugins({ changed: () => {}, accountLinked: () => {} });
-    const dispatch = vi
-      .fn<PluginsHost["dispatch"]>()
-      .mockResolvedValue({ type: "plugins.access.set", access: "all" });
-    const host: PluginsHost = { rpc: mock.reads() as PluginsHost["rpc"], dispatch };
-    const detail = mock.detail(mock.find("plg_linear")!);
-    await setPluginAccountAccess(host, detail, []);
-    expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
-      accountAccess: [],
-      expectedAccountAccess: null,
-    });
-    const { checksAccountAccess: _checks, ...legacy } = detail;
-    await setPluginAccountAccess(host, legacy, []);
-    expect(dispatch.mock.calls[1]?.[0]).toMatchObject({ accountAccess: [] });
-    expect(dispatch.mock.calls[1]?.[0]).not.toHaveProperty("expectedAccountAccess");
-  });
-
   it("obtains a viewing reference, respects unavailable pages, and completes webhook cleanup once", async () => {
     const mock = new MockPlugins({ changed: () => {}, accountLinked: () => {} });
     const host: PluginsHost = {
@@ -469,9 +450,16 @@ describe("plugin page and webhook clients", () => {
       );
     expect(await view()).toEqual({ path: mockPluginPagePath, title: "Linear" });
     expect(mock.pageUrl("plg_linear", "dark")).toMatch(/^data:text\/html,/);
-    await setPluginAccess(host, "plg_linear", "off");
+    const allow = (rule: "refuse" | "allow") =>
+      mock.setAccess({
+        kind: "plugin",
+        pluginId: "plg_linear",
+        source: { kind: "plugin" },
+        rule,
+      });
+    allow("refuse");
     await expect(view()).rejects.toThrow("Plugin page is unavailable");
-    await setPluginAccess(host, "plg_linear", "all");
+    allow("allow");
     await expect(
       confirmPluginWebhookRemoval(host, "plg_linear", "whk_linear_issues"),
     ).rejects.toThrow("Remove the webhook before");
@@ -685,7 +673,7 @@ describe("words a person reads", () => {
       author: "catalog",
     });
     expect(sealed.map(({ key, tone, text }) => [key, tone, text])).toEqual([
-      ["author", "plain", "From the plugin catalog"],
+      ["author", "plain", "From the catalog"],
       ["trust", "plain", "Can use your account right away"],
       ["credential", "plain", "Can't see your sign-in"],
     ]);
@@ -766,30 +754,6 @@ describe("words a person reads", () => {
     expect(pluginEngineNotice({ status: "unavailable", reason })?.text).toBe(
       "Plugins aren't working on this computer right now.",
     );
-  });
-});
-
-it("explains that tools are off even when accounts and tools are absent", () => {
-  const plugin = { access: "off", status: "needs-account" } as const;
-  expect(pluginEmptyToolsText({ plugin, tools: null })).toBe("Tools are off for agents.");
-});
-
-it("shows the Host's unavailable detail, with off taking precedence", () => {
-  const tool = {
-    id: "app_device_messages",
-    kind: "device-app",
-    name: "messages",
-    title: "Messages",
-    computer: { id: "fixture", name: "Test Mac" },
-    unavailable: "Test Mac is offline. Open Opensteer on Test Mac.",
-    toolCount: 0,
-    readOnlyToolCount: 0,
-    access: "all",
-  } as const;
-  expect(pluginLocalToolStatus(tool)).toEqual({ label: tool.unavailable, tone: "attention" });
-  expect(pluginLocalToolStatus({ ...tool, access: "off" })).toEqual({
-    label: "Off for agents",
-    tone: "muted",
   });
 });
 
@@ -908,59 +872,6 @@ it("pages filtered installed plugins by hasPage and query on MockPlugins", async
   await pagesOnly.reload();
   expect(pagesOnly.state.plugins?.length).toBeGreaterThan(0);
   expect(pagesOnly.state.plugins?.every((plugin) => plugin.hasPage)).toBe(true);
-});
-
-it("groups the installed list in the client: what needs the person first, each group in the Host's order", () => {
-  // The Host pages the list by name; nothing in its order says which plugin needs the person.
-  const listed = (
-    [
-      ["plg_a", "Alpha", "ready"],
-      ["plg_b", "Bravo", "needs-account"],
-      ["plg_c", "Charlie", "ready"],
-      ["plg_d", "Delta", "not-built"],
-    ] as const
-  ).map(([id, name, status]) => ({ id, name, status }) as PluginSummaryView);
-  const grouped = pluginInstalledGroups(listed).map((group) => ({
-    id: group.id,
-    title: group.title,
-    names: group.plugins.map(({ name }) => name),
-  }));
-  expect(grouped).toEqual([
-    { id: "attention", title: "Needs attention", names: ["Bravo", "Delta"] },
-    { id: "installed", title: "Installed", names: ["Alpha", "Charlie"] },
-  ]);
-  // A group with nothing in it is not shown.
-  expect(pluginInstalledGroups(listed.filter(({ status }) => status === "ready"))).toEqual([
-    { id: "installed", title: "Installed", plugins: [listed[0], listed[2]] },
-  ]);
-  expect(pluginInstalledGroups([])).toEqual([]);
-});
-
-it("pins current saved account IDs when one changes and excludes future accounts", () => {
-  const users = [
-    { id: "work", label: "Work", identity: "w@example.test" },
-    { id: "private", label: "Personal" },
-  ];
-  const rows = accountAccessRows(users, undefined);
-  expect(rows[0]?.label).toContain("w@example.test");
-  const limited = rows[0]!.change("read");
-  const updated = accountAccessRows([...users, { id: "new", label: "Work" }], limited);
-  expect(updated.map((row) => row.value)).toEqual(["read", "read-write", "off"]);
-  expect(updated[1]!.change("off")).toEqual([{ accountId: "work", access: "read" }]);
-});
-
-it("prefers the Host's exact installed flag over display-name matching and resolves Calendar MCP icon", () => {
-  const legacyInstalled = [{ name: "Google Calendar" }];
-  // Legacy plugin has the same display name, but Host reports this exact catalog ID is not installed.
-  expect(
-    pluginCatalogInstalled({ name: "Google Calendar", installed: false }, legacyInstalled),
-  ).toBe(false);
-  // Host reports this exact catalog ID is installed even if the local list is empty or renamed.
-  expect(pluginCatalogInstalled({ name: "Google Calendar", installed: true }, [])).toBe(true);
-  // Older Hosts omit `installed`; fall back to case-insensitive display-name matching.
-  expect(pluginCatalogInstalled({ name: "google calendar" }, legacyInstalled)).toBe(true);
-  expect(pluginCatalogInstalled({ name: "Linear" }, legacyInstalled)).toBe(false);
-  expect(bundledIntegrationIcon("google-calendar-mcp")).toBe("google-calendar");
 });
 
 it("invalidates catalog listings when installed plugins change", async () => {

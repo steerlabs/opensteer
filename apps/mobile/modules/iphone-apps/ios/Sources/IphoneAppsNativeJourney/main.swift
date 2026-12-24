@@ -154,9 +154,9 @@ private final class Journey {
       authority.activate()
       gate = authority
       dispatch = IphoneDispatch(gate: authority, clock: clock, providers: [
-        "apple-calendar": calendar,
-        "iphone-location": IphoneLocationProvider(store: location, deviceName: "VM fake iPhone"),
-        "iphone-photos": IphonePhotosProvider(store: photos),
+        "calendar": calendar,
+        "location": IphoneLocationProvider(store: location, deviceName: "VM fake iPhone"),
+        "photos": IphonePhotosProvider(store: photos),
       ],
         onWorkChange: { [work] in work.record(authority.inFlight) })
       sessions = IphoneMcpSessions(dispatch: dispatch!, serverVersion: "0.1.202")
@@ -218,6 +218,7 @@ private final class Journey {
     case "host.connection.lease-renewed":
       guard let primary, try PrimaryFence(frame) == primary else { throw IphoneWireError.staleFence }
       return ["kind": "renewed"]
+    case "host.device.look": return ["kind": "no-answer"]
     default: throw IphoneWireError.unexpected(type)
     }
   }
@@ -241,9 +242,9 @@ private final class Journey {
         let sentAt = iso(Date())
         return ["kind": "frames", "frames": [
           ["channel": "primary", "frame": IphoneWire.modulesReport(primary, checkedAt: sentAt)],
-          ["channel": "auxiliary", "frame": IphoneWire.status(welcome.fence,
-            permissions: ["apple-calendar": .granted, "apple-contacts": .denied, "apple-reminders": .denied,
-              "iphone-location": .granted, "iphone-photos": .limited], locationAccuracy: location.precise ? "precise" : "approximate")],
+          ["channel": "primary", "frame": IphoneWire.deviceFacts(primary, permissions: PhoneFeatures.facts(
+            ["calendar": .granted, "contacts": .denied, "reminders": .denied, "location": .granted, "photos": .limited],
+            locationAccuracy: location.precise ? "precise" : "approximate"))],
         ]]
       case "host.auxiliary.lease-renewed":
         guard let auxiliary, try AuxiliaryFence(frame) == auxiliary else { throw IphoneWireError.staleFence }
@@ -252,13 +253,6 @@ private final class Journey {
           throw IphoneWireError.invalid("lease")
         }
         return ["kind": "renewed"]
-      // The same answers the app gives: a Home that still invokes is told to update.
-      case "host.integrations.invoke":
-        guard let auxiliary else { throw IphoneWireError.invalid("stream") }
-        return ["kind": "frame", "channel": "auxiliary",
-          "frame": IphoneWire.invokeRefused(auxiliary, requestId: try required(frame, "requestId"))]
-      case "host.integrations.cancel":
-        return ["kind": "no-answer"]
       case "host.integrations.mcp.open":
         guard let auxiliary, let gate, let sessions else { throw IphoneWireError.invalid("stream") }
         guard let reply = try sessions.open(frame, fence: auxiliary, gateGeneration: gate.generation) else {
@@ -270,7 +264,7 @@ private final class Journey {
         let message = try IphoneWire.mcpMessage(frame, expected: auxiliary)
         guard let prepared = sessions.prepareMessage(message) else { return ["kind": "no-answer"] }
         let reply = await sessions.execute(prepared, receivedAt: clock.now(),
-          permission: { $0 == "iphone-photos" ? .limited : .granted }, deviceName: "VM fake iPhone")
+          permission: { $0 == "photos" ? .limited : .granted }, deviceName: "VM fake iPhone")
         let call = (frame["message"] as? [String: Any])?["method"] as? String == "tools/call"
         if call && dropNextAnswer { dropNextAnswer = false; return ["kind": "answer-dropped"] }
         guard let reply else { return ["kind": "no-answer"] }

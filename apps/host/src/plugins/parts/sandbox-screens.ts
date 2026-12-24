@@ -11,11 +11,8 @@ import {
   pluginReads,
   pluginRunsMax,
   type InstalledPluginView,
-  type PluginCatalogEntryView,
   type PluginRequirementView,
   type PluginSignInViewSchema,
-  type PluginSummaryView,
-  type PluginToolView,
 } from "@opensteer/protocol";
 import { z } from "zod";
 import {
@@ -25,11 +22,7 @@ import {
   EngineWebhookSetupSchema,
   EngineWorkflowRunPageSchema,
 } from "../engine-feature-schemas.js";
-import {
-  PluginServiceError,
-  type EngineAccountMetadata,
-  type PluginCaller,
-} from "../engine-protocol.js";
+import { PluginServiceError, type PluginCaller } from "../engine-protocol.js";
 import { keysetPage } from "../keyset-page.js";
 import { pluginIconRefOf } from "../plugin-icons.js";
 import type { PluginService } from "../plugin-service.js";
@@ -98,14 +91,6 @@ function requirements(plugin: { requirements: { accounts: Record<string, unknown
   });
 }
 
-function each<T>(values: unknown[], schema: z.ZodType<T>, max: number): T[] {
-  const result: T[] = [];
-  for (const value of values) {
-    if (result.length >= max) break;
-    result.push(schema.parse(value));
-  }
-  return result;
-}
 const iso = (value: unknown) => {
   if (typeof value !== "string" && !(value instanceof Date)) return null;
   const date = new Date(value);
@@ -534,164 +519,30 @@ export async function webhookSetup(
   };
 }
 
-/** A page of a sandbox plugin's tools or skills, by name. */
-export async function detailPage(
-  service: Pick<PluginService, "detailSection">,
+/** A page of a sandbox plugin's skills, by name. */
+export async function skillsPage(
+  service: Pick<PluginService, "skillsPage">,
   pluginId: string,
-  section: "tools" | "skills",
   cursor?: string,
 ) {
-  return call(
-    service.detailSection({ plugin: pluginId, section, ...(cursor ? { cursor } : {}) }, owner),
-  );
+  return call(service.skillsPage({ plugin: pluginId, ...(cursor ? { cursor } : {}) }, owner));
 }
 
-/** A page of the catalog as the person browses it, after `shipped`: the Home's own entries. */
-export async function catalogPage(
-  service: Pick<PluginService, "catalogList">,
-  input: { search?: string | undefined; cursor?: string | undefined; limit?: number | undefined },
-  shipped: readonly PluginCatalogEntryView[] = [],
-) {
-  const page = await call(
-    service.catalogList(
-      {
-        ...(input.search?.trim() ? { search: input.search.trim() } : {}),
-        ...(input.cursor ? { cursor: input.cursor } : {}),
-        limit: Math.max(1, (input.limit ?? 30) - shipped.length),
-      },
-      owner,
-    ),
-  );
-  return {
-    items: [...shipped, ...page.items.map(catalogEntry)],
-    cursor: page.cursor && page.cursor.length <= 2_048 ? page.cursor : null,
-    // The engine lists an unread feed as empty; the person must not read that as no plugins.
-    catalog: page.feed.status === "listed" ? ("listed" as const) : ("unavailable" as const),
-  };
-}
-
-export function catalogEntry(entry: {
-  id: string;
-  name: string;
-  description: string;
-  category?: string | undefined;
-  icons: unknown;
-  auth: unknown[];
-}): PluginCatalogEntryView {
-  return {
-    id: entry.id.slice(0, 240),
-    name: entry.name.slice(0, 240),
-    description: clip(entry.description, 1_000),
-    icon: null,
-    iconRef: pluginIconRefOf(entry.icons, "catalog"),
-    auth: each(
-      entry.auth,
-      z.object({
-        method: z.string().min(1),
-        kind: z.enum(["secrets", "oauth2"]),
-        label: z.string().optional(),
-      }),
-      8,
-    ).map((auth) => ({
-      method: auth.method.slice(0, 240),
-      kind: auth.kind,
-      label: (auth.label || (auth.kind === "secrets" ? "API key" : "Sign in")).slice(0, 240),
-    })),
-  };
-}
-
-const clip = (value: unknown, max: number) =>
-  typeof value === "string" ? value.slice(0, max) : "";
 const nameKey = (item: { name: string }) => item.name;
 
-/** A sandbox plugin as its list row reads: the engine's name, active version and account status. */
-export function sandboxSummary(
-  plugin: {
-    id: string;
-    name: string;
-    slug: string;
-    activeVersion: string | null;
-    requirements: { accounts: Record<string, unknown>; icons?: unknown };
-  },
-  { links, readiness }: EngineAccountMetadata,
-  row: PluginSettings | undefined,
-): Omit<PluginSummaryView, "version" | "hasPage" | "taskId" | "server" | "updatedAt"> {
-  const required = requirements(plugin);
-  const linked = required.filter(([name, r]) =>
-    links.some((link) => link.requirement === name && link.scope === r.scope),
-  );
-  const users = [
-    ...new Map(
-      links
-        .filter((link) => link.scope === "user" && link.current)
-        .map(({ account, label, identity }) => [
-          account,
-          { id: account, label: label ?? account, ...(identity ? { identity } : {}) },
-        ]),
-    ).values(),
-  ];
-  const states = Object.values(readiness).map(({ state }) => state);
-  const accountReadiness = states.includes("consent-needs-review")
-    ? "consent-needs-review"
-    : states.includes("required-but-missing")
-      ? "required-but-missing"
-      : "usable";
-  return {
-    id: plugin.id,
-    name: plugin.name.slice(0, 240),
-    slug: plugin.slug.slice(0, 240),
-    icon: null,
-    iconRef: pluginIconRefOf(plugin.requirements.icons, "plugin"),
-    author: authorOf(row, plugin.activeVersion),
-    access: row?.access ?? "all",
-    ...(row?.accountAccess ? { accountAccess: row.accountAccess } : {}),
-    activeVersion: plugin.activeVersion,
-    status:
-      plugin.activeVersion === null
-        ? "not-built"
-        : accountReadiness === "usable"
-          ? "ready"
-          : "needs-account",
-    accountReadiness,
-    accounts: {
-      required: required.length,
-      linked: linked.length,
-      ...(users.length ? { users } : {}),
-    },
-  };
-}
-
 type EngineDetail = Awaited<ReturnType<PluginService["detail"]>>;
-/** A plugin's tools, skills and versions whole, in the shapes the detail and its pages send. */
-function sections(detail: EngineDetail) {
-  const tools: PluginToolView[] | null = detail.tools
-    ? each(
-        detail.tools.items,
-        z.object({
-          name: z.string().min(1),
-          description: z.string().optional(),
-          readOnly: z.boolean().optional(),
-        }),
-        detail.tools.items.length,
-      ).map((tool) => ({
-        name: tool.name.slice(0, 240),
-        description: (tool.description ?? "").slice(0, 2_000),
-        readOnly: tool.readOnly === true,
-      }))
-    : null;
-  const skills =
-    detail.skills === null
-      ? null
-      : detail.skills.skills.map((skill) => ({
-          name: skill.name.slice(0, 240),
-          description: (skill.description ?? "").slice(0, 2_000),
-        }));
-  return { tools, skills };
+function skillsOf(detail: EngineDetail) {
+  return (
+    detail.skills?.skills.map((skill) => ({
+      name: skill.name.slice(0, 240),
+      description: (skill.description ?? "").slice(0, 2_000),
+    })) ?? null
+  );
 }
 
 /**
- * A sandbox plugin's own part of its screen: the accounts it asks for, its tools and skills, and
- * its schedules, workflows and webhooks, with the engine's summary and the person's switch.
+ * A sandbox plugin's own part of its screen: the accounts it asks for, its skills, and its
+ * schedules, workflows and webhooks.
  */
 export async function sandboxScreen(
   sources: {
@@ -742,61 +593,54 @@ export async function sandboxScreen(
           }),
       };
     });
-  const { tools, skills } = sections(detail);
+  const skills = skillsOf(detail);
   return {
-    summary: sandboxSummary(plugin, detail, settingsOf),
-    access: settingsOf?.access ?? ("all" as const),
-    view: {
-      requirements: requirementViews,
-      ...(detail.importWarnings ? { importWarnings: detail.importWarnings } : {}),
-      tools:
-        tools && keysetPage(tools, nameKey, { scope: "", max: pluginDetailPreview.tools }).items,
-      toolCount: detail.toolCount,
-      skills:
-        skills && keysetPage(skills, nameKey, { scope: "", max: pluginDetailPreview.skills }).items,
-      skillCount: detail.skillCount,
-      schedules: detail.schedules.slice(0, 50).map((schedule) => ({
-        name: schedule.name.slice(0, 240),
-        tool: schedule.tool.slice(0, 240),
-        timing:
-          schedule.timing.kind === "interval"
-            ? schedule.timing
-            : {
-                kind: "cron" as const,
-                expression: schedule.timing.calendar.expression.slice(0, 200),
-                timezone: schedule.timing.calendar.timezone.slice(0, 100),
-              },
-        settings: schedule.settings
-          ? {
-              id: schedule.settings.id,
-              enabled: schedule.settings.enabled,
-              nextAt: iso(schedule.settings.nextAt),
-              running: schedule.settings.activeRun !== null,
-              accountRequired: schedule.settings.accountRequired?.slice(0, 240) ?? null,
-            }
-          : null,
-      })),
-      workflows:
-        detail.workflows === null
-          ? null
-          : detail.workflows.slice(0, 50).map((workflow) => ({
-              name: workflow.name.slice(0, 240),
-              description: workflow.description?.slice(0, 2_000) ?? null,
-              inputSchema: workflow.inputSchema,
-            })),
-      webhooks: detail.webhooks.slice(0, 50).map(webhookView),
-      backgroundUnavailable:
-        settingsOf?.decision === "ask" && settingsOf.access === "off"
-          ? `${pluginAskMessage} Its schedules, webhooks and workflows cannot run.`
-          : settingsOf?.access === "off"
-            ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
-            : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
-              ? "Review and link the changed account declaration before this plugin can run."
-              : null,
-      webhookUnavailable: await webhookIssue(
-        sources.origin,
-        detail.webhooks.map((webhook) => webhook.callbackUrl),
-      ),
-    } satisfies Partial<InstalledPluginView>,
-  };
+    requirements: requirementViews,
+    ...(detail.importWarnings ? { importWarnings: detail.importWarnings } : {}),
+    skills:
+      skills && keysetPage(skills, nameKey, { scope: "", max: pluginDetailPreview.skills }).items,
+    skillCount: detail.skillCount,
+    schedules: detail.schedules.slice(0, 50).map((schedule) => ({
+      name: schedule.name.slice(0, 240),
+      tool: schedule.tool.slice(0, 240),
+      timing:
+        schedule.timing.kind === "interval"
+          ? schedule.timing
+          : {
+              kind: "cron" as const,
+              expression: schedule.timing.calendar.expression.slice(0, 200),
+              timezone: schedule.timing.calendar.timezone.slice(0, 100),
+            },
+      settings: schedule.settings
+        ? {
+            id: schedule.settings.id,
+            enabled: schedule.settings.enabled,
+            nextAt: iso(schedule.settings.nextAt),
+            running: schedule.settings.activeRun !== null,
+            accountRequired: schedule.settings.accountRequired?.slice(0, 240) ?? null,
+          }
+        : null,
+    })),
+    workflows:
+      detail.workflows === null
+        ? null
+        : detail.workflows.slice(0, 50).map((workflow) => ({
+            name: workflow.name.slice(0, 240),
+            description: workflow.description?.slice(0, 2_000) ?? null,
+            inputSchema: workflow.inputSchema,
+          })),
+    webhooks: detail.webhooks.slice(0, 50).map(webhookView),
+    backgroundUnavailable:
+      settingsOf?.decision === "ask" && settingsOf.access === "off"
+        ? `${pluginAskMessage} Its schedules, webhooks and workflows cannot run.`
+        : settingsOf?.access === "off"
+          ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
+          : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
+            ? "Until you allow its account again, its schedules, webhooks and workflows cannot run."
+            : null,
+    webhookUnavailable: await webhookIssue(
+      sources.origin,
+      detail.webhooks.map((webhook) => webhook.callbackUrl),
+    ),
+  } satisfies Partial<InstalledPluginView>;
 }

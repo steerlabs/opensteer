@@ -4,19 +4,29 @@ import type { AnySchema, SchemaOutput } from "@modelcontextprotocol/sdk/server/z
 import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
+  CallToolResultSchema,
   ErrorCode,
+  ListToolsResultSchema,
   McpError,
   ResourceListChangedNotificationSchema,
   ToolListChangedNotificationSchema,
   type ClientRequest,
   type JSONRPCMessage,
+  type RequestId,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   createCredentialResponseRedactor,
   type CredentialResponseRedactor,
 } from "@opensteer/access/host";
-import { hiddenTarget, refused, type DeviceId, type RunId, type RunnerId } from "@opensteer/core";
+import {
+  hiddenTarget,
+  OpensteerError,
+  refused,
+  type DeviceId,
+  type RunId,
+  type RunnerId,
+} from "@opensteer/core";
 import {
   commandNotFoundMessage,
   withPersonalTransaction,
@@ -27,16 +37,25 @@ import {
   type PluginServerFence,
   type PluginServerHandoff,
 } from "@opensteer/database";
-import { createIntegrationId, type IntegrationServerId } from "@opensteer/integration-core/ids";
-import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
-import type { IntegrationToolCatalog } from "@opensteer/integration-core/models";
-import { boundedToolDescription, boundedToolTitle } from "@opensteer/integration-core/tool-schemas";
+import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import type { IntegrationServerId } from "@opensteer/integration-core/ids";
 import {
+  localToolFilesKey,
+  localToolReadKey,
+  localToolTimeoutKey,
+  type LocalMcpLaunch,
+} from "@opensteer/integration-core/local-mcp";
+import type { IntegrationToolCatalog } from "@opensteer/integration-core/models";
+import { localToolMaterial } from "@opensteer/integration-core/tool-schemas";
+import {
+  PluginToolRefusalSchema,
   computerMcpLastOutputLabel,
   type AppRuntimeSpec,
   type HostIntegrationsMcpMessage,
+  type LocalToolCallFiles,
 } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
+import { isDeepStrictEqual } from "node:util";
 import { Readable, Transform } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
 import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
@@ -49,10 +68,16 @@ import {
 import type { PluginChangeNotices } from "../../runtime/plugin-change-notices.js";
 import { requestAppHttp, type PluginTunnel } from "../plugin-tunnel.js";
 import type { ServerGeneration } from "./server-part.js";
-import { ServerInput, serverInputTimeoutMs } from "./server-secrets.js";
+import { ServerInput, serverCallTimeoutMs, serverInputTimeoutMs } from "./server-secrets.js";
 
 const connectionTimeoutMs = 15_000;
+/** A Mac app answers a call it was told to stop within 6 seconds; a little more for the way back. */
+const stoppedAnswerMs = 8_000;
+/** How long an app nobody calls keeps its session. The plugin stays on. */
+const appIdleMs = 120_000;
 const maximumToolResultBytes = 2 * 1_024 * 1_024;
+
+type ToolCallHandoff = (send: () => Promise<void>, id: RequestId) => Promise<void>;
 
 export class RunnerMcpTransport implements Transport {
   onclose?: () => void;
@@ -60,7 +85,7 @@ export class RunnerMcpTransport implements Transport {
   onmessage?: (message: JSONRPCMessage) => void;
   /** Why the computer ended the session, when it said. */
   closeError: ComputerMcpSessionError | null = null;
-  handoffToolCall: ((send: () => Promise<void>) => Promise<void>) | undefined;
+  handoffToolCall: ToolCallHandoff | undefined;
   readonly #hub: Pick<
     ComputerAppHub,
     "openMcpSession" | "withDeviceAdmission" | "withRunnerAdmission" | "requireAgentAccess"
@@ -109,7 +134,7 @@ export class RunnerMcpTransport implements Transport {
       this.#abandoned.signal.throwIfAborted();
       await this.#target.authorize();
       if (this.#target.launch.type !== "builtin")
-        await this.#hub.requireAgentAccess(this.#target.runnerId);
+        await this.#hub.requireAgentAccess(this.#target.runnerId, this.#target.launch.type);
       this.#abandoned.signal.throwIfAborted();
       return {
         opening: this.#hub.openMcpSession({
@@ -151,8 +176,8 @@ export class RunnerMcpTransport implements Transport {
     }
     // The SDK can cancel a queued call and let the next caller take its turn
     // while this frame is still waiting for Runner admission.
-    const handoff =
-      "method" in message && message.method === "tools/call" ? this.handoffToolCall : undefined;
+    const call = "method" in message && "id" in message && message.method === "tools/call";
+    const handoff = call ? this.handoffToolCall : undefined;
     // The SDK builds messages with fields left `undefined`, which JSON drops:
     // what the computer is sent is the JSON the message is.
     const transmit = async () => {
@@ -163,18 +188,17 @@ export class RunnerMcpTransport implements Transport {
         }
         await this.#session.send(payload);
       };
-      if (handoff) await handoff(send);
+      if (call && handoff) await handoff(send, message.id);
       else await send();
     };
     // Built-ins list metadata independently of Run tasks. Their call handoff takes device
     // admission itself, including the Runner turn, with the plugin's own access rule.
     if (this.#target.launch.type === "builtin") {
-      if ("method" in message && message.method === "tools/call" && !handoff)
-        throw refused("forbidden", "Missing device tool authorization.");
+      if (call && !handoff) throw refused("forbidden", "Missing device tool authorization.");
       return transmit();
     }
     await this.#hub.withRunnerAdmission(this.#target.runnerId, async () => {
-      await this.#hub.requireAgentAccess(this.#target.runnerId);
+      await this.#hub.requireAgentAccess(this.#target.runnerId, this.#target.launch.type);
       await transmit();
     });
   }
@@ -352,7 +376,12 @@ export interface ServerToolCall {
   readonly authorize: PluginAdmission;
   readonly recordOwnerHandoff?: PluginAdmission;
   readonly effect?: "read" | "write";
+  /** How the files of a tool that moves them travel. */
+  readonly files?: LocalToolCallFiles | undefined;
 }
+
+/** What opening an app's session needs of the call that opens it, or of the Home itself. */
+export type AppOpening = Pick<ServerToolCall, "server" | "authorize" | "signal">;
 
 export type ServerToolResult = Awaited<ReturnType<Client["callTool"]>>;
 
@@ -379,6 +408,20 @@ interface ServerMcpOptions {
   readonly secrets: (server: ServerGeneration) => Promise<Readonly<Record<string, string>>>;
   readonly deviceId: (runnerId: RunnerId) => Promise<DeviceId>;
   readonly beginHttpCall: (input: ServerToolCall) => Promise<ServerAttempt>;
+  /** Admits the call that opens an app's session and writes that session's attempt. */
+  readonly beginAppSession: (input: AppOpening) => Promise<ServerAttempt>;
+  /** An app's session that did not open: it is stopped, and its attempt settled. */
+  readonly appSessionFailed: (
+    server: ServerGeneration,
+    attempt: ServerAttempt,
+    error: unknown,
+  ) => Promise<void>;
+  readonly appIdleMs?: number;
+  /** An installation once an update under way is in; null when it is gone. */
+  readonly settled: (
+    server: ServerGeneration,
+    signal: AbortSignal | undefined,
+  ) => Promise<ServerGeneration | null>;
   /** The session's attempt still stands; read in `database` when a transaction holds one. */
   readonly validateHandoff: (
     attempt: ServerAttempt,
@@ -399,9 +442,13 @@ interface Session {
   readonly server: ServerGeneration;
   readonly ready: Promise<ToolMcpClient>;
   readonly signal: AbortSignal;
-  readonly setHandoff: (handoff?: (send: () => Promise<void>) => Promise<void>) => void;
+  readonly setHandoff: (handoff?: ToolCallHandoff) => void;
   readonly close: () => Promise<boolean>;
   readonly answered: () => void;
+  readonly end: () => Promise<void>;
+  readonly used: () => boolean;
+  /** Keeps an app's session open while a call uses it; the last release starts its idle time. */
+  readonly hold: () => () => void;
 }
 
 const keyFor = ({ installationId, runnerId, generation }: ServerGeneration) =>
@@ -411,8 +458,9 @@ const keyFor = ({ installationId, runnerId, generation }: ServerGeneration) =>
 export class ServerMcp {
   readonly #sessions = new Map<string, Session>();
   readonly #launches = new Map<string, Session>();
+  readonly #opening = new Map<string, Promise<Session>>();
   readonly #inputs = new ServerInput();
-  #closed = false;
+  readonly #closing = new AbortController();
 
   readonly #options: ServerMcpOptions;
 
@@ -438,21 +486,107 @@ export class ServerMcp {
       return catalog;
     } finally {
       if (server.descriptor.kind === "start") await session.close();
+      // Nobody called it yet: its idle time starts now.
+      else session.hold()();
     }
   }
 
+  /** Has the Mac download and check an app while the version there goes on answering. */
+  async prepare(server: ServerGeneration): Promise<void> {
+    const { computer, deviceId } = this.#options;
+    const { descriptor, pluginId, runnerId } = server;
+    if (descriptor.kind !== "app") return;
+    const { opening } = await computer.withDeviceAdmission(await deviceId(runnerId), async () => {
+      await computer.requireAgentAccess(runnerId, descriptor.launch.type);
+      return {
+        opening: computer.openMcpSession({
+          launch: descriptor.launch,
+          prepare: true,
+          runnerId,
+          secrets: {},
+          serverId: (descriptor.transportId ?? pluginId) as IntegrationServerId,
+          onclose: () => undefined,
+          onmessage: () => undefined,
+          signal: this.#closing.signal,
+        }),
+      };
+    });
+    await (await opening).close().catch(() => undefined);
+  }
+
+  /** Opens an app for the Home itself, unless a call has it open already. */
+  async open(server: ServerGeneration): Promise<void> {
+    await this.#appSession({ server, authorize: async () => {} }, this.#closing.signal);
+  }
+
+  /**
+   * Ends an app's session that no call is using, so that the next one opens the app as it is now:
+   * macOS gives a permission only to an app that starts after it was given.
+   */
+  async rest(server: ServerGeneration): Promise<void> {
+    const session = this.#launches.get(keyFor(server));
+    if (session && !session.used()) await session.end();
+  }
+
+  /** `rest` for every app: each opens again at its next call. */
+  async restApps(): Promise<void> {
+    await Promise.all(
+      [...this.#launches.values()]
+        .filter(({ server }) => server.descriptor.kind === "app")
+        .map(({ server }) => this.rest(server)),
+    );
+  }
+
   async call(input: ServerToolCall): Promise<ServerToolResult> {
+    try {
+      return await this.#call(input);
+    } catch (error) {
+      // The Mac restarts an app given a permission, and an update puts another in its place.
+      if (error instanceof AppSessionEnded) await error.session.end();
+      else if (!(error instanceof AppUpdating)) throw error;
+      return this.#call(await this.#asItIsNow(input), true);
+    }
+  }
+
+  /** The same call for the app as it is now, where the tool is the one the call was made for. */
+  async #asItIsNow(input: ServerToolCall): Promise<ServerToolCall> {
+    const server = await this.#options.settled(input.server, input.signal);
+    if (!server) throw hiddenTarget(commandNotFoundMessage, "not_found");
+    const tool = ({ descriptor }: ServerGeneration) =>
+      descriptor.kind === "app" && descriptor.tools.find(({ name }) => name === input.name);
+    if (canonicalJson(tool(server) ?? null) !== canonicalJson(tool(input.server) ?? null))
+      throw refused(
+        "conflict",
+        "This plugin was updated before the call ran, and this tool was removed or changed.",
+        "Nothing was done. Search for tools again.",
+      );
+    return { ...input, server };
+  }
+
+  async #call(input: ServerToolCall, again = false): Promise<ServerToolResult> {
     const { server } = input;
     const http = server.descriptor.kind === "start";
+    const app = server.descriptor.kind === "app" ? server.descriptor : undefined;
     const signal = input.signal ?? new AbortController().signal;
     const session = http
       ? this.#open(server, await this.#options.beginHttpCall(input), signal)
-      : this.#launches.get(keyFor(server));
+      : app
+        ? await this.#appSession(input, signal)
+        : this.#launches.get(keyFor(server));
     if (!session) {
       await withPersonalTransaction(this.#options.database, input.authorize);
       throw refused("conflict", "This plugin's server is stopped or offline.");
     }
+    const letGo = session.hold();
+    const writes = input.effect !== "read" || !!input.recordOwnerHandoff;
     let submitted = false;
+    // Asked only where the call changed nothing. A file on its way between computers goes once.
+    const repeatable = () =>
+      !!app &&
+      !again &&
+      !signal.aborted &&
+      !input.recordOwnerHandoff &&
+      !(submitted && input.files && "transfers" in input.files);
     try {
       const client = await session.ready;
       const release = await this.#inputs.turn(client, signal);
@@ -461,7 +595,9 @@ export class ServerMcp {
         input.caller ?? { run: null },
         AbortSignal.any([signal, session.signal]),
       );
-      const sendAtHandoff = async (send: () => Promise<void>) => {
+      let requestId: RequestId | undefined;
+      const sendAtHandoff: ToolCallHandoff = async (send, id) => {
+        requestId = id;
         let pending: Promise<void> | undefined;
         const submit = () => {
           active.signal.throwIfAborted();
@@ -481,21 +617,53 @@ export class ServerMcp {
         if (input.recordOwnerHandoff) submit();
         await pending;
       };
+      const ending = new AbortController();
+      let waiting: ReturnType<typeof setTimeout> | undefined;
+      // Only the app knows whether a call it was told to stop changed anything, so its answer is
+      // waited for. Another server need not answer a cancelled call at all.
+      const stopCall = () => {
+        if (!app || !submitted || requestId === undefined)
+          return ending.abort(active.signal.reason);
+        void client
+          .notification({ method: "notifications/cancelled", params: { requestId } })
+          .catch(() => undefined);
+        waiting = setTimeout(() => ending.abort(active.signal.reason), stoppedAnswerMs);
+      };
+      active.signal.addEventListener("abort", stopCall, { once: true });
+      if (active.signal.aborted) stopCall();
       session.setHandoff(sendAtHandoff);
       try {
-        const answer = await client.callTool(
-          { name: input.name, arguments: { ...input.arguments } },
-          undefined,
-          {
-            signal: active.signal,
-            timeout: serverInputTimeoutMs,
-            maxTotalTimeout: serverInputTimeoutMs,
-          },
-        );
-        active.signal.throwIfAborted();
+        const params = {
+          name: input.name,
+          arguments: { ...input.arguments },
+          ...(http
+            ? {}
+            : {
+                _meta: {
+                  [localToolTimeoutKey]: serverCallTimeoutMs,
+                  ...(app && !writes ? { [localToolReadKey]: true } : {}),
+                  ...(input.files ? { [localToolFilesKey]: input.files } : {}),
+                },
+              }),
+        };
+        const options = {
+          signal: ending.signal,
+          timeout: serverInputTimeoutMs + stoppedAnswerMs,
+          maxTotalTimeout: serverInputTimeoutMs + stoppedAnswerMs,
+        };
+        // The SDK's callTool holds even a refusal to the tool's output schema.
+        const answer = app
+          ? await client.request({ method: "tools/call", params }, CallToolResultSchema, options)
+          : await client.callTool(params, undefined, options);
+        if (!app) active.signal.throwIfAborted();
         session.answered();
+        const refusal = app && appRefusal(answer)?.code;
+        if (writes && refusal === "outcome-unknown") throw unconfirmed();
+        if (refusal === "busy" && repeatable()) throw new AppSessionEnded(session);
         return sanitizeToolResult(answer, active.redactor());
       } finally {
+        active.signal.removeEventListener("abort", stopCall);
+        clearTimeout(waiting);
         session.setHandoff();
         try {
           await this.#inputs.finish(client, active);
@@ -504,21 +672,68 @@ export class ServerMcp {
         }
       }
     } catch (error) {
+      if (error instanceof AppSessionEnded) throw error;
       if (answeredMcpError(error)) session.answered();
-      if (
-        submitted &&
-        !answeredMcpError(error) &&
-        (input.effect !== "read" || input.recordOwnerHandoff)
-      )
-        throw new OperationOutcomeUnknown(
-          "The server did not confirm the tool call. Check its outcome before repeating it.",
-        );
+      if (submitted && !answeredMcpError(error) && writes)
+        throw error instanceof OperationOutcomeUnknown ? error : unconfirmed();
+      if (!answeredMcpError(error) && session.signal.aborted && repeatable())
+        throw new AppSessionEnded(session);
+      if (app && submitted && !signal.aborted && !answeredMcpError(error))
+        throw refused("conflict", `${app.launch.name} did not answer. Try again.`);
       throw error;
     } finally {
+      letGo();
       if (http) {
         const ended = await session.close();
         if (ended) await this.#options.confirmStop(session.attempt);
       }
+    }
+  }
+
+  /**
+   * The one session of an app's generation. The first admitted call opens it, under its own
+   * authority; a call that comes meanwhile waits for it, and opens its own if that one failed.
+   */
+  async #appSession(input: AppOpening, signal: AbortSignal): Promise<Session> {
+    const key = keyFor(input.server);
+    for (;;) {
+      signal.throwIfAborted();
+      const opening = this.#opening.get(key);
+      if (opening) {
+        await unlessAborted(
+          opening.catch(() => undefined),
+          signal,
+        );
+        continue;
+      }
+      const open = this.#launches.get(key);
+      if (open && !open.signal.aborted) return open;
+      const work = this.#openApp(input, open).finally(() => this.#opening.delete(key));
+      this.#opening.set(key, work);
+      return unlessAborted(work, signal);
+    }
+  }
+
+  async #openApp(input: AppOpening, closing: Session | undefined): Promise<Session> {
+    await closing?.close();
+    const { server } = input;
+    const attempt = await this.#options.beginAppSession(input);
+    // Whoever's call it was, the session is not theirs: their stop never ends it.
+    const session = this.#open(server, attempt);
+    try {
+      await session.ready;
+      // Nobody may be left waiting for it.
+      session.hold()();
+      return session;
+    } catch (error) {
+      await this.#options.appSessionFailed(server, attempt, error);
+      const said =
+        error instanceof ComputerMcpSessionError &&
+        error.code !== "offline" &&
+        error.code !== "outcome-unknown"
+          ? error.message
+          : `${server.descriptor.kind === "app" ? server.descriptor.launch.name : "The app"} did not open. Try again.`;
+      throw error instanceof OpensteerError ? error : refused("conflict", said);
     }
   }
 
@@ -555,13 +770,14 @@ export class ServerMcp {
   }
 
   async close() {
-    this.#closed = true;
+    this.#closing.abort();
     await Promise.allSettled([...this.#sessions.values()].map((session) => session.close()));
     await this.#inputs.close();
   }
 
   #open(server: ServerGeneration, attempt: ServerAttempt, signal?: AbortSignal): Session {
-    if (this.#closed) throw refused("conflict", "The plugin server service is shutting down.");
+    if (this.#closing.signal.aborted)
+      throw refused("conflict", "The plugin server service is shutting down.");
     const persistent = server.descriptor.kind !== "start";
     const key = keyFor(server);
     const existing = persistent && this.#launches.get(key);
@@ -575,6 +791,17 @@ export class ServerMcp {
     );
     let wire: RunnerMcpTransport | HttpMcpTransport | undefined;
     let ending: Promise<boolean> | undefined;
+    const idleMs = this.#options.appIdleMs ?? appIdleMs;
+    let uses = 0;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    let settling: Promise<void> | undefined;
+    const settle = (error?: ComputerMcpSessionError | null) =>
+      (settling ??= session
+        .close()
+        .then((evidence) => this.#options.ended(server, attempt, evidence, error))
+        .catch((error: unknown) =>
+          console.warn("Could not settle a plugin server session", error),
+        ));
     const notice = () => this.#options.notices.dataChanged(server.owner, server.pluginId);
     // Install the handlers before initialize. The session already serves a catalogue or a call.
     client.setNotificationHandler(ToolListChangedNotificationSchema, notice);
@@ -630,6 +857,7 @@ export class ServerMcp {
           });
           setup.throwIfAborted();
           if (wire instanceof HttpMcpTransport) wire.answered();
+          if (descriptor.kind === "app") await requireDocumentTools(client, descriptor, setup);
           return client;
         } finally {
           setup.removeEventListener("abort", abandon);
@@ -641,8 +869,26 @@ export class ServerMcp {
       answered() {
         if (wire instanceof HttpMcpTransport) wire.answered();
       },
+      end: async () => {
+        // Settled, its attempt no longer stands in the way of the next session.
+        if (ending && !settling) await ending;
+        else await settle();
+      },
+      used: () => uses > 0,
+      hold() {
+        if (server.descriptor.kind !== "app") return () => undefined;
+        uses += 1;
+        clearTimeout(idle);
+        return () => {
+          uses -= 1;
+          if (uses || life.aborted) return;
+          idle = setTimeout(() => void settle(), idleMs);
+          idle.unref();
+        };
+      },
       close: () => {
         ending ??= (async () => {
+          clearTimeout(idle);
           cancel.abort();
           const ended = (await wire?.confirmClosed()) ?? true;
           await client.close().catch(() => undefined);
@@ -656,11 +902,7 @@ export class ServerMcp {
     if (persistent) this.#launches.set(key, session);
     client.onclose = () => {
       if (ending || !(wire instanceof RunnerMcpTransport)) return;
-      const error = wire.closeError;
-      void session
-        .close()
-        .then((evidence) => this.#options.ended(server, attempt, evidence, error))
-        .catch((error: unknown) => console.warn("Could not settle a plugin server session", error));
+      void settle(wire.closeError);
     };
     void session.ready.catch(() => session.close()).catch(() => undefined);
     return session;
@@ -701,25 +943,106 @@ async function listTools(
       cursors.add(cursor);
     }
   } while (cursor !== undefined);
-  return {
-    definitions: {},
-    tools: [...tools.values()].map((tool) => ({
-      annotations: objectValue(tool.annotations ?? {}),
-      connectionId: null,
-      description: boundedToolDescription(tool.description),
-      id: createIntegrationId("tool"),
-      inputSchema: objectValue(tool.inputSchema),
-      name: tool.name,
-      outputSchema: tool.outputSchema ? objectValue(tool.outputSchema) : null,
-      status: "active",
-      title: boundedToolTitle(tool.title ?? tool.annotations?.title, tool.name),
-    })),
-  };
+  return { definitions: {}, tools: localToolMaterial([...tools.values()]) };
+}
+
+type AppDescriptor = Extract<ServerGeneration["descriptor"], { kind: "app" }>;
+
+/**
+ * The app must be the one its document describes: its rules were set against those tools. A newer one
+ * may be in its place, which another Home on that Mac uses (`PluginApps`). It serves this Home too
+ * while it has each of these tools as it was; what else it can do is no tool here. An earlier one
+ * never does: what was mended since is open in it.
+ */
+async function requireDocumentTools(
+  client: Client,
+  { launch, tools }: AppDescriptor,
+  signal: AbortSignal,
+) {
+  const material = (catalog: IntegrationToolCatalog) =>
+    catalog.tools
+      .map(({ id: _id, ...tool }) => tool)
+      .sort((left, right) => left.name.localeCompare(right.name));
+  const running = client.getServerVersion()?.version ?? "";
+  if (!/^\d+$/u.test(running) || Number(running) < launch.build)
+    throw new ComputerMcpSessionError(
+      "failed",
+      `The ${launch.name} that answered on this Mac is not the version this plugin installed. Try again shortly.`,
+    );
+  const document = { tools: localToolMaterial(ListToolsResultSchema.parse({ tools }).tools) };
+  const asked = material({ ...document, definitions: {} });
+  const offered = material(await listTools(client, 500, signal));
+  const own = Number(running) === launch.build;
+  if (own && !isDeepStrictEqual(offered, asked)) throw new AppMismatch(launch.name);
+  if (!own && !asked.every((tool) => offered.some((other) => isDeepStrictEqual(other, tool))))
+    throw new AppOutdated(launch.name);
+}
+
+/** Another Home's newer app is on that Mac, and does not do what this version of it did. */
+export class AppOutdated extends ComputerMcpSessionError {
+  constructor(name: string) {
+    super(
+      "failed",
+      `Another Opensteer on this Mac uses a newer version of ${name}. It works here again once this plugin is updated too, which happens by itself.`,
+    );
+  }
+}
+
+/** The app offers other tools than the version it is of. */
+export class AppMismatch extends ComputerMcpSessionError {
+  constructor(name: string) {
+    super(
+      "failed",
+      `${name} is not the app this plugin installed. Remove the plugin and install it again to repair it.`,
+    );
+  }
+}
+
+/** Why a Mac app refused or stopped a call, in its own words. */
+export function appRefusal(answer: ServerToolResult) {
+  return PluginToolRefusalSchema.safeParse(answer).data?.structuredContent.error;
+}
+
+/**
+ * An app's session ended, or is about to, under a call that changed nothing: one not sent yet, one
+ * the app turned away because it is restarting, or a read. It may be sent once more.
+ */
+class AppSessionEnded extends Error {
+  readonly session: Session;
+  constructor(session: Session) {
+    super("The app's session ended.");
+    this.session = session;
+  }
+}
+
+/** A new version of the app is taking over on that Mac right now; the call was not sent. */
+export class AppUpdating extends OpensteerError {
+  constructor() {
+    super({
+      code: "conflict",
+      message: "This plugin is being updated. Try again shortly.",
+    });
+  }
+}
+
+const unconfirmed = () =>
+  new OperationOutcomeUnknown(
+    "The server did not confirm the tool call. Check its outcome before repeating it.",
+  );
+
+/** The caller stops waiting; the work goes on for whoever else waits for it. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  void work.catch(() => undefined);
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
 }
 
 /** The HTTP SDK speaks only to the declared endpoint, along the fenced plugin tunnel. */
 class HttpMcpTransport extends StreamableHTTPClientTransport {
-  handoffToolCall: ((send: () => Promise<void>) => Promise<void>) | undefined;
+  handoffToolCall: ToolCallHandoff | undefined;
   readonly #status: { sent: boolean; settled: boolean; deleted?: number };
   readonly #check: () => Promise<void>;
   #ending: Promise<boolean> | undefined;
@@ -811,7 +1134,7 @@ class HttpMcpTransport extends StreamableHTTPClientTransport {
       this.#status.settled = false;
       // The handoff checks a tool call in its own transaction before it leaves.
       if (message.method === "tools/call" && this.handoffToolCall)
-        return this.handoffToolCall(() => super.send(message, options));
+        return this.handoffToolCall(() => super.send(message, options), message.id);
     }
     await this.#check();
     return super.send(message, options);

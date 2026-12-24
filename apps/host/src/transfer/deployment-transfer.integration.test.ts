@@ -59,7 +59,10 @@ import {
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { PluginHosting } from "../plugins/plugin-hosting.js";
+import { PluginPublisher } from "../plugins/plugin-publisher.js";
 import { PluginService } from "../plugins/plugin-service.js";
+import { PluginUpdater } from "../plugins/plugin-updater.js";
+import { ServerPart } from "../plugins/parts/server-part.js";
 import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
@@ -1696,7 +1699,7 @@ it(
 );
 
 it(
-  "waits for the owner before starting the engine, hosted jobs and usage-limit recovery",
+  "waits for the owner before starting plugins, their updates and removals, hosted jobs and usage-limit recovery",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "restore-background-"));
     const clone = await cloneTestDatabase("host");
@@ -1710,16 +1713,28 @@ it(
         await original.close();
       }
       await prepareRestoredDeployment(config);
-      const engine = vi.spyOn(PluginService.prototype, "start");
-      const hosting = vi.spyOn(PluginHosting.prototype, "resume");
-      const recovery = vi.spyOn(UsageLimitRecoveryService.prototype, "start");
+      const starts = [
+        vi.spyOn(PluginService.prototype, "start"),
+        vi.spyOn(PluginHosting.prototype, "resume"),
+        vi.spyOn(PluginPublisher.prototype, "finishRemovals"),
+        vi.spyOn(ServerPart.prototype, "resume"),
+        vi.spyOn(UsageLimitRecoveryService.prototype, "start"),
+      ];
+      // Whatever a Host that may work does first, and what a computer that joins wakes.
+      const updates = [
+        vi.spyOn(PluginUpdater.prototype, "check").mockReturnValue(),
+        vi.spyOn(PluginUpdater.prototype, "wake").mockReturnValue(),
+      ];
       try {
-        const runtime = await createHostRuntime(config, { logger: false });
+        const runtime = await createHostRuntime(config, {
+          logger: false,
+          pluginCatalog: { defaults: [] },
+        });
         try {
           const headers = await claimPrivateMachineOwner(runtime, config);
           const restoreId = (await readMainComputer(runtime.store.database))?.restoreId;
           expect(restoreId).toBeTruthy();
-          for (const start of [engine, hosting, recovery]) expect(start).not.toHaveBeenCalled();
+          for (const start of [...starts, ...updates]) expect(start).not.toHaveBeenCalled();
           const response = await runtime.app.inject({
             method: "POST",
             url: "/v1/rpc/commands.dispatch",
@@ -1733,7 +1748,8 @@ it(
           expect(response.statusCode, response.body).toBe(200);
           await vi.waitFor(
             () => {
-              for (const start of [engine, hosting, recovery]) expect(start).toHaveBeenCalledOnce();
+              for (const start of starts) expect(start).toHaveBeenCalledOnce();
+              expect(updates[0]).toHaveBeenCalled();
             },
             { timeout: 10000 },
           );
@@ -1741,9 +1757,7 @@ it(
           await runtime.close();
         }
       } finally {
-        engine.mockRestore();
-        hosting.mockRestore();
-        recovery.mockRestore();
+        for (const spy of [...starts, ...updates]) spy.mockRestore();
       }
     } finally {
       await clone.drop();

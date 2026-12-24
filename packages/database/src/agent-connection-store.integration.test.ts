@@ -7,7 +7,7 @@ import { createDatabase } from "./connection.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { sql } from "kysely";
 import { createHash, randomUUID } from "node:crypto";
-import { createId, type AgentGrant } from "@opensteer/core";
+import { everythingAgentGrant, AgentGrantSchema, createId, type AgentGrant } from "@opensteer/core";
 import { admitAgentOperation, openAgentWork } from "./agent-work-store.js";
 import { connectionAttempts, requestExpiredCleanups } from "./connection-disconnect.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
@@ -18,18 +18,34 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 const day = 24 * 60 * 60_000;
 
 describeStore("connected agent authentication lifecycle", (it) => {
-  it("preserves hidden account choices on legacy edits and confirms an explicit reset", async ({
+  it("keeps no connection that does not say what it was given", async ({ storeFixture }) => {
+    const { userId } = await storeFixture.createRunFixture("connection-no-grant");
+    await expect(
+      sql`insert into agent_connections (id, user_id, label, client_name, access_mode, resource, expires_at)
+        values (${`mcn_${randomUUID()}`}, ${userId}, 'Agent', 'Agent', 'auto', 'opensteer:mcp/any', now())`.execute(
+        storeFixture.database,
+      ),
+    ).rejects.toThrow(/null value in column "grant"/u);
+  });
+
+  it("saves a grant as it is sent: a list left out means what a grant says by that", async ({
     storeFixture,
   }) => {
-    const { userId } = await storeFixture.createRunFixture("connection-accounts");
-    const connections = new AgentConnectionStore(storeFixture.database);
-    const plugin = {
-      kind: "plugin",
-      target: { kind: "installed", pluginId: "calendar" },
-      access: "read-write",
-    } as const;
-    const accounts = [{ accountId: "acc_private", access: "read-write" as const }];
-    const prior = { scope: "selected" as const, tasks: true, resources: [{ ...plugin, accounts }] };
+    const { userId } = await storeFixture.createRunFixture("connection-grant");
+    const { database } = storeFixture;
+    const mac = createId("device");
+    await seedDevice(database, { id: mac, ownerUserId: userId, name: "Mac" });
+    const connections = new AgentConnectionStore(database);
+    const calendar = { kind: "plugin", target: { kind: "installed", pluginId: "calendar" } };
+    const grant = (terms: object, files?: string[]): AgentGrant =>
+      AgentGrantSchema.parse({
+        scope: "selected",
+        tasks: true,
+        resources: [{ ...calendar, ...terms }],
+        ...(files ? { files } : {}),
+      });
+    const account = { accountId: "acc_private", access: "read", tools: ["list"] };
+    const limited = { access: "read", tools: ["list", "save"], accounts: [account] };
     const created = await connections.create({
       userId,
       label: "Calendar",
@@ -37,27 +53,32 @@ describeStore("connected agent authentication lifecycle", (it) => {
       accessMode: "full-access",
       resource: "http://localhost/mcp",
       expiresAt: new Date(Date.now() + 60_000),
-      grant: prior,
+      grant: grant(limited, [mac]),
     });
     await connections.connect(created.id, { accessHash: `hash-${created.id}` });
-    const update = (expectedRevision: number, grant: AgentGrant, resetPluginAccounts?: string[]) =>
-      connections.update(userId, {
+    let revision = 1;
+    const save = async (sent: AgentGrant) => {
+      const { connection, narrowed } = await connections.update(userId, {
         connectionId: created.id,
-        expectedRevision,
-        grant,
-        ...(resetPluginAccounts ? { resetPluginAccounts } : {}),
+        expectedRevision: revision,
+        grant: sent,
       });
-    const legacy = { ...prior, tasks: false, resources: [plugin] };
-    const edited = await update(1, legacy);
-    expect(edited.connection.grant).toEqual({ ...prior, tasks: false });
-    const read = { ...legacy, resources: [{ ...plugin, access: "read" as const }] };
-    const lowered = await update(edited.connection.grantRevision!, read, ["mail"]);
-    expect(lowered.connection.grant).toMatchObject({
-      resources: [{ accounts: [{ accountId: "acc_private", access: "read" }] }],
-    });
-
-    const reset = await update(lowered.connection.grantRevision!, read, ["calendar"]);
-    expect(reset.connection.grant).toEqual(read);
+      revision = connection.grantRevision!;
+      const [stored] = await connections.list(userId, { ids: [created.id] });
+      expect(stored!.grant).toEqual(sent);
+      return narrowed;
+    };
+    // The last computer's files taken away.
+    expect(await save(grant(limited))).toBe(true);
+    // Read-only with chosen tools, then wider with the same ones.
+    expect(await save(grant({ ...limited, access: "read-write", accounts: undefined }))).toBe(
+      false,
+    );
+    // All tools again.
+    expect(await save(grant({ access: "read-write" }))).toBe(false);
+    // Limited anew, and from there every account and every tool at once.
+    expect(await save(grant({ ...limited, access: "read-write" }))).toBe(true);
+    expect(await save(grant({ access: "read-write" }))).toBe(false);
   });
   it("cancels a blocked last-used update and returns its database checkout", async ({
     storeFixture,
@@ -76,6 +97,7 @@ describeStore("connected agent authentication lifecycle", (it) => {
       label: "Cancellation test",
       clientName: "Test",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "http://localhost/mcp",
       expiresAt: new Date(Date.now() + 60_000),
     });
@@ -140,6 +162,7 @@ describeStore("connected agent authentication lifecycle", (it) => {
       label: "Agent",
       clientName: "Agent",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "http://localhost/mcp",
       clientFingerprint: hash("client"),
     });
@@ -285,6 +308,7 @@ describeStore("connected agent authentication lifecycle", (it) => {
       label: "Other",
       clientName: "Other",
       accessMode: "approval-required",
+      grant: everythingAgentGrant,
       resource: "http://localhost/mcp",
     });
     await t.connections.connect(other.id, { accessHash: hash("other") });

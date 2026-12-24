@@ -62,12 +62,8 @@ describe("a phone screen as a selected grant reads it", () => {
       [
         {
           definitionId: "iphone-screen",
-          target: {
-            kind: "computer-app",
-            approvalId: "con_screen",
-            deviceId: "dev_phone",
-            app: { kind: "phone-screen", definitionId: "iphone-screen" },
-          },
+          thing: "screen",
+          app: null,
         },
       ],
       { lentRunner: lent },
@@ -91,7 +87,8 @@ describe('a device whose "Let agents use" is off, as a selected grant reads it',
   const held = [
     {
       definitionId: "apple-messages",
-      target: { kind: "plugin", target: { kind: "device-account" } },
+      thing: "calendar",
+      app: null,
     },
   ] as never;
   it("is named and said to be off, with no live facts and nothing a task could use", () => {

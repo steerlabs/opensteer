@@ -1,13 +1,12 @@
 // @vitest-environment happy-dom
-import { act } from "react";
-import { IphoneAppsProvider } from "../iphone-apps/context.js";
-import { IphoneAppsController } from "../iphone-apps/controller.js";
-import { createFakeIphoneApps } from "../iphone-apps/fake-bridge.js";
+import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { DeviceIdSchema } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import { HostClientRequestError, type HostClient } from "@opensteer/client/host";
+import type { InstalledPluginView } from "@opensteer/protocol";
+import { homeOff } from "./home-off.test-support.js";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 
 /*
@@ -19,25 +18,45 @@ import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settin
  *   it with, or a setup that asks for nothing has no "Done";
  * - a saved account outlives every plugin that used it with nowhere to remove it;
  * - a live workflow run that isn't among the first rows has no Stop;
- * - an app built into Opensteer, such as iMessage, can't be found in the
- *   catalog, which says nothing matches;
- * - the Host lists plugins by name, so one that needs the person sits wherever
- *   its name falls unless the screen itself puts it first.
+ * - a plugin says it is installed but not whether it works, or what it needs is said with no way
+ *   to do it, or with a button for something only its Mac can do;
+ * - a rule changed for one computer or account changes another's.
  */
 
 const state = vi.hoisted(() => ({
   host: null as HostClient | null,
   pages: [] as NativeSettingsPageProps[],
+  /** The gate stands in the page's place. */
+  gate: false,
   navigate: vi.fn(),
+  setOptions: vi.fn(),
+  /** The words of the last question asked, which is always answered yes. */
+  confirmed: null as object | null,
+  header: null as { right: { label: string; onPress: () => void } } | null,
+}));
+// One object, as the real one is while its screen stands.
+const navigation = vi.hoisted(() => ({
+  navigate: (...to: unknown[]) => state.navigate(...to),
+  setOptions: (options: object) => state.setOptions(options),
+  goBack: () => undefined,
+}));
+vi.mock("../navigation-header.js", () => ({
+  headerActions: (actions: { right: { label: string; onPress: () => void } }) => {
+    state.header = actions;
+    return {};
+  },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() }, Platform: { OS: "ios" } }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: state.navigate, setOptions: vi.fn(), goBack: () => undefined }),
+  useNavigation: () => navigation,
 }));
 vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => state.host,
-  DeploymentGate: () => null,
+  DeploymentGate: () => {
+    state.gate = true;
+    return null;
+  },
 }));
 const mobile = vi.hoisted(() => ({
   // One object, as the real context gives: a new one each render re-runs every read.
@@ -49,6 +68,10 @@ vi.mock("../client/mobile-client.js", () => ({
     error instanceof Error ? error.message : fallback,
 }));
 vi.mock("./confirm.js", () => ({
+  confirm: ({ onConfirm, ...words }: { readonly onConfirm: () => void }) => {
+    state.confirmed = words;
+    onConfirm();
+  },
   confirmDestructive: (input: { readonly onConfirm: () => void }) => input.onConfirm(),
 }));
 vi.mock("../thread/app-frame.js", () => ({ AppFrame: () => null }));
@@ -59,11 +82,12 @@ vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     state.pages.push(props);
+    // The sheet went, as the native one says once it is away.
+    useEffect(() => props.sheet?.onGone?.(), [props.sheet?.onGone]);
     return null;
   },
 }));
 const { PluginDetailScreen } = await import("./plugin-detail.js");
-const { DeviceDataToolsScreen } = await import("./device-data-tools.js");
 const { PluginAccountsScreen } = await import("./plugin-accounts.js");
 const { PluginCatalogScreen, PluginsScreen } = await import("./plugins.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -74,12 +98,14 @@ afterEach(() => {
   act(() => root?.unmount());
   client?.dispose();
   state.pages = [];
+  state.gate = false;
   state.host = null;
   state.navigate.mockClear();
+  state.setOptions.mockClear();
 });
 
-async function host(accessRulesAvailable = false) {
-  client = new MockHostClient({ latencyMs: 0, accessRulesAvailable });
+async function host() {
+  client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   // The mock engine takes a moment to start on its first read, as the real one does.
   await client.rpc["plugins.accounts.list"]({});
@@ -135,20 +161,112 @@ async function webhookStep(pluginId: string, webhookId: string) {
   if (!setup.ok) throw new Error("setup read failed");
   return setup.data.step;
 }
+/** `plugins.get` for one plugin, as `change` makes it. */
+async function patched(
+  pluginId: string,
+  change: (data: InstalledPluginView) => InstalledPluginView,
+) {
+  const client = await host();
+  const get = client.rpc["plugins.get"];
+  Object.defineProperty(client.rpc, "plugins.get", {
+    configurable: true,
+    value: async (input: Parameters<typeof get>[0]) => {
+      const read = await get(input);
+      return read.ok && input.pluginId === pluginId ? { ...read, data: change(read.data) } : read;
+    },
+  });
+  return client;
+}
+const studioMac = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
+const macBookPro = DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333");
 const detail = (pluginId: string) => (
   <PluginDetailScreen route={{ params: { deploymentId: "dep_fixture", pluginId } } as never} />
 );
 
-it("says on a plugin's page which Mac keeps it off in macOS, and where to turn it on", async () => {
-  const client = await host(true);
-  const [studio, air] = (await client.getAccess()).devices;
-  const machine = client.getSnapshot().machines.find(({ id }) => id === air!.deviceId)!;
-  Object.assign(machine, { facts: { permissions: { calendars: "denied" } } });
-  await render(detail("apple-calendar"));
-  await until(() => has(undefined, air!.name), "the plugin's devices loaded");
-  const source = (label: string) => row(page(), (candidate) => candidate.label === label);
-  expect(source(air!.name)).toMatchObject({ detail: `Off · Turn it on from ${air!.name}.` });
-  expect(source(studio!.name)).toMatchObject({ detail: "Ask first · All tools" });
+it("says why with the gate when a plugin was never read and its Home can't be reached", async () => {
+  const client = await host();
+  Object.defineProperty(client.rpc, "plugins.get", { value: () => new Promise(() => undefined) });
+  vi.spyOn(client.connection, "getSnapshot").mockReturnValue({
+    ...client.connection.getSnapshot(),
+    phase: "connecting",
+    showInterruption: true,
+  });
+  await render(detail("plg_linear"));
+  await until(() => state.gate, "the gate stood");
+  expect(state.pages).toEqual([]);
+});
+
+it.each([
+  { page: "plugin", element: () => detail("plg_linear"), section: "about" },
+  {
+    page: "list of plugins",
+    element: () => <PluginsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
+    section: "installed",
+  },
+  {
+    page: "list of accounts",
+    element: () => (
+      <PluginAccountsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />
+    ),
+    section: "own-apps",
+  },
+  {
+    page: "catalog",
+    element: () => (
+      <PluginCatalogScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />
+    ),
+    section: "catalog",
+  },
+])(
+  "says why while its Home is off, not that the $page couldn't load, and loads once it is back",
+  async ({ element, section }) => {
+    const { back } = homeOff(
+      await host(),
+      "plugins.get",
+      "plugins.installed.list",
+      "plugins.accounts.list",
+      "plugins.catalog.list",
+    );
+    await render(element());
+    await until(() => state.gate, "the gate stood");
+    expect(state.pages).toEqual([]);
+    await act(back);
+    await until(
+      () =>
+        page().sections.some(
+          ({ key, rows }) =>
+            key === section && rows.some(({ kind }) => kind === "button" || kind === "status"),
+        ),
+      "it loaded by itself",
+    );
+  },
+);
+
+it("has the stack's bar, with its title and Back, while the gate stands for the catalog", async () => {
+  const { back } = homeOff(await host(), "plugins.catalog.list");
+  await render(
+    <PluginCatalogScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
+  );
+  await until(() => state.gate, "the gate stood");
+  expect(state.setOptions).toHaveBeenLastCalledWith({ headerShown: true });
+  await act(back);
+  // The page's own bar is back, and never two.
+  await until(() => state.pages.length > 0, "the page was drawn");
+  expect(state.setOptions).toHaveBeenLastCalledWith({ headerShown: false });
+});
+
+it("keeps the catalog and its search field once it was listed, though its Home is off", async () => {
+  const client = await host();
+  await render(
+    <PluginCatalogScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
+  );
+  const catalog = () => page().sections.find(({ key }) => key === "catalog");
+  await until(() => catalog()?.rows.some(({ kind }) => kind === "button") === true, "it listed");
+  await act(async () => void homeOff(client, "plugins.catalog.list"));
+  await act(async () => page().search!.onChange("zzz"));
+  await until(() => catalog()?.title === "Matching “zzz”", "the search was taken");
+  expect(state.gate).toBe(false);
+  expect(page().search?.value).toBe("zzz");
 });
 
 it("finishes a manual webhook setup with the secret and field the service gave", async () => {
@@ -192,69 +310,6 @@ it("finishes a manual webhook setup that asks for nothing with Done", async () =
   expect(await webhookStep("plg_stripe", "whk_stripe_payments")).toBe("done");
 });
 
-it("disables every account access control until a pending edit is saved", async () => {
-  const client = await host();
-  const plugin = client.enginePlugins.find("plg_linear")!;
-  plugin.requirements = plugin.requirements.map((r) => ({
-    ...r,
-    scope: "user",
-    cardinality: "many",
-  }));
-  plugin.links.push({ requirement: "linear", account: "acc_linear_home" });
-  plugin.accountAccess = [{ accountId: "acc_linear_work", access: "read" }];
-  await render(detail("plg_linear"));
-  const access = () => page().sections.find((s) => s.key === "access")!.rows;
-  await until(
-    () => has(undefined, "Allow all current and future accounts"),
-    "loaded account selection",
-  );
-  const work = access().find((r) => r.key === "access-acc_linear_work");
-  if (work?.kind !== "chips") throw new Error("Account picker missing");
-  const gate = Promise.withResolvers<void>();
-  const dispatch = client.dispatch.bind(client);
-  vi.spyOn(client, "dispatch").mockImplementationOnce(async (...args) => {
-    await gate.promise;
-    return dispatch(...args);
-  });
-  try {
-    await act(async () => work.onChange("read-write"));
-    expect(client.dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "plugins.access.set",
-        expectedAccountAccess: [{ accountId: "acc_linear_work", access: "read" }],
-      }),
-    );
-    expect(access().map((r) => r.key)).toEqual(
-      expect.arrayContaining([
-        "access",
-        "access-acc_linear_work",
-        "access-acc_linear_home",
-        "all-accounts",
-      ]),
-    );
-    for (const control of access()) expect(control).toMatchObject({ disabled: true });
-  } finally {
-    gate.resolve();
-  }
-  await until(
-    () => access().every((r) => !("disabled" in r && r.disabled)),
-    "account controls enabled",
-  );
-  expect(plugin.accountAccess).toEqual([{ accountId: "acc_linear_work", access: "read-write" }]);
-});
-
-it("keeps the legacy account actions on an older Home", async () => {
-  const client = await host();
-  vi.spyOn(client, "pluginAccountAccessAvailable").mockReturnValue(false);
-  await render(
-    <PluginAccountsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
-  );
-  await until(() => has(undefined, "Live account"), "accounts loaded");
-  const account = row(page(), (candidate) => candidate.label === "Live account");
-  if (account?.kind !== "button") throw new Error("Account missing");
-  expect(account.actions?.map((action) => action.label)).toEqual(["Remove"]);
-});
-
 it("edits the name and description of a linked account on mobile", async () => {
   const client = await host();
   await render(
@@ -291,10 +346,8 @@ it("removes a saved account after every plugin is gone, from Plugins", async () 
   expect(row(page(), (candidate) => candidate.label === "Live account")).toMatchObject({
     detail: "Stripe · Not used by any plugin",
   });
-  const account = row(page(), (candidate) => candidate.label === "Live account");
-  if (account?.kind !== "button") throw new Error("Account control missing");
-  expect(account.actions?.map((action) => action.label)).toEqual(["Edit", "Remove"]);
-  await act(async () => account.actions!.find((action) => action.label === "Remove")!.onPress());
+  await press(undefined, "Live account");
+  await press("Edit account", "Remove");
   await until(() => !has(undefined, "Live account"), "the account left the list");
   const accounts = await client.rpc["plugins.accounts.list"]({});
   if (!accounts.ok) throw new Error("accounts read failed");
@@ -356,19 +409,112 @@ it("offers Try again under a catalog that could not be read, and reloads it", as
   }
 });
 
-it("keeps device data tools out of the plugin catalog", async () => {
+it("lists each plugin once, with whether it works or the first thing it needs", async () => {
+  const client = await host();
+  const read = await client.rpc["plugins.installed.list"]({});
+  if (!read.ok || !read.data.plugins) throw new Error("installed read failed");
+  await render(<PluginsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />);
+  await until(() => has(undefined, "Messages"), "the installed list loaded");
+  const installed = page().sections.find(({ key }) => key === "installed")!;
+  expect(installed.rows.slice(0, read.data.plugins.length).map(({ label }) => label)).toEqual(
+    read.data.plugins.map(({ name }) => name),
+  );
+  const said = (label: string) => {
+    const found = row(page(), (candidate) => candidate.label === label);
+    return found?.kind === "button" ? found : null;
+  };
+  expect(said("Notes search")?.detail).toMatch(/^Working · /u);
+  expect(said("Weather notes")?.detail).toMatch(/^Off · /u);
+  const { accounts } = read.data.plugins.find(({ name }) => name === "GitHub")!;
+  if (accounts.some(({ readiness }) => readiness === "required-but-missing"))
+    expect(said("GitHub")).toMatchObject({
+      detail: expect.stringMatching(/^Connect an account · /u),
+      tone: "attention",
+    });
+  await press(undefined, "Messages");
+  expect(state.navigate).toHaveBeenCalledWith("PluginDetail", {
+    deploymentId: "dep_fixture",
+    pluginId: "plg_apple_messages",
+  });
+});
+
+it("says once that each Mac plugin is its own app now, and where to turn it on", async () => {
   await host();
+  await render(<PluginsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />);
+  const note = () => page().sections.find(({ key }) => key === "mac-apps");
+  await until(() => note() !== undefined, "the note showed");
+  expect(note()!.rows[0]!.label).toBe(
+    "Calendar is a small app of its own, so macOS asks for it. On Alex's MacBook Pro, open Opensteer, go to Settings › Plugins and press Turn on.",
+  );
+  await press(undefined, "Dismiss");
+  expect(note()).toBeUndefined();
+});
+
+it("lists only the plugins on one computer, from its page", async () => {
+  await host();
+  await render(
+    <PluginsScreen
+      route={{ params: { deploymentId: "dep_fixture", deviceId: macBookPro } } as never}
+    />,
+  );
+  await until(() => has(undefined, "Calendar"), "the computer's plugins loaded");
+  expect(
+    page()
+      .sections.find(({ key }) => key === "installed")!
+      .rows.map((r) => r.label),
+  ).toEqual(["Calendar", "Messages"]);
+  // Adding one is in the bar, never under a long list.
+  expect(state.header?.right.label).toBe("Add a plugin");
+  state.header!.right.onPress();
+  expect(state.navigate).toHaveBeenLastCalledWith("PluginCatalog", { deploymentId: "dep_fixture" });
+  expect(has(undefined, "Connected accounts")).toBe(false);
+});
+
+it("says what a catalog plugin needs before installing it, on the Mac chosen for it", async () => {
+  const client = await host();
   await render(
     <PluginCatalogScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
   );
   await until(() => !!page().search, "the catalog loaded");
   expect(page().search).toMatchObject({ returnsTo: "Plugins", title: "Catalog" });
-  await act(async () => page().search!.onChange("imessage"));
-  await until(
-    () => rows(page()).some(({ label }) => label === "Nothing in the catalog matches “imessage”."),
-    "the plugin search settled",
+  await act(async () => page().search!.onChange("reminders"));
+  await until(() => has(undefined, "Reminders"), "the search settled");
+  expect(row(page(), (r) => r.label === "Reminders")).toMatchObject({
+    detail: expect.stringMatching(/^Needs a Mac · /u),
+  });
+  // One already installed opens, and is never installed twice.
+  await act(async () => page().search!.onChange("messages"));
+  await until(() => has(undefined, "Messages"), "the search settled");
+  expect(row(page(), (r) => r.label === "Messages")).toMatchObject({
+    detail: expect.stringMatching(/^Installed · /u),
+  });
+  await press(undefined, "Messages");
+  expect(state.navigate).toHaveBeenCalledWith(
+    "PluginDetail",
+    expect.objectContaining({ pluginId: "plg_apple_messages" }),
   );
-  expect(rows(page()).some(({ label }) => label === "Apple Messages")).toBe(false);
+  await act(async () => page().search!.onChange("reminders"));
+  await until(() => has(undefined, "Reminders"), "the search settled");
+  const dispatch = vi.spyOn(client, "dispatch");
+  await press(undefined, "Reminders");
+  const sheet = "Install Reminders?";
+  expect(
+    rows(page(sheet)).some(({ label }) => label.startsWith("Needs your OK in macOS for")),
+  ).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+  await press(sheet, "Alex's MacBook Pro");
+  await press(sheet, "Install");
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "plugins.install",
+      source: { kind: "catalog", catalogId: "apple-reminders" },
+      deviceId: macBookPro,
+    }),
+  );
+  await until(
+    () => state.navigate.mock.calls.some(([name], index) => index > 0 && name === "PluginDetail"),
+    "the installed plugin opened",
+  );
 });
 
 /** Plugin detail as a Home shows it with no cloud copy yet, and `share` as it says. */
@@ -389,7 +535,6 @@ async function privateApp(share: {
           ...read,
           data: {
             ...read.data,
-            plugin: { ...read.data.plugin, version: 3 },
             hosted: null,
             share: { ...share, entries: [] },
           },
@@ -534,179 +679,218 @@ it("manages one plugin's name, sharing, cloud copy and versions, and offers no a
   expect(logs).toHaveBeenCalledWith({ pluginId: "plg_linear" });
 });
 
-it("puts the plugins that need the person first, whatever order the Host lists them in", async () => {
-  const client = await host();
-  const read = await client.rpc["plugins.installed.list"]({});
-  if (!read.ok || !read.data.plugins) throw new Error("installed read failed");
-  const listed = read.data.plugins;
-  const needs = listed.filter(({ status }) => status !== "ready").map(({ name }) => name);
-  const ready = listed.filter(({ status }) => status === "ready").map(({ name }) => name);
-  // The Host's order is by name: a ready plugin comes before one that needs the person.
-  expect(needs.length).toBeGreaterThan(0);
-  expect(listed.findIndex(({ status }) => status === "ready")).toBeLessThan(
-    listed.findLastIndex(({ status }) => status !== "ready"),
+it("says what macOS keeps off, and that only that Mac can turn it on", async () => {
+  await patched("plg_apple_messages", (data) => ({
+    ...data,
+    plugin: {
+      ...data.plugin,
+      server: {
+        ...data.plugin.server!,
+        installations: data.plugin.server!.installations.map((place) => ({
+          ...place,
+          permissions: place.permissions.map((entry) => ({
+            ...entry,
+            state: place.deviceId === macBookPro ? ("denied" as const) : ("granted" as const),
+          })),
+        })),
+      },
+    },
+  }));
+  await render(detail("plg_apple_messages"));
+  await until(() => has(undefined, "What agents can do") || rows(page()).length > 3, "loaded");
+  const needs = page().sections.find(({ key }) => key === "needs")!;
+  expect(needs.rows).toHaveLength(1);
+  expect(needs.rows[0]).toMatchObject({
+    kind: "status",
+    tone: "attention",
+    label: "Off in macOS on Alex's MacBook Pro",
+    detail:
+      "On Alex's MacBook Pro, open Opensteer, go to Settings › Plugins › Messages and press Turn on.",
+  });
+  expect(row(page(), (r) => r.key === "state")).toMatchObject({ label: "Working on Mac mini" });
+});
+
+it("gives each need the one button that does it", async () => {
+  const client = await patched("plg_linear", (data) => ({
+    ...data,
+    requirements: data.requirements.map((requirement) => ({
+      ...requirement,
+      readiness: "required-but-missing" as const,
+    })),
+    plugin: {
+      ...data.plugin,
+      update: "available",
+      accounts: [
+        {
+          requirement: "linear",
+          scope: "user",
+          providerName: "Linear",
+          readiness: "required-but-missing",
+        },
+      ],
+    },
+  }));
+  const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({
+    type: "plugins.update",
+  } as never);
+  await render(detail("plg_linear"));
+  await until(() => has(undefined, "Connect your Linear account"), "its needs loaded");
+  expect(row(page(), (r) => r.key === "state")).toMatchObject({ label: "Not set up" });
+  await press(undefined, "Connect");
+  expect(state.navigate).toHaveBeenCalledWith("PluginConnect", {
+    deploymentId: "dep_fixture",
+    pluginId: "plg_linear",
+    requirement: "linear",
+    scope: "user",
+  });
+  state.navigate.mockClear();
+  await press(undefined, "Update");
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "plugins.update", pluginId: "plg_linear" }),
   );
-  await render(<PluginsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />);
-  await until(() => has(undefined, needs[0]!), "the installed list loaded");
-  const groups = page()
-    .sections.filter(({ key }) => key === "attention" || key === "installed")
-    .map((section) => ({ title: section.title, names: section.rows.map(({ label }) => label) }));
-  expect(groups).toEqual([
-    { title: "Needs attention", names: needs },
-    { title: "Installed", names: ready },
+  // It asks for its account again, so the sign-in opens by itself.
+  await vi.waitFor(() =>
+    expect(state.navigate).toHaveBeenCalledExactlyOnceWith("PluginConnect", {
+      deploymentId: "dep_fixture",
+      pluginId: "plg_linear",
+      requirement: "linear",
+      scope: expect.any(String),
+    }),
+  );
+});
+
+it("says what the chosen version waits for, and lets the one in use be kept instead", async () => {
+  const client = await patched("plg_apple_messages", (data) => {
+    const [version] = data.versions;
+    const server = data.plugin.server!;
+    return {
+      ...data,
+      plugin: {
+        ...data.plugin,
+        chosenVersion: 3,
+        version: 2,
+        server: {
+          ...server,
+          installations: server.installations.slice(0, 1).map((place) => ({
+            ...place,
+            state: "running" as const,
+            version: 2,
+            refusal: { version: 3, reason: "Messages did not open on this Mac." },
+          })),
+        },
+      },
+      versionCount: 3,
+      versions: [3, 2, 1].map((number) => ({
+        ...version!,
+        id: `ver_${number}`,
+        version: number,
+        active: number === 2,
+      })),
+    };
+  });
+  const dispatch = vi.spyOn(client, "dispatch").mockResolvedValue({
+    type: "plugins.version.activate",
+  } as never);
+  await render(detail("plg_apple_messages"));
+  const versions = () => page().sections.find(({ key }) => key === "versions")?.rows ?? [];
+  await until(() => versions().length > 2, "its versions loaded");
+  const [chosen, used, older] = versions();
+  expect(chosen).toMatchObject({
+    kind: "button",
+    detail: expect.stringMatching(/^Couldn’t be installed on .+ · Try again · /u),
+  });
+  expect(used).toMatchObject({ kind: "button", detail: expect.stringMatching(/^In use · /u) });
+  expect(older).toMatchObject({ kind: "button" });
+  await act(async () => (used as { onPress: () => void }).onPress());
+  expect(state.confirmed).toEqual({
+    title: "Keep this version?",
+    message: "Messages stays on version 2.",
+    confirm: "Keep this version",
+  });
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "plugins.version.activate", version: 2 }),
+  );
+  // One press tries the refused one there again, with nothing to confirm.
+  state.confirmed = null;
+  await act(async () => (versions()[0] as { onPress: () => void }).onPress());
+  expect(state.confirmed).toBeNull();
+  expect(dispatch).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "plugins.version.activate", version: 3 }),
+  );
+});
+
+it("changes what agents may do with one account and leaves the other as it is", async () => {
+  const client = await host();
+  await render(detail("plg_gmail"));
+  await until(() => has(undefined, "alex@work.example"), "its accounts loaded");
+  const rules = () => page().sections.find(({ key }) => key === "rules")!.rows;
+  const account = () => rules().find(({ label }) => label === "alex@work.example");
+  expect(account()).toMatchObject({ detail: "Ask first, read-only", expanded: false });
+  await act(async () => (account() as { onPress: () => void }).onPress());
+  await act(async () =>
+    (rules().find(({ label }) => label === "Specific tools") as { onPress: () => void }).onPress(),
+  );
+  await until(() => rules().some((r) => r.kind === "choice" && r.multiple === true), "its tools");
+  const refuse = () =>
+    rules().find((r) => r.kind === "choice" && r.label === "Don’t allow") as {
+      disabled: boolean;
+      onPress: () => void;
+    };
+  await until(() => refuse().disabled === false, "the tools were saved");
+  await act(async () => refuse().onPress());
+  await until(
+    () => (account() as { detail?: string }).detail === "Don’t allow",
+    "the refusal was saved",
+  );
+  // Refused, it has no tools to choose.
+  expect(rules().some((r) => r.kind === "choice" && r.multiple === true)).toBe(false);
+  const { sources } = (await client.getAccess()).plugins.find((p) => p.pluginId === "plg_gmail")!;
+  expect(sources.map((source) => [source.name, source.decision, source.tools.kind])).toEqual([
+    ["alex@example.com", "allow", "all"],
+    ["alex@work.example", "refuse", "selected"],
   ]);
 });
 
-it("opens built-in and installed plugins together and keeps account management", async () => {
-  await host(true);
-  await render(<PluginsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />);
-  await until(() => has(undefined, "Calendar") && has(undefined, "Gmail"), "access list");
-  await press(undefined, "Calendar");
-  expect(state.navigate).toHaveBeenCalledWith(
-    "PluginDetail",
-    expect.objectContaining({ pluginId: "apple-calendar" }),
-  );
-});
-it.each([
-  ["apple-calendar", "Studio Mac", "Find events"],
-  ["plg_gmail", "tim@work.example", "Read mail"],
-])("edits tools for just one source of %s", async (id, source, tool) => {
-  const home = await host(true);
-  await render(detail(id));
-  const item = (label: string) => row(page(), (r) => r.label === label);
-  await until(() => has(undefined, source), "source");
-  expect(item("Agent access")).toBeUndefined();
-  if (!(item(source) as { expanded: boolean }).expanded) await press(undefined, source);
-  await press(undefined, "Specific tools");
-  await until(() => has(undefined, tool), "tools");
-  const checked = () => {
-    const r = item(tool);
-    return r?.kind === "choice" && !r.disabled ? r.selected : null;
-  };
-  await until(() => checked() !== null, "selection ready");
-  const before = checked();
-  await press(undefined, tool);
-  await until(() => checked() === !before, "saved selection");
-  const plugin = (await home.getAccess()).plugins.find((p) => p.pluginId === id)!;
-  expect(plugin.sources.filter((s) => s.tools.kind === "selected")).toHaveLength(1);
-  await press(undefined, "Don’t allow");
-  await until(() => !has(undefined, tool), "refused");
-  await until(() => has(undefined, "Codex"), "who can use it");
-  await press(undefined, "Codex");
-  expect(state.navigate).toHaveBeenCalledWith(
-    "ConnectedAgent",
-    expect.objectContaining({ pluginId: id }),
-  );
-});
-
-it("resolves an older device plugin link to the corresponding source", async () => {
-  const home = await host(true);
-  const calendar = (await home.getAccess()).plugins.find((p) => p.pluginId === "apple-calendar")!;
-  const source = calendar.sources[1]!;
-  if (source.grantTarget?.kind !== "device-account") throw new Error("missing device account");
-  const id = "app_device_" + source.grantTarget.integrationConnectionId;
-  await render(
-    <DeviceDataToolsScreen route={{ params: { deploymentId: "dep_fixture", id } } as never} />,
-  );
-  await until(() => has(undefined, "Specific tools"), "resolved access controls");
-  expect(row(page(), (r) => r.label === source.name)).toMatchObject({ expanded: true });
-  expect(has(undefined, "Agents may use")).toBe(false);
-});
-
-it("offers iOS permission and limited pickers only on this phone’s own source", async () => {
-  const home = await host(true);
-  const phone = (await home.getAccess()).devices[2]!;
-  const { bridge, device } = createFakeIphoneApps({ runnerId: phone.deviceId });
-  device.enrolledTo({ deploymentId: "dep_fixture", name: phone.name });
-  device.answerPermissionWith("apple-contacts", "limited");
-  const controller = new IphoneAppsController({
-    bridge,
-    shownApprovals: { read: async () => [], write: async () => undefined },
-  });
-  await controller.load();
-  const ask = vi.spyOn(controller, "requestPermission");
-  const choose = vi.spyOn(controller, "chooseContacts");
-  try {
-    await render(
-      <IphoneAppsProvider controller={controller}>{detail("apple-contacts")}</IphoneAppsProvider>,
+it("limits a plugin's tools on every computer, and says so on each", async () => {
+  const client = await host();
+  await render(detail("plg_apple_messages"));
+  await until(() => has(undefined, "Every computer"), "the rules loaded");
+  const rules = () => page().sections.find(({ key }) => key === "rules")!.rows;
+  const labels = () => rules().map(({ label }) => label);
+  // A computer is named elsewhere on the page too, so each is pressed among the rules.
+  const choose = (label: string) =>
+    act(async () =>
+      (rules().find((row) => row.label === label) as { onPress: () => void }).onPress(),
     );
-    await until(() => has(undefined, phone.name), "phone source");
-    expect(has(undefined, "Allow on this iPhone")).toBe(false);
-    await press(undefined, phone.name);
-    expect(ask).not.toHaveBeenCalled();
-    await press(undefined, "Allow on this iPhone");
-    await until(() => has(undefined, "Choose contacts"), "limited access");
-    await press(undefined, "Choose contacts");
-    expect(choose).toHaveBeenCalledOnce();
-    await press(undefined, "Don’t allow");
-    await until(() => !has(undefined, "Choose contacts"), "disabled access");
-    expect(ask).toHaveBeenCalledOnce();
-  } finally {
-    controller.dispose();
-  }
+  await choose("Every computer");
+  await choose("Read-only tools");
+  const messages = async () =>
+    (await client.getAccess()).plugins.find((p) => p.pluginId === "plg_apple_messages")!;
+  await vi.waitFor(async () => expect((await messages()).limit).toEqual({ kind: "readOnly" }));
+  await choose("Mac mini");
+  await until(
+    () => labels().includes("Every computer is limited to read-only tools."),
+    "it said what limits it",
+  );
+  expect(labels()).not.toContain("All tools");
+  await choose("Change it for every computer");
+  expect(labels()).toContain("All tools");
 });
 
-it("shows a built-in update need as plain text without OS permission buttons on mobile", async () => {
-  const home = await host(true);
-  const phone = (await home.getAccess()).devices[2]!;
-  const get = home.getAccess.bind(home);
-  vi.spyOn(home, "getAccess").mockImplementation(async (signal) => {
-    const view = await get(signal);
-    return {
-      ...view,
-      plugins: view.plugins.map((plugin) =>
-        plugin.pluginId !== "apple-contacts"
-          ? plugin
-          : {
-              ...plugin,
-              tools: [],
-              sources: plugin.sources.map((source) =>
-                source.source.kind === "device" && source.source.deviceId === phone.deviceId
-                  ? {
-                      ...source,
-                      needs: {
-                        kind: "update" as const,
-                        title: "Update Opensteer on this iPhone",
-                        detail: null,
-                      },
-                    }
-                  : source,
-              ),
-            },
-      ),
-    };
-  });
-  const { bridge, device } = createFakeIphoneApps({ runnerId: phone.deviceId });
-  device.enrolledTo({ deploymentId: "dep_fixture", name: phone.name });
-  const controller = new IphoneAppsController({
-    bridge,
-    shownApprovals: { read: async () => [], write: async () => undefined },
-  });
-  await controller.load();
-  try {
-    await render(
-      <IphoneAppsProvider controller={controller}>{detail("apple-contacts")}</IphoneAppsProvider>,
-    );
-    await until(() => has(undefined, phone.name), "phone source");
-    await press(undefined, phone.name);
-    await until(() => has(undefined, "Update Opensteer on this iPhone"), "update need shown");
-    expect(row(page(), (r) => r.label === "Update Opensteer on this iPhone")).toMatchObject({
-      kind: "status",
-      tone: "attention",
-    });
-    expect(has(undefined, "Set up")).toBe(false);
-    expect(has(undefined, "Allow on this iPhone")).toBe(false);
-  } finally {
-    controller.dispose();
-  }
+it("removes a plugin, saying what the person would miss", async () => {
+  const client = await host();
+  const dispatch = vi.spyOn(client, "dispatch");
+  await render(detail("plg_apple_messages"));
+  await until(() => has(undefined, "Remove Messages"), "the plugin loaded");
+  await press(undefined, "Remove Messages");
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "plugins.remove", pluginId: "plg_apple_messages" }),
+  );
 });
 
-const studioMac = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
-const macBookPro = DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333");
-
-it("manages server installations per computer on mobile: add, start/stop, secrets, remove, and refusal", async () => {
+it("manages the computers a plugin runs on: add, stop, secrets, remove and refusal", async () => {
   const home = await host();
-  // Set the secret on Mac mini first so we can confirm the second computer's sheet lists its own unset state.
+  // Its secret on Mac mini is set, so the second computer's sheet has to say its own is not.
   await home.dispatch({
     type: "plugins.server.secrets.set",
     pluginId: "plg_notes_search",
@@ -715,18 +899,14 @@ it("manages server installations per computer on mobile: add, start/stop, secret
     idempotencyKey: "seed-studio-secret",
   });
   const dispatch = vi.spyOn(home, "dispatch");
-  const secretsList = vi.fn(home.rpc["plugins.server.secrets.list"]);
-  Object.defineProperty(home.rpc, "plugins.server.secrets.list", {
-    configurable: true,
-    value: secretsList,
-  });
+  const add = "Add to another computer";
   await render(detail("plg_notes_search"));
-  await until(() => has(undefined, "Add to another computer"), "server section loaded");
-
-  // Add to Alex's MacBook Pro via the picker sheet.
-  await press(undefined, "Add to another computer");
-  await until(() => has("Add to a computer", "Alex's MacBook Pro"), "computer picker opened");
-  await press("Add to a computer", "Alex's MacBook Pro");
+  await until(() => has(undefined, add), "its computers loaded");
+  // One computer needs no naming on its buttons.
+  expect(has(undefined, "Stop")).toBe(true);
+  await press(undefined, add);
+  await until(() => has(add, "Alex's MacBook Pro"), "the computers to choose from opened");
+  await press(add, "Alex's MacBook Pro");
   expect(dispatch).toHaveBeenCalledWith(
     expect.objectContaining({
       type: "plugins.server.install",
@@ -734,16 +914,8 @@ it("manages server installations per computer on mobile: add, start/stop, secret
       deviceId: macBookPro,
     }),
   );
-
-  // Two server sections now exist, one per computer, each with its own Stop and Change secrets.
-  await until(
-    () => page().sections.some((section) => section.key === `server:${macBookPro}`),
-    "second computer section appeared",
-  );
-  const second = () => page().sections.find((section) => section.key === `server:${macBookPro}`)!;
-  const secondStop = second().rows.find((candidate) => candidate.label === "Stop");
-  if (secondStop?.kind !== "button") throw new Error("Missing Stop on second computer");
-  await act(async () => secondStop.onPress());
+  await until(() => has(undefined, "Stop on Alex's MacBook Pro"), "the second computer appeared");
+  await press(undefined, "Stop on Alex's MacBook Pro");
   expect(dispatch).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: "plugins.server.stop",
@@ -751,100 +923,52 @@ it("manages server installations per computer on mobile: add, start/stop, secret
       deviceId: macBookPro,
     }),
   );
-
-  // Change secrets for the second computer passes its deviceId on both list and set, and shows its own unset state.
-  const secondSecrets = second().rows.find((candidate) => candidate.label === "Change secrets");
-  if (secondSecrets?.kind !== "button")
-    throw new Error("Missing Change secrets on second computer");
-  await act(async () => secondSecrets.onPress());
-  const secretSheet = "Notes search’s secrets · Alex's MacBook Pro";
-  await until(() => has(secretSheet, "Save"), "per-computer secrets sheet opened");
-  expect(secretsList).toHaveBeenCalledWith({
-    pluginId: "plg_notes_search",
-    deviceId: macBookPro,
-  });
-  expect(has(secretSheet, "Notes API token · not set")).toBe(true);
-  await enter(secretSheet, "Notes API token · not set", "sk-mobile-macbook");
-  await press(secretSheet, "Save");
+  await until(
+    () =>
+      (
+        row(page(), (r) => r.label === "Edit secrets on Alex's MacBook Pro") as {
+          disabled?: boolean;
+        }
+      )?.disabled === false,
+    "stopped",
+  );
+  await press(undefined, "Edit secrets on Alex's MacBook Pro");
+  const secrets = "Secrets on Alex's MacBook Pro";
+  await until(() => has(secrets, "Save"), "its secrets opened");
+  expect(has(secrets, "Notes API token · not set")).toBe(true);
+  await enter(secrets, "Notes API token · not set", "sk-mobile-macbook");
+  await press(secrets, "Save");
   expect(dispatch).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: "plugins.server.secrets.set",
-      pluginId: "plg_notes_search",
       deviceId: macBookPro,
       secrets: { NOTES_TOKEN: "sk-mobile-macbook" },
     }),
   );
+  await press(undefined, "Edit secrets on Mac mini");
+  await until(() => has("Secrets on Mac mini", "Notes API token"), "the first's secrets opened");
+  await act(async () => page("Secrets on Mac mini").sheet!.onClose());
 
-  // Opening Mac mini's secrets passes Mac mini's deviceId and shows its stored state without "· not set".
-  const first = () => page().sections.find((section) => section.key === `server:${studioMac}`)!;
-  const firstSecrets = first().rows.find((candidate) => candidate.label === "Change secrets");
-  if (firstSecrets?.kind !== "button") throw new Error("Missing Change secrets on first computer");
-  await act(async () => firstSecrets.onPress());
-  const firstSecretSheet = "Notes search’s secrets · Mac mini";
-  await until(() => has(firstSecretSheet, "Notes API token"), "first computer secrets loaded");
-  expect(secretsList).toHaveBeenLastCalledWith({
-    pluginId: "plg_notes_search",
-    deviceId: studioMac,
-  });
-  expect(has(firstSecretSheet, "Notes API token · not set")).toBe(false);
-  await act(async () => page(firstSecretSheet).sheet!.onClose());
-
-  // Remove from the second computer dispatches uninstall with deviceId.
-  const secondRemove = second().rows.find((candidate) => candidate.label === "Remove");
-  if (secondRemove?.kind !== "button") throw new Error("Missing Remove on second computer");
-  await act(async () => secondRemove.onPress());
+  await press(undefined, "Remove from Alex's MacBook Pro");
   expect(dispatch).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      type: "plugins.server.uninstall",
-      pluginId: "plg_notes_search",
-      deviceId: macBookPro,
-    }),
+    expect.objectContaining({ type: "plugins.server.uninstall", deviceId: macBookPro }),
   );
-  await until(
-    () => !page().sections.some((section) => section.key === `server:${macBookPro}`),
-    "second computer removed",
-  );
+  await until(() => !has(undefined, "Remove from Alex's MacBook Pro"), "the second one left");
 
-  // Home refusal is shown in the sheet footer with the Home's own words.
-  const refusalReason = "This plugin runs on linux. Choose a compatible computer.";
+  const refusal = "This plugin runs on linux. Choose a compatible computer.";
   dispatch.mockRejectedValueOnce(
     new HostClientRequestError({
       code: "conflict",
-      message: refusalReason,
+      message: refusal,
       provenance: "host",
       status: 409,
     }),
   );
-  await press(undefined, "Add to another computer");
-  await until(() => has("Add to a computer", "Alex's MacBook Pro"), "computer picker reopened");
-  await press("Add to a computer", "Alex's MacBook Pro");
+  await press(undefined, add);
+  await until(() => has(add, "Alex's MacBook Pro"), "the computers to choose from opened");
+  await press(add, "Alex's MacBook Pro");
   await until(
-    () =>
-      page("Add to a computer").sections.some((section) => section.footer?.text === refusalReason),
-    "Home refusal shown in picker footer",
+    () => page(add).sections.some((section) => section.footer?.text === refusal),
+    "the Home's refusal was said",
   );
-  expect(studioMac).toBeTruthy();
-});
-
-it("omits Add and Remove for a launch server with multiple: false on mobile", async () => {
-  const home = await host();
-  const originalGet = home.rpc["plugins.get"];
-  Object.defineProperty(home.rpc, "plugins.get", {
-    configurable: true,
-    value: async (input: Parameters<typeof originalGet>[0]) => {
-      const result = await originalGet(input);
-      if (!result.ok || !result.data.server) return result;
-      return {
-        ...result,
-        data: {
-          ...result.data,
-          server: { ...result.data.server, kind: "launch", multiple: false },
-        },
-      };
-    },
-  });
-  await render(detail("plg_notes_search"));
-  await until(() => has(undefined, "Stop"), "single-computer server loaded");
-  expect(has(undefined, "Add to another computer")).toBe(false);
-  expect(has(undefined, "Remove from Mac mini")).toBe(false);
 });

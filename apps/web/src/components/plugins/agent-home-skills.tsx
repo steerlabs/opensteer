@@ -2,49 +2,40 @@ import { ActionLine } from "../action-line.js";
 import { useAction } from "../use-action.js";
 import { useRef } from "react";
 import { Link } from "react-router";
-import { mutationIdempotencyKey, unwrapRpcResult } from "@opensteer/client/host";
-import { agentHomeSkills } from "@opensteer/client/plugins";
-import type { PluginRow } from "@opensteer/protocol";
+import { mutationIdempotencyKey } from "@opensteer/client/host";
+import { readSkills, setSkillEnabled } from "@opensteer/client/plugins";
+import type { SkillView } from "@opensteer/protocol";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
 import { SectionHeader, SettingsError } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
-import { pluginsPath } from "./plugins-area.js";
+import { pluginsPath } from "./plugin-paths.js";
 
 /** The skills in the agent home folder, each with its switch. */
 export function AgentHomeSkills() {
   const { hostClient } = useShell();
-  const overview = useSettingsRead(
-    () => hostClient.rpc["plugins.overview.get"]({}).then(unwrapRpcResult),
-    "agent-home-skills",
-    true,
-  );
-  const skills = overview.data ? agentHomeSkills(overview.data.rows) : null;
+  const skills = useSettingsRead(() => readSkills(hostClient), "agent-home-skills", true);
   return (
     <div className="plugins-area">
       <Link className="plugins-back" to={pluginsPath}>
         <Icon name="arrow-left" />
         Plugins
       </Link>
-      <SectionHeader
-        title="Skills in Agent home"
-        lead="Instructions your agent reads from its folder. Turn one off to keep it from your agent."
-      />
-      <SettingsError message={overview.error} />
-      {!skills ? (
-        overview.error ? null : (
+      <SectionHeader title="Skills" lead="Instructions your agent keeps in its folder." />
+      <SettingsError message={skills.error} />
+      {!skills.data ? (
+        skills.error ? null : (
           <LoadingRows label="Loading skills" rows={3} />
         )
-      ) : skills.length === 0 ? (
+      ) : skills.data.length === 0 ? (
         <p className="settings-footnote">
-          No skills yet. Your agent adds them to its folder when you ask it to remember how to do
-          something.
+          No skills yet. Your agent adds one when you ask it to remember how to do something.
         </p>
       ) : (
         <div className="card" role="list">
-          {skills.map((skill) => (
-            <SkillRow key={skill.target.fullName} row={skill} reload={overview.reload} />
+          {skills.data.map((skill) => (
+            <SkillRow key={skill.name} skill={skill} reload={skills.reload} />
           ))}
         </div>
       )}
@@ -52,15 +43,7 @@ export function AgentHomeSkills() {
   );
 }
 
-function SkillRow({
-  row,
-  reload,
-}: {
-  readonly row: PluginRow & {
-    readonly target: { readonly kind: "skill"; readonly fullName: string };
-  };
-  readonly reload: () => void;
-}) {
+function SkillRow({ skill, reload }: { readonly skill: SkillView; readonly reload: () => void }) {
   const { hostClient } = useShell();
   // A lost response may have committed, so a retry repeats the same operation.
   const attempt = useRef<{ key: string; enabled: boolean; revision: number } | null>(null);
@@ -68,21 +51,16 @@ function SkillRow({
     label: "change this skill",
     done: "changed",
     happened: "this skill changed",
-    execute: async (operation: NonNullable<typeof attempt.current>) => {
-      await hostClient.dispatch({
-        type: "settings.plugin.enabled.set",
-        idempotencyKey: operation.key,
-        target: row.target,
-        expectedRevision: operation.revision,
-        enabled: operation.enabled,
-      });
-    },
+    execute: (operation: NonNullable<typeof attempt.current>) =>
+      setSkillEnabled(
+        hostClient,
+        { name: skill.name, revision: operation.revision },
+        operation.enabled,
+        operation.key,
+      ),
     reconcile: async (operation) => {
-      const { rows } = unwrapRpcResult(await hostClient.rpc["plugins.overview.get"]({}));
-      const updated = agentHomeSkills(rows).find(
-        (skill) => skill.target.fullName === row.target.fullName,
-      );
-      if (updated?.placement.enabled !== operation.enabled) return null;
+      const updated = (await readSkills(hostClient)).find(({ name }) => name === skill.name);
+      if (updated?.enabled !== operation.enabled) return null;
       attempt.current = null;
       reload();
       return { kind: "confirmed", value: undefined };
@@ -92,23 +70,23 @@ function SkillRow({
   return (
     <div className="card__row" role="listitem">
       <span className="card__row-body">
-        <span className="card__row-title">{row.title}</span>
-        {row.description ? <span className="card__row-detail">{row.description}</span> : null}
+        <span className="card__row-title">{skill.name}</span>
+        {skill.description ? <span className="card__row-detail">{skill.description}</span> : null}
         {action.line ? <ActionLine line={action.line} /> : null}
       </span>
       <label className="settings-switch-target">
         <input
           aria-busy={pending}
-          aria-label={`Use ${row.title}`}
-          checked={row.placement.enabled}
+          aria-label={`Use ${skill.name}`}
+          checked={skill.enabled}
           className="switch"
-          disabled={pending || !row.permissions.canEnable}
+          disabled={pending}
           onChange={() => {
             if (pending) return;
             const operation = attempt.current ?? {
               key: mutationIdempotencyKey("skill-enabled"),
-              enabled: !row.placement.enabled,
-              revision: row.placement.revision,
+              enabled: !skill.enabled,
+              revision: skill.revision,
             };
             attempt.current = operation;
             void action.run(operation).then((outcome) => {

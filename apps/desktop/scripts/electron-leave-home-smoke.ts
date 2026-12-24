@@ -275,7 +275,6 @@ function targetFor(home: FixtureHome): DesktopLocalRunnerTarget {
     keys,
   );
   return {
-    devicesAvailable: true,
     authority,
     accessRoute,
     source: { kind: "manual" },

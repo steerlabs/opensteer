@@ -5,7 +5,13 @@ import {
   testReadyHarnessCatalog,
   personalBrowserRepository,
 } from "@opensteer/database/test-support/store";
-import { createId, DeviceIdSchema, type DeviceId, type UserId } from "@opensteer/core";
+import {
+  everythingAgentGrant,
+  createId,
+  DeviceIdSchema,
+  type DeviceId,
+  type UserId,
+} from "@opensteer/core";
 import { sql } from "kysely";
 import {
   AgentConnectionStore,
@@ -92,6 +98,7 @@ async function mcp(
     label: "Administration test",
     clientName: "Administration test",
     accessMode: "full-access",
+    grant: everythingAgentGrant,
     resource: "https://home.test",
     expiresAt: new Date(Date.now() + 60_000),
   });

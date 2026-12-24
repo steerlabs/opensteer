@@ -27,6 +27,7 @@ import { Screen } from "../ui/screen.js";
 import { AutomationList } from "./automation-list.js";
 import { automationRow } from "./automation-row.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { HostPage } from "./host-page.js";
 
 export type SchedulesScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -80,18 +81,30 @@ export function inConversation(
 const selectReader = (snapshot: HostSnapshot) =>
   snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
 
+export const scheduleLoading = (
+  <Screen>
+    <PlaceholderRows />
+  </Screen>
+);
+
 /** Nothing one person was shown is ever shown to another: each reader starts afresh. */
 function SchedulesForHost(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly threadId: string | null;
 }): ReactNode {
-  const reader = useHostSelector(props.hostClient, selectReader);
+  const { deploymentId, hostClient } = props;
+  const reader = useHostSelector(hostClient, selectReader);
   if (reader === null) {
     return (
-      <Screen>
-        <PlaceholderRows />
-      </Screen>
+      <HostPage
+        deploymentId={deploymentId}
+        host={hostClient}
+        loading={scheduleLoading}
+        read={false}
+      >
+        {scheduleLoading}
+      </HostPage>
     );
   }
   return <ScheduleList key={reader} {...props} />;
@@ -111,15 +124,6 @@ export function ScheduleProblem(props: {
   readonly state: ScheduleState<unknown>;
 }): ReactNode {
   const { state } = props;
-  if (state.issue?.code === "unsupported" || state.issue?.reason === "unknown-method") {
-    return (
-      <Notice
-        detail="The computer your agents run on doesn’t support automations yet."
-        title="Automations aren’t available here"
-        tone="neutral"
-      />
-    );
-  }
   if (state.issue?.code === "access-lost") {
     const copy = presentClientIssue(state.issue);
     return <Notice title={copy.title} detail={copy.detail ?? ""} tone="neutral" />;
@@ -214,9 +218,16 @@ function ScheduleList(props: {
 
   if (items === null) {
     return (
-      <Screen>
-        <ScheduleProblem onRetry={() => void reload()} state={state} />
-      </Screen>
+      <HostPage
+        deploymentId={deploymentId}
+        host={hostClient}
+        loading={scheduleLoading}
+        read={false}
+      >
+        <Screen>
+          <ScheduleProblem onRetry={() => void reload()} state={state} />
+        </Screen>
+      </HostPage>
     );
   }
   return (

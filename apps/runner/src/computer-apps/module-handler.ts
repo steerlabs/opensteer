@@ -33,7 +33,6 @@ import {
 import {
   computerAppMaxConcurrentInvokes,
   computerAppMaxFrameBytes,
-  computerUseDataApps,
   HostToIntegrationsModuleMessageSchema,
   IntegrationsModuleEventSchema,
   RunnerIntegrationsComputerAppWindowsResultSchema,
@@ -66,7 +65,6 @@ import {
   type ComputerAppOperationInspection,
   type ComputerAppProvider,
   type ComputerAppValue,
-  updateHomeSentence,
 } from "./provider.js";
 
 /** The integrations module's media uplink (`MediaUplink`), as this handler drives it. */
@@ -325,10 +323,7 @@ export class ComputerAppModuleHandler {
           event,
         }).catch(() => undefined);
     });
-    this.#localMcp?.attach((frame) => this.#send(stream, frame), this.#hostTransport, {
-      files: this.#files,
-      permissionRequired: () => this.#queueInspection(stream),
-    });
+    this.#localMcp?.attach((frame) => this.#send(stream, frame), this.#hostTransport, this.#files);
     this.#inspection = Promise.resolve();
     this.#lastStatus = undefined;
     this.#queueInspection(stream);
@@ -867,10 +862,8 @@ export class ComputerAppModuleHandler {
    */
 
   /**
-   * Nothing on this computer is reached through `invoke` any more: the plugins
-   * Opensteer Apple Data serves are reached only through MCP, which a Home from
-   * before `builtin-plugins-v1` does not speak, so it is told to update, as an
-   * iPhone tells it; computer use has its own frames.
+   * Nothing on this computer is reached through `invoke` any more: plugins are
+   * MCP servers, and computer use has its own frames.
    */
   async #refuseInvoke(message: HostIntegrationsInvoke): Promise<void> {
     const stream = this.#stream;
@@ -879,11 +872,9 @@ export class ComputerAppModuleHandler {
       stream,
       message.requestId,
       unsupported(
-        Object.hasOwn(computerUseDataApps, message.definitionId)
-          ? updateHomeSentence
-          : this.#providers.some(({ definitionId }) => definitionId === message.definitionId)
-            ? "Computer use operations do not go through invoke."
-            : "This app is not available here.",
+        this.#providers.some(({ definitionId }) => definitionId === message.definitionId)
+          ? "Computer use operations do not go through invoke."
+          : "This app is not available here.",
       ),
       null,
     );

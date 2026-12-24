@@ -179,7 +179,7 @@ it("stops a connected agent from its Watch pane with the agent's own Stop, not t
     ),
   );
   expect(dispatch.mock.calls.map(([command]) => command.type)).not.toContain(
-    "integration.computer.session.stop",
+    "computer.session.stop",
   );
 });
 
@@ -193,7 +193,7 @@ it("stops a Run's task from its Watch pane as the Run's own Stop does, not only 
   await act(async () => button("Stop this task", pane()!)!.click());
   await vi.waitFor(() => expect(stopRun).toHaveBeenCalledWith(usingNotes, session.runId));
   expect(dispatch.mock.calls.map(([command]) => command.type)).not.toContain(
-    "integration.computer.session.stop",
+    "computer.session.stop",
   );
 });
 
@@ -270,7 +270,7 @@ it("goes back to the launcher, with nothing left behind, when the session ends w
   // The agent lets go of the app (or the Mac's own Stop ends its session).
   await act(async () => {
     await client.dispatch({
-      type: "integration.computer.session.stop",
+      type: "computer.session.stop",
       sessionId: session.sessionId,
       idempotencyKey: "session-ends-while-watched",
     } as never);

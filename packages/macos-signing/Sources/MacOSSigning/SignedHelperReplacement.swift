@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import Security
 
 /// The narrow surface used to stop the canonical broker before its bundle is
 /// replaced. Retaining the `NSRunningApplication` keeps the application's
@@ -41,7 +40,7 @@ public enum SignedHelperReplacement {
   public static func prepare(bundleIdentifier: String, canonicalBundle: URL, executableName: String, rule: PeerRule) -> Bool {
     prepare(applications: NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier),
       canonicalBundle: canonicalBundle, canonicalExecutable: canonicalBundle.appendingPathComponent("Contents/MacOS/" + executableName),
-      currentProcessIdentifier: getpid(), validates: { validates($0, rule: rule) })
+      currentProcessIdentifier: getpid(), validates: validator(rule, for: bundleIdentifier))
   }
 
   public static func prepare(
@@ -76,11 +75,50 @@ public enum SignedHelperReplacement {
       })
     else { return false }
 
-    for application in candidates where !application.isTerminated {
+    return end(candidates, timeout: timeout, pollInterval: pollInterval)
+  }
+
+  /// Asks every running copy of one app to quit, wherever each was started from, and waits until it
+  /// has. A process that carries the identifier and not the signature is nobody's to stop: with
+  /// `leavingNone` it is a refusal, before any other is asked, and otherwise it is passed over.
+  public static func quit(
+    bundleIdentifier: String, rule: PeerRule, leavingNone: Bool, timeout: TimeInterval
+  ) -> Bool {
+    quit(
+      leavingNone: leavingNone, timeout: timeout,
+      running: { NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier) },
+      validates: validator(rule, for: bundleIdentifier))
+  }
+
+  static func quit(
+    leavingNone: Bool, timeout: TimeInterval,
+    running: () -> [any ReplacementRunningApplication],
+    validates: (any ReplacementRunningApplication) -> Bool
+  ) -> Bool {
+    let active = running().filter { !$0.isTerminated }
+    let ours = active.filter { validates($0) }
+    if leavingNone, ours.count < active.count { return false }
+    guard end(ours, timeout: timeout, pollInterval: pollInterval) else { return false }
+    // Looked for again: another may have started meanwhile.
+    return !leavingNone || running().allSatisfy { $0.isTerminated }
+  }
+
+  private static func validator(_ rule: PeerRule, for bundleIdentifier: String)
+    -> (any ReplacementRunningApplication) -> Bool
+  {
+    let verifier = PeerVerifier(rule: rule, subsystem: bundleIdentifier)
+    return { verifier.verify(processIdentifier: $0.processIdentifier) }
+  }
+
+  private static func end(
+    _ applications: [any ReplacementRunningApplication], timeout: TimeInterval,
+    pollInterval: TimeInterval
+  ) -> Bool {
+    for application in applications where !application.isTerminated {
       if !application.terminate(), !application.isTerminated { return false }
     }
     let deadline = Date().addingTimeInterval(max(0, timeout))
-    while candidates.contains(where: { !$0.isTerminated }) {
+    while applications.contains(where: { !$0.isTerminated }) {
       guard Date() < deadline else { return false }
       RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(max(0.001, pollInterval))))
     }
@@ -104,26 +142,5 @@ public enum SignedHelperReplacement {
     defer { Darwin.close(descriptor) }
     guard Darwin.fstat(descriptor, &information) == 0 else { return nil }
     return ReplacementFileIdentity(device: information.st_dev, inode: information.st_ino)
-  }
-
-  private static func validates(_ application: any ReplacementRunningApplication, rule: PeerRule) -> Bool {
-    switch rule {
-    case .codeRequirement(let text):
-      let attributes = [kSecGuestAttributePid as String: NSNumber(value: application.processIdentifier)] as CFDictionary
-      var guest: SecCode?
-      guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess, let guest else { return false }
-      var requirement: SecRequirement?
-      guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else {
-        return false
-      }
-      return SecCodeCheckValidity(guest, [], requirement) == errSecSuccess
-    case .sameUser:
-      var information = proc_bsdinfo()
-      let expected = Int32(MemoryLayout<proc_bsdinfo>.size)
-      let read = withUnsafeMutablePointer(to: &information) {
-        proc_pidinfo(application.processIdentifier, PROC_PIDTBSDINFO, 0, $0, expected)
-      }
-      return read == expected && information.pbi_uid == getuid()
-    }
   }
 }

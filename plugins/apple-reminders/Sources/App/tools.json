@@ -1,0 +1,407 @@
+[
+  {
+    "name": "list_reminder_lists",
+    "title": "List reminder lists",
+    "description": "List the reminder lists on this device, with which of them take new reminders and which one is the default.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "lists": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "account": {
+                "description": "The account holding the list, such as iCloud or an email address.",
+                "type": ["string", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "isDefault": {
+                "description": "Where a new item goes when no list is named.",
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "writable": {
+                "description": "Whether reminders can be created, changed and deleted in it.",
+                "type": "boolean"
+              }
+            },
+            "required": ["id", "title", "account", "writable", "isDefault"],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["lists"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "list_reminders",
+    "title": "List reminders",
+    "description": "List reminders. Incomplete ones come soonest due first, then those with no due date; completed ones come most recently completed first. query matches the title and notes. Keep calling with the returned nextCursor until it is null; a cursor is valid only for the same operation and arguments.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque cursor returned by an earlier call.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Maximum reminders to return; defaults to 50.",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "listIds": {
+          "description": "Only these lists, from list_reminder_lists.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        "query": {
+          "description": "Text to find in the title or notes.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "description": "Which reminders; defaults to incomplete.",
+          "enum": ["incomplete", "completed"],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "reminders": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "completed": {
+                "type": "boolean"
+              },
+              "completedAt": {
+                "description": "When it was completed, with this Mac's UTC offset.",
+                "type": ["string", "null"]
+              },
+              "due": {
+                "description": "A due day (YYYY-MM-DD) or a due time with this Mac's UTC offset.",
+                "type": ["string", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "listId": {
+                "type": "string"
+              },
+              "notes": {
+                "type": ["string", "null"]
+              },
+              "notesTruncated": {
+                "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+                "type": "boolean"
+              },
+              "priority": {
+                "enum": ["none", "low", "medium", "high"],
+                "type": "string"
+              },
+              "recurring": {
+                "description": "Repeats once completed.",
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": [
+              "id",
+              "listId",
+              "title",
+              "due",
+              "priority",
+              "completed",
+              "completedAt",
+              "notes",
+              "notesTruncated",
+              "url",
+              "recurring"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["reminders", "nextCursor"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "create_reminder",
+    "title": "Create reminder",
+    "description": "Create a reminder. A due time also alerts at that time; a due date alone does not. Without listId it goes to the default list.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "due": {
+          "description": "When it is due. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+          "type": "string"
+        },
+        "listId": {
+          "description": "A list from list_reminder_lists.",
+          "type": "string"
+        },
+        "notes": {
+          "maxLength": 100000,
+          "type": ["string", "null"]
+        },
+        "priority": {
+          "enum": ["none", "low", "medium", "high"],
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2000,
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["title"],
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "reminder": {
+          "additionalProperties": false,
+          "properties": {
+            "completed": {
+              "type": "boolean"
+            },
+            "completedAt": {
+              "description": "When it was completed, with this Mac's UTC offset.",
+              "type": ["string", "null"]
+            },
+            "due": {
+              "description": "A due day (YYYY-MM-DD) or a due time with this Mac's UTC offset.",
+              "type": ["string", "null"]
+            },
+            "id": {
+              "type": "string"
+            },
+            "listId": {
+              "type": "string"
+            },
+            "notes": {
+              "type": ["string", "null"]
+            },
+            "notesTruncated": {
+              "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+              "type": "boolean"
+            },
+            "priority": {
+              "enum": ["none", "low", "medium", "high"],
+              "type": "string"
+            },
+            "recurring": {
+              "description": "Repeats once completed.",
+              "type": "boolean"
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": ["string", "null"]
+            }
+          },
+          "required": [
+            "id",
+            "listId",
+            "title",
+            "due",
+            "priority",
+            "completed",
+            "completedAt",
+            "notes",
+            "notesTruncated",
+            "url",
+            "recurring"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["reminder"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "update_reminder",
+    "title": "Update reminder",
+    "description": "Change or complete a reminder. Give only what changes; null clears due, notes or url. Setting due replaces the reminder's alerts: a due time alerts then, and a date alone or null leaves none.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "completed": {
+          "type": "boolean"
+        },
+        "due": {
+          "description": "When it is due. A date (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM). A time without an offset is this Mac's local time; add one, such as -07:00 or Z, for an exact instant.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?$",
+          "type": ["string", "null"]
+        },
+        "id": {
+          "description": "The reminder, from list_reminders.",
+          "type": "string"
+        },
+        "notes": {
+          "maxLength": 100000,
+          "type": ["string", "null"]
+        },
+        "priority": {
+          "enum": ["none", "low", "medium", "high"],
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 2000,
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["id"],
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "reminder": {
+          "additionalProperties": false,
+          "properties": {
+            "completed": {
+              "type": "boolean"
+            },
+            "completedAt": {
+              "description": "When it was completed, with this Mac's UTC offset.",
+              "type": ["string", "null"]
+            },
+            "due": {
+              "description": "A due day (YYYY-MM-DD) or a due time with this Mac's UTC offset.",
+              "type": ["string", "null"]
+            },
+            "id": {
+              "type": "string"
+            },
+            "listId": {
+              "type": "string"
+            },
+            "notes": {
+              "type": ["string", "null"]
+            },
+            "notesTruncated": {
+              "description": "notes was cut at 100,000 characters; notes that long cannot be changed here.",
+              "type": "boolean"
+            },
+            "priority": {
+              "enum": ["none", "low", "medium", "high"],
+              "type": "string"
+            },
+            "recurring": {
+              "description": "Repeats once completed.",
+              "type": "boolean"
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": ["string", "null"]
+            }
+          },
+          "required": [
+            "id",
+            "listId",
+            "title",
+            "due",
+            "priority",
+            "completed",
+            "completedAt",
+            "notes",
+            "notesTruncated",
+            "url",
+            "recurring"
+          ],
+          "type": "object"
+        }
+      },
+      "required": ["reminder"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false
+    }
+  },
+  {
+    "name": "delete_reminder",
+    "title": "Delete reminder",
+    "description": "Delete a reminder.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The reminder, from list_reminders.",
+          "type": "string"
+        }
+      },
+      "required": ["id"],
+      "type": "object"
+    },
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "deleted": {
+          "enum": [true],
+          "type": "boolean"
+        }
+      },
+      "required": ["deleted"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false
+    }
+  }
+]

@@ -1,23 +1,20 @@
 import { sameDeviceDriver } from "./device-drivers.js";
 import type { DeviceDriverIdentity } from "@opensteer/core";
-import {
-  computerConnectionDeviceId,
-  type DeviceComputerConnection,
-  type DeviceDriverRoute,
-  type DeviceDisplayAuthorization,
-} from "./device-drivers.js";
+import type { DeviceDriverRoute, DeviceDisplayAuthorization } from "./device-drivers.js";
+import { allowedLevel, type DeviceRulebook, type DeviceThingSubject } from "@opensteer/database";
 import type { ComputerTargetId } from "../computer-apps/computer-app-hub.js";
 import type { DeviceId } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import {
   OpensteerError,
   DeviceIdSchema,
-  isPhoneDisplayDefinitionId,
   ComputerViewUnavailableReasonSchema,
   type ComputerViewRecord,
+  type DesktopAppIdentity,
+  type DeviceThingId,
   type UserId,
 } from "@opensteer/core";
-import { computerAppIdentitiesEqual } from "@opensteer/integration-core";
+import { computerAppIdentitiesEqual, macAppIdentityOf } from "@opensteer/integration-core";
 import {
   ComputerViewIdSchema,
   ComputerViewSchema,
@@ -85,7 +82,9 @@ interface Options {
         options: { timeoutMs: number; signal?: AbortSignal },
       ): Promise<unknown>;
     };
-  readonly connections: (owner: UserId) => Promise<readonly DeviceComputerConnection[]>;
+  readonly rules: (owner: UserId) => Promise<DeviceRulebook>;
+  /** Apps agents used there that have no choice of their own. */
+  readonly namedApps?: (deviceId: DeviceId) => readonly DesktopAppIdentity[];
   readonly owners: (
     ids: readonly ComputerTargetId[],
   ) => Promise<ReadonlyMap<ComputerTargetId, { readonly effectiveOwner: UserId | null }>>;
@@ -114,7 +113,7 @@ type OpenViewCommand = {
 };
 type ViewCommand = OpenViewCommand | ComputerViewCloseCommand | ComputerViewRenewCommand;
 type ApprovedNativeApp = {
-  connectionId: string;
+  thingId: DeviceThingId;
   machineId: DeviceId;
   target: { kind: "app"; app: ComputerAppIdentity } | { kind: "phone"; display: string };
   name: string;
@@ -145,20 +144,18 @@ export class ComputerViewService {
   }
 
   async approved(owner: UserId): Promise<ApprovedNativeApp[]> {
-    const connections = await this.#options.connections(owner);
-    const owners = await this.#options.owners([
-      ...new Set(
-        connections.flatMap((connection) =>
-          computerConnectionDeviceId(connection) ? [computerConnectionDeviceId(connection)!] : [],
-        ),
-      ),
-    ]);
-    return connections.flatMap((connection) =>
-      connection.computer &&
-      owners.get(computerConnectionDeviceId(connection)!)?.effectiveOwner === owner
-        ? (approvedApp(connection) ?? [])
-        : [],
-    );
+    const rules = await this.#options.rules(owner);
+    const owners = await this.#options.owners(rules.devices.map(({ deviceId }) => deviceId));
+    return rules.devices.flatMap(({ deviceId }) => {
+      if (owners.get(deviceId)?.effectiveOwner !== owner) return [];
+      const things = [
+        rules.thing(deviceId, "screen"),
+        ...rules.apps(deviceId),
+        ...(this.#options.namedApps?.(deviceId) ?? []).map((app) => rules.app(deviceId, app)),
+      ];
+      const viewable = new Map(things.flatMap((thing) => (thing ? [[thing.id, thing]] : [])));
+      return [...viewable.values()].flatMap((thing) => viewableThing(thing) ?? []);
+    });
   }
 
   async windows(
@@ -180,7 +177,7 @@ export class ComputerViewService {
       });
       const windows = OwnerWindowInfoSchema.array().parse(await outcome);
       const current = await this.#approvedTarget(owner, machine, target);
-      if (current.connectionId !== approved.connectionId)
+      if (current.thingId !== approved.thingId)
         throw this.#refusal("computer-view-not-approved", "This approval changed.");
       return windows;
     } catch (error) {
@@ -372,7 +369,7 @@ export class ComputerViewService {
         tabGeneration: command.tabGeneration,
         record: {
           ownerUserId: owner,
-          connectionId: approved.connectionId,
+          connectionId: approved.thingId,
           machineId: DeviceIdSchema.parse(command.machineId),
           target: command.target,
           window: null,
@@ -522,19 +519,13 @@ export class ComputerViewService {
   ): Promise<DeviceDisplayAuthorization> {
     const held = this.#get(owner, source);
     await this.#authorize(held, owner);
-    const connections = await this.#options.connections(owner);
-    const approved = connections.find((connection) => connection.id === held.record.connectionId);
+    const { target } = held.record;
+    const subject = targetSubject(await this.#options.rules(owner), held.deviceId, target);
     if (
       held.record.state !== "ready" ||
       !this.#live(held) ||
-      approved?.status !== "connected" ||
-      approved.computer?.access !== "read-write" ||
-      approved.computer.blockedAt !== null ||
-      computerConnectionDeviceId(approved) !== held.deviceId ||
-      (held.record.target.kind === "app"
-        ? !approved.computer.app ||
-          !computerAppIdentitiesEqual(approved.computer.app, held.record.target.app)
-        : !isPhoneDisplayDefinitionId(approved.definitionId) || approved.computer.app !== null)
+      subject?.id !== held.record.connectionId ||
+      allowedLevel(subject) !== "read-write"
     )
       throw new OpensteerError({
         code: "forbidden",
@@ -646,23 +637,19 @@ export class ComputerViewService {
     machine: ComputerTargetId,
     target: ApprovedNativeApp["target"],
   ): Promise<ApprovedNativeApp> {
-    const [owners, connections] = await Promise.all([
+    const [owners, rules] = await Promise.all([
       this.#options.owners([machine]),
-      this.#options.connections(owner),
+      this.#options.rules(owner),
     ]);
     if (owners.get(machine)?.effectiveOwner !== owner)
       throw new OpensteerError({
         code: "forbidden",
         message: "Only this computer's owner can view it.",
       });
-    const app = connections
-      .flatMap((connection) => approvedApp(connection) ?? [])
-      .find((app) => app.machineId === machine && sameApprovedTarget(app.target, target));
+    const subject = targetSubject(rules, machine, target);
+    const app = subject && viewableThing(subject);
     if (!app)
-      throw this.#refusal(
-        "computer-view-not-approved",
-        "This app or phone needs an existing connected approval.",
-      );
+      throw this.#refusal("computer-view-not-approved", "This app or phone is not set to Allow.");
     if (!this.#options.hub.attached(machine))
       throw this.#refusal("computer-view-unavailable", "This computer is offline.");
     if (!this.#options.hub.ownerViewSupported(machine))
@@ -681,7 +668,7 @@ export class ComputerViewService {
       throw this.#refusal("computer-view-ended", "The view ended. Reopen it explicitly.");
     try {
       const approved = await this.#approvedTarget(owner, view.deviceId, view.record.target);
-      if (approved.connectionId !== view.record.connectionId)
+      if (approved.thingId !== view.record.connectionId)
         throw this.#refusal("computer-view-not-approved", "This approval changed.");
       if (!this.#live(view)) throw this.#refusal("computer-view-ended", "The view ended.");
     } catch (error) {
@@ -843,22 +830,26 @@ function sameApprovedTarget(
         computerAppIdentitiesEqual(left.app, right.app);
 }
 
-function approvedApp(connection: DeviceComputerConnection): ApprovedNativeApp | null {
-  const computer = connection.computer;
-  if (
-    !computer ||
-    connection.status !== "connected" ||
-    computer.blockedAt ||
-    (connection.definitionId !== "macos-app" &&
-      !isPhoneDisplayDefinitionId(connection.definitionId)) ||
-    (connection.definitionId === "macos-app") !== (computer.app !== null)
-  )
-    return null;
+/** The app or screen a view shows, with the rule it has now. */
+function targetSubject(
+  rules: DeviceRulebook,
+  machine: ComputerTargetId,
+  target: ApprovedNativeApp["target"],
+): DeviceThingSubject | null {
+  if (target.kind === "app") return rules.app(machine, target.app);
+  return target.display === "main" ? rules.thing(machine, "screen") : null;
+}
+
+/** A Mac's app or a phone's screen agents may use, as its owner may view it. */
+function viewableThing(thing: DeviceThingSubject): ApprovedNativeApp | null {
+  if (!allowedLevel(thing)) return null;
+  const app = thing.app && macAppIdentityOf(thing.app);
+  if (thing.app && !app) return null;
   return {
-    connectionId: connection.id,
-    machineId: computerConnectionDeviceId(connection)!,
-    target: computer.app ? { kind: "app", app: computer.app } : { kind: "phone", display: "main" },
-    name: computer.app?.displayName ?? connection.displayName,
+    thingId: thing.id,
+    machineId: thing.deviceId,
+    target: app ? { kind: "app", app } : { kind: "phone", display: "main" },
+    name: app?.displayName ?? thing.deviceName,
     iconPng: null,
   };
 }

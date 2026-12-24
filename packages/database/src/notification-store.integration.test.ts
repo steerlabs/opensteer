@@ -1000,7 +1000,6 @@ integration("notification decision boundary", () => {
             deviceId: DeviceIdSchema.parse(fixture.runnerId),
             online: true,
             asleep: false,
-            switches: {},
             facts: { permissions: { "full-disk-access": "granted" } },
           });
         else

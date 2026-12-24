@@ -97,11 +97,6 @@ interface ListingRead extends ToolListOptions {
    * against its live catalog, so it sends the supervisor nothing ahead of that.
    */
   readonly followChanges?: boolean;
-  /**
-   * Serve no kept listing evaluated at or before this time, such as the one a renewal of search
-   * rows evaluated then replaces: the read evaluates the app unless a newer listing is kept.
-   */
-  readonly newerThan?: number;
 }
 
 /** A kept listing. */

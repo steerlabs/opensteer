@@ -600,7 +600,7 @@ describe("Connected agents: connecting one", () => {
     expect(input.value).toBe("CI script");
     expect(input.disabled).toBe(true);
     const creating = buttonIn(dialog()!, "Creating…");
-    expect(creating.disabled).toBe(true);
+    expect(creating.getAttribute("aria-disabled")).toBe("true");
     expect(
       [...dialog()!.querySelectorAll<HTMLButtonElement>(".connect-safety [role='radio']")].every(
         (button) => button.disabled,
@@ -685,17 +685,27 @@ describe("Connected agents: connecting one", () => {
     );
     await act(async () => tab("Token").click());
     expect(tab("Token").getAttribute("aria-label")).toBe("Access token");
-    const create = buttonIn(dialog()!, "Create token");
+    // Beside Close, however long what it can use is.
+    const create = buttonIn(dialog()!.querySelector(".dialog__footer")!, "Create token");
     expect(create.disabled).toBe(true);
-    expect(dialog()!.textContent).toContain("Nothing chosen");
-    // Supervised by default, as a consent is.
-    expect(dialog()!.querySelector('.connect-safety [aria-checked="true"]')?.textContent).toBe(
-      "Supervised",
+    // Nothing given and asking first by default, as a consent is.
+    await vi.waitFor(() =>
+      expect(
+        dialog()!.querySelector('[aria-label="Before it makes changes"] [aria-checked="true"]')
+          ?.textContent,
+      ).toBe("Ask me"),
     );
+    expect(dialog()!.querySelector('input[role="switch"]:checked')).toBeNull();
     await type(dialog()!.querySelector<HTMLInputElement>(".connect-token input")!, "CI script");
-    await act(async () => buttonIn(dialog()!, "Create token").click());
+    const pressed = buttonIn(dialog()!, "Create token");
+    pressed.focus();
+    await act(async () => pressed.click());
     await vi.waitFor(() =>
       expect(dialog()!.querySelector(".connect-reveal"), dialog()!.textContent!).not.toBeNull(),
+    );
+    // What was pressed is gone, and the token has its keyboard.
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(dialog()!.querySelector(".connect-reveal")),
     );
     const sent = dispatch.mock.calls
       .map(([command]) => command)

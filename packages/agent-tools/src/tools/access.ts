@@ -20,13 +20,13 @@ export const AccessAskSchema = z.discriminatedUnion("kind", [
   z
     .strictObject({
       kind: z.literal("computer"),
-      computerId: DeviceIdSchema.describe("Computer or phone from the refusal or computer_list."),
+      computerId: DeviceIdSchema.describe("Computer from the refusal or computer_list."),
       access: z
-        .enum(["browser", "apps", "files", "commands", "agents", "full_disk_access"])
-        .describe("The capability id the device reports, or full_disk_access."),
+        .enum(["apps", "files", "full_disk_access"])
+        .describe("apps is Computer Use. files is files and commands."),
     })
     .describe(
-      "One switch a computer or phone reports as off, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. Never for an offline device or one agents can't use.",
+      "What agents may use on a computer as a whole. full_disk_access is macOS's own, for authorized SSH work that needs protected files when the other-computers note says it is off. Never for an offline device or one set to No access.",
     ),
   z
     .strictObject({
@@ -45,25 +45,8 @@ export const AccessAskSchema = z.discriminatedUnion("kind", [
       access,
     })
     .describe(
-      "A whole phone screen, operated through computer_use. A Mac-driven iPhone screen needs its own approval.",
+      "A phone's screen, operated through computer_use. What its Mac allows never covers an iPhone's screen.",
     ),
-  z
-    .strictObject({
-      kind: z.literal("data-app"),
-      computerId: DeviceIdSchema.optional().describe(
-        "Name the device when more than one offers this plugin.",
-      ),
-      dataApp: z
-        .string()
-        .trim()
-        .min(1)
-        .max(64)
-        .describe(
-          "calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
-        ),
-      access,
-    })
-    .describe("A device data app, whose tools appear in plugin_search."),
   z
     .strictObject({
       kind: z.literal("plugin-account"),
@@ -124,7 +107,7 @@ export const access_request = defineAgentTool({
   opensRequest: true,
   title: "Request access",
   description:
-    "Ask ahead for one thing this task needs. Normal calls already ask when needed. Choose a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. Use the ids from discovery. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
+    "Ask ahead for one thing this task needs. Normal calls already ask when needed. Choose a computer's apps or files, one desktop app, a phone's screen, a plugin account or a browser profile. A plugin set to Ask first asks when you call it. Use the ids from discovery. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
   input: z.strictObject({
     ask: AccessAskSchema,
     reason: z

@@ -65,14 +65,13 @@ private struct IphonePluginHost: PluginHost, Sendable {
 
   func tools(for pluginId: String) -> [PluginTool]? {
     guard dispatch.serves(pluginId) else { return nil }
-    return PluginRules.tools(for: pluginId)
+    return PhoneFeatures.tools(for: pluginId)
   }
 
   func call(
     pluginId: String,
     tool: String,
-    arguments: [String: JSONValue],
-    scratchDirectory: URL?
+    arguments: [String: JSONValue]
   ) async throws -> JSONValue {
     guard let definition = tools(for: pluginId)?.first(where: { $0.name == tool }) else {
       throw HelperError(.unsupported, "This operation is not supported.")
@@ -85,7 +84,7 @@ private struct IphonePluginHost: PluginHost, Sendable {
       fence: fence,
       receivedAt: receivedAt,
       timeoutMs: timeoutMs,
-      definitionId: pluginId,
+      feature: pluginId,
       operation: tool,
       effect: effect,
       arguments: arguments,
@@ -106,10 +105,10 @@ private struct IphonePluginHost: PluginHost, Sendable {
   }
 }
 
-/// Manages built-in plugin MCP sessions on the iPhone integrations stream.
+/// Manages the MCP sessions of this iPhone's features on its integrations stream.
 ///
-/// Each session maps a Host-assigned UUID to one of the phone's built-in plugin
-/// keys. Sessions live only for the stream that opened them and end silently
+/// Each session maps a Host-assigned UUID to one of the phone's features.
+/// Sessions live only for the stream that opened them and end silently
 /// when that stream detaches.
 public final class IphoneMcpSessions: @unchecked Sendable {
   /// Matches `computerMcpMaxSessions` in `packages/protocol/src/computer-apps.ts`.
@@ -118,7 +117,7 @@ public final class IphoneMcpSessions: @unchecked Sendable {
   public static let defaultTimeoutMs = 60_000
   public static let capacityMessage =
     "Already running as many MCP server sessions as it can; try again when one ends."
-  public static let unapprovedMessage = "This iPhone has no such plugin."
+  public static let unapprovedMessage = "This iPhone has no such feature."
   public static let tooLargeMessage =
     "The MCP server sent a message larger than its stream carries, so its session ended."
 
@@ -184,7 +183,7 @@ public final class IphoneMcpSessions: @unchecked Sendable {
     }
     guard let pluginId = open.builtinPluginId,
       dispatch.serves(pluginId),
-      PluginRules.tools(for: pluginId) != nil
+      PhoneFeatures.tools(for: pluginId) != nil
     else {
       lock.unlock()
       return IphoneWire.mcpClosed(

@@ -1,3 +1,4 @@
+import { everythingAgentGrant } from "@opensteer/core";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/fraunces/wght.css";
 import "@fontsource-variable/fraunces/wght-italic.css";
@@ -77,6 +78,7 @@ if (view === "launch" && scene === "finished")
           kind: "approve",
           label: "Grok",
           accessMode: "approval-required",
+          grant: everythingAgentGrant,
           confirmationCode: "482913",
         },
       }),

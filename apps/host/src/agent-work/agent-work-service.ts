@@ -122,7 +122,7 @@ function quoteIsolatedOutsideName(value: string): string {
 }
 
 export function directOperationCopy(tool: string, target: OperationReviewTarget, agent: string) {
-  const phone = target.grant.kind === "computer-app" && target.grant.app.kind === "phone-screen";
+  const phone = target.grant.kind === "device-thing" && target.grant.thing === "screen";
   const device = target.device?.name;
   const action =
     directOperationAction(tool, target.name) +

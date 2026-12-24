@@ -114,8 +114,8 @@ do {
       runnerId: runnerId, bootId: bootId, ticket: ticket),
     "heartbeat": IphoneWire.heartbeat(fence.primary, sentAt: try string(input["sentAt"], "sentAt")),
     "modules": IphoneWire.modulesReport(fence.primary, checkedAt: try string(input["sentAt"], "sentAt")),
-    "status": IphoneWire.status(fence, permissions: ["apple-calendar": .granted,
-      "apple-contacts": .limited, "apple-reminders": .denied]),
+    "facts": IphoneWire.deviceFacts(fence.primary, permissions: PhoneFeatures.facts(["calendar": .writeOnly,
+      "contacts": .limited, "reminders": .denied], locationAccuracy: nil)),
     "mcpOpened": IphoneWire.mcpOpened(fence, sessionId: mcpSessionId),
     "mcpMessage": IphoneWire.mcpMessage(fence, sessionId: mcpSessionId, message: .object([
       "jsonrpc": .string("2.0"),

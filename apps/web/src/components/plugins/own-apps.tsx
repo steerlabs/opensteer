@@ -1,9 +1,8 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   installPlugin,
   matchingSignIns,
   ownAppInstallFailure,
-  pluginCatalogInstalled,
   pluginCatalogReader,
   pluginOwnAppRemoval,
   removePluginOwnApp,
@@ -14,12 +13,13 @@ import {
   type PluginRequirementTarget,
   type PluginSignInView,
 } from "@opensteer/client/plugins";
-import { useDebouncedValue, usePagedList, usePluginsList } from "@opensteer/client/react";
+import { useDebouncedValue, usePagedList } from "@opensteer/client/react";
 import { ActionLine } from "../action-line.js";
 import { useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { IntegrationIcon, PluginIcon } from "../integration-icon.js";
+import { restoreFocus } from "../restore-focus.js";
 import { SettingsError, SettingsSearchField } from "../settings/primitives.js";
 import { act, failureWords, useAction } from "../use-action.js";
 
@@ -38,12 +38,24 @@ export function OwnApps({
   const { openPluginConnect } = useShell();
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<PluginOwnAppView | null>(null);
+  // The service chosen goes with its list, and an app with its row: the keyboard goes on from Add.
+  const add = useRef<HTMLButtonElement>(null);
+  const held = useRef<Element>(null);
+  const goOn = () => restoreFocus(null, () => add.current);
+  useLayoutEffect(() => {
+    if (held.current?.isConnected === false) goOn();
+  }, [apps]);
   const setUp = (target: PluginRequirementTarget) => {
     setAdding(false);
-    openPluginConnect({ target, purpose: "own-app", onChanged });
+    openPluginConnect({ target, purpose: "own-app", onChanged, onClosed: goOn });
   };
   return (
-    <section className="settings-group own-apps">
+    <section
+      className="settings-group own-apps"
+      onFocus={(event) => {
+        held.current = event.target;
+      }}
+    >
       <h2 className="settings-group__title">Your own apps</h2>
       <p className="settings-footnote">Sign in with these instead of Opensteer's.</p>
       {apps.length ? (
@@ -57,7 +69,9 @@ export function OwnApps({
                 <IntegrationIcon id={serviceId(app.service.name)} name={app.service.name} />
                 <span className="card__row-body">
                   <span className="card__row-title">{app.service.name}</span>
-                  <span className="card__row-detail own-apps__id">{app.clientId}</span>
+                  <span className="card__row-detail own-apps__id" title={app.clientId}>
+                    {app.clientId}
+                  </span>
                 </span>
                 {target ? (
                   <button
@@ -82,7 +96,7 @@ export function OwnApps({
           })}
         </div>
       ) : null}
-      <button className="btn own-apps__add" onClick={() => setAdding(true)} type="button">
+      <button className="btn own-apps__add" onClick={() => setAdding(true)} ref={add} type="button">
         <Icon name="plus" />
         Add an app
       </button>
@@ -101,6 +115,7 @@ export function OwnApps({
           onRemoved={() => {
             setRemoving(null);
             onChanged();
+            goOn();
           }}
         />
       ) : null}
@@ -182,7 +197,6 @@ function CatalogServices({
 }) {
   const { hostClient } = useShell();
   const search = useDebouncedValue(query);
-  const { state } = usePluginsList(hostClient);
   const list = usePagedList(
     search ? pluginCatalogReader(hostClient, search) : null,
     `own-app-catalog:${search}`,
@@ -193,11 +207,7 @@ function CatalogServices({
   const [error, setError] = useState<string | null>(null);
   const entries = search
     ? list.items
-        .filter(
-          (entry) =>
-            entry.auth.some(({ kind }) => kind === "oauth2") &&
-            !pluginCatalogInstalled(entry, state.plugins ?? []),
-        )
+        .filter(({ auth, pluginId }) => !pluginId && auth.some(({ kind }) => kind === "oauth2"))
         .slice(0, 6)
     : [];
   if (!query)

@@ -7,8 +7,8 @@ import {
   requiresExplicitOAuthProviderSelection,
 } from "../apps/control-plane/src/auth/hosted-oauth-provider-registry.ts";
 import registry from "../deploy/account/oauth-providers.json" with { type: "json" };
-import dropbox from "../experiments/productivity-connectors/dropbox-files/index.ts";
-import zoom from "../experiments/productivity-connectors/zoom-meetings/index.ts";
+import dropbox from "../plugins/dropbox-files/index.ts";
+import zoom from "../plugins/zoom-meetings/index.ts";
 import {
   DeclaredRequirements,
   type HostRequest,

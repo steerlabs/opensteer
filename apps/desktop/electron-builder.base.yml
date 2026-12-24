@@ -57,9 +57,9 @@ extraResources:
       - "**/*"
   - from: generated-resources/dictation
     to: dictation
-  # `Opensteer Apple Data.app`, which its build already signed.
-  - from: generated-resources/apple-data
-    to: apple-data
+  # What checks the apps this one starts for plugins, on a Mac, and the `release.json` that pins it.
+  - from: generated-resources/plugin-app-guard
+    to: plugin-app-guard
   # `Opensteer Passwords.app` and its import worker, which the broker build
   # already signed with its provisioning profile.
   - from: generated-resources/passwords
@@ -148,13 +148,13 @@ mac:
     # it and the worker inside it, and re-signing would drop both.
     - /Contents/Resources/passwords/
     - /Contents/Resources/dictation/
-    # Holds the Contacts, Calendars, Reminders, Automation and Full Disk Access
-    # grants: its signature is its identity, as the computer use helper's is.
-    - /Contents/Resources/apple-data/
     - /Contents/Resources/personal-runtime/
     - /Contents/Resources/iphone-bridge/
     - /Contents/Resources/home-exit/
     - /Contents/Library/HelperTools/opensteer-home-exit$
+    # Only a build that trusts released apps alone signs its guard, so its
+    # signature is what a release checks; signing any guard here would hide it.
+    - /Contents/Resources/plugin-app-guard/
     - /Contents/Resources/process-supervisor/
     - /Contents/Resources/runner/
     # Chromium `.pak` locale/resource packs are non-executable data already

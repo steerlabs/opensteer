@@ -1,4 +1,5 @@
 import { toolsFor } from "@opensteer/agent-tools";
+import { discover } from "@opensteer/agent-tools/discover";
 import { connectionStateAreas, stateAreas } from "@opensteer/agent-tools/tools";
 import { AgentGrantSchema, createId, type AgentGrant } from "@opensteer/core";
 import { commandRow, commandTable, type CommandType } from "@opensteer/protocol/command-table";
@@ -118,11 +119,8 @@ describe("the input sources offered with a command", () => {
       applyNow: expect.stringContaining("restartRequired"),
     });
     expect(commandListed("device.exit.disable", holder, "run")).toBe(false);
-    expect(sources("integration.computer.setup.cancel").requestId).toBe(
-      "opensteer_state device-apps → setupRequests[].id",
-    );
-    expect(sources("integration.grant.create")["input.installationId"]).toContain(
-      "installations[].id",
+    expect(sources("skill.enabled.set").expectedRevision).toBe(
+      "opensteer_state settings → skills[].revision",
     );
     expect(sources("request.respond").requestId).toBe(
       "opensteer_state requests → requests[].request.id",
@@ -137,11 +135,7 @@ describe("the input sources offered with a command", () => {
     expect(commandInputSchemas("personal.accountLink.unlink")[0]!.properties).not.toHaveProperty(
       "step",
     );
-    for (const type of [
-      "browser.sign-in.respond",
-      "browser.password-sign-in.respond",
-      "integration.computer.setup.respond",
-    ] as const)
+    for (const type of ["browser.sign-in.respond", "browser.password-sign-in.respond"] as const)
       expect(commandListed(type, holder, "run")).toBe(false);
     expect(commandListed("request.respond", holder, "run")).toBe(true);
     expect(
@@ -156,6 +150,7 @@ describe("the input sources offered with a command", () => {
   });
   it("has a source for required IDs and only suggests reads this caller is offered", () => {
     const gaps = new Set<string>();
+    const discovered = discover.output.shape.item.unwrap().shape;
     for (const grant of grants)
       for (const kind of ["run", "program", "connection"] as const)
         for (const mode of ["full-access", "auto", "approval-required"] as const) {
@@ -204,6 +199,8 @@ describe("the input sources offered with a command", () => {
                 if (!offered.has(read))
                   gaps.add([kind, mode, grant?.scope ?? "owner", type, field, read].join(" "));
               }
+              const [, shown] = /^discover .*\bitem\.(\w+)/u.exec(source) ?? [];
+              if (shown && !(shown in discovered)) gaps.add([type, field, source].join(" "));
               for (const [, area] of source.matchAll(/opensteer_state ([a-z-]+)/gu)) {
                 if (area && !areas.includes(area))
                   gaps.add([kind, mode, grant?.scope ?? "owner", type, field, area].join(" "));

@@ -301,13 +301,12 @@ integration("Warm engines", () => {
         .where("singletonKey", "=", "personal")
         .executeTakeFirstOrThrow();
       const settings = new PluginSettingsStore(active.host.store.database);
-      const target = {
-        kind: "skill" as const,
-        fullName: "a6-private-skill",
-      };
+      const name = "a6-private-skill";
       await vi.waitFor(
         async () => {
-          expect((await settings.row(workspace.ownerId, target)).target).toEqual(target);
+          expect((await settings.skills(workspace.ownerId)).map((skill) => skill.name)).toContain(
+            name,
+          );
         },
         {
           timeout: 5000,
@@ -318,8 +317,8 @@ integration("Warm engines", () => {
         active.hostOrigin,
         "commands.dispatch",
         {
-          type: "settings.plugin.enabled.set",
-          target,
+          type: "skill.enabled.set",
+          name,
           expectedRevision: 0,
           enabled: false,
           idempotencyKey: disableKey,

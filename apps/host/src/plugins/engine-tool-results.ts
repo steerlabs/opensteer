@@ -1,4 +1,5 @@
-import type { Blocked } from "@opensteer/core";
+import { BlockedCallSchema, type BlockedCall } from "@opensteer/core";
+import { unknownPath } from "@opensteer/plugin-engine-mcp";
 import { z } from "zod";
 import { workspaceMcpStopReason, workspaceMcpStopResult } from "apps/mcp";
 import { HostToolResultSchema } from "./engine-protocol.js";
@@ -34,16 +35,66 @@ export function directOutcomeUnknown(result: unknown): string | undefined {
     : undefined;
 }
 
+const diagnostic = z.object({ kind: z.string(), message: z.string() }).passthrough();
+const failedProgram = z
+  .object({ execution: z.object({ ok: z.literal(false), error: diagnostic }).passthrough() })
+  .passthrough();
+
+/** The paths no tool answered at: each of a direct call's, or the one a program failed on. */
+export function unansweredPaths(result: unknown, direct: boolean): string[] {
+  if (!direct) {
+    const program = failedProgram.safeParse(result).data;
+    const path = program && unknownPath(program.execution.error as never);
+    return path === undefined ? [] : [path];
+  }
+  const value = z.object({ execution }).safeParse(result).data?.execution.value ?? [];
+  return (Array.isArray(value) ? value : [value]).flatMap((call) =>
+    !call.ok && diagnostic.safeParse(call.error).data?.kind === "UnknownTool" ? [call.path] : [],
+  );
+}
+
+/** A failed program as the setting that refused it: the call it failed on, or one it was told of. */
+export function projectRefusedProgram(
+  result: unknown,
+  at: (path: string) => BlockedCall | undefined,
+  told: readonly BlockedCall[],
+) {
+  const program = failedProgram.safeParse(result).data;
+  if (!program) return result;
+  const { error } = program.execution;
+  const path = unknownPath(error as never);
+  // A tool's failure reaches the program as text, which may hold the words as a JSON string.
+  const says = ({ message }: BlockedCall) =>
+    error.message.includes(message) || error.message.includes(JSON.stringify(message).slice(1, -1));
+  const refusal =
+    path === undefined ? error.kind === "ToolFailure" && told.findLast(says) : at(path);
+  return refusal
+    ? {
+        ...program,
+        execution: { ...program.execution, error: { kind: "ToolFailure", ...refusal } },
+      }
+    : result;
+}
+
+/** The setting that refused a program, when it ended on that. */
+export const programRefusal = (result: unknown): BlockedCall | undefined => {
+  const program = failedProgram.safeParse(result).data;
+  if (!program) return undefined;
+  const { kind: _kind, ...error } = program.execution.error;
+  const refusal = BlockedCallSchema.safeParse(error).data;
+  return refusal?.access && refusal;
+};
+
 /** The direct backend envelopes its values before handing them to the engine. */
 export function projectDirectPluginTools(
   result: unknown,
-  blockedNamespace?: (path: string) => Blocked | undefined,
+  blockedAt?: (path: string) => BlockedCall | undefined,
 ) {
   const parsed = z.object({ execution }).passthrough().safeParse(result);
   if (!parsed.success) return result;
   let kind: "blocked" | "mcp" | undefined;
   const project = (call: Outcome): Outcome => {
-    const blocked = call.ok ? undefined : blockedNamespace?.(call.path);
+    const blocked = call.ok ? undefined : blockedAt?.(call.path);
     if (blocked) {
       kind ??= "blocked";
       return {

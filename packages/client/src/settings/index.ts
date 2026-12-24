@@ -1,5 +1,4 @@
 import { formatRelativeTime } from "../host/thread-list-model.js";
-export * from "./other-devices.js";
 export * from "./desktop-update-controller.js";
 export * from "./desktop-update-view.js";
 export * from "./update-everything-plan.js";

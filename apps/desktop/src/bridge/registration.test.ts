@@ -1155,7 +1155,7 @@ describe("a Home's own UI", () => {
         ...envelope,
         input: { permissions: ["accessibility"] },
       });
-      expect(turnOn).toHaveBeenCalledExactlyOnceWith(["accessibility"]);
+      expect(turnOn).toHaveBeenCalledExactlyOnceWith(["accessibility"], undefined);
       // Every one of those calls showed the build started.
       expect(homeUi.booted).not.toHaveBeenCalled();
     } finally {

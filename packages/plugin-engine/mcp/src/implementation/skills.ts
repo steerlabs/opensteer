@@ -1,5 +1,5 @@
 /** Read current skill catalogs through the caller's authorized apps and linked accounts. */
-import { Effect, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import {
   AccountChoiceUnsupported,
   AccountRequired,
@@ -135,10 +135,14 @@ export const skills = <E extends Error>(
     );
     const selection = { accounts, version: input.version, revision: input.revision };
     if (input.name === undefined) {
-      const catalog = yield* backend
-        .listSkills({ app: app.id, ...selection })
-        .pipe(Effect.catch(failure));
-      return { skills: summaries(catalog) };
+      const listed = yield* backend.listSkills({ app: app.id, ...selection }).pipe(
+        Effect.map(summaries),
+        // Whoever may use none of its tools is told of none of its skills.
+        Effect.catch((error) =>
+          Predicate.isTagged(error, "GrantForbidden") ? Effect.succeed([]) : failure(error),
+        ),
+      );
+      return { skills: listed };
     }
     return yield* backend
       .readSkill({ app: app.id, name: input.name, ...selection, file: input.file })

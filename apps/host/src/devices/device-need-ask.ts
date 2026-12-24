@@ -1,5 +1,4 @@
 import {
-  needPermission,
   osPermissionNeed,
   computerUseMacPermissions,
   DeviceFactsSchema,
@@ -11,8 +10,11 @@ import {
   type DeviceId,
   type DeviceNeed,
   type DevicePermissionKey,
+  type DevicePermissionsMap,
   type DevicePermissionState,
+  isMacPermission,
   type MacPermission,
+  type MacPluginApp,
   type RequestId,
 } from "@opensteer/core";
 import type { DatabaseSchema, OpensteerStore, RequestOriginInput } from "@opensteer/database";
@@ -20,7 +22,6 @@ import { sql, type Kysely } from "kysely";
 import type { ProgramCaller, RunCaller } from "../mcp/agent-caller.js";
 import { operationId } from "../mcp/operations.js";
 import type { RequestHold } from "../mcp/request-hold.js";
-import { deviceCapabilityName } from "./device-capabilities.js";
 import { permissionRequiredCode } from "./target-blocked.js";
 
 /** What one call waits for on one device, as its Request says it. */
@@ -79,8 +80,8 @@ export class DeviceNeedAsk {
     readonly machineId: DeviceId;
     readonly capability?: string | undefined;
     readonly permission?: MacPermission | undefined;
-    /** What else the same call needs, each asked for only if the device says it is off. */
-    readonly also?: readonly MacPermission[] | undefined;
+    /** The plugin whose own app lacks it; absent when Opensteer itself does. */
+    readonly plugin?: MacPluginApp | undefined;
   }): Promise<DeviceNeeds | null> {
     const device = await this.#device(refusal.machineId);
     if (!device) return null;
@@ -89,10 +90,12 @@ export class DeviceNeedAsk {
     return refusedDeviceNeeds({ ...refusal, ...device, permission });
   }
 
-  /** A Mac's permission, where that Mac has not said it is on. */
-  async permission(deviceId: DeviceId, lacking: MacPermission): Promise<DeviceNeeds | null> {
+  /** A permission of a Mac or an iPhone, where that device has not said it is on. */
+  async permission(deviceId: DeviceId, lacking: DevicePermissionKey): Promise<DeviceNeeds | null> {
     const device = await this.#device(deviceId);
-    return device?.platform === "macos" && device.facts?.permissions[lacking] !== "granted"
+    const asks =
+      device?.platform === "ios" || (device?.platform === "macos" && isMacPermission(lacking));
+    return asks && device.facts?.permissions[lacking] !== "granted"
       ? permissionNeeds({ ...device, refused: lacking })
       : null;
   }
@@ -124,31 +127,21 @@ export class DeviceNeedAsk {
     // revocation. Downgrade any contradicted grant before opening so reconciliation cannot
     // immediately false-fulfill the Request against stale facts.
     let downgraded = false;
-    const contradicted = needs.flatMap((need) =>
-      need.kind === "os-permission" ? [needPermission(need)] : [],
-    );
-    if (contradicted.length > 0) {
-      const device = await this.#device(deviceId);
-      const stale = contradicted.filter(
-        (permission) => device?.facts?.permissions[permission] === "granted",
-      );
-      if (stale.length > 0) {
-        downgraded = true;
-        const patch = Object.fromEntries(stale.map((permission) => [permission, "denied"]));
-        await this.#options.database
-          .updateTable("devices")
-          .set({
-            facts: sql<DeviceFacts>`jsonb_set(
-              coalesce(facts, '{}'::jsonb),
-              '{permissions}',
-              coalesce(facts -> 'permissions', '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb,
-              true
-            )`,
-          })
-          .where("id", "=", deviceId)
-          .where("removedAt", "is", null)
-          .execute();
-      }
+    const facts = needs.some((need) => need.kind === "os-permission")
+      ? ((await this.#device(deviceId))?.facts ?? null)
+      : null;
+    for (const need of needs) {
+      if (need.kind !== "os-permission") continue;
+      const { permission, plugin } = need;
+      if (permissionState(facts, permission, plugin) !== "granted") continue;
+      downgraded = true;
+      const path = plugin ? ["plugins", plugin.bundleId, permission] : ["permissions", permission];
+      await this.#options.database
+        .updateTable("devices")
+        .set({ facts: sql<DeviceFacts>`jsonb_set(facts, ${path}::text[], '"denied"')` })
+        .where("id", "=", deviceId)
+        .where("removedAt", "is", null)
+        .execute();
     }
     const detail = call.reason?.trim();
     const { request, replayed } = await this.#options.requests.createDeviceNeedsRequest({
@@ -206,7 +199,7 @@ export class DeviceNeedAsk {
         await this.#options.caughtUp?.(
           wanted.deviceId,
           wanted.needs.flatMap((need) =>
-            need.kind === "os-permission" ? [needPermission(need)] : [],
+            need.kind === "os-permission" && !need.plugin ? [need.permission] : [],
           ),
           call.signal,
         );
@@ -252,32 +245,43 @@ export function taskRequestOrigin(caller: TaskCaller): RequestOriginInput {
       };
 }
 
+/** What a device last said of a permission: a plugin's own app's, or Opensteer's. */
+function permissionState(
+  facts: DeviceFacts | null,
+  permission: DevicePermissionKey,
+  plugin: MacPluginApp | undefined,
+): DevicePermissionState {
+  const said: DevicePermissionsMap | undefined = plugin
+    ? facts?.plugins?.[plugin.bundleId]
+    : facts?.permissions;
+  return said?.[permission] ?? "unknown";
+}
+
 /**
- * The permissions one call needs, as one thing to turn on: every one of them the device last said
- * is off, and always the one that refused it.
+ * The permissions one call needs, as one thing to turn on: the one that refused it, and with it
+ * what else Computer Use takes that the device last said is off. A plugin's app names its own.
  */
 export function permissionNeeds(input: {
   readonly deviceId: DeviceId;
   readonly deviceName: string;
-  readonly refused: MacPermission;
-  readonly also?: readonly MacPermission[] | undefined;
+  readonly refused: DevicePermissionKey;
+  readonly plugin?: MacPluginApp | undefined;
   readonly facts: DeviceFacts | null;
 }): DeviceNeeds {
-  const { deviceId, deviceName, facts, refused } = input;
+  const { deviceId, deviceName, facts, plugin, refused } = input;
   const also: readonly MacPermission[] = computerUseMacPermissions.some(
     (permission) => permission === refused,
   )
     ? computerUseMacPermissions
-    : (input.also ?? []);
-  const stateOf = (permission: MacPermission): DevicePermissionState =>
-    facts?.permissions[permission] ?? "unknown";
-  const need = (permission: MacPermission, state: DevicePermissionState) =>
-    osPermissionNeed({ deviceId, deviceName }, permission, state);
+    : [];
+  const stateOf = (permission: DevicePermissionKey) => permissionState(facts, permission, plugin);
+  const need = (permission: DevicePermissionKey, state: DevicePermissionState) =>
+    osPermissionNeed({ deviceId, deviceName }, permission, state, plugin);
   const refusedState = stateOf(refused);
   return {
     deviceId,
     deviceName,
-    title: `${devicePermissionFeature(refused)} is off on ${deviceName}`,
+    title: `${devicePermissionFeature(refused, plugin)} is off on ${deviceName}`,
     needs: [
       // The refusal is newer than what the device last reported.
       need(refused, refusedState === "granted" ? "denied" : refusedState),
@@ -291,16 +295,15 @@ export function permissionNeeds(input: {
 }
 
 /**
- * What a device's own refusal says the person can do about it, or null where there is nothing to
- * ask: its sentence is then the whole answer.
+ * What a device's own refusal says the person can do on it, or null where there is nothing to ask,
+ * as on a device they set to No access: its sentence is then the whole answer.
  */
 export function refusedDeviceNeeds(input: {
   readonly code: string;
   readonly deviceId: DeviceId;
   readonly deviceName: string;
-  readonly capability?: string | undefined;
   readonly permission?: MacPermission | undefined;
-  readonly also?: readonly MacPermission[] | undefined;
+  readonly plugin?: MacPluginApp | undefined;
   readonly facts: DeviceFacts | null;
 }): DeviceNeeds | null {
   const { deviceId, deviceName } = input;
@@ -312,16 +315,6 @@ export function refusedDeviceNeeds(input: {
         title: `Waiting for ${deviceName}`,
         needs: [{ kind: "awake", deviceId, deviceName, settledOn: "device" }],
       };
-    case "device-access-off": {
-      const capability =
-        input.capability === "browser" || input.capability === "files" ? input.capability : "apps";
-      return {
-        deviceId,
-        deviceName,
-        title: `Turn on ${deviceCapabilityName(capability)} on ${deviceName}`,
-        needs: [{ kind: "switch", deviceId, deviceName, capability, settledOn: "any-client" }],
-      };
-    }
     case permissionRequiredCode:
       return input.permission ? permissionNeeds({ ...input, refused: input.permission }) : null;
     case "update_required":

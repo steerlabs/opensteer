@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -47,6 +48,28 @@ export function pluginFixtureProcesses(parent: number) {
   }
   return rows.filter((row) => owned.has(row.pid));
 }
+const fixtureDocument = (files: ReturnType<typeof pluginFixtureFiles>) =>
+  JSON.stringify({ package: "fixture-plugin", files });
+/** An unsigned catalog index, as a development feed on loopback serves one. */
+export const pluginFixtureIndex = (files?: ReturnType<typeof pluginFixtureFiles>, epoch = 1) => ({
+  version: 1,
+  epoch,
+  apps: files
+    ? [
+        {
+          id: "fixture",
+          package: "fixture-plugin",
+          name: "Catalog fixture",
+          description: "Hermetic catalog plugin",
+          auth: [],
+          icons: [{ src: "icons/fixture.svg", mimeType: "image/svg+xml" }],
+          source: "apps/fixture.json",
+          sha256: createHash("sha256").update(fixtureDocument(files)).digest("hex"),
+        },
+      ]
+    : [],
+  local: [],
+});
 const deadline = <T>(promise: Promise<T>, message: string) =>
   withTimeout(promise, 15_000, { timeoutError: () => new Error(message) });
 /**
@@ -65,26 +88,9 @@ export async function pluginFixtureRegistry(
     if (request.url === "/wait") {
       waiting?.();
     } else if (request.url === "/catalog")
-      response.end(
-        JSON.stringify({
-          version: 1,
-          apps: catalogFiles
-            ? [
-                {
-                  id: "fixture",
-                  package: "fixture-plugin",
-                  name: "Catalog fixture",
-                  description: "Hermetic catalog plugin",
-                  auth: [],
-                  icons: [{ src: "icons/fixture.svg", mimeType: "image/svg+xml" }],
-                  source: "apps/fixture.json",
-                },
-              ]
-            : [],
-        }),
-      );
+      response.end(JSON.stringify(pluginFixtureIndex(catalogFiles)));
     else if (request.url === "/apps/fixture.json" && catalogFiles)
-      response.end(JSON.stringify({ package: "fixture-plugin", files: catalogFiles }));
+      response.end(fixtureDocument(catalogFiles));
     else if (request.url === "/icons/fixture.svg" && catalogFiles) response.end(catalogIcon);
     else {
       response.statusCode = 404;

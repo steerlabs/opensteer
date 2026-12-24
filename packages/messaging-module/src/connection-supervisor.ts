@@ -175,6 +175,7 @@ class AdapterSession {
         );
         await this.#adapter.connection.run({
           accountId: this.#descriptor.accountId,
+          app: this.#descriptor.app,
           credentials: lease.secrets,
           expectedAccountExternalId: this.#descriptor.externalAccountId,
           initialCursor: this.#descriptor.initialCursor,
@@ -246,6 +247,7 @@ function sameDescriptor(
 ): boolean {
   return (
     left.accountId === right.accountId &&
+    left.app?.sha256 === right.app?.sha256 &&
     left.connectionId === right.connectionId &&
     left.credentialGeneration === right.credentialGeneration &&
     left.externalAccountId === right.externalAccountId &&

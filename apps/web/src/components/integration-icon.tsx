@@ -1,3 +1,4 @@
+import type { HostClient } from "@opensteer/client/host";
 import { integrationMark } from "@opensteer/client/integrations";
 import { usePluginIcon } from "@opensteer/client/react";
 import { useState } from "react";
@@ -79,18 +80,25 @@ export function IntegrationIcon({
  * themes. An empty tile holds its place while it is read; a plugin with none,
  * or one this browser can't draw, wears its integration mark or initials.
  */
-export function PluginIcon({
+export function PluginIcon(props: Omit<Parameters<typeof HostPluginIcon>[0], "client">) {
+  return <HostPluginIcon client={useShell().hostClient} {...props} />;
+}
+
+/** The same, where the page has its Host but no shell, as an agent's consent does. */
+export function HostPluginIcon({
+  client,
   iconRef,
   id,
   name,
   size = "md",
 }: {
+  readonly client: HostClient;
   readonly iconRef: string | null | undefined;
   readonly id: string;
   readonly name: string;
   readonly size?: IconSize | undefined;
 }) {
-  const image = usePluginIcon(useShell().hostClient, iconRef);
+  const image = usePluginIcon(client, iconRef);
   const [broken, setBroken] = useState<string | null>(null);
   if (image === undefined) return <span aria-hidden className={tileClass(size)} />;
   if (image === null || image === broken)

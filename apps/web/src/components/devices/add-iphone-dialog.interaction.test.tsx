@@ -88,6 +88,7 @@ async function push(port: ReturnType<typeof setupPort>, scene: MockIphoneSetupSc
   });
 }
 const text = () => document.body.textContent ?? "";
+const screenRule = () => document.querySelector<HTMLSelectElement>(`select[aria-label="Screen"]`);
 
 it("follows what the Mac pushes, waits on the iPhone without a check button, and retries only when blocked", async () => {
   const port = setupPort();
@@ -180,7 +181,7 @@ it("fixes an existing iPhone's setup under its own name", async () => {
   expect(port.attach).toHaveBeenCalledExactlyOnceWith({ setupId: port.current!.setupId });
   await push(port, "done");
   expect(text()).toContain("Work iPhone is set up again");
-  expect(document.querySelector(".phone-screen-finish__access")).toBeNull();
+  expect(screenRule()).toBeNull();
 });
 
 it("adds a new iPhone under its name with its screen on, then changes its access through the Host", async () => {
@@ -199,42 +200,20 @@ it("adds a new iPhone under its name with its screen on, then changes its access
   });
   await vi.waitFor(() => expect(port.current?.deviceId).not.toBeNull(), { timeout: 1000 });
   const deviceId = port.current!.deviceId!;
-  const level = () =>
-    host
-      .getSnapshot()
-      .machines.find(({ id }) => id === deviceId)
-      ?.capabilities?.find(({ id }) => id === "apps");
   await push(port, "done");
-  // The person added it to be used, so it comes with View and control, as the title says.
-  await vi.waitFor(() => expect(text()).toContain("Agents can use Sam’s iPhone 17 Pro’s screen"), {
+  // The person added it to be used, so agents may use its screen until they say otherwise.
+  await vi.waitFor(() => expect(text()).toContain("Sam’s iPhone 17 Pro’s screen is set up"), {
     timeout: 1000,
   });
-  const radio = (title: string) =>
-    [...document.querySelectorAll<HTMLLabelElement>(".phone-screen-finish__access label")]
-      .find((label) => label.textContent?.startsWith(title))!
-      .querySelector("input")!;
-  expect(radio("View and control").checked).toBe(true);
-  expect(level()).toMatchObject({ allowed: true, level: "read-write" });
+  await vi.waitFor(() => expect(screenRule()?.value).toBe("allow"));
   expect(text()).not.toMatch(/spare|Agent Phone/);
 
-  await act(async () => radio("View only").click());
-  await vi.waitFor(
-    () => {
-      expect(level()).toMatchObject({ allowed: true, level: "read" });
-      expect(text()).toContain("Agents can see Sam’s iPhone 17 Pro’s screen");
-      expect(radio("View only").checked).toBe(true);
-    },
-    { timeout: 2000 },
-  );
-  await act(async () => radio("Not yet").click());
-  await vi.waitFor(
-    () => {
-      expect(level()?.level).toBeUndefined();
-      expect(text()).toContain("Sam’s iPhone 17 Pro’s screen control is set up");
-      expect(radio("Not yet").checked).toBe(true);
-    },
-    { timeout: 2000 },
-  );
+  await act(async () => {
+    screenRule()!.value = "refuse";
+    screenRule()!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(screenRule()?.disabled).toBe(false));
+  expect(screenRule()?.value).toBe("refuse");
   const page = [...document.querySelectorAll("a")].find(
     (element) => element.textContent === "Open phone’s page",
   );

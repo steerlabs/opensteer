@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { color, controlFontScaleLimit, material, radius, space } from "../theme.js";
 import { pillPlacement } from "./header-clearance.js";
 import { pillHeight } from "./pill-metrics.js";
+import { publishPill } from "./pill-room.js";
 import { appear, descend, exit, move } from "./motion.js";
 import { AppText, StatusDot } from "./primitives.js";
 
@@ -60,9 +61,16 @@ export const ConnectionPillView = memo(function ConnectionPillView(props: {
     };
   });
   const [pressed, setPressed] = useState(false);
+  const shown = notice !== null && props.inBar !== true;
+  const floats = shown && override === undefined;
+  useEffect(() => {
+    if (!floats) return;
+    publishPill(true);
+    return () => publishPill(false);
+  }, [floats]);
   return (
     <Animated.View pointerEvents="box-none" style={[styles.anchor, anchor]}>
-      {notice === null || props.inBar === true ? null : (
+      {notice === null || !shown ? null : (
         <Animated.View
           entering={descend}
           exiting={exit}

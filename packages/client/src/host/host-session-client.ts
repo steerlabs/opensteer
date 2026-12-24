@@ -6,7 +6,7 @@ import { presenceSubject, sendWithPresence, type PresenceProver } from "./presen
 import { sameFields, transcriptWork } from "./thread-scope.js";
 import { homeFailureText } from "./failure-text.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { deviceAllowed, unsupportedVersionCloseCode } from "@opensteer/protocol";
+import { unsupportedVersionCloseCode } from "@opensteer/protocol";
 import type {
   PluginChange,
   PluginResourceCategory,
@@ -58,11 +58,7 @@ import {
 } from "./scoped-personal-stream.js";
 import type { ClientCommandInput } from "./device-commands.js";
 import type { FileSearchPlace, HostClient } from "./client.js";
-import {
-  clientCommandSchema,
-  deviceAccessCommand,
-  type MachineAccessUpdateInput,
-} from "./device-commands.js";
+import { clientCommandSchema } from "./device-commands.js";
 import { BrowserProfileIdSchema, DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
 import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
@@ -142,7 +138,6 @@ import {
   type WorkspaceRequest,
   type WorkspaceResult,
   browserUsageRunBatchSize,
-  includeDeviceAccessRequests,
   lastTabIcon,
   type BrowserSessionUsageProjection,
   type HostApiClient,
@@ -166,7 +161,6 @@ import type {
   HostSnapshot,
   ComputerViewRemovedListener,
   MachineAccessHistoryPage,
-  MachineAccessUpdateOutcome,
   HostClient as OwnerViewHostClient,
   TaskEntry,
   TaskListState,
@@ -1451,15 +1445,6 @@ export class HttpHostClient {
       parsedCommand.expectedRevision === undefined
     )
       throw requestReviewRequired();
-    const needsDevices =
-      parsedCommand.type === "machine.session.bind" ||
-      (parsedCommand.type === "machine.access.update" &&
-        (parsedCommand.policy.browser !== undefined || parsedCommand.policy.apps !== undefined)) ||
-      ((parsedCommand.type === "runner.enrollment.createLocal" ||
-        parsedCommand.type === "runner.enrollment.createPhone") &&
-        parsedCommand.access !== undefined);
-    if (needsDevices && !this.#capabilities?.includes("devices-v1"))
-      throw new Error("Update this Opensteer to use device setup and access switches.");
     const login = options?.expectedLogin;
     const currentScope = this.connection.getSnapshot().scope;
     const admitted = this.#admittedSession;
@@ -1539,27 +1524,6 @@ export class HttpHostClient {
       !this.#flags.snapshot.taskGroupsAvailable
     ) {
       const { groupId: _groupId, ...rest } = command;
-      return rest;
-    }
-    if (!this.#capabilities?.includes("unified-phones-v1")) {
-      // An older Home pairs an Android screen helper as a phone of its own and sets its access
-      // with `integration.computer.setup.set` afterwards.
-      if (command.type === "runner.enrollment.createPhone" && command.screen !== undefined) {
-        const { screen: _screen, ...rest } = command;
-        return rest;
-      }
-      if (command.type === "iphone.screen.attach" && command.screen !== undefined) {
-        const { screen: _screen, ...rest } = command;
-        return this.#withoutUnsupportedFields(rest);
-      }
-    }
-    if (this.#capabilities?.includes("multi-mac-screen-drivers-v1")) return command;
-    if (command.type === "iphone.screen.attach" && command.identityHash !== undefined) {
-      const { identityHash: _identityHash, ...rest } = command;
-      return rest;
-    }
-    if (command.type === "iphone.screen.detach" && command.driverRunnerId !== undefined) {
-      const { driverRunnerId: _driverRunnerId, ...rest } = command;
       return rest;
     }
     return command;
@@ -2793,7 +2757,7 @@ export class HttpHostClient {
               pendingRequestsRevision: string;
             } = unwrapRpcResult(
               await this.rpc["requests.list"](
-                { ...(before ? { before } : {}), limit: 100, ...includeDeviceAccessRequests },
+                { ...(before ? { before } : {}), limit: 100 },
                 { signal: read.signal },
               ),
             );
@@ -3313,7 +3277,6 @@ export class HttpHostClient {
           await this.#readDetailSideChannel(signal, () =>
             this.rpc["thread.assignments.list"](
               {
-                ...includeDeviceAccessRequests,
                 threadId,
                 limit: 100,
                 ...(open ? { open } : {}),
@@ -3951,9 +3914,6 @@ export class HttpHostClient {
   #capabilityReadGeneration = 0;
   readonly getAccess = getAccess.bind(this);
   readonly setAccess = setAccess.bind(this);
-  readonly accessRulesAvailable = () => this.#capabilities?.includes("access-rules-v1") === true;
-  readonly pluginAccountAccessAvailable = () =>
-    this.#capabilities?.includes("plugin-account-access-v1") === true;
   readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
   #verifiedForAttach = false;
   readonly automaticModelsAvailable = () =>
@@ -4509,44 +4469,6 @@ export class HttpHostClient {
     return result;
   }
 
-  async updateMachineAccess(input: MachineAccessUpdateInput): Promise<MachineAccessUpdateOutcome> {
-    const command = deviceAccessCommand(input, mutationIdempotencyKey("machine-access"));
-    const generation = this.#viewerGeneration;
-    const userId = this.#snapshot.user?.id;
-    const result = await this.dispatch(command);
-    if (result.type !== "machine.access.update") {
-      throw new Error("Access settings command mismatch.");
-    }
-    if (result.outcome === "conflict") return { outcome: "conflict" };
-    if (this.#viewerStillCurrent(generation, userId)) {
-      const snapshot = this.#snapshot;
-      const existing = snapshot.machines.find(({ id }) => id === command.deviceId);
-      const access = existing?.access;
-      if (access?.revision === command.expectedRevision) {
-        // As the Home stores it: a switch the change omits keeps its stored value.
-        const previous = deviceAllowed(access.policy);
-        const policy = {
-          ...command.policy,
-          use: command.policy.use ?? previous.use,
-          browser: command.policy.browser ?? previous.browser,
-          apps: command.policy.apps ?? previous.apps,
-          agents: command.policy.agents ?? previous.agents,
-        };
-        this.#update({
-          ...snapshot,
-          machineRevision: snapshot.machineRevision + 1,
-          machines: snapshot.machines.map((machine) =>
-            machine === existing
-              ? { ...machine, access: { ...access, policy, revision: result.revision } }
-              : machine,
-          ),
-        });
-      }
-      await this.refresh();
-    }
-    return { outcome: "updated", revision: result.revision };
-  }
-
   async stopMachineAccessSession(sessionId: string): Promise<boolean> {
     const result = await this.dispatch({
       idempotencyKey: mutationIdempotencyKey("machine-access-stop"),
@@ -4664,7 +4586,6 @@ export class HttpHostClient {
     const generation = this.#viewerGeneration;
     const { requests, reviewedRevisions } = unwrapRpcResult(
       await this.rpc["thread.requests.list"]({
-        ...includeDeviceAccessRequests,
         requestId: RequestIdSchema.parse(requestId),
         threadId: ThreadIdSchema.parse(threadId),
       }),
@@ -6599,16 +6520,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       tabPinsAvailable: available.has("tab-pins-v1"),
       tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
-      programmableAppsAvailable: available.has("programmable-apps-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
-      iphoneAppsAvailable: available.has("iphone-apps-v1"),
-      devicesAvailable: available.has("devices-v1"),
-      multiMacScreenDriversAvailable: available.has("multi-mac-screen-drivers-v1"),
-      // Not known until the Home's capabilities are read: a phone can't tell yet whether that Home
-      // keeps it when its app leaves, and must not act as if it doesn't.
-      ...(capabilities === null
-        ? {}
-        : { unifiedPhonesAvailable: available.has("unified-phones-v1") }),
       voiceAvailable: available.has("voice-run-v1"),
       ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },
@@ -6680,7 +6592,6 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     taskGroupPinsAvailable: false,
     harnessUpdateAvailable: false,
     agentImagesAvailable: false,
-    iphoneAppsAvailable: false,
     assignments: {},
     threadAutomations: {},
     waitingRequests: [],

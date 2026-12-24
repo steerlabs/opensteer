@@ -1,4 +1,4 @@
-import { BlockedSchema } from "@opensteer/core";
+import { BlockedCallSchema } from "@opensteer/core";
 import { agentToolFailureResult, agentToolRecordResult } from "@opensteer/agent-tools";
 import {
   ContentBlockSchema,
@@ -8,7 +8,7 @@ import {
 import { z } from "zod";
 import { workspaceMcpStopReason, workspaceMcpStopResult } from "apps/mcp";
 import { LocalMcpResultSchema } from "./engine-protocol.js";
-import { execution, type Outcome } from "./engine-tool-results.js";
+import { execution, programRefusal, type Outcome } from "./engine-tool-results.js";
 export { directOutcomeUnknown, projectDirectPluginTools } from "./engine-tool-results.js";
 
 const presentation = z
@@ -20,10 +20,14 @@ function isLocalPath(path: string) {
 }
 
 export function presentPluginToolResult(record: Record<string, unknown>): CallToolResult {
+  // What the program did before it stays beside the refusal it ended on.
+  const refusal = programRefusal(record.result);
+  if (refusal)
+    return { ...agentToolRecordResult({ ...record, error: refusal }), isError: true as const };
   const parsed = presentation.safeParse(record.result);
   if (!parsed.success) return agentToolRecordResult(record);
   const { value } = parsed.data.execution;
-  const blocked = Array.isArray(value) ? null : BlockedSchema.safeParse(value.error);
+  const blocked = Array.isArray(value) ? null : BlockedCallSchema.safeParse(value.error);
   const direct = typeof record.operationId === "string";
   if (!direct && blocked?.success && !Array.isArray(value) && !value.ok)
     return agentToolFailureResult(blocked.data);

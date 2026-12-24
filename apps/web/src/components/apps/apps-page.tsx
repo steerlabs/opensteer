@@ -8,13 +8,8 @@ import {
   type HostClient,
   type PluginsList,
 } from "@opensteer/client/host";
-import {
-  useAppCover,
-  useDebouncedValue,
-  useHostSelector,
-  usePluginsList,
-} from "@opensteer/client/react";
-import { pluginServerComputersLabel } from "@opensteer/client/plugins";
+import { useAppCover, useDebouncedValue, usePluginsList } from "@opensteer/client/react";
+import { pluginComputersLabel } from "@opensteer/client/plugins";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { useMinuteClock } from "../../ui-utils.js";
 import { useShell } from "../app-shell.js";
@@ -141,10 +136,7 @@ const AppTile = memo(function AppTile({
   const cover = useAppCover(hostClient, plugin);
   const { origin } = cover;
   const status = appStatus(plugin, opening ? "open" : null);
-  // Which computer runs it is worth saying only once there is more than one, or if removed.
-  const computer = useHostSelector(hostClient, (snapshot) =>
-    pluginServerComputersLabel(plugin.server, snapshot.machines, snapshot.removedDevices),
-  );
+  const computer = pluginComputersLabel(plugin.server);
   const facts = appFacts(plugin, { computer, now: new Date(now) });
   return (
     <li aria-busy={opening} className="app-tile">

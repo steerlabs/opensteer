@@ -344,7 +344,7 @@ export function AddIphoneDialog({
           detail: pairingAdditionalMac
             ? `This Mac can see its screen. ${againName} automatically uses whichever of your Macs is nearby, keeping its name, approvals and tab.`
             : again
-              ? `This Mac can see its screen. ${againMachine ? phoneScreenKeeps(againMachine, againName) : `${againName} keeps its name and tab.`}`
+              ? `This Mac can see its screen. ${againMachine ? phoneScreenKeeps(againName) : `${againName} keeps its name and tab.`}`
               : "This Mac can see its screen. This is the name you and your agent will see.",
           icon: "eye",
           step,

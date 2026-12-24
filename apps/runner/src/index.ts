@@ -27,12 +27,12 @@ export * from "./shell/shell-module-handler.js";
 export * from "./computer-apps/module-handler.js";
 export { OrderedInputLane, inputBytes, releaseOnly } from "./computer-apps/ordered-input-lane.js";
 export * from "./computer-apps/provider.js";
-export * from "./computer-apps/helper-app-provider.js";
 export { ComputerUseBridgeError } from "./computer-apps/computer-use-bridge-client.js";
 export * from "./computer-apps/prepare.js";
 export * from "./computer-apps/phone-screen-driver.js";
 export * from "./messaging/prepare.js";
 export * from "./computer-apps/local-mcp-servers.js";
+export type { PluginAppBridge } from "./computer-apps/plugin-app-session.js";
 export {
   confirmRunnerShutdown,
   ExecutionContainment,

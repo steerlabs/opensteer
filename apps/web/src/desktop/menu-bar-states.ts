@@ -19,6 +19,7 @@ function thisMac(home: boolean) {
         activeSessions: [],
         ownerReachAvailable: true,
         revision: 7,
+        preset: "ask",
         policy: { apps: false, reach: "owner", commands: true, forwarding: true, shares: [] },
       },
       detail: null,
@@ -47,7 +48,7 @@ const nothing: MenuBarInput = {
 };
 const studio = {
   hostedHome: { deploymentId: "dep_home", name: "MacBook Pro", state: "ready" as const },
-  thisMac: { deploymentId: "dep_home", machine: thisMac(false), devicesAvailable: true },
+  thisMac: { deploymentId: "dep_home", machine: thisMac(false) },
   openAtLogin: { on: true, available: true },
 };
 const office = (runner: "running" | "failed") => ({
@@ -64,7 +65,7 @@ export const menuBarStates = {
   remoteHome: menuBarStatus({
     ...nothing,
     deviceHomes: [office("running")],
-    thisMac: { deploymentId: "dep_office", machine: thisMac(false), devicesAvailable: true },
+    thisMac: { deploymentId: "dep_office", machine: thisMac(false) },
     openAtLogin: { on: true, available: true },
   }),
   twoHomes: menuBarStatus({
@@ -159,7 +160,6 @@ export const menuBarStates = {
     thisMac: {
       deploymentId: "dep_home",
       machine: { ...thisMac(false), agentsStoppedSince: "2026-11-20T18:42:00.000Z" },
-      devicesAvailable: true,
     },
     stop: { phase: "stopped", stoppedAt: "2026-11-20T18:42:00.000Z", problem: null },
   }),

@@ -1,7 +1,6 @@
 import { homeFailureText } from "./failure-text.js";
 import type {
   PluginEngineStateView,
-  PluginLocalToolSummaryView,
   PluginSummaryView,
   PluginsInstalledFilter,
 } from "@opensteer/protocol";
@@ -28,14 +27,12 @@ export interface AppActionFailure {
   readonly message: string;
 }
 export interface PluginsListState {
-  /** Null until the first read lands, or while the plugin engine is starting. */
+  /** Null until the first read lands. */
   readonly plugins: readonly PluginSummaryView[] | null;
   /** Engine state from the last read; null until the first read lands. */
   readonly engine: PluginEngineStateView | null;
   /** Cursor for `plugins.installed.page`; null on the last page or before the first read. */
   readonly cursor: string | null;
-  /** Device-data tools reported alongside installed plugins. */
-  readonly local: readonly PluginLocalToolSummaryView[];
   /** Successful full-list reads (`plugins.installed.list`) completed on this list. */
   readonly readCount: number;
   readonly loading: boolean;
@@ -60,6 +57,7 @@ export function normalizePluginsFilter(filter?: PluginsInstalledFilter): Plugins
   const query = filter?.query?.trim();
   return {
     ...(filter?.hasPage !== undefined ? { hasPage: filter.hasPage } : {}),
+    ...(filter?.deviceId ? { deviceId: filter.deviceId } : {}),
     ...(query ? { query } : {}),
   };
 }
@@ -68,7 +66,6 @@ const initial: PluginsListState = {
   plugins: null,
   engine: null,
   cursor: null,
-  local: [],
   readCount: 0,
   loading: false,
   error: null,
@@ -91,7 +88,7 @@ function message(error: unknown): string {
 }
 
 /**
- * The person's installed plugins (all, or filtered by `hasPage` / `query`), read
+ * The person's installed plugins (all, or as its filter asks), read
  * only while a page shows them. One read is in flight at a time: a change while
  * it is out queues at most one more, and an answer read before a change is never
  * applied.
@@ -231,7 +228,14 @@ export class PluginsList {
   async #fetch(revision: number): Promise<void> {
     this.#pageRequest = null;
     this.#readCursors.clear();
-    this.#set({ loading: true, cursor: null, loadingMore: false, moreError: null });
+    this.#set({
+      loading: true,
+      cursor: null,
+      loadingMore: false,
+      moreError: null,
+      // With nothing to show, a read under way is loading, not still the last failure.
+      ...(this.#state.plugins ? {} : { error: null }),
+    });
     try {
       const view = unwrapRpcResult(
         await this.#source.client.rpc["plugins.installed.list"](this.#filter),
@@ -242,7 +246,6 @@ export class PluginsList {
         plugins: view.plugins,
         engine: view.engine,
         cursor: view.cursor,
-        local: view.local,
         readCount: this.#state.readCount + 1,
         loading: false,
         error: null,

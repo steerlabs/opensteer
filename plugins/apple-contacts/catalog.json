@@ -1,0 +1,7 @@
+{
+  "name": "Contacts",
+  "description": "Find people in Contacts on a Mac: names, addresses, phone numbers and birthdays.",
+  "minimumOS": "14.0",
+  "permissions": ["contacts"],
+  "app": "Opensteer Contacts"
+}

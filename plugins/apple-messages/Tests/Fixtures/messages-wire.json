@@ -1,0 +1,82 @@
+{
+  "requests" : {
+    "imessage/account" : {
+
+    },
+    "imessage/poll" : {
+      "accountId" : "A1B2C3D4-0000-4000-8000-000000000001",
+      "after" : {
+        "guid" : "8C5A1E2F-3B4D-4E6F-8A9B-0C1D2E3F4A5B",
+        "rowId" : 4182
+      },
+      "limit" : 100,
+      "owner" : "cha_01J9Z6Q0Y2E8C9T8Q5V6X7W8Y9"
+    },
+    "imessage/send" : {
+      "accountId" : "A1B2C3D4-0000-4000-8000-000000000001",
+      "key" : "cdl_01J9Z6Q0Y2E8C9T8Q5V6X7W8Z0",
+      "owner" : "cha_01J9Z6Q0Y2E8C9T8Q5V6X7W8Y9",
+      "text" : "On it.",
+      "to" : "+15551230000"
+    }
+  },
+  "results" : {
+    "imessage/account" : {
+      "account" : {
+        "handle" : "bot@example.com",
+        "id" : "A1B2C3D4-0000-4000-8000-000000000001"
+      },
+      "end" : {
+        "guid" : "8C5A1E2F-3B4D-4E6F-8A9B-0C1D2E3F4A5B",
+        "rowId" : 4182
+      }
+    },
+    "imessage/poll" : {
+      "account" : "current",
+      "claim" : "held",
+      "cursor" : "valid",
+      "rows" : [
+        {
+          "guid" : "1F2E3D4C-5B6A-4798-8A7B-6C5D4E3F2A1B",
+          "message" : {
+            "handle" : "+15551230000",
+            "sentAt" : "2026-09-22T10:00:00Z",
+            "text" : "What's on today?"
+          },
+          "rowId" : 4183
+        },
+        {
+          "guid" : "2A3B4C5D-6E7F-4801-9A2B-3C4D5E6F7A8B",
+          "message" : null,
+          "rowId" : 4184
+        }
+      ]
+    },
+    "imessage/send" : {
+      "key" : "cdl_01J9Z6Q0Y2E8C9T8Q5V6X7W8Z0",
+      "sentAt" : "2026-09-22T10:00:05Z"
+    }
+  },
+  "tools" : {
+    "query_messages" : {
+      "columns" : [
+        "guid",
+        "sent"
+      ],
+      "rows" : [
+        [
+          "msg-lunch",
+          "2024-03-01T10:00:00Z"
+        ],
+        [
+          "msg-reply",
+          "2024-03-01T10:05:00Z"
+        ]
+      ],
+      "truncated" : false
+    },
+    "send_message" : {
+      "accepted" : true
+    }
+  }
+}

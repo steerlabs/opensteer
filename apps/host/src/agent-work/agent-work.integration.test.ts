@@ -1,3 +1,4 @@
+import { macAppTarget } from "../mcp/device-things.test-support.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -1080,12 +1081,7 @@ describeStore("a connected agent's direct work", (it) => {
         target: {
           device,
           name: "com.example.editor",
-          grant: {
-            kind: "computer-app",
-            approvalId: "editor-approval",
-            deviceId: device.id,
-            app: { kind: "mac-app", bundleId: "com.example.editor", teamId: null },
-          },
+          grant: macAppTarget(device.id, "com.example.editor"),
         },
         question: "Let “\u2068Test agent\u2069” use com.example.editor on Studio Mac?",
         line: "The app calls itself",

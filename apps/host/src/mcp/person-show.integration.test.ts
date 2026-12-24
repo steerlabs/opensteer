@@ -52,7 +52,6 @@ integration("explicit show_to_person", () => {
       browser: {} as never,
       browserSources: {} as never,
       savedLogins: {} as never,
-      deviceAccess: {} as never,
       needAsk: {} as never,
       canRunHarness: () => true,
       assertAccessMode: () => {},

@@ -208,6 +208,11 @@ export interface ResourceLifecycle {
     tools: Effect.Effect<readonly string[], import("./version.ts").VersionBuildFailed>,
     owner: OwnerId,
     name: string,
+    build: {
+      readonly app: AppId;
+      readonly id: import("./shared.ts").BuildId;
+      readonly requirements: import("./apps.ts").AppRequirements;
+    },
   ) => Effect.Effect<void, import("./version.ts").VersionBuildFailed>;
   /** Persist the product's enabler in the same transaction as the schedule. */
   readonly scheduleConfigured?: (target: {

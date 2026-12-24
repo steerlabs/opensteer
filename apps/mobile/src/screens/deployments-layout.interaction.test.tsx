@@ -404,7 +404,7 @@ describe("the list of Homes' bar", () => {
     const { items, navigate, options } = bar();
     expect(options).toMatchObject({
       headerLargeTitle: true,
-      title: "Choose where to open Opensteer",
+      title: "Computers",
     });
     expect(items("unstable_headerLeftItems").map(({ label }) => label)).toEqual(["Settings"]);
     expect(items("unstable_headerRightItems")).toEqual([]);

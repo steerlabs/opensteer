@@ -34,11 +34,11 @@ const asset = {
   ],
 } as const;
 
-/** iPhone-only definitions never enter the Mac helper's grant/contract map. */
-export const iphoneAppIntegrations = [
+/** What an iPhone has of its own beside its Calendar, Contacts and Reminders. */
+export const iphoneFeatureIntegrations = [
   IntegrationDefinitionSchema.parse({
-    id: "iphone-location",
-    provider: "iphone-location",
+    id: "location",
+    provider: "location",
     name: "Location",
     description:
       "Get this iPhone's current location while Opensteer is open, with the accuracy iPhone Settings allows. No location history or background tracking.",
@@ -88,8 +88,8 @@ export const iphoneAppIntegrations = [
     },
   }),
   IntegrationDefinitionSchema.parse({
-    id: "iphone-photos",
-    provider: "iphone-photos",
+    id: "photos",
+    provider: "photos",
     name: "Photos",
     description:
       "Read metadata for photos, videos and user albums visible to Opensteer on this iPhone. Photo contents, location, hidden assets and shared albums are not returned.",

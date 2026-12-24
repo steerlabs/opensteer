@@ -8,6 +8,7 @@ import {
 } from "./platform/index.js";
 import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
 import type { DesktopIphoneRunnerPort } from "../iphone/iphone-service.js";
+import type { PluginAppsPort } from "../plugin-apps/session.js";
 import type {
   DesktopLockedUseStatus,
   DesktopUseComputerViewInput,
@@ -18,14 +19,11 @@ import { DeploymentIdSchema } from "@opensteer/core";
 import {
   ComputerViewHelperRequestSchema,
   ComputerUseHelperRequestSchema,
-  computerUseHelperProtocolVersion,
   computerUseOutOfTimeSentence,
   type LoginReceiverKey,
   type ComputerUseHelperEvent,
   type ComputerUseLockedConsole,
   type ComputerUseHelperMethod,
-  ComputerUseDataStatusResultSchema,
-  type AppleDataBridgeMethod,
   type ComputerUsePermissions,
   type ComputerUsePermissionPane,
   type ComputerUseResolvedApp,
@@ -34,7 +32,6 @@ import {
   ComputerUseBridgeServer,
   ComputerUseSessionCleanupCoordinator,
   ComputerUseSessionOwnership,
-  type AppleDataBridgePort,
   type ComputerUseAgentSession,
   type ComputerUseBridgeHelperPort,
   type ComputerUseBridgeServerOptions,
@@ -71,8 +68,6 @@ const defaultIdleDisconnectMs = 60_000;
  * an approval's app lookup — which names none of its own.
  */
 const defaultRequestTimeoutMs = 30_000;
-/** How often replacing a computer use helper that still serves iMessage is tried. */
-const retireChannelIntervalMs = 30_000;
 
 interface LockedUseRuntimeFailure {
   readonly detail: string;
@@ -121,12 +116,12 @@ const unsignedBuildSentence =
   "This build isn’t signed with a Developer ID, so it can’t set up computer use. See apps/desktop/README.md.";
 
 export interface ComputerUseServiceOptions {
-  /** The Mac's app data, whose Runner requests arrive on the same bridges. */
-  readonly appleData?: AppleDataBridgePort & { forgetGrants(): void };
+  /** The plugins that are Mac apps, whose Runner requests arrive on the same bridges. */
+  readonly pluginApps?: { for(deploymentId: string): PluginAppsPort };
   readonly macSession?: ComputerUseBridgeServerOptions["macSession"];
   readonly appBundleId: string;
   readonly appVersion: string;
-  /** Settles before the Mac helper is first installed or launched; see `earlier-helper.ts`. */
+  /** Settles before the Mac helper is first installed or launched; see `takeover.ts`. */
   readonly beforeInstall?: () => Promise<void>;
   /** The helper this build ships, already resolved for packaged/development. */
   readonly bundledHelperPath: () => string;
@@ -203,8 +198,6 @@ export class ComputerUseService {
    * earlier one's lack of time.
    */
   #installing: { at: number } | null = null;
-  #retiringChannel: Promise<boolean> | undefined;
-  #retireChannelAgainAt = -Infinity;
   /**
    * Every bridge connection's interest in the helper, held here rather than on
    * a client: a Runner connects before the helper is reached, and one that
@@ -500,7 +493,7 @@ export class ComputerUseService {
     }
     const server = new ComputerUseBridgeServer({
       cleanup: this.#cleanup,
-      appleData: this.#appleDataPort(),
+      pluginApps: this.#options.pluginApps?.for(deploymentId),
       helper: this.#bridgeHelper,
       lockedUse: {
         available: () =>
@@ -640,7 +633,6 @@ export class ComputerUseService {
    */
   announceGrantsChanged(): void {
     this.#lastKnownPermissions = null;
-    this.#options.appleData?.forgetGrants();
     for (const bridge of this.#bridges.values()) bridge.announceGrantsChanged();
   }
 
@@ -735,72 +727,6 @@ export class ComputerUseService {
         this.#options.unsupported ?? desktopComputerUseUnsupported,
       );
     }
-  }
-
-  /** Opensteer Apple Data on a Mac; a Windows or Linux driver refuses it all as Apple's. */
-  #appleDataPort(): AppleDataBridgePort {
-    const { appleData } = this.#options;
-    if (appleData)
-      return {
-        readinessDataGrants: async (options) => await appleData.readinessDataGrants(options),
-        request: async (method, params, options) => {
-          const ask = async () => await appleData.request(method, params, options);
-          if (method !== "imessage.poll" && method !== "imessage.send") return await ask();
-          try {
-            return await ask();
-          } catch (error) {
-            if (!(error instanceof ComputerUseHelperFailure)) throw error;
-            if (error.code !== "incompatible-version") throw error;
-            // Nothing was read or sent: this Mac's computer use helper still serves the channel.
-            if (!(await this.#retireEarlierChannel(options.deadline))) throw error;
-            return await ask();
-          }
-        },
-        ...(appleData.servesPlugins
-          ? { servesPlugins: async () => (await appleData.servesPlugins?.()) === true }
-          : {}),
-        ...(appleData.pluginCall
-          ? { pluginCall: (params, options) => appleData.pluginCall!(params, options) }
-          : {}),
-      };
-    const refuse = async (
-      method: AppleDataBridgeMethod,
-      params: unknown,
-      options: { readonly deadline: number },
-    ): Promise<unknown> => {
-      if (this.#portable) return await this.#portable.request(method, params, options);
-      throw new ComputerUseHelperFailure("unsupported", "This is only available on a Mac.");
-    };
-    return {
-      readinessDataGrants: async (options) =>
-        ComputerUseDataStatusResultSchema.parse(await refuse("data.status", {}, options)).grants,
-      request: refuse,
-    };
-  }
-
-  /**
-   * Puts this build's computer use helper in place of one from before Opensteer Apple Data, which
-   * can still send iMessages; the install asks that one to quit first. Nothing is launched. False
-   * when it is still there: an agent may be using it, so it is tried again only after a while.
-   */
-  async #retireEarlierChannel(deadline: number): Promise<boolean> {
-    if (this.#stopped || !this.supported) return false;
-    if (!this.#retiringChannel) {
-      if (this.#now() < this.#retireChannelAgainAt) return false;
-      this.#retireChannelAgainAt = this.#now() + retireChannelIntervalMs;
-      this.#retiringChannel = this.#ensureInstalled({ at: deadline })
-        .then(
-          ({ protocolVersion }) => (protocolVersion ?? 0) >= computerUseHelperProtocolVersion,
-          (error: unknown) => {
-            this.#logError("desktop.computer-use.channel-not-retired", error);
-            return false;
-          },
-        )
-        .finally(() => {
-          this.#retiringChannel = undefined;
-        });
-    }
-    return await untilComputerUseDeadline(this.#retiringChannel, deadline, this.#now);
   }
 
   async #ensureInstalled(deadline: { readonly at: number }) {

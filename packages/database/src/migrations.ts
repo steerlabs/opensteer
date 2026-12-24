@@ -1,6 +1,11 @@
 import { applyUiSelection, uiSelectionMigrationName } from "./ui-selection-migration.js";
 export { uiSelectionMigrationName } from "./ui-selection-migration.js";
 import {
+  applyOnePluginSystem,
+  onePluginMigrationName,
+  type DefaultPluginDocuments,
+} from "./one-plugin-migration.js";
+import {
   applyDeviceAccessRules,
   deviceAccessRulesMigrationName,
 } from "./device-access-rules-migration.js";
@@ -703,6 +708,7 @@ const PLUGIN_PACKAGE_FORMAT_SQL = `
 alter table plugin_versions add column package_format text;
 `;
 export function migrationProvider(options?: {
+  readonly defaultPlugins?: DefaultPluginDocuments;
   readonly personalCurrentState?: boolean;
 }): MigrationProvider {
   return {
@@ -1999,6 +2005,13 @@ export function migrationProvider(options?: {
               [aiSetupMigrationName]: { up: applyAiSetup },
               [causalChainsWithoutBudgetsMigrationName]: { up: applyCausalChainsWithoutBudgets },
               [hostedNameMigrationName]: { up: applyHostedName },
+              [onePluginMigrationName]: {
+                up: (database) =>
+                  applyOnePluginSystem(
+                    database as Parameters<typeof applyOnePluginSystem>[0],
+                    options?.defaultPlugins,
+                  ),
+              },
             }
           : {}),
       };
@@ -2128,3 +2141,5 @@ async function migrateRegisteredLineage(
     });
   return result;
 }
+
+export { onePluginMigrationName };

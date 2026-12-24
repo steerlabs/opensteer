@@ -1,15 +1,11 @@
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
-import { createServer, type Socket } from "node:net";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { RunnerIdSchema, createId, type HostInstanceId } from "@opensteer/core";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { DeploymentConnectionSchema } from "@opensteer/client/connections";
 import { testDiscoveryEnvelope } from "@opensteer/client/test-support";
-import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
-import { parseComputerAppConfig } from "@opensteer/integration-core/computer-app";
-import { computerAppOperationContract } from "@opensteer/integration-core/computer-app-tools";
 import {
   ComputerUseSessionIdSchema,
   IntegrationsModuleEventSchema,
@@ -18,11 +14,7 @@ import {
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
   RunnerConnectionLeaseIdSchema,
-  appleDataHelperProtocolVersion,
-  computerUseDataApps,
   computerUseHelperProtocolVersion,
-  type ComputerUseDataAppId,
-  type ComputerUseDataGrants,
   type ComputerUsePermissions,
   type ComputerUseResolvedApp,
   type IntegrationsModuleEvent,
@@ -35,15 +27,13 @@ import { WebSocket } from "ws";
 // The Runner's own integrations module and bridge client, so a Host frame
 // reaches desktop main exactly as it does in the Runner process.
 import { ComputerUseHandler } from "../../../runner/src/computer-apps/computer-use-handler.js";
+import { PluginAppSession } from "../../../runner/src/computer-apps/plugin-app-session.js";
 import { createMacosAppProvider } from "../../../runner/src/computer-apps/macos-app-provider.js";
-import { createHelperAppProvider } from "../../../runner/src/computer-apps/helper-app-provider.js";
 import { ComputerAppModuleHandler } from "../../../runner/src/computer-apps/module-handler.js";
 
 import { EventEmitter } from "node:events";
 import type { App, PowerMonitor } from "electron";
 import { DesktopShutdown } from "../app/desktop-shutdown.js";
-import { AppleDataHelper } from "../apple-data/apple-data-helper.js";
-import { fakeAppleDataHelper } from "../apple-data/apple-data-helper.test-support.js";
 import { ComputerUseService, computerUseShutdownStep } from "./computer-use-service.js";
 import { computerUseFrameReader, encodeComputerUseFrame } from "./helper-frames.js";
 import type { ComputerUseHelperProcess } from "./helper-install.js";
@@ -204,255 +194,83 @@ describe.skipIf(!onMac)("approvals on the Mac's own Runner stream", () => {
   });
 });
 
-describe.skipIf(!onMac)("an app the helper serves, from the Host to the Mac and back", () => {
-  const waitLong = { interval: 10, timeout: 10_000 };
-
-  it("tells a Home that still invokes a helper app to update, and the helper never hears of it", async () => {
-    const harness = await dataHarness();
-    harness.helper.state.grants = allGranted;
-    await vi.waitFor(() => expect(contactsStatus(harness.hostStream)).not.toBeNull(), waitLong);
-
-    await harness.invoke("contacts-1", { query: "Ada" });
-    await harness.invokeApp("calendar-create", {
-      access: "read-write",
-      arguments: { end: "2026-10-01T10:00", start: "2026-10-01T09:00", title: "Review" },
-      definitionId: "apple-calendar",
-      operation: "create_event",
-    });
-
-    const update = {
-      code: "unsupported",
-      kind: "error",
-      message: "Update Opensteer on your main computer.",
-    };
-    await vi.waitFor(() => {
-      expect(invokeResultOf(harness.hostStream, "contacts-1")?.result).toEqual(update);
-      expect(invokeResultOf(harness.hostStream, "calendar-create")?.result).toEqual(update);
-    }, waitLong);
-    expect(harness.helper.frames.map(({ method }) => method)).not.toContain("data.invoke");
-  });
-
-  it("reports a Mac where Contacts was never set up as a grant to allow, installing nothing", async () => {
-    const harness = await dataHarness({ installed: false, running: false });
-    await vi.waitFor(
-      () =>
-        expect(contactsStatus(harness.hostStream)).toEqual([
-          {
-            detail: "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
-            operation: "search_contacts",
-            remedy: "contacts",
-            state: "permission-required",
-          },
-        ]),
-      waitLong,
-    );
-    expect(harness.helper.commands).not.toContain("/usr/bin/ditto");
-    expect(harness.helper.commands).not.toContain("/usr/bin/open");
-    expect(harness.helper.frames).toEqual([]);
-  });
-
-  /* Full access not yet allowed reads as the grant to allow, per operation. */
-  it("reads Calendar and Reminders as needing full access until it is allowed", async () => {
-    const harness = await dataHarness();
-    await vi.waitFor(
-      () => expect(appStatus(harness.hostStream, "apple-calendar")).not.toBeNull(),
-      waitLong,
-    );
-    for (const [definitionId, remedy, detail] of [
-      [
-        "apple-calendar",
-        "calendars",
-        "Calendar needs macOS full access to calendars for Opensteer Apple Data.",
-      ],
-      [
-        "apple-reminders",
-        "reminders",
-        "Reminders needs macOS full access to reminders for Opensteer Apple Data.",
-      ],
-    ] as const) {
-      const operations = appStatus(harness.hostStream, definitionId);
-      expect(operations?.length).toBe(5);
-      for (const operation of operations ?? []) {
-        expect(operation).toMatchObject({ detail, remedy, state: "permission-required" });
-      }
-    }
-  });
-
-  it("reads Messages as needing the helper's Full Disk Access, and a send as ready while Automation cannot be read", async () => {
-    const harness = await dataHarness();
-    await vi.waitFor(
-      () => expect(appStatus(harness.hostStream, "apple-messages")).not.toBeNull(),
-      waitLong,
-    );
-    expect(appStatus(harness.hostStream, "apple-messages")).toEqual([
-      {
-        detail: "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.",
-        operation: "query_messages",
-        remedy: "full-disk-access",
-        state: "permission-required",
-      },
-      {
-        detail: "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.",
-        operation: "export_attachment",
-        remedy: "full-disk-access",
-        state: "permission-required",
-      },
-      // Messages is not running, so macOS will not say; the helper checks
-      // before it sends, without asking.
-      { detail: "Ready", operation: "send_message", remedy: null, state: "ready" },
-    ]);
-  });
-
-  it("reads Messages again after returning from System Settings with an idle helper connection", async () => {
-    const harness = await dataHarness({ idleDisconnectMs: 50 });
-    await vi.waitFor(
-      () =>
-        expect(
-          appStatus(harness.hostStream, "apple-messages")?.find(
-            ({ operation }) => operation === "export_attachment",
-          ),
-        ).toMatchObject({ remedy: "full-disk-access", state: "permission-required" }),
-      waitLong,
-    );
-    await vi.waitFor(() => expect(harness.helper.connections()).toBe(0), { timeout: 2_000 });
-    const connections = harness.helper.accepted();
-    harness.helper.state.grants = {
-      ...harness.helper.state.grants,
-      "full-disk-access": "granted",
-      contacts: "requestable",
-    };
-
-    harness.computerUse.announceGrantsChanged();
-
-    await vi.waitFor(
-      () =>
-        expect(
-          appStatus(harness.hostStream, "apple-messages")?.find(
-            ({ operation }) => operation === "export_attachment",
-          ),
-        ).toMatchObject({ remedy: "contacts", state: "permission-required" }),
-      { interval: 10, timeout: 2_000 },
-    );
-    harness.helper.state.grants = { ...harness.helper.state.grants, contacts: "granted" };
-    harness.computerUse.announceGrantsChanged();
-
-    await vi.waitFor(
-      () =>
-        expect(
-          appStatus(harness.hostStream, "apple-messages")?.find(
-            ({ operation }) => operation === "export_attachment",
-          ),
-        ).toMatchObject({ remedy: null, state: "ready" }),
-      { interval: 10, timeout: 2_000 },
-    );
-    expect(harness.helper.accepted()).toBe(connections + 1);
-    expect(harness.helper.commands).not.toContain("/usr/bin/open");
-  });
-
-  it("has its Runner look again once the person answers macOS, rather than on its next round", async () => {
-    const harness = await dataHarness();
-    await vi.waitFor(
-      () =>
-        expect(appStatus(harness.hostStream, "apple-calendar")?.[0]).toMatchObject({
-          state: "permission-required",
-        }),
-      waitLong,
-    );
-    // The person allows full access in the dialog macOS shows.
-    harness.helper.state.grants = { ...harness.helper.state.grants, calendars: "granted" };
-    const probes = harness.helper.params("data.status").length;
-
-    // As the setup guide does once macOS has been answered.
-    await expect(harness.appleData.requestDataGrant("calendars")).resolves.toMatchObject({
-      calendars: "granted",
-    });
-    harness.computerUse.announceGrantsChanged();
-
-    // The status cadence here is an hour, so only the announcement can do it.
-    await vi.waitFor(
-      () =>
-        expect(appStatus(harness.hostStream, "apple-calendar")?.map(({ state }) => state)).toEqual([
-          "ready",
-          "ready",
-          "ready",
-          "ready",
-          "ready",
-        ]),
-      waitLong,
-    );
-    expect(harness.helper.params("data.status").length).toBeGreaterThan(probes);
-    expect(harness.helper.commands).not.toContain("/usr/bin/open");
-  });
-
-  /** As the channel refuses while a helper that also sends is installed. */
-  const channelHarness = async (bundles: ReturnType<typeof computerUseBundles>) => {
-    const harness = await dataHarness({ computerUse: bundles });
-    harness.helper.state.answer = () =>
-      bundles.installed(harness.home) >= computerUseHelperProtocolVersion
-        ? { result: { key: "cdl_one", sentAt: "2026-09-22T10:00:00Z" } }
-        : { error: { code: "incompatible-version", message: "Still the earlier helper's." } };
-    return harness;
-  };
-  const reply = { accountId: "account", key: "cdl_one", owner: "cha_one", text: "Hi", to: "+1555" };
-
-  it("replaces a computer use helper that can still send iMessages, then sends once", async () => {
-    const bundles = computerUseBundles(11);
-    const harness = await channelHarness(bundles);
-    await expect(harness.bridge.imessageSend(reply)).resolves.toMatchObject({ key: "cdl_one" });
-    expect(bundles.installed(harness.home)).toBe(computerUseHelperProtocolVersion);
-    expect(harness.helper.params("imessage.send")).toEqual([reply, reply]);
-    expect(bundles.commands).toContain("Opensteer Computer Use --prepare-replacement");
-    expect(bundles.commands.some((command) => command.startsWith("open"))).toBe(false);
-  });
-
-  it("sends nothing while that helper is in use, and does not keep asking it to go", async () => {
-    const bundles = computerUseBundles(11, { inUse: true });
-    const harness = await channelHarness(bundles);
-    for (let attempt = 0; attempt < 3; attempt += 1)
-      await expect(harness.bridge.imessageSend(reply)).rejects.toMatchObject({
-        code: "incompatible-version",
+describe.skipIf(!onMac)("a plugin's app, from its Runner through this desktop", () => {
+  it("carries a session, what macOS allows and a removal, and never starts the helper", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "oscu-"));
+    cleanups.push(async () => rm(home, { force: true, recursive: true }));
+    const calendar = "com.opensteer.plugin.apple-calendar";
+    const launch = {
+      build: 1,
+      bundleId: calendar,
+      name: "Opensteer Calendar",
+      sha256: "a".repeat(64),
+      size: 10,
+      type: "mac-app",
+      url: "https://catalog.opensteer.com/blobs/a.zip",
+    } as const;
+    // The app answers each request with its own method.
+    const app = createServer((socket) => {
+      const read = computerUseFrameReader();
+      socket.on("data", (chunk: Buffer) => {
+        for (const frame of read.push(chunk)) {
+          const { id, method } = frame as { readonly id: number; readonly method: string };
+          socket.write(encodeComputerUseFrame({ id, jsonrpc: "2.0", result: { method } }));
+        }
       });
-    expect(bundles.installed(harness.home)).toBe(11);
-    expect(
-      bundles.commands.filter((command) => command.endsWith("--prepare-replacement")),
-    ).toHaveLength(1);
-    // Anything else the helper serves is not the channel's business.
-    await expect(
-      harness.bridge.pluginsMcp(
-        { message: { id: 1, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" },
-        { deadline: Date.now() + 5_000 },
+    });
+    const appSocket = path.join(home, "app.sock");
+    await new Promise<void>((resolve) => app.listen(appSocket, resolve));
+    cleanups.push(async () => void app.close());
+    const pluginApps = {
+      open: vi.fn(
+        async () =>
+          await new Promise<Socket>((resolve) => {
+            const socket = connect(appSocket, () => resolve(socket));
+          }),
       ),
-    ).rejects.toMatchObject({ code: "incompatible-version" });
-  });
+      prepare: async () => undefined,
+      refused: async () => undefined,
+      remove: vi.fn(async (_bundleId: string) => undefined),
+      state: async () => ({
+        [calendar]: { name: "Opensteer Calendar", permissions: { calendars: "denied" as const } },
+      }),
+    };
+    const computerUse = new ComputerUseService({
+      appBundleId: "com.opensteer.desktop",
+      appVersion: "0.0.0",
+      bundledHelperPath: () => "/nowhere",
+      homeDirectory: home,
+      platform: "darwin",
+      pluginApps: { for: () => pluginApps },
+      run: async (file) => {
+        throw new Error(`computer use ran ${file}`);
+      },
+      teamId: null,
+    });
+    cleanups.push(async () => computerUse.stop());
+    const bridge = await computerUse.startForSlot("dep_2f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071");
+    if (!bridge) throw new Error("The bridge did not start");
 
-  it("says it can serve plugins whatever the grants, until its helper or the desktop cannot", async () => {
-    const harness = await dataHarness({ installed: false, running: false });
-    const changed = vi.fn();
-    const { bridge } = harness;
-    await bridge.dataGrants();
-    expect(bridge.servesPlugins()).toBe(true);
-    bridge.onServesPluginsChanged(changed);
+    const received: unknown[] = [];
+    const session = await PluginAppSession.open(
+      bridge,
+      { launch },
+      { closed: () => undefined, message: (message) => received.push(message) },
+    );
+    await session.send({ id: 7, jsonrpc: "2.0", method: "tools/list" });
+    await vi.waitFor(() =>
+      expect(received).toEqual([{ id: 7, jsonrpc: "2.0", result: { method: "tools/list" } }]),
+    );
+    expect(pluginApps.open).toHaveBeenCalledExactlyOnceWith({ launch });
+    session.close();
 
-    // The Host went away and came back: the Runner let the bridge go, and the desktop is as it was.
-    bridge.releaseSessions();
-    await bridge.dataGrants();
-    expect(changed).not.toHaveBeenCalled();
-
-    // A newer Opensteer's helper is installed, which this desktop cannot speak to.
-    await mkdir(path.join(harness.helper.installedAppPath, "Contents"), { recursive: true });
-    await writeFile(path.join(harness.helper.installedAppPath, "Contents", "Info.plist"), "{}");
-    harness.helper.state.protocolVersion = 99;
-    await bridge.dataGrants().catch(() => undefined);
-    expect(bridge.servesPlugins()).toBe(false);
-    harness.helper.state.protocolVersion = appleDataHelperProtocolVersion;
-    await bridge.dataGrants();
-    expect(bridge.servesPlugins()).toBe(true);
-    expect(changed).toHaveBeenCalledTimes(2);
-
-    // The desktop quits; nobody asks this Runner anything in between.
-    await harness.computerUse.stop();
-    await vi.waitFor(() => expect(bridge.servesPlugins()).toBe(false), waitLong);
-    expect(changed).toHaveBeenCalledTimes(3);
+    const runner = new ComputerUseHandler({ bridge });
+    cleanups.push(async () => runner.close());
+    expect(await runner.pluginApps({ fresh: true })).toEqual({
+      [calendar]: { name: "Opensteer Calendar", permissions: { calendars: "denied" } },
+    });
+    await runner.removePluginApp(calendar);
+    expect(pluginApps.remove).toHaveBeenCalledExactlyOnceWith(calendar);
   });
 });
 
@@ -1622,210 +1440,6 @@ const runnerFence = {
   runnerId: RunnerIdSchema.parse(runnerId),
 };
 
-/**
- * Desktop main as `main.ts` wires it — the service, a real helper client, the
- * approval service with an approval key, the real approval panel — and the
- * Runner process's integrations module on the other end of the slot's bridge,
- * whose Host stream the test plays. There is no Host session anywhere: the
- * Host reaches this Mac only through the Runner. The person is whoever calls
- * the panel's two bridge methods.
- */
-const allGranted: ComputerUseDataGrants = {
-  automation: "granted",
-  calendars: "granted",
-  contacts: "granted",
-  "full-disk-access": "granted",
-  reminders: "granted",
-};
-
-/** The newest status the Runner reported for Contacts, or null before one. */
-function contactsStatus(events: readonly IntegrationsModuleEvent[]) {
-  return appStatus(events, "apple-contacts");
-}
-
-/** The newest status the Runner reported for one app, or null before one. */
-function appStatus(events: readonly IntegrationsModuleEvent[], definitionId: string) {
-  const statuses = events.filter(
-    (event): event is Extract<IntegrationsModuleEvent, { type: "runner.integrations.status" }> =>
-      event.type === "runner.integrations.status",
-  );
-  const entry = statuses.at(-1)?.apps.find((app) => app.definitionId === definitionId);
-  return entry?.operations ?? null;
-}
-
-/**
- * Desktop main's service, a fake Opensteer Apple Data, and one Runner's integrations
- * module serving Contacts through them: every hop an app the helper serves
- * crosses, from the Host's invoke frame to the helper's socket and back.
- */
-async function dataHarness(
-  options: {
-    readonly idleDisconnectMs?: number;
-    readonly installed?: boolean;
-    readonly running?: boolean;
-    /** The computer use helper installed and shipped here; without it this Mac has none. */
-    readonly computerUse?: ReturnType<typeof computerUseBundles>;
-  } = {},
-) {
-  const home = await mkdtemp(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "oscu-"));
-  cleanups.push(async () => rm(home, { force: true, recursive: true }));
-  await options.computerUse?.write(home);
-  const helper = await fakeAppleDataHelper(home, options);
-  cleanups.push(async () => helper.stop());
-  const appleData = new AppleDataHelper({
-    bundledAppPath: () => helper.bundledAppPath,
-    development: true,
-    enabled: true,
-    homeDirectory: home,
-    ...(options.idleDisconnectMs === undefined
-      ? {}
-      : { idleDisconnectMs: options.idleDisconnectMs }),
-    run: helper.run,
-  });
-  cleanups.push(async () => appleData.stop());
-  const computerUse = new ComputerUseService({
-    appBundleId: "com.opensteer.desktop",
-    appleData,
-    appVersion: "0.0.0",
-    // An app's data never needs the computer use helper, so this Mac has none.
-    bundledHelperPath: () => (options.computerUse ? path.join(home, "shipped") : "/nowhere"),
-    homeDirectory: home,
-    platform: "darwin",
-    run:
-      options.computerUse?.run ??
-      (async (file) => {
-        throw new Error(`computer use ran ${file}`);
-      }),
-    teamId: null,
-  });
-  cleanups.push(async () => computerUse.stop());
-  const bridge = await computerUse.startForSlot("dep_2f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071");
-  if (!bridge) throw new Error("The bridge did not start");
-  const runnerComputerUse = new ComputerUseHandler({ bridge });
-  const module = new ComputerAppModuleHandler({
-    computerUse: runnerComputerUse,
-    logger: { error: () => undefined, info: () => undefined },
-    providers: Object.keys(computerUseDataApps).map((definitionId) =>
-      createHelperAppProvider(definitionId as ComputerUseDataAppId, runnerComputerUse),
-    ),
-    statusIntervalMs: 3_600_000,
-  });
-  cleanups.push(async () => {
-    module.detach();
-    runnerComputerUse.close();
-  });
-  const hostStream: IntegrationsModuleEvent[] = [];
-  module.attach({
-    browserAttachPublicKeys: undefined,
-    fence: runnerFence,
-    send: async (payload: Buffer | string) => {
-      hostStream.push(IntegrationsModuleEventSchema.parse(JSON.parse(payload.toString())));
-    },
-  } satisfies RunnerModuleStream);
-  return {
-    appleData,
-    bridge: runnerComputerUse,
-    computerUse,
-    helper,
-    home,
-    hostStream,
-    /** The Host's invoke of Contacts' one operation, with read access. */
-    invoke: async (requestId: string, args: Readonly<Record<string, unknown>>) =>
-      invokeApp(module, requestId, {
-        access: "read",
-        arguments: args,
-        definitionId: "apple-contacts",
-        operation: "search_contacts",
-      }),
-    /** The Host's invoke of any operation of any app the helper serves. */
-    invokeApp: async (requestId: string, call: AppCall) => invokeApp(module, requestId, call),
-  };
-}
-
-/**
- * An installed computer use helper of one protocol and the shipped one of this build's, as the
- * installer reads and replaces them; only the macOS tools are stood in for.
- */
-function computerUseBundles(installedProtocol: number, options: { readonly inUse?: boolean } = {}) {
-  const commands: string[] = [];
-  const bundle = async (app: string, protocol: number) => {
-    const plist = path.join(app, "Contents", "Info.plist");
-    await mkdir(path.dirname(plist), { recursive: true });
-    await writeFile(
-      plist,
-      JSON.stringify({ CFBundleVersion: "1", OpensteerProtocolVersion: protocol }),
-    );
-  };
-  const installed = (home: string) =>
-    (
-      JSON.parse(
-        readFileSync(path.join(computerUseHelperAppPath(home), "Contents", "Info.plist"), "utf8"),
-      ) as { readonly OpensteerProtocolVersion: number }
-    ).OpensteerProtocolVersion;
-  const run: ComputerUseHelperProcess = async (file, arguments_) => {
-    commands.push([path.basename(file), arguments_[0]].join(" "));
-    if (file === "/usr/bin/plutil") return await readFile(arguments_.at(-1)!, "utf8");
-    if (file === "/usr/bin/codesign")
-      return arguments_[0] === "-dv"
-        ? "Identifier=com.opensteer.computer-use\nSignature=adhoc\nCDHash=same\n"
-        : "";
-    if (file === "/usr/bin/ditto") {
-      await cp(arguments_[1]!, arguments_[2]!, { recursive: true });
-      return "";
-    }
-    if (arguments_[0] === "--prepare-replacement") {
-      if (options.inUse) throw new Error("the canonical helper is still running");
-      return "";
-    }
-    throw new Error(`unexpected command ${file}`);
-  };
-  return {
-    commands,
-    installed,
-    run,
-    write: async (home: string) => {
-      await bundle(path.join(home, "shipped"), computerUseHelperProtocolVersion);
-      await bundle(computerUseHelperAppPath(home), installedProtocol);
-    },
-  };
-}
-
-interface AppCall {
-  readonly access: "read" | "read-write";
-  readonly arguments: Readonly<Record<string, unknown>>;
-  readonly definitionId: ComputerUseDataAppId;
-  readonly operation: string;
-  readonly timeoutMs?: number;
-}
-
-/** The Host's invoke frame, carrying the contract it computes from the catalog. */
-async function invokeApp(module: ComputerAppModuleHandler, requestId: string, call: AppCall) {
-  await module.handleFrame(
-    Buffer.from(
-      JSON.stringify({
-        ...runnerFence,
-        access: call.access,
-        arguments: call.arguments,
-        contract: contractOf(call.definitionId, call.operation),
-        definitionId: call.definitionId,
-        operation: call.operation,
-        requestId: RunnerAuxiliaryRequestIdSchema.parse(requestId),
-        timeoutMs: call.timeoutMs ?? 30_000,
-        type: "host.integrations.invoke",
-      }),
-    ),
-    false,
-  );
-}
-
-function contractOf(definitionId: string, name: string): string {
-  const definition = deviceDefinitions.find(({ id }) => id === definitionId);
-  const operation =
-    definition && parseComputerAppConfig(definition).operations.find((op) => op.name === name);
-  if (!operation) throw new Error(`The catalog must define ${definitionId}.${name}`);
-  return computerAppOperationContract(operation);
-}
-
 async function stackHarness(options: { readonly helperInstallFails?: boolean } = {}) {
   // The helper's socket lives under this home, and a Unix socket path must
   // stay under about a hundred bytes, which the platform temp root can exceed.
@@ -1930,14 +1544,6 @@ async function stackHarness(options: { readonly helperInstallFails?: boolean } =
       hostStream = attach();
     },
   };
-}
-
-/** The Runner's answer to one app invoke, as the Host reads it. */
-function invokeResultOf(events: readonly IntegrationsModuleEvent[], requestId: string) {
-  return events.find(
-    (event): event is Extract<IntegrationsModuleEvent, { type: "runner.integrations.result" }> =>
-      event.type === "runner.integrations.result" && event.requestId === requestId,
-  );
 }
 
 function resultOf(events: readonly IntegrationsModuleEvent[], requestId: string) {

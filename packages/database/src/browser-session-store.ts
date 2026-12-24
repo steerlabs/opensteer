@@ -12,7 +12,7 @@ import {
   administrationCommand,
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
-import { assertPersonalOwner } from "./private-resource-owner.js";
+import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import { removeProfileTabs } from "./tab-store.js";
 import { eventDataSchemas, type EventData } from "@opensteer/core";
 import { storableText } from "./storable-json.js";
@@ -426,7 +426,7 @@ export async function listBrowserProfiles(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
 ): Promise<readonly BrowserProfileRecord[]> {
-  await assertPersonalOwner(database, ownerId);
+  await assertHomeOwner(database, ownerId);
   return database
     .selectFrom("browserProfiles")
     .select(["id", "name", "ownerId", "homeRunnerId", "purpose"])

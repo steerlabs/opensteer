@@ -145,7 +145,7 @@ export async function renameConnectedAgent(
   if (!trimmed || trimmed.length > connectedAgentLabelMaxLength) return { kind: "invalid" };
   if (trimmed === connection.label) return { kind: "unchanged" };
   return client.update(connection.id, {
-    expectedRevision: connection.grantRevision ?? 1,
+    expectedRevision: connection.grantRevision,
     label: trimmed,
   });
 }

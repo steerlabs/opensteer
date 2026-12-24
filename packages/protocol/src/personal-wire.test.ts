@@ -139,7 +139,9 @@ function personalWire(): PersonalWire {
       ),
       // Test the production response contracts selected by pre-media requests.
       "rpc asset.urls": json(
-        assetUrlsResponse({ assets: [{ path: "image.png", variant: "preview" }] }),
+        assetUrlsResponse({
+          assets: [{ source: { kind: "path", path: "image.png" }, variant: "preview" }],
+        }),
       ),
       "rpc file.open": json(
         fileOpenResponse({ threadId: null, source: { kind: "path", path: "report.md" } }),

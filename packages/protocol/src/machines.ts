@@ -124,7 +124,10 @@ export const MachineSummarySchema = z.object({
        * from ownership.
        */
       ownerReachAvailable: z.boolean(),
+      /** What agents may do by default while they may use it: Full access or Ask first. */
+      preset: z.enum(["allow", "ask"]),
       policy: MachineAccessPolicyViewSchema,
+      /** The one `access.set` checks a change of this device against, as a string. */
       revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     })
     .nullable(),

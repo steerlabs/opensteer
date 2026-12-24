@@ -123,25 +123,11 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     },
     reason: "The comparison reads a resource's own kind, not Deployment policy.",
   },
-  "apps/host/src/devices/computer-app-approval-service.ts": {
-    counts: {
-      "request.kind": 2,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
-  },
 
   "apps/web/src/main.tsx": {
     counts: { 'browserScene??""': 1, browserScene: 1, mockHome: 1 },
     reason:
       "The web entry chooses its app from signed discovery and cached kind. The mock Home and browser scene comparisons only select local visual fixtures.",
-  },
-  "apps/mobile/src/thread/integration-connect-sheet.tsx": {
-    counts: {
-      "nextCard.form": 1,
-      "card.primary?.kind": 1,
-      step: 2,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
   },
   "apps/web/src/components/computers/device-art.tsx": {
     counts: {
@@ -186,9 +172,8 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
       "A saved catalog row or an Account directory row for a team server a previous release kept is left out by its retired kind before either parses.",
   },
   "packages/client/src/mock/mock-host-client.ts": {
-    counts: { homeKind: 1, "request.kind": 1 },
-    reason:
-      "The mock distinguishes server approval requests, and names its fixture computer by the kind of computer it pretends to be.",
+    counts: { homeKind: 1 },
+    reason: "The mock names its fixture computer by the kind of computer it pretends to be.",
   },
   "apps/web/src/components/agents-home.ts": {
     counts: { "fact.kind": 1 },
@@ -224,6 +209,7 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
   "packages/database/src/private-resource-owner.ts": {
     counts: {
       "owner.deploymentShape.kind": 1,
+      "home?.deploymentShape.kind": 1,
     },
     reason: "The comparison reads a resource's own kind, not Deployment policy.",
   },

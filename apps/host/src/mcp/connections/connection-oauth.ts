@@ -713,7 +713,7 @@ export class ConnectionOAuth {
             ...(this.#options.directory?.issuer
               ? { directoryIssuer: this.#options.directory.issuer }
               : {}),
-            ...(decision.grant ? { grant: decision.grant } : {}),
+            grant: decision.grant,
           });
           connectionId = connection.id;
           this.#options.onMaintenanceChanged?.();

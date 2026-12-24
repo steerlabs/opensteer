@@ -3,11 +3,7 @@ import { fileURLToPath } from "node:url";
 import { agentTools, toolsFor } from "@opensteer/agent-tools";
 import { expect, it } from "vitest";
 import { phoneDeviceUnavailableDetail } from "../computer-apps/computer-app-availability.js";
-import {
-  computerAppDiscovery,
-  pendingOnComputerNextAction,
-  phoneDiscovery,
-} from "../devices/computer-use-discovery.js";
+import { computerAppDiscovery, phoneDiscovery } from "../devices/computer-use-discovery.js";
 
 /**
  * The code a connected agent's `browser_use`, `browser_connect` and `computer_use` scripts run
@@ -148,26 +144,21 @@ it("names no tool a connected agent lacks in any sentence its scripts can receiv
 });
 
 it("tells a connected agent what the person decides, never a request tool", () => {
-  const machine = { name: "Studio", state: "ready", appApproval: "ask" as const };
-  const common = { callable: false, pendingPersonalGrant: false, heldByAnotherRun: false };
+  const machine = { name: "Studio", state: "ready" };
+  const common = { decision: "ask" as const, canAct: false, heldByAnotherRun: false };
   const app = {
     ...common,
     app: "Notes",
     computerId: "dev_1",
     machine,
-    approval: null,
-    pendingOnMac: false,
   };
   const phone = {
     ...common,
     phone: { name: "Pixel", state: "ready", computerId: "dev_2" },
-    connection: null,
-    pendingPhoneAccess: false,
   };
   const accessOff = { reason: { kind: "access-off" } } as never;
   const texts = [
     JSON.stringify(computerAppDiscovery({ ...app, connectedAgent: true })),
-    JSON.stringify(computerAppDiscovery({ ...app, pendingOnMac: true, connectedAgent: true })),
     JSON.stringify(phoneDiscovery({ ...phone, connectedAgent: true })),
     JSON.stringify(
       phoneDiscovery({
@@ -176,7 +167,6 @@ it("tells a connected agent what the person decides, never a request tool", () =
         connectedAgent: true,
       }),
     ),
-    pendingOnComputerNextAction("Studio"),
     phoneDeviceUnavailableDetail({ name: "Pixel", availability: accessOff, connection: true }) ??
       "",
   ];
@@ -185,7 +175,6 @@ it("tells a connected agent what the person decides, never a request tool", () =
     expect(text).not.toMatch(/access_request|computer_apps/u);
   }
   expect(JSON.stringify(computerAppDiscovery(app))).not.toContain("access_request");
-  expect(pendingOnComputerNextAction("Studio")).not.toContain("access_request");
   expect(phoneDeviceUnavailableDetail({ name: "Pixel", availability: accessOff })).toBe(
     "Apps access is off on Pixel. The person can turn it on in Opensteer.",
   );

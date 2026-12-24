@@ -4,8 +4,6 @@ import {
   agentWords,
   connectAgent,
   connectBlocked,
-  connectionAccessModeOptions,
-  connectionModeDescriptions,
   connectTiles,
   moreAgents,
   phoneSentence,
@@ -19,11 +17,11 @@ import {
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Linking, Pressable, Share, StyleSheet, View } from "react-native";
 import { color, material, radius, space } from "../theme.js";
-import { AppText, CodeBlock, Field, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
+import { AppText, CodeBlock, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
-import type { ConnectPicked, ConnectTokenForm } from "./settings-external-agents-controller.js";
+import type { ConnectPicked } from "./settings-external-agents-controller.js";
 
 /** The phone leaves out Command: a terminal command is rarely run from a phone. */
 export type ConnectSheetTab = "agent" | "prompt" | "url" | "token";
@@ -56,11 +54,6 @@ export function ConnectAgentSheet(props: {
   /** Runs inside the first action's press, before the link opens or anything is copied. */
   readonly onExpect: (agentId: string | null) => void;
   readonly onUseToken: (name: string | null) => void;
-  /** The token being written, held by the page so a tab switch neither loses nor reopens it. */
-  readonly tokenForm: ConnectTokenForm;
-  readonly tokenError: string | null;
-  /** A token is being made: the form waits for its answer, and no other create starts. */
-  readonly creatingToken: boolean;
   /**
    * The token made here, shown once. The page holds it, so no tab, sign-in or refresh replaces
    * it: only Done or closing the sheet does.
@@ -68,10 +61,6 @@ export function ConnectAgentSheet(props: {
   readonly made: { readonly token: string; readonly url: string } | null;
   /** The name of the newly created token connection once it makes its first MCP call. */
   readonly madeConnected?: string | null;
-  /** Makes the token in `tokenForm`, under the one key the page keeps; `made` then holds it. */
-  readonly onCreateToken: () => Promise<void>;
-  /** What the token is for changed: the next one made is a new token. */
-  readonly onTokenForm: (next: ConnectTokenForm) => void;
   readonly onClose: () => void;
   /**
    * Opens Account, where Sign in is: null while Opensteer's own computer is signed in and
@@ -163,7 +152,7 @@ export function ConnectAgentSheet(props: {
                     <Placeholder />
                   )}
                 </Panel>
-              ) : props.tab === "url" ? (
+              ) : (
                 <Panel lead={agentWords("agents.connect.url.lead")}>
                   {props.address ? (
                     <CodeBlock
@@ -175,29 +164,18 @@ export function ConnectAgentSheet(props: {
                     <Placeholder />
                   )}
                 </Panel>
-              ) : (
-                <TokenTab
-                  address={props.address}
-                  busy={props.creatingToken}
-                  error={props.tokenError}
-                  form={props.tokenForm}
-                  onChange={props.onTokenForm}
-                  onCreate={() => void props.onCreateToken()}
-                />
               )}
-              {props.tab !== "token" ? (
-                <Status
-                  arrived={props.arrived}
-                  onUseToken={() => props.onUseToken(props.quiet?.name ?? null)}
-                  product={
-                    props.tab === "agent" && props.picked && props.picked !== "more"
-                      ? (connectAgent(props.picked)?.name ?? null)
-                      : null
-                  }
-                  quiet={props.quiet}
-                  waiting={props.waiting}
-                />
-              ) : null}
+              <Status
+                arrived={props.arrived}
+                onUseToken={() => props.onUseToken(props.quiet?.name ?? null)}
+                product={
+                  props.tab === "agent" && props.picked && props.picked !== "more"
+                    ? (connectAgent(props.picked)?.name ?? null)
+                    : null
+                }
+                quiet={props.quiet}
+                waiting={props.waiting}
+              />
             </>
           )}
         </View>
@@ -488,75 +466,6 @@ function SignIn(props: { readonly onSignIn: (() => void) | null }): ReactNode {
           {agentWords("remoteAccess.strip.turningOn")}
         </AppText>
       )}
-    </View>
-  );
-}
-
-/**
- * An access token for an agent that can't sign in: a name and how freely it may act. It starts
- * with nothing to use, and the person chooses that on its page once it exists.
- */
-function TokenTab(props: {
-  readonly address: string | null;
-  readonly busy: boolean;
-  readonly error: string | null;
-  readonly form: ConnectTokenForm;
-  readonly onChange: (next: ConnectTokenForm) => void;
-  readonly onCreate: () => void;
-}): ReactNode {
-  const { busy, error, form } = props;
-  const { name, mode } = form;
-  return (
-    <View style={styles.stack}>
-      <Field
-        input={{
-          editable: !busy,
-          maxLength: 120,
-          onChangeText: (text) => props.onChange({ ...form, name: text }),
-          placeholder: agentWords("agents.token.namePlaceholder"),
-          value: name,
-        }}
-        label={agentWords("agents.token.name")}
-      />
-      <View style={styles.stack}>
-        <AppText role="secondaryMedium" tone="soft">
-          {agentWords("agents.token.safety")}
-        </AppText>
-        <View accessibilityRole="radiogroup" style={styles.tabs}>
-          {connectionAccessModeOptions("agent").map((option) => (
-            <Pressable
-              accessibilityRole="radio"
-              accessibilityState={{ checked: mode === option.mode, disabled: busy }}
-              disabled={busy}
-              key={option.mode}
-              onPress={() => props.onChange({ ...form, mode: option.mode })}
-              style={[styles.tab, mode === option.mode && styles.tabChosen]}
-            >
-              <AppText
-                numberOfLines={1}
-                role="secondaryMedium"
-                tone={mode === option.mode ? "default" : "muted"}
-              >
-                {option.label}
-              </AppText>
-            </Pressable>
-          ))}
-        </View>
-        <AppText role="caption" tone="muted">
-          {connectionModeDescriptions[mode]}
-        </AppText>
-      </View>
-      {error ? (
-        <AppText role="secondary" tone="danger">
-          {error}
-        </AppText>
-      ) : null}
-      <PrimaryButton
-        busy={busy}
-        disabled={busy || !name.trim() || !props.address}
-        label={busy ? agentWords("agents.token.creating") : agentWords("agents.token.create")}
-        onPress={props.onCreate}
-      />
     </View>
   );
 }

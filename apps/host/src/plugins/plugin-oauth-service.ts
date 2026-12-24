@@ -306,13 +306,13 @@ export class PluginOAuthService {
       ownerCaller,
     );
     session.reviews = {};
-    const reviewed = methods.map(({ service, ...method }) => {
+    const reviewed = methods.map((method) => {
       const scopes = z.array(z.string()).parse(method.setup.scopes);
       const digest = oauthReviewDigest({
         connection,
         consent,
         redirectUri: session.redirectUri,
-        method: { ...method, service },
+        method,
         configuration,
       });
       session.reviews![method.method] = {
@@ -327,12 +327,7 @@ export class PluginOAuthService {
               oneClickUnavailable: session.account ? "no-provider-app" : "account-not-linked",
             }
           : method.setup;
-      return {
-        ...method,
-        ...(service ? { service } : {}),
-        setup,
-        review: digest,
-      };
+      return { ...method, setup, review: digest };
     });
     if (!(await this.options.store.savePending(session.connection, owner, session)))
       throw new OpensteerError({

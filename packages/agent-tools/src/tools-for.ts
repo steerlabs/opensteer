@@ -1,6 +1,7 @@
 import {
   operationReview,
   agentGrantToolFamilies,
+  givenResources,
   type AgentGrant,
   type AgentGrantToolFamily,
   type ThreadAccessMode,
@@ -250,7 +251,7 @@ function offersConnectionTool(
     if (name === "plugin_execute")
       return (
         coveredPluginAccess === "read-write" ||
-        grant.resources.some(
+        givenResources(grant).some(
           (resource) => resource.kind === "plugin" && resource.access === "read-write",
         )
       );

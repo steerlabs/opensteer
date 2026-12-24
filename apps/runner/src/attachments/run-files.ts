@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdtemp, open, rename, rm } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { mkdir, open, realpath, rename, rm, rmdir } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { NativeFsHelper } from "@opensteer/shared/files/native-fs-helper";
 import {
@@ -18,7 +18,7 @@ import {
   runFileTransferPath,
   type RunFileExecution,
   type RunFileTransfer,
-  type HostIntegrationsInvoke,
+  type ComputerAppFiles,
 } from "@opensteer/protocol";
 import type { HostTransport } from "@opensteer/runner-client";
 import { attachmentFileName } from "./attachment-cache.js";
@@ -38,7 +38,8 @@ export interface RunFilePort {
     work: (access: RunFileAccess) => Promise<T>,
   ): Promise<T>;
 }
-const exported = z.object({
+/** The file a plugin hands over, in the answer of a tool that gives one. */
+const handedOver = z.object({
   file: z.string().min(1),
   name: z.string(),
   mediaType: z.string(),
@@ -48,6 +49,13 @@ const within = (root: string, path: string): boolean => {
   const rest = relative(root, path);
   return rest === "" || (rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest));
 };
+/** Where one plugin's files cross between it and this Runner. */
+export interface PluginFileFolders {
+  /** What it is sent is put here, in a private folder of its own that goes with the call. */
+  readonly given: string;
+  /** What it hands over is taken from here, wherever its answer points; null when it has no folder. */
+  readonly taken: string | null;
+}
 interface RunFilesOptions {
   readonly dataDirectory: string;
   readonly helperBinary: string;
@@ -57,25 +65,26 @@ interface RunFilesOptions {
 }
 
 export class RunFiles {
-  readonly scratchRoot: string;
   readonly #native: NativeFsHelper;
   readonly options: RunFilesOptions;
   constructor(options: RunFilesOptions) {
     this.options = options;
-    this.scratchRoot = join(options.dataDirectory, "private", "app-files");
     this.#native = new NativeFsHelper({
       binary: options.helperBinary,
       rootPolicy: "managed-local",
       timeoutMilliseconds: 120_000,
     });
   }
-  async scratch<T>(work: (directory: string) => Promise<T>): Promise<T> {
-    await ensurePrivateDirectory(this.scratchRoot);
-    const directory = await mkdtemp(join(this.scratchRoot, "call-"));
+  /** A folder of one call's own in `root`, gone when the call is over. */
+  async #folder<T>(root: string, work: (directory: string) => Promise<T>): Promise<T> {
+    await ensurePrivateDirectory(root);
+    // A plugin may refuse a path with a link in it, as the Mac's Messages does.
+    const directory = join(await realpath(root), randomUUID());
+    await mkdir(directory, { mode: 0o700 });
     try {
       return await work(directory);
     } finally {
-      // Never let cleanup replace the call's own answer; startup clears what this leaves.
+      // Never let cleanup replace the call's own answer.
       await rm(directory, { force: true, recursive: true }).catch(() => undefined);
     }
   }
@@ -87,10 +96,11 @@ export class RunFiles {
     const root = access.roots.find((root) => within(root, absolute));
     if (!root || within(resolve(this.options.dataDirectory), absolute))
       throw new RunFileError("Choose a file inside this task's Workspace or attachment directory.");
-    const expectedRootIdentity = await this.#native.directoryIdentity(
-      { root, path: "." },
-      access.signal,
-    );
+    return await this.#read(root, absolute, access.signal);
+  }
+  /** One regular file under `root`, no link on the way to it followed. */
+  async #read(root: string, absolute: string, signal: AbortSignal) {
+    const expectedRootIdentity = await this.#native.directoryIdentity({ root, path: "." }, signal);
     const download = await this.#native.filesDownload(
       {
         root,
@@ -101,7 +111,7 @@ export class RunFiles {
         offset: 0,
         length: 0,
       },
-      access.signal,
+      signal,
     );
     if (download.length > runFileMaxBytes) {
       download.stream.destroy();
@@ -110,7 +120,7 @@ export class RunFiles {
     return {
       body: download.stream,
       size: download.length,
-      name: attachmentFileName(basename(path)),
+      name: attachmentFileName(basename(absolute)),
     };
   }
   #authorization(transfer: RunFileTransfer, method: "GET" | "PUT") {
@@ -201,100 +211,104 @@ export class RunFiles {
       await output.close();
     }
   }
-  async invoke<Invocation extends object>(
-    message: Pick<HostIntegrationsInvoke, "arguments" | "files">,
-    mode: "export" | "send",
-    invocation: Invocation,
+  /**
+   * One plugin call that moves files. The files a task sends are copied where the plugin can read
+   * them, and `call` gets the arguments with those copies' paths. A file the plugin hands over is
+   * taken from its folder and given to the task.
+   */
+  async callPlugin(
+    message: {
+      readonly arguments: Readonly<Record<string, ComputerAppValue>>;
+      readonly files: ComputerAppFiles;
+    },
+    move: "receive" | "send",
+    folders: PluginFileFolders,
     signal: AbortSignal,
-    provider: (
-      args: HostIntegrationsInvoke["arguments"],
+    call: (
+      args: Readonly<Record<string, ComputerAppValue>>,
       signal: AbortSignal,
-      invocation: Invocation & { readonly scratchDirectory: string },
     ) => Promise<ComputerAppValue>,
   ): Promise<ComputerAppValue> {
+    const { files } = message;
     let dispatched = false;
-    const work = async (access?: RunFileAccess): Promise<ComputerAppValue> =>
-      this.scratch(async (directory) => {
+    const send = async (access?: RunFileAccess): Promise<ComputerAppValue> =>
+      await this.#folder(folders.given, async (directory) => {
         const linked = access?.signal ?? signal;
-        let args = message.arguments;
-        if (mode === "send") {
+        const names: string[] = [];
+        const add = async (file: {
+          body: AsyncIterable<Uint8Array>;
+          size: number;
+          name: string;
+        }) => {
+          const installed = await this.install(file, directory, linked, false);
+          const name = stagedFileName(file.name, names);
+          await rename(installed, join(directory, name));
+          await rmdir(dirname(installed));
+          names.push(name);
+        };
+        if ("transfers" in files) {
+          for (const transfer of files.transfers) await add(await this.download(transfer, linked));
+        } else {
+          if (!access) throw new RunFileError("Send files from a running task.");
           const paths = z
             .array(z.string())
             .max(runFileMaxPerCall)
-            .parse(args.files ?? []);
-          const names: string[] = [];
-          if (message.files && "transfers" in message.files) {
-            for (const transfer of message.files.transfers) {
-              const file = await this.download(transfer, linked);
-              const path = await this.install(file, directory, linked, false);
-              const name = stagedFileName(file.name, names);
-              await rename(path, join(directory, name));
-              names.push(name);
-            }
-          } else {
-            if (!access) throw new RunFileError("Send files from a running task.");
-            for (const path of paths) {
-              const file = await this.source(path, access);
-              const installed = await this.install(file, directory, linked, false);
-              const name = stagedFileName(file.name, names);
-              await rename(installed, join(directory, name));
-              names.push(name);
-            }
-          }
-          args = { ...args, files: names };
+            .parse(message.arguments.files ?? []);
+          for (const path of paths) await add(await this.source(path, access));
         }
-        dispatched = mode === "send";
-        const result = await provider(args, linked, { ...invocation, scratchDirectory: directory });
-        if (mode === "send") return result;
         linked.throwIfAborted();
-        const info = exported.parse(result);
-        if (
-          info.file !== basename(info.file) ||
-          info.file.includes("\\") ||
-          info.file === "." ||
-          info.file === ".."
-        )
-          throw new RunFileError("The app returned an invalid file; retry the request.");
-        const handle = await open(join(directory, info.file), constants.O_RDONLY | noFollowFlag());
-        try {
-          const stat = await handle.stat();
-          if (!stat.isFile() || stat.size !== info.sizeBytes)
-            throw new RunFileError("The app returned an incomplete file; retry the request.");
-          const file = {
-            body: handle.createReadStream({ autoClose: false }),
-            size: info.sizeBytes,
-            name: info.name,
-          };
-          const metadata = {
-            name: attachmentFileName(info.name),
-            mediaType: info.mediaType,
-            sizeBytes: info.sizeBytes,
-          };
-          if (message.files && "transfers" in message.files) {
-            if (message.files.transfers.length !== 1)
-              throw new RunFileError("Export needs one file transfer.");
-            await this.upload(message.files.transfers[0]!, file, linked);
-            return metadata;
-          }
-          if (!access) throw new RunFileError("Export files from a running task.");
-          return {
-            ...metadata,
-            path: await this.install(file, join(access.directory, "exports"), linked),
-          };
-        } finally {
-          await handle.close();
-        }
+        dispatched = true;
+        const given = names.map((name) => join(directory, name));
+        return await call({ ...message.arguments, files: given }, linked);
       });
-    try {
-      if (message.files && "run" in message.files) {
-        if (!this.options.port)
-          throw new RunFileError(
-            "This computer cannot deliver files to a task; use an execution Runner.",
-          );
-        return await this.options.port.withRunFiles(message.files.run, signal, work);
+    const receive = async (access?: RunFileAccess): Promise<ComputerAppValue> => {
+      const linked = access?.signal ?? signal;
+      if (folders.taken === null)
+        throw new RunFileError("This plugin has no folder to hand a file over from.");
+      await ensurePrivateDirectory(folders.taken);
+      const info = handedOver.parse(await call(message.arguments, linked));
+      linked.throwIfAborted();
+      const root = await realpath(folders.taken);
+      if (!isAbsolute(info.file) || info.file === root || !within(root, info.file))
+        throw new RunFileError("The plugin returned a file outside its own folder.");
+      const file = await this.#read(root, info.file, linked);
+      try {
+        if (file.size !== info.sizeBytes)
+          throw new RunFileError("The plugin returned an incomplete file; retry the request.");
+        const metadata = {
+          name: attachmentFileName(info.name),
+          mediaType: info.mediaType,
+          sizeBytes: info.sizeBytes,
+        };
+        if ("transfers" in files) {
+          if (files.transfers.length !== 1)
+            throw new RunFileError("Export needs one file transfer.");
+          await this.upload(files.transfers[0]!, { ...file, name: metadata.name }, linked);
+          return metadata;
+        }
+        if (!access) throw new RunFileError("Export files from a running task.");
+        return {
+          ...metadata,
+          path: await this.install(
+            { ...file, name: metadata.name },
+            join(access.directory, "exports"),
+            linked,
+          ),
+        };
+      } finally {
+        file.body.destroy();
+        await rm(info.file, { force: true }).catch(() => undefined);
+        if (dirname(info.file) !== root) await rmdir(dirname(info.file)).catch(() => undefined);
       }
-      if (!message.files) throw new RunFileError("Use a running task to move files.");
-      return await work();
+    };
+    const work = move === "send" ? send : receive;
+    try {
+      if ("transfers" in files) return await work();
+      if (!this.options.port)
+        throw new RunFileError(
+          "This computer cannot deliver files to a task; use an execution Runner.",
+        );
+      return await this.options.port.withRunFiles(files.run, signal, work);
     } catch (error) {
       if (error instanceof ComputerAppError) throw error;
       if (dispatched)

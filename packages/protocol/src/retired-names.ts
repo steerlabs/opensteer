@@ -1,7 +1,6 @@
 /**
- * Kept for 0.1.808: the command types and agent tools Stable 0.1.808 has that this tree retired,
- * each with what replaced it. A saved automation script, a skill or a connected agent written
- * against 0.1.808 calls them by name; each is answered `bad_request` naming its replacement only
+ * The command types and agent tools released Homes had that this tree retired, each with what
+ * replaced it. A saved automation script, a skill or a connected agent calls them by name; each is answered `bad_request` naming its replacement only
  * when the caller holds (command door) or is offered (tool door) that replacement, and reads as
  * not found otherwise.
  *
@@ -27,6 +26,8 @@ interface RetiredCommandName extends RetiredName {
 }
 
 const appIsPlugin = "An app is now a plugin, and its ID is the same: pass it as pluginId.";
+const oneRule =
+  "Name what the rule is about: a device, its apps or files, one app, a phone's screen, photos, location, calendar, contacts or reminders, or a plugin on one computer or account.";
 const localServerIsPlugin =
   "A local server is now a plugin's server part, with an ID of its own: find it with opensteer_plugin_list.";
 
@@ -42,6 +43,16 @@ export const retiredCommandNames = {
   "app.host.remove": { now: "plugins.hosted.remove", how: appIsPlugin },
   "integration.server.secrets.set": { now: "plugins.server.secrets.set", how: localServerIsPlugin },
   "plugin.remove": { now: "plugins.remove", how: localServerIsPlugin },
+  "plugins.access.set": { now: "access.set", how: oneRule },
+  "machine.access.update": { now: "access.set", how: oneRule },
+  "integration.computer.setup.request": { now: "access.set", how: oneRule },
+  "integration.computer.app.block": { now: "access.set", how: oneRule },
+  "integration.disconnect": { now: "access.set", how: oneRule },
+  "integration.computer.session.stop": { now: "computer.session.stop" },
+  "settings.plugin.enabled.set": {
+    now: "skill.enabled.set",
+    how: "It takes the skill's name. A plugin follows its rule: use access.set.",
+  },
   "plugins.schedule.answer": {
     now: "a Request",
     heldWith: ["plugins.schedule.configure", "plugins.schedule.run"],

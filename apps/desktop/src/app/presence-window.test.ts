@@ -29,24 +29,7 @@ describe("the one device a Touch ID may go on covering", () => {
     ).toBe(device);
     expect(
       presenceWindowDevice(
-        command("machine.access.update", {
-          deviceId: phone,
-          expectedRevision: 3,
-          policy: { use: true, reach: "owner", commands: false, forwarding: false, shares: [] },
-        }),
-      ),
-    ).toBe(device);
-    expect(
-      presenceWindowDevice(
-        command("integration.computer.setup.set", {
-          input: {
-            kind: "app",
-            access: "read-write",
-            app: null,
-            definitionId: "android-phone",
-            deviceId: phone,
-          },
-        }),
+        command("access.set", { change: { kind: "device", deviceId: phone, access: "none" } }),
       ),
     ).toBe(device);
     expect(
@@ -77,22 +60,6 @@ describe("the one device a Touch ID may go on covering", () => {
     ).toBe(device);
   });
 
-  it("keeps a device named by its Runner apart from any device named by its own id", () => {
-    expect(
-      presenceWindowDevice(
-        command("integration.computer.setup.set", {
-          input: {
-            kind: "app",
-            access: "read",
-            app: null,
-            definitionId: "android-phone",
-            runnerId: helper,
-          },
-        }),
-      ),
-    ).toBe(`runner:${helper}`);
-  });
-
   it("is nothing for a new device, an answer to an agent, or a change past one device", () => {
     const never = [
       // Removing, signing out, moving, connecting agents, plugins, chats, downloading everything.
@@ -105,16 +72,10 @@ describe("the one device a Touch ID may go on covering", () => {
       command("plugins.access.set", {}),
       command("channel.chat.create", {}),
       { type: archiveDownloadPresenceAction, input: {} },
-      // Answers to an agent: a Request, and a review of its ask.
+      // An answer to an agent.
       command("request.respond", {
         requestId: createId("request"),
         response: { kind: "choice", optionId: "allow" },
-      }),
-      command("machine.access.update", {
-        deviceId: phone,
-        expectedRevision: 3,
-        policy: { reach: "owner", commands: false, forwarding: false, shares: [] },
-        requestReview: { requestId: createId("request"), revision: "4" },
       }),
       // A device that does not exist yet.
       command("runner.enrollment.createPhone", { name: "Pixel 8" }),
