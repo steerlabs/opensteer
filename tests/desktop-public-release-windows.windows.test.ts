@@ -32,7 +32,11 @@ const sevenZip = path.join(process.env.ProgramFiles || "C:\\Program Files", "7-Z
 const roots: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+  await Promise.all(
+    roots
+      .splice(0)
+      .map((root) => rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 })),
+  );
 });
 
 describe("Windows release preparation (real Windows tools)", () => {

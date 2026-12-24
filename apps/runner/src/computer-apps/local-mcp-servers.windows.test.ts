@@ -8,7 +8,8 @@ import { prepareIntegrationsModule } from "./prepare.js";
 
 let directory: string | undefined;
 afterEach(async () => {
-  if (directory) await rm(directory, { force: true, recursive: true });
+  if (directory)
+    await rm(directory, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 });
 });
 
 it("runs a package's .cmd shim found on the approved Path, through plugin-data removal", async () => {
