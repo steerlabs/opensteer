@@ -78,9 +78,8 @@ protocol LockedUseRuntimeServing: Sendable {
   func secureAfterServiceLoss(
     sessionID: String, expectedConsole: LockedUseConsoleSession
   ) async -> Bool
-  /// The helper's periodic pass; returns the availability it found. `idle` says that the helper has
-  /// no session, no session opening and no cleanup outstanding.
-  func refresh(idle: Bool) async -> Bool
+  /// The helper's periodic pass. Returns `availability()` as it found it.
+  func refresh() async -> Bool
 }
 
 extension LockedUseRuntimeServing {
@@ -144,24 +143,13 @@ actor LockedUseRuntime {
     case recovering(sessionID: String, console: LockedUseConsoleSession)
   }
 
-  /// How long an idle helper goes by a full check. Trust can end without any file changing.
-  static let recheckInterval: Duration = .seconds(15 * 60)
-
   /// An answer about the installation, and how many checks had failed when it was given.
   private struct Check {
     let passed: Bool
     let failures: Int
   }
-  /// What an idle pass last verified in full, when, and whether the console was locked then.
-  private struct Verified {
-    let files: LockedUseBundleFiles
-    let at: ContinuousClock.Instant
-    var locked: Bool
-  }
 
   private let qualification: any LockedUseQualifying
-  private let now: @Sendable () -> ContinuousClock.Instant
-  private var verified: Verified?
   private var failedChecks = 0
   private let console: any LockedUseConsoleObserving
   private let unlockTrigger: any LockedUseUnlockTriggering
@@ -205,11 +193,9 @@ actor LockedUseRuntime {
     coordinator: LockedUseCoordinator,
     server: any LockedUseAuthorizationArming,
     unlockTrigger: any LockedUseUnlockTriggering = SystemLockedUseUnlockTrigger(),
-    requestRecoveryLock: @escaping @Sendable () -> Void = { LockedUseSystemLock.request() },
-    now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    requestRecoveryLock: @escaping @Sendable () -> Void = { LockedUseSystemLock.request() }
   ) {
     self.qualification = qualification
-    self.now = now
     self.console = console
     self.unlockTrigger = unlockTrigger
     self.requestRecoveryLock = requestRecoveryLock
@@ -253,7 +239,7 @@ actor LockedUseRuntime {
         try gate.check()
         await coordinator.setPolicy(.enabled)
         try gate.check()
-        if holds(qualified) { await coordinator.setServiceAvailable(true) }
+        await coordinator.setServiceAvailable(true)
         guard holds(qualified) else {
           await coordinator.setServiceAvailable(false)
           throw LockedUseRuntimeError.unavailable
@@ -409,7 +395,7 @@ actor LockedUseRuntime {
   func availability() async -> Bool { await availability(check()) }
 
   private func availability(_ check: Check) async -> Bool {
-    guard holds(check), let login else { return false }
+    guard check.passed, let login else { return false }
     let current = await synchronize(check)
     guard current.session == login else { return false }
     let status = await coordinator.status
@@ -423,11 +409,9 @@ actor LockedUseRuntime {
   /// transition; this observer never declares an unlock "by person" while an
   /// automatic lease or attempt is present.
   ///
-  /// One check answers the whole pass, unless another fails meanwhile: settling a relock can take
-  /// many seconds. It is the full one unless nothing is reserved and the helper is idle;
-  /// `prepareIfLocked` and `permits` always make their own.
-  func refresh(idle: Bool) async -> Bool {
-    let check = idle && reservation == nil ? idleCheck() : self.check()
+  /// A check verifies the signatures of two bundles, so one answers the whole pass.
+  func refresh() async -> Bool {
+    let check = self.check()
     await settle(check)
     return await availability(check)
   }
@@ -489,38 +473,12 @@ actor LockedUseRuntime {
   }
 
   private func check() -> Check {
-    let current = qualification.isCurrent()
-    // Whoever found it, an idle pass verifies in full again until that passes.
-    if !current { verified = nil }
-    return counted(current)
-  }
-
-  private func counted(_ passed: Bool) -> Check {
+    let passed = qualification.isCurrent()
     if !passed { failedChecks += 1 }
     return Check(passed: passed, failures: failedChecks)
   }
 
-  /// Verifying signatures hashes both bundles and asks the system's trust service. An idle pass does
-  /// that for files it has not verified, when it first sees the console locked, because a task may
-  /// need a lease from then on, and every `recheckInterval`. It always reads the authorization rule.
-  private func idleCheck() -> Check {
-    let files = qualification.files()
-    var locked = false
-    if case .locked = console.snapshot() { locked = true }
-    if let last = verified, last.files == files, !locked || last.locked,
-      now() < last.at + Self.recheckInterval
-    {
-      verified?.locked = locked
-      return counted(qualification.ruleIsInstalled())
-    }
-    let result = check()
-    if result.passed {
-      // The files as they were before the check: one that changed during it is verified again.
-      verified = files.map { Verified(files: $0, at: now(), locked: locked) }
-    }
-    return result
-  }
-
+  /// Whether a check still counts. Another can have failed since: settling a relock takes seconds.
   private func holds(_ check: Check) -> Bool {
     check.passed && check.failures == failedChecks
   }
@@ -531,10 +489,9 @@ actor LockedUseRuntime {
 
   private func synchronize(_ check: Check) async -> LockedUseConsoleState {
     await coordinator.setPolicy(.enabled)
-    let available = holds(check)
-    await coordinator.setServiceAvailable(available)
-    // A check that failed during that write may have written first.
-    if available, !holds(check) { await coordinator.setServiceAvailable(false) }
+    await coordinator.setServiceAvailable(check.passed)
+    // A check that failed meanwhile may have written before this one did.
+    if check.passed, !holds(check) { await coordinator.setServiceAvailable(false) }
     if !seeded {
       await record(initialSnapshot)
       seeded = true

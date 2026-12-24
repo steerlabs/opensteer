@@ -1181,7 +1181,7 @@ private final class OwnerFenceLockedUseRuntime: LockedUseRuntimeServing, @unchec
   func permits(sessionID: String, lease: LockedUseLease?) async -> Bool { true }
   func cleanupConfirmed(sessionID: String) async -> Bool { true }
   func end(sessionID: String, lease: LockedUseLease) async throws {}
-  func refresh(idle _: Bool) async -> Bool { true }
+  func refresh() async -> Bool { true }
 }
 
 /// No capture, focus or input posting. Start and attach still pass through the real video registry.
