@@ -12,6 +12,7 @@ For something the person wants kept going for weeks: customers, a product, money
 ## Waking
 
 - The script looks first, without a model, and exits `0` when there is nothing. For a find it queues its own task with `freshContext: true` and `operationKey` from the event's `firingId`, and moves its cursor only once that was accepted.
+- Look as seldom as the work allows, and take a webhook where the other side can send one: it wakes an agent only for a real event. On a Cloud Computer every look starts the computer for two to three minutes, and looks less than five minutes apart keep it running day and night. Every 15 minutes is often enough for mail, every hour for most other things.
 - A wake reads the page, writes the find under Open finds, works, crosses it out, brings the page up to date and ends. A wake that was cut off then leaves its find where the next one sees it.
 - What the person tells an area goes on its page before the reply ends. The next wake has only the page.
 - Note anything that leaves the house (sent, paid, published) in `work/<area>/sent.md` before doing it and again after. A fresh wake reads it before it acts on an open find. When the second note is missing, check the account first and never repeat it blindly.
