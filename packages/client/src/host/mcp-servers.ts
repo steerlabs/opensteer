@@ -37,10 +37,8 @@ const rank = { failed: 0, off: 1, on: 1, "sign-in": 2 } as const satisfies Recor
   McpServer["status"],
   number
 >;
-const sorted = (servers: readonly McpServer[]) =>
-  servers.toSorted(
-    (a, b) => rank[a.status] - rank[b.status] || a.title.localeCompare(b.title, "en"),
-  );
+const byNeed = (a: McpServer, b: McpServer) =>
+  rank[a.status] - rank[b.status] || a.title.localeCompare(b.title, "en");
 
 /** One line for the list while it is closed. A server nobody signed in to is no trouble. */
 export function mcpServersSummary(servers: readonly McpServer[] | null): string | null {
@@ -122,16 +120,13 @@ function createMcpServers(
             ? { ...server, status: later.status }
             : server;
         });
-        const places = new Map(view.servers?.map(({ name }, place) => [name, place]));
-        const last = places.size;
+        // Where each stands on screen now; one that is new goes last.
+        const places = new Map(
+          keepOrder ? view.servers?.map(({ name }, place) => [name, place]) : [],
+        );
+        const place = ({ name }: McpServer) => places.get(name) ?? places.size;
         readAt = now();
-        publish({
-          servers: keepOrder
-            ? sorted(servers).toSorted(
-                (a, b) => (places.get(a.name) ?? last) - (places.get(b.name) ?? last),
-              )
-            : sorted(servers),
-        });
+        publish({ servers: servers.sort((a, b) => place(a) - place(b) || byNeed(a, b)) });
       } catch (error) {
         publish({ error: homeFailureText(error, "Couldn’t read the MCP servers.") });
       } finally {
