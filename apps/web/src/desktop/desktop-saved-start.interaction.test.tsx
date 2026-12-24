@@ -481,8 +481,9 @@ describe("a Mac last used on a task waiting for an approval", () => {
   });
 });
 
-describe("a Mac last used on a conversation", () => {
+describe("a message sent before the Host is there", () => {
   let mac: ReturnType<typeof desktop>;
+  let opened: Awaited<ReturnType<typeof mac.open>>;
   beforeEach(async () => {
     mac = desktop();
     await mac.seed.load();
@@ -490,87 +491,73 @@ describe("a Mac last used on a conversation", () => {
     const task = threads.find(({ title }) => title === "Weekly inbox triage")!;
     window.history.replaceState(null, "", taskPath(task.id));
     await mac.usedBefore();
+    opened = await mac.open(mac.at("starting"));
+    await send(opened, "from Ada");
+    await opened.shows("Waiting to send");
   });
 
-  it("keeps a message sent before the Host is there, and sends it once when it is", async () => {
-    const opened = await mac.open(mac.at("starting"));
-    await send(opened, "while you were away");
-    await opened.shows("Waiting to send");
+  it.each([
+    ["with nothing else happening", { ...ada, status: "signed-in" }],
+    ["through confirming it's them", { ...ada, status: "authorizing" }],
+    [
+      "through their sign-in ending on its own, whose window stays open",
+      { available: true, detail: "Sign in again.", status: "error" },
+    ],
+  ] as const)("is kept, and sent once when it is, %s", async (_, account) => {
+    // Main still names the account: the message is theirs to see, and to have sent.
+    opened.emit(mac.at("starting", {}, { account }));
+    expect(opened.container.textContent).toContain("from Ada");
     expect(mac.messages).toEqual([]);
+    opened.emit(mac.at("starting"));
     await mac.goLive(opened);
     await vi.waitFor(() => {
       expect(mac.messages.length).toBeGreaterThan(0);
       expect(opened.container.textContent).not.toContain("Waiting to send");
     }, 4_000);
-    expect(mac.messages).toEqual(["while you were away"]);
+    expect(mac.messages).toEqual(["from Ada"]);
     expect(mac.early).toEqual([]);
   });
 
-  /** The next message in the same conversation would wait behind one that is this account's too. */
-  const sendsOnly = async (opened: Awaited<ReturnType<typeof mac.open>>, text: string) => {
-    await send(opened, text);
-    await vi.waitFor(() => expect(mac.messages).toContain(text), 4_000);
-    expect(mac.messages).toEqual([text]);
-    expect(opened.container.textContent).not.toContain("from Ada");
-  };
-
-  it.each([
-    ["confirming it's them", { ...ada, status: "authorizing" }],
-    [
-      "their sign-in ending on its own, whose window stays open",
-      { available: true, detail: "Sign in again.", status: "error" },
-    ],
-  ] as const)("still shows it and sends it once, through %s", async (_, account) => {
-    const opened = await mac.open(mac.at("starting"));
-    await send(opened, "from Ada");
-    await opened.shows("Waiting to send");
-    // Main still names the account: the message is theirs to see, and to have sent.
-    opened.emit(mac.at("starting", {}, { account }));
-    expect(opened.container.textContent).toContain("from Ada");
-    opened.emit(mac.at("starting"));
-    await mac.goLive(opened);
-    await vi.waitFor(() => expect(mac.messages).toEqual(["from Ada"]), 4_000);
-  });
-
-  it.each([
+  describe.each([
     ["a sign-out", "starting", "parked"],
     // One no account has runs on, in the very same session, whoever signs in next.
     ["unlinking it from the account and signing out", "connected", "unlinked"],
-  ] as const)(
-    "neither shows nor sends it to anyone else after %s, and sends it once for the same account again",
-    async (_, phase, here) => {
-      const opened = await mac.open(mac.at("starting"));
-      await send(opened, "from Ada");
-      await opened.shows("Waiting to send");
-      const out = () =>
-        mac.at(
-          phase,
-          { heldAccount: null },
-          {
-            account: { available: true, status: "signed-out" },
-            mainComputer: {
-              accountKnown: false,
-              elsewhere: null,
-              here,
-              hereName: "Workshop",
-              online: true,
-            },
-          },
-        );
+  ] as const)("after %s", (_, phase, here) => {
+    const signOut = async () => {
       mac.state.up = phase === "connected";
-      opened.emit(out());
-      // As the dialog does once the person has signed out.
+      const mainComputer = {
+        accountKnown: false,
+        elsewhere: null,
+        here,
+        hereName: "Workshop",
+        online: true,
+      };
+      const account = { available: true, status: "signed-out" as const };
+      opened.emit(mac.at(phase, { heldAccount: null }, { account, mainComputer }));
+      // As the dialog does once the person has signed out: the saved copy goes, the message stays.
       await clearLocalDraftsAndSetup();
       expect(await savedCount()).toBe(0);
       expect(opened.container.textContent).not.toContain("from Ada");
-      await mac.goLive(opened, { heldAccount: "bea" });
-      await sendsOnly(opened, "from Bea");
-      opened.emit(out());
+      expect(mac.messages).toEqual([]);
+    };
+    beforeEach(signOut);
+
+    it("goes out once for the same account again", async () => {
       await mac.goLive(opened);
+      await vi.waitFor(() => expect(mac.messages).toEqual(["from Ada"]), 4_000);
+    });
+
+    it("is neither shown to another account nor sent for it, and waits for the first", async () => {
+      await mac.goLive(opened, { heldAccount: "bea" });
+      // The next message in the same conversation would wait behind it, were it theirs too.
+      await send(opened, "from Bea");
+      await vi.waitFor(() => expect(mac.messages).toContain("from Bea"), 4_000);
+      expect(mac.messages).toEqual(["from Bea"]);
+      expect(opened.container.textContent).not.toContain("from Ada");
+      opened.emit(mac.at("connected"));
       await vi.waitFor(() => expect(mac.messages).toEqual(["from Bea", "from Ada"]), 4_000);
-      expect(mac.early).toEqual([]);
-    },
-  );
+    });
+  });
 });
 
 describe("a message left waiting by the version before this one, whose main named no account", () => {

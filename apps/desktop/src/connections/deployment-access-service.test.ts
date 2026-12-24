@@ -3512,13 +3512,17 @@ describe("the main computer", () => {
       }
     });
 
-    it("is whoever is signed in for this Mac's own Opensteer that no account has", async () => {
+    it("is whoever is signed in for this Mac's own Opensteer, before and after it is linked to them", async () => {
       // Unlinked from Ada's account, its Host runs on, in the very same session, for Bea.
       const mac = mainComputer({ deployments: [row()], signedIn: bea });
+      mac.fixture.replaceCatalog({ deployments: [row()], selectedDeploymentId: here });
+      const seen: (string | null | undefined)[] = [];
+      mac.service.subscribe(() =>
+        seen.push(`${mac.service.snapshot().mainComputer?.here}: ${heldOf(mac.service)}`),
+      );
       await mac.start();
-      mac.fixture.emitCatalog({ deployments: [row()], selectedDeploymentId: here });
-      await settle();
-      expect(heldOf(mac.service)).toBe(bea.subject);
+      await mac.service.mainComputerSettled();
+      expect(new Set(seen)).toEqual(new Set([`unlinked: ${bea.subject}`, `main: ${bea.subject}`]));
       mac.service.dispose();
     });
 
