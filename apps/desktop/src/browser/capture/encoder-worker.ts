@@ -289,7 +289,6 @@ export class StreamEncoderWorker {
       }),
     );
 
-    this.#watchdogTimer = setInterval(() => this.#checkWatchdog(), ENCODER_WATCHDOG_INTERVAL_MS);
     this.#notify({ type: "started" });
     if (msg.readable) {
       this.#attachReadable(msg.readable);
@@ -380,6 +379,7 @@ export class StreamEncoderWorker {
       // Never stamp the new geometry onto a pre-resize picture: the next real frame or a
       // pushed still replaces it.
       this.#pending.clear();
+      this.#syncWatchdog();
       this.#clearRefineTimer();
       this.#clearCadenceTimer();
     }
@@ -546,8 +546,15 @@ export class StreamEncoderWorker {
       // If clone fails, proceed with direct frame.
     }
 
+    // Host reserves the 1 fps browser RATE for viewerless linger. Keep sampling the
+    // track so rejoin can request the latest picture without restarting capture.
+    if (this.#hostMaxFps === 1) {
+      frame.close();
+      return;
+    }
     this.#pending.replace(frame);
     this.#tryEncodeNext();
+    this.#syncWatchdog();
     this.#restartRefine();
   }
 
@@ -583,6 +590,7 @@ export class StreamEncoderWorker {
     const frame = this.#pending.take();
     if (!frame) return;
     this.#startEncode(frame);
+    this.#syncWatchdog();
   }
 
   #startEncode(frame: VideoFrame, refineGeneration: number | null = null): void {
@@ -712,6 +720,7 @@ export class StreamEncoderWorker {
       height,
       submittedAtMs,
     });
+    this.#syncWatchdog();
     this.#submitting = true;
     try {
       encoder.encode(targetFrame, { keyFrame });
@@ -767,7 +776,7 @@ export class StreamEncoderWorker {
         );
         return;
       }
-      if (!ensured || this.#closed || !this.#encoder) return;
+      if (!ensured || this.#closed || this.#hostMaxFps === 1 || !this.#encoder) return;
       // Never stamp a pre-resize/pre-navigation frame with a newer config epoch if updateConfig
       // arrived while #ensureEncoder awaited codec capability probes.
       if (this.#hostConfigSeq !== configSeqBefore || this.#stale) return;
@@ -1084,6 +1093,7 @@ export class StreamEncoderWorker {
         // Ignore.
       }
       this.#pendingEncodeMeta.clear();
+      this.#syncWatchdog();
     }
 
     const encoder = new VideoEncoder({
@@ -1203,6 +1213,7 @@ export class StreamEncoderWorker {
 
   #onEncodedChunk(chunk: EncodedVideoChunk): void {
     const { meta, skippedCurrentKey } = this.#takeEncodeMeta(chunk.timestamp);
+    this.#syncWatchdog();
     if (this.#closed) return;
     const metaIsCurrent =
       meta !== undefined && meta.epoch === this.#wireEpoch && meta.config === this.#config;
@@ -1409,6 +1420,13 @@ export class StreamEncoderWorker {
           }
         }
         this.#syncCaptureConstraints(hostFpsChanged);
+        if (this.#hostMaxFps === 1) {
+          this.#pending.clear();
+          this.#clearCadenceTimer();
+          this.#clearRefineTimer();
+          this.#syncWatchdog();
+          return;
+        }
         let qualityImproved = false;
         if (this.#encoderWidth > 0 && this.#encoderHeight > 0) {
           const plan = this.#ratePlan.plan(this.#encoderWidth, this.#encoderHeight);
@@ -1460,9 +1478,10 @@ export class StreamEncoderWorker {
   }
 
   #queueRetainedFrame(): void {
-    if (!this.#retainedFrame) return;
+    if (!this.#retainedFrame || this.#hostMaxFps === 1) return;
     try {
       this.#pending.replace(this.#retainedFrame.clone());
+      this.#syncWatchdog();
     } catch {
       // Ignore clone failures.
     }
@@ -1525,7 +1544,7 @@ export class StreamEncoderWorker {
   }
 
   #schedulePosterOnConvergence(now: number): void {
-    if (this.#closed || this.#stale || !this.#retainedFrame) return;
+    if (this.#closed || this.#hostMaxFps === 1 || this.#stale || !this.#retainedFrame) return;
     if (this.#refineStep >= REFINE_DELAYS_MS.length) return;
     this.#clearRefineTimer();
     const remaining = Number.isFinite(this.#lastActivityMs)
@@ -1540,7 +1559,7 @@ export class StreamEncoderWorker {
   }
 
   #onRefineTimer(): void {
-    if (this.#closed || this.#stale || !this.#retainedFrame) return;
+    if (this.#closed || this.#hostMaxFps === 1 || this.#stale || !this.#retainedFrame) return;
     const targetDelay = this.#targetRefineDelayMs();
     if (targetDelay === null) return;
     const now = performance.now();
@@ -1555,7 +1574,7 @@ export class StreamEncoderWorker {
   }
 
   #attemptRefineStep(): void {
-    if (this.#closed || this.#stale || !this.#retainedFrame) return;
+    if (this.#closed || this.#hostMaxFps === 1 || this.#stale || !this.#retainedFrame) return;
     if (this.#refineStep >= REFINE_DELAYS_MS.length) return;
     if (this.#refineConverged) {
       this.#refineDeferred = false;
@@ -1647,6 +1666,19 @@ export class StreamEncoderWorker {
     }
   }
 
+  // A withheld frame also needs recovery if credit opens without another source frame.
+  #syncWatchdog(): void {
+    if (!this.#closed && (this.#pendingEncodeMeta.size || this.#pending.hasPending)) {
+      this.#watchdogTimer ??= setInterval(
+        () => this.#checkWatchdog(),
+        ENCODER_WATCHDOG_INTERVAL_MS,
+      );
+    } else if (this.#watchdogTimer !== null) {
+      clearInterval(this.#watchdogTimer);
+      this.#watchdogTimer = null;
+    }
+  }
+
   #checkWatchdog(): void {
     if (this.#closed) return;
     const now = performance.now();
@@ -1663,6 +1695,7 @@ export class StreamEncoderWorker {
           // Proven realtime encoder silently dropped a trailing frame without wedging its queue:
           // clear stale metadata and re-encode retained picture without counting a recovery.
           this.#pendingEncodeMeta.clear();
+          this.#syncWatchdog();
           this.#needsKey = true;
           if (this.#retainedFrame && !this.#stale && !this.#pending.hasPending) {
             this.#queueRetainedFrame();
@@ -1728,6 +1761,7 @@ export class StreamEncoderWorker {
       }
     }
     this.#pendingEncodeMeta.clear();
+    this.#syncWatchdog();
     this.#needsEncoderReset = true;
     this.#pendingSourceSize = null;
     this.#encoderHasProduced = false;

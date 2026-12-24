@@ -1119,6 +1119,38 @@ describe("StreamEncoderWorker", () => {
       return { env, worker, output, frame, keyRequest, wire, churn, stop };
     }
 
+    it("sleeps after output and serves the retained warm picture on rejoin", async () => {
+      const s = await live();
+      try {
+        const rate = (maxFps: number) =>
+          s.env.uplinkPort.onmessage?.({
+            data: encodeRateRecord({
+              stream: 31,
+              maxLongSide: 2560,
+              maxBitrateBps: 4_000_000,
+              maxFps,
+            }),
+          });
+        s.output();
+        rate(1);
+        const encoder = s.env.encoders.at(-1)!;
+        for (let i = 0; i < 10; i++) {
+          await vi.advanceTimersByTimeAsync(980);
+          await s.frame();
+        }
+        expect(encoder.encoded).toHaveLength(1);
+        expect(vi.getTimerCount()).toBe(0);
+        rate(60);
+        s.keyRequest();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(encoder.encoded.at(-1)).toMatchObject({ keyFrame: true });
+        expect(encoder.encoded.length).toBeGreaterThan(1);
+        expect(s.env.encoders).toHaveLength(1);
+      } finally {
+        await s.stop();
+      }
+    });
+
     it("sends one CONFIG with its IDR however many updates supersede the encode", async () => {
       const s = await live();
       try {
