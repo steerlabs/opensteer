@@ -291,6 +291,14 @@ export class CloudComputerStore {
    */
   async requireWorkspaces(): Promise<void> {
     if (this.#options.workspaces) return;
+    // Purchases first: one that another pod completes meanwhile is a computer by the second look.
+    const buying = await this.#db
+      .selectFrom("cloudComputerCheckouts")
+      .select("requestId")
+      .where("status", "=", "open")
+      .where("personalLinux", "=", true)
+      .limit(1)
+      .executeTakeFirst();
     const computer = await this.#db
       .selectFrom("cloudComputers")
       .select("id")
@@ -300,13 +308,6 @@ export class CloudComputerStore {
           eb.and([eb("personalLinux", "=", true), eb("state", "!=", "deleted")]),
         ]),
       )
-      .limit(1)
-      .executeTakeFirst();
-    const buying = await this.#db
-      .selectFrom("cloudComputerCheckouts")
-      .select("requestId")
-      .where("status", "=", "open")
-      .where("personalLinux", "=", true)
       .limit(1)
       .executeTakeFirst();
     if (computer || buying)
