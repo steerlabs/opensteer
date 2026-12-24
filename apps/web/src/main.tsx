@@ -15,6 +15,7 @@ import "@fontsource-variable/fraunces/wght-italic.css";
 import "./styles/index.css";
 import { initializeDesktopWindowChrome } from "./desktop/window-controls-overlay.js";
 import { installPageVisibilityAttribute, syncPageVisibilityBridge } from "./page-visibility.js";
+import { markStandardInterface } from "./standard-interface.js";
 
 import { AuthSessionIdSchema } from "@opensteer/core";
 import { hostApiVersions, personalWebBuildId } from "@opensteer/protocol";
@@ -26,6 +27,7 @@ import {
 } from "@opensteer/client/host";
 
 document.documentElement.dataset.opensteerWebBuild = personalWebBuildId;
+markStandardInterface();
 installPageVisibilityAttribute();
 
 const root = document.getElementById("root");
