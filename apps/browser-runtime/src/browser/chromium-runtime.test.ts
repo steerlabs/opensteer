@@ -31,6 +31,7 @@ import {
   validClaims,
 } from "@opensteer/browser-runtime-core/test-support";
 import { runPasskeyPolicyScenario } from "@opensteer/browser-runtime-core/test-support/passkey-policy";
+import { runSiteStorageScenario } from "@opensteer/browser-runtime-core/test-support/site-storage";
 import { runStateImportScenario } from "@opensteer/browser-runtime-core/test-support/state-import";
 import {
   BrowserSessionIdSchema,
@@ -1958,6 +1959,24 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
       `${JSON.stringify(report, null, 2)}\n`,
     );
     expect(report.fixtureCookieHeader).not.toMatch(/anon|tracker/u);
+  }, 60_000);
+
+  it("carries what sites keep from one native profile into another", async () => {
+    const proxy = new PublicBrowserEgressProxy({
+      port: 0,
+      resolveAddress: async () => ({ address: "127.0.0.1", family: 4 }),
+    });
+    const proxyAddress = await proxy.start();
+    cleanup.push(() => proxy.close());
+    const report = await runSiteStorageScenario({
+      launcher: new PlaywrightChromiumLauncher({
+        chromiumSandbox: false,
+        executablePath,
+        headless: true,
+        proxyUrl: `http://127.0.0.1:${proxyAddress.port}`,
+      }),
+    });
+    expect(report.big.parts).toBeGreaterThan(1);
   }, 60_000);
 
   it(

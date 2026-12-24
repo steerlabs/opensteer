@@ -4,6 +4,7 @@ import {
   browserCookieIdentity,
   browserSiteCookieMatches,
   browserSiteDomain,
+  browserSiteFromUrl,
   maxBrowserSourceCookies,
   maxBrowserSourceSnapshotBytes,
   type BrowserSourceSnapshot,
@@ -89,4 +90,30 @@ export async function readSiteCookies(site: string): Promise<SiteCookies> {
     return { status: "too-large" };
   }
   return { status: "exported", snapshot: parsed.data };
+}
+
+/** Unique schemeful sites that currently hold at least one readable cookie in this Chrome profile. */
+export async function listCookieSites(): Promise<string[]> {
+  let found: ChromeCookie[];
+  try {
+    found = await chrome.cookies
+      .getAll({ partitionKey: {} })
+      .catch(() => chrome.cookies.getAll({}));
+  } catch {
+    return [];
+  }
+  const sites = new Set<string>();
+  for (const chromeCookie of found) {
+    const cookie = convertCookie(chromeCookie);
+    if (!cookie) continue;
+    try {
+      const site = browserSiteFromUrl(
+        cookie.partitionKey ?? `https://${cookie.domain.replace(/^\./u, "")}`,
+      );
+      if (browserSiteCookieMatches(site, cookie)) sites.add(site);
+    } catch {
+      // Ignore public suffixes, invalid hosts, or non-http(s) partitions.
+    }
+  }
+  return [...sites].sort();
 }

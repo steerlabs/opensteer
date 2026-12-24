@@ -115,6 +115,8 @@ export interface CommandDoor {
    * move ends.
    */
   readonly sealedHome?: <T>(command: HostApiCommand, apply: () => Promise<T>) => Promise<T>;
+  /** Where an outside command's attempt is recorded and settled (G4); a stand-in door has none. */
+  readonly attempts?: CommandAttempts;
 }
 /** The door as an agent meets it: the same registry, and the one admission. */
 export interface AgentCommandDoor extends CommandDoor {
@@ -144,8 +146,6 @@ export interface AgentCommandDoor extends CommandDoor {
    * tool is refused here, as its listing and lookup refuse it.
    */
   readonly refuseDirect?: (type: CommandType, holder: CommandHolder) => Error | undefined;
-  /** Where an outside command's attempt is recorded and settled (G4); a stand-in door has none. */
-  readonly attempts?: CommandAttempts;
   /** The last admission, in the transaction that records the attempt (G3). */
   readonly readmit?: (
     transaction: Kysely<DatabaseSchema>,
@@ -325,16 +325,46 @@ export async function dispatchCommand(
       throw new OpensteerError({ code: "unauthorized", message: "Authentication required" });
     if (!context) throw new OpensteerError({ code: "internal", message: "Missing request" });
     const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
-    const apply = () =>
+    const row = commandRow(command.type) as CommandRow;
+    const runHandler = () =>
       handler.accepts === "person"
         ? handler.run(actor, command as never, context)
         : handler.run(actor, command as never, { context, authority: null });
+    const apply = async (): Promise<HostApiCommandOutput> => {
+      // A person's own sign-in copy uses the same durable attempt and receipt as an agent's so a
+      // repeated key replays without overwriting newer sign-ins and `unknown` survives a restart.
+      // An approved agent Request is already wrapped in `CommandRequestService.approve`.
+      if (!actor.proposal && door.attempts && command.type === "browser.sign-in.copy") {
+        const effect = await runCommandEffect({
+          row,
+          attempts: door.attempts,
+          attempt: {
+            requestedBy: actor.userId,
+            callerKey: "person",
+            connectionId: null,
+            type: command.type,
+            idempotencyKey: command.idempotencyKey,
+          },
+          act: () => runHandler(),
+        });
+        if (effect.status === "done") return effect.output;
+        if (effect.status === "failed") throw effect.error;
+        // The copy did answer: the person reads of each site what is known.
+        if (effect.output) return effect.output;
+        throw effect.error instanceof OperationOutcomeUnknown
+          ? effect.error
+          : new OperationOutcomeUnknown(
+              effect.receipt?.progress.message ??
+                "This change may have happened. Check before trying again.",
+            );
+      }
+      return runHandler();
+    };
     const output = await (door.sealedHome ? door.sealedHome(command, apply) : apply());
     // Only a successful personal write can satisfy a proposal completed on its own screen.
     // It is a receipt of what already happened: if it cannot be written, the person's command
     // still answers what it did (so they never do it twice), and the asks stay pending, to be
     // answered still (rule 4).
-    const row = commandRow(command.type) as CommandRow;
     if (door.afterPerson && (row.secretFields?.length || row.personProposal))
       await door.afterPerson(actor, command, output).catch((error: unknown) => {
         console.warn("The person's command ran; settling the asks it answers failed", {

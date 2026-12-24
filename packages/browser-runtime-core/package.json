@@ -13,6 +13,7 @@
     "./preview-dom": "./src/browser/preview-dom.ts",
     "./test-support": "./src/test-support/fakes.ts",
     "./test-support/passkey-policy": "./src/test-support/passkey-policy-scenario.ts",
+    "./test-support/site-storage": "./src/test-support/site-storage-scenario.ts",
     "./test-support/state-import": "./src/test-support/state-import-scenario.ts",
     "./test-support/editing-engine": "./src/test-support/editing-engine-journey.ts",
     "./test-support/harness-transport": "./src/test-support/harness-transport.ts",

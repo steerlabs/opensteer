@@ -9,7 +9,6 @@ export const UiRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ui.quarantine.forget"), id: z.string() }),
   z.object({ site: BrowserSiteSchema, sourceId, type: z.literal("ui.site.stop") }),
   z.object({ site: BrowserSiteSchema, sourceId, type: z.literal("ui.site.share") }),
-  z.object({ sourceId, type: z.literal("ui.budget.reset") }),
   z.object({ sourceId, type: z.literal("ui.retry") }),
   z.object({ sourceId, type: z.literal("ui.disconnect") }),
 ]);
@@ -34,12 +33,6 @@ export const NativeConnectStateSchema = z.enum(["idle", "connecting", "needs-des
 export type NativeConnectState = z.infer<typeof NativeConnectStateSchema>;
 
 export const ConnectionViewSchema = z.object({
-  budget: z.object({
-    limit: z.number().int(),
-    /** When the oldest share in the window ages out; null while the budget has room. */
-    nextAt: z.number().nullable(),
-    used: z.number().int(),
-  }),
   deploymentName: z.string(),
   name: z.string(),
   origin: z.string(),

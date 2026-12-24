@@ -982,6 +982,55 @@
   white-space: nowrap;
 }
 
+.browser-profile-settings__copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-10) var(--space-16);
+  margin: 0 var(--space-16) var(--space-14) calc(var(--space-16) + 34px + var(--space-12));
+  padding: var(--space-10) var(--space-12);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sheen) var(--fill-plate);
+  animation: rise-in var(--duration-fast) var(--ease-out);
+}
+
+.browser-profile-settings__copy-fields {
+  display: flex;
+  flex: 1 1 18rem;
+  flex-wrap: wrap;
+  gap: var(--space-10);
+}
+
+.browser-profile-settings__copy-field {
+  display: flex;
+  flex: 1 1 9rem;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+}
+
+.browser-profile-settings__copy-status {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.browser-profile-settings__copy-status p {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+@media (max-width: 560px) {
+  .browser-profile-settings__copy {
+    margin-left: var(--space-16);
+  }
+}
+
 /* A new profile's name field holds the device it keeps its sign-ins on, as a
    quiet control at its end that never outweighs the name. */
 .profile-name-field {

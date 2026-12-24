@@ -239,6 +239,7 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "browser.source.revoke":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "browser.sign-in.copy": "no legacy tool copies sign-ins; only opensteer_command sends it",
   "connection.remove":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "connection.revoke":

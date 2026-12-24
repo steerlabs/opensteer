@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { BrowserCookieSchema, type BrowserCookie } from "@opensteer/browser-source-wire/site";
+import {
+  BrowserCookieSchema,
+  browserCookieIdentity,
+  browserSiteCookieMatches,
+  browserSiteDomain,
+  browserSiteFromUrl,
+  type BrowserCookie,
+} from "@opensteer/browser-source-wire/site";
 
 export { BrowserCookieSchema, type BrowserCookie };
 
@@ -81,4 +88,76 @@ export function browserCookieToCdp(cookie: BrowserCookie): BrowserCdpCookie {
     secure: cookie.secure,
     value: cookie.value,
   };
+}
+
+/** Parses valid non-opaque CDP cookies into `BrowserCookie` records. */
+export function browserCookiesFromCdp(rawCookies: readonly unknown[]): BrowserCookie[] {
+  const parsed: BrowserCookie[] = [];
+  for (const raw of rawCookies) {
+    try {
+      parsed.push(browserCookieFromCdp(raw));
+    } catch {}
+  }
+  return parsed;
+}
+
+/** Unique schemeful sites represented by `cookies`. */
+export function sitesFromCookies(cookies: readonly BrowserCookie[]): string[] {
+  const sites = new Set<string>();
+  for (const cookie of cookies) {
+    try {
+      const site = browserSiteFromUrl(
+        cookie.partitionKey ?? `https://${cookie.domain.replace(/^\./u, "")}`,
+      );
+      if (browserSiteCookieMatches(site, cookie)) sites.add(site);
+    } catch {}
+  }
+  return [...sites].sort();
+}
+
+/** Deduplicated cookies matching `site`'s exact scope. */
+export function cookiesForSite(site: string, cookies: readonly BrowserCookie[]): BrowserCookie[] {
+  const selected = new Map<string, BrowserCookie>();
+  for (const cookie of cookies) {
+    if (browserSiteCookieMatches(site, cookie)) selected.set(browserCookieIdentity(cookie), cookie);
+  }
+  return [...selected.values()];
+}
+
+/**
+ * Groups `cookies` by schemeful site in O(n), deduplicating per-site cookie slots.
+ * When `sites` is provided, returns entries for those exact deduplicated sorted sites;
+ * otherwise returns every site represented by `cookies` in sorted order.
+ */
+export function cookiesBySite(
+  cookies: readonly BrowserCookie[],
+  sites?: readonly string[],
+): [string, BrowserCookie[]][] {
+  const byHost = new Map<string, BrowserCookie[]>();
+  const discovered = sites ? null : new Set<string>();
+  for (const cookie of cookies) {
+    let site: string;
+    try {
+      site = browserSiteFromUrl(
+        cookie.partitionKey ?? `https://${cookie.domain.replace(/^\./u, "")}`,
+      );
+    } catch {
+      continue;
+    }
+    const host = browserSiteDomain(site);
+    const bucket = byHost.get(host);
+    if (bucket) bucket.push(cookie);
+    else byHost.set(host, [cookie]);
+    if (discovered && browserSiteCookieMatches(site, cookie)) discovered.add(site);
+  }
+  const targetSites = sites ? [...new Set(sites)].sort() : [...discovered!].sort();
+  return targetSites.map((site) => {
+    let host: string;
+    try {
+      host = browserSiteDomain(site);
+    } catch {
+      return [site, []];
+    }
+    return [site, cookiesForSite(site, byHost.get(host) ?? [])];
+  });
 }

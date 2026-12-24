@@ -1854,6 +1854,13 @@ export const RunnerBrowserModuleSchema = z
      */
     stateImport: z.literal(true).optional(),
     /**
+     * The browser this Runner serves answers a Host-originated `state.export`
+     * for a live context. Absent on an older Runner, which is never sent the frame.
+     */
+    stateExport: z.literal(true).optional(),
+    /** The browser this Runner serves answers `state.storage`. Absent: it carries cookies only. */
+    siteStorage: z.literal(true).optional(),
+    /**
      * The browser this Runner serves stages page-bound files through
      * `Opensteer.stageFile` and accepts file inputs and drag data inside each
      * session's staged folder. Absent on an older Runner.

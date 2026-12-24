@@ -179,6 +179,7 @@ export const HostCapabilitySchema = z.enum([
   "browser-passkeys-v1",
   "browser-control-retarget-v1",
   "browser-search-suggestions-v1",
+  "browser-sign-in-copy-v1",
   "hosted-browser-v1",
   "hosted-browser-exit-v1",
   /** This Host runs its own OAuth authorization server for native clients. */

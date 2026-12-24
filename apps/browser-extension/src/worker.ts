@@ -16,7 +16,7 @@ import {
   type BrowserSourceHostFrame as BrowserSourceHostMessage,
   type BrowserSourceStatus,
 } from "@opensteer/browser-source-wire/frames";
-import { readSiteCookies } from "./cookies.js";
+import { listCookieSites, readSiteCookies } from "./cookies.js";
 import {
   ConnectProblem,
   chooseDestination,
@@ -40,13 +40,10 @@ import {
   loadQuarantine,
   forgetQuarantine,
   addConnection,
-  dailyNewSiteBudget,
-  budgetWindowMs,
   forgetDisconnects,
   loadConnection,
   loadConnections,
   mayConnectByItself,
-  recentNewShares,
   rememberDisconnect,
   removeConnection,
   restrictCredentialStorage,
@@ -57,6 +54,8 @@ import {
 interface Link {
   readonly sourceId: string;
   backoffAttempt: number;
+  bulkCopyNotifiedAt?: number | undefined;
+  bulkCopySites?: Set<string> | undefined;
   generation: number;
   ready: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
@@ -301,6 +300,7 @@ function scheduleReconnect(current: Link): void {
 function dropSocket(current: Link, state: ConnectionState, reason?: string): void {
   current.generation += 1;
   current.ready = false;
+  current.bulkCopySites = undefined;
   current.state = state;
   const socket = current.socket;
   current.socket = null;
@@ -619,7 +619,7 @@ async function receive(
     const version = negotiated >= 5 ? extensionVersion() : undefined;
     const installType = negotiated >= 5 ? await extensionInstallType() : undefined;
     send(current, generation, {
-      ...(negotiated >= 5 ? { canConnectAgain: true } : {}),
+      ...(negotiated >= 5 ? { canConnectAgain: true, canListSites: true } : {}),
       ...(version ? { extensionVersion: version } : {}),
       ...(installType ? { installType } : {}),
       sourceId: connection.sourceId,
@@ -662,6 +662,22 @@ async function receive(
     });
     return;
   }
+  if (message.type === "source.sites") {
+    const sites = await listShareableSites(connection);
+    if (
+      send(current, generation, {
+        operationId: message.operationId,
+        sites,
+        type: "source.sites.result",
+      }) &&
+      sites.length > 0
+    ) {
+      current.bulkCopySites = new Set(sites);
+      current.bulkCopyNotifiedAt = Date.now();
+      notifyCopyStarted(connection, sites.length);
+    }
+    return;
+  }
   if (message.type !== "source.export") return;
   try {
     await exportSite(connection, current, generation, message.site, message.operationId);
@@ -684,6 +700,17 @@ function siteDomainOf(origin: string): string | null {
   }
 }
 
+async function loadExcludedDomains(): Promise<Set<string>> {
+  const excluded = new Set<string>();
+  for (const connection of await loadConnections()) {
+    for (const origin of connection.excludedOrigins) {
+      const domain = origin === undefined ? null : siteDomainOf(origin);
+      if (domain !== null) excluded.add(domain);
+    }
+  }
+  return excluded;
+}
+
 /**
  * Sites Chrome never shares. Loopback carries every local service's cookies,
  * and an Opensteer's own site would sign an agent in to Opensteer itself,
@@ -692,13 +719,7 @@ function siteDomainOf(origin: string): string | null {
  */
 async function refusedSite(domain: string): Promise<boolean> {
   if (isLoopbackHostname(domain)) return true;
-  for (const connection of await loadConnections()) {
-    const origins = connection.excludedOrigins;
-    if (origins.some((origin) => origin !== undefined && siteDomainOf(origin) === domain)) {
-      return true;
-    }
-  }
-  return false;
+  return (await loadExcludedDomains()).has(domain);
 }
 
 /** The checks that come before any cookie is read, in the order the spec names them. */
@@ -713,13 +734,34 @@ async function gate(connection: Connection, site: string): Promise<Gate> {
   if (await refusedSite(domain)) return "unsupported";
   if (connection.stoppedSites.includes(site)) return "stopped";
   if (!(await chrome.permissions.contains({ origins: [`${site}/*`] }))) return "chrome-blocked";
-  if (
-    !Object.hasOwn(connection.sharedSites, site) &&
-    recentNewShares(connection).length >= dailyNewSiteBudget
-  ) {
-    return "limit";
-  }
   return null;
+}
+
+async function listShareableSites(pinned: Connection): Promise<string[]> {
+  try {
+    const connection = await loadConnection(pinned.sourceId);
+    if (!connection || connection.token !== pinned.token) return [];
+    const stopped = new Set(connection.stoppedSites);
+    const excludedDomains = await loadExcludedDomains();
+    const candidates = await listCookieSites();
+    const shareable: string[] = [];
+    for (const site of candidates) {
+      if (shareable.length >= 2_000) break;
+      if (stopped.has(site)) continue;
+      let domain: string;
+      try {
+        domain = browserSiteDomain(site);
+      } catch {
+        continue;
+      }
+      if (isLoopbackHostname(domain) || excludedDomains.has(domain)) continue;
+      if (!(await chrome.permissions.contains({ origins: [`${site}/*`] }))) continue;
+      shareable.push(site);
+    }
+    return shareable;
+  } catch {
+    return [];
+  }
 }
 
 async function inspectSite(sourceId: string, site: string): Promise<BrowserSourceStatus> {
@@ -769,17 +811,13 @@ async function exportSite(
     reply("too-large");
     return;
   }
-  // Reserve durably before any cookies leave; an uncertain send stays counted.
+  // Record durably before any cookies leave; a stopped or replaced socket sends nothing.
   const now = Date.now();
   const recorded = await updateConnection(
     connection.sourceId,
-    (item): { connection: Connection; result: "stopped" | "limit" | "first" | "again" } | null => {
+    (item): { connection: Connection; result: "stopped" | "again" | number } | null => {
       if (item.stoppedSites.includes(site)) return { connection: item, result: "stopped" };
       const previous = item.sharedSites[site];
-      const recent = recentNewShares(item, now);
-      if (!previous && recent.length >= dailyNewSiteBudget) {
-        return { connection: item, result: "limit" };
-      }
       if (generation !== current.generation || !current.ready) return null;
       if (previous) {
         return {
@@ -790,18 +828,18 @@ async function exportSite(
           result: "again",
         };
       }
-      return {
-        connection: {
-          ...item,
-          newShares: [...recent, now],
-          sharedSites: { ...item.sharedSites, [site]: { firstSharedAt: now, lastSharedAt: now } },
-        },
-        result: "first",
+      const nextSharedSites = {
+        ...item.sharedSites,
+        [site]: { firstSharedAt: now, lastSharedAt: now },
       };
+      const firstToday = Object.values(nextSharedSites).filter(
+        (entry) => entry.firstSharedAt >= now - bulkCopyWindowMs,
+      ).length;
+      return { connection: { ...item, sharedSites: nextSharedSites }, result: firstToday };
     },
     connection.token,
   );
-  if (recorded === "stopped" || recorded === "limit") {
+  if (recorded === "stopped") {
     reply(recorded);
     return;
   }
@@ -815,13 +853,37 @@ async function exportSite(
     return;
   }
   if (!send(current, generation, frame)) return;
-  if (recorded === "first") await notifyFirstShare(connection, site).catch(() => undefined);
+  if (current.bulkCopySites?.delete(site) || typeof recorded !== "number") return;
+  if (recorded > bulkCopyThreshold) {
+    if (!current.bulkCopyNotifiedAt || now - current.bulkCopyNotifiedAt >= bulkCopyWindowMs) {
+      current.bulkCopyNotifiedAt = now;
+      notifyCopyStarted(connection, recorded);
+    }
+  } else {
+    await notifyFirstShare(connection, site).catch(() => undefined);
+  }
 }
 
 // ---- Notifications ----
 
 const shareNotificationPrefix = "share\n";
 const heldNotificationPrefix = "held\n";
+const copyNotificationPrefix = "copy\n";
+const bulkCopyThreshold = 20;
+const bulkCopyWindowMs = 24 * 60 * 60 * 1_000;
+
+function notifyCopyStarted(connection: Connection, count: number): void {
+  if (!chrome.notifications) return;
+  void chrome.notifications
+    .create(`${copyNotificationPrefix}${connection.sourceId}`, {
+      iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
+      message: "Click to view shared sites or stop.",
+      priority: 0,
+      title: `Opensteer is copying your sign-ins from this Chrome (${count} ${count === 1 ? "site" : "sites"})`,
+      type: "basic",
+    })
+    .catch(() => undefined);
+}
 
 async function localComputerName(): Promise<string> {
   try {
@@ -883,6 +945,18 @@ function parseShareNotification(id: string): { site: string; sourceId: string } 
   return sourceId && site ? { site, sourceId } : null;
 }
 
+chrome.notifications?.onClicked?.addListener((id) => {
+  if (!id.startsWith(copyNotificationPrefix)) return;
+  void chrome.notifications?.clear(id).catch(() => undefined);
+  void (
+    chrome.action?.openPopup
+      ? chrome.action
+          .openPopup()
+          .catch(() => chrome.tabs.create({ url: chrome.runtime.getURL("popup.html") }))
+      : chrome.tabs.create({ url: chrome.runtime.getURL("popup.html") })
+  ).catch(() => undefined);
+});
+
 chrome.notifications?.onButtonClicked.addListener((id, buttonIndex) => {
   const target = parseShareNotification(id);
   if (!target || buttonIndex !== 0) return;
@@ -915,14 +989,7 @@ async function setSiteStopped(
 }
 
 function view(connection: Connection): ConnectionView {
-  const now = Date.now();
-  const recent = recentNewShares(connection, now);
   return {
-    budget: {
-      limit: dailyNewSiteBudget,
-      nextAt: recent.length >= dailyNewSiteBudget ? Math.min(...recent) + budgetWindowMs : null,
-      used: recent.length,
-    },
     deploymentName: connection.deploymentName,
     name: connection.name,
     origin: connection.origin,
@@ -1058,8 +1125,6 @@ async function connectViaNativeHost(options?: { readonly force?: boolean }): Pro
         connectedAt: Date.now(),
         deploymentName: invitation.deploymentName,
         name,
-        // addConnection merges the latest site choices and spent budget once, under its lock.
-        newShares: [],
         origin: destination.origin,
         routeGeneration: destination.route?.document.route.generation ?? null,
         sharedSites: {},
@@ -1101,12 +1166,6 @@ async function handle(request: UiRequest): Promise<unknown> {
     case "ui.site.stop":
     case "ui.site.share":
       await setSiteStopped(request.sourceId, request.site, request.type === "ui.site.stop");
-      return await status();
-    case "ui.budget.reset":
-      await updateConnection(request.sourceId, (item) => ({
-        connection: { ...item, newShares: [] },
-        result: true,
-      }));
       return await status();
     case "ui.retry": {
       const connection = await loadConnection(request.sourceId);

@@ -88,6 +88,7 @@ it("keeps unsupported commands out of discovery and refuses them before parsing"
         "browser.source.rename",
         "browser.source.revoke",
         "browser.session.sign-in",
+        "browser.sign-in.copy",
       ]);
       const unknown = { type: "no.such.command" };
       const missing = await call(client, "opensteer_commands", unknown);
