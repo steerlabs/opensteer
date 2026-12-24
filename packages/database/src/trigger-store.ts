@@ -8,6 +8,7 @@ import {
   commitPersonalMutation,
   wakeExecutionCommands,
   wakePausedTriggerInterrupts,
+  wakeLimitRecovery,
   wakeTriggerSchedules,
 } from "./personal-mutation.js";
 import { TransactionScopeChanged } from "./connection.js";
@@ -502,6 +503,7 @@ export async function createTriggerInTransaction(
     })
     .execute();
   if (nextFireAt) await wakeTriggerSchedules(transaction);
+  if (!managed) await wakeLimitRecovery(transaction);
   await transaction
     .insertInto("triggerRevisions")
     .values({
@@ -981,6 +983,7 @@ export class TriggerStore {
             .returningAll()
             .executeTakeFirstOrThrow();
           if (nextFireAt) await wakeTriggerSchedules(transaction);
+          if (input.status === "active") await wakeLimitRecovery(transaction);
           if (trigger.kind === "watch") {
             await stopActiveWatchActivation(transaction, trigger.id, updatedRow.updatedAt);
             if (input.status === "active") {
