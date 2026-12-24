@@ -1781,14 +1781,13 @@ describe("phone display Host sockets", () => {
   it("caps the timeout after a wall clock rollback", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const f = await fixture(true, { clock: () => Date.now() - 3_000_000_000 });
-    const spy = vi.spyOn(globalThis, "setTimeout");
-    try {
-      const v = await f.viewer();
-      await v.roundTrip();
-      expect(spy.mock.calls.some(([, ms]) => ms === 2_147_483_647)).toBe(true);
-    } finally {
-      spy.mockRestore();
-    }
+    const viewer = await f.viewer();
+    await viewer.roundTrip();
+    // A delay past the timer's range fires after a millisecond, and again after every sweep.
+    // Not a spy on setTimeout: restoring it after the test would put the fake one back for good.
+    const sweep = vi.spyOn(f.hub, "sweep");
+    vi.advanceTimersByTime(1_000);
+    expect(sweep).not.toHaveBeenCalled();
   });
 
   it("backs off a display deadline that remains overdue at rearm", async () => {
