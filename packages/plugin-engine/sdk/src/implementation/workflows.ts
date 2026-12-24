@@ -846,7 +846,8 @@ export const makeWorkflowRuns = (
       finish,
       reconcile: safe(
         Effect.gen(function* () {
-          if (backend === undefined) return;
+          if (backend === undefined) return false;
+          let open = false;
           let cursor: WorkflowRunId | undefined;
           while (true) {
             const after = cursor;
@@ -881,8 +882,9 @@ export const makeWorkflowRuns = (
                 ),
               { concurrency: 4, discard: true },
             );
+            open ||= pending.length > 0;
             cursor = pending.at(-1)?.id;
-            if (pending.length < 100 || cursor === undefined) break;
+            if (pending.length < 100 || cursor === undefined) return open;
           }
         }),
         "engine",

@@ -27,7 +27,7 @@ import {
 } from "../threads/home-files.test-support.js";
 import type { HomeFilesTransport } from "../threads/rooted-file-reader.js";
 import { RunFileRelay } from "../agents/run-file-relay.js";
-import { publishSandbox } from "./plugin-publish.test-support.js";
+import { publishSandbox, runScheduleNow } from "./plugin-publish.test-support.js";
 import { PluginAuthority } from "./plugin-authority.js";
 import { PluginExecutions } from "./plugin-executions.js";
 
@@ -479,10 +479,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         },
         owner(),
       );
-      const due = await sql`update plugin_engine.plugin_engine_schedules
-      set next_at = (now() at time zone 'UTC') - interval '1 second'
-      where app = ${pluginId} and name = 'asked'`.execute(host.store.database);
-      expect(due.numAffectedRows).toBe(1n);
+      await runScheduleNow(host.runtime.plugins, pluginId, "asked");
       await vi
         .waitFor(async () => expect(await pending()).not.toEqual([]), { timeout: 30_000 })
         .catch(async (error: unknown) => {
@@ -1103,8 +1100,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         },
       });
       expect(configured.structuredContent).toMatchObject({ status: "done" });
-      await sql`update plugin_engine.plugin_engine_schedules set next_at = (now() at time zone 'UTC') - interval '1 second'
-        where app = ${pluginId} and name = 'nested'`.execute(db);
+      await runScheduleNow(host.runtime.plugins, pluginId, "nested");
       const firing = await vi.waitFor(
         async () => {
           const row = await db
@@ -1208,9 +1204,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       let fired = 0;
       const fire = async () => {
         const before = await ownWrites();
-        await sql`update plugin_engine.plugin_engine_schedules
-          set next_at = (now() at time zone 'UTC') - interval '1 second'
-          where app = ${pluginId} and name = 'limited'`.execute(db);
+        await runScheduleNow(host.runtime.plugins, pluginId, "limited");
         fired += 1;
         await vi.waitFor(
           async () => {

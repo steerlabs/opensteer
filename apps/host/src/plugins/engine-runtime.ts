@@ -65,7 +65,6 @@ import {
   Layer,
   ManagedRuntime,
   Redacted,
-  Schedule,
   Scope,
   Schema,
 } from "effect";
@@ -131,6 +130,7 @@ import {
   type ScheduleInvocation,
   ScheduleAccessRevoked,
   deliverEvents,
+  watchOpenWork,
 } from "@opensteer/plugin-engine-sdk/scheduling";
 import { generateCustomApp } from "@opensteer/plugin-engine-catalog";
 import { graphqlAppSource } from "@opensteer/plugin-engine-app-templates";
@@ -929,17 +929,23 @@ export async function startEngine(
             Effect.ignore,
           ),
         );
+        // An app is saved before its repository is made.
         yield* Effect.forkScoped(
-          engine[RepositoryHost].recover.pipe(
-            Effect.catch(() => Effect.void),
-            Effect.repeat(Schedule.spaced("10 seconds")),
-          ),
+          watchOpenWork(database.reactivity, {
+            tables: ["apps"],
+            look: engine[RepositoryHost].recover,
+            failure: "App repository recovery failed",
+            every: "10 seconds",
+          }),
         );
+        // workerd runs a workflow, and can end one without the engine hearing of it.
         yield* Effect.forkScoped(
-          engine[WorkflowHost].reconcile.pipe(
-            Effect.catch(() => Effect.void),
-            Effect.repeat(Schedule.spaced("5 seconds")),
-          ),
+          watchOpenWork(database.reactivity, {
+            tables: ["workflowRuns"],
+            look: engine[WorkflowHost].reconcile,
+            failure: "Workflow reconciliation failed",
+            every: "5 seconds",
+          }),
         );
         const setAgentWorkStopped = (stopped: boolean) =>
           Effect.gen(function* () {
@@ -952,6 +958,7 @@ export async function startEngine(
               backgroundScope = yield* Scope.fork(hostScope);
               scheduler = yield* startScheduleWorker(
                 engine,
+                database.reactivity,
                 ({ app }) => standing(app, () => new ScheduleAccessRevoked()),
                 { runner: "host", concurrency: 2, pollMilliseconds: 1000 },
                 scheduleDispatch,
@@ -967,7 +974,7 @@ export async function startEngine(
         const wakeWebhookSources = Effect.suspend(
           () => scheduler?.wakeWebhookSources ?? Effect.void,
         );
-        yield* Effect.forkScoped(deliverEvents(engine));
+        yield* Effect.forkScoped(deliverEvents(engine, database.reactivity));
         const pages = enginePages(engine, local.runtime, blobs, database, accountAdapter);
         return {
           configureOAuth,

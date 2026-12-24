@@ -155,6 +155,59 @@ test("starts at boot for a claimed scheduled run and stops once the engine has r
   expect(stopped(pid!)).toBe(true);
 });
 
+test("reading what is installed from an engine that happens to run does not keep it", async (context) => {
+  const service = await (await fixture(context)).open({ idleMs: 1_000 });
+  await service.health({}, caller);
+  const looking = setInterval(() => void service.installedIfReady({}, caller), 100);
+  try {
+    await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), {
+      timeout: 15_000,
+      interval: 100,
+    });
+  } finally {
+    clearInterval(looking);
+  }
+});
+
+test("a scheduled run waiting for the person keeps the engine, which acts on their answer", async (context) => {
+  const { url, open } = await fixture(context);
+  const first = await open();
+  await first.health({}, caller);
+  await first.close();
+  const database = createDatabase({ connectionString: url, maxConnections: 1 });
+  try {
+    await sql`INSERT INTO plugin_engine.plugin_engine_schedules
+        (id, app, owner, name, timing, enabled, next_at, active_run, revision)
+      VALUES ('schedule_held', 'app_gone', 'owner', 'Held',
+        '{"kind":"interval","milliseconds":3600000}', true,
+        (now() AT TIME ZONE 'UTC') + interval '1 hour', 'run_held', 'run_held')`.execute(database);
+    await sql`INSERT INTO plugin_engine.plugin_engine_scheduled_runs
+        (id, schedule_id, app, owner, name, status, scheduled_at, started_at, expires_at, runner,
+          revision)
+      VALUES ('run_held', 'schedule_held', 'app_gone', 'owner', 'Held', 'awaiting-approval',
+        now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC',
+        (now() AT TIME ZONE 'UTC') + interval '1 day', 'host', 'run_held')`.execute(database);
+  } finally {
+    await database.destroy();
+  }
+  let answered = false;
+  const settled: string[] = [];
+  const service = await open({
+    schedules: {
+      admit: async () => "decline",
+      decided: async (runs) => (answered ? runs.map(({ id }) => id) : []),
+      settled: async ({ runId }) => {
+        settled.push(runId);
+      },
+    },
+  });
+  await service.start();
+  expect(await service.stopIfIdle()).toBe(false);
+  // Nothing tells the engine of the answer: it asks.
+  answered = true;
+  await vi.waitFor(() => expect(settled).toEqual(["run_held"]), { timeout: 10_000 });
+});
+
 const caches = async (directory: string) =>
   (await readdir(directory)).filter((name) => name.startsWith("plugin-engine-cache-")).sort();
 

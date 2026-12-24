@@ -712,5 +712,23 @@ export const makeWebhookSources = (
         // progress; a batch whose intent all failed waits for the host's next wake.
         return intent.length >= limit && reconciled.slice(0, intent.length).some(Boolean);
       }),
+    nextWake: Effect.gen(function* () {
+      // The two reads of `tick`: intent waits for no time, and anything else for its `leaseUntil`.
+      const intent = yield* query(() =>
+        db.findFirst("webhookSources", {
+          select: ["id"],
+          where: (b) => b.and(b("status", "=", "pending"), b("lease", "is", null)),
+        }),
+      );
+      if (intent !== null) return new Date(yield* now);
+      const retry = yield* query(() =>
+        db.findFirst("webhookSources", {
+          select: ["leaseUntil"],
+          where: (b) => b("status", "!=", "ready"),
+          orderBy: ["leaseUntil", "asc"],
+        }),
+      );
+      return retry?.leaseUntil ?? null;
+    }),
   };
 };

@@ -57,6 +57,7 @@ import { ServerSources } from "../apps/host/src/plugins/parts/server-source.js";
 import {
   choosePlugin,
   EngineHome,
+  lookForDueWork,
   sandboxHome,
 } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
@@ -1540,6 +1541,7 @@ test("a saved schedule wakes a stopped engine and an Off plugin cannot do backgr
     expect.objectContaining({ accountRequired: expect.any(String) }),
   );
   await due(fixture.plugin, "tick");
+  await lookForDueWork(service);
   await vi.waitFor(
     async () => {
       const result = await sql<{

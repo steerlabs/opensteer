@@ -896,7 +896,11 @@ export class PluginService {
   ) {
     const controller = new AbortController();
     this.#callbacks.set(message.id, controller);
-    this.#touch();
+    // What `installedIfReady` may list: a request that starts no engine keeps none running either.
+    const looksOnly =
+      message.operation === "authorize" &&
+      callbackOperations.authorize.input.safeParse(message.input).data?.operation === "installed";
+    if (!looksOnly) this.#touch();
     try {
       let result: unknown;
       if (message.operation === "oauthConfiguration")
@@ -990,7 +994,7 @@ export class PluginService {
       });
     } finally {
       this.#callbacks.delete(message.id);
-      this.#touch();
+      if (!looksOnly) this.#touch();
     }
   }
   async request<K extends PluginOperation>(
@@ -1107,7 +1111,7 @@ export class PluginService {
   ): Promise<PluginOutput<K>> {
     signal?.throwIfAborted();
     const parsedInput = operations[operation].input.parse(input);
-    this.#touch();
+    if (!readyOnly) this.#touch();
     const child = readyOnly
       ? this.#state.status === "ready" && !this.#stopping
         ? this.#child
@@ -1158,7 +1162,9 @@ export class PluginService {
         signal?.removeEventListener("abort", abort);
         reject(error);
       }
-    }).finally(() => this.#touch());
+    }).finally(() => {
+      if (!readyOnly) this.#touch();
+    });
     checkPluginOutputSize(operation, result);
     const parsed = operations[operation].output.parse(result) as PluginOutput<K>;
     const execution = z.object({ id: z.string(), drained: z.literal(true) }).safeParse(parsed).data;
