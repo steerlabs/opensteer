@@ -250,6 +250,11 @@ hold a sleep inhibitor while it works. A request to its port cannot wake
 the computer. Check your choices with `pcc sleep status` and use
 `pcc sleep keep <unit>` to withdraw permission.
 
+A service that sleeps with the computer goes on where it was. Its own timers
+stand still meanwhile, so a ten minute wait inside the program ends later by
+the time slept. Calendar timers of systemd that came due run right after the
+wake, and Opensteer's automations wake the computer on time.
+
 After an idle stop, messages in existing Linux tasks, queued automation
 programs and active watches can wake the connected device. Resuming a
 watch on Linux can start billable compute. Pause the watch to let Linux
