@@ -84,6 +84,18 @@ final class OwnerInputAttachmentTests: XCTestCase {
     XCTAssertTrue(cadence.shouldSend(caret(0.5), generation: 2, now: 1000.45))
   }
 
+  func testAJoiningViewerGetsTheContextOnEveryTickUntilTheHostHasAdmittedIt() {
+    let still = MacOwnerInput.Context(contextId: "a", field: nil, caret: nil)
+    var cadence = OwnerContextCadence()
+    _ = cadencePasses(
+      seconds: 5, cadence: &cadence, from: 1000, pictures: { _ in 1 }, context: { _ in still })
+    cadence.viewerJoins(now: 1005.05)
+    let joining = cadencePasses(
+      seconds: 3, cadence: &cadence, from: 1005.05, pictures: { _ in 1 }, context: { _ in still })
+    XCTAssertEqual(Array(joining.sends.prefix(10)), Array(0..<10))
+    XCTAssertLessThanOrEqual(joining.sends.count, 15, "It must quieten again")
+  }
+
   private func readResponse(_ descriptor: Int32) throws -> [String: Any] {
     var timeout = timeval(tv_sec: 1, tv_usec: 0)
     XCTAssertEqual(
@@ -828,6 +840,19 @@ final class OwnerInputAttachmentTests: XCTestCase {
       let again = try pendingEvents()
       XCTAssertEqual(first, 1)
       XCTAssertEqual(again, 1)
+
+      // A viewer that attaches, or attaches again, has its source resolved first, and the Host
+      // drops what arrives before it admits that viewer. So the context goes at once and repeats.
+      let other = try await request(
+        runtime, person, "display.resolve",
+        ["source": ["kind": "owner-view", "viewId": "view", "generation": 1]])
+      XCTAssertEqual(other["windowId"] as? String, windowId)
+      while lease.contextPending.current { try await Task.sleep(for: .milliseconds(1)) }
+      let joined = try pendingEvents()
+      XCTAssertEqual(joined, 1, "The viewer that attached waited for its context")
+      for _ in 0..<3 { try await tick() }
+      let repeated = try pendingEvents()
+      XCTAssertEqual(repeated, 3)
     }
   }
 

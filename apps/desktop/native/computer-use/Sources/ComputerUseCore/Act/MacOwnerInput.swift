@@ -372,17 +372,22 @@ enum MacOwnerInput {
 struct OwnerContextCadence: Sendable {
   /// An app paints first; its accessibility tree can follow a moment later.
   static let settling: TimeInterval = 0.3
-  /// Finds a change no picture showed, and tells a viewer that reconnected what is focused. The Host
-  /// keeps no copy, so the unchanged context is sent again too.
+  /// Finds a change no picture showed, and tells a viewer the Host let type again what is focused.
+  /// The Host keeps no copy, so the unchanged context is sent again too.
   static let interval: TimeInterval = 0.5
+  /// The Host resolves a viewer's window just before it admits that viewer, and drops what arrives
+  /// in between. A client without a context loses what an input method or dictation commits.
+  static let joining: TimeInterval = 1
 
   private var pictures: UInt64?
   private var agentRevision: Int?
   private var settlesAt: TimeInterval = -.infinity
+  private var joinsUntil: TimeInterval = -.infinity
   private var sent: (generation: Int, context: MacOwnerInput.Context)?
   private var sentAt: TimeInterval = -.infinity
 
   mutating func inputEnded(now: TimeInterval) { settlesAt = now + Self.settling }
+  mutating func viewerJoins(now: TimeInterval) { joinsUntil = now + Self.joining }
 
   mutating func shouldRead(pictures: UInt64, agentRevision: Int, now: TimeInterval) -> Bool {
     if pictures != self.pictures || agentRevision != self.agentRevision {
@@ -390,13 +395,15 @@ struct OwnerContextCadence: Sendable {
       self.agentRevision = agentRevision
       settlesAt = now + Self.settling
     }
-    return now < settlesAt || now >= sentAt + Self.interval
+    return now < settlesAt || now < joinsUntil || now >= sentAt + Self.interval
   }
 
   mutating func shouldSend(
     _ context: MacOwnerInput.Context, generation: Int, now: TimeInterval
   ) -> Bool {
-    if let sent, sent == (generation, context), now < sentAt + Self.interval { return false }
+    if let sent, sent == (generation, context), now >= joinsUntil, now < sentAt + Self.interval {
+      return false
+    }
     sent = (generation, context)
     sentAt = now
     return true

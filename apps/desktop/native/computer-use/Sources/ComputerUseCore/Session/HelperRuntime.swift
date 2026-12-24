@@ -739,6 +739,17 @@ public final class HelperRuntime {
       if method == "display.attach" || method == "display.demand" {
         restoreConnection(video.app(of: envelope, connection: connection))
       }
+      if method == "display.resolve",
+        let source = try? envelope.decodeParams(
+          MacWindowVideoRegistry.ResolveParams.self, method: method
+        ).source
+      {
+        let now = ProcessInfo.processInfo.systemUptime
+        for lease in ownerAttachments.values
+        where lease.source == source && lease.connection === connection {
+          lease.contextCadence.withLock { $0.viewerJoins(now: now) }
+        }
+      }
       tickOwnerInput()
       for attachment in ownerAttachments.values where !attachment.active.current {
         await waitForOwnerCleanup(attachment)
