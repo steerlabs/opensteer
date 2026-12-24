@@ -3414,6 +3414,10 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "startsAnew": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "sshDelayed": {
                       "type": "boolean",
                       "const": true
@@ -12299,6 +12303,10 @@
                       "type": "boolean"
                     },
                     "autoWake": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "startsAnew": {
                       "type": "boolean",
                       "const": true
                     },

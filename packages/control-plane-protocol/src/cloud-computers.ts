@@ -555,6 +555,8 @@ export const LinuxWorkspaceSchema = z.object({
   state: z.enum(["available", "starting", "running", "stopping", "stopped", "failed"]),
   alwaysOn: z.boolean(),
   autoWake: z.literal(true).optional(),
+  // It slept, and there was no room to wake it: it starts without what was open.
+  startsAnew: z.literal(true).optional(),
   sshDelayed: z.literal(true).optional(),
   connectionPendingUpdate: z.literal(true).optional(),
   keys: z.array(fingerprint).max(32),
