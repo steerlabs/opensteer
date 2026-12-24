@@ -2324,6 +2324,77 @@ describe("stateless connected-agent calls", () => {
     }
   });
 
+  it("lets a session that still answers when its Run ends go with that answer, its stream too", async () => {
+    const f = await httpFixture();
+    const created = vi.spyOn(f.service, "createServer");
+    const answered = Promise.withResolvers<void>();
+    const called = Promise.withResolvers<void>();
+    f.handlers.opensteer_task_wait = async () => {
+      called.resolve();
+      await answered.promise;
+      return { status: "running", items: [], hasMore: false } as never;
+    };
+    const runId = addRun(f, "ending");
+    try {
+      const { id } = await openSession(f, "ending");
+      const stream = await fetch(f.url, {
+        headers: {
+          authorization: "Bearer ending",
+          accept: "text/event-stream",
+          "mcp-session-id": id,
+          "mcp-protocol-version": "2025-11-25",
+        },
+      });
+      expect(stream.status).toBe(200);
+      const closed = stream.text().catch(() => undefined);
+      const call = post(f, "ending", id, wait(f));
+      await called.promise;
+      f.service.endRun(runId);
+      answered.resolve();
+      expect(await (await call).json()).toMatchObject({
+        result: { structuredContent: { status: "running" } },
+      });
+      await withTimeout(closed, 2000, {
+        timeoutError: () => new Error("The ended Run's stream stayed open"),
+      });
+      // It is held no longer: its number is served by a server made for the one request.
+      const before = created.mock.calls.length;
+      await (await post(f, "ending", id, list)).text();
+      expect(created.mock.calls.length).toBe(before + 1);
+    } finally {
+      answered.resolve();
+      await f.service.close();
+    }
+  });
+
+  it("holds no more sessions than it keeps when many Runs start at the same moment", async () => {
+    const f = await httpFixture();
+    const created = vi.spyOn(f.service, "createServer");
+    const setUp = Promise.withResolvers<boolean>();
+    try {
+      const opened: string[] = [];
+      for (let run = 0; run < 200; run++) opened.push((await openSession(f, "run")).id);
+      const before = f.options.longRequestHold.mock.calls.length;
+      f.options.longRequestHold.mockImplementation(async () => setUp.promise);
+      const starting = Array.from({ length: 150 }, () => openSession(f, "run"));
+      await vi.waitFor(() =>
+        expect(f.options.longRequestHold.mock.calls.length).toBe(before + 150),
+      );
+      setUp.resolve(false);
+      for (const session of await Promise.all(starting)) {
+        expect(session.status).toBe(200);
+        opened.push(session.id);
+      }
+      const servers = created.mock.calls.length;
+      for (const id of opened) await (await post(f, "run", id, list)).text();
+      // 256 answer with the server they have; the other 94 are served one request at a time.
+      expect(created.mock.calls.length - servers).toBe(94);
+    } finally {
+      setUp.resolve(false);
+      await f.service.close();
+    }
+  });
+
   it("leaves a call being answered to its own ending when its Run ends, and refuses only once 256 are", async () => {
     const f = await httpFixture();
     const answered = Promise.withResolvers<void>();
