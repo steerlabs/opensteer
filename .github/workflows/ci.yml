@@ -569,16 +569,17 @@ jobs:
       - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c
         with:
           distribution: temurin
-          java-version: 21.0.10+7.0.LTS
+          # The machine's own. An exact version is looked up at adoptium.net on every run.
+          java-version: "21"
       - id: gradle-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21.0.10+7.0.LTS-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/*.gradle') }}
+          key: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/*.gradle') }}
           # Unrelated workspace lockfile edits can reuse downloaded plugins for this toolchain.
-          restore-keys: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21.0.10+7.0.LTS-
+          restore-keys: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21-
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
           cmdline-tools-version: "13114758"
