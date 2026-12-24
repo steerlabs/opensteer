@@ -16,6 +16,7 @@ import { taskModeNames } from "./access.js";
  */
 export const commandTitles: { readonly [K in CommandType]: string } = {
   "thread.start": "Start a task with a message",
+  "thread.create": "Open a task",
   "thread.rename": "Rename a task",
   "thread.continueOnMainComputer": "Continue a task on your main computer",
   "thread.icon.set": "Change a task's icon",

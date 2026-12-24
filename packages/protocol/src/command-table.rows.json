@@ -32,6 +32,29 @@
       }
     },
     {
+      "type": "thread.create",
+      "family": "tasks",
+      "governs": "new task; parent = `input`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "released apps only: they open a task, then send its first message; an agent uses `thread.start`",
+      "effect": {
+        "where": "database",
+        "why": "thread-service.ts:321 → command-service.ts createThread: one store write",
+        "ongoing": false
+      }
+    },
+    {
       "type": "thread.rename",
       "family": "tasks",
       "governs": "task ← `threadId`",
@@ -4682,6 +4705,12 @@
     "thread.start folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts start)",
     "thread.start parentThreadId": "same class; omitted: a new top-level task (thread-service.ts start)",
     "thread.start groupId": "same class; omitted: the task is in no group (thread-service.ts start)",
+    "thread.create accessMode": "person only; omitted: the parent's mode or the default (thread-service.ts create)",
+    "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
+    "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",
+    "thread.create folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts create)",
+    "thread.create groupId": "same class; omitted: the task is in no group (thread-service.ts create)",
+    "thread.create generateTitle": "same class; omitted: the title as given (schema only)",
     "thread.sendMessage taskModel": "Same class. Retired: accepted from 0.1.942 apps and ignored.",
     "thread.execution.update continuation": "same class; omitted: the task goes on by itself. From a released app on the same account it is Start fresh (thread-store.ts updateThreadExecutionSelection)"
   }

@@ -5,6 +5,7 @@ import {
   assertSupportsOldestApi,
   hostApiVersions,
   minimumHostApiVersion,
+  minimumServedApiVersion,
 } from "@opensteer/deployment-authority";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -27,6 +28,8 @@ import {
 
 interface PersonalWire extends Wire {
   readonly minimumHostApiVersion: number;
+  /** Absent from a baseline whose Home answered only what an app opens. */
+  readonly minimumServedApiVersion?: number;
   readonly capabilities?: typeof hostFeatureCapabilities;
 }
 
@@ -119,6 +122,7 @@ function personalWire(): PersonalWire {
     );
   return {
     minimumHostApiVersion,
+    minimumServedApiVersion,
     capabilities: hostFeatureCapabilities,
     input: {
       ...Object.fromEntries(
@@ -247,13 +251,16 @@ describe("personal wire compatibility", () => {
           )
         : baseline;
     expect(minimumHostApiVersion).toBeGreaterThanOrEqual(previous.minimumHostApiVersion);
-    if (previous.minimumHostApiVersion === minimumHostApiVersion) {
+    // Only a Home that stops answering an app may drop what that app sends or reads.
+    if (
+      minimumServedApiVersion <=
+      (previous.minimumServedApiVersion ?? previous.minimumHostApiVersion)
+    ) {
       // Beta 0.2.121 sends none of these commands to an API 81 Home. Compare
       // the exact removals on that transition. A refreshed baseline expects none.
       const retired: string[] = [];
       if (previous.minimumHostApiVersion === 81) {
         for (const name of [
-          "thread.create",
           "viewer.timeZone.update",
           "ui.update",
           "backup.run",
@@ -270,6 +277,12 @@ describe("personal wire compatibility", () => {
             "output command browser.session.start/properties/session/properties/closeUnconfirmed was removed",
           );
       }
+      // The App Store app 0.2.20 opens a task with it. No app of this tree sends it, so nothing asks
+      // for a capability.
+      if (!previous.input["command thread.create"])
+        retired.push(
+          "input command thread.create needs a Home capability in hostFeatureCapabilities",
+        );
       expect(
         windowBreaks(previous, current).sort(),
         "A supported app or Home would break. Preserve the old shape and gate new features on capabilities.",

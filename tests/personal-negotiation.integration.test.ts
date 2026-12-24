@@ -13,6 +13,7 @@ import {
   hostApiVersion,
   hostApiVersionHeader,
   minimumHostApiVersion,
+  minimumServedApiVersion,
   setApiVersionQuery,
 } from "../packages/deployment-authority/src/index.js";
 import {
@@ -44,7 +45,7 @@ it("serves every Personal caller whose window overlaps, and refuses the rest bef
       await fetch(new URL("/.well-known/opensteer", runtime.hostOrigin.origin))
     ).json();
     expect(descriptor).toMatchObject({
-      apiVersion: minimumHostApiVersion,
+      apiVersion: minimumServedApiVersion,
       currentApiVersion: hostApiVersion,
     });
     const matched = await verifyAccessEndpoint({
@@ -82,7 +83,7 @@ it("serves every Personal caller whose window overlaps, and refuses the rest bef
       apiVersionHeaders(),
       { [hostApiVersionHeader]: String(hostApiVersion) },
       {
-        [hostApiVersionHeader]: String(minimumHostApiVersion),
+        [hostApiVersionHeader]: String(minimumServedApiVersion),
         [hostApiCurrentHeader]: String(hostApiVersion + 3),
       },
     ])
@@ -94,7 +95,7 @@ it("serves every Personal caller whose window overlaps, and refuses the rest bef
       method: "GET",
       url: "/v1/rpc/personal.shell.get?input=%7B%7D",
       headers: {
-        [hostApiVersionHeader]: String(minimumHostApiVersion),
+        [hostApiVersionHeader]: String(minimumServedApiVersion),
         [hostApiCurrentHeader]: String(hostApiVersion + 3),
         cookie: runtime.sessionCookie,
         origin: runtime.hostOrigin.origin,
@@ -103,7 +104,7 @@ it("serves every Personal caller whose window overlaps, and refuses the rest bef
     expect(shellResponse.statusCode).toBe(200);
     const shell = hostApi["personal.shell.get"].success.parse(shellResponse.json().data);
     expect(shell.deploymentId).toBe(runtime.host.deployment.id);
-    for (const version of [minimumHostApiVersion - 1, minimumHostApiVersion - 2]) {
+    for (const version of [minimumServedApiVersion - 1, minimumServedApiVersion - 2]) {
       expect((await dispatch({ [hostApiVersionHeader]: String(version) })).json()).toMatchObject({
         ok: false,
         error: { reason: "unsupported-version", retryable: false },
@@ -225,7 +226,7 @@ it("serves every Personal caller whose window overlaps, and refuses the rest bef
     // A socket below the window is refused at the upgrade, before any frame.
     const below = new URL(realtime);
     below.searchParams.delete(apiCurrentQueryParameter);
-    below.searchParams.set(apiVersionQueryParameter, String(minimumHostApiVersion - 1));
+    below.searchParams.set(apiVersionQueryParameter, String(minimumServedApiVersion - 1));
     const refusedUpgrade = await runtime.host.app.inject({
       method: "GET",
       url: `${below.pathname}${below.search}`,
