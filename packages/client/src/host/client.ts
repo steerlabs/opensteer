@@ -1145,6 +1145,8 @@ export interface HostSnapshot {
   tabCloseGenerationAvailable?: boolean;
   /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
   browserProfileManageAvailable?: boolean;
+  /** The Host serves `browser-sign-in-copy-v1`: a person can copy sign-ins between browsers. */
+  browserSignInCopyAvailable?: boolean;
   searchSuggestionsAvailable?: boolean;
   ownerViewWindowsAvailable?: boolean;
   /** The Host advertises voice-run-v1: a call's agent runs as a Run with Opensteer's tools. */

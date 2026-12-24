@@ -3908,6 +3908,15 @@ async function executeMockCommand(
         hostApi["commands.dispatch"].success.parse({ type: command.type, profile }),
       );
     }
+    case "browser.sign-in.copy": {
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          copied: 0,
+          skipped: [],
+          type: command.type,
+        }),
+      );
+    }
     case "computer.view.close":
     case "computer.view.renew":
       if (!client.computerViews) return unsupportedMockRpc();
@@ -16984,6 +16993,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     tabReopenAvailable: true,
     tabPinsAvailable: true,
     browserProfileManageAvailable: true,
+    browserSignInCopyAvailable: true,
     searchSuggestionsAvailable: true,
     ownerViewWindowsAvailable: true,
     voiceAvailable: true,
