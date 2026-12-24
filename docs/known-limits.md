@@ -52,6 +52,9 @@ release its Opensteer account names.
 
 ## Devices and sign-ins
 
+- The web and desktop apps, like the phone app, show the tasks they last saved before the Home
+  answers. A browser you signed out from another device clears them once it reaches the Home;
+  without a connection it still shows them, for up to 7 days after its last contact.
 - Agents using the same browser profile share its sign-ins. The [Chrome extension](../apps/browser-extension/README.md)
   can transfer a site's sign-in from a Chrome profile. Your Chrome tabs stay in Chrome.
 - [Saved logins and cards](passwords.md) stay on the Mac that saved them. That Mac
