@@ -146,6 +146,21 @@ function stageConnection(work, connection, overlay, patch, namespace, pod, conta
   });
 }
 
+// {"withdraw":"<name>"} in place of a configuration takes the live extension out again. A live
+// connection has to be withdrawn before: guardLive refuses it here.
+function readWithdrawal(text) {
+  const data = JSON.parse(text);
+  if (!data || typeof data !== "object" || data.withdraw === undefined) return;
+  requireRelease(
+    Object.keys(data).length === 1 &&
+      typeof data.withdraw === "string" &&
+      /^[a-z][a-z0-9]{1,19}$/u.test(data.withdraw) &&
+      text.match(/"(?:[^"\\]|\\.)*"/gu)?.length === 2,
+    "Invalid withdrawal of the Account extension",
+  );
+  return data.withdraw;
+}
+
 // An authorized immutable extension can serve subsequent public revisions. It
 // never supplies the Account executable, migration registry or release stamp.
 function readConfig(text, source, directory) {
@@ -308,7 +323,8 @@ function verifyImage({ image, revision: source, version, name }) {
 const marker = "opensteer.dev/account-extension";
 const volume = "account-extension-key";
 const installName = "install-account-extension";
-function guardLive(live, config) {
+const keyClass = /^account-([a-z][a-z0-9]{1,19})-key-v[1-9]\d{0,18}$/u;
+function guardLive(live, config, withdraw) {
   const pod = live.spec.template?.spec;
   // An undo restores the template independently of the Deployment's
   // annotations. Each surviving reference must agree with the reviewed
@@ -355,6 +371,24 @@ function guardLive(live, config) {
   ) {
     const mounted = pod?.volumes?.find((entry) => entry.name === volume)?.csi?.volumeAttributes
       ?.secretProviderClass;
+    // Named, it may go. Account itself refuses to start without it while anybody's computer
+    // needs it, and the pods that have it then serve on. Everything live that names an extension
+    // has to name this one, and something has to: after a rollout undo only the mount may be left.
+    if (withdraw) {
+      const installer = pod?.initContainers?.find((entry) => entry.name === installName)?.image;
+      const named = [
+        active,
+        sibling,
+        ...keys,
+        ...[mounted, expectedKey].map((key) => key && (keyClass.exec(key)?.[1] ?? "?")),
+        installer && (/\/([a-z][a-z0-9]*)-account(?:@|:)[^/]+$/u.exec(installer)?.[1] ?? "?"),
+      ].filter(Boolean);
+      requireRelease(
+        named.length > 0 && named.every((name) => name === withdraw),
+        "Live Account has another extension than the one to withdraw.",
+      );
+      return;
+    }
     requireRelease(
       config &&
         (mounted ?? expectedKey) === `account-${config.name}-key-v${config.keyVersion}` &&
@@ -548,9 +582,10 @@ function main() {
   }
   const text = process.env.ACCOUNT_EXTENSION_CONFIG;
   delete process.env.ACCOUNT_EXTENSION_CONFIG;
-  const config = text ? readConfig(text, source, directory) : undefined;
+  const withdraw = text ? readWithdrawal(text) : undefined;
+  const config = text && !withdraw ? readConfig(text, source, directory) : undefined;
   const current = readFileSync(join(work, "live.json"), "utf8").trim();
-  if (current) guardLive(JSON.parse(current), config);
+  if (current) guardLive(JSON.parse(current), config, withdraw);
   if (!config) return;
   requireRelease(
     !process.env.ACCOUNT_DEPLOY_DIR,

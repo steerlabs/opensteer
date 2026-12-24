@@ -364,6 +364,39 @@ test("a missing descriptor cannot replace an existing extension, including after
   }
 });
 
+test("takes the named extension out again, and no other nor one with a live connection", () => {
+  const live = {
+    metadata: { annotations: { "opensteer.dev/account-extension": "example" } },
+    spec: {
+      template: { spec: { containers: [{ name: "account", image: plain }], volumes: [activeKey] } },
+    },
+  };
+  const configText = JSON.stringify({ withdraw: "example" });
+  const result = release({ live, configText });
+  assert.equal(result.status, 0, result.output);
+  assert.ok(result.applied.includes(plain));
+  assert.doesNotMatch(result.applied, /account-extension|WORKSPACE_API/);
+  assert.equal(result.key, "");
+  // Named in every later release too, it changes nothing more.
+  assert.equal(release({ configText }).status, 0);
+
+  refused({ live, configText: JSON.stringify({ withdraw: "other" }) });
+  // After a rollout undo the annotations are gone, and only the mounted key names it.
+  const undone = structuredClone(live);
+  undone.metadata.annotations = {};
+  assert.equal(release({ live: undone, configText }).status, 0);
+  refused({ live: undone, configText: JSON.stringify({ withdraw: "other" }) });
+  // What names nobody is nobody's to take out.
+  undone.spec.template.spec.volumes = [{ name: "account-extension-code" }];
+  refused({ live: undone, configText });
+  undone.spec.template.spec.initContainers = [{ name: "install-account-extension", image }];
+  assert.equal(release({ live: undone, configText }).status, 0);
+  refused({ live, configText: JSON.stringify({ withdraw: "example", name: "example" }) });
+  refused({ live, configText: '{"withdraw":"other","withdraw":"example"}' });
+  live.metadata.annotations["opensteer.dev/account-extension-connection"] = "0".repeat(20);
+  refused({ live, configText });
+});
+
 test("a later public release keeps the reviewed provider and cannot silently rotate the guest key", () => {
   const ancestor = execFileSync("git", ["rev-parse", "HEAD^"], {
     cwd: root,

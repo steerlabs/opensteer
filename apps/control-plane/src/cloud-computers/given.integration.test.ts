@@ -224,6 +224,40 @@ integration("given and paid Cloud Computers beside each other", () => {
     expect(stripe.refundCheckout).not.toHaveBeenCalled();
   });
 
+  it("serves without the workspace extension only while no computer has Linux", async () => {
+    const { workspaces: _none, ...options } = f.cloudOptions;
+    const without = new CloudComputerStore(f.database, options);
+    const { id } = await operator("give", (await f.createAccount()).id);
+    await expect(without.requireWorkspaces()).resolves.toBeUndefined();
+    const set = (values: { personalLinux?: boolean; workspaceAllocated?: boolean }) =>
+      f.database.updateTable("cloudComputers").set(values).where("id", "=", id).execute();
+    const refused = { code: "unavailable", message: expect.stringContaining("extension") };
+    await set({ personalLinux: true });
+    await expect(without.requireWorkspaces()).rejects.toMatchObject(refused);
+    // Given back, its Linux machine is kept a while: somebody has to erase it.
+    await set({ personalLinux: false, workspaceAllocated: true });
+    await expect(without.requireWorkspaces()).rejects.toMatchObject(refused);
+    await set({ workspaceAllocated: false });
+    await expect(without.requireWorkspaces()).resolves.toBeUndefined();
+
+    // Nor while somebody may still pay for one: it would be made without its Linux machine.
+    const buyer = await f.createAccount();
+    const { requestId } = f.purchase(buyer.id);
+    const sent = await f.requestAs(buyer, "POST", accountCloudComputerCheckoutPath, { requestId });
+    expect(sent.statusCode, sent.body).toBe(200);
+    await expect(without.requireWorkspaces()).resolves.toBeUndefined();
+    const checkout = (values: { personalLinux?: boolean; status?: "expired" }) =>
+      f.database
+        .updateTable("cloudComputerCheckouts")
+        .set(values)
+        .where("requestId", "=", requestId)
+        .execute();
+    await checkout({ personalLinux: true });
+    await expect(without.requireWorkspaces()).rejects.toMatchObject(refused);
+    await checkout({ status: "expired" });
+    await expect(without.requireWorkspaces()).resolves.toBeUndefined();
+  });
+
   it("serves without Stripe's settings only while nobody has paid or is about to", async () => {
     const without = new CloudComputerStore(f.database, {
       ...f.cloudOptions,
