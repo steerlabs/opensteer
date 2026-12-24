@@ -5,8 +5,9 @@ import {
 } from "@opensteer/shared/test-support/serverProbes";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createId } from "@opensteer/core";
 import { createBrowserSessionId } from "@opensteer/protocol";
@@ -1572,6 +1573,100 @@ it("answers every one of many tool calls a script starts at once, and frees thos
     http.close();
   }
 });
+
+/** A relay whose Host answers nothing until `release`, and how many requests it holds. */
+async function heldRelay() {
+  const held = new Set<ServerResponse>();
+  let holding = true;
+  const http = createServer((request, response) => {
+    request.resume();
+    if (holding) held.add(response);
+    else response.end("{}");
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Tool relay fixture did not bind");
+  const relay = new BrowserCdpRelay({
+    mode: "run",
+    token: () => "current-run-token",
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
+  });
+  const base = (await relay.start()).replace(/^ws/u, "http");
+  const call = async (deadlineAt?: number) => {
+    const response = await fetch(`${base}/tools/call`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(deadlineAt === undefined ? {} : { "x-opensteer-deadline": String(deadlineAt) }),
+      },
+      body: JSON.stringify({
+        callId: crypto.randomUUID(),
+        name: "opensteer_task_delegate",
+        input: { message: "Port one file" },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    await response.body?.cancel();
+    return response.status;
+  };
+  return {
+    base,
+    call,
+    held,
+    release: () => {
+      holding = false;
+      for (const response of held) response.end("{}");
+    },
+    close: async () => {
+      await relay.close();
+      http.closeAllConnections();
+      http.close();
+    },
+  };
+}
+
+it("answers a waiting tool call though every one before it ran out of time while it waited", async () => {
+  const relay = await heldRelay();
+  try {
+    const running = Array.from({ length: 16 }, () => relay.call());
+    await vi.waitFor(() => expect(relay.held.size).toBe(16), { timeout: 5_000 });
+    const deadlineAt = Date.now() + 300;
+    const late = Array.from({ length: 16 }, () => relay.call(deadlineAt));
+    // Behind them all: by now each of them has reached the relay.
+    await delay(200);
+    const valid = relay.call();
+    await delay(200);
+    relay.release();
+    expect(await Promise.all(running)).toEqual(Array.from({ length: 16 }, () => 200));
+    expect(await Promise.all(late)).toEqual(Array.from({ length: 16 }, () => 400));
+    expect(await valid).toBe(200);
+  } finally {
+    await relay.close();
+  }
+}, 20_000);
+
+it("answers a tool call that waited for browser questions only", async () => {
+  const relay = await heldRelay();
+  try {
+    const session = createBrowserSessionId();
+    const questions = Array.from({ length: 16 }, () =>
+      fetch(`${relay.base}/backend/${session}`).then((response) => response.body?.cancel()),
+    );
+    await vi.waitFor(() => expect(relay.held.size).toBe(16), { timeout: 5_000 });
+    const waiting = relay.call();
+    await delay(200);
+    expect(relay.held.size).toBe(16);
+    relay.release();
+    await Promise.all(questions);
+    expect(await waiting).toBe(200);
+  } finally {
+    await relay.close();
+  }
+}, 20_000);
 
 it("preserves the full 10-minute human-response window on /tools/call without hitting undici's 300s headersTimeout", async () => {
   const fetchSpy = vi.spyOn(globalThis, "fetch");

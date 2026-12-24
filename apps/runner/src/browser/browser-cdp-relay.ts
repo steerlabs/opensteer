@@ -153,7 +153,10 @@ export class BrowserCdpRelay {
         .catch(() => {
           if (!response.destroyed) response.writeHead(502).end();
         })
-        .finally(() => this.#negotiations.delete(controller));
+        .finally(() => {
+          this.#negotiations.delete(controller);
+          this.#passOn();
+        });
     });
     this.#http.on("upgrade", (request, socket, head) => {
       const pathname = safePathname(request.url);
@@ -224,14 +227,23 @@ export class BrowserCdpRelay {
       if (this.#waitingCalls.length >= maximumWaitingCalls) break;
       await this.#turn(response);
     }
+    try {
+      await this.#answerAgent(request, response, tools);
+    } finally {
+      this.#passOn();
+    }
+  }
+
+  async #answerAgent(
+    request: IncomingMessage,
+    response: ServerResponse,
+    tools: boolean,
+  ): Promise<void> {
     if (this.#closed || this.#suspended) {
       response.writeHead(403).end();
       return;
     }
-    if (response.destroyed) {
-      this.#waitingCalls[0]?.();
-      return;
-    }
+    if (response.destroyed) return;
     if (this.#negotiations.size >= maximumConnections) {
       response.writeHead(503).end();
       return;
@@ -428,8 +440,15 @@ export class BrowserCdpRelay {
       }
     } finally {
       this.#negotiations.delete(controller);
-      this.#waitingCalls[0]?.();
     }
+  }
+
+  /**
+   * Whoever leaves hands a free place to the call that has waited longest, also when it never took
+   * the place itself. Without one the call keeps its turn.
+   */
+  #passOn(): void {
+    if (this.#negotiations.size < maximumConnections) this.#waitingCalls[0]?.();
   }
 
   #ended(response: ServerResponse): boolean {

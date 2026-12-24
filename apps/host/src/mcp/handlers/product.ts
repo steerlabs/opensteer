@@ -2407,6 +2407,16 @@ export class ProductToolHandlers {
     },
   ) {
     const { caller, input } = call;
+    const lastSaid =
+      caller.kind === "run"
+        ? () =>
+            lastPersonMessageInRun(this.#store.database, {
+              threadId: caller.thread.id,
+              runId: caller.claims.runId,
+            })
+        : undefined;
+    // Before every other read: a message that arrives during those ends the wait as well.
+    const heard = await lastSaid?.();
     // A caller waiting on the conversation of a task it assigned is waiting on that task: the
     // result it is handed must not also return to it by itself.
     const own = input.taskId ? await this.#assignedTask(caller, input.taskId) : undefined;
@@ -2430,7 +2440,6 @@ export class ProductToolHandlers {
     try {
       let runId: import("@opensteer/core").RunId | undefined;
       let afterSequence: import("@opensteer/core").Sequence | undefined;
-      let heard: { readonly messageId: string | null } | undefined;
       const wait = new ThreadWaitService({
         subscribe: (wake) => {
           const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
@@ -2489,20 +2498,11 @@ export class ProductToolHandlers {
                     .where("bridgeAccountId", "is", null)
                     .executeTakeFirst()
                 : undefined;
-            const said =
-              caller.kind === "run"
-                ? {
-                    messageId: await lastPersonMessageInRun(this.#store.database, {
-                      threadId: caller.thread.id,
-                      runId: caller.claims.runId,
-                    }),
-                  }
-                : undefined;
-            heard ??= said;
+            const said = await lastSaid?.();
             await call.checkLive?.();
             return {
               ...snapshot,
-              personSpoke: said?.messageId !== heard?.messageId,
+              personSpoke: said !== heard,
               ...(task ? { settled: task.status !== "open", messages: [] } : {}),
               ...(connection ? { authorityExpiresAt: connection.expiresAt.getTime() } : {}),
               connected: this.#takesWork(thread.environmentId),
