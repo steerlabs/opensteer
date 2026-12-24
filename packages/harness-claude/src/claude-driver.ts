@@ -833,11 +833,15 @@ function spawnClaudeAuthenticationProcess(
   return { ...supervised, child: { stdin: supervised.child.stdin } };
 }
 
+/** On the command line, where every supported Claude Code reads them; a later SDK changes its default. */
+const claudeSettingsDelivery = "argv" satisfies Options["settingsDelivery"];
+
 /** A start of Claude that reads the account and runs nothing, under none of the person's settings. */
 const claudeInspectionOptions = {
   disallowedTools: [...claudeDelegationTools],
   managedSettings: claudeUtilityManagedSettings,
   settings: { disableAllHooks: true },
+  settingsDelivery: claudeSettingsDelivery,
   permissionMode: "default",
   persistSession: false,
   settingSources: [],
@@ -2033,6 +2037,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
             pathToClaudeCodeExecutable: this.#dependencies.executable,
             managedSettings: claudeUtilityManagedSettings,
             settings: { disableAllHooks: true },
+            settingsDelivery: claudeSettingsDelivery,
             skills: [],
             plugins: [],
             tools: [],
@@ -4173,6 +4178,7 @@ class ClaudeHarnessSession implements HarnessSession {
       // The Host admits only a level Claude Code listed for this model.
       ...claudeEffortOptions(selectedOptions),
       // Flag settings opt into fast mode and surface thinking summaries in SDK output.
+      settingsDelivery: claudeSettingsDelivery,
       settings: {
         showThinkingSummaries: true,
         // A worker's workspace is on another filesystem, where hooks cannot run.
