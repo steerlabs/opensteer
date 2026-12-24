@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
-import type { BrowserOperation, BrowserPlan } from "./browser-operations.js";
+import type { BrowserJob, BrowserOperation, BrowserPlan } from "./browser-operations.js";
 import type { BrowserExit } from "./cloud-browser.js";
 import type { CloudBrowserTable } from "./tables.js";
 
@@ -218,6 +218,16 @@ export class AppliedExits {
       .where("b.state", "in", ["first", "open"])
       .where("c.state", "=", "active")
       .where("c.billingStatus", "=", "active");
+  }
+
+  async jobs(queue: BrowserJob[]) {
+    const changes = await this.changing()
+      // Bound the worker batch without letting stuck holders monopolize it.
+      .orderBy(sql`random()`)
+      .limit(16)
+      .execute();
+    for (const { browser } of changes)
+      queue.push({ lane: "exit", browser, run: (operation) => this.reconcile(operation, browser) });
   }
 }
 

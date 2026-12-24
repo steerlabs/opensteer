@@ -408,48 +408,29 @@ export class DeviceExits {
       .select("d.registration");
   }
   async jobs(queue: BrowserJob[]) {
+    await this.live.jobs(queue);
     // A local change may briefly lock a device row. Pick that one up on
     // the next scan rather than delaying unrelated stops. What is over a
-    // batch waits for the next scans, and leaves in this order.
+    // batch waits for the next scan too.
     await this.db
       .updateTable("cloudBrowserExitDevices")
       .set({ state: "removing", up: false })
       .where(
         "registration",
         "in",
-        this.#orphaned()
-          .orderBy("d.browser")
-          .orderBy("d.deviceId")
-          .limit(orphanBatch)
-          .forNoKeyUpdate("d")
-          .skipLocked(),
+        this.#orphaned().limit(orphanBatch).forNoKeyUpdate("d").skipLocked(),
       )
       .execute();
-    // All this lane owes, in one list: a change of exit has no device. The first of each browser
-    // comes before the second of any, and chance decides between equals. A pass forgets what the
-    // last one listed and did not come to, so under a rule of its own the one whose browser is
-    // busy at each of its turns would never have one, however often it was listed.
-    const jobs = await this.db
-      .selectFrom(
-        this.live
-          .changing()
-          .select(sql<string | null>`null`.as("deviceId"))
-          .unionAll(this.#unsettled())
-          .as("owed"),
-      )
-      .select(["browser", "deviceId"])
-      .orderBy(sql`row_number() over (partition by browser order by random())`)
+    const jobs = await this.#unsettled()
       .orderBy(sql`random()`)
-      .limit(32)
+      .limit(16)
       .execute();
-    for (const { browser, deviceId } of jobs)
+    for (const job of jobs)
       queue.push({
         lane: "exit",
-        browser,
-        run: async (operation) => {
-          if (deviceId === null) return this.live.reconcile(operation, browser);
-          await this.reconcile(operation, browser, deviceId).catch(() => undefined);
-        },
+        browser: job.browser,
+        run: (operation) =>
+          this.reconcile(operation, job.browser, job.deviceId).catch(() => undefined),
       });
   }
 }

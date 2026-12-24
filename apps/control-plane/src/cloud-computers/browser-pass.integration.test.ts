@@ -201,8 +201,8 @@ integration("the pass over browsers each second", () => {
       await close(id);
       const calls = await tick();
       const { enabled = 0, pending = 0 } = await states();
-      // Over the batch of 100, less those the same pass came to: it lists 32.
-      expect(enabled + pending).toBeGreaterThanOrEqual(18);
+      // Over the batch of 100, less those the same pass came to: it lists 16.
+      expect(enabled + pending).toBeGreaterThanOrEqual(34);
       expect(enabled + pending).toBeLessThanOrEqual(50);
       for (let pass = 0; pass < 20 && (await states()).removed !== 150; pass++)
         calls.push(...(await tick()));
@@ -265,60 +265,63 @@ integration("the pass over browsers each second", () => {
         })),
       )
       .execute();
-  /**
-   * What was dispatched, in order, until each of these was, or 200 were. Every try fails, and lasts
-   * past the next poll: the pass lists its work again while both slots of the lane are taken.
-   */
-  async function dispatched(names: ReadonlyMap<string, string>) {
-    const order: string[] = [];
+  /** Keeps each call the pass makes until it is let go, and then fails it. */
+  function holding() {
+    /** The device or the browser each call was about, in order. */
+    const calls: string[] = [];
     const running: (() => void)[] = [];
-    told.mockImplementation((call) => {
+    told.mockImplementation(({ body }) => {
       const { promise, resolve } = Promise.withResolvers<unknown>();
-      const { body } = call;
-      order.push(
-        names.get("device" in body ? body.device : "browser" in body ? body.browser : "")!,
-      );
+      calls.push("device" in body ? body.device : "browser" in body ? body.browser : "");
       running.push(() => resolve({}));
       return promise;
     });
-    const poll = async () => {
-      f.now = new Date();
-      await replica.poll(vi.fn());
+    return {
+      calls,
+      poll: async () => {
+        f.now = new Date();
+        await replica.poll(vi.fn());
+      },
+      /** Until both slots of the lane are taken. */
+      full: () => vi.waitFor(() => expect(running).toHaveLength(2), { interval: 1 }),
+      letGo: () => running.shift()!(),
+      end: async () => {
+        const ended = replica.shutdown();
+        told.mockImplementation(async () => ({}));
+        for (const letGo of running) letGo();
+        await ended;
+      },
     };
-    try {
-      await poll();
-      while (order.length < 200 && new Set(order).size < names.size) {
-        await vi.waitFor(() => expect(running).toHaveLength(2), { interval: 1 });
-        await poll();
-        running.shift()!();
-      }
-    } finally {
-      const ended = replica.shutdown();
-      told.mockImplementation(async () => ({}));
-      for (const end of running) end();
-      await ended;
-    }
-    return new Set(order);
   }
 
   it("comes to every device while each try outlasts a poll, though its browser is busy at its turn", async () => {
     const { id, browser } = await signedIn();
     await further(id, ["x-b", "x-c", "x-d"]);
-    const names = new Map<string, string>();
-    for (const [letter, of, count] of [
-      ["A", browser, 2],
-      ["B", "x-b", 1],
-      ["C", "x-c", 1],
-      ["D", "x-d", 1],
-    ] as const)
-      for (const [n, device] of (await devices(of, count, "removing")).entries())
-        names.set(device, `${letter}${n + 1}`);
-    expect(await dispatched(names)).toEqual(new Set(["A1", "A2", "B1", "C1", "D1"]));
+    const all = [
+      ...(await devices(browser, 2, "removing")),
+      ...(await devices("x-b", 1, "removing")),
+      ...(await devices("x-c", 1, "removing")),
+      ...(await devices("x-d", 1, "removing")),
+    ];
+    const held = holding();
+    try {
+      await held.poll();
+      while (held.calls.length < 200 && new Set(held.calls).size < all.length) {
+        await held.full();
+        // Lists its work again while both still run.
+        await held.poll();
+        held.letGo();
+      }
+    } finally {
+      await held.end();
+    }
+    expect(new Set(held.calls)).toEqual(new Set(all));
   });
 
-  it("comes to a device though other browsers wait for ever for a change of exit", async () => {
-    const { id, browser } = await signedIn();
-    await further(id, ["x-b", "x-c"]);
+  it("comes to a person's change of exit before the devices of other browsers", async () => {
+    const { id } = await signedIn();
+    const others = Array.from({ length: 60 }, (_, n) => `x-${n}`);
+    await further(id, ["x-changing", ...others]);
     await db
       .updateTable("cloudComputerBrowsers")
       .set({
@@ -328,14 +331,16 @@ integration("the pass over browsers each second", () => {
           acceptedVersion: 1,
         },
       })
-      .where("browser", "in", ["x-b", "x-c"])
+      .where("browser", "=", "x-changing")
       .execute();
-    const [device] = await devices(browser, 1, "removing");
-    const names = new Map([
-      [device!, "removal"],
-      ["x-b", "change B"],
-      ["x-c", "change C"],
-    ]);
-    expect(await dispatched(names)).toEqual(new Set(names.values()));
+    for (const browser of others) await devices(browser, 1, "removing");
+    const held = holding();
+    try {
+      await held.poll();
+      await held.full();
+      expect(held.calls).toContain("x-changing");
+    } finally {
+      await held.end();
+    }
   });
 });
