@@ -184,7 +184,7 @@ async function codexRun(input: {
   /** Opensteer's own MCP server does not answer. */
   readonly opensteerDown?: true;
   /** What the Host planned for the Run; the stand-in for its MCP server serves no tool. */
-  readonly plannedTools?: readonly string[];
+  readonly plannedTools?: string[];
   /** A local MCP server of the person's that takes a while to start. */
   readonly ownServer?: true;
 }) {
