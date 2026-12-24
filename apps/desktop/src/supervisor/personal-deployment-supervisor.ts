@@ -987,15 +987,17 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       await this.#stopChildren();
       // Its entry here names this computer's loopback address, and the account's list never replaces
       // an entry this computer made. Gone first: this Mac goes on as a device of the entry it finds.
-      const { deployments, revision } = await this.#catalog.load();
-      if (
-        deployments.some(
+      // The list may change in between, and the removal then does nothing: look again.
+      for (;;) {
+        const { deployments, revision } = await this.#catalog.load();
+        const kept = deployments.some(
           ({ authority: { document } }) =>
             document.deploymentId === home.deploymentId &&
             document.hostInstanceId === home.hostInstanceId,
-        )
-      )
+        );
+        if (!kept) break;
         await this.#catalog.remove(home.deploymentId, revision);
+      }
       await shelf.setAsideMoved(home);
       this.#configuredManifestLookup = undefined;
       this.#setStatus({

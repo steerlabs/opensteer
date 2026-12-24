@@ -4095,8 +4095,17 @@ function supervisorFixture(
   };
   const catalog = {
     entries: [] as DeploymentConnection[],
-    load: vi.fn(async () => ({ deployments: catalog.entries, revision: 7 }) as never),
-    remove: vi.fn(async (_deploymentId: string, _revision?: number) => ({}) as never),
+    revision: 7,
+    load: vi.fn(
+      async () => ({ deployments: catalog.entries, revision: catalog.revision }) as never,
+    ),
+    remove: vi.fn(async (deploymentId: string, revision?: number) => {
+      if (revision === catalog.revision)
+        catalog.entries = catalog.entries.filter(
+          ({ authority }) => authority.document.deploymentId !== deploymentId,
+        );
+      return {} as never;
+    }),
     upsertAndSelect: vi.fn(async (connection: DeploymentConnection) => {
       catalog.entries = [connection];
       return {} as never;
@@ -5291,9 +5300,18 @@ describe("this Mac's own Opensteer moving", () => {
       deploymentId: existing.deploymentId,
       hostInstanceId: existing.hostInstanceId,
     });
+    // The person chooses another Opensteer between the look and the removal, which then does nothing.
+    fixture.catalog.remove.mockImplementationOnce(async () => {
+      fixture.catalog.revision = 8;
+      return {} as never;
+    });
     await fixture.supervisor.retireMoved(home);
     // Its loopback entry goes before anything reads where this Opensteer is now.
-    expect(fixture.catalog.remove).toHaveBeenCalledExactlyOnceWith(existing.deploymentId, 7);
+    expect(fixture.catalog.remove.mock.calls).toEqual([
+      [existing.deploymentId, 7],
+      [existing.deploymentId, 8],
+    ]);
+    expect(fixture.catalog.entries).toEqual([]);
     expect(shelf.setAsideMoved).toHaveBeenCalledWith(home);
     expect(fixture.catalog.remove.mock.invocationCallOrder[0]).toBeLessThan(
       shelf.setAsideMoved.mock.invocationCallOrder[0]!,
