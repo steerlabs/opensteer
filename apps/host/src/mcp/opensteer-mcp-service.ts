@@ -1190,6 +1190,7 @@ export class OpensteerMcpService {
               : {}),
             ...(pluginHome ? { resolveCaller } : {}),
             ...(identity.hold === false ? { hold: false as const } : {}),
+            ...(identity.longRequestHold ? { longHold: true as const } : {}),
             ...(identity.readOnly ? { readOnly: true as const } : {}),
           },
           pluginHome,
@@ -1324,6 +1325,8 @@ export class OpensteerMcpService {
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
       readonly observeCommandEffect?: ObserveCommandEffect;
+      /** See `ToolCall.longHold`. */
+      readonly longHold?: true;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
       /** Refuse a tool that does more than read, as within a surface that only reads. */
@@ -1577,6 +1580,7 @@ export class OpensteerMcpService {
           ? { observeCommandEffect: identity.observeCommandEffect }
           : {}),
         ...(identity.hold === false ? { hold: false as const } : {}),
+        ...(identity.longHold ? { longHold: true as const } : {}),
       };
       // A registry key fixes both schemas and the handler. Parsing above supplies
       // the corresponding member of the input union to the exhaustive map.

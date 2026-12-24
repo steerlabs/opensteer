@@ -20,6 +20,11 @@ export type ToolCall<Name extends AgentTool["name"]> = {
    * for it. Only a plugin's sandbox code asks this; its invocation has its own deadline.
    */
   readonly hold?: false;
+  /**
+   * The call may stay open for `requestHoldLimitMs`: the Run's engine allows it, and the answer is
+   * a stream, whose keep-alive stops a proxy between them from closing it.
+   */
+  readonly longHold?: true;
   /** Claim the answer only after the wait result has passed validation and presentation. */
   readonly delivery?: RequestDelivery;
   readonly checkLive?: () => Promise<void>;

@@ -17,6 +17,7 @@ import {
   ThreadFolderSchema,
   ThreadIdSchema,
   ThreadTitleSchema,
+  requestHoldLimitMs,
 } from "@opensteer/core";
 import { TranscriptItemIdSchema } from "@opensteer/protocol/transcript";
 
@@ -37,8 +38,16 @@ import {
   ThreadConfigureOutputSchema,
   ThreadQueueOutputSchema,
 } from "./outputs.js";
+/** How long one wait lasts at most. For an engine that can hold a call longer, the Host repeats it. */
 export const threadWaitMaxMs = 100_000;
 const ThreadWaitTimeoutSchema = z.number().int().min(1).max(threadWaitMaxMs).default(50_000);
+const LongThreadWaitTimeoutSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(requestHoldLimitMs)
+  .default(50_000)
+  .describe(`Past ${threadWaitMaxMs} only where your engine can hold a call that long.`);
 
 const TargetTaskIdSchema = ThreadIdSchema.optional().describe(
   "Defaults to the caller's task when it has one. Required otherwise.",
@@ -293,7 +302,7 @@ export const opensteer_task_wait = defineAgentTool({
     afterMessageId: MessageIdSchema.optional().describe(
       "Return published messages after this ID; omit to wait for the Run to settle.",
     ),
-    timeoutMs: ThreadWaitTimeoutSchema,
+    timeoutMs: LongThreadWaitTimeoutSchema,
   }),
   output: ThreadWaitOutputSchema,
   access: "read",
@@ -395,7 +404,10 @@ export const opensteer_delegation_wait = defineAgentTool({
   title: "Wait for a delegation",
   description:
     "Wait for a delegation to settle or raise a pending Request. Reading a settled result suppresses automatic return; timeout stops nothing.",
-  input: z.strictObject({ delegationId: AssignmentIdSchema, timeoutMs: ThreadWaitTimeoutSchema }),
+  input: z.strictObject({
+    delegationId: AssignmentIdSchema,
+    timeoutMs: LongThreadWaitTimeoutSchema,
+  }),
   output: ThreadWaitOutputSchema,
   access: "read",
   callers: ["run", "program", "connection"] as const,

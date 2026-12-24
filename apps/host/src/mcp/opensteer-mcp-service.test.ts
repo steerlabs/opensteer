@@ -2303,6 +2303,39 @@ describe("stateless connected-agent calls", () => {
     }
   });
 
+  it.each([
+    ["run", true, true],
+    ["run", false, undefined],
+    ["connection", true, undefined],
+  ])(
+    "lets a %s call wait long only over a stream its engine can hold (%s)",
+    async (token, engineHolds, longHold) => {
+      const f = await httpFixture();
+      f.options.longRequestHold.mockResolvedValue(engineHolds);
+      const holds: unknown[] = [];
+      f.handlers.opensteer_task_wait = async (call) => {
+        holds.push(call.longHold);
+        return { status: "running", items: [], hasMore: false } as never;
+      };
+      const client = await connect(f.url, token);
+      try {
+        const args = { taskId: f.thread.id };
+        await client.callTool({ name: "opensteer_task_wait", arguments: args });
+        expect(holds).toEqual([longHold]);
+        // The shell relay answers in one piece, which a proxy may give up on: never a long wait.
+        if (token === "run") {
+          await f.service.callToolResult("run", "opensteer_task_wait", args, {
+            operationKey: "relay",
+          });
+          expect(holds).toEqual([longHold, undefined]);
+        }
+      } finally {
+        await client.close();
+        await f.service.close();
+      }
+    },
+  );
+
   it("gives a retried call after an unstored initialization the same operation, and holds no session", async () => {
     const f = await httpFixture();
     const keys: string[] = [];

@@ -294,7 +294,12 @@ async function waitingTask(storeFixture: StoreFixture, suffix: string) {
     await Promise.race([reading.promise, pending]);
     expect(checkLive).toHaveBeenCalledTimes(2);
   };
-  const wait = (timeoutMs = 2_000, caller: AgentCaller = s.caller, signal?: AbortSignal) =>
+  const wait = (
+    timeoutMs = 2_000,
+    caller: AgentCaller = s.caller,
+    signal?: AbortSignal,
+    longHold?: true,
+  ) =>
     s.product.opensteer_task_wait({
       caller,
       input:
@@ -304,6 +309,7 @@ async function waitingTask(storeFixture: StoreFixture, suffix: string) {
       operationKey: randomUUID(),
       checkLive,
       ...(signal ? { signal } : {}),
+      ...(longHold ? { longHold } : {}),
     });
   const status = (caller: AgentCaller = s.caller) =>
     s.product.opensteer_delegation_status({
@@ -1515,6 +1521,84 @@ describeStore("shaped agent task tools", (it) => {
     await pending;
   });
 
+  it("goes on waiting past one wait's limit only where the engine holds the call", async ({
+    storeFixture,
+  }) => {
+    const s = await waitingTask(storeFixture, "wait-long");
+    const rounds = vi.spyOn(ThreadWaitService.prototype, "wait");
+    const timedOut = { status: "timed_out", connected: true, messages: [] } as const;
+    const asked = () => rounds.mock.calls.map(([{ timeoutMs }]) => timeoutMs);
+
+    rounds.mockResolvedValueOnce(timedOut);
+    const short = await s.wait(600_000);
+    expect(asked()).toEqual([100_000]);
+    expect(short).toMatchObject({
+      status: "timed_out",
+      next: "The wait timed out. It did not stop the work. To keep waiting, call opensteer_delegation_wait (timeoutMs up to 100000). With nothing else to do, end your reply instead: the result comes back to you by itself.",
+    });
+
+    rounds.mockClear();
+    rounds.mockResolvedValueOnce(timedOut).mockResolvedValueOnce(timedOut);
+    const pending = s.wait(600_000, s.caller, undefined, true);
+    await vi.waitFor(() => expect(rounds).toHaveBeenCalledTimes(3), { timeout: 10_000 });
+    expect(asked()).toEqual([100_000, 100_000, 100_000]);
+    // The result reaches the waiting call once, and does not come back by itself as well.
+    await s.settle();
+    await storeFixture.store.drainAssignmentReturn(s.assignmentId);
+    await s.wake();
+    expect(await pending).toMatchObject({ status: "settled", task: { result: "42" } });
+    await storeFixture.store.drainAssignmentReturn(s.assignmentId);
+    expect(await s.returns()).toEqual([]);
+  });
+
+  it("ends a long wait at once when the person stops it or speaks to the waiting agent", async ({
+    storeFixture,
+  }) => {
+    const { store } = storeFixture;
+    const s = await waitingTask(storeFixture, "wait-long-person");
+    const stop = new AbortController();
+    const stopped = s.wait(600_000, s.caller, stop.signal, true);
+    await s.afterRead(stopped);
+    stop.abort(new Error("Stopped"));
+    await expect(stopped).rejects.toThrow("Stopped");
+
+    const rounds = vi.spyOn(ThreadWaitService.prototype, "wait");
+    const spokenTo = s.wait(600_000, s.caller, undefined, true);
+    await vi.waitFor(() => expect(rounds).toHaveBeenCalled());
+    const steered = await store.enqueueThreadInput({
+      content: [{ type: "text", text: "Use another route" }],
+      idempotencyKey: "person-steer",
+      policy: "steer",
+      requestedBy: s.f.userId,
+      source: { kind: "human" },
+      threadId: s.f.thread.id,
+    });
+    await store.claimCommand(steered.command!.id, "person-steer-dispatch");
+    await store.commitRunnerEvent({
+      environmentId: s.f.environmentId,
+      runnerId: s.f.runnerId,
+      runnerBootId: s.f.runnerBootId,
+      event: pendingEvent({
+        bindingGeneration: s.f.bindingGeneration,
+        environmentId: s.f.environmentId,
+        runId: s.f.run.id,
+        threadId: s.f.thread.id,
+        ordinal: 1,
+        type: "message.injected",
+        data: { messageId: steered.input.messageId },
+      }),
+    });
+    await s.wake();
+    expect(await spokenTo).toMatchObject({
+      status: "running",
+      next: expect.stringContaining("The person sent you a message"),
+    });
+    // The task's result still comes back by itself, as after any wait that ended without it.
+    await s.settle();
+    await store.drainAssignmentReturn(s.assignmentId);
+    expect(await s.returns()).toHaveLength(1);
+  });
+
   it("leaves automatic return intact after a timeout and reports an empty settled result", async ({
     storeFixture,
   }) => {
@@ -1809,6 +1893,13 @@ describeStore("shaped agent task tools", (it) => {
     );
     expect(result.accessCeiling).toBe(s.caller.accessMode);
     expect(result.limits).toEqual({ maxWaitMs: 100_000, taskDeadlineAt: null });
+    const long = await s.product.opensteer_ai_account_list({
+      caller: s.caller,
+      input: opensteer_ai_account_list.input.parse({}),
+      operationKey: randomUUID(),
+      longHold: true,
+    });
+    expect(long.limits).toEqual({ maxWaitMs: 600_000, taskDeadlineAt: null });
   });
   it("lists personal recent places and refuses another person", async ({ storeFixture }) => {
     const f = await storeFixture.startRunFixture("shaped-places");

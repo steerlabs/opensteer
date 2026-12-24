@@ -9,6 +9,7 @@ import {
   threadAccessModeAtMost,
   utf8Prefix,
   type ThreadAccessMode,
+  requestHoldLimitMs,
 } from "@opensteer/core";
 import {
   agentRequest,
@@ -214,6 +215,25 @@ function canReportPartial(error: unknown) {
     );
   return error instanceof Error && error.name !== "AbortError";
 }
+
+type TaskWaitCall = Omit<ToolCall<"opensteer_task_wait">, "input"> & {
+  input: {
+    taskId?: ThreadId | undefined;
+    delegationId?: import("@opensteer/core").AssignmentId | undefined;
+    afterMessageId?: import("@opensteer/core").MessageId | undefined;
+    timeoutMs: number;
+  };
+};
+/** What a wait goes on from, round after round: the Run and message it began at. */
+interface TaskWaitProgress {
+  runId?: import("@opensteer/core").RunId | undefined;
+  afterSequence?: import("@opensteer/core").Sequence;
+  /** The person's messages into the waiting agent's own turn, counted as the call began. */
+  readonly steers?: number;
+}
+/** The longest one call may wait for a task: longer only where the engine can hold the call. */
+const maxTaskWaitMs = (call: { readonly longHold?: true }) =>
+  call.longHold ? requestHoldLimitMs : threadWaitMaxMs;
 
 export class ProductToolHandlers {
   /** Home commands through the one door (rule 2, A3), set by the handler table that has it. */
@@ -582,7 +602,8 @@ export class ProductToolHandlers {
     return questionResult(created.request, created.replayed, caller.kind === "program");
   }
 
-  async opensteer_ai_account_list({ caller, input }: ToolCall<"opensteer_ai_account_list">) {
+  async opensteer_ai_account_list(call: ToolCall<"opensteer_ai_account_list">) {
+    const { caller, input } = call;
     const currentThread = caller.kind === "connection" ? undefined : callerThread(caller);
     // The accounts a task this caller starts can run with: on `computerId` when named (admitted
     // through the same rule as naming it to delegate), otherwise on its own task's computer, or
@@ -604,7 +625,7 @@ export class ProductToolHandlers {
       ...result,
       accessCeiling: caller.accessMode,
       limits: {
-        maxWaitMs: threadWaitMaxMs,
+        maxWaitMs: maxTaskWaitMs(call),
         taskDeadlineAt: null,
       },
     };
@@ -2395,16 +2416,26 @@ export class ProductToolHandlers {
       }),
     };
   }
-  async opensteer_task_wait(
-    call: Omit<ToolCall<"opensteer_task_wait">, "input"> & {
-      input: {
-        taskId?: ThreadId | undefined;
-        delegationId?: import("@opensteer/core").AssignmentId | undefined;
-        afterMessageId?: import("@opensteer/core").MessageId | undefined;
-        timeoutMs: number;
-      };
-    },
-  ) {
+  /**
+   * An engine that can hold a call this long waits on here rather than spend a model step asking
+   * again. Each round is one whole wait, so the caller's authority, the task and its computer are
+   * read afresh as often as they were when the agent repeated the call itself.
+   */
+  async opensteer_task_wait(call: TaskWaitCall) {
+    const { caller, input } = call;
+    const until = Date.now() + Math.min(input.timeoutMs, maxTaskWaitMs(call));
+    const seen: TaskWaitProgress =
+      call.longHold && caller.kind === "run"
+        ? { steers: await this.#store.requests.personSteerCount(caller.claims.runId) }
+        : {};
+    for (;;) {
+      const left = Math.max(1, until - Date.now());
+      const timeoutMs = Math.min(threadWaitMaxMs, left);
+      const result = await this.#waitForTask({ ...call, input: { ...input, timeoutMs } }, seen);
+      if (result.status !== "timed_out" || left <= threadWaitMaxMs) return result;
+    }
+  }
+  async #waitForTask(call: TaskWaitCall, seen: TaskWaitProgress) {
     const { caller, input } = call;
     // A caller waiting on the conversation of a task it assigned is waiting on that task: the
     // result it is handed must not also return to it by itself.
@@ -2427,8 +2458,6 @@ export class ProductToolHandlers {
         })
       : null;
     try {
-      let runId: import("@opensteer/core").RunId | undefined;
-      let afterSequence: import("@opensteer/core").Sequence | undefined;
       const wait = new ThreadWaitService({
         subscribe: (wake) => {
           const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
@@ -2461,14 +2490,18 @@ export class ProductToolHandlers {
             const snapshot = await readThreadWaitSnapshot(this.#store.database, {
               threadId: thread.id,
               userId: caller.userId,
-              ...(!assignment && runId ? { runId } : {}),
+              ...(!assignment && seen.runId ? { runId: seen.runId } : {}),
               ...(assignment ? { assignmentId: assignment.id } : {}),
               ...(connectionAuthority ? { connection: connectionAuthority } : {}),
               ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
-              ...(!assignment && afterSequence ? { afterSequence } : {}),
+              ...(!assignment && seen.afterSequence ? { afterSequence: seen.afterSequence } : {}),
             });
-            runId ??= snapshot.run?.id;
-            afterSequence ??= snapshot.lastSequence ?? zeroSequence;
+            seen.runId ??= snapshot.run?.id;
+            seen.afterSequence ??= snapshot.lastSequence ?? zeroSequence;
+            const personSpoke =
+              seen.steers !== undefined &&
+              caller.kind === "run" &&
+              (await this.#store.requests.personSteerCount(caller.claims.runId)) > seen.steers;
             const task = assignment
               ? await this.#store.getAssignmentForOwner({
                   assignmentId: assignment.id,
@@ -2494,6 +2527,7 @@ export class ProductToolHandlers {
               ...(connection ? { authorityExpiresAt: connection.expiresAt.getTime() } : {}),
               connected: this.#takesWork(thread.environmentId),
               messages: assignment ? [] : await this.#readableMessages(caller, snapshot.messages),
+              ...(personSpoke ? { personSpoke } : {}),
             };
           }),
       });
@@ -2575,13 +2609,27 @@ export class ProductToolHandlers {
             }
           : result.status === "timed_out"
             ? {
-                next: this.#isEnvironmentConnected(target.environmentId)
-                  ? "The wait timed out. It did not stop the work."
-                  : "The wait timed out. It did not stop the work. The computer was asleep. It was asked to wake and is not connected yet.",
+                next: [
+                  "The wait timed out. It did not stop the work.",
+                  ...(this.#isEnvironmentConnected(target.environmentId)
+                    ? []
+                    : ["The computer was asleep. It was asked to wake and is not connected yet."]),
+                  // By name: after a delegation that waited, "again" could start the work twice.
+                  `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"} (timeoutMs up to ${maxTaskWaitMs(call)}).`,
+                  ...(waitId && caller.kind === "run"
+                    ? [
+                        "With nothing else to do, end your reply instead: the result comes back to you by itself.",
+                      ]
+                    : []),
+                ].join(" "),
               }
-            : assignment && task
-              ? { next: "The delegated reply, when collected here, is in task.result." }
-              : {}),
+            : result.personSpoke
+              ? {
+                  next: "The person sent you a message, so the wait ended early. It did not stop the work.",
+                }
+              : assignment && task
+                ? { next: "The delegated reply, when collected here, is in task.result." }
+                : {}),
         hasMore: result.hasMore === true || items.length < result.messages.length,
       };
     } finally {
