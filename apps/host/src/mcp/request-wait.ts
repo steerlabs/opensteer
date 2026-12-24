@@ -1,6 +1,13 @@
+import { delay } from "@opensteer/shared/delay";
+
+/** A commit whose reply was lost tells nobody, so whoever waits reads again at least this often. */
+const recheckMs = 15_000;
+/** The least time between two reads of one waiter, so a busy task's commits share a read. */
+const readGapMs = 500;
+
 /**
  * Change signals, kept from the moment of subscribing: one that lands during a read ends the next
- * wait at once. A signal is a hint only, so whoever waits reads again.
+ * wait. A signal is a hint only, so whoever waits reads again.
  */
 export function changeSignals(
   subscribe: (wake: () => void) => () => void,
@@ -11,15 +18,19 @@ export function changeSignals(
   const unsubscribe = subscribe(wake);
   signal?.addEventListener("abort", wake, { once: true });
   return {
-    /** Until a change or an abort, and no longer than `atMostMs` when given. */
-    async next(atMostMs?: number): Promise<void> {
-      const timer = atMostMs === undefined ? undefined : setTimeout(wake, atMostMs);
-      timer?.unref();
+    /** Called after a read: until the next one is due, at a change or after `atMostMs`. */
+    async next(atMostMs: number): Promise<void> {
+      const waitMs = Math.min(atMostMs, recheckMs);
+      const readAt = performance.now();
+      const timer = setTimeout(wake, waitMs);
+      timer.unref();
       try {
         await changed.promise;
       } finally {
         clearTimeout(timer);
       }
+      const gapMs = Math.min(waitMs, readGapMs) - (performance.now() - readAt);
+      if (gapMs > 0) await delay(gapMs, signal);
       changed = Promise.withResolvers<void>();
     },
     close(): void {

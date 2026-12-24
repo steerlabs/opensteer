@@ -94,7 +94,8 @@ export class RequestHold {
     // Every commit that can change what is read below publishes one of these. A Request's answer,
     // withdrawal and command receipt publish `requests`, as does the end of a sign-in's
     // publication. Waiting messages, delivered steers and the Run's phase, voice and end publish
-    // its task. An ended Run or grant publishes `authority`.
+    // its task. An ended Run or grant publishes `authority`. A signal that is lost all the same
+    // is made up for by the wait, which never lasts long, before the stop and after it.
     const changes = changeSignals(
       (wake) =>
         this.options.realtime.observeScopes(
@@ -157,10 +158,10 @@ export class RequestHold {
         } catch (error) {
           survive(error);
         }
-        if (!stopped && Date.now() >= deadline) await stopRun("limit").catch(survive);
-        await changes.next(
-          failed ? retryMs : stopped ? undefined : Math.max(0, deadline - Date.now()),
-        );
+        const left = deadline - Date.now();
+        if (!stopped && left <= 0) await stopRun("limit").catch(survive);
+        const atMost = failed ? retryMs : Infinity;
+        await changes.next(!stopped && left > 0 ? Math.min(atMost, left) : atMost);
       }
     } finally {
       changes.close();

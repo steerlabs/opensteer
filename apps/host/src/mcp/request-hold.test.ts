@@ -156,7 +156,7 @@ describe("Request hold", () => {
     await vi.advanceTimersByTimeAsync(500);
     f.snapshot.run.status = "waiting";
     f.committed(f.thread);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(500);
     expect(returned).toBe(false);
     f.snapshot.request = { ...f.snapshot.request, status: "declined" } as Request;
     f.committed("requests");
@@ -168,7 +168,7 @@ describe("Request hold", () => {
     expect(f.markToolDelivered).toHaveBeenCalledOnce();
   });
 
-  it("reads once in ten minutes in which nothing it reads changes, then stops the Run", async () => {
+  it("reads every 15 seconds while nothing it reads changes, then stops the Run at ten minutes", async () => {
     vi.useFakeTimers();
     const f = fixture();
     const call = f.hold.wait({ ...f.input, limitMs: requestHoldLimitMs });
@@ -178,11 +178,10 @@ describe("Request hold", () => {
       // Another task's work, a browser tab and the sidebar are no concern of this call.
       f.committed(`thread:${createId("thread")}`, "shell", "tab:one");
     }
-    expect(f.holdSnapshot).toHaveBeenCalledOnce();
-    expect(f.outcome).toHaveBeenCalledOnce();
+    expect(f.holdSnapshot).toHaveBeenCalledTimes(40);
     expect(f.stopHeldRun).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10);
-    expect(f.holdSnapshot).toHaveBeenCalledTimes(2);
+    expect(f.holdSnapshot).toHaveBeenCalledTimes(41);
     expect(f.stopHeldRun).toHaveBeenCalledExactlyOnceWith(f.input.caller.claims, "limit");
     await expect(call).rejects.toThrow("stopped");
     expect(vi.getTimerCount()).toBe(0);
@@ -197,9 +196,71 @@ describe("Request hold", () => {
       for (let commit = 0; commit < 10; commit++) f.committed("requests", f.thread);
       return before;
     });
-    expect(await f.hold.wait(f.input)).toMatchObject({ record: { status: "declined" } });
+    const call = f.hold.wait(f.input);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await call).toMatchObject({ record: { status: "declined" } });
     expect(f.holdSnapshot).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("finds an answer whose commit told nobody", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const call = f.hold.wait({ ...f.input, limitMs: requestHoldLimitMs });
+    void call.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(20_000);
+    // The database committed and its reply was lost, so the Home published nothing.
+    f.snapshot.request = { ...f.snapshot.request, status: "declined" } as Request;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(f.markToolDelivered).toHaveBeenCalledOnce();
+    expect(await call).toMatchObject({ record: { status: "declined" } });
+  });
+
+  it("reads at most twice a second in a busy task, and an answer after a quiet time at once", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const call = f.hold.wait({ ...f.input, limitMs: requestHoldLimitMs });
+    void call.catch(() => undefined);
+    for (let commit = 0; commit < 20 * 30; commit++) {
+      f.committed(f.thread);
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(f.holdSnapshot.mock.calls.length).toBeLessThanOrEqual(61);
+    await vi.advanceTimersByTimeAsync(1000);
+    f.snapshot.request = { ...f.snapshot.request, status: "declined" } as Request;
+    f.committed("requests");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.markToolDelivered).toHaveBeenCalledOnce();
+    await call;
+  });
+
+  it("stops the Run on time when the read before the deadline failed", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const call = f.hold.wait(f.input);
+    void call.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(f.input.limitMs - 100);
+    f.holdSnapshot.mockRejectedValue(new Error("connection lost"));
+    f.committed(f.thread);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(f.onError).toHaveBeenCalledOnce();
+    expect(f.stopHeldRun).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.stopHeldRun).toHaveBeenCalledExactlyOnceWith(f.input.caller.claims, "limit");
+    await expect(call).rejects.toThrow("stopped");
+  });
+
+  it("tries a stop that keeps failing twice a second, never faster", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.input.admittedAt -= f.input.limitMs;
+    f.stopHeldRun.mockRejectedValue(new Error("connection lost"));
+    const call = f.hold.wait(f.input);
+    void call.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(9_900);
+    expect(f.stopHeldRun).toHaveBeenCalledTimes(20);
+    f.controller.abort(new Error("closed"));
+    await expect(call).rejects.toThrow("closed");
   });
 
   it("returns the turn when the Run moves to the background or a voice call", async () => {
@@ -210,6 +271,7 @@ describe("Request hold", () => {
       await vi.advanceTimersByTimeAsync(0);
       Object.assign(f.snapshot.run, change);
       f.committed(f.thread);
+      await vi.advanceTimersByTimeAsync(500);
       expect(await call).toMatchObject({ record: { status: "pending" } });
       expect(f.stopHeldRun).not.toHaveBeenCalled();
     }
@@ -288,13 +350,16 @@ describe("Request hold", () => {
       f.committed(f.thread);
       await vi.advanceTimersByTimeAsync(500);
       expect(returned).toBe(false);
-      // Then it waits for the Run's end, not for the clock.
+      // The Run's end releases it, even when that commit told nobody.
       const reads = f.holdSnapshot.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(60 * 60_000);
-      expect(f.holdSnapshot).toHaveBeenCalledTimes(reads);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.holdSnapshot).toHaveBeenCalledTimes(reads + 4);
+      expect(returned).toBe(false);
       f.snapshot.run.status = "interrupted";
-      f.committed(f.thread, "authority");
-      await expect(call).rejects.toThrow("The Request's execution has ended");
+      const ended = expect(call).rejects.toThrow("The Request's execution has ended");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(vi.getTimerCount()).toBe(0);
+      await ended;
     } finally {
       f.controller.abort(new Error("stopped"));
       await call.catch(() => undefined);
