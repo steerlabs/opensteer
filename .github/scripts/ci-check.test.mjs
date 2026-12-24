@@ -535,7 +535,7 @@ test("real-browser command fails its existing job and Check and uploads inventor
     assert.ok(step.run.includes(flag), flag);
   assert.equal(step.env.CI_LANE, "browser");
   // Each shard runs its share of the browser files and of the web journeys, and Check reads both.
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2]);
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4]);
   assert.equal(job.strategy["fail-fast"], false);
   assert.match(
     step.run,
