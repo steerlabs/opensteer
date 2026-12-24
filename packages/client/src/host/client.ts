@@ -887,8 +887,6 @@ export interface PersonalTabLineage {
 export interface BrowserSessionSummary {
   /** Host freshness for bootstrap lifecycle reconciliation. */
   updatedAt?: string;
-  /** W15: Stop never got its replaced browser's confirmation; kept closing honestly. */
-  closeUnconfirmed?: true | undefined;
   navigationVersion?: 1 | undefined;
   opener?: BrowserSessionOpener;
   access: "read" | "read-write";

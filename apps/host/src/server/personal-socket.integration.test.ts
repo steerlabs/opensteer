@@ -17,7 +17,7 @@ import type { PersonalResources } from "./personal-resources.js";
 import {
   apiVersionHeaders,
   hostApiVersion,
-  oldestSupportedHostApiVersion,
+  minimumServedApiVersion,
 } from "@opensteer/deployment-authority";
 import {
   cardWithProgress,
@@ -156,11 +156,7 @@ it("delivers a bound send key only to the sending login in live and retained vie
       );
       return peer;
     };
-    const sender = await attach(
-      host.ownerHeaders.cookie!,
-      undefined,
-      oldestSupportedHostApiVersion,
-    );
+    const sender = await attach(host.ownerHeaders.cookie!, undefined, minimumServedApiVersion);
     const shell = sender.frames.find(
       (frame) => frame.type === "host.snapshot" && frame.scope.kind === "shell",
     );
@@ -206,7 +202,7 @@ it("delivers a bound send key only to the sending login in live and retained vie
     expect(stale.json()).toMatchObject({ error: { reason: "session-changed" } });
     const installedHeaders = {
       ...host.ownerHeaders,
-      ...apiVersionHeaders(oldestSupportedHostApiVersion),
+      ...apiVersionHeaders(minimumServedApiVersion),
       [expectedMutationSessionHeader]: login,
     };
     const sent = await host.runtime.app.inject({
@@ -266,7 +262,7 @@ it("delivers a bound send key only to the sending login in live and retained vie
         },
         expectedSessionId: login,
       },
-      oldestSupportedHostApiVersion,
+      minimumServedApiVersion,
     );
     const retry = await host.runtime.app.inject({
       method: "POST",

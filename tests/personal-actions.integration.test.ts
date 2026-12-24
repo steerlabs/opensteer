@@ -209,237 +209,242 @@ it.each([
   "the web app, closed before provider confirmation",
   "manual catalog refresh",
   "dismissed sign-out warning",
-] as const)("takes a Muse request from discovery to observed readiness via %s", async (route) => {
-  const close: (() => Promise<unknown>)[] = [];
-  const method = {
-    kind: "device-code",
-    connectionSlot: "primary",
-    methodId: "muse-subscription",
-    label: "Muse Code subscription",
-  } as const;
-  const challenge = {
-    kind: "device-code",
-    userCode: "TEST-ONLY",
-    verificationUrl: "https://example.test/verify",
-  } as const;
-  let state: HarnessAuthenticationState = { status: "not-started" };
-  const actions: string[] = [];
-  try {
-    const engine: NonNullable<CommandHomeOptions["engine"]> = {
-      driver: RunnerHarnessDriverSchema.parse({
-        driverKind: "muse",
-        readiness: "configured",
-        accessModes: ["full-access"],
-        sources: [
-          {
-            sourceId: "meta",
-            label: "Meta",
-            kind: "first-party",
-            stateKinds: ["ambient", "isolated"],
-            quota: "windows",
-          },
-        ],
-      }),
-      catalog: (harnessInstanceId) =>
-        HarnessInstanceCatalogSchema.parse({
+] as const)(
+  "takes a Muse request from discovery to observed readiness via %s",
+  async (route) => {
+    const close: (() => Promise<unknown>)[] = [];
+    const method = {
+      kind: "device-code",
+      connectionSlot: "primary",
+      methodId: "muse-subscription",
+      label: "Muse Code subscription",
+    } as const;
+    const challenge = {
+      kind: "device-code",
+      userCode: "TEST-ONLY",
+      verificationUrl: "https://example.test/verify",
+    } as const;
+    let state: HarnessAuthenticationState = { status: "not-started" };
+    const actions: string[] = [];
+    try {
+      const engine: NonNullable<CommandHomeOptions["engine"]> = {
+        driver: RunnerHarnessDriverSchema.parse({
           driverKind: "muse",
-          harnessInstanceId,
-          detail: "Muse Code",
-          setupMethods: [method],
-          ...(state.status === "ready"
-            ? {
-                status: "ready",
-                // An old success must never clear a later refusal.
-                signInAgeMs: 60 * 60_000,
-                continuationIdentity: {
-                  driverKind: "muse",
-                  continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
-                },
-                models: [
-                  {
-                    displayName: "Test model",
-                    isDefault: true,
-                    modelId: "muse-test",
-                    providerId: "meta",
-                    options: [],
+          readiness: "configured",
+          accessModes: ["full-access"],
+          sources: [
+            {
+              sourceId: "meta",
+              label: "Meta",
+              kind: "first-party",
+              stateKinds: ["ambient", "isolated"],
+              quota: "windows",
+            },
+          ],
+        }),
+        catalog: (harnessInstanceId) =>
+          HarnessInstanceCatalogSchema.parse({
+            driverKind: "muse",
+            harnessInstanceId,
+            detail: "Muse Code",
+            setupMethods: [method],
+            ...(state.status === "ready"
+              ? {
+                  status: "ready",
+                  // An old success must never clear a later refusal.
+                  signInAgeMs: 60 * 60_000,
+                  continuationIdentity: {
+                    driverKind: "muse",
+                    continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
                   },
-                ],
-              }
-            : { status: "authentication-required", models: [] }),
-        }),
-      authentication: (request) => {
-        actions.push(request.action);
-        if (request.action === "start")
-          state = {
-            status: "pending",
-            challenge,
-            methodId: method.methodId,
-            connectionSlot: method.connectionSlot,
-          };
-        return state;
-      },
-    };
-    const dismissed = route === "dismissed sign-out warning";
-    const manual = route === "manual catalog refresh" || dismissed;
-    const { host, runFor, call, machine, task } = await commandHome(close, {
-      engine,
-      ...(manual ? {} : { webDistribution: distribution }),
-    });
-    const store = host.store;
-    const client = await runFor("full-access", "ask-muse");
-    const { environmentId } = machine;
-    const owner = { headers: host.ownerHeaders };
-    const created = await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "harness.create",
-        environmentId,
-        name: "Muse account",
-        driverKind: "muse",
-        sourceId: "meta",
-        stateKind: "isolated",
-        idempotencyKey: randomUUID(),
-      },
-      owner,
-    );
-    if (created.type !== "harness.create") throw new Error("Expected an account");
-    const harnessInstanceId = created.harness.id;
-    const engines = async () =>
-      (await call(client, "opensteer_state", { area: "engines" })).structuredContent;
-    const account = (result: Awaited<ReturnType<typeof engines>>) =>
-      engineIn(result, harnessInstanceId);
-    await vi.waitFor(
-      async () =>
-        expect(account(await engines())).toMatchObject({
-          status: "authentication-required",
-          setupMethods: [method],
-          signIn: null,
-        }),
-      { timeout: 15_000 },
-    );
-    const type = "harness.authentication.begin";
-    const command = { type, harnessInstanceId, environmentId } as const;
-    const schema = await call(client, "opensteer_commands", { type });
-    expect(schema.structuredContent).toMatchObject({
-      answer: "person action",
-      sources: { harnessInstanceId: expect.stringContaining("engines") },
-    });
-    expect(JSON.stringify(schema.structuredContent?.input)).not.toContain("methodId");
-    const commands = await call(client, "opensteer_commands", { family: "engines" });
-    expect(JSON.stringify(commands.structuredContent)).not.toMatch(
-      /authentication\.(browse|submit)/u,
-    );
-    const refresh = () =>
-      testRpcData(
+                  models: [
+                    {
+                      displayName: "Test model",
+                      isDefault: true,
+                      modelId: "muse-test",
+                      providerId: "meta",
+                      options: [],
+                    },
+                  ],
+                }
+              : { status: "authentication-required", models: [] }),
+          }),
+        authentication: (request) => {
+          actions.push(request.action);
+          if (request.action === "start")
+            state = {
+              status: "pending",
+              challenge,
+              methodId: method.methodId,
+              connectionSlot: method.connectionSlot,
+            };
+          return state;
+        },
+      };
+      const dismissed = route === "dismissed sign-out warning";
+      const manual = route === "manual catalog refresh" || dismissed;
+      const { host, runFor, call, machine, task } = await commandHome(close, {
+        engine,
+        ...(manual ? {} : { webDistribution: distribution }),
+      });
+      const store = host.store;
+      const client = await runFor("full-access", "ask-muse");
+      const { environmentId } = machine;
+      const owner = { headers: host.ownerHeaders };
+      const created = await testRpcData(
         host.origin,
-        "harness.catalog.refresh",
-        { environmentId, harnessInstanceId },
+        "commands.dispatch",
+        {
+          type: "harness.create",
+          environmentId,
+          name: "Muse account",
+          driverKind: "muse",
+          sourceId: "meta",
+          stateKind: "isolated",
+          idempotencyKey: randomUUID(),
+        },
         owner,
       );
-    // A provider can refuse a Run while local inspection still says ready.
-    // Repeated refreshes must leave the failure visible until a real transition.
-    if (manual) {
-      state = { status: "ready" };
-      await refresh();
-      expect(account(await engines())).toMatchObject({ status: "ready" });
-    }
-    const refusal = manual
-      ? await store.requests.createHomeAuthRequest({
-          originatingThreadId: await task("waiting for Muse", "full-access"),
-          requestedBy: host.ownerId,
-          harnessId: "muse",
-          harnessLabel: "Muse account",
-          harnessInstanceId,
-          authReason: "signed-out",
-          callId: randomUUID(),
-        })
-      : null;
-    expect(account(await engines())).toMatchObject({ status: "authentication-required" });
-    const proposed = await call(client, "opensteer_command", { command, onPending: "return" });
-    expect(proposed.structuredContent, JSON.stringify(proposed.content)).toMatchObject({
-      status: "pending",
-      waitingFor: "person-action",
-      link: expect.any(String),
-      next: expect.stringContaining("opensteer_request_read"),
-    });
-    const requestId = RequestIdSchema.parse(proposed.structuredContent?.requestId);
-    expect(actions).toEqual([]);
-    if (refusal) {
-      if (dismissed) {
-        await store.requests.answerPersonQuestion({
-          requestId: refusal.request.id,
-          expectedRevision: (await store.requests.revision(refusal.request.id))!,
-          resolvedBy: host.ownerId,
-          response: { kind: "external", value: { decision: "declined" } },
-        });
-      }
-      await refresh();
-      expect(account(await engines())).toMatchObject({
-        status: "authentication-required",
-        reportedSignedOut: true,
-        catalogStatus: "ready",
-      });
-      expect((await store.requests.get(refusal.request.id))?.status).toBe(
-        dismissed ? "declined" : "pending",
+      if (created.type !== "harness.create") throw new Error("Expected an account");
+      const harnessInstanceId = created.harness.id;
+      const engines = async () =>
+        (await call(client, "opensteer_state", { area: "engines" })).structuredContent;
+      const account = (result: Awaited<ReturnType<typeof engines>>) =>
+        engineIn(result, harnessInstanceId);
+      await vi.waitFor(
+        async () =>
+          expect(account(await engines())).toMatchObject({
+            status: "authentication-required",
+            setupMethods: [method],
+            signIn: null,
+          }),
+        { timeout: 15_000 },
       );
+      const type = "harness.authentication.begin";
+      const command = { type, harnessInstanceId, environmentId } as const;
+      const schema = await call(client, "opensteer_commands", { type });
+      expect(schema.structuredContent).toMatchObject({
+        answer: "person action",
+        sources: { harnessInstanceId: expect.stringContaining("engines") },
+      });
+      expect(JSON.stringify(schema.structuredContent?.input)).not.toContain("methodId");
+      const commands = await call(client, "opensteer_commands", { family: "engines" });
+      expect(JSON.stringify(commands.structuredContent)).not.toMatch(
+        /authentication\.(browse|submit)/u,
+      );
+      const refresh = () =>
+        testRpcData(
+          host.origin,
+          "harness.catalog.refresh",
+          { environmentId, harnessInstanceId },
+          owner,
+        );
+      // A provider can refuse a Run while local inspection still says ready.
+      // Repeated refreshes must leave the failure visible until a real transition.
+      if (manual) {
+        state = { status: "ready" };
+        await refresh();
+        expect(account(await engines())).toMatchObject({ status: "ready" });
+      }
+      const refusal = manual
+        ? await store.requests.createHomeAuthRequest({
+            originatingThreadId: await task("waiting for Muse", "full-access"),
+            requestedBy: host.ownerId,
+            harnessId: "muse",
+            harnessLabel: "Muse account",
+            harnessInstanceId,
+            authReason: "signed-out",
+            callId: randomUUID(),
+          })
+        : null;
+      expect(account(await engines())).toMatchObject({ status: "authentication-required" });
+      const proposed = await call(client, "opensteer_command", { command, onPending: "return" });
+      expect(proposed.structuredContent, JSON.stringify(proposed.content)).toMatchObject({
+        status: "pending",
+        waitingFor: "person-action",
+        link: expect.any(String),
+        next: expect.stringContaining("opensteer_request_read"),
+      });
+      const requestId = RequestIdSchema.parse(proposed.structuredContent?.requestId);
+      expect(actions).toEqual([]);
+      if (refusal) {
+        if (dismissed) {
+          await store.requests.answerPersonQuestion({
+            requestId: refusal.request.id,
+            expectedRevision: (await store.requests.revision(refusal.request.id))!,
+            resolvedBy: host.ownerId,
+            response: { kind: "external", value: { decision: "declined" } },
+          });
+        }
+        await refresh();
+        expect(account(await engines())).toMatchObject({
+          status: "authentication-required",
+          reportedSignedOut: true,
+          catalogStatus: "ready",
+        });
+        expect((await store.requests.get(refusal.request.id))?.status).toBe(
+          dismissed ? "declined" : "pending",
+        );
+        expect(
+          (await call(client, "opensteer_command", { command, onPending: "return" }))
+            .structuredContent,
+        ).toMatchObject({ status: "pending", requestId });
+        expect((await store.requests.get(requestId))?.status).toBe("pending");
+        state = { status: "not-started" };
+        await refresh();
+        expect((await store.requests.get(requestId))?.status).toBe("pending");
+        state = { status: "ready" };
+        await refresh();
+        expect(await store.getHarnessCatalog(environmentId, harnessInstanceId)).not.toHaveProperty(
+          "signInAgeMs",
+        );
+      } else {
+        await openDeviceCode(host, requestId, challenge, "Muse account");
+        const snapshot = await engines();
+        expect(account(snapshot)).toMatchObject({
+          signIn: { methodId: method.methodId, connectionSlot: "primary" },
+        });
+        const pending = await call(client, "opensteer_request_read", { requestId });
+        expect(pending.structuredContent).toMatchObject({
+          request: { type, status: "pending", waitingFor: "person-action" },
+        });
+        const stored = await store.database
+          .selectFrom("requests")
+          .selectAll()
+          .where("id", "=", requestId)
+          .executeTakeFirstOrThrow();
+        expect(JSON.stringify([stored, proposed, snapshot, pending])).not.toMatch(
+          /TEST-ONLY|example\.test\/verify|verificationUrl|userCode/iu,
+        );
+        state = { status: "ready" };
+      }
+      const answer = await call(client, "opensteer_request_read", { requestId, waitMs: 20_000 });
+      expect(answer.structuredContent, JSON.stringify(answer.content)).toMatchObject({
+        request: { id: requestId, status: "done-by-person" },
+      });
+      if (refusal) {
+        expect((await store.requests.get(refusal.request.id))?.status).toBe(
+          dismissed ? "declined" : "fulfilled",
+        );
+        expect(actions).toEqual([]);
+      } else {
+        expect(actions.filter((action) => action === "start")).toHaveLength(1);
+        expect(actions).toContain("read");
+      }
+      expect(account(await engines())).toMatchObject({ status: "ready", signIn: null });
       expect(
         (await call(client, "opensteer_command", { command, onPending: "return" }))
           .structuredContent,
-      ).toMatchObject({ status: "pending", requestId });
-      expect((await store.requests.get(requestId))?.status).toBe("pending");
-      state = { status: "not-started" };
-      await refresh();
-      expect((await store.requests.get(requestId))?.status).toBe("pending");
-      state = { status: "ready" };
-      await refresh();
-      expect(await store.getHarnessCatalog(environmentId, harnessInstanceId)).not.toHaveProperty(
-        "signInAgeMs",
-      );
-    } else {
-      await openDeviceCode(host, requestId, challenge, "Muse account");
-      const snapshot = await engines();
-      expect(account(snapshot)).toMatchObject({
-        signIn: { methodId: method.methodId, connectionSlot: "primary" },
+      ).toMatchObject({
+        status: "done",
+        result: { type, status: "ready", observedAt: expect.any(String) },
       });
-      const pending = await call(client, "opensteer_request_read", { requestId });
-      expect(pending.structuredContent).toMatchObject({
-        request: { type, status: "pending", waitingFor: "person-action" },
-      });
-      const stored = await store.database
-        .selectFrom("requests")
-        .selectAll()
-        .where("id", "=", requestId)
-        .executeTakeFirstOrThrow();
-      expect(JSON.stringify([stored, proposed, snapshot, pending])).not.toMatch(
-        /TEST-ONLY|example\.test\/verify|verificationUrl|userCode/iu,
-      );
-      state = { status: "ready" };
+    } finally {
+      for (const dispose of close) await dispose();
     }
-    const answer = await call(client, "opensteer_request_read", { requestId, waitMs: 20_000 });
-    expect(answer.structuredContent, JSON.stringify(answer.content)).toMatchObject({
-      request: { id: requestId, status: "done-by-person" },
-    });
-    if (refusal) {
-      expect((await store.requests.get(refusal.request.id))?.status).toBe(
-        dismissed ? "declined" : "fulfilled",
-      );
-      expect(actions).toEqual([]);
-    } else {
-      expect(actions.filter((action) => action === "start")).toHaveLength(1);
-      expect(actions).toContain("read");
-    }
-    expect(account(await engines())).toMatchObject({ status: "ready", signIn: null });
-    expect(
-      (await call(client, "opensteer_command", { command, onPending: "return" })).structuredContent,
-    ).toMatchObject({
-      status: "done",
-      result: { type, status: "ready", observedAt: expect.any(String) },
-    });
-  } finally {
-    for (const dispose of close) await dispose();
-  }
-});
+  },
+  60_000,
+); // 15 s on GitHub's machines when all is well
 
 const museDeviceCode = {
   verificationUrl: "https://example.test/verify?code=ABCD-EFGH",

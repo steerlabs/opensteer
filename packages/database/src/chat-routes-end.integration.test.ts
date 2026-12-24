@@ -461,7 +461,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       grant: { scope: "selected", tasks: true, resources: [] },
     });
     expect(chat).toMatchObject({ bridge: { accountId: configured.account.id, senders: "owner" } });
-  });
+  }, 60_000); // 17 s on GitHub's machines when all is well
 
   it("keeps the identity last used, after reading the person's own work against both", async ({
     storeFixture,
@@ -762,7 +762,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
         await new AgentConnectionStore(database).list(running.userId, { includeRevoked: true })
       ).find(({ id }) => id === ended),
     ).toBeUndefined();
-  });
+  }, 60_000); // 16 s on GitHub's machines when all is well
 
   it("cleans every stored name column and JSON place in 0109 with outsideName", async ({
     storeFixture,

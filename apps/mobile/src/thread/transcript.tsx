@@ -1,3 +1,4 @@
+import { useSecondClock } from "./second-clock.js";
 import { useMessageHistory } from "@opensteer/client/react";
 import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
 import { AccessReceipt, AccessFailure } from "./access-receipt.js";
@@ -419,13 +420,7 @@ function StatusWords(props: {
   const { label, since } = props;
   const ground = useContext(AgentGround);
   const ticking = props.live && since !== undefined;
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [ticking]);
+  const now = useSecondClock(ticking);
   const start = since === undefined ? Number.NaN : Date.parse(since);
   const elapsed = Math.max(0, now - start);
   // The first second reads "0s", so the line holds its width as the clock starts.

@@ -42,6 +42,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
+import { sharedComputerNotice } from "../workers/shared-computer-notice.js";
 import {
   WorkerPlacement,
   pccPrivateRoot,
@@ -5523,6 +5524,10 @@ export class RunnerRuntime {
               "This run’s process group stops when the run ends. Other processes, including containers and system services, can keep running and writing to the shared home until the worker is released and may be gone next time.",
               "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
             ].join("\n"),
+          // Codex reads only in this mode, and elsewhere each command waits for the person.
+          this.#workers &&
+            context.accessMode !== "approval-required" &&
+            sharedComputerNotice(!worker && this.#workers.enabled()),
           pluginNotice,
         ]
           .filter(Boolean)
@@ -5742,12 +5747,6 @@ export class RunnerRuntime {
       try {
         active.abort.signal.removeEventListener("abort", abortPreparation);
         prepAbort.abort();
-        // A Run without personal context had no Agent home: nothing of it is scanned after.
-        if (workspace && this.#skillObserver && active.folders?.agentHome) {
-          await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
-            () => undefined,
-          );
-        }
         if (active.folders?.agentHome) {
           this.#readAgentHomeSettingsInBackground(active.folders.agentHome);
         }
@@ -5804,6 +5803,13 @@ export class RunnerRuntime {
       } finally {
         // Even a failed local teardown must return the slot and stop renewal.
         workerEnd = await worker?.finish(terminal?.type === "run.failed");
+      }
+      // A slow inventory scan must not spend the stop grace of a shared session
+      // that already confirmed the interrupt. Decide reuse and containment first.
+      if (workspace && this.#skillObserver && active.folders?.agentHome) {
+        await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
+          () => undefined,
+        );
       }
       if (workerEnd?.unproven) {
         termination = "unknown";

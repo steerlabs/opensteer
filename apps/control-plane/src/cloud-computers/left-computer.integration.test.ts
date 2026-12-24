@@ -171,12 +171,13 @@ for (const snapshotCapacity of [3, undefined])
         expiresAt: new Date(+f.now + 60 * day).toISOString(),
       });
     /** A person whose Opensteer moved from their Mac to a Cloud Computer, and used it there. */
-    async function settle() {
+    async function settle(given = false) {
       controller.mockClear();
       stripe.cancel.mockClear();
       const person = await f.createAccount();
       const { host, credential } = await insertMacDeployment(database, person.id);
-      const order = await pay(person);
+      const order = given ? undefined : await pay(person);
+      if (given) await cloud.give(person.id);
       const { id } = (await cloud.listForAccount(person.id))[0]!;
       const home = await moveOnto(id, { host, credential, epoch: 1 });
       const { deploymentId } = host;
@@ -195,7 +196,7 @@ for (const snapshotCapacity of [3, undefined])
         .set({ workspaceAllocated: true })
         .where("id", "=", id)
         .execute();
-      return { person, order, id, home, deploymentId, deviceSessionId };
+      return { person, order: order!, id, home, deploymentId, deviceSessionId };
     }
 
     it("is turned off and kept with its browser, and nobody pays for it", async () => {
@@ -372,6 +373,43 @@ for (const snapshotCapacity of [3, undefined])
       await cloud.reconcileBilling(vi.fn());
       expect(f.subscriptions.get(renewal.subscription)?.status).toBe("active");
     });
+
+    it.runIf(snapshotCapacity)(
+      "a given one waits the same way, and giving it again brings it back",
+      async () => {
+        const { person, id, home, deploymentId } = await settle(true);
+        const before = await row(id);
+        const [own] = await browser(id);
+        const mac = await moveToMac(person, home);
+        const kept = new Date(+f.now + 30 * day).toISOString();
+        f.now = new Date(+f.now + 20 * day);
+        const errors = vi.fn();
+        await cloud.reconcileBilling(errors);
+        expect(errors).not.toHaveBeenCalled();
+        const left = await cloud.show(id, person.id);
+        expect(left).toMatchObject({ given: true, left: true, lapseDeletesAt: kept });
+        expect(left).not.toHaveProperty("canResubscribe");
+
+        expect(await cloud.give(person.id)).toEqual({ id, given: true });
+        expect(await row(id)).toMatchObject({
+          state: "active",
+          billingStatus: "active",
+          billingLapsedAt: null,
+          leftAt: null,
+          generation: before.generation + 1,
+          adoptDeploymentId: deploymentId,
+          hostname: before.hostname,
+          workspaceAllocated: true,
+          previousProviderServerRef: before.providerServerRef,
+        });
+        expect((await moveOnto(id, mac)).epoch).toBe(4);
+        await f.heard(deploymentId);
+        expect(await cloud.show(id, person.id)).toMatchObject({ status: "ready", deploymentId });
+        expect(await cloud.browsers.placement(deploymentId)).toEqual({ browserId: own!.browser });
+        expect(controller.mock.calls.map(([call]) => call.path)).not.toContain("/close");
+        expect(stripe.cancel).not.toHaveBeenCalled();
+      },
+    );
 
     it("keeps the sign-ins of its owner's apps for when Opensteer comes back", async () => {
       const { person, id, home, deploymentId } = await settle();

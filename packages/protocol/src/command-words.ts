@@ -55,10 +55,8 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "attachment.upload.create": "Start an upload",
   "attachment.upload.discard": "Discard an upload",
   "execution.preferences.remember": "Change the defaults for new tasks",
-  "viewer.timeZone.update": "Change the time zone",
   "ui.publish": "Publish an interface build",
   "ui.activate": "Switch the active interface",
-  "ui.update": "Update the web interface to this Home",
   "viewer.quietTasks.update": "Change quiet days for tasks",
   "viewer.name.update": "Change your name",
   "settings.aiSetup.finish": "Finish AI setup",
@@ -103,7 +101,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "personal.accountLink.complete": "Finish adding Opensteer to an Opensteer account",
   "personal.accountLink.resume": "Resume adding Opensteer to an Opensteer account",
   "personal.accountLink.unlink": "Remove Opensteer from its Opensteer account",
-  "backup.run": "Back up Opensteer (not available: use Export)",
   "mainComputer.change.start": "Move Opensteer to another main computer",
   "mainComputer.restore.resume": "Resume after restoring a backup",
   "mainComputer.change.cancel": "Stop moving Opensteer",
@@ -163,7 +160,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "channel.me.link": "Link your own chat identity",
   "browser.session.start": "Open a browser",
   "browser.session.close": "Close a browser",
-  "browser.session.dismiss": "Dismiss an unconfirmed closed browser",
   "browser.profile.create": "Create a browser profile",
   "browser.profile.rename": "Rename a browser profile",
   "browser.profile.delete": "Delete a browser profile",
@@ -179,8 +175,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "device.exit.enable": "Add a computer for Cloud Browser traffic",
   "device.exit.disable": "Stop carrying Cloud Browser traffic",
   "browser.exit.set": "Change the Cloud Browser exit for all tabs and agents",
-  "browser.pool.restart": "Restart a Cloud Computer's browser",
-  "browser.pool.notice.seen": "Dismiss a browser notice",
   "tab.open": "Open a tab",
   "tab.close": "Close tabs",
   "tab.reopen": "Reopen a closed tab",
@@ -194,6 +188,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "trigger.create": "Create an automation",
   "trigger.update": "Change an automation",
   "trigger.status.set": "Pause, resume or archive an automation",
+  "trigger.reschedule": "Reschedule the next automation run",
   "trigger.run": "Run an automation now",
   "trigger.cancel": "Cancel an automation's pending runs",
   "trigger.secrets.set": "Change an automation's secrets",
@@ -225,7 +220,7 @@ const familyEditors: { readonly [F in CommandFamily]: CommandEditor } = {
 };
 /** Commands no existing screen performs: the person confirms them on a plain card. */
 const noEditor = new Set<CommandType>([
-  "browser.pool.restart",
+  "trigger.reschedule",
   "connection.remove",
   "session.revoke",
   "plugins.webhook.removal.confirm",
@@ -246,7 +241,6 @@ const screenFor: Partial<Record<CommandType, CommandEditor>> = {
   "personal.accountLink.complete": { screen: "account-link" },
   "personal.accountLink.resume": { screen: "account-link" },
   "personal.accountLink.unlink": { screen: "account-link" },
-  "backup.run": { screen: "account-link" },
   "mainComputer.change.start": { screen: "account-link" },
   "mainComputer.restore.resume": { screen: "account-link" },
   "mainComputer.change.cancel": { screen: "account-link" },
@@ -332,6 +326,7 @@ const pastTense: Readonly<Record<string, string>> = {
   Replace: "replaced",
   Restart: "restarted",
   Resume: "resumed",
+  Reschedule: "rescheduled",
   Run: "ran",
   Save: "saved",
   Send: "sent",
@@ -583,6 +578,7 @@ export function commandGives(
         : null;
     case "trigger.create":
     case "trigger.update":
+    case "trigger.reschedule":
     case "trigger.run": {
       // Only a face that puts a program on the computer (its script, or when it runs).
       if (!shape.lineage || !place) return null;

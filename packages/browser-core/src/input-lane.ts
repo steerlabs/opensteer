@@ -18,6 +18,9 @@ interface Entry {
   readonly done: Promise<void>;
   readonly finish: () => void;
 }
+/** The receiving document left before the browser confirmed an input already sent. */
+export class InputDocumentLeft extends Error {}
+
 export interface InputLaneDiagnostic {
   readonly producerId?: string;
   readonly generation?: number;
@@ -29,7 +32,7 @@ export interface InputLaneDiagnostic {
   readonly queuedMs: number;
   readonly serviceMs: number;
   readonly pending: number;
-  readonly outcome: "completed" | "rejected" | "canceled";
+  readonly outcome: "completed" | "unknown" | "rejected" | "canceled";
 }
 
 /**
@@ -242,9 +245,12 @@ export class BrowserInputLane {
     this.#bytes -= entry.bytes;
     this.#executing = entry;
     const started = performance.now();
+    let outcome: InputLaneDiagnostic["outcome"] = "completed";
     void this.execute(entry.message)
       .then(() => entry.hover && this.execute(entry.hover))
-      .catch(() => undefined)
+      .catch((error) => {
+        if (error instanceof InputDocumentLeft) outcome = "unknown";
+      })
       .finally(() => {
         this.#record(
           {
@@ -255,7 +261,7 @@ export class BrowserInputLane {
             queuedMs: started - entry.admitted,
             serviceMs: performance.now() - started,
             pending: this.#pending.length,
-            outcome: "completed",
+            outcome,
           },
           entry.message,
         );

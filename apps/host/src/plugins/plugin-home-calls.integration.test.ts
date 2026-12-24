@@ -1497,6 +1497,8 @@ export default defineApp({ user: { accounts: { service } } }, { tools: router({
             .where("engineUnsent", "is", null)
             .where("createdAt", ">=", started)
             .executeTakeFirstOrThrow();
+          // The reservation commits before the service hands the call to the engine.
+          expect(host.runtime.plugins.executionWasSent(row.id)).toBe(true);
           if (!row.engineProcess) throw new Error("The call has not reached the engine");
           return row;
         },

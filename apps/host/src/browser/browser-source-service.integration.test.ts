@@ -3926,7 +3926,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       releaseBlockedSend?.();
       cdpClient.close();
     }
-  });
+  }, 60_000); // 18 s on GitHub's machines when all is well
 
   it("C (Sol 8): unknown sign-in outcome durably settles the Request as unconfirmed so cards clear and restarts never replay", async () => {
     const ready = await scene();

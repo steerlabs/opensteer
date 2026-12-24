@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, realpath, mkdir, writeFile, readFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
@@ -1069,8 +1070,8 @@ it("answers a waiting account card after restarting the Home process", async (ct
       },
     });
     let ready = false;
-    child.stdout.on("data", (chunk) => {
-      if (String(chunk).includes("Opensteer Host listening")) ready = true;
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (line.includes("Opensteer Host listening")) ready = true;
     });
     child.stderr.on("data", (chunk) => console.error(String(chunk).slice(0, 450)));
     const exited = once(child, "exit");
@@ -1087,6 +1088,12 @@ it("answers a waiting account card after restarting the Home process", async (ct
   await host.runtime.close();
   const stop = await boot();
   const args = { calls: { path: "tools." + slug + ".read", input: { accountId: work } } };
+  // The listening socket precedes the first account read on a cold Home.
+  // Verify the restored rule before asking this process to apply it.
+  await open(account);
+  await both((p) =>
+    radio(p, "Ask first").and(p.locator('[aria-checked="true"],:checked')).waitFor(),
+  );
   const pending = agent.call("plugin_call", args).catch(() => null);
   const request = await waitForValue(
     () => db.selectFrom("requests").select("id").where("status", "=", "pending").executeTakeFirst(),

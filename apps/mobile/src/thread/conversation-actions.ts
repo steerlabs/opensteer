@@ -18,7 +18,7 @@ export function conversationActions(props: {
     {
       icon: "magnifyingglass",
       id: "find",
-      label: "Find in conversation…",
+      label: "Find…",
       onPress: props.onFind,
     },
     ...(link === null

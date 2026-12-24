@@ -87,6 +87,8 @@ export interface ClientSyncStateTable {
   ready: Generated<boolean>;
   prunedThroughSequence: Generated<string>;
   retainedChangeCount: Generated<number>;
+  /** The sum of the retained changes' `byteCount`. */
+  retainedChangeBytes: Generated<number>;
   lastCommitAt: Timestamp;
   resourceRevisions: Generated<DurablePersonalResourceRevisions>;
   pendingRequestCount: Generated<number>;
