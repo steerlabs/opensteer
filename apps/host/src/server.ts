@@ -40,7 +40,10 @@ import {
 } from "@opensteer/database";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
-import { personalClientFrameMaxBytes } from "@opensteer/protocol/personal-sync";
+import {
+  mainComputerDevices,
+  personalClientFrameMaxBytes,
+} from "@opensteer/protocol/personal-sync";
 import { attachPersonalSocket } from "./server/personal-socket.js";
 import { changeTaskHistory, readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
@@ -460,6 +463,12 @@ const HarnessAuthenticationParamsSchema = z.strictObject({
  */
 const machinePageLimit = 100;
 
+export type HomeReads = Omit<import("./mcp/handlers/commands.js").OwnerStateReads, "machines"> & {
+  machines: (
+    owner: UserId,
+  ) => Promise<ReturnType<(typeof hostApi)["machines.list"]["success"]["parse"]>>;
+};
+
 export interface HostServerDependencies {
   /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
   readonly superseded?: () => boolean;
@@ -504,7 +513,7 @@ export interface HostServerDependencies {
   /** The person's Requests for Home commands agents propose. */
   readonly commandRequests?: import("./commands/requests.js").CommandRequestService;
   /** Scoped facts only. Agent callers never receive the personal RPC table. */
-  readonly personReads?: (reads: import("./mcp/handlers/commands.js").OwnerStateReads) => void;
+  readonly personReads?: (reads: HomeReads) => void;
   /** Hands the agents' command door the owner's commands it runs for an admitted agent. */
   readonly accessCommand?: (run: AccessCommand) => void;
   /** `ended`: the device was turned off, which already ended its work with its own answer. */
@@ -2101,7 +2110,11 @@ export async function createHostServer(
     "mainComputer.change.preview": async (_input, context) => {
       const ownerId = requireRpcSession(context).user.id;
       await requirePersonalOwner(dependencies.store.database, ownerId);
-      return rpcSuccess(await followingWork(dependencies.store.database, ownerId));
+      const [work, machines] = await Promise.all([
+        followingWork(dependencies.store.database, ownerId),
+        machineSummaries(ownerId),
+      ]);
+      return rpcSuccess({ ...work, devices: mainComputerDevices(machines) });
     },
     "access.get": async (_input, context) =>
       rpcSuccess(
