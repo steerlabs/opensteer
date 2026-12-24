@@ -1,4 +1,4 @@
-import type { ThreadId } from "@opensteer/core";
+import { ModelSelectionSchema, type ThreadId } from "@opensteer/core";
 import { expect } from "vitest";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { describeStore, testModelSelection } from "./store.integration.test-support.js";
@@ -13,7 +13,8 @@ describeStore("the choice a task's waiting messages make", (it) => {
     storeFixture,
   }) => {
     const { createRunFixture, database, store } = storeFixture;
-    const model = (modelId: string) => ({ ...testModelSelection, modelId });
+    const model = (modelId: string) =>
+      ModelSelectionSchema.parse({ ...testModelSelection, modelId });
     type Pick = { readonly model: string; readonly access?: "full-access" | "approval-required" };
     const plans: Record<string, readonly (Pick | null)[]> = {
       nothing: [],

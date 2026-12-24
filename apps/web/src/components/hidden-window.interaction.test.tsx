@@ -125,7 +125,12 @@ describe("a window seen again", () => {
         );
       });
     };
-    const message = { id: itemId, itemId, kind: "message", body: "Saved reply" } as MessageEntry;
+    const message = {
+      id: itemId,
+      itemId,
+      kind: "message",
+      body: "Saved reply",
+    } as unknown as MessageEntry;
     function Reply() {
       const shown = useTranscriptMessage(client as HostClient, threadId, message, false);
       return <Markdown streaming={shown.streaming === true} text={shown.body} />;

@@ -1,15 +1,18 @@
-import { createId } from "@opensteer/core";
-import { PersonalSyncSocket } from "@opensteer/orchestration";
+import { createId } from "../packages/core/src/index.js";
+import { PersonalSyncSocket } from "../packages/orchestration/src/index.js";
 import {
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
   RunnerConnectionLeaseIdSchema,
   type RunnerToHostMessage,
-} from "@opensteer/protocol";
-import { ScopedHostMessageSchema, type ScopedHostMessage } from "@opensteer/protocol/personal-sync";
+} from "../packages/protocol/src/index.js";
+import {
+  ScopedHostMessageSchema,
+  type ScopedHostMessage,
+} from "../packages/protocol/src/personal-sync.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PersonalLiveText } from "./personal-live-text.js";
-import { ItemTextStore } from "../../../../packages/client/src/host/item-text-store.js";
+import { PersonalLiveText } from "../apps/host/src/runtime/personal-live-text.js";
+import { ItemTextStore } from "../packages/client/src/host/item-text-store.js";
 
 /**
  * One reply on its way from the engine to a screen: the Host keeps a bounded tail and decides when
@@ -74,7 +77,7 @@ async function journey() {
       },
       frames: [],
     }),
-    readLive: (at, request) => (at.kind === "shell" ? [] : live.read(at, request)),
+    readLive: (at, request) => live.read(at, request),
     async send(encoded, current) {
       if (!current()) return false;
       const frame = ScopedHostMessageSchema.parse(JSON.parse(encoded));
