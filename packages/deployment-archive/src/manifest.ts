@@ -77,6 +77,7 @@ export const archiveTreeRoots = [
   "host/apps",
   "host/media-blobs",
   "host/output-images",
+  "host/ui-builds",
   "agent-home",
 ] as const;
 export type ArchiveTreeRoot = (typeof archiveTreeRoots)[number];
@@ -95,7 +96,11 @@ export const ArchiveManifestSchema = z.strictObject({
     hostVersion: z.string().min(1).max(128),
     verificationKeys: z.array(VerificationKeySchema).min(1).max(maximumVerificationKeys),
   }),
-  /** The trees this archive carries, in the order they appear; each is present, even when empty. */
+  /**
+   * The trees this archive carries, in the order they appear; each is present, even when empty.
+   * Only `host/ui-builds` is left out of a Home without a custom interface, so an Opensteer from
+   * before archives carried it can still take that Home in.
+   */
   trees: z
     .array(z.enum(archiveTreeRoots))
     .max(archiveTreeRoots.length)

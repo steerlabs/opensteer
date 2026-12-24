@@ -62,6 +62,7 @@ import type { Actor } from "../commands/actor.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { staticContentType } from "../server/static-distribution.js";
 import type { AgentHomeFiles } from "../threads/agent-home-files.js";
+import { archivedTreeDeletions } from "../transfer/archived-tree-deletions.js";
 import { hostSourceRevision } from "./source-revision.js";
 import type { PagesPart } from "../plugins/parts/pages-part.js";
 import type { PluginOwnerApi } from "../plugins/plugin-owner-api.js";
@@ -1272,6 +1273,8 @@ export class UiBuildService {
   }
 
   async #cleanBlobs() {
+    // An export copies these files. The next publish, activation or start collects them instead.
+    if (archivedTreeDeletions.held) return;
     try {
       const names = await readdir(this.#directory);
       const { rows } = await sql<{ sha256: string }>`

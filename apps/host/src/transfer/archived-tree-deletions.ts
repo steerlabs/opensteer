@@ -30,6 +30,14 @@ export class ArchivedTreeDeletions {
     };
   }
 
+  /**
+   * Whether an export is running in this process. A collector that comes by again leaves its files
+   * for the next time instead of waiting, when a person would wait with it.
+   */
+  get held(): boolean {
+    return this.#exports > 0;
+  }
+
   /** Runs `deletion` once no export is running in this process. */
   async delete<Result>(deletion: () => Promise<Result>): Promise<Result> {
     while (this.#exports > 0) await this.#clear;

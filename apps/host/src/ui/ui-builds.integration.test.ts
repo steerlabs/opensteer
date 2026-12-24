@@ -31,6 +31,7 @@ import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
+import { archivedTreeDeletions } from "../transfer/archived-tree-deletions.js";
 import {
   activate,
   answerSidebar,
@@ -414,6 +415,13 @@ it("refuses invalid bundles and prunes unreferenced blobs", async () => {
     expect(await readdir(buildsDirectory)).not.toContain(digest("body 0"));
     // What an earlier release kept there for the phone goes with the next collection.
     await writeFile(join(buildsDirectory, "phone-runtime-versions.json"), "{}");
+    // An export that is copying these files keeps them all, and nobody waits for it to finish.
+    const release = archivedTreeDeletions.hold();
+    await activate(host, null);
+    expect(await readdir(buildsDirectory)).toContain("phone-runtime-versions.json");
+    release();
+    await activate(host, a.buildId);
+    expect(await readdir(buildsDirectory)).not.toContain("phone-runtime-versions.json");
     await activate(host, null);
     expect((await state()).platforms.web.builds).toHaveLength(10);
     expect((await state()).platforms.web.restoreBuildId).toBe(a.buildId);

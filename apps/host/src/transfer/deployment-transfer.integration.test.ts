@@ -173,6 +173,11 @@ it(
     try {
       const bin = await postgresTools(scratch);
       const { run, occurrence, source, credentialKey, hostKeys } = await seedSource(bin, "change");
+      const interfaceFile = "a".repeat(64);
+      await writeFile(
+        join(source.config.dataDirectory, "ui-builds", interfaceFile),
+        "<title>Mine</title>\n",
+      );
       const archivePath = join(scratch, "home.osarchive");
       // Deletions in the trees wait while the export runs, and go on once it has finished.
       const hold = archivedTreeDeletions.hold.bind(archivedTreeDeletions);
@@ -321,6 +326,9 @@ it(
         ),
       ).toBe("{}\n");
       expect(
+        await readFile(join(destination.config.dataDirectory, "ui-builds", interfaceFile), "utf8"),
+      ).toBe("<title>Mine</title>\n");
+      expect(
         await readFile(join(destination.config.personal!.agentHome, "MEMORY.md"), "utf8"),
       ).toBe("remember\n");
       const travelledKey = await loadOrCreateCredentialKey({
@@ -383,10 +391,14 @@ it(
         tokenSuffix: `device-${deviceRunnerId}`,
       });
       const archivePath = join(scratch, "home.osarchive");
-      await exportSealed(source.config, archivePath, run.deploymentId, {
+      const exported = await exportSealed(source.config, archivePath, run.deploymentId, {
         quiesced: true,
         agentHome: source.config.personal!.agentHome,
       });
+      // Without a custom interface the archive is one that earlier releases read, and make.
+      expect(exported.manifest.trees).toEqual(
+        archiveTreeRoots.filter((root) => root !== "host/ui-builds"),
+      );
 
       const target = await emptyDatabase();
       const destination = await computer("studio", target.url, bin, deviceEnvironmentId);
@@ -402,6 +414,7 @@ it(
         occurrencesSettledUnknown: 1,
         automationsSkipped: [occurrence.triggerId],
       });
+      expect(await readdir(join(destination.config.dataDirectory, "ui-builds"))).toEqual([]);
       const trigger = await target.database
         .selectFrom("triggers")
         .select("nextFireAt")
@@ -1577,6 +1590,7 @@ it(
               "host/apps": join(downloadStage, "apps"),
               "host/media-blobs": join(downloadStage, "media-blobs"),
               "host/output-images": join(downloadStage, "output-images"),
+              "host/ui-builds": join(downloadStage, "ui-builds"),
               "agent-home": join(downloadStage, "agent-home"),
             },
           }),
@@ -1635,6 +1649,7 @@ it(
               "host/apps": join(moveStage, "apps"),
               "host/media-blobs": join(moveStage, "media-blobs"),
               "host/output-images": join(moveStage, "output-images"),
+              "host/ui-builds": join(moveStage, "ui-builds"),
               "agent-home": join(moveStage, "agent-home"),
             },
           }),

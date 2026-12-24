@@ -14,6 +14,7 @@ export function archivedTreeDirectories(
     "host/apps": join(data, "apps"),
     "host/media-blobs": join(data, "media-blobs"),
     "host/output-images": join(data, "output-images"),
+    "host/ui-builds": join(data, "ui-builds"),
     "agent-home": resolve(agentHome),
   };
 }
