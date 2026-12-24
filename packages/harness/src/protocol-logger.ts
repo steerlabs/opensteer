@@ -30,7 +30,7 @@ export interface ProviderProtocolLoggerOptions {
 const defaultMaxBytes = 2 * 1_024 * 1_024;
 const defaultMaxBackups = 2;
 const defaultMaxEntryChars = 8 * 1_024;
-const maxQueuedWrites = 512;
+const maxQueuedLines = 512;
 
 const sensitiveKeyPattern =
   /(?:api[_-]?key|auth(?:orization)?|bearer|cookie|credential|password|passwd|private[_-]?key|refresh[_-]?token|secret|session[_-]?token|token)/iu;
@@ -170,9 +170,9 @@ export function createProviderProtocolLogger(
 
   let closed = false;
   let dirReady = false;
-  let queued = 0;
   let approxBytes = -1;
-  let tail: Promise<void> = Promise.resolve();
+  const waiting: { readonly line: string; readonly bytes: number }[] = [];
+  let writing: Promise<void> | undefined;
 
   const rotateIfNeeded = async (nextChunkBytes: number): Promise<void> => {
     if (approxBytes < 0) {
@@ -195,25 +195,40 @@ export function createProviderProtocolLogger(
     approxBytes = 0;
   };
 
-  const enqueue = (dir: ProtocolLogDirection, event: string, data?: unknown): void => {
-    if (closed || queued >= maxQueuedWrites) return;
-    const line = serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets);
-    const lineBytes = Buffer.byteLength(line, "utf8");
-    queued += 1;
-    tail = tail
-      .then(async () => {
+  // An engine reports every few words it streams. What came in while one write ran goes out in the
+  // next: a write for each line fell behind once some hundred sessions worked, and all that waited
+  // for its turn filled the Runner's memory.
+  const write = async (): Promise<void> => {
+    while (waiting.length > 0) {
+      try {
         if (!dirReady) {
           await mkdir(directory, { recursive: true });
           dirReady = true;
         }
-        await rotateIfNeeded(lineBytes);
-        await appendFile(filePath, line, { encoding: "utf8", mode: 0o600 });
-        approxBytes += lineBytes;
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        queued -= 1;
-      });
+        await rotateIfNeeded(waiting[0]!.bytes);
+        // As many as the file has room for, and always the first.
+        let bytes = 0;
+        let count = 0;
+        for (const entry of waiting) {
+          if (count > 0 && approxBytes + bytes + entry.bytes > maxBytes) break;
+          bytes += entry.bytes;
+          count += 1;
+        }
+        const lines = waiting.splice(0, count).map(({ line }) => line);
+        await appendFile(filePath, lines.join(""), { encoding: "utf8", mode: 0o600 });
+        approxBytes += bytes;
+      } catch {
+        waiting.length = 0;
+      }
+    }
+    writing = undefined;
+  };
+
+  const enqueue = (dir: ProtocolLogDirection, event: string, data?: unknown): void => {
+    if (closed || waiting.length >= maxQueuedLines) return;
+    const line = serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets);
+    waiting.push({ line, bytes: Buffer.byteLength(line, "utf8") });
+    writing ??= write();
   };
 
   return {
@@ -234,7 +249,7 @@ export function createProviderProtocolLogger(
     },
     async close() {
       closed = true;
-      await tail;
+      await writing;
     },
   };
 }

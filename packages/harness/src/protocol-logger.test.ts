@@ -1,8 +1,13 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProviderProtocolLogger, noopProtocolLogger } from "./protocol-logger.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const module = await original<typeof import("node:fs/promises")>();
+  return { ...module, appendFile: vi.fn(module.appendFile) };
+});
 
 const tempDirs: string[] = [];
 
@@ -59,5 +64,31 @@ describe("ProviderProtocolLogger", () => {
     expect(allText).not.toContain("sk-ant-secret1234567890");
     expect(allText).toContain("[redacted]");
     expect(allText).toContain("warning: slow mcp");
+  });
+
+  it("writes what came in during one write together in the next, in order, within a file's size", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opensteer-protocol-log-"));
+    tempDirs.push(dir);
+    vi.mocked(appendFile).mockClear();
+    const logger = createProviderProtocolLogger({
+      directory: dir,
+      driver: "claude",
+      maxBytes: 16_384,
+      sessionKey: "thr-1",
+    });
+    for (let index = 0; index < 200; index += 1) logger.logIncoming("word", { index });
+    await logger.close();
+
+    const files = (await readdir(dir)).sort().reverse();
+    expect(vi.mocked(appendFile).mock.calls.length).toBeLessThanOrEqual(files.length);
+    for (const file of files)
+      expect((await stat(path.join(dir, file))).size).toBeLessThanOrEqual(16_384);
+    const lines = (await Promise.all(files.map((file) => readFile(path.join(dir, file), "utf8"))))
+      .join("")
+      .trim()
+      .split("\n");
+    expect(
+      lines.map((line) => (JSON.parse(line) as { data: { index: number } }).data.index),
+    ).toEqual(Array.from({ length: 200 }, (_, index) => index));
   });
 });
