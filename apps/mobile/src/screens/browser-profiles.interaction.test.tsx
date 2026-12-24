@@ -401,6 +401,29 @@ describe("mobile browser profiles", () => {
     expect(text()).not.toContain("Delete");
   });
 
+  it("says that there is no room, and creates none", async () => {
+    const { dispatch, snapshot } = host();
+    const computerId = "rnr_88888888-8888-4888-8888-888888888888";
+    const hosted = { browserId: "main", computerId, profileId: "bpr_work" };
+    const placement = { kind: "runner", runnerId: computerId, available: true, hosted };
+    Object.assign(snapshot, {
+      browserProfileHomes: [computerId],
+      browserPlacements: [{ ...placement, hostedRoom: 0 }],
+    });
+    const repaint = await render();
+    await press("New profile");
+    await typeName("Shop");
+    const words = "This Cloud Computer has room for one browser profile.";
+    expect(text()).toContain(words);
+    await press("Create profile");
+    expect(dispatch).not.toHaveBeenCalled();
+    Object.assign(snapshot, { browserPlacements: [{ ...placement, hostedRoom: 1 }] });
+    await repaint();
+    expect(text()).not.toContain(words);
+    await press("Create profile");
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it("creates from the empty state and shows mutation failures inline", async () => {
     const { dispatch } = host(true, true);
     await render();

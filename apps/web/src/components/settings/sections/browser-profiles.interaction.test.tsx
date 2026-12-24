@@ -192,6 +192,46 @@ it("waits visibly for the selected computer and sends a versioned choice only wh
   );
 });
 
+it("says that there is no room, and offers to create only while there is", async () => {
+  const computerId = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
+  const full: HostSnapshot["browserPlacements"] = [
+    {
+      kind: "runner",
+      runnerId: computerId,
+      label: "Cloud",
+      runtimeId: null,
+      available: true,
+      environmentIds: [],
+      hosted: { browserId: "main", computerId, profileId: "bpr_work" },
+    },
+  ];
+  const words = "This Cloud Computer has room for one browser profile.";
+  const form = async (hostedRoom?: number) => {
+    const { page, dispatch } = await mount({
+      placements: [{ ...full[0]!, hostedRoom }],
+      homes: [computerId],
+    });
+    await act(async () => button(page, "New profile").click());
+    const field = page.querySelector<HTMLInputElement>('input[aria-label="New profile name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        field,
+        "Shop",
+      );
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    return { page, dispatch, create: button(page, "Create profile") as HTMLButtonElement };
+  };
+  const none = await form(0);
+  expect(none.page.textContent).toContain(words);
+  expect(none.create.disabled).toBe(true);
+  await act(async () => none.create.form!.requestSubmit());
+  expect(none.dispatch).not.toHaveBeenCalled();
+  const room = await form(1);
+  expect(room.page.textContent).not.toContain(words);
+  expect(room.create.disabled).toBe(false);
+});
+
 it("says what the other cloud browsers use, and why one of them cannot open", async () => {
   const deviceId = createId("device");
   const computerId = createId("runner");
@@ -330,6 +370,7 @@ async function mount(
     readonly deletions?: HostSnapshot["browserProfileDeletions"];
     readonly browserExit?: HostSnapshot["browserExit"];
     readonly placements?: HostSnapshot["browserPlacements"];
+    readonly homes?: HostSnapshot["browserProfileHomes"];
     readonly engineSignIns?: HostSnapshot["engineSignInProfiles"];
     readonly unreadable?: boolean;
     /** Whether a complete inventory of the profiles was read before the failure. */
@@ -359,6 +400,7 @@ async function mount(
     engineSignInProfiles: input.engineSignIns,
     browserExit: input.browserExit,
     browserPlacements: input.placements ?? base.browserPlacements,
+    browserProfileHomes: input.homes ?? base.browserProfileHomes,
     machines: [
       {
         ...base.machines[0]!,

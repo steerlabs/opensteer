@@ -7,6 +7,7 @@ import {
   engineSignInSettingsRows,
   mutationIdempotencyKey,
   profileHomeChoice,
+  profileRoomRefusal,
   type BrowserProfileSettingsRow,
   type HostClient,
   type HostSnapshot,
@@ -103,6 +104,7 @@ function BrowserProfilesSettings({
   const rows = browserProfileSettingsRows(snapshot, hereId);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const homes = profileHomeChoice(snapshot, hereId);
+  const noRoom = profileRoomRefusal(snapshot);
   const deletions = browserProfileDeletionRows(snapshot);
   const view = useBrowserExit(hostClient);
   const exit = view ? exitOptions(view, snapshot.machines) : null;
@@ -140,7 +142,7 @@ function BrowserProfilesSettings({
   const busy = creation.running;
   const create = () => {
     const name = draft?.trim() ?? "";
-    if (busy || name === "") return;
+    if (busy || name === "" || noRoom !== null) return;
     void creation.run(name);
   };
   return (
@@ -281,11 +283,16 @@ function BrowserProfilesSettings({
                     }
                   : {})}
               />
+              {noRoom === null ? null : (
+                <AppText role="caption" tone="muted">
+                  {noRoom}
+                </AppText>
+              )}
               <View style={styles.actions}>
                 <SecondaryButton
                   label="Create profile"
                   busy={busy}
-                  disabled={draft.trim() === ""}
+                  disabled={draft.trim() === "" || noRoom !== null}
                   onPress={create}
                 />
                 <SecondaryButton label="Cancel" disabled={busy} onPress={() => setDraft(null)} />

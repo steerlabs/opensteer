@@ -83,6 +83,8 @@ export class HostedBrowser {
   readonly #listeners = new Set<() => void>();
   readonly #events = new Set<(e: HostedBrowserEvent) => void>();
   readonly #pending = new Map<string, Pending>();
+  /** Gives up each reload that waits for its browser to open. */
+  readonly #reloads = new Set<() => void>();
   #state = empty();
   #listed = false;
   readonly #moved = new Set<string>();
@@ -233,6 +235,7 @@ export class HostedBrowser {
   }
   cancel() {
     for (const pending of this.#pending.values()) pending.reject(unavailable());
+    for (const reload of this.#reloads) reload();
   }
   id(id: string) {
     return hostedTabId(this.placement.browserId, id);
@@ -602,10 +605,13 @@ export class HostedBrowser {
         const finish = (ok: boolean) => {
           unsubscribe();
           clearTimeout(timer);
+          this.#reloads.delete(giveUp);
           if (ok) resolve();
           else reject(unavailable());
         };
-        const timer = setTimeout(() => finish(false), 60_000);
+        const giveUp = () => finish(false);
+        this.#reloads.add(giveUp);
+        const timer = setTimeout(giveUp, 60_000);
         const unsubscribe = this.subscribe(() => {
           if (this.#listed && this.frame.visible) finish(this.send({ t: "reload", tabId: id }));
           else if (["signedOut", "closed"].includes(this.#state.phase)) finish(false);

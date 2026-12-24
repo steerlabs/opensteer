@@ -7,6 +7,7 @@ import {
   browserProfileDeletionRows,
   browserProfileSettingsRows,
   profileHomeChoice,
+  profileRoomRefusal,
 } from "./browser-profile-settings.js";
 
 describe("browser profile settings", () => {
@@ -238,6 +239,27 @@ describe("browser profile settings", () => {
           options: ["Mac mini"],
         });
       expect(choice(studio, cloud(0, [studio]))).toBeNull();
+      // Nothing to choose is one thing, no room anywhere another.
+      const one = "This Cloud Computer has room for one browser profile.";
+      expect(profileRoomRefusal(cloud(0, [studio]))).toBe(one);
+      expect(profileRoomRefusal(cloud(undefined, [studio]))).toBe(one);
+      expect(profileRoomRefusal(cloud(1, [studio]))).toBeNull();
+      expect(profileRoomRefusal(cloud(0, [studio, mini]))).toBeNull();
+      expect(profileRoomRefusal(cloud(0, []))).toBeNull();
+      expect(profileRoomRefusal(snapshot)).toBeNull();
+      expect(profileRoomRefusal({ browserProfileHomes: undefined })).toBeNull();
+      const others = [
+        { ...hosted, browserId: "two" },
+        { ...hosted, browserId: "three" },
+        { ...hosted, browserId: "four", missing: "erased" as const },
+      ];
+      const [placement] = cloud(0, [studio]).browserPlacements;
+      expect(
+        profileRoomRefusal({
+          browserProfileHomes: [studio],
+          browserPlacements: [{ ...placement!, hostedOthers: others }],
+        }),
+      ).toBe("This Cloud Computer has room for 3 browser profiles.");
 
       // One an agent asked for starts where the Host would put it, never on the reader's device.
       const asking = createId("thread");

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import {
   profileHomeChoice,
+  profileRoomRefusal,
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
@@ -86,6 +87,7 @@ export function BrowserProfilesSection() {
               {creating ? (
                 <NewProfileForm
                   homes={profileHomeChoice(snapshot, hereId)}
+                  noRoom={profileRoomRefusal(snapshot)}
                   onDone={() => setCreating(false)}
                 />
               ) : (
@@ -108,10 +110,13 @@ export function BrowserProfilesSection() {
 
 function NewProfileForm({
   homes,
+  noRoom,
   onDone,
 }: {
   /** Null when there is nothing to choose, and the Host keeps it where it can. */
   readonly homes: ProfileHomeChoice | null;
+  /** Why none can be made, while there is room nowhere. */
+  readonly noRoom: string | null;
   readonly onDone: () => void;
 }) {
   const { hostClient } = useShell();
@@ -128,7 +133,7 @@ function NewProfileForm({
   const create = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || pending) return;
+    if (!trimmed || pending || noRoom) return;
     setPending(true);
     setError(null);
     void act(
@@ -183,12 +188,17 @@ function NewProfileForm({
         </button>
         <button
           className="btn btn--small btn--primary"
-          disabled={pending || !name.trim()}
+          disabled={pending || !name.trim() || !!noRoom}
           type="submit"
         >
           {pending ? "Creating…" : "Create profile"}
         </button>
       </form>
+      {noRoom ? (
+        <p className="card__row-detail" role="status">
+          {noRoom}
+        </p>
+      ) : null}
       {error ? <InlineFailure>{error}</InlineFailure> : null}
     </>
   );

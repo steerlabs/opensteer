@@ -118,9 +118,33 @@ export interface ProfileHomeChoice {
   readonly options: readonly ProfileHomeOption[];
 }
 
+/** The Cloud Computers without room: each profile there is a browser of its own. */
+function fullComputers(placements: HostSnapshot["browserPlacements"] | undefined) {
+  return hostedPlaces(placements).filter(({ placement }) => !placement.hostedRoom);
+}
+
+/**
+ * Why nobody can make a profile now: the only devices that keep profiles are Cloud Computers without
+ * room. Null while there is a place for one, or while the Host says of none.
+ */
+export function profileRoomRefusal(
+  snapshot: Pick<HostSnapshot, "browserProfileHomes"> &
+    Partial<Pick<HostSnapshot, "browserPlacements">>,
+): string | null {
+  const homes = snapshot.browserProfileHomes ?? [];
+  const full = fullComputers(snapshot.browserPlacements);
+  if (!homes.length || homes.some((id) => !full.some((p) => p.placement.runnerId === id)))
+    return null;
+  const count = full.filter(({ missing }) => !missing).length;
+  return count > 1
+    ? `This Cloud Computer has room for ${count} browser profiles.`
+    : "This Cloud Computer has room for one browser profile.";
+}
+
 /**
  * The devices a new profile can be kept on, in the one device order, or null
- * when there is nothing to choose: one device, or a Host that does not say.
+ * when there is nothing to choose: one device, a Host that does not say, or
+ * no room anywhere, which `profileRoomRefusal` tells apart.
  * It starts on the device the reader is at, else the Deployment's main
  * computer, else the first. One an agent asked for starts where the Host
  * would put it instead: the computer that agent works on, else the main one.
@@ -132,10 +156,7 @@ export function profileHomeChoice(
   asking?: { readonly runnerId: string | null },
 ): ProfileHomeChoice | null {
   const eligible = snapshot.browserProfileHomes ?? [];
-  // A Cloud Computer keeps each profile as a browser of its own, while it has room for one more.
-  const full = hostedPlaces(snapshot.browserPlacements)
-    .filter(({ placement }) => !placement.hostedRoom)
-    .map(({ placement }) => placement.runnerId);
+  const full = fullComputers(snapshot.browserPlacements).map((p) => p.placement.runnerId);
   const homes = eligible.filter((runnerId) => !full.includes(runnerId));
   const hereMachine = snapshot.machines.find(({ id }) => id === hereId);
   const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;

@@ -2006,6 +2006,30 @@ it("does not keep others waiting for a browser that waits for the person", async
   expect((await next).tabId).toBe(second.id("two"));
 });
 
+it("gives up a hidden page's reload when its browser waits for the person", async () => {
+  const { workspace, browser, work, targetOf, mount, open } = twoClouds();
+  const second = workspace.forTab("hbt::x-work:one").hosted!;
+  open.mockRejectedValueOnce(new Error("offline"));
+  const lost = expect(browser.reload(browser.id("one"))).rejects.toThrow("unavailable");
+  expect(workspace.launching()).toBe(browser);
+  await mount(browser).show();
+  expect(browser.getSnapshot().phase).toBe("offline");
+  // Alone it keeps its turn, and trying again reloads the page.
+  expect(workspace.launching()).toBe(browser);
+  const next = workspace.forTarget(targetOf(work.profileId)).openTab(targetOf(work.profileId));
+  await lost;
+  expect(workspace.launching()).toBe(second);
+  second.cancel();
+  await expect(next).rejects.toThrow("unavailable");
+  // The person's Cancel ends one too.
+  browser.visibility(false, false);
+  const again = expect(browser.reload(browser.id("one"))).rejects.toThrow("unavailable");
+  expect(workspace.launching()).toBe(browser);
+  browser.cancel();
+  await again;
+  expect(workspace.launching()).toBeNull();
+});
+
 it("needs no turn for the browser on screen", async () => {
   const { workspace, browser, work, profileId, targetOf, mount } = twoClouds();
   const frame = mount(browser);
