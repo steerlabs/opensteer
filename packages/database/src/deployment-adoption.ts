@@ -431,6 +431,13 @@ async function adoptedDeployment(
   return deployment;
 }
 
+/**
+ * The newest migration the settling of a restored Home was read against. Before you raise it, ask of
+ * the new migration: can a row it adds make a Home start, send or repeat something by itself? If so,
+ * settle it in `settleRestoredWork` (or `settleRestoredPluginWork`) first.
+ */
+export const restoreReadThrough = "0262_one_plugin_system_contract";
+
 /** Under the offline authority lease, as at adoption. Finalizing each Run needs
  * its own transaction in lock order. The restored volumes stay unpublished until
  * this and the final access reset have both succeeded. Each step can repeat. */
