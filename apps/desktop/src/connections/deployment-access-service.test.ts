@@ -3376,6 +3376,7 @@ describe("the main computer", () => {
           fixture.emitPersonal({ ...status, canStart: true, state: "stopped", step: null });
       }),
       reach: vi.fn(async () => reach),
+      endSession: vi.fn(async (_deploymentId: string) => undefined),
       releaseLease: vi.fn(async () => undefined),
       turnOnReach: vi.fn(async () => {
         reach = "connect";
@@ -3866,6 +3867,9 @@ describe("the main computer", () => {
     mac.port.park.mockImplementation(async () => {
       order.push(`park (parked mark: ${mac.marks()?.parked ? "written" : "missing"})`);
     });
+    mac.port.endSession.mockImplementation(async (id) => {
+      order.push(id === mac.here ? "end this Mac's session in it" : "end another session");
+    });
     mac.fixture.signOut.mockImplementation(async () => {
       order.push("account sign-out");
       return {
@@ -3874,7 +3878,12 @@ describe("the main computer", () => {
       };
     });
     await mac.service.signOut();
-    expect(order).toEqual(["release-lease", "park (parked mark: written)", "account sign-out"]);
+    expect(order).toEqual([
+      "release-lease",
+      "park (parked mark: written)",
+      "end this Mac's session in it",
+      "account sign-out",
+    ]);
     expect(mac.marks()?.parked).toEqual(ada);
     mac.fixture.emitAccount({
       account: { available: true, detail: null, identity: null, status: "signed-out" },
@@ -3929,6 +3938,7 @@ describe("the main computer", () => {
     // Stopped once, kept for Ada, and her other devices told it is signed out.
     expect(mac.port.releaseLease).toHaveBeenCalledTimes(1);
     expect(mac.port.park).toHaveBeenCalledTimes(1);
+    expect(mac.port.endSession).toHaveBeenCalledExactlyOnceWith(mac.here);
     expect(mac.marks()?.parked).toEqual(ada);
     expect(mac.link).not.toHaveBeenCalled();
     // Nothing of Ada's reaches Bea: no row, no setup, no selection.
@@ -4402,6 +4412,7 @@ describe("the main computer", () => {
         personal: { ...personalStatus, deploymentId: here },
       });
       await mac.start();
+      expect(mac.port.endSession).toHaveBeenCalledExactlyOnceWith(here);
       expect(mac.fixture.signOut).toHaveBeenCalledTimes(1);
       expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
       expect(mac.marks()?.parked).toEqual(ada);
