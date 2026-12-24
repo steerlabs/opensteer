@@ -6,7 +6,7 @@ import type { CloudComputerTable } from "./tables.js";
 /**
  * A Cloud Computer an operator gave to somebody. Its billing ids are made here and are never sent
  * to Stripe: whether it is active is what its own row says, so no billing pass can end it. Only
- * `take-back`, a move away or its deletion does. Stripe's own ids have no second underscore.
+ * `take-back`, a move away or its deletion does. `stripe.ts` takes no such id from outside.
  */
 const prefix = /^(?:cs|cus|sub)_given_/u;
 export const isGiven = (id: string) => prefix.test(id);
