@@ -35,7 +35,12 @@ beforeEach(() => {
 afterEach(() => rmSync(work, { recursive: true, force: true }));
 
 /** The real maintain branch. Only its root check, its lock and Docker itself are stood in for. */
-function maintain(fails = "", byTimer = false, dockerEvents = "sleep 0.2; echo c1; exec sleep 30", kills = "") {
+function maintain(
+  fails = "",
+  byTimer = false,
+  dockerEvents = "sleep 0.2; echo c1; exec sleep 30",
+  kills = "",
+) {
   rmSync(join(work, "events"), { force: true });
   const command = readFileSync(join(source, "opensteer-home"), "utf8");
   const prelude = /^\[\[ \$EUID == 0 \]\][^\n]*\n[\s\S]*?\n {2}exit 1\nfi\n/mu;
@@ -195,9 +200,5 @@ it("rests after a pass by the timer until a container dies, without the Home's l
 });
 
 it("still rests when Docker cannot tell what dies", () => {
-  expect(maintain("", true, "exit 1").events).toEqual([
-    "lock -u 9",
-    "docker events",
-    "sleeps 15",
-  ]);
+  expect(maintain("", true, "exit 1").events).toEqual(["lock -u 9", "docker events", "sleeps 15"]);
 });
