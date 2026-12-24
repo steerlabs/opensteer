@@ -143,9 +143,7 @@ integration("the billing pass", () => {
         onFinding.mock.calls
           .map(([finding]) => finding)
           .filter(({ event }) => event === "account.cloud_computer.deletion_due"),
-      ).toEqual([
-        { event: "account.cloud_computer.deletion_due", computerId: due.id, minutes: 0 },
-      ]);
+      ).toEqual([{ event: "account.cloud_computer.deletion_due", computerId: due.id, minutes: 0 }]);
       expect(await row(returned.id)).toMatchObject({ state: "active", billingLapsedAt: null });
       expect(await row(gone.id)).toMatchObject({ billingSettledAt: expect.any(Date) });
     } finally {
@@ -265,5 +263,4 @@ integration("the billing pass", () => {
     });
     expect(await row(id)).toMatchObject({ billingStatus: "canceled" });
   });
-
 });
