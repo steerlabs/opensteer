@@ -129,12 +129,6 @@ export const AiAccountListOutputSchema = z.object({
     .optional(),
   accessCeiling: ThreadAccessModeSchema,
   limits: z.object({
-    maxDepth: z.number().int().nullable(),
-    remainingDepth: z.number().int().nonnegative().nullable(),
-    maxTasks: z.number().int().nullable(),
-    remainingTasks: z.number().int().nonnegative().nullable(),
-    maxAutonomousRuns: z.number().int(),
-    remainingAutonomousRuns: z.number().int().nonnegative().nullable(),
     maxWaitMs: z.number().int(),
     taskDeadlineAt: z.string().nullable(),
   }),

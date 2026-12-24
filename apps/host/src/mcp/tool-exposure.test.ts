@@ -287,12 +287,6 @@ describe("OpensteerMcpService deferred-proxy exposure", () => {
       accounts: [],
       accessCeiling: "full-access" as const,
       limits: {
-        maxDepth: null,
-        remainingDepth: null,
-        maxTasks: null,
-        remainingTasks: null,
-        maxAutonomousRuns: 10,
-        remainingAutonomousRuns: 10,
         maxWaitMs: 300_000,
         taskDeadlineAt: null,
       },

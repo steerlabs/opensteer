@@ -77,6 +77,7 @@ import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentSessionsMigrationName } from "./agent-sessions-migration.js";
 import { toolStepsMigrationName } from "./tool-steps-migration.js";
 import { runsWithoutACountMigrationName } from "./runs-without-a-count-migration.js";
+import { causalChainsWithoutBudgetsMigrationName } from "./causal-chains-without-budgets-migration.js";
 import { sidebarTaskMigrationName } from "./sidebar-task-migration.js";
 import { taskWorkMigrationName } from "./task-work-migration.js";
 import { agentHomeInstructionsMigrationName } from "./agent-home-instructions-migration.js";
@@ -4074,3 +4075,39 @@ it.each(["never", "ready", "previously ready", "history"])(
     expect(row.aiSetupDoneAt !== null).toBe(evidence !== "never");
   },
 );
+
+it("keeps every causal chain, its Runs and what its budget cancelled, and drops the budgets (0260)", async () => {
+  await startBefore(causalChainsWithoutBudgetsMigrationName);
+  const home = await seedPrivatePublisher(database);
+  // A chain with nothing left, and the message its budget cancelled.
+  await sql`update causal_chains set used_delegations = max_delegations,
+    used_autonomous_runs = max_autonomous_runs where id = ${home.causalChainId}`.execute(database);
+  await sql`insert into thread_inputs(message_id,thread_id,actor_principal_id,authority_source,causal_chain_id,idempotency_key,policy,queue_rank,request_fingerprint,requested_by,state,cancel_reason)
+    values(${home.messageId},${home.threadId},${home.principalId},'{}',${home.causalChainId},'over-budget','queue',1,'fixture',${home.userId},'cancelled','causal-run-budget-exhausted')`.execute(
+    database,
+  );
+  const chains = async () =>
+    (await sql<Record<string, unknown>>`select * from causal_chains`.execute(database)).rows;
+  const [before, ...others] = await chains();
+  expect(others).toEqual([]);
+  const { maxDelegations, maxAutonomousRuns, usedDelegations, usedAutonomousRuns, ...kept } =
+    before!;
+  expect([maxDelegations, maxAutonomousRuns, usedDelegations, usedAutonomousRuns]).toEqual([
+    10, 10, 10, 10,
+  ]);
+  expect(kept).toMatchObject({ id: home.causalChainId, rootMessageId: home.messageId });
+
+  await migrateToLatest(database);
+
+  expect(await chains()).toEqual([kept]);
+  expect(
+    await database.selectFrom("runs").select(["id", "causalChainId", "status"]).execute(),
+  ).toEqual([{ id: home.runId, causalChainId: home.causalChainId, status: "running" }]);
+  expect(
+    await database.selectFrom("threadInputs").select(["state", "cancelReason"]).execute(),
+  ).toEqual([{ state: "cancelled", cancelReason: "causal-run-budget-exhausted" }]);
+  // The release before this one refuses the database before writing, as after any migration.
+  await expect(
+    migrateToLatest(database, migrationsBefore(causalChainsWithoutBudgetsMigrationName)),
+  ).rejects.toBeInstanceOf(MigrationLineageError);
+});

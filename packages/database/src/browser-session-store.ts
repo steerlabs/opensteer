@@ -1174,7 +1174,7 @@ export async function resolvePlaceActors(
       union all
       select l.run_id, d.parent_thread_id, d.parent_assignment_id, l.generation, l.depth + 1, l.path || d.id::text
       from lineage l join delegations d on d.id = l.assignment_id
-      where l.depth < 64 and not d.id::text = any(l.path)
+      where not d.id::text = any(l.path)
     )
     select distinct on (l.run_id) l.run_id, l.thread_id, t.created_by as owner_id, l.generation,
       array(select l2.thread_id from lineage l2 where l2.run_id = l.run_id order by l2.depth) as lineage_thread_ids

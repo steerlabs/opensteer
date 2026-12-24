@@ -484,167 +484,138 @@ describeStore("PostgreSQL store", (it) => {
       await Promise.allSettled([peer, claiming]);
     }
   });
-  it.for(["nested-delegation", "cancel-request"] as const)(
-    "orders Assignment projection fences (%s)",
-    async (scenario, { storeFixture }) => {
-      const { startRunFixture, store, database, bindAgentControlRun, createTaskForOwner } =
-        storeFixture;
-      const fixture = await startRunFixture("assignment-projection-prefix");
-      const delegated = await store.delegateThread({
-        accessMode: "auto",
-        createdBy: fixture.userId,
-        environmentId: fixture.environmentId,
-        harnessInstanceId: fixture.harnessInstance.id,
-        idempotencyKey: "projection-child",
-        modelSelection: testModelSelection,
-        origin: {
-          kind: "run",
-          parentRunId: fixture.run.id,
-          parentThreadId: fixture.thread.id,
+  it("orders Assignment projection fences when a cancelled Assignment holds a Request", async ({
+    storeFixture,
+  }) => {
+    const { startRunFixture, store, database, bindAgentControlRun, createTaskForOwner } =
+      storeFixture;
+    const fixture = await startRunFixture("assignment-projection-prefix");
+    const delegated = await store.delegateThread({
+      accessMode: "auto",
+      createdBy: fixture.userId,
+      environmentId: fixture.environmentId,
+      harnessInstanceId: fixture.harnessInstance.id,
+      idempotencyKey: "projection-child",
+      modelSelection: testModelSelection,
+      origin: {
+        kind: "run",
+        parentRunId: fixture.run.id,
+        parentThreadId: fixture.thread.id,
+      },
+      task: [
+        {
+          text: "Child",
+          type: "text",
         },
-        task: [
-          {
-            text: "Child",
-            type: "text",
-          },
-        ],
-        title: "Child",
-      });
-      const command = await database
-        .selectFrom("commands")
-        .select("id")
-        .where("runId", "=", delegated.run.id)
-        .where("type", "=", "run.execute")
-        .executeTakeFirstOrThrow();
-      await store.claimCommand(command.id, "projection-child");
-      const binding = await bindAgentControlRun(
-        fixture,
-        delegated.run.id,
-        "projection-child",
-        delegated.thread.id,
-      );
-      await store.commitRunnerEvent({
+      ],
+      title: "Child",
+    });
+    const command = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", delegated.run.id)
+      .where("type", "=", "run.execute")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(command.id, "projection-child");
+    const binding = await bindAgentControlRun(
+      fixture,
+      delegated.run.id,
+      "projection-child",
+      delegated.thread.id,
+    );
+    await store.commitRunnerEvent({
+      environmentId: fixture.environmentId,
+      runnerBootId: binding.runnerBootId,
+      runnerId: fixture.runnerId,
+      event: pendingEvent({
+        bindingGeneration: binding.bindingGeneration,
+        data: {
+          status: "running",
+        },
         environmentId: fixture.environmentId,
-        runnerBootId: binding.runnerBootId,
-        runnerId: fixture.runnerId,
-        event: pendingEvent({
-          bindingGeneration: binding.bindingGeneration,
-          data: {
-            status: "running",
-          },
-          environmentId: fixture.environmentId,
-          ordinal: 0,
-          runId: delegated.run.id,
-          threadId: delegated.thread.id,
-          type: "run.started",
-        }),
-      });
-      const target = await createTaskForOwner(fixture.userId, "projection-request-target");
-      const opened =
-        scenario !== "nested-delegation"
-          ? await store.requests.create({
-              callId: "projection-request",
-              kind: "browser.access",
-              mode: "durable",
-              originatingRunId: delegated.run.id,
-              originatingThreadId: delegated.thread.id,
-              payload: {
-                kind: "browser.access",
-                reason: "Choose browser",
-                suggestion: {
-                  kind: "user_choice",
-                },
-              },
-              presentation: {
-                kind: "external",
-                subject: {
-                  id: target.id,
-                  kind: "workspace",
-                },
-                title: "Choose browser",
-              },
-              requestedBy: fixture.userId,
-              requiredActor: "requester",
-            })
-          : null;
-      const resource = scenario === "nested-delegation" ? "causal_chains" : "requests";
-      const run = await database
-        .selectFrom("runs")
-        .select("causalChainId")
-        .where("id", "=", delegated.run.id)
+        ordinal: 0,
+        runId: delegated.run.id,
+        threadId: delegated.thread.id,
+        type: "run.started",
+      }),
+    });
+    const target = await createTaskForOwner(fixture.userId, "projection-request-target");
+    const opened = await store.requests.create({
+      callId: "projection-request",
+      kind: "browser.access",
+      mode: "durable",
+      originatingRunId: delegated.run.id,
+      originatingThreadId: delegated.thread.id,
+      payload: {
+        kind: "browser.access",
+        reason: "Choose browser",
+        suggestion: {
+          kind: "user_choice",
+        },
+      },
+      presentation: {
+        kind: "external",
+        subject: {
+          id: target.id,
+          kind: "workspace",
+        },
+        title: "Choose browser",
+      },
+      requestedBy: fixture.userId,
+      requiredActor: "requester",
+    });
+    const barrier = pauseAfterLock(database, (node) => node.includes("requests"));
+    const peer = barrier.database.transaction().execute(async (transaction) => {
+      await transaction
+        .selectFrom("clientSyncState")
+        .select("deploymentId")
+        .forNoKeyUpdate()
         .executeTakeFirstOrThrow();
-      const barrier = pauseAfterLock(database, (node) => node.includes(resource));
-      const peer = barrier.database.transaction().execute(async (transaction) => {
-        await transaction
-          .selectFrom("clientSyncState")
-          .select("deploymentId")
-          .forNoKeyUpdate()
-          .executeTakeFirstOrThrow();
-        await sql`select id from ${sql.table(resource)} where id=${scenario === "nested-delegation" ? run.causalChainId : opened!.request.id} for no key update`.execute(
-          transaction,
-        );
-        await transaction
-          .selectFrom("delegations")
-          .select("id")
-          .where("id", "=", delegated.assignment.id)
-          .forNoKeyUpdate()
-          .execute();
+      await transaction
+        .selectFrom("requests")
+        .select("id")
+        .where("id", "=", opened.request.id)
+        .forNoKeyUpdate()
+        .execute();
+      await transaction
+        .selectFrom("delegations")
+        .select("id")
+        .where("id", "=", delegated.assignment.id)
+        .forNoKeyUpdate()
+        .execute();
+    });
+    void peer.catch(() => undefined);
+    let mutation: Promise<unknown> | undefined;
+    try {
+      await barrier.reached;
+      mutation = store.cancelAssignment({
+        assignmentId: delegated.assignment.id,
+        actorRunId: fixture.run.id,
+        requestedBy: fixture.userId,
+        idempotencyKey: "projection-cancel",
       });
-      void peer.catch(() => undefined);
-      let mutation: Promise<unknown> | undefined;
-      try {
-        await barrier.reached;
-        mutation =
-          scenario === "nested-delegation"
-            ? store.delegateThread({
-                accessMode: "auto",
-                createdBy: fixture.userId,
-                environmentId: fixture.environmentId,
-                harnessInstanceId: fixture.harnessInstance.id,
-                idempotencyKey: "projection-grandchild",
-                modelSelection: testModelSelection,
-                origin: {
-                  kind: "run",
-                  parentRunId: delegated.run.id,
-                  parentThreadId: delegated.thread.id,
-                },
-                task: [
-                  {
-                    text: "Grandchild",
-                    type: "text",
-                  },
-                ],
-                title: "Grandchild",
-              })
-            : store.cancelAssignment({
-                assignmentId: delegated.assignment.id,
-                actorRunId: fixture.run.id,
-                requestedBy: fixture.userId,
-                idempotencyKey: "projection-cancel",
-              });
-        void mutation.catch(() => undefined);
-        await expect
-          .poll(async () =>
-            (
-              await sql<{
-                query: string;
-              }>`
-          select query from pg_stat_activity where datname=current_database()
-          and application_name='opensteer-integration-test' and wait_event_type='Lock'
-        `.execute(database)
-            ).rows.some(({ query }) => query.includes("client_sync_state")),
-          )
-          .toBe(true);
-        barrier.release();
-        const results = await Promise.allSettled([peer, mutation]);
-        expect(barrier.conflicts).toEqual([]);
-        expect(results.filter(({ status }) => status === "rejected")).toEqual([]);
-      } finally {
-        barrier.release();
-        await Promise.allSettled([peer, mutation]);
-      }
-    },
-  );
+      void mutation.catch(() => undefined);
+      await expect
+        .poll(async () =>
+          (
+            await sql<{
+              query: string;
+            }>`
+        select query from pg_stat_activity where datname=current_database()
+        and application_name='opensteer-integration-test' and wait_event_type='Lock'
+      `.execute(database)
+          ).rows.some(({ query }) => query.includes("client_sync_state")),
+        )
+        .toBe(true);
+      barrier.release();
+      const results = await Promise.allSettled([peer, mutation]);
+      expect(barrier.conflicts).toEqual([]);
+      expect(results.filter(({ status }) => status === "rejected")).toEqual([]);
+    } finally {
+      barrier.release();
+      await Promise.allSettled([peer, mutation]);
+    }
+  });
   it("orders injected-message command fencing before its input receipt", async ({
     storeFixture,
   }) => {

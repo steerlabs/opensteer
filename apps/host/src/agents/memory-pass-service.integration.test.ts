@@ -2149,12 +2149,8 @@ describeStore("managed memory passes", (it) => {
       .insertInto("causalChains")
       .values({
         id: chainId,
-        maxDelegations: 10,
-        maxAutonomousRuns: 10,
         rootMessageId: null,
         rootOccurrenceId: ownOccurrence.id,
-        usedDelegations: 0,
-        usedAutonomousRuns: 0,
       })
       .execute();
     await f.database

@@ -1,5 +1,5 @@
 import { closeAgentWork, refuseUnsentAgentOperation } from "./agent-work-store.js";
-import { delegationAbove, delegationDepth } from "./thread-lineage.js";
+import { delegationAbove } from "./thread-lineage.js";
 import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { recordThreadVisit } from "./thread-visits.js";
@@ -1556,10 +1556,6 @@ export class OpensteerStore {
   /** What is above a Thread in delegation: its Threads, nearest first, and Runs (`delegationAbove`). */
   async delegationAbove(threadId: ThreadId) {
     return delegationAbove(this.#database, threadId);
-  }
-  /** How many Threads are above a Thread in delegation, as delegation depth counts them. */
-  async delegationDepth(threadId: ThreadId): Promise<number> {
-    return delegationDepth(this.#database, threadId);
   }
   /** The task a Run works on, if any: who assigned it and whether it is still open. */
   async runAssignment(runId: RunId): Promise<{

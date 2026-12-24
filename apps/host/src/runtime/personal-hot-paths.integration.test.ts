@@ -141,8 +141,9 @@ it.skipIf(Boolean(reportPath))("marks a task Done within its query budget", asyn
     );
     expect(result.thread.doneAt).not.toBeNull();
     // One work derivation, one queue publish (reusing the active-runs read), and one final
-    // summary read publish the task's state at commit (39 -> 38).
-    expect(statements).toHaveLength(38);
+    // summary read publish the task's state at commit. No causal chain is locked: a chain
+    // holds no budget to protect (38 -> 37).
+    expect(statements).toHaveLength(37);
   } finally {
     trace.mockRestore();
     await host?.close();

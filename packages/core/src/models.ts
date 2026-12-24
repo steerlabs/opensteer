@@ -955,9 +955,11 @@ export function moveQueueItem<Item>(
   return rest;
 }
 
-export const causalChainMaxAutonomousRuns = 64;
-export const causalChainMaxDelegations = 32;
-export const agentDelegationMaxDepth = 4;
+/**
+ * How many Threads may be above a task. Not a policy on delegation: the recursive queries that walk
+ * a task's parent links stop here, and would give wrong answers about a task nested deeper.
+ */
+export const taskLineageMaxDepth = 64;
 export const threadInputMaxPendingEntries = 100;
 export const threadInputMaxPendingSerializedBytes = 4 * 1_024 * 1_024;
 export const threadReportMaxPendingEntries = 1_000;

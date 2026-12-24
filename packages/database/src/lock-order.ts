@@ -193,7 +193,7 @@ export const databaseLockOrder = [
   "task_groups",
   "triggers",
   "trigger_watch_activations",
-  // Provider history and causal budgets precede Request and Assignment settlement.
+  // Provider history precedes Request and Assignment settlement.
   "provider_sessions",
   "harness_catalogs",
   "causal_chains",
