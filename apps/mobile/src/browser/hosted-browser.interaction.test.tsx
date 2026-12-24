@@ -35,10 +35,10 @@ vi.mock("react-native", () => ({
   Image: "img",
   StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
 }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "div" }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({}) }));
 vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => native.foreground }));
 vi.mock("../ui/primitives.js", () => ({ AppText: "span" }));
-vi.mock("../theme.js", () => ({ color: {} }));
+vi.mock("../theme.js", () => ({ color: {}, space: {} }));
 vi.mock("./floating-page.js", () => ({ usePageChrome: () => null }));
 vi.mock("./browser-page.js", () => ({
   BrowserPage: ({ nativeContent }: { nativeContent: React.ReactNode }) => nativeContent,
