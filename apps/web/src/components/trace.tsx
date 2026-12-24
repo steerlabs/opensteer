@@ -1,3 +1,4 @@
+import { onEachSecond } from "../second-clock.js";
 import {
   Suspense,
   createContext,
@@ -807,24 +808,6 @@ function DisclosedSection({
 
 /* ---- Time ---- */
 
-const everySecond = new Set<() => void>();
-let secondTimer: number | null = null;
-
-/** Calls `listener` once a second until the returned function is called. */
-function onEachSecond(listener: () => void): () => void {
-  everySecond.add(listener);
-  secondTimer ??= window.setInterval(() => {
-    for (const each of everySecond) each();
-  }, 1_000);
-  return () => {
-    everySecond.delete(listener);
-    if (everySecond.size === 0 && secondTimer !== null) {
-      window.clearInterval(secondTimer);
-      secondTimer = null;
-    }
-  };
-}
-
 function elapsedText(start: number, end: number | null): string {
   const elapsed = Math.max(0, (end ?? Date.now()) - start);
   // A clock that has only just started reads "0s", not "<1s".
@@ -860,7 +843,6 @@ export function Elapsed({
         const text = elapsedText(start, null);
         if (shown && shown.nodeValue !== text) shown.nodeValue = text;
       };
-      write();
       return onEachSecond(write);
     },
     [end, live, start],
