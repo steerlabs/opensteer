@@ -157,18 +157,6 @@ case "${1:-}" in
     fi
     publish_machine_status "$snapshot"
     ;;
-  scheduled-maintain)
-    # The maintenance unit: a pass, then a wait until the next one is due, and again as the release
-    # that is current by then. A pass or wait that fails ends it, and its timer starts it again 15
-    # seconds later.
-    [[ $# == 1 ]] || fail "Usage: opensteer-home scheduled-maintain"
-    exec 8< <(pod_events)
-    events=$!
-    "$home_dir/current/opensteer-home" maintain 8<&-
-    await_maintenance
-    kill "$events" 2>/dev/null || true
-    exec "$home_dir/current/opensteer-home" scheduled-maintain 8<&-
-    ;;
   stop)
     lock_release
     compose down
