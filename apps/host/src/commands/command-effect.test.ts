@@ -38,6 +38,7 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "trigger.create": "The automation was created. Its status is the automation's lifecycle.",
   "trigger.update": "The automation was updated. Its status is the automation's lifecycle.",
   "trigger.status.set": "The automation status was changed to the requested value.",
+  "trigger.reschedule": "The next firing was saved. The automation keeps its current status.",
   "trigger.run": "The occurrence was accepted. It has its own execution outcome.",
 };
 

@@ -1600,6 +1600,12 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
+    nextFireAt: IsoDateTimeSchema,
+    triggerId: TriggerIdSchema,
+    type: z.literal("trigger.reschedule"),
+  }),
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
     payload: z.unknown().optional(),
     triggerId: TriggerIdSchema,
     type: z.literal("trigger.run"),
@@ -1985,6 +1991,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("trigger.update"),
   }),
   z.object({ trigger: TriggerViewSchema, type: z.literal("trigger.status.set") }),
+  z.object({ trigger: TriggerViewSchema, type: z.literal("trigger.reschedule") }),
   z.object({ occurrence: TriggerOccurrenceViewSchema, type: z.literal("trigger.run") }),
   z.object({
     canceledOccurrenceIds: z.array(z.string().min(1)).max(100),
@@ -2823,6 +2830,7 @@ export const hostFeatureCapabilities: Readonly<
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
   "command settings.aiSetup.finish": "ai-setup-v1",
   "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",
+  "command trigger.reschedule": "automation-reschedule-v1",
   // These shipped together.
   "command thread.start": "message-execution-v1",
   "command thread.fork": "message-execution-v1",

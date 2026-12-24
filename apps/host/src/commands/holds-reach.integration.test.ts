@@ -567,6 +567,7 @@ describeStore("command reach (G2)", (test) => {
       "trigger.create",
       "trigger.update",
       "trigger.status.set",
+      "trigger.reschedule",
       "trigger.run",
       "trigger.cancel",
       "trigger.secrets.set",
