@@ -821,6 +821,8 @@ describe("a message from a chat reaches your own agents only as its bridge", () 
       expect(await f.settled(sent)).toMatchObject({ status: "adopted" });
       expect(await inputs()).toHaveLength(2);
       // A first message, paused on its way to making a task: given back, then makes one.
+      // One service at a time, as in a Home: each takes any message waiting.
+      await f.service.close();
       const other = await host(storeFixture, {}, "pause-race-create");
       try {
         let otherPaused = false;
@@ -978,7 +980,6 @@ describe("a message from a chat reaches your own agents only as its bridge", () 
         .where("externalUserId", "=", f.owner)
         .execute();
     const stopping = await host(storeFixture, {}, "unlink-stop");
-    const creating = await host(storeFixture, {}, "unlink-create");
     try {
       // Unlink after Stop discovers its scope, before the transaction that would stop it.
       expect(await stopping.send({ eventId: "u1", text: "Start" })).toMatchObject({
@@ -1017,16 +1018,22 @@ describe("a message from a chat reaches your own agents only as its bridge", () 
           .execute(),
       ).toEqual([]);
       expect(await stopping.lines()).toEqual([]);
-      // A first message whose sender is unlinked before it acts makes no task.
-      creating.raceNext(unlinked(creating));
-      expect(await creating.send({ eventId: "u3", text: "Start" })).toMatchObject({
-        status: "ignored",
-      });
-      expect(await creating.tasks()).toEqual([]);
-      expect(await creating.lines()).toEqual([]);
+      // A first message whose sender is unlinked before it acts makes no task. One service at a
+      // time, as in a Home: each takes any message waiting, and only this one's sender is unlinked.
+      await stopping.service.close();
+      const creating = await host(storeFixture, {}, "unlink-create");
+      try {
+        creating.raceNext(unlinked(creating));
+        expect(await creating.send({ eventId: "u3", text: "Start" })).toMatchObject({
+          status: "ignored",
+        });
+        expect(await creating.tasks()).toEqual([]);
+        expect(await creating.lines()).toEqual([]);
+      } finally {
+        await creating.service.close();
+      }
     } finally {
       await stopping.service.close();
-      await creating.service.close();
       await storeFixture.close();
     }
   });
