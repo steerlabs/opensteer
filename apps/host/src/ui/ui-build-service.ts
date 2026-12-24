@@ -113,6 +113,8 @@ const unique = (ids: readonly (string | null)[]) =>
 export class UiBuildService {
   readonly #database: Kysely<DatabaseSchema>;
   readonly #directory: string;
+  /** Files still downloading, beside the folder an archive carries: that one has finished files only. */
+  readonly #arriving: string;
   readonly #files: Pick<AgentHomeFiles, "list" | "download">;
   readonly #mutations = new MutationQueue();
   /** Partial files a publication is still staging, which collection leaves alone. */
@@ -155,6 +157,7 @@ export class UiBuildService {
     this.#database = options.database;
     this.#rebuild = options.rebuild;
     this.#directory = join(options.dataDirectory, "ui-builds");
+    this.#arriving = join(options.dataDirectory, "ui-builds-arriving");
     this.#files = options.files;
     this.#pages = options.pages;
     this.#ownerTools = options.ownerTools;
@@ -766,7 +769,14 @@ export class UiBuildService {
   }
 
   cleanup() {
-    return this.#mutations.run(() => this.#cleanBlobs());
+    return this.#mutations.run(async () => {
+      await this.#cleanBlobs();
+      // What a Host was still downloading when it stopped.
+      for (const name of await readdir(this.#arriving).catch(() => [])) {
+        const partial = join(this.#arriving, name);
+        if (!this.#staging.has(partial)) await rm(partial, { force: true });
+      }
+    });
   }
 
   /** The Home's settings moved (a Disconnect may have put the stock interface back): read again. */
@@ -909,7 +919,8 @@ export class UiBuildService {
       throw invalid("Interface build exceeds the 256 MiB total limit");
     const signal = within(stagingTimeoutMs(sizeBytes));
 
-    await mkdir(this.#directory, { recursive: true, mode: 0o700 });
+    for (const directory of [this.#directory, this.#arriving])
+      await mkdir(directory, { recursive: true, mode: 0o700 });
     const manifest: UiBuildFile[] = [];
     let stampFile: string | undefined;
     // Pipeline a few transfers through the Runner, waiting for them before pruning any blobs.
@@ -1155,7 +1166,7 @@ export class UiBuildService {
     signal: AbortSignal,
     root?: "interface-update",
   ): Promise<{ file: UiBuildFile; partial: string }> {
-    const partial = join(this.#directory, `.partial-${randomUUID()}`);
+    const partial = join(this.#arriving, randomUUID());
     this.#staging.add(partial);
     into.created.push(partial);
     into.staged.set(partial, "");
@@ -1285,9 +1296,8 @@ export class UiBuildService {
       for (const name of names) {
         if (
           retiredFiles.has(name) ||
-          (!referenced.has(name) &&
-            !this.#staging.has(join(this.#directory, name)) &&
-            /^(?:[a-f0-9]{64}|\.partial-[a-f0-9-]{36})$/u.test(name))
+          // Earlier releases downloaded into this folder too, under `.partial-` names.
+          (!referenced.has(name) && /^(?:[a-f0-9]{64}|\.partial-[a-f0-9-]{36})$/u.test(name))
         )
           await rm(join(this.#directory, name), { force: true });
       }
