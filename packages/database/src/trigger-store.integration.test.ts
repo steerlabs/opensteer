@@ -1,3 +1,4 @@
+import { scheduleRanLateAfterMs } from "./trigger-store.js";
 import { personTaskReader } from "./task-reader.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
@@ -2488,6 +2489,7 @@ integration.sequential("Trigger failure auto-pause", () => {
 
     // 2. Schedule overrun while running enqueues ONE waiting firing, collapses further ticks,
     // blocks the waiting firing until the running one ends, and emits one 'overran-schedule' notice (T10 / AA8)
+    // once the running one has gone on for long: a run a few seconds late is no news.
     const sched = await createScheduleTrigger(fixture, "overrun-sched");
     const firstTick = await triggers.enqueueManual({
       actorThreadId: null,
@@ -2512,26 +2514,34 @@ integration.sequential("Trigger failure auto-pause", () => {
     const waitingOccurrence = waiting[0]!;
     // Waiting firing cannot be claimed while firstTick is still running (AA2 / AA8).
     expect(await store.claimCommand(waitingOccurrence.commandId, "overrun-dispatcher")).toBeNull();
-    const overrunNotices1 = await database
-      .selectFrom("automationFailureNotices")
-      .select(["reason"])
-      .where("triggerId", "=", sched.trigger.id)
-      .execute();
-    expect(overrunNotices1).toEqual([{ reason: "overran-schedule" }]);
-    // Second due time while still running collapses into the single waiting firing without a duplicate notice.
+    const overrunNotices = () =>
+      database
+        .selectFrom("automationFailureNotices")
+        .select(["reason"])
+        .where("triggerId", "=", sched.trigger.id)
+        .execute();
+    expect(await overrunNotices()).toEqual([]);
+    const dueAgain = async () => {
+      await database
+        .updateTable("triggers")
+        .set({ nextFireAt: new Date(Date.now() - 30_000) })
+        .where("id", "=", sched.trigger.id)
+        .execute();
+      const { occurrences } = await triggers.claimDueSchedules(new Date());
+      // It collapses into the single waiting firing.
+      expect(occurrences.filter((o) => o.triggerId === sched.trigger.id)).toEqual([]);
+    };
+    await dueAgain();
+    expect(await overrunNotices()).toEqual([]);
     await database
-      .updateTable("triggers")
-      .set({ nextFireAt: new Date(Date.now() - 30_000) })
-      .where("id", "=", sched.trigger.id)
+      .updateTable("triggerOccurrences")
+      .set({ startedAt: new Date(Date.now() - scheduleRanLateAfterMs - 1_000) })
+      .where("id", "=", firstTick.id)
       .execute();
-    const overrun2 = await triggers.claimDueSchedules(new Date());
-    expect(overrun2.occurrences.filter((o) => o.triggerId === sched.trigger.id)).toEqual([]);
-    const overrunNotices2 = await database
-      .selectFrom("automationFailureNotices")
-      .select(["reason"])
-      .where("triggerId", "=", sched.trigger.id)
-      .execute();
-    expect(overrunNotices2).toHaveLength(1);
+    await dueAgain();
+    expect(await overrunNotices()).toEqual([{ reason: "overran-schedule" }]);
+    await dueAgain();
+    expect(await overrunNotices()).toHaveLength(1);
     await triggers.completeExecution({
       executionGeneration: firstStarted.executionGeneration,
       output: {

@@ -212,7 +212,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
   await sql`drop schema public cascade; create schema public`.execute(db);
   await migrateToLatest(db, beforePluginCutover);
   expect(await catalog()).toEqual(upgraded);
-});
+}, 60_000); // 18 s on GitHub's machines when all is well
 /** Each table's row count and a digest of its rows, and the migration ledger. */
 async function everyTable() {
   const tables = (

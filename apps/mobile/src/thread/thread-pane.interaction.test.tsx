@@ -3926,10 +3926,10 @@ describe("a conversation's own title in its bar", () => {
       [...chat.container.querySelectorAll("button")].filter(
         (candidate) => candidate.textContent === name,
       );
-    expect(named("Find in conversation…")).toHaveLength(1);
+    expect(named("Find…")).toHaveLength(1);
     expect(named("Copy thread link")).toHaveLength(1);
 
-    await press(chat.container, "Find in conversation…");
+    await press(chat.container, "Find…");
     expect(harness.navigate).toHaveBeenCalledWith("ThreadFind", {
       deploymentId,
       threadId: conversationId,
@@ -3943,7 +3943,7 @@ describe("a conversation's own title in its bar", () => {
       workId,
       { withPage: { page: null, showTab: null } },
     );
-    expect(hasButton(beside.container, "Find in conversation…")).toBe(false);
+    expect(hasButton(beside.container, "Find…")).toBe(false);
     expect(hasButton(beside.container, "Copy thread link")).toBe(false);
   });
 

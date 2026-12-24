@@ -1,3 +1,4 @@
+import { observePageVisibility, pageVisible } from "../../page-visibility.js";
 import { useEffect, useState } from "react";
 import type { AccountSignInProvider, AuthSessionSummary } from "@opensteer/core";
 import { unwrapRpcResult, type HostClient, type RemoteAccessView } from "@opensteer/client/host";
@@ -51,29 +52,36 @@ export function useNewPhoneSignIn(
     let cancelled = false;
     let baseline: ReadonlySet<string> | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let reading = false;
     const read = async () => {
-      if (cancelled) return;
-      if (document.visibilityState === "visible") {
-        try {
-          const { sessions } = unwrapRpcResult(await hostClient.rpc["sessions.list"]({}));
-          if (cancelled) return;
-          if (baseline === null) {
-            baseline = new Set(sessions.map(({ id }) => id));
-          } else {
-            const fresh = newestNewPhoneSession(sessions, baseline);
-            if (fresh) {
-              setFound(fresh);
-              return;
-            }
+      if (cancelled || reading || !pageVisible()) return;
+      reading = true;
+      try {
+        const { sessions } = unwrapRpcResult(await hostClient.rpc["sessions.list"]({}));
+        if (cancelled) return;
+        if (baseline === null) {
+          baseline = new Set(sessions.map(({ id }) => id));
+        } else {
+          const fresh = newestNewPhoneSession(sessions, baseline);
+          if (fresh) {
+            setFound(fresh);
+            return;
           }
-        } catch {
-          // A missed read is retried on the next tick; the code stays usable.
         }
+      } catch {
+        // A missed read is retried on the next tick; the code stays usable.
       }
-      if (!cancelled) timer = setTimeout(() => void read(), phoneSignInCheckMilliseconds);
+      reading = false;
+      if (!cancelled && pageVisible())
+        timer = setTimeout(() => void read(), phoneSignInCheckMilliseconds);
     };
+    const stop = observePageVisibility(() => {
+      if (timer) clearTimeout(timer);
+      void read();
+    });
     void read();
     return () => {
+      stop();
       cancelled = true;
       if (timer) clearTimeout(timer);
     };

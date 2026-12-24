@@ -60,6 +60,58 @@ export async function recordAutomationFailure(
   });
 }
 
+/** The mark a Trigger carries for as long as the trouble one of these notices tells of lasts. */
+const troubleMarks = {
+  "overran-schedule": "overrunNotifiedAt",
+  "started-failing": "failingSince",
+  "watch-crash-loop": "watchCrashNotifiedAt",
+  "watch-halted": "watchCrashNotifiedAt",
+} as const satisfies Partial<Record<AutomationFailureReason, keyof DatabaseSchema["triggers"]>>;
+
+/**
+ * Whether a notice that waited behind a busy task still tells it something. One about an automation
+ * that has worked again since only makes the agent tell the person that nothing is wrong; if the
+ * trouble came back, a later notice of the same kind tells of it. A wake that failed has no
+ * Occurrence and leaves no mark on its automation, so its notice always stands.
+ */
+export async function automationNoticeIsNews(
+  transaction: Transaction<DatabaseSchema>,
+  noticeId: string,
+): Promise<boolean> {
+  const notice = await transaction
+    .selectFrom("automationFailureNotices as notice")
+    .innerJoin("triggers", "triggers.id", "notice.triggerId")
+    .select((eb) => [
+      "notice.occurrenceId",
+      "notice.reason",
+      "triggers.failingSince",
+      "triggers.overrunNotifiedAt",
+      "triggers.watchCrashNotifiedAt",
+      eb
+        .exists(
+          eb
+            .selectFrom("automationFailureNotices as later")
+            .select("later.id")
+            .whereRef("later.triggerId", "=", "notice.triggerId")
+            .whereRef("later.reason", "=", "notice.reason")
+            .whereRef("later.createdAt", ">", "notice.createdAt")
+            .where((where) =>
+              where.or([
+                where("later.occurrenceId", "is not", null),
+                where("later.reason", "!=", "started-failing"),
+              ]),
+            ),
+        )
+        .as("toldAgain"),
+    ])
+    .where("notice.id", "=", noticeId)
+    .executeTakeFirst();
+  if (!notice || (notice.reason === "started-failing" && notice.occurrenceId === null)) return true;
+  const mark = troubleMarks[notice.reason as keyof typeof troubleMarks] as
+    (typeof troubleMarks)[keyof typeof troubleMarks] | undefined;
+  return !mark || (notice[mark] !== null && !notice.toldAgain);
+}
+
 /**
  * Whether this Occurrence was its Trigger's only scheduled run: a one-shot
  * schedule fires once, so when that run fails nothing will ever run again.

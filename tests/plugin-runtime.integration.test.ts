@@ -333,4 +333,5 @@ test.skipIf(process.platform === "win32")(
     });
     await deadline(unavailable.close(), "Host without workerd did not stop");
   },
+  60_000, // 15 s on GitHub's machines when all is well
 );

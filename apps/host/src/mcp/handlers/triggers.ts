@@ -9,13 +9,7 @@ import {
   type TriggerId,
   type UserId,
 } from "@opensteer/core";
-import {
-  commandAdmission,
-  commandNotFoundMessage,
-  type CommandIdentity,
-  type CommandRequestOrigin,
-  type DatabaseSchema,
-} from "@opensteer/database";
+import type { CommandIdentity, CommandRequestOrigin, DatabaseSchema } from "@opensteer/database";
 import type { HostApiCommand } from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
 import { triggerSourceFromInput, type TriggerControlInput } from "@opensteer/triggers";
@@ -211,6 +205,13 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
           status: command.status,
         };
         break;
+      case "trigger.reschedule":
+        control = {
+          operation: "set_next_fire",
+          triggerId: command.triggerId,
+          nextFireAt: command.nextFireAt,
+        };
+        break;
       case "trigger.run":
         control = {
           operation: "run",
@@ -253,7 +254,8 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
         throw new OpensteerError({ code: "internal", message: "Unexpected automation command" });
     }
     const result = await this.triggers.manage(actor.userId, control, actorThreadId, context);
-    if (command.type === "trigger.status.set") return { trigger: result };
+    if (command.type === "trigger.status.set" || command.type === "trigger.reschedule")
+      return { trigger: result };
     return result;
   }
 
@@ -419,46 +421,6 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
           : "opensteer_automation_update",
     );
     const writeKey = idempotencyKey(caller, requestId, "trigger.write");
-    const actorThreadId = caller.kind === "connection" ? null : callerThread(caller).id;
-    const lineage = callerLineage(caller);
-
-    if ("action" in input && input.action === "reschedule") {
-      const admitCmd: HostApiCommand = {
-        type: "trigger.status.set",
-        idempotencyKey: writeKey,
-        triggerId: input.automationId,
-        status: "active",
-      };
-      const door = this.#door(caller, this.#registry(writeKey));
-      const admission = await door.admit(caller, admitCmd);
-      if (admission.answer === "not_found") throw hiddenTarget(commandNotFoundMessage, "not_found");
-      if (admission.answer === "ask") throw askAsForbidden(admission.reason, "reschedule");
-      const updated = await this.triggers.manage(
-        caller.userId,
-        {
-          operation: "set_next_fire",
-          triggerId: input.automationId,
-          nextFireAt: input.nextFireAt!,
-        },
-        actorThreadId,
-        {
-          commandIdentity: commandAdmission({
-            ownerUserId: caller.userId,
-            // As the door just admitted it.
-            subject: admission.execution!.subject,
-            command: admitCmd,
-          }),
-          operationKey: writeKey,
-          ...(lineage ? { agentConnectionId: lineage.agentConnectionId } : {}),
-        },
-      );
-      return {
-        ...automationOutput({ trigger: updated }),
-        action: "reschedule",
-        next: "Next firing rescheduled. Its occurrences in opensteer_automation_read show each run.",
-      };
-    }
-
     let command: HostApiCommand;
     let ownTask: true | undefined;
     if (!("automationId" in input)) {
@@ -509,6 +471,14 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
                 : input.action === "resume"
                   ? "active"
                   : "archived",
+          };
+          break;
+        case "reschedule":
+          command = {
+            type: "trigger.reschedule",
+            idempotencyKey: writeKey,
+            triggerId,
+            nextFireAt: input.nextFireAt!,
           };
           break;
         case "run_now":
@@ -603,11 +573,13 @@ function toToolWriteResult(outcome: AgentCommandOutcome, action: string, scriptO
   const saved = action === "create" || action === "update";
   const next = saved
     ? "Automation saved. Its occurrences in opensteer_automation_read show each run and how it ended."
-    : action === "run_now"
-      ? "Run requested. Its occurrence in opensteer_automation_read shows when it completes."
-      : action === "cancel_pending"
-        ? "Cancellation processed. canceledOccurrenceIds lists the affected occurrences."
-        : "opensteer_automation_read shows its status and recent occurrences.";
+    : action === "reschedule"
+      ? "Next firing rescheduled. Its occurrences in opensteer_automation_read show each run."
+      : action === "run_now"
+        ? "Run requested. Its occurrence in opensteer_automation_read shows when it completes."
+        : action === "cancel_pending"
+          ? "Cancellation processed. canceledOccurrenceIds lists the affected occurrences."
+          : "opensteer_automation_read shows its status and recent occurrences.";
   return {
     ...receipt,
     action,

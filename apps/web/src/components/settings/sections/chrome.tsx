@@ -1,3 +1,4 @@
+import { usePageVisible } from "../../../ui-utils.js";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   browserSiteLabel,
@@ -52,17 +53,14 @@ export function ChromeSection() {
 
   // Online and last seen change without anyone touching this page. Background
   // polling pauses while reconnecting, so the list doesn't shift under the tray.
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const visible = usePageVisible();
   const isReconnecting = reconnecting !== null;
   useEffect(() => {
-    if (isReconnecting) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, refreshEveryMs);
+    if (isReconnecting || !visible) return;
+    void load();
+    const timer = window.setInterval(load, refreshEveryMs);
     return () => window.clearInterval(timer);
-  }, [load, isReconnecting]);
+  }, [load, isReconnecting, visible]);
 
   /** Closes the tray and returns focus to its row's Reconnect, or to a control that stays. */
   const closeReconnect = () => {

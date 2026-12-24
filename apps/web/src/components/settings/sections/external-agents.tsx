@@ -1,3 +1,4 @@
+import { useMinuteClock } from "../../../ui-utils.js";
 import { accessCopy as words } from "@opensteer/client/access";
 import { requestOrigin } from "@opensteer/core";
 import { useEffect, useRef, useState } from "react";
@@ -22,7 +23,6 @@ import {
   useAsksWithoutRow,
   useConnectedAgentRoster,
   useConnectedAgents,
-  useMinuteClock,
   usePersonalRemoteAccess,
   useReachStallTick,
 } from "@opensteer/client/react";

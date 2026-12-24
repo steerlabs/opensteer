@@ -225,8 +225,6 @@ import {
   withoutClaudeCanUseToolShadowedWarning,
 } from "./claude-errors.js";
 import {
-  claudeHistoryEndedMidTurn,
-  claudeHistoryEndsOnFailedRequest,
   claudeProgramWasReplaced,
   claudeResumeSessionAt,
   liveProcessMissedTranscriptMessages,
@@ -541,11 +539,6 @@ interface LiveQuery {
   readonly readerDone: Deferred<void>;
   closing?: Promise<void>;
   superseded?: boolean;
-}
-
-interface ResumePlan {
-  readonly resumeSessionAt?: string | undefined;
-  readonly resumeInterruptedTurn: boolean;
 }
 
 interface QueuedNotice {
@@ -3080,17 +3073,17 @@ class ClaudeHarnessSession implements HarnessSession {
   }
 
   /**
-   * How a new process takes up the conversation. Only a Run that continues an
-   * interrupted reply goes on with that turn; to anyone's own message after a
-   * Stop, the interruption is history like the rest.
+   * Where a new process takes up the conversation. Only a Run that continues an
+   * interrupted reply goes back before the interruption; to anyone's own message
+   * after a Stop, it is history like the rest. Claude is never told to go on with
+   * the cut turn by itself: it would take its first step before it reads the note
+   * that says what was running and may have happened, and repeat it.
    */
-  async #inspectResumePlan(
+  async #resumeSessionAt(
     claudeConfigDir: string | undefined,
     continuing: boolean,
-  ): Promise<ResumePlan> {
-    if (!this.#hasProviderTranscript || !continuing) {
-      return { resumeInterruptedTurn: false };
-    }
+  ): Promise<string | undefined> {
+    if (!this.#hasProviderTranscript || !continuing) return undefined;
     let messages: readonly ClaudeTranscriptMessage[] | undefined;
     const getSessionMessages = this.#dependencies.sdk.getSessionMessages;
     const defaultConfigDir = process.env.CLAUDE_CONFIG_DIR
@@ -3126,26 +3119,14 @@ class ClaudeHarnessSession implements HarnessSession {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    if (!messages || messages.length === 0) {
-      return { resumeInterruptedTurn: this.#lastTurn?.interrupted === true };
-    }
-    const endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(messages);
-    const resumeSessionAt = claudeResumeSessionAt(messages);
+    const resumeSessionAt = messages && claudeResumeSessionAt(messages);
     if (resumeSessionAt !== undefined) {
       this.#protocolLogger.logMeta("resume_rewind", {
         sessionId: this.#providerSessionReference,
         resumeSessionAt,
       });
     }
-    const resumeInterruptedTurn =
-      !endsOnFailedRequest &&
-      (resumeSessionAt !== undefined ||
-        this.#lastTurn?.interrupted === true ||
-        claudeHistoryEndedMidTurn(messages));
-    return {
-      ...(resumeSessionAt ? { resumeSessionAt } : {}),
-      resumeInterruptedTurn,
-    };
+    return resumeSessionAt;
   }
 
   /** Which modes Claude's settings turn off, read once per session. */
@@ -3276,7 +3257,7 @@ class ClaudeHarnessSession implements HarnessSession {
   async #openLiveQuery(
     active: ActiveTurn,
     environment: Record<string, string | undefined>,
-    resumePlan: ResumePlan,
+    resumeSessionAt: string | undefined,
     permissionOverride: PermissionMode | undefined,
   ): Promise<LiveQuery> {
     const initializeTimeoutMs =
@@ -3313,7 +3294,7 @@ class ClaudeHarnessSession implements HarnessSession {
       const options = this.#queryOptions(environment, abort, {
         ...(deferMcp ? { omitMcpServers: true } : { mcpServers: targetMcpServers }),
         ...(permissionOverride ? { permissionOverride } : {}),
-        resumePlan,
+        resumeSessionAt,
         onSpawned: (child, stderrCollector) => {
           spawnedChild = child;
           spawnedStderrCollector = stderrCollector;
@@ -3577,7 +3558,7 @@ class ClaudeHarnessSession implements HarnessSession {
           this.#endAlreadyShown(active);
         await this.#settled!.promise;
       } else {
-        const resumePlan = await this.#inspectResumePlan(
+        const resumeSessionAt = await this.#resumeSessionAt(
           profile,
           run.inputs.some(
             ({ author }) => author.kind === "platform" && recoveryNoteCauses.has(author.cause),
@@ -3598,7 +3579,7 @@ class ClaudeHarnessSession implements HarnessSession {
           activeLive = await this.#openLiveQuery(
             active,
             environment,
-            resumePlan,
+            resumeSessionAt,
             permissionOverride,
           );
           active.query = activeLive.query;
@@ -3993,7 +3974,7 @@ class ClaudeHarnessSession implements HarnessSession {
       readonly mcpServers?: Record<string, McpServerConfig>;
       readonly omitMcpServers?: boolean;
       readonly permissionOverride?: PermissionMode;
-      readonly resumePlan?: ResumePlan;
+      readonly resumeSessionAt?: string | undefined;
       readonly onSpawned?: (child: SupervisedProcess, stderrCollector: StderrTailCollector) => void;
     } = {},
   ): Omit<Options, "maxTurns" | "maxBudgetUsd"> {
@@ -4006,7 +3987,7 @@ class ClaudeHarnessSession implements HarnessSession {
     const systemAppend = this.#systemPromptAppend();
     const opensteerTools = this.#context.agentTools.tools.map((name) => `mcp__opensteer__${name}`);
     const { options: selectedOptions } = this.#context.modelSelection;
-    const resumePlan = config.resumePlan;
+    const resumeSessionAt = config.resumeSessionAt;
     const title = claudeSessionTitle(this.#context.title);
     if (!this.#hasProviderTranscript) this.#title = title;
     const options: Omit<Options, "maxTurns" | "maxBudgetUsd"> = {
@@ -4072,14 +4053,6 @@ class ClaudeHarnessSession implements HarnessSession {
         CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(environment, this.#context.threadId),
         ...(this.#hasProviderTranscript && environment.MCP_CONNECTION_NONBLOCKING === undefined
           ? { MCP_CONNECTION_NONBLOCKING: "0" }
-          : {}),
-        ...(this.#hasProviderTranscript &&
-        resumePlan?.resumeInterruptedTurn &&
-        environment.CLAUDE_CODE_RESUME_INTERRUPTED_TURN === undefined
-          ? {
-              CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1",
-              CLAUDE_CODE_RESUME_REASON: "user_resume",
-            }
           : {}),
       },
       // A resumed session keeps its stored title, so `#applyTitle` renames that one.
@@ -4174,7 +4147,7 @@ class ClaudeHarnessSession implements HarnessSession {
       ...(this.#hasProviderTranscript
         ? {
             resume: this.#providerSessionReference,
-            ...(resumePlan?.resumeSessionAt ? { resumeSessionAt: resumePlan.resumeSessionAt } : {}),
+            ...(resumeSessionAt ? { resumeSessionAt } : {}),
           }
         : { sessionId: this.#providerSessionReference }),
       // The Host admits only a level Claude Code listed for this model.

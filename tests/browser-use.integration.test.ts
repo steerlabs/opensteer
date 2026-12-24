@@ -1024,6 +1024,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       },
     });
   },
+  60_000, // 15 s on GitHub's machines when all is well
 );
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(

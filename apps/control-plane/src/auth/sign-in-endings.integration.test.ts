@@ -81,7 +81,7 @@ integration("How a browser sign-in ends", () => {
       redirectUri: portalCallbackUri(portalOrigin),
       scopes: portalOAuthScopes,
     });
-    vi.stubGlobal("fetch", answerAsGoogle);
+    vi.stubGlobal("fetch", (input: string | URL | Request) => answerAsGoogle(input));
   });
 
   afterEach(() => {
@@ -134,6 +134,41 @@ integration("How a browser sign-in ends", () => {
     expect(answer.searchParams.get("state")).toBe(app.state);
     const token = await exchange(opensteerDesktopClient, app.verifier, answer);
     expect(token.statusCode, token.body).toBe(200);
+  });
+
+  it("opens an Account that is already there only to an address Google says is proved", async () => {
+    const ahead = `acct_${crypto.randomUUID()}`;
+    await sql`insert into public.users (id, display_name, email, email_verified)
+      values (${ahead}, 'Sam', ${email}, true)`.execute(database);
+    const linked = () =>
+      database.selectFrom("authAccounts").select(["userId", "providerId"]).execute();
+
+    vi.stubGlobal("fetch", (input: string | URL | Request) =>
+      answerAsGoogle(input, { email_verified: false }),
+    );
+    const refusal = async () => {
+      const stranger = new TestBrowser();
+      const refused = await stranger.open(await stranger.throughGoogle(desktopRequest().url));
+      const failed = new URL(String(refused.headers.location), publicOrigin);
+      const page = await stranger.open(failed);
+      expect(page.body).toContain("Sign-in didn’t finish");
+      return [refused.statusCode, failed.pathname, failed.searchParams.get("error")];
+    };
+    const known = await refusal();
+    await expect(linked()).resolves.toEqual([]);
+    // Nothing tells a stranger which addresses have an Account.
+    await sql`update public.users set email = 'somebody@example.test'`.execute(database);
+    await expect(refusal()).resolves.toEqual(known);
+    await expect(database.selectFrom("users").select("id").execute()).resolves.toHaveLength(1);
+    await sql`update public.users set email = ${email}`.execute(database);
+
+    vi.stubGlobal("fetch", (input: string | URL | Request) => answerAsGoogle(input));
+    const ended = await new TestBrowser().signIn(desktopRequest().url);
+    expect(ended.body).toContain("You’re signed in");
+    await expect(linked()).resolves.toEqual([{ userId: ahead, providerId: "google" }]);
+    await expect(database.selectFrom("users").select("id").execute()).resolves.toEqual([
+      { id: ahead },
+    ]);
   });
 
   it("ends a sign-in with email the same way, the first time and every time after", async () => {
@@ -440,7 +475,10 @@ function desktopRequest() {
 }
 
 /** Google's token endpoint, signing in one person; nothing else is reachable. */
-async function answerAsGoogle(input: string | URL | Request): Promise<Response> {
+async function answerAsGoogle(
+  input: string | URL | Request,
+  says: { readonly email_verified?: boolean } = {},
+): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input);
   expect(`${url.origin}${url.pathname}`).toBe("https://oauth2.googleapis.com/token");
   const now = Math.floor(Date.now() / 1_000);
@@ -453,6 +491,7 @@ async function answerAsGoogle(input: string | URL | Request): Promise<Response> 
     iss: "https://accounts.google.com",
     name: "Sam Example",
     sub: "google-sam",
+    ...says,
   };
   const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   return Response.json({

@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import { pipeline } from "node:stream";
 import { createWebSocketStream } from "ws";
 import type { HostTransport } from "@opensteer/runner-client";
@@ -23,11 +23,19 @@ export async function openAppTunnel(
   // stopped listening: unheard, it would end the Runner. Keep an owner for that event; the wait
   // for "open" and the pipeline still see every transport failure.
   ws.on("error", () => undefined);
-  const abort = () => ws.terminate();
+  let plugin: Socket | undefined;
+  // Ending the WebSocket only half-closes the plugin's socket. `connect` could take the signal, but
+  // Node leaves its listener there, which would hold every finished tunnel until the Home's
+  // connection ends.
+  const abort = () => {
+    ws.terminate();
+    plugin?.destroy();
+  };
   signal.addEventListener("abort", abort, { once: true });
   try {
     await once(ws, "open", { signal: AbortSignal.any([signal, setupSignal]) });
-    const tcp = connect({ host: "127.0.0.1", port, signal });
+    const tcp = connect({ host: "127.0.0.1", port });
+    plugin = tcp;
     const connected = once(tcp, "connect", { signal: AbortSignal.any([signal, setupSignal]) });
     const stream = createWebSocketStream(ws, { highWaterMark: 16 * 1_024 });
     const done = new Promise<void>((resolve) => {

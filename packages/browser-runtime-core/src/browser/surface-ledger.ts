@@ -28,6 +28,7 @@ import { AsyncMutex } from "../async.js";
 import { BrowserRuntimeError } from "../errors.js";
 import {
   isBrowserPlacementRetry,
+  pageCdp,
   type BrowserContext,
   type BrowserPage,
   type CdpSession,
@@ -1993,7 +1994,7 @@ export class SurfaceLedger {
     let cdp: CdpSession | null = null;
     let registered: SurfaceRecord | undefined;
     try {
-      const acquiredCdp = await page.cdp();
+      const acquiredCdp = pageCdp(await page.cdp());
       cdp = acquiredCdp;
       // The title is read from the page's own document once it is registered;
       // browser-side target info cannot say which document a title belongs to.

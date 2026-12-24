@@ -177,6 +177,30 @@ describeStore("Work a task left running", (it) => {
     expect((await task.told()).at(-1)?.text).toMatch(/this computer was removed/u);
   });
 
+  it("checks a revoked agent again before marking background work for stop", async ({
+    storeFixture: fixture,
+  }) => {
+    const task = await finishedTask(fixture, "revoked-stop");
+    await task.list([server]);
+    await expect(
+      stopBackgroundWork(fixture.database, {
+        requestedBy: task.userId,
+        threadId: task.thread.id,
+        identity: {
+          requestedBy: task.userId,
+          idempotencyKey: "stop-once",
+          type: "thread.backgroundWork.stop",
+          request: { threadId: task.thread.id },
+          authoritySource: { kind: "mcp" },
+          admit: async () => {
+            throw new Error("disconnected");
+          },
+        },
+      }),
+    ).rejects.toThrow("disconnected");
+    expect(await task.shown()).toEqual({ items: [server] });
+  });
+
   it("keeps the person's Stop until the computer says it all ended", async ({
     storeFixture: fixture,
   }) => {

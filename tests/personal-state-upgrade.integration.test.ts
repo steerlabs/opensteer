@@ -51,6 +51,7 @@ import {
   causalChainsWithoutBudgetsMigrationName,
   hostedNameMigrationName,
   onePluginMigrationName,
+  retainedChangeBytesMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
@@ -447,6 +448,7 @@ test("carries a person's work from a database the released Home last migrated th
       causalChainsWithoutBudgetsMigrationName,
       hostedNameMigrationName,
       onePluginMigrationName,
+      retainedChangeBytesMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

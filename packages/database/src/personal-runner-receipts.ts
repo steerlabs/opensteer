@@ -91,10 +91,15 @@ async function recordReceipt(
   mutation: PersonalMutation,
   receipt: Receipt,
   unlessFinishing: boolean,
+  backgroundDeadlineAt?: Date,
 ) {
   const advanced = await tx
     .updateTable("runs")
-    .set({ nextRunnerOrdinal: receipt.ordinal + 1, lastRunnerDigest: receipt.reportedDigest })
+    .set({
+      nextRunnerOrdinal: receipt.ordinal + 1,
+      lastRunnerDigest: receipt.reportedDigest,
+      ...(backgroundDeadlineAt ? { backgroundDeadlineAt } : {}),
+    })
     .where("id", "=", receipt.runId)
     .where("nextRunnerOrdinal", "=", receipt.ordinal)
     .$if(unlessFinishing, (query) => query.where("finishIntent", "is", null))
@@ -152,7 +157,11 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     statement: Statement,
     authority: Authority,
     context: RunnerStatementContext,
-  ) => Promise<Exclude<Disposition, "terminal-noop">>,
+  ) => Promise<
+    | Exclude<Disposition, "terminal-noop">
+    /** Applied, and the Run's background work has until then to report again. */
+    | { readonly backgroundDeadlineAt: Date }
+  >,
   options?: {
     readonly now: number;
     readonly allowExpiredLease: boolean;
@@ -565,7 +574,7 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     threadAdmitted: Boolean(threadAdmitted),
   };
 
-  const disposition =
+  const applied =
     terminal && !lateStopProof
       ? "terminal-noop"
       : await apply(digest, statement, { kind: attempt.status, attemptId: attempt.id }, context);
@@ -576,9 +585,10 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     runnerBootId: statement.runnerBootId,
     bindingGeneration: statement.bindingGeneration,
     reportedDigest: digest,
-    disposition,
+    disposition: typeof applied === "string" ? applied : "applied",
   };
-  if (!(await recordReceipt(tx, mutation, receipt, true))) {
+  const deadline = typeof applied === "string" ? undefined : applied.backgroundDeadlineAt;
+  if (!(await recordReceipt(tx, mutation, receipt, true, deadline))) {
     const { finishIntent } = await tx
       .selectFrom("runs")
       .select("finishIntent")

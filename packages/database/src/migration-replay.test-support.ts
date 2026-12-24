@@ -38,6 +38,7 @@ import {
   aiSetupMigrationName,
   causalChainsWithoutBudgetsMigrationName,
   hostedNameMigrationName,
+  retainedChangeBytesMigrationName,
   extraModelsMigrationName,
   backgroundWorkMigrationName,
   taskListMigrationName,
@@ -235,6 +236,7 @@ const fixtureSchemaMigrations = new Set<string>([
   aiSetupMigrationName,
   causalChainsWithoutBudgetsMigrationName,
   hostedNameMigrationName,
+  retainedChangeBytesMigrationName,
 ]);
 
 export async function initializePluginHistory(

@@ -40,7 +40,10 @@ import {
 } from "@opensteer/database";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
-import { personalClientFrameMaxBytes } from "@opensteer/protocol/personal-sync";
+import {
+  mainComputerDevices,
+  personalClientFrameMaxBytes,
+} from "@opensteer/protocol/personal-sync";
 import { attachPersonalSocket } from "./server/personal-socket.js";
 import { changeTaskHistory, readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
@@ -193,7 +196,7 @@ import {
   HostIdentityProofSchema,
   hostIdentityProofBytes,
   hostApiVersion,
-  minimumHostApiVersion,
+  minimumServedApiVersion,
   type HostBootstrapMethod,
   type HostCapability,
   type HostDiscoveryEnvelope,
@@ -460,6 +463,12 @@ const HarnessAuthenticationParamsSchema = z.strictObject({
  */
 const machinePageLimit = 100;
 
+export type HomeReads = Omit<import("./mcp/handlers/commands.js").OwnerStateReads, "machines"> & {
+  machines: (
+    owner: UserId,
+  ) => Promise<ReturnType<(typeof hostApi)["machines.list"]["success"]["parse"]>>;
+};
+
 export interface HostServerDependencies {
   /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
   readonly superseded?: () => boolean;
@@ -504,7 +513,7 @@ export interface HostServerDependencies {
   /** The person's Requests for Home commands agents propose. */
   readonly commandRequests?: import("./commands/requests.js").CommandRequestService;
   /** Scoped facts only. Agent callers never receive the personal RPC table. */
-  readonly personReads?: (reads: import("./mcp/handlers/commands.js").OwnerStateReads) => void;
+  readonly personReads?: (reads: HomeReads) => void;
   /** Hands the agents' command door the owner's commands it runs for an admitted agent. */
   readonly accessCommand?: (run: AccessCommand) => void;
   /** `ended`: the device was turned off, which already ended its work with its own answer. */
@@ -1159,7 +1168,7 @@ export async function createHostServer(
     );
     return HostDescriptorSchema.parse({
       kind: "personal",
-      apiVersion: minimumHostApiVersion,
+      apiVersion: minimumServedApiVersion,
       currentApiVersion: hostApiVersion,
       authority: dependencies.discovery,
       bootstrapMethods: await advertisedBootstrapMethods(dependencies),
@@ -2101,7 +2110,11 @@ export async function createHostServer(
     "mainComputer.change.preview": async (_input, context) => {
       const ownerId = requireRpcSession(context).user.id;
       await requirePersonalOwner(dependencies.store.database, ownerId);
-      return rpcSuccess(await followingWork(dependencies.store.database, ownerId));
+      const [work, machines] = await Promise.all([
+        followingWork(dependencies.store.database, ownerId),
+        machineSummaries(ownerId),
+      ]);
+      return rpcSuccess({ ...work, devices: mainComputerDevices(machines) });
     },
     "access.get": async (_input, context) =>
       rpcSuccess(
@@ -2916,19 +2929,6 @@ export async function createHostServer(
 
       case "thread.create":
         return threadService.create(userId, command);
-      case "ui.update": {
-        const { thread } = await threadService.start(
-          { kind: "person", userId },
-          {
-            type: "thread.start",
-            content: [{ type: "text", text: command.request ?? interfaceUpdateRequest }],
-            idempotencyKey: command.idempotencyKey,
-            title: "Update my interface",
-          },
-          session.id,
-        );
-        return { type: command.type, platform: command.platform, taskId: thread.id };
-      }
       case "thread.start": {
         const started = await threadService.start({ kind: "person", userId }, command, session.id);
         const [message] = await withClientSendKeys([started.message], readSendKeys(session));
@@ -3369,14 +3369,6 @@ export async function createHostServer(
           ownerId: userId,
         });
         return { type: command.type };
-      case "backup.run":
-        // Known to apps of every version; nothing here backs up to the account any more.
-        throw new OpensteerError({
-          code: "conflict",
-          message:
-            "Backups to your Opensteer account were removed. To keep a copy, download one with Export.",
-          retryable: false,
-        });
       case "mainComputer.restore.resume": {
         if (readmit || !dependencies.resumeRestore)
           throw new OpensteerError({ code: "not_found", message: "No restored Home is waiting." });
@@ -4271,9 +4263,6 @@ export async function advertisedBootstrapMethods(
  * registered at all, so the descriptor can never advertise a surface that
  * answers 404.
  */
-const interfaceUpdateRequest =
-  "Update my custom interface for this version of Opensteer. Keep my layout.";
-
 export function advertisedCapabilities(
   dependencies: Pick<
     HostServerDependencies,
@@ -4306,6 +4295,7 @@ export function advertisedCapabilities(
     "ai-setup-v1",
     "restore-resume-v1",
     "message-execution-v1",
+    "automation-reschedule-v1",
     "work-follows-main-computer-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
@@ -4478,11 +4468,25 @@ export function attachRunnerSocket(
       if (socket.readyState === socket.OPEN) socket.close(1009, "runner input queue exceeded");
     }
   });
+  type Message = Parameters<RunnerRegistry["handle"]>[1];
+  let pendingSleep: Message | undefined;
+  let closing = false;
   const disconnected = (restarting = false) => {
+    if (closing) return;
+    closing = true;
     releaseChallenge();
     clearTimeout(challengeTimeout);
     inbox.close();
-    runners.disconnect(peer, restarting);
+    const finish = () => {
+      // A heartbeat can still be writing. handle checks the fence and marks
+      // sleep before its first await, so disconnect never waits on storage.
+      if (pendingSleep) void runners.handle(peer, pendingSleep).catch(fail);
+      runners.disconnect(peer, restarting);
+    };
+    // Once registered the reader only enqueues frames. Drain already received
+    // frames, never authentication or work running in the lanes.
+    if (runner) void reading.then(finish);
+    else finish();
   };
   socket.once("close", (code) => disconnected(code === runnerRestartingCloseCode));
   socket.once("error", () => disconnected());
@@ -4514,8 +4518,15 @@ export function attachRunnerSocket(
   const runs = budget(4_096, 8 * maxWebSocketFrameBytes);
   const controls = budget(512, 2 * maxWebSocketFrameBytes);
   const receipts = budget(256, maxWebSocketFrameBytes);
+  // A sign of life names every Run the Runner holds, so the newest says all of it: one that still
+  // waits for its turn gives way. Each start sends one, and a lease must never outwait them.
+  let heartbeat: { newest: Message } | undefined;
   const enqueue = (key: string, bytes: number, work: () => Promise<void>) => {
-    const capacity = key.startsWith("receipt:") ? receipts : key === "connection" ? controls : runs;
+    const capacity = key.startsWith("receipt:")
+      ? receipts
+      : key === "connection" || key === "liveness"
+        ? controls
+        : runs;
     if (capacity.items === 0 || bytes > capacity.bytes) {
       inbox.close();
       if (socket.readyState === socket.OPEN) socket.close(1009, "runner input queue exceeded");
@@ -4534,7 +4545,7 @@ export function attachRunnerSocket(
     lanes.set(key, next);
     return true;
   };
-  void (async () => {
+  const reading = (async () => {
     await peer.send(challenge);
     for await (const item of inbox) {
       if (item.isBinary) throw badMessage("Runner messages must be JSON text");
@@ -4597,12 +4608,23 @@ export function attachRunnerSocket(
       if (message.type === "runner.authenticate" || message.type === "runner.enroll") {
         throw badMessage("Runner repeated its identity proof");
       }
+      if (message.type === "runner.heartbeat" && heartbeat) {
+        heartbeat.newest = message;
+        continue;
+      }
+      // A sleep notice ends the preceding batch. A wake heartbeat belongs after it.
+      const batch = message.type === "runner.heartbeat" ? { newest: message } : undefined;
+      if (batch || message.type === "runner.power.sleeping") heartbeat = batch;
       if (
-        !enqueue(runnerMessageLane(message), item.frame.byteLength, () =>
-          runners.handle(peer, message),
-        )
+        !enqueue(runnerMessageLane(message), item.frame.byteLength, async () => {
+          if (closing && (batch || message.type === "runner.power.sleeping")) return;
+          if (batch && heartbeat === batch) heartbeat = undefined;
+          if (message === pendingSleep) pendingSleep = undefined;
+          await runners.handle(peer, batch?.newest ?? message);
+        })
       )
         return;
+      if (message.type === "runner.power.sleeping") pendingSleep = message;
     }
   })().catch(fail);
 }
@@ -4732,6 +4754,11 @@ async function refuseRunnerAdmission(
 
 function runnerMessageLane(message: Parameters<RunnerRegistry["handle"]>[1]): string {
   switch (message.type) {
+    // What a Runner says about itself never stands behind its work: the reports and events beside
+    // it wait for the database, and a lease must not run out meanwhile.
+    case "runner.heartbeat":
+    case "runner.power.sleeping":
+      return "liveness";
     case "runner.event":
       return `run:${message.event.runId}`;
     case "runner.live":

@@ -772,6 +772,14 @@ integration.sequential("Run recovery acceptance", () => {
     const child = (await current.captures()).find((entry) => entry.recoveryChild)!.recoveryChild!;
     expect(alive(child.pid)).toBe(true);
     expect(child.scope).toBeTruthy();
+    // What leaves often stands at the end of a command, after what it writes down first.
+    const command = `echo "${"about to send ".repeat(40)}" >> sent.md; sleep 600 # recovery acceptance`;
+    await current.active.host.store.database
+      .updateTable("toolCalls")
+      .set({ arguments: JSON.stringify({ command }) })
+      .where("runId", "=", runId)
+      .where("status", "=", "open")
+      .execute();
     await current.active.restartRunner();
     const message = await recovery(current, runId);
     expect(textOf(message.content)).toContain("Started, completion unknown:");

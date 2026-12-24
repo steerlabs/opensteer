@@ -296,14 +296,6 @@ export function triggerOccurrenceErrorMessage(error: unknown): string | null {
   return JSON.stringify(error);
 }
 
-export const TriggerReadInputSchema = z.strictObject({
-  systemRole: TriggerSystemRoleSchema.optional(),
-  action: z.enum(["list", "get"]),
-  limit: z.number().int().min(1).max(100).default(50),
-  occurrenceLimit: z.number().int().min(1).max(100).default(25),
-  triggerId: TriggerIdSchema.optional(),
-});
-
 export const TriggerSourceInputSchema = z
   .strictObject({
     at: IsoDateTimeSchema.optional(),

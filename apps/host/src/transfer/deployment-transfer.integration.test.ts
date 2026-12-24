@@ -1311,6 +1311,11 @@ it(
           updatedAt: now,
         })
         .execute();
+      const address = { mode: "connect" as const, routeOrigin: "https://connect.example" };
+      await fixture.database
+        .updateTable("personalRemoteAccess")
+        .set({ ...address, generation: 4 })
+        .execute();
 
       const archivePath = join(scratch, "sealed.osarchive");
       await exportDeployment(source.config, createWriteStream(archivePath, { flags: "wx" }), {
@@ -1408,6 +1413,13 @@ it(
         issuer: "https://account.example",
         subject: "acc_owner",
       });
+      // The Account ended the source's route under its number: the same address needs the next one.
+      expect(
+        await target.database
+          .selectFrom("personalRemoteAccess")
+          .select(["mode", "routeOrigin", "generation"])
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ ...address, generation: "5" });
 
       await source.close();
       await destination.close();

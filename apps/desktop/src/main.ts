@@ -1346,6 +1346,14 @@ async function runDesktop(
     localRuntime: personal,
     supervisedDeploymentId: async () => (await personalFiles.load())?.deploymentId ?? null,
   });
+  const sessionLost = async ({
+    resolved: { access, deploymentId, origin },
+  }: import("@opensteer/client/auth").SelectedAttachment) => {
+    if (access !== "owner")
+      await deviceLifecycle?.sessionLost(deploymentId, () =>
+        hostNetwork.hasDeploymentCookies(deploymentId, origin),
+      );
+  };
   const deviceSessionOptions = {
     assertSessionAllowed: async (deploymentId: string) => {
       if (!deviceLifecycle) throw new Error("Device membership is still loading.");
@@ -1357,14 +1365,10 @@ async function runDesktop(
       if (attachment.resolved.access !== "owner")
         await deviceLifecycle?.sessionEstablished(attachment.resolved.deploymentId);
     },
-    onSessionEnded: async (attachment: import("@opensteer/client/auth").SelectedAttachment) => {
-      if (attachment.resolved.access !== "owner")
-        await deviceLifecycle?.sessionLost(attachment.resolved.deploymentId);
-    },
-    onUnauthorized: async (attachment: import("@opensteer/client/auth").SelectedAttachment) => {
-      if (attachment.resolved.access !== "owner")
-        await deviceLifecycle?.sessionLost(attachment.resolved.deploymentId);
-    },
+    onSessionEnded: (attachment: import("@opensteer/client/auth").SelectedAttachment) =>
+      sessionLost(attachment),
+    onUnauthorized: (attachment: import("@opensteer/client/auth").SelectedAttachment) =>
+      sessionLost(attachment),
   };
   const sessionsForAttachment = (attachment: import("@opensteer/client/auth").HostAttachment) => {
     const sessions: HostSession = new HostSession({
@@ -1403,8 +1407,10 @@ async function runDesktop(
       if (!deviceLifecycle) throw new Error("Device membership is still loading.");
       return deviceLifecycle.withPreparedEnrollment(deploymentId, command, operation);
     },
-    observeCommand: async (deploymentId, command, result) =>
-      deviceLifecycle?.observeHostCommand(deploymentId, command, result),
+    observeCommand: async (deploymentId, command, result) => {
+      if (command.type === "mainComputer.change.start") mainComputerMove.expectChange();
+      await deviceLifecycle?.observeHostCommand(deploymentId, command, result);
+    },
     catalog: deploymentCatalog,
     log: reportEvent,
     credentials: nativeAuth,
@@ -2125,6 +2131,12 @@ async function runDesktop(
     const manifest = await personalFiles.load();
     if (manifest) await localRunner.becameMain(manifest.deploymentId, manifest.runnerId);
   };
+  // A move here may also be asked for on a phone, while nobody is at this computer. The refresh's own
+  // cooldown keeps this to one read in five minutes.
+  setInterval(
+    () => void accountDirectoryRefresh.request("app-focus").catch(() => undefined),
+    60_000,
+  ).unref();
   onPersonalSuperseded = (home) => {
     void retireMovedHome(home).catch((error: unknown) =>
       reportNonFatal("desktop.main-computer.retire-failed", error),

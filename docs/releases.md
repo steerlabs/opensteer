@@ -12,9 +12,11 @@ Desktop and phone updates can arrive in either order. Every release, including
 a rollback or Expo update, must support [API 81](../packages/deployment-authority/src/released-api.ts).
 That includes a phone that has never downloaded an Expo update.
 
-API 80 is retired, with everything before it. An app that stops there can't open
-a Home at API 81, nor can a new app open a Home that stops there. In both orders the
-side that is behind is named, with an **Update Opensteer** button. The audit below lists
+API 80 is retired for new releases, with everything before it. A Home still answers
+an app that stops there (`minimumServedApiVersion`): calls retired since read as one missing
+feature, and that app can't replace what an agent may use. A custom interface that stops there
+gives way to Standard. A new app can't open a Home that
+stops there, and says so with an **Update Opensteer** button. The audit below lists
 the published copies that stop at a retired API and does not fail on them. A
 candidate that stops there is refused, so a rollback goes no further back than the
 first API 81 release.
@@ -41,7 +43,9 @@ OPENSTEER_UPDATE_PERSONAL_WIRE=1 pnpm exec vitest run packages/protocol/src/pers
 For a necessary protocol change, first serve both versions and verify both
 update orders and rollback. Retire the old version separately, after checking
 active versions and the upgrade path for devices that missed the rollout.
-Changing a store listing alone never retires an API.
+Changing a store listing alone never retires an API. Raise `minimumServedApiVersion` in a
+pull request of its own, once the published apps have moved on. A field a Home stops
+sending is removed: delete it from the schema, so the test can say whom that breaks.
 
 Run the compatibility check from current main against the exact commit to ship.
 It works offline. The scheduled audit uses release tags, GitHub and Apple's US

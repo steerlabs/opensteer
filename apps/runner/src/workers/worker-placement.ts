@@ -83,6 +83,7 @@ type Log = (event: string, fields: Record<string, unknown>) => void;
 
 type Status = Awaited<ReturnType<PccClient["status"]>>;
 interface Start {
+  bootstrapClose?: Slot["close"];
   slot?: Slot;
   bytes: number;
   memory?: GroupMemory;
@@ -344,7 +345,7 @@ export class WorkerPlacement {
     const began = performance.now();
     const until = Date.now() + capacityWaitMs;
     const stopped = AbortSignal.any([input.signal, this.#shutdown.signal]);
-    const start: Start = { bytes: 0 };
+    let estimateBytes = 0;
     let available: number | undefined;
     let workerId: string | undefined;
     let workerAvailableBytes: number | undefined;
@@ -367,14 +368,14 @@ export class WorkerPlacement {
         outcome,
         reason,
         elapsedMs: Math.round(performance.now() - began),
-        estimateBytes: start.bytes,
+        estimateBytes,
         availableBytes: available,
         workerId,
         workerAvailableBytes,
       });
     };
     const local = (reason: string, outcome: "local" | "fallback" = "fallback") => {
-      if (!stopped.aborted) start.bytes = this.memory.reserveLocal(input.runId, input.engine);
+      if (!stopped.aborted) estimateBytes = this.memory.reserveLocal(input.runId, input.engine);
       decision(outcome, stopped.aborted ? "cancelled" : reason);
       return undefined;
     };
@@ -513,7 +514,9 @@ export class WorkerPlacement {
               const { worker, source } = found;
               workerId = worker.id;
               workerAvailableBytes = found.free;
-              start.bytes = found.bytes;
+              // A rejected attempt can still be cleaning up on the previous worker.
+              estimateBytes = found.bytes;
+              const start: Start = { bytes: found.bytes };
               clearTimeout(worker.idle);
               delete worker.idle;
               worker.starts.add(start);
@@ -812,7 +815,6 @@ export class WorkerPlacement {
     let stage = "draining";
     let relay: HarnessWorkerRelay | undefined;
     const closeRelay = () => relay?.close().catch(() => undefined);
-    let run: WorkerRun | undefined;
     let marker: string | undefined;
     try {
       launch.throwIfAborted();
@@ -881,7 +883,9 @@ export class WorkerPlacement {
             },
           ).catch(() => ({ empty: false, oom: false }))),
       };
-      run = pending;
+      // Retirement owns the bounded SSH cleanup even before admission. Only
+      // an admitted slot takes priority over other memory reservations.
+      start.bootstrapClose = slot.close;
       // Start the durable marker while SSH is opening. Both must finish
       // before launch, including on failure so a late write can't leak.
       const [bootstrap, saved] = await Promise.allSettled([
@@ -910,6 +914,7 @@ export class WorkerPlacement {
         stage = "worker-memory";
         throw new Error(stage);
       }
+      delete start.bootstrapClose;
       start.slot = slot;
       return {
         command,
@@ -938,7 +943,6 @@ export class WorkerPlacement {
       };
     } catch {
       // No launch frame was possible yet. Free only this reservation.
-      void run?.close().catch(() => undefined);
       void closeRelay();
       void this.#finish(worker, start, marker);
       delete start.memory;
@@ -1060,7 +1064,7 @@ export class WorkerPlacement {
     worker.retirement = (async () => {
       const starts = [...worker.starts];
       if (!this.#shutdown.signal.aborted) for (const start of starts) start.slot?.stop?.();
-      await Promise.all(starts.map((start) => start.slot?.close()));
+      await Promise.all(starts.map((start) => start.slot?.close() ?? start.bootstrapClose?.()));
       void worker.ssh.close().catch(() => undefined);
       const release = await this.#recovery.release(worker.id);
       this.#held.delete(worker.id);
@@ -1080,6 +1084,9 @@ export class WorkerPlacement {
     marker: string | undefined,
     reuse?: boolean,
   ): Promise<WorkerEnd> {
+    // No launch frame was possible on refusal. Keep its cleanup attached to
+    // the worker until it settles, without delaying the caller's local fallback.
+    if (start.bootstrapClose) await start.bootstrapClose();
     const { empty, ...result } = start.slot
       ? await start.slot.close()
       : { empty: true, oom: false };
