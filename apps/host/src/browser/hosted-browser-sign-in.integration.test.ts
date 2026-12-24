@@ -632,12 +632,14 @@ describeStore("cloud browser site cookies", (it) => {
   }) => {
     const h = await setupHarness(storeFixture);
     const realApply = HostedCdp.prototype.applySiteCookies;
+    const stalled = Promise.withResolvers<void>();
     const spy = vi.spyOn(HostedCdp.prototype, "applySiteCookies").mockImplementationOnce(function (
       this: HostedCdp,
       site,
       cookies,
       words,
     ) {
+      stalled.resolve();
       return realApply.call(this, site, cookies, words, 150);
     });
     try {
@@ -652,7 +654,9 @@ describeStore("cloud browser site cookies", (it) => {
           idempotencyKey: firstKey,
         })
         .catch((error: unknown) => error);
-      // Queue a second copy right behind the stalled one on the same cloud browser.
+      // Queue a second copy right behind the stalled one on the same cloud browser. Both exports run
+      // side by side, so without this wait either copy could be the first at the browser.
+      await stalled.promise;
       const second = h.sourceService.sessionSignIn({
         ownerId: h.ownerId,
         sessionId: h.catalog.sessionId,
