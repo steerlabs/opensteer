@@ -19,8 +19,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.input.steer` | waiting input ← `threadId`,`messageId` | widen-self | now | now | now | now | ; X11: the input steers the running Run, in that Run's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.cancel` | waiting input ← `messageId` | narrow | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.move` | waiting input ← `messageId` | preference | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `thread.stop.recheck` | the task's unconfirmed stop hold ← `threadId` | person-view | nf | nf | nf | nf | person-only recheck button on an unconfirmed stop (`server.ts:1877-1885`) |
-| `thread.backgroundWork.stop` | what the task left running ← `threadId` | person-view | nf | nf | nf | nf | person-only Stop on work left running; an agent stops a whole task with `thread.stop` |
+| `thread.stop.recheck` | the task's unconfirmed stop hold ← `threadId` | narrow | now | now | now | now | check containment in the task’s lineage, clearing the hold only on proof |
+| `thread.backgroundWork.stop` | what the task left running ← `threadId` | narrow | now | now | now | now | stop only what the task left running, in its own lineage |
 | `thread.input.lease.take` | the person's editor lease ← `messageId` + session | person-view | nf | nf | nf | nf | a lease belongs to one signed-in editor (`server.ts:1836-1846`) |
 | `thread.input.lease.renew` | same | person-view | nf | nf | nf | nf |  |
 | `thread.input.lease.release` | same | person-view | nf | nf | nf | nf |  |

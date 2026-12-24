@@ -611,9 +611,19 @@ export class ThreadService {
   async stopBackgroundWork(
     actor: ThreadActor,
     { threadId }: Command<"thread.backgroundWork.stop">,
+    door?: CommandAuthority,
   ): Promise<void> {
     await this.assertTarget(actor, threadId);
-    await this.options.store.stopBackgroundWork({ requestedBy: actor.userId, threadId });
+    if (actor.kind !== "person" && !isCommandAuthority(door))
+      throw new OpensteerError({
+        code: "internal",
+        message: "Stopping background work needs command authority",
+      });
+    await this.options.store.stopBackgroundWork({
+      requestedBy: actor.userId,
+      threadId,
+      identity: door?.identity,
+    });
   }
 
   /** The latest output of what a task left running, asked of its computer. */

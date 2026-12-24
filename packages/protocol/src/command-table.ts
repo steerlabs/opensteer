@@ -343,14 +343,14 @@ export const commandTable: CommandTable = {
   "thread.stop.recheck": {
     family: "tasks",
     scope: "task",
-    faces: [personView],
+    faces: one("narrow", { lineage: true }),
     governsKinds: ["task"],
     governs: task,
   },
   "thread.backgroundWork.stop": {
     family: "tasks",
     scope: "task",
-    faces: [personView],
+    faces: one("narrow", { lineage: true }),
     governsKinds: ["task"],
     governs: task,
     effect: "database",

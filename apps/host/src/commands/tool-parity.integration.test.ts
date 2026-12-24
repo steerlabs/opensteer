@@ -194,6 +194,8 @@ const decided: Readonly<Record<string, string>> = {
 
 /** Commands an agent runs now that no tool performs today, each with why; a scenario fails. */
 const withoutTool: Readonly<Record<string, string>> = {
+  "thread.stop.recheck": "only the command door asks for proof of a previous stop",
+  "thread.backgroundWork.stop": "the stop tool ends the task too",
   "channel.connection.status.set":
     "the messaging bridge tools were removed at 5766f3613; a chat account is another connection (X13)",
   "access.set": "no legacy tool changes what agents may use; access_request asks for it",

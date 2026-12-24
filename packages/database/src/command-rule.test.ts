@@ -380,6 +380,31 @@ describe("the command rule, generated from the table", () => {
     }
   });
 
+  it("lets an agent recheck a stop or end leftover work only within its task authority", () => {
+    for (const type of ["thread.stop.recheck", "thread.backgroundWork.stop"]) {
+      for (const grant of ["everything", "selected"] as const) {
+        const own = {
+          connection: { grant },
+          mode: "auto",
+          reach: true,
+          ownWork: true,
+          ownLineage: true,
+        } as const;
+        expect(commandRule(row(type), 0, own)).toEqual({ answer: "now" });
+        expect(commandRule(row(type), 0, { ...own, reach: false })).toEqual({
+          answer: "not_found",
+        });
+        expect(
+          commandRule(row(type), 0, { ...own, ownLineage: false, mode: "full-access" }),
+        ).toEqual({ answer: "ask", reason: "lineage" });
+        expect(commandRule(row(type), 0, { ...own, ownWork: false })).toEqual({
+          answer: "ask",
+          reason: "mode",
+        });
+      }
+    }
+  });
+
   it("asks a connection before anything that runs on where its lineage is not proven its own (X11)", () => {
     const at = (command: Record<string, unknown>, ownLineage: boolean | undefined) =>
       commandRule(row(command.type as string), commandFace(command as never), {

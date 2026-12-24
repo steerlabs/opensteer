@@ -120,7 +120,8 @@ const registry = agentCommandRegistry({
   tabs: ranFor("command"),
   threads: ranFor(
     "start",
-    "create",
+    "recheckThreadStop",
+    "stopBackgroundWork",
     "write",
     "sendMessage",
     "resume",

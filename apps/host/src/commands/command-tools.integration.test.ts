@@ -24,6 +24,7 @@ import {
   type AgentGrant,
   type ThreadId,
 } from "@opensteer/core";
+import { RunnerRegistry } from "@opensteer/orchestration";
 import { AgentConnectionStore, CommandRequestStore, admitCommand } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
@@ -1219,6 +1220,28 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         .execute(),
     ).toEqual([]);
     const theirs = await task("The person's lineageTask task", "full-access");
+    const recheck = vi
+      .spyOn(RunnerRegistry.prototype, "recheckThreadStop")
+      .mockResolvedValue({ proven: false });
+    try {
+      for (const type of ["thread.stop.recheck", "thread.backgroundWork.stop"]) {
+        const stop = (threadId: ThreadId) =>
+          call(selected.client, "opensteer_command", {
+            command: { type, threadId },
+            onPending: "return",
+          });
+        expect((await stop(lineageTask)).structuredContent).toMatchObject({
+          status: "done",
+          result: type === "thread.stop.recheck" ? { type, proven: false } : { type },
+        });
+        const outside = await stop(theirs);
+        expect(outside.structuredContent).toMatchObject({ error: { code: "not_found" } });
+        expect(outside.content).toEqual((await stop(createId("thread"))).content);
+      }
+      expect(recheck).toHaveBeenCalledTimes(1);
+    } finally {
+      recheck.mockRestore();
+    }
     const elsewhere = await call(
       selected.client,
       "opensteer_command",
