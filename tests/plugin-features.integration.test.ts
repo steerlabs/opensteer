@@ -643,7 +643,7 @@ test.each(["catalog", "url", "files"] as const)(
   },
 );
 
-test("owner reads and commands match real catalog, accounts, schedule approvals, versions and workflow runs", async () => {
+test("owner reads the installed plugin, its accounts and its schedule history", async () => {
   const fixture = await install("Owner fixture");
   const detail = await api.detail(personal.userId, fixture.plugin);
   expect(
@@ -844,6 +844,10 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     },
     context,
   );
+});
+
+test("starting and stopping workflows notifies every owner subscriber", async () => {
+  const fixture = await install("Owner fixture", 1, false);
   const notices: string[][] = [[], []];
   const subscribers = notices.map((seen) => () => {
     seen.push("changed");
@@ -905,6 +909,10 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
   } finally {
     for (const subscriber of subscribers) states.off("ownerChanged", subscriber);
   }
+});
+
+test("version activation and access changes reload the plugin page", async () => {
+  const fixture = await install("Owner fixture");
   const invalidSkills = await service.install(
     {
       kind: "files",
@@ -967,6 +975,10 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
   ]);
   expect((await api.detail(personal.userId, fixture.plugin)).plugin.version).toBe(1);
+});
+
+test("the owner manages linked accounts, catalog icons and removal", async () => {
+  const fixture = await install("Owner fixture");
   await api.command(
     {
       type: "plugins.account.unlink",
