@@ -1,3 +1,4 @@
+import { useScreenShowing } from "../thread/screen-showing.js";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import Animated, {
@@ -35,7 +36,7 @@ export function Shimmer(props: {
 }): ReactNode {
   const reduceMotion = useReduceMotion();
   const [width, setWidth] = useState(0);
-  const moving = props.active && !reduceMotion && width > 0;
+  const moving = useScreenShowing() && props.active && !reduceMotion && width > 0;
   const travel = useSharedValue(0);
   useEffect(() => {
     if (!moving) {

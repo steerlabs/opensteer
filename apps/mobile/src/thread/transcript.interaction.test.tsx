@@ -62,7 +62,10 @@ const appWebView = vi.hoisted(() => ({
 }));
 const copied = vi.hoisted(() => vi.fn(async (_text: string) => true));
 vi.mock("expo-clipboard", () => ({ setStringAsync: copied }));
-vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({ navigate: vi.fn() }),
+}));
 vi.mock("react-native-webview", () => ({
   WebView: (
     props: WebViewProps & { ref?: Ref<{ injectJavaScript: (script: string) => void }> },
