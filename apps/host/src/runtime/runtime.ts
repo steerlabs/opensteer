@@ -2447,6 +2447,7 @@ export async function createHostRuntime(
         return { kind: "interface", reason: "The main computer couldn’t rebuild the interface." };
       },
       ...(options.uiRelease ? { release: options.uiRelease } : {}),
+      restorePending,
     });
     uiBuilds = ui;
     deferStartupTask("Interface build cleanup", () => ui.cleanup());
@@ -5970,11 +5971,14 @@ export async function createHostRuntime(
         })
       : undefined;
     memoryProvisioning = memoryPasses;
-    void ui.wake();
     memoryPasses.wake();
     await memoryPasses.idle();
-    followingWork = movedWork;
-    movedWork.wake();
+    // Before the owner's Resume nothing may wake it: it starts what it places.
+    void afterRestore(async () => {
+      followingWork = movedWork;
+      movedWork.wake();
+      await ui.wake();
+    });
     void naming.reconcile().catch(reportThreadNamingError);
     await taskQuestions.reconcile();
     // The main computer's lease: renewed before any loop below starts work. A Home on its own

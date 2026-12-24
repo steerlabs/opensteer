@@ -66,6 +66,8 @@ import { PluginService } from "../plugins/plugin-service.js";
 import { PluginUpdater } from "../plugins/plugin-updater.js";
 import { ServerPart } from "../plugins/parts/server-part.js";
 import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-service.js";
+import { FollowingWork } from "../main-computer/following-work.js";
+import { UiBuildService } from "../ui/ui-build-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
@@ -1750,7 +1752,7 @@ it(
 );
 
 it(
-  "waits for the owner before starting plugins, their updates and removals, hosted jobs and usage-limit recovery",
+  "waits for the owner before starting plugins, their updates and removals, hosted jobs, usage-limit recovery, following tasks and interface updates",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "restore-background-"));
     const clone = await cloneTestDatabase("host");
@@ -1776,6 +1778,10 @@ it(
         vi.spyOn(PluginUpdater.prototype, "check").mockReturnValue(),
         vi.spyOn(PluginUpdater.prototype, "wake").mockReturnValue(),
       ];
+      const wakes = [
+        vi.spyOn(FollowingWork.prototype, "wake"),
+        vi.spyOn(UiBuildService.prototype, "wake"),
+      ];
       try {
         const runtime = await createHostRuntime(config, {
           logger: false,
@@ -1785,7 +1791,8 @@ it(
           const headers = await claimPrivateMachineOwner(runtime, config);
           const restoreId = (await readMainComputer(runtime.store.database))?.restoreId;
           expect(restoreId).toBeTruthy();
-          for (const start of [...starts, ...updates]) expect(start).not.toHaveBeenCalled();
+          for (const start of [...starts, ...updates, ...wakes])
+            expect(start).not.toHaveBeenCalled();
           const response = await runtime.app.inject({
             method: "POST",
             url: "/v1/rpc/commands.dispatch",
@@ -1800,7 +1807,7 @@ it(
           await vi.waitFor(
             () => {
               for (const start of starts) expect(start).toHaveBeenCalledOnce();
-              expect(updates[0]).toHaveBeenCalled();
+              for (const started of [updates[0], ...wakes]) expect(started).toHaveBeenCalled();
             },
             { timeout: 10000 },
           );
@@ -1808,7 +1815,7 @@ it(
           await runtime.close();
         }
       } finally {
-        for (const spy of [...starts, ...updates]) spy.mockRestore();
+        for (const spy of [...starts, ...updates, ...wakes]) spy.mockRestore();
       }
     } finally {
       await clone.drop();
