@@ -5037,8 +5037,8 @@
 .side-tab[data-sort-place="group"]::before {
   background: var(--sort-group-color);
 }
-/* A collapsed group a tab would drop into takes the group's colour. */
-.side-tab-group[data-sort="target"] {
+/* A collapsed group a tab would drop into takes the group's colour, over the open tab's row too. */
+.side-list[data-sorting] > .side-tab-group[data-sort="target"] {
   background: var(--sheen) var(--fill-plate-hover);
   --solid: initial;
   box-shadow: var(--edge-plate);

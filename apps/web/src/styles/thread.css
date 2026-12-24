@@ -97,6 +97,20 @@
   min-width: 0;
 }
 
+/* What stands in a conversation on a ground of its own, declared where each is
+   drawn, is not on the conversation's (`--solid`). */
+.app-card,
+.composer,
+.composer-notice,
+.input-card,
+.md-block,
+.msg--user,
+.reply__bubble,
+.request-card,
+.request-row {
+  --solid: initial;
+}
+
 /* ---- Transcript ---- */
 
 .transcript-scroll {
