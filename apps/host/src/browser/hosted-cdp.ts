@@ -486,10 +486,13 @@ export class HostedCdp {
     await this.#options.authorize();
     return this.#router;
   }
-  /** Connects, and asks for nothing yet: if the browser does not open here, nothing was done. */
+  /**
+   * Connects, and asks for nothing yet: if the browser does not open here, nothing was done. That
+   * holds as long as nothing was ever sent on this connection or one before it.
+   */
   async open() {
     await this.#ready().catch((error: unknown) => {
-      if (isBrowserNotOpened(error)) raisedBeforeEffect(error);
+      if (this.#next === 0 && isBrowserNotOpened(error)) raisedBeforeEffect(error);
       throw error;
     });
   }

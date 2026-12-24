@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { isRaisedBeforeEffect } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { browserNotOpened } from "../browser/browser-not-opened.js";
 import { page } from "../browser/hosted-browser.test-support.js";
 import { HostedCatalog } from "../browser/hosted-catalog.js";
+import { HostedCdp } from "../browser/hosted-cdp.js";
 import { HostedAccount, HostedHome } from "../browser/hosted-home.js";
 import { commandHome } from "./command-home.test-support.js";
 
@@ -216,6 +219,30 @@ describe("An agent and a cloud browser that does not open", () => {
       message:
         "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",
     });
+  });
+
+  it("proves nothing of a connection that was used before", async () => {
+    const attached = (grant: () => Promise<string>) =>
+      new HostedCdp({
+        catalog: work,
+        grant,
+        authorize: async () => {},
+        onEvent: () => {},
+        targets: async () => {},
+      });
+    const refused = async () => {
+      throw browserNotOpened(true);
+    };
+    const proved = (cdp: HostedCdp) => cdp.open().then(() => undefined, isRaisedBeforeEffect);
+    expect(await proved(attached(refused))).toBe(true);
+    let grant = ticket;
+    const used = attached(() => grant());
+    await used.open();
+    expect(heard).not.toEqual([]);
+    grant = refused;
+    for (const socket of door.clients) socket.terminate();
+    await expect.poll(() => proved(used)).toBe(false);
+    used.close();
   });
 
   it("tells an agent that lost its access meanwhile nothing of the browser", async () => {
