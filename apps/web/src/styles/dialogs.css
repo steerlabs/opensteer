@@ -159,14 +159,26 @@ button.agent-row:hover,
   white-space: nowrap;
 }
 
-/* The step under way reads as live, as a task's own current step does. */
+/* The step under way reads as live, as a task's own current step does. These rows stand on glass and
+   on lit cards, which no one ground matches, so the light is in the words themselves (not a
+   `.live-shade`) and repaints them: a cost only an open menu or Settings pays. */
 .agent-row__line--working {
   background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 90%) 0 0 / 220%
     100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: work-shimmer 2.4s linear infinite;
+  animation: agent-row-shimmer 2.4s linear infinite;
+}
+
+@keyframes agent-row-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+
+  to {
+    background-position: -100% 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

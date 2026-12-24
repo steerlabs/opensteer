@@ -189,6 +189,7 @@ import { AnsweredQuestionRow } from "./answered-question.js";
 import { usePopUps } from "./pop-up.js";
 import { TaskMark } from "./workspace/task-mark.js";
 import { automationPath, useMediaQuery } from "../ui-utils.js";
+import { LiveShade } from "./live-shade.js";
 import { AreaLink } from "./workspace/area-link.js";
 import { DelegationLine } from "./task-line.js";
 import { EditedMark } from "./message-revisions.js";
@@ -3193,7 +3194,10 @@ function WorkingIndicator({ label }: { label: string }) {
   return (
     <div className={live ? "work work--live" : "work"} role="status">
       <div className="work__head">
-        <span className="work__label">{label}</span>
+        <span className="work__label">
+          {label}
+          {live ? <LiveShade /> : null}
+        </span>
       </div>
     </div>
   );

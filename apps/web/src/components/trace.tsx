@@ -44,6 +44,7 @@ import { TranscriptHostClientContext } from "./attachments/message-attachments.j
 import { CopyMark } from "./copy-mark.js";
 import { FileDiffView } from "./file-diff.js";
 import { Icon } from "./icon.js";
+import { LiveShade } from "./live-shade.js";
 import { LoadingRows } from "./loading-rows.js";
 import { readableMarkdown } from "./references/readable-markdown.js";
 import { placeTooltip, placeWords, SurfaceLink } from "./surface-chips.js";
@@ -208,6 +209,7 @@ function TraceLineContent({
       <span className="trace-line__text">
         <span className={live ? "trace-line__label trace-line__label--live" : "trace-line__label"}>
           {label}
+          {live ? <LiveShade /> : null}
         </span>
         {detail ? (
           <>

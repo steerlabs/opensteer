@@ -101,16 +101,16 @@ a.agent-step__head:hover .agent-step__title {
   color: var(--red-text);
 }
 
-/* Reported progress: the trace's live shimmer, and each new report fades in as itself. */
+/* Reported progress: the trace's live words, a step quieter and slower, and each new report fades in
+   as itself. */
 .agent-step__live {
-  background: linear-gradient(90deg, var(--muted) 0%, var(--text-soft) 45%, var(--muted) 90%) 0 0 /
-    220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation:
-    work-shimmer 2.8s linear infinite,
-    fade-in var(--duration-med) var(--ease-out);
+  position: relative;
+  color: var(--text-soft);
+  animation: fade-in var(--duration-med) var(--ease-out);
+}
+
+.agent-step__live > .live-shade::before {
+  animation-duration: 2.8s;
 }
 
 .agent-step__time {
@@ -812,12 +812,7 @@ button.running-now__open:hover .agent-step__l2 {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-step__live {
-    background: none;
-    color: var(--text-soft);
-    animation: none;
-  }
-
+  .agent-step__live,
   .agent-step__lines,
   .running-now,
   .running-now--leaving,

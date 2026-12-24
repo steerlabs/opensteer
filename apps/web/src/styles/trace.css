@@ -212,24 +212,52 @@ a.trace-line__head:hover .trace-line__detail {
   filter: grayscale(1);
 }
 
-/* The work under way: a slow light passes across its words. */
+/* The work under way: a slow light passes across its words. The words stand still in the light's own
+   colour, and a shade in the ground's colour slides over them and dims them everywhere but where
+   the light is; over bare ground a shade of that ground is nothing to see. So one flat layer moves
+   and the compositor moves it alone. A gradient clipped to the words repaints them on every frame,
+   and a mask makes the whole window blend on the GPU. What holds live words sets `--ground`. */
 .trace-line__label--live,
 .work--live .work__label {
-  background: linear-gradient(90deg, var(--trace-ink) 0%, var(--text) 45%, var(--trace-ink) 90%) 0
-    0 / 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  position: relative;
+  color: var(--text);
+}
+
+/* A label that wraps is one box, or the shade would end where its last line does. */
+.trace-line--wrap .trace-line__label--live {
+  display: inline-block;
+}
+
+.live-shade {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* At rest it dims --text to --trace-ink, and --text-soft to --muted. One pass of the light is 220%
+   of the words wide; the shade reaches past them by 120% before and 144% after, so its travel never
+   uncovers them. */
+.live-shade::before {
+  --shade: color-mix(in srgb, var(--ground) 34.5%, transparent);
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: -120%;
+  width: 364%;
+  background: linear-gradient(90deg, var(--shade), transparent 45%, var(--shade) 90%) 83.3333% 0 /
+    60.4396% 100%;
   animation: work-shimmer 2.4s linear infinite;
 }
 
+/* From 144% of the words before them to 120% after, in the shade's own width. */
 @keyframes work-shimmer {
   from {
-    background-position: 120% 0;
+    transform: translateX(-39.5604%);
   }
 
   to {
-    background-position: -100% 0;
+    transform: translateX(32.967%);
   }
 }
 
@@ -564,9 +592,11 @@ button.trace__earlier:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .trace-line__label--live,
   .work--live .work__label {
-    background: none;
     color: var(--text-soft);
-    animation: none;
+  }
+
+  .live-shade {
+    display: none;
   }
 
   .trace-line__body,
