@@ -198,6 +198,20 @@ describe("reports of a Run that waited together", () => {
     expect(await recorded(run.run.id)).toEqual(before);
   });
 
+  it("record only what is new when a reconnect repeats the first of them", async () => {
+    const run = await fixture.startRunFixture("reports-half-again");
+    const whole = await fixture.startRunFixture("reports-whole");
+    const startedAt = Date.now() - 60_000;
+    const reports = await inputs(run, step("half", startedAt));
+    for (const report of reports.slice(0, 2)) await fixture.store.commitRunnerEvent(report);
+    const results = await fixture.store.commitRunnerEvents(reports);
+    expect(results.map(({ replayed }) => replayed)).toEqual(reports.map((_, index) => index < 2));
+    expect(results.at(-1)?.throughOrdinal).toBe(reports.at(-1)?.event.ordinal);
+
+    await fixture.store.commitRunnerEvents(await inputs(whole, step("half", startedAt)));
+    expect(await recorded(run.run.id)).toEqual(await recorded(whole.run.id));
+  });
+
   it("are all left out when one of them is refused", async () => {
     const run = await fixture.startRunFixture("reports-refused");
     const before = await recorded(run.run.id);
