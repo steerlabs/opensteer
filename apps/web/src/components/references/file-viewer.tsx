@@ -13,7 +13,7 @@ import {
 } from "react";
 import type { HostClient, TranscriptFileState } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { TranscriptImageContext, useAssetImage } from "@opensteer/client/react";
+import { TranscriptImageContext, useAssetImage, useFileWakeNotice } from "@opensteer/client/react";
 import { fileIcon, type FileOpenInput } from "@opensteer/client/references";
 import type { ThreadId } from "@opensteer/core";
 import type { FileResource, FileSource } from "@opensteer/protocol";
@@ -214,13 +214,21 @@ function FileBody({
   readonly state: TranscriptFileState | null;
   readonly threadId: ThreadId | null;
 }) {
+  const waking = useFileWakeNotice(client, threadId, state === null);
   if (state === null)
     return (
-      <div aria-label="Loading file" className="file-viewer__skeleton" role="status">
-        {[72, 54, 88, 40, 66, 80, 48].map((width) => (
-          <span key={width} style={{ width: `${width}%` }} />
-        ))}
-      </div>
+      <>
+        {waking ? (
+          <p className="file-viewer__banner" role="status">
+            {waking}
+          </p>
+        ) : null}
+        <div aria-label="Loading file" className="file-viewer__skeleton" role="status">
+          {[72, 54, 88, 40, 66, 80, 48].map((width) => (
+            <span key={width} style={{ width: `${width}%` }} />
+          ))}
+        </div>
+      </>
     );
   switch (state.status) {
     case "unavailable":

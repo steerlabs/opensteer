@@ -107,7 +107,7 @@ import type { IdReference } from "../references/links.js";
 import { parseReferenceHref, type ReferenceId } from "@opensteer/core";
 import { AssetUrlStore } from "../host/asset-urls.js";
 import { ReferenceStore } from "../references/store.js";
-import { TranscriptFileController } from "../host/transcript-files.js";
+import { sleepingFileComputer, TranscriptFileController } from "../host/transcript-files.js";
 import { openWaitingMessageEditor } from "../host/waiting-message-editor.js";
 import { hostsDeployment } from "../computers/computers.js";
 import { isPhoneMachine } from "../computers/devices-screen.js";
@@ -4640,6 +4640,7 @@ export class MockHostClient implements HostClient {
     );
     this.transcriptFiles = new TranscriptFileController({
       images: { store: this.assetUrls, deploymentId: () => this.#state.getSnapshot().deploymentId },
+      sleepingComputer: (threadId) => sleepingFileComputer(this.#state.getSnapshot(), threadId),
       rpc: {
         openFile: async (input, signal) =>
           unwrapRpcResult(await this.rpc["file.open"](input, signal ? { signal } : undefined)),

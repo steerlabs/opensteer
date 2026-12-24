@@ -64,7 +64,7 @@ import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
 import { ReferenceStore } from "../references/store.js";
-import { TranscriptFileController } from "./transcript-files.js";
+import { sleepingFileComputer, TranscriptFileController } from "./transcript-files.js";
 import { AssetUrlStore, type AssetRoute } from "./asset-urls.js";
 import {
   isSettledInputMutationError,
@@ -1169,6 +1169,7 @@ export class HttpHostClient {
     );
     this.transcriptFiles = new TranscriptFileController({
       images: { store: this.assetUrls, deploymentId: () => this.#snapshot.deploymentId },
+      sleepingComputer: (threadId) => sleepingFileComputer(this.#snapshot, threadId),
       rpc: {
         openFile: async (input, signal) =>
           unwrapRpcResult(await this.rpc["file.open"](input, signal ? { signal } : undefined)),

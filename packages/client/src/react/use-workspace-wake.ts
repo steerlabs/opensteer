@@ -1,5 +1,5 @@
 import { EnvironmentIdSchema } from "@opensteer/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import type { EnvironmentSummary, HostClient } from "../host/client.js";
 import {
@@ -72,6 +72,29 @@ export function useWakeWhileWriting(
       environmentId: EnvironmentIdSchema.parse(environmentId),
     }).catch(() => undefined);
   }, [client, computer]);
+}
+
+/** Most files are not on the sleeping computer, and one that is not is there before this. */
+const slowFileMs = 1_000;
+
+/** What a file view says while the file waits for its computer to wake; null while it need not. */
+export function useFileWakeNotice(
+  client: HostClient,
+  threadId: string | null,
+  opening: boolean,
+): string | null {
+  const read = () => (opening ? client.transcriptFiles.sleepingComputer(threadId) : null);
+  const name = useSyncExternalStore(client.subscribe, read, read);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!opening) return;
+    const timer = setTimeout(() => setSlow(true), slowFileMs);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [opening]);
+  return slow && name !== null ? `Waking ${name}. The file opens once it connects.` : null;
 }
 
 interface WakeAttempt {
