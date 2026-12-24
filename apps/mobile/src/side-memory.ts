@@ -39,6 +39,9 @@ export class SideMemory {
   #account: string | null | undefined;
   #deployment: string | null = null;
   #chain: readonly SideRoute[] = [];
+  #page: TopLevelTarget | null = null;
+  /** The new task has been asked for and Home has not shown it yet. */
+  #leavingPage = false;
 
   account(subject: string | null): boolean {
     if (this.#account === subject) return false;
@@ -51,6 +54,21 @@ export class SideMemory {
   clear(): void {
     this.#chain = [];
     this.#deployment = null;
+    this.#page = null;
+    this.#leavingPage = false;
+  }
+
+  /**
+   * The page the person left for the new task, where the dock's Tabs side still is: like an
+   * iPhone tab bar's item, it comes back as it was. Going to the grid, or closing the page, lets
+   * it go.
+   */
+  get page(): TopLevelTarget | null {
+    return this.#page;
+  }
+
+  closePage(closed: (page: SideRoute) => boolean): void {
+    if (this.#page !== null && closed(this.#page)) this.#page = null;
   }
 
   record(state: StackView): void {
@@ -68,6 +86,9 @@ export class SideMemory {
     const presented = presentedFrom(state);
     const end = presented < 0 ? state.index + 1 : presented;
     this.#chain = state.routes.slice(1, end).map(remember);
+    // On its way to the new task, Home can still say Tabs once more: that is not going to the grid.
+    if (homePlace(home) === "NewTask") this.#leavingPage = false;
+    else if (end === 1 && !this.#leavingPage) this.#page = null;
   }
 
   /**
@@ -85,6 +106,10 @@ export class SideMemory {
     const routes = state.routes.slice(1, presented < 0 ? state.index + 1 : presented);
     const { chain, place } = arrival(target);
     const samePlace = place === homePlace(home);
+    const front = routes.at(-1);
+    this.#leavingPage =
+      chain.length === 0 && place === "NewTask" && front?.name === "WorkspaceBrowser";
+    if (this.#leavingPage && front !== undefined) this.#page = pageAlone(front);
     if (chain.length === 0) {
       // Home stays mounted. A group chosen here belongs to its existing draft.
       if (
@@ -156,6 +181,15 @@ function arrival(target: TopLevelTarget): {
   if (target.name === "WorkspaceBrowser" && typeof deploymentId === "string")
     return { chain: [target], place: "Tabs" };
   return { chain: [target], place: "NewTask" };
+}
+
+/** The page by itself, fading in as the dock's sides do: nothing of where it was first opened. */
+function pageAlone(route: SideRoute): TopLevelTarget | null {
+  const params = isRecord(route.params) ? route.params : {};
+  const { deploymentId, tabId } = params;
+  return typeof deploymentId === "string" && typeof tabId === "string"
+    ? { name: route.name, params: { arrival: "new-tab", deploymentId, tabId } }
+    : null;
 }
 
 export const sideMemory = new SideMemory();

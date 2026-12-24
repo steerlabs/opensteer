@@ -1,8 +1,9 @@
 import { memo } from "react";
 import type { BrowserNavigationError } from "@opensteer/core";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { I18nManager, ScrollView, StyleSheet, View } from "react-native";
 import { color, radius, space } from "../theme.js";
 import { AddressSentence } from "../ui/address-text.js";
+import { physicalPadding } from "../ui/physical-edges.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { sentence, type SentencePart } from "../ui/sentence-parts.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
@@ -82,6 +83,8 @@ export const BrowserErrorPage = memo(function BrowserErrorPage(props: {
   readonly onBack: (() => void) | null;
   readonly top: number;
   readonly bottom: number;
+  /** What covers a page that reaches the screen's sides. */
+  readonly sides?: { readonly left: number; readonly right: number } | undefined;
 }) {
   const kind = props.crashed ? "crashed" : (props.error?.kind ?? "unknown");
   const host = hostOf(props.error?.failedUrl ?? "");
@@ -95,6 +98,12 @@ export const BrowserErrorPage = memo(function BrowserErrorPage(props: {
             paddingTop: props.top + space[24],
             paddingBottom: props.bottom + space[24],
           },
+          props.sides &&
+            physicalPadding(
+              props.sides.left + space[24],
+              props.sides.right + space[24],
+              I18nManager.isRTL,
+            ),
         ]}
       >
         <View style={styles.card} accessibilityLiveRegion="polite">

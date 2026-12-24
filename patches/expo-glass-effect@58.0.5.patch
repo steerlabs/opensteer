@@ -1,0 +1,32 @@
+diff --git a/ios/GlassView.swift b/ios/GlassView.swift
+index 862c16a..7a8b045 100644
+--- a/ios/GlassView.swift
++++ b/ios/GlassView.swift
+@@ -271,7 +271,7 @@ public final class GlassView: ExpoView {
+   func setTintColor(_ color: UIColor?) {
+     if color != glassTintColor {
+       glassTintColor = color
+-      updateEffect()
++      crossfadeEffect()
+     }
+   }
+ 
+@@ -287,7 +287,17 @@ public final class GlassView: ExpoView {
+   func setColorScheme(_ colorScheme: GlassColorScheme) {
+     if glassColorScheme != colorScheme {
+       glassColorScheme = colorScheme
+-      updateEffect()
++      crossfadeEffect()
++    }
++  }
++
++  // Glass over a page follows the page's colour: turned outside an animation, it jumps.
++  private func crossfadeEffect() {
++    guard isMounted else {
++      return
++    }
++    UIView.animate(withDuration: 0.18, delay: 0, options: .allowUserInteraction) {
++      self.updateEffect()
+     }
+   }
+   

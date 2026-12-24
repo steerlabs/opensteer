@@ -1,5 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import { useLayoutEffect, useRef } from "react";
+import { pageRunsUnderBars } from "../phone-browser/page-place.js";
 
 /**
  * Hides this screen's status bar declaratively through react-native-screens
@@ -23,4 +24,18 @@ export function useStatusBarVeil(veil: boolean): void {
     },
     [navigation],
   );
+}
+
+/**
+ * The status bar over a page. Since iOS 26 it reads what is really under it, a page's own fixed
+ * head included, once it is left to choose (`auto`, `patches/react-native-screens`). Elsewhere it
+ * stands on the page's colour and takes the page's scheme.
+ */
+export function usePageStatusBar(scheme: "dark" | "light"): void {
+  const navigation = useNavigation();
+  const style = pageRunsUnderBars ? "auto" : scheme === "light" ? "dark" : "light";
+  useLayoutEffect(() => {
+    navigation.setOptions({ statusBarStyle: style });
+    return () => navigation.setOptions({ statusBarStyle: "light" });
+  }, [navigation, style]);
 }

@@ -1,6 +1,7 @@
 import { GlassView, isGlassEffectAPIAvailable, isLiquidGlassAvailable } from "expo-glass-effect";
 import type { ReactNode } from "react";
-import { StyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
+import { StyleSheet, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
+import Animated, { type CSSTransitionProperties } from "react-native-reanimated";
 import { material, radius } from "../theme.js";
 
 /**
@@ -23,15 +24,20 @@ export type GlassShape = "capsule" | "rounded";
 
 export function GlassSurface(props: {
   readonly children: ReactNode;
+  /** The opaque colour that stands in for glass over a page: everything else has the app's own. */
+  readonly ground?: string;
   /** Glass that deforms under a touch. Only for chrome a finger acts on. */
   readonly interactive?: boolean;
   readonly onLayout?: ViewProps["onLayout"];
   readonly radius?: number;
+  /** Light only over a light page (`browser/page-tone.tsx`): everything else in the app is dark. */
+  readonly scheme?: "dark" | "light";
   readonly shape?: GlassShape;
   readonly style?: StyleProp<ViewStyle>;
   readonly tint?: string;
 }): ReactNode {
   const shape = props.shape ?? "rounded";
+  const scheme = props.scheme ?? "dark";
   // A capsule's radius is whatever exceeds half its height; the platform
   // clamps it, so one number serves every bar height this shape is used at.
   const corner = props.radius ?? (shape === "capsule" ? radius.full : radius.lg);
@@ -39,10 +45,8 @@ export function GlassSurface(props: {
   if (useLiquidGlass()) {
     return (
       <GlassView
-        // Dark only — there is no light palette for the material to follow, so
-        // it is told the scheme rather than reading a system appearance this
-        // app never honours.
-        colorScheme="dark"
+        // Told rather than read: the app never honours the system's appearance.
+        colorScheme={scheme}
         // `regular` is the material that stays legible over arbitrary content;
         // `clear` is for glass over imagery the person is meant to keep seeing.
         glassEffectStyle="regular"
@@ -57,18 +61,20 @@ export function GlassSurface(props: {
   }
 
   return (
-    <View
+    <Animated.View
       onLayout={props.onLayout}
       style={[
         styles.fallback,
+        turning,
         { borderRadius: corner },
         props.style,
         // Callers may lay out chrome, but cannot make its ground translucent.
-        { backgroundColor: material.float.backgroundColor },
+        { backgroundColor: props.ground ?? material.float.backgroundColor },
+        scheme === "light" ? styles.lightRim : null,
       ]}
     >
       {props.children}
-    </View>
+    </Animated.View>
   );
 }
 
@@ -93,6 +99,13 @@ export function useLiquidGlass(): boolean {
   return liquidGlass;
 }
 
+/** The stand-in turns as real glass does, in a crossfade, each half of it (`PageToneProvider`). */
+const turning: CSSTransitionProperties = {
+  transitionDuration: 90,
+  transitionProperty: ["backgroundColor", "borderColor"],
+};
+
 const styles = StyleSheet.create({
   fallback: { ...material.float, overflow: "hidden" },
+  lightRim: { borderColor: "rgba(0, 0, 0, 0.1)" },
 });

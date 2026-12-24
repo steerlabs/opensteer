@@ -309,6 +309,8 @@ describe("isolated phone page helper", () => {
     ])
       button.addEventListener(name, (event) => {
         expect(event.isTrusted).not.toBe(true);
+        // What WebKit counts the page's scroll by, for `offsetX` and `pageX`.
+        expect((event as MouseEvent).view).toBe(window);
         events.push(name);
       });
     expect(

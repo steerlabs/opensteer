@@ -48,17 +48,18 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
   internal val frame = PageFrame(context, this)
   private var page: NativeTab? = null
   private var laidOut: Pair<Int, Int>? = null
-  private var edges = 0 to 0
+  private var edges = Edges()
   private var keyboard = 0
   private val person = PersonScroll()
   private var lastScroll: PageScroll? = null
   private var refresh: Refresh? = null
   /**
-   * Density-independent top and bottom the page's own controls float over. WebView has no obscured
-   * insets, so the page's viewport ends where the controls' whole height begins: what it pins to an
-   * edge stays clear of them, and it keeps that size while the bar shrinks and returns.
+   * Density-independent edges the page's own controls and the screen's cutouts cover. WebView has no
+   * obscured insets, so the page's viewport ends where they begin: what it pins to an edge stays
+   * clear of them, and it keeps that size while the bar shrinks and returns. The screen paints
+   * the page's own colour outside it.
    */
-  var barInsets: Pair<Double, Double>? = null
+  var barInsets: BarInsetsRecord? = null
     set(value) { if (field != value) { field = value; requestLayout() } }
   var pageGestures = false
     set(value) { if (field != value) { field = value; attach() } }
@@ -104,18 +105,19 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
     val before = laidOut
     laidOut = width to height
-    val bar = barInsets?.let { (it.first * density).roundToInt() to (it.second * density).roundToInt() } ?: (0 to 0)
-    val next = bar.first to maxOf(bar.second, keyboard)
+    val bar = barInsets?.let { Edges(px(it.left), px(it.top), px(it.right), px(it.bottom)) } ?: Edges()
+    val next = bar.copy(bottom = maxOf(bar.bottom, keyboard))
     val moved = next != edges
     edges = next
-    frame.offset = edges.first
+    frame.place(edges.left, edges.top)
     if (page == null || frame.size == null || moved || PageFollow.follows(before, width to height)) frame.resize(pageSize.first, pageSize.second)
     else frame.relayout()
     PhoneBrowserPool.current?.register(this)
   }
 
   /** Where a page presented here lays out: the host, less the edges its controls cover. */
-  internal val pageSize get() = width to (height - edges.first - edges.second).coerceAtLeast(1)
+  internal val pageSize get() =
+    (width - edges.left - edges.right).coerceAtLeast(1) to (height - edges.top - edges.bottom).coerceAtLeast(1)
 
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
     if (page != null) when (event.actionMasked) {
@@ -242,7 +244,7 @@ class PhoneBrowserPoolHost(context: Context, appContext: AppContext) : ExpoView(
     if (PhoneBrowserPool.current?.let { pool -> pool.asPerson(tab) { pool.reload(tab) } } != true) { refresh = null; frame.isRefreshing = false }
   }
 
-  private val density get() = resources.displayMetrics.density
+  private fun px(points: Double) = (points * resources.displayMetrics.density).roundToInt()
 }
 
 /** A web address a menu can offer: not one that puts another name before its site. */
@@ -276,13 +278,19 @@ internal class PageFrame(context: Context, private val host: PhoneBrowserPoolHos
   }
   var size: Pair<Int, Int>? = null
     private set
-  var offset = 0
+  private var atLeft = 0
+  private var atTop = 0
   var pulling = false
   private var armed = false
 
   init {
     addView(place, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     setOnChildScrollUpCallback { _, _ -> !armed }
+  }
+
+  fun place(left: Int, top: Int) {
+    atLeft = left
+    atTop = top
   }
 
   fun resize(width: Int, height: Int) {
@@ -293,7 +301,7 @@ internal class PageFrame(context: Context, private val host: PhoneBrowserPoolHos
   fun relayout() {
     val (width, height) = size ?: return
     measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-    layout(0, offset, width, offset + height)
+    layout(atLeft, atTop, atLeft + width, atTop + height)
   }
 
   override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
@@ -314,4 +322,11 @@ internal class PageFrame(context: Context, private val host: PhoneBrowserPoolHos
 }
 
 @OptimizedRecord
-class BarInsetsRecord : Record { @Field var top = 0.0; @Field var bottom = 0.0 }
+class BarInsetsRecord : Record {
+  @Field var top = 0.0
+  @Field var left = 0.0
+  @Field var bottom = 0.0
+  @Field var right = 0.0
+}
+
+internal data class Edges(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)

@@ -54,6 +54,9 @@ import WebKit
   var navigationError: [String: String]?
   var failedURL: String? { navigationError?["failedUrl"] }
   var lastTitle = ""
+  /// What the page paints behind itself, and so under the interface's glass. WebKit keeps the last
+  /// page's until the next one draws; it outlives the view.
+  var pageColor: String?
   var progressCoalescer = ProgressCoalescer()
   var progressScheduled = false
   var progressGeneration = 0
@@ -344,7 +347,7 @@ import WebKit
           tab.pendingCalls.removeAll(); tab.callEpochs.removeAll(); tab.callOwners.removeAll()
           for cancel in pending { cancel(BrowserRefusal.notActionable) }
         }
-        self.activity(tab, kind: "person", pointer: ["x": point.x, "y": point.y])
+        self.activity(tab, kind: "person", pointer: tab.webView?.picturePlace(ofViewPoint: point))
       }
     }
     view.addGestureRecognizer(personInput)
@@ -398,6 +401,17 @@ import WebKit
           guard let self, let tab else { return }
           if tab.pendingURL != nil, let url = view.url { tab.pendingURL = url.absoluteString }
           self.updateHistory(tab)
+          self.changed(tab)
+        }
+      },
+      view.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self, weak tab] view, _ in
+        MainActor.assumeIsolated {
+          guard let self, let tab else { return }
+          var (red, green, blue, alpha) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+          guard view.underPageBackgroundColor.resolvedColor(with: view.traitCollection)
+            .getRed(&red, green: &green, blue: &blue, alpha: &alpha),
+            let color = PageColor.hex(red: red, green: green, blue: blue, alpha: alpha) else { return }
+          tab.pageColor = color
           self.changed(tab)
         }
       },
@@ -659,7 +673,7 @@ import WebKit
     guard host.window != nil else { throw BrowserRefusal.hostNotReady }
     guard input.presentationGeneration >= tab.presentationGeneration,
       let view = tab.webView else { throw BrowserRefusal.notActionable }
-    if view.bounds.size != host.bounds.size { preserveScroll(tab) }
+    if view.bounds.size != host.pageFrame.size { preserveScroll(tab) }
     try gate.perform(input.epoch) {
       guard input.presentationGeneration >= tab.presentationGeneration else { throw BrowserRefusal.notActionable }
       if let current = state.visible, current != tab.id { throw BrowserRefusal.targetSuspended }
@@ -679,7 +693,7 @@ import WebKit
         host.tabId = tab.id
       }
       tab.mountedHostId = input.hostId
-      view.frame = host.bounds
+      view.frame = host.pageFrame
       view.isUserInteractionEnabled = input.interactive
       host.layoutIfNeeded()
       revive(tab)
@@ -871,7 +885,7 @@ import WebKit
   }
 
   func geometry(_ tab: PhoneBrowserTab) -> [String: Any] {
-    let size = tab.webView?.bounds.size ?? .zero
+    let size = tab.webView?.pageSize ?? .zero
     let offset = tab.webView?.scrollView.contentOffset ?? .zero
     let inset = tab.webView?.scrollView.adjustedContentInset ?? .zero
     let keyboard: CGRect

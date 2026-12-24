@@ -35,7 +35,9 @@ extension BrowserRefusal: CodedError {
 
 struct BrowserBarInsets: Record {
   @Field var top: Double = 0
+  @Field var left: Double = 0
   @Field var bottom: Double = 0
+  @Field var right: Double = 0
 }
 
 struct BrowserViewport: Record {
@@ -366,7 +368,7 @@ public final class PhoneBrowserModule: Module {
       Events("onReady", "onPageScroll")
       Prop("hostId") { (view: PhoneBrowserHostView, value: String) in view.hostId = value }
       Prop("barInsets") { (view: PhoneBrowserHostView, value: BrowserBarInsets?) in
-        view.barInsets = value.map { UIEdgeInsets(top: $0.top, left: 0, bottom: $0.bottom, right: 0) }
+        view.barInsets = value.map { UIEdgeInsets(top: $0.top, left: $0.left, bottom: $0.bottom, right: $0.right) }
       }
       Prop("pageGestures") { (view: PhoneBrowserHostView, value: Bool?) in view.pageGestures = value ?? false }
       Prop("pageScroll") { (view: PhoneBrowserHostView, value: Bool?) in view.pageScroll = value ?? false }

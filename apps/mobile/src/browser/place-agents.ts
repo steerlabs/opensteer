@@ -58,7 +58,7 @@ export function leadPlaceStanding(ranked: RankedPlaceAgents): "acting" | null {
   return ranked.agents[0]?.standing === "acting" || ranked.unnamedActing ? "acting" : null;
 }
 
-/** Compact standing for a tab, sharing the same ranking as `PlaceAgentPill`. */
+/** Compact standing for a tab, sharing the same ranking as the chat button. */
 export function usePlaceStanding(hostClient: HostClient, tabId: string | null): "acting" | null {
   return leadPlaceStanding(useRankedPlaceAgents(hostClient, tabId));
 }

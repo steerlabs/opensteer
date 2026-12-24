@@ -160,6 +160,7 @@ public struct TabBroadcastFingerprint: Equatable, Sendable {
   public let canGoForward: Bool
   public let width: Int
   public let height: Int
+  public let pageColor: String?
 
   public init(
     generation: Int,
@@ -177,7 +178,8 @@ public struct TabBroadcastFingerprint: Equatable, Sendable {
     canGoBack: Bool,
     canGoForward: Bool,
     width: Double,
-    height: Double
+    height: Double,
+    pageColor: String? = nil
   ) {
     self.generation = generation
     self.documentId = documentId
@@ -195,6 +197,7 @@ public struct TabBroadcastFingerprint: Equatable, Sendable {
     self.canGoForward = canGoForward
     self.width = Int(width.rounded())
     self.height = Int(height.rounded())
+    self.pageColor = pageColor
   }
 }
 

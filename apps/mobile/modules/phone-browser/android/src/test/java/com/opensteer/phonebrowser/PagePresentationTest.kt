@@ -16,6 +16,11 @@ class PagePresentationTest {
     assertNotEquals(PageGeometry.native(1080, 2340, 2.75f, 0), PageGeometry.native(1080, 2340, 2.75f, 812))
   }
 
+  @Test fun aPagesColorIsWhatItDrewOnItsPixelAndNothingElse() {
+    assertEquals("#0a12ff", PageColor.of("[10,18,255]"))
+    for (unread in listOf(null, "null", "{}", "[10,18]", "[10,18,300]")) assertEquals(null, PageColor.of(unread))
+  }
+
   @Test fun pageScrollIsSentInTheHostsUnitsOncePerWholeStep() {
     val sample = PageScroll.of(scrollY = 1100, contentHeight = 22000.0, viewHeight = 2200, density = 2.75f, person = true)
     assertEquals(400.0, sample.y, 0.001)

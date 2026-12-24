@@ -91,7 +91,8 @@ private struct PreviewFrameVerdict {
       let width = local.map { $0.bounds.width * ($0.window?.screen.scale ?? 1) }.max() ?? 0
       lastTab = tab.id
       Task { @MainActor in
-        guard let image = try? await self.snapshot(tab, width: width, clip: nil, maxPixels: 4 * 1024 * 1024),
+        guard let card = tab.webView?.cardBounds,
+          let image = try? await self.snapshot(tab, rect: card, width: width, maxPixels: 4 * 1024 * 1024),
           self.pool.tabs[tab.id] === tab, self.pool.state.tabs[tab.id] == .live else { return }
         let picture = UIImage(cgImage: image)
         tab.latestPicture = picture
@@ -114,14 +115,15 @@ private struct PreviewFrameVerdict {
   func media(_ tab: PhoneBrowserTab, longSide: Int) async -> MediaProducerPicture? {
     guard !outstanding, pool.foreground, capturable(tab), let view = tab.webView else { return nil }
     let scale = view.window?.screen.scale ?? 1
-    let size = view.bounds.size
+    let page = view.pageBounds
+    let size = page.size
     guard size.width >= 1, size.height >= 1 else { return nil }
     let viewport = pool.geometry(tab)["nativeViewport"] as? [String: Double]
     let document = tab.documentId
     let revision = tab.geometryRevision
     let shrink = min(1, Double(longSide) / (max(size.width, size.height) * scale))
     let limit = MediaProducer.maxDimension * MediaProducer.maxDimension
-    guard let image = try? await snapshot(tab, width: (size.width * scale * shrink).rounded(), clip: nil, maxPixels: limit),
+    guard let image = try? await snapshot(tab, rect: page, width: (size.width * scale * shrink).rounded(), maxPixels: limit),
       let jpeg = try? await encode(image, format: "jpeg", quality: 0.75), jpeg.count <= MediaProducer.maxJpegBytes,
       pool.foreground, pool.tabs[tab.id] === tab, pool.state.tabs[tab.id] == .live,
       tab.documentId == document, tab.geometryRevision == revision else { return nil }
@@ -140,18 +142,16 @@ private struct PreviewFrameVerdict {
     let issued = input.epoch
     let document = tab.documentId
     let geometry = tab.geometryRevision
-    let image = try await snapshot(tab, width: view.bounds.width * (view.window?.screen.scale ?? 1), clip: input.clip,
+    let clip = input.clip.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+    guard let rect = clip.map({ view.viewRect(ofPageRect: $0) }) ?? view.pageBounds else { throw BrowserRefusal.invalidArgument }
+    let image = try await snapshot(tab, rect: rect, width: rect.width * (view.window?.screen.scale ?? 1),
       maxPixels: 4 * 1024 * 1024, epoch: issued)
     let encoded = try await encode(image, format: input.format, quality: input.quality)
     let capture: PhoneBrowserAgentCapture = try pool.gate.perform(issued) {
       guard pool.foreground, pool.tabs[tab.id] === tab, pool.state.tabs[tab.id] == .live,
         tab.documentId == document, tab.geometryRevision == geometry else { throw BrowserRefusal.staleDocument }
       if ((encoded.count + 2) / 3) * 4 + 2048 > 432 * 1024 { throw BrowserRefusal.tooLarge }
-      let picture = UIImage(cgImage: image)
-      tab.latestPicture = picture
-      for local in pictures.allObjects where local.tabId == tab.id { local.draw(picture) }
       tab.captureRevision += 1
-      trimCache(except: tab.id)
       pool.changed(tab)
       return PhoneBrowserAgentCapture(epoch: issued, sessionId: tab.sessionId, generation: tab.generation,
         captureRevision: tab.captureRevision, channelId: input.channelId, requestId: input.requestId,
@@ -280,8 +280,8 @@ private struct PreviewFrameVerdict {
     if initial.secure { return .protected }
     defer { previewInFlight = false }
     let tab = initial.tab
-    guard let view = tab.webView, let scale = view.window?.screen.scale,
-      let layout = PreviewCapturePolicy.layout(bounds: view.bounds, screenScale: scale, maxWidth: maxWidth)
+    guard let view = tab.webView, let scale = view.window?.screen.scale else { return .unavailable }
+    guard let layout = PreviewCapturePolicy.layout(bounds: view.cardBounds, screenScale: scale, maxWidth: maxWidth)
       else { return .unavailable }
 
     let stillMatches = { () -> Bool in
@@ -394,11 +394,8 @@ private struct PreviewFrameVerdict {
     guard stillMatches() else { return .unavailable }
     if tab.secureInput { return .protected }
 
-    let clip = BrowserClip()
-    clip.x = layout.rect.minX; clip.y = layout.rect.minY
-    clip.width = layout.rect.width; clip.height = layout.rect.height
     let q = quality.isFinite ? max(0.2, min(0.9, quality / 100.0)) : 0.6
-    let image = try await snapshot(tab, width: layout.width, clip: clip, maxPixels: 512 * 1024, epoch: epoch)
+    let image = try await snapshot(tab, rect: layout.rect, width: layout.width, maxPixels: 512 * 1024, epoch: epoch)
     let encoded = try await encode(image, format: "jpeg", quality: q)
     guard encoded.count <= 2 * 1024 * 1024 else { return .unavailable }
     let base64 = await withCheckedContinuation { continuation in
@@ -470,8 +467,8 @@ private struct PreviewFrameVerdict {
     return .captured(base64: base64, width: image.width, height: image.height)
   }
 
-  /// The WebView drawn `width` pixels wide (its `clip` only, when given), one snapshot at a time.
-  private func snapshot(_ tab: PhoneBrowserTab, width: Double, clip: BrowserClip?, maxPixels: Int,
+  /// A part of the WebView drawn `width` pixels wide, one snapshot at a time.
+  private func snapshot(_ tab: PhoneBrowserTab, rect: CGRect, width: Double, maxPixels: Int,
     epoch: Int? = nil) async throws -> CGImage {
     guard !outstanding, let view = tab.webView, view.window != nil, pool.foreground else { throw BrowserRefusal.notActionable }
     try pool.gate.check(epoch ?? pool.gate.current)
@@ -484,14 +481,8 @@ private struct PreviewFrameVerdict {
     guard width.isFinite, width >= 1, width <= Double(MediaProducer.maxDimension) else { throw BrowserRefusal.tooLarge }
     let targetWidth = width.rounded(.up)
     configuration.snapshotWidth = NSNumber(value: targetWidth / (view.window?.screen.scale ?? 1))
-    if let clip {
-      let rect = CGRect(x: clip.x, y: clip.y, width: clip.width, height: clip.height)
-      guard [clip.x, clip.y, clip.width, clip.height].allSatisfy(\.isFinite), clip.width > 0, clip.height > 0,
-        view.bounds.contains(rect) else { throw BrowserRefusal.invalidArgument }
-      configuration.rect = rect
-    }
-    let snapshotSize = clip.map { CGSize(width: $0.width, height: $0.height) } ?? view.bounds.size
-    let targetHeight = (snapshotSize.height * targetWidth / snapshotSize.width).rounded(.up)
+    configuration.rect = rect
+    let targetHeight = (rect.height * targetWidth / rect.width).rounded(.up)
     guard targetHeight.isFinite, targetHeight >= 1, targetHeight <= Double(MediaProducer.maxDimension),
       targetWidth * targetHeight <= Double(maxPixels) else { throw BrowserRefusal.tooLarge }
     let image: UIImage = try await withCheckedThrowingContinuation { continuation in

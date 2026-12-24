@@ -36,16 +36,15 @@ import Animated from "react-native-reanimated";
 import { useAppForeground } from "../ui/foreground.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
-import {
-  ToolbarLeave,
-  ToolbarTabs,
-  useNativeBarAway,
-  useTabsInMore,
-} from "../browser/place-bar.js";
+import { regularWidth } from "../browser/browser-viewport.js";
+import { useRankedPlaceAgents } from "../browser/place-agents.js";
+import { ToolbarLeave, useNativeBarAway } from "../browser/place-bar.js";
+import { ToolbarDock, useChatChoices } from "../browser/place-dock.js";
 import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
 import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
 import { PlaceVoiceDock } from "../browser/place-foot.js";
 import { Toolbar, ToolbarButton, ToolbarMenu } from "../browser/toolbar.js";
+import { keyboardFits } from "../browser/toolbar-model.js";
 import { useStandsAtFoot } from "../tabs/pins.js";
 import { color, controlFontScaleLimit, radius, space } from "../theme.js";
 import type { NativeMenuSection } from "../thread/composer-menu.js";
@@ -53,7 +52,7 @@ import { GlassSurface } from "../ui/glass.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { ViewNotMountedError } from "../platform/view-not-mounted.js";
-import { displayBarRoom, PlaceNameCapsule } from "./place-name-capsule.js";
+import { PlaceNameCapsule } from "./place-name-capsule.js";
 import {
   DisplayControls,
   type DisplayPicture,
@@ -145,13 +144,12 @@ export function ComputerDisplay({
   useNativeBarAway(bar !== undefined);
   const foot = useStandsAtFoot(bar?.tabId ?? null);
   const [viewerWidth, setViewerWidth] = useState<number | null>(null);
-  const { keyboardInBar, keyboardInMore, sharedWidth } = displayBarRoom({
-    interactive,
-    phone,
-    width: viewerWidth,
-  });
+  // A phone's Keyboard stands with its keys, under its screen; a window's in its bar, or in More.
+  const windowKeyboard = interactive && !phone;
+  const keyboardInBar = windowKeyboard && keyboardFits(viewerWidth);
+  const here = useRankedPlaceAgents(hostClient, bar?.tabId ?? null);
+  const chatChoices = useChatChoices(here, `Ask about this ${phone ? "phone" : "app"}`);
   const voice = useVoiceAction();
-  const tabsInMore = useTabsInMore(sharedWidth);
   const selectPhoneDisplay = useCallback(
     (snapshot: HostSnapshot) => {
       const machine = snapshot.machines.find(({ id }) => id === machineId);
@@ -765,7 +763,7 @@ export function ComputerDisplay({
   );
   const menu: NativeMenuSection[] = [
     [
-      ...(keyboardInMore
+      ...(windowKeyboard && !keyboardInBar
         ? [{ disabled: !canType, id: "keyboard", label: "Keyboard", onPress: startTyping }]
         : []),
       ...(interactive && phone && power === "live"
@@ -779,7 +777,7 @@ export function ComputerDisplay({
           ]
         : []),
     ],
-    tabsInMore === null ? [] : [tabsInMore],
+    chatChoices,
     voice ? [{ id: "voice", ...voice }] : [],
     bar.menu,
   ];
@@ -829,13 +827,16 @@ export function ComputerDisplay({
             phone={phone}
             tabId={bar.tabId}
             title={bar.title}
-            wide={viewerWidth !== null && viewerWidth >= 600}
           />
           {keyboardInBar ? keyboard : null}
-          <ToolbarTabs width={sharedWidth} />
           {menu.some((section) => section.length > 0) ? (
             <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={bar.title} />
           ) : null}
+          <ToolbarDock
+            axis="horizontal"
+            here={here}
+            wide={viewerWidth !== null && viewerWidth >= regularWidth}
+          />
         </Toolbar>
       </View>
     </View>

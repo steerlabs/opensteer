@@ -259,4 +259,39 @@ describe("a host where there is one line, when what it draws changes", () => {
       .map((text) => ({ cut: frames.cut(text), words: drawn(text.textContent ?? "") }));
     expect(shown).toEqual([{ cut: false, words: "gitlab.com" }]);
   });
+
+  // Swiped to, a tab's address is drawn by two bars, one after the other, in the same place.
+  it("draws a bar's address as the bar before it did, from the first frame", async () => {
+    layoutWindow.fontScale = 1;
+    const host = "http://localhost:18792";
+    const bar = async () => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      await act(async () =>
+        root.render(
+          <View style={{ height: smallest.window.height, width: smallest.window.width }}>
+            <View style={{ flexDirection: "row", width: 90 }}>
+              <HostLine centred host={host} oneLine role="secondaryMedium" />
+            </View>
+          </View>,
+        ),
+      );
+      return container;
+    };
+    const texts = (container: HTMLElement) =>
+      [...container.querySelectorAll('[data-rn="Text"]')]
+        .filter(
+          (text) =>
+            text.closest('[data-testid="host-line-measure"], [data-testid="host-line-room"]') ===
+            null,
+        )
+        .map((text) => drawn(text.textContent ?? ""));
+    const first = await bar();
+    expect(texts(first)).toEqual([]);
+    await layout(first, smallest.window);
+    expect(texts(first)).not.toEqual([]);
+    expect(texts(await bar())).toEqual(texts(first));
+  });
 });

@@ -9,8 +9,9 @@ import Animated, {
   withRepeat,
   withTiming,
 } from "react-native-reanimated";
-import { color, space } from "../theme.js";
+import { space } from "../theme.js";
 import { useAppForeground } from "../ui/foreground.js";
+import { usePageTone } from "./page-tone.js";
 
 /**
  * A short light running along a toolbar capsule's bottom edge: blue while a
@@ -62,7 +63,8 @@ export const ActivityLine = memo(function ActivityLine(props: {
   const light = useAnimatedStyle(() => ({
     transform: [{ translateX: (-0.38 + run.value * 1.38) * trackWidth.value }],
   }));
-  const tint = props.tone === "loading" ? color.blue : color.green;
+  const colors = usePageTone();
+  const tint = props.tone === "loading" ? colors.loading : colors.standing.acting;
   const inset = props.inset ?? space[20];
   return (
     <View
