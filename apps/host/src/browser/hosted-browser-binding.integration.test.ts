@@ -605,14 +605,14 @@ describeStore("Hosted Home", (it) => {
       .set({ allowedModules: sql`'["agents","browser"]'::jsonb` })
       .where("id", "=", runnerId)
       .execute();
-    const catalog = await HostedCatalog.create(
+    const catalog = (await HostedCatalog.create(
       store,
       "browser",
       ownerId,
       runnerId,
       [environmentId],
       () => {},
-    );
+    ))!;
     const { trigger } = await new TriggerStore(database).create({
       actorThreadId: null,
       anchorThreadId: threadId,
@@ -650,7 +650,7 @@ describeStore("Hosted Home", (it) => {
     if (!address || typeof address === "string") throw new Error("No socket");
     const endpoint = "ws://127.0.0.1:" + address.port;
     const inventory = [{ ...page("personal"), targetId: "T1" }];
-    const grant = vi.spyOn(home, "agent").mockResolvedValue(endpoint);
+    const grant = vi.spyOn(home.main, "agent").mockResolvedValue(endpoint);
     door.on("connection", (socket) => {
       socket.on("message", (data) => {
         const { id, method, params } = JSON.parse(data.toString());

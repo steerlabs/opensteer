@@ -2186,8 +2186,8 @@ export async function createHostServer(
       await requirePersonalOwner(dependencies.store.database, ownerId);
       const hosted = dependencies.browser.hosted;
       if (!hosted) throw new OpensteerError({ code: "not_found", message: "Browser unavailable." });
-      hosted.check(ownerId, input.browserId);
-      const { tabIds, layout, closeTabIds } = await hosted.catalog.hint(input);
+      const { catalog } = hosted.check(ownerId, input.browserId);
+      const { tabIds, layout, closeTabIds } = await catalog.hint(input);
       const tabs = await Promise.all(tabIds.map((id) => dependencies.tabs.get(ownerId, id)));
       return rpcSuccess({ tabs, layout, closeTabIds });
     },

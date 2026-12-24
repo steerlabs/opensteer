@@ -138,14 +138,14 @@ integration("production tab authority", () => {
       .set({ allowedModules: sql`'["agents","browser"]'::jsonb` })
       .where("id", "=", runnerId)
       .execute();
-    const catalog = await HostedCatalog.create(
+    const catalog = (await HostedCatalog.create(
       t.f.store,
       "browser",
       userId,
       runnerId,
       [environmentId],
       () => {},
-    );
+    ))!;
     const hint = {
       browserId: catalog.browserId,
       tabs: ["a", "b", "c"].map(page),

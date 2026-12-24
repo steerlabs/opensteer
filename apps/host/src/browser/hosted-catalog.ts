@@ -17,6 +17,8 @@ import {
 } from "@opensteer/protocol";
 import { OpensteerStore, TabStore, type TabRecord, type TabWrite } from "@opensteer/database";
 
+/** What a cloud browser's profile is called until the person names it. */
+export const hostedProfileName = "Cloud Computer";
 export type GuestTarget = HostedHint["tabs"][number] & { targetId: string };
 function stale(): never {
   throw new OpensteerError({ code: "conflict", message: "This browser page has changed." });
@@ -29,7 +31,8 @@ export class HostedCatalog {
   readonly runnerId: RunnerId;
   readonly computerId: DeviceId;
   readonly profileId: BrowserProfileId;
-  readonly profileName: string;
+  /** Kept with each page. A renamed profile's next pages carry its new name. */
+  profileName: string;
   readonly sessionId: BrowserSessionId;
   readonly placement: BrowserPlacement;
   readonly tabs: TabStore;
@@ -84,6 +87,7 @@ export class HostedCatalog {
     };
   }
 
+  /** Undefined for a browser whose profile the person deleted: that one never comes back. */
   static async create(
     store: OpensteerStore,
     browserId: string,
@@ -91,15 +95,20 @@ export class HostedCatalog {
     runnerId: RunnerId,
     environmentIds: EnvironmentId[],
     changed: (ids: TabId[], closed: TabId[], person: boolean) => void,
+    name: string = hostedProfileName,
   ) {
     const db = store.database;
     const computerId = await store.requireSelfDeviceId(runnerId);
-    const profile = await store.createBrowserProfile({
-      name: "Cloud Computer",
-      ownerId,
-      homeRunnerId: runnerId,
-      idempotencyKey: "hosted:" + browserId,
-    });
+    const returned = await store.returnHostedBrowserProfile({ browserId, ownerId, runnerId });
+    if (returned === "deleted") return undefined;
+    const profile =
+      returned ??
+      (await store.createBrowserProfile({
+        name,
+        ownerId,
+        homeRunnerId: runnerId,
+        idempotencyKey: "hosted:" + browserId,
+      }));
     await db
       .updateTable("browserProfiles")
       .set({ hostedBrowserId: browserId })
