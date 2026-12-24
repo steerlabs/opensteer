@@ -37,18 +37,29 @@ type ComposerDraftStore = ReturnType<typeof createComposerDraftStore>;
 export function initializeBrowserMessageOutbox(
   client: HostClient,
   records: MessageRecordStorage = browserMessageRecords(),
+  /** Whether messages kept before app logins were named belong to this client's login. */
+  adoptsUnnamed = true,
 ): void {
   void forgetTaskStartJournals().catch(() => {});
   const storage = createMessageOutboxStorage(records);
+  const legacyOf = (scope: ClientScope) => (adoptsUnnamed ? browserLegacyMessages(scope) : []);
+  const unnamed = new Set<string>();
   initializeMessageOutbox(client, {
     storage,
     legacy: {
-      load: async (scope) => browserLegacyMessages(scope).map(({ command }) => ({ command })),
+      load: async (scope) => {
+        const prior = adoptsUnnamed ? unnamedScope(scope) : null;
+        const kept = prior ? await storage.load(prior) : [];
+        for (const { localId } of kept) unnamed.add(localId);
+        return [...legacyOf(scope).map(({ command }) => ({ command })), ...kept];
+      },
       has: (scope, id) =>
-        browserLegacyMessages(scope).some(({ command }) => command.idempotencyKey === id),
+        unnamed.has(id) || legacyOf(scope).some(({ command }) => command.idempotencyKey === id),
       remove: async (scope, id) => {
-        for (const { key, command } of browserLegacyMessages(scope))
+        for (const { key, command } of legacyOf(scope))
           if (command.idempotencyKey === id) globalThis.localStorage.removeItem(key);
+        const prior = unnamedScope(scope);
+        if (prior && unnamed.has(id)) await storage.remove(prior, id);
       },
     },
     drafts: {
@@ -65,6 +76,11 @@ export function initializeBrowserMessageOutbox(
         ),
     },
   });
+}
+
+/** The scope a message had before app logins were named, or null for a client without one. */
+function unnamedScope({ accountLoginId, ...scope }: ClientScope): ClientScope | null {
+  return accountLoginId === undefined ? null : scope;
 }
 
 function browserLegacyMessages(scope: ClientScope) {

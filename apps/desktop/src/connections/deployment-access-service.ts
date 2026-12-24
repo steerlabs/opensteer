@@ -64,6 +64,11 @@ interface AccountPort {
   /** Opens the waiting sign-in in the browser again. */
   reopenSignIn?(): Promise<void>;
   currentState(): Promise<DesktopAccountAuthState>;
+  /**
+   * This sign-in, apart from any before it by the same person, and the same one through confirming
+   * it's them; null while nobody is signed in. Absent in a build with no account to sign in to.
+   */
+  loginId?(): string | null;
   signOut(): Promise<DesktopAccountAuthState>;
   /**
    * Whether the last sign-out left the account's saved credential on disk, so a relaunch
@@ -585,6 +590,7 @@ export class DeploymentAccessService {
           return {
             ...publicDeployment,
             attachmentKey: deployment.key,
+            ...(this.#ports.account.loginId ? { heldLogin: this.#ports.account.loginId() } : {}),
             availableActions: this.#connectionActions(deployment.id, info),
             failure: connection.failure,
             status: connection.status,

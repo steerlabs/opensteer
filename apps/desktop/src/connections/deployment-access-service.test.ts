@@ -3641,6 +3641,40 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("names the sign-in it holds in every snapshot, however the one before it ended", async () => {
+    const mac = mainComputer();
+    let login: string | null = "sign-in-1";
+    Object.assign(mac.fixture.ports.account, { loginId: () => login });
+    const service = new DeploymentAccessService(
+      { ...mac.fixture.ports, mainComputer: mac.port },
+      mac.fixture.options,
+    );
+    mac.fixture.replaceCatalog({
+      deployments: [deployment({ id: mac.here, onThisComputer: true, source: "this-device" })],
+      selectedDeploymentId: mac.here,
+    });
+    const said: (string | null | undefined)[] = [];
+    service.subscribe((next) => said.push(next.deployments[0]?.heldLogin));
+    await service.initialize();
+    await settle();
+    expect(new Set(said)).toEqual(new Set(["sign-in-1"]));
+    said.length = 0;
+    // Ended offline: main can't confirm it, and says so with an error.
+    login = null;
+    mac.fixture.emitAccount({
+      account: { available: true, detail: "Couldn’t confirm it.", identity: null, status: "error" },
+      schemaVersion: 2,
+    });
+    expect(new Set(said)).toEqual(new Set([null]));
+    said.length = 0;
+    login = "sign-in-2";
+    mac.fixture.emitAccount(signedInAccount(ada));
+    await settle();
+    expect(new Set(said)).toEqual(new Set(["sign-in-2"]));
+    service.dispose();
+    mac.service.dispose();
+  });
+
   it("stops another account's running Opensteer when someone else signs in, and hides it from them", async () => {
     const here = readyPersonalStatus.deploymentId;
     const local = deployment({

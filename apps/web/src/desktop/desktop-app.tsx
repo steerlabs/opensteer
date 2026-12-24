@@ -161,6 +161,17 @@ export function desktopHostTransportIdentity(
     : null;
 }
 
+/**
+ * The sign-in main names for the open Deployment, as this Host: what a client is made under. Null
+ * while main names none, and undefined from a main that predates saying so.
+ */
+function loginOf(snapshot: DeploymentAccessSnapshot | null): string | null | undefined {
+  const open = snapshot?.deployments.find(({ id }) => id === snapshot.selectedDeploymentId);
+  return open?.heldLogin
+    ? JSON.stringify([open.id, open.canonicalOrigin, open.authorityKey, open.heldLogin])
+    : open?.heldLogin;
+}
+
 export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
   return (
     <AppUpdateProvider bridge={bridge}>
@@ -189,6 +200,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     };
   }, [bridge]);
   const [snapshot, setSnapshot] = useState<DeploymentAccessSnapshot | null>(null);
+  // What main said last, known here before anything is drawn from it.
+  const latest = useRef<DeploymentAccessSnapshot | null>(null);
   // This app's own record of its places could not be read from Electron main.
   const [accessUnreadable, setAccessUnreadable] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -247,7 +260,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     // this state, so no section can be shown a snapshot another section refused.
     const update = (next: DeploymentAccessSnapshot) => {
       if (!cancelled) {
-        setSnapshot((current) => acceptDesktopDeploymentSelection(current, next));
+        latest.current = acceptDesktopDeploymentSelection(latest.current, next);
+        setSnapshot(latest.current);
       }
     };
     const unsubscribe = bridge.onDeploymentAccessSnapshotChanged(update);
@@ -297,6 +311,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   const admits = !selected?.onThisComputer || selectedConnection?.status === "connected";
   if (admittedIdentity !== hostTransportIdentity && (admits || admittedIdentity !== null))
     setAdmittedIdentity(admits ? hostTransportIdentity : null);
+  // One client is made under one sign-in, and ends the moment main names another, or none.
+  const login = loginOf(snapshot);
   const hostClient = useMemo(() => {
     if (!selected || passkeyMode === null || admittedIdentity !== hostTransportIdentity)
       return null;
@@ -307,6 +323,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     });
     return createBrowserHostClient({
       desktopMedia: true,
+      ...(login === undefined
+        ? {}
+        : { login: { name: login, stands: () => loginOf(latest.current) === login } }),
       ...(selectedConnection?.authorityKey
         ? { authorityKey: selectedConnection.authorityKey }
         : {}),
@@ -358,7 +377,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           }
         : {}),
     });
-  }, [admittedIdentity, bridge, hostTransportIdentity, passkeyMode]);
+  }, [admittedIdentity, bridge, hostTransportIdentity, login, passkeyMode]);
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
   const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
@@ -930,7 +949,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           desktopBridge={bridge}
           desktopDeployment={selected}
           hostClient={hostClient}
-          key={`${selected.id}:${selected.activeOrigin}`}
+          key={`${selected.id}:${selected.activeOrigin}:${login ?? ""}`}
           onNotificationTargetOpened={() => setNotificationTarget(null)}
           // Handed over only for the Deployment it names, so no foreign id ever
           // reaches a Host that did not issue it.

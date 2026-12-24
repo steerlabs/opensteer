@@ -1179,6 +1179,12 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
   capabilities: z.array(HostCapabilitySchema).max(64).nullable().optional(),
   currentApiVersion: z.int().positive().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
+  /**
+   * The sign-in this app holds, by an opaque name; null while it holds none. What a window saves or
+   * queues is made under it, and is shown, written and sent only while main still names that very
+   * one: this Mac's own Host keeps its session through a sign-out, so that can't tell them apart.
+   */
+  heldLogin: z.string().min(1).max(1_000).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
   /** True when the Account listing says this routed Mac's liveness lapsed. */
   mainComputerAsleep: z.boolean().optional(),
