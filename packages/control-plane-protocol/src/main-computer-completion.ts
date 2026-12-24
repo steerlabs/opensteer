@@ -189,12 +189,19 @@ export type CloudComputerTransferClaimRequest = z.infer<
 >;
 export const CloudComputerTransferClaimResponseSchema = z.strictObject({
   claim: TransferClaimSchema.nullable(),
-  /** Only to an asker that said it brings copies, and only while there is nothing to claim yet. */
-  copy: TransferCopyOfferSchema.optional(),
 });
 export type CloudComputerTransferClaimResponse = z.infer<
   typeof CloudComputerTransferClaimResponseSchema
 >;
+/**
+ * The answer to an asker that brings copies (`copies`), and to nobody else: a computer from before
+ * them refuses the whole answer over a field it does not know.
+ */
+export const CloudComputerTransferCopyingClaimResponseSchema =
+  CloudComputerTransferClaimResponseSchema.extend({
+    /** Only while there is nothing to claim yet. */
+    copy: TransferCopyOfferSchema.optional(),
+  });
 
 /**
  * An adopted Cloud Computer whose local Host is still waiting reconciles the transfer with the

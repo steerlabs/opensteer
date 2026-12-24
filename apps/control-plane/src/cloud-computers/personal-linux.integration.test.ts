@@ -16,7 +16,10 @@ import {
   type TransferCopyName,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
-import { cloudComputerTransferClaimPath } from "@opensteer/control-plane-protocol/main-computer-completion";
+import {
+  CloudComputerTransferClaimResponseSchema,
+  cloudComputerTransferClaimPath,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import { cloudComputerHealthPath } from "@opensteer/protocol/problems";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
@@ -356,8 +359,12 @@ integration("a small Home and a personal Linux main computer", () => {
       const linux = JSON.stringify(await f.transfers.copyOffer(move.id, ["agent-home"]));
       expect(linux).not.toContain(move.offer.dataKey);
       expect(linux).not.toContain(move.offer.downloadToken);
-      // One that does not bring copies is told nothing it could not read.
-      expect(await move.ask(false)).toEqual({ claim: null });
+      // One from before copies refuses fields it does not know: it is sent none.
+      const before = CloudComputerTransferClaimResponseSchema.parse(await move.ask(false));
+      expect(before).toEqual({ claim: null });
+      expect(() =>
+        CloudComputerTransferClaimResponseSchema.parse({ ...before, copy: null }),
+      ).toThrow();
       // Nobody else's computer hears of it.
       const other = await moving();
       expect(await f.transfers.copyOffer(other.id, ["agent-home"])).toBeNull();

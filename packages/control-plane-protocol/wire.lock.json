@@ -3545,6 +3545,10 @@
                         ]
                       }
                     },
+                    "workersTodayUsd": {
+                      "type": "number",
+                      "minimum": 0
+                    },
                     "workerAccess": {
                       "type": "object",
                       "properties": {
@@ -4731,6 +4735,145 @@
     "additionalProperties": false
   },
   "CloudComputerTransferClaimResponseSchema": {
+    "type": "object",
+    "properties": {
+      "claim": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "transferId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "deploymentId": {
+                "type": "string",
+                "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "change",
+                  "restore"
+                ]
+              },
+              "fromEpoch": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "archive": {
+                "type": "object",
+                "properties": {
+                  "sizeBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "manifest": {
+                    "type": "object",
+                    "properties": {
+                      "archiveId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "createdAt": {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                      },
+                      "quiesced": {
+                        "type": "boolean"
+                      },
+                      "sourceEpoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "hostVersion": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "postgresMajor": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "latestMigration": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      }
+                    },
+                    "required": [
+                      "archiveId",
+                      "createdAt",
+                      "quiesced",
+                      "sourceEpoch",
+                      "hostVersion",
+                      "postgresMajor",
+                      "latestMigration"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "dataKey": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9+/]{43}=$"
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "downloadToken": {
+                    "type": "string",
+                    "pattern": "^otd_[A-Za-z0-9_-]{43}$"
+                  }
+                },
+                "required": [
+                  "sizeBytes",
+                  "manifest",
+                  "dataKey",
+                  "url",
+                  "downloadToken"
+                ],
+                "additionalProperties": false
+              },
+              "completionToken": {
+                "type": "string",
+                "pattern": "^otc_[A-Za-z0-9_-]{43}$"
+              },
+              "claimExpiresAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              }
+            },
+            "required": [
+              "transferId",
+              "deploymentId",
+              "kind",
+              "fromEpoch",
+              "archive",
+              "completionToken",
+              "claimExpiresAt"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "claim"
+    ],
+    "additionalProperties": false
+  },
+  "CloudComputerTransferCopyingClaimResponseSchema": {
     "type": "object",
     "properties": {
       "claim": {
@@ -12289,6 +12432,10 @@
                           "state"
                         ]
                       }
+                    },
+                    "workersTodayUsd": {
+                      "type": "number",
+                      "minimum": 0
                     },
                     "workerAccess": {
                       "type": "object",
