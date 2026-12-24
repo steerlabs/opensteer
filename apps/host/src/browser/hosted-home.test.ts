@@ -136,3 +136,18 @@ it("answers whoever waits with a question asked after they did", async () => {
   await asking.close();
   await asking.fresh();
 });
+
+it("lets go of whoever waits when the Home closes, also behind a question that is under way", async () => {
+  const { ask, asking, pass } = questions();
+  const first = Promise.withResolvers<typeof same>();
+  ask.mockReturnValueOnce(first.promise);
+  asking.now();
+  asking.want();
+  expect(await pass(0)).toBe(1);
+  const waits = [asking.fresh()];
+  const closing = asking.close();
+  waits.push(asking.fresh());
+  first.resolve(same);
+  await Promise.all([...waits, closing]);
+  expect(await pass(0)).toBe(1);
+});

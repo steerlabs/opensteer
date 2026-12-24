@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
   OpensteerError,
+  raisedBeforeEffect,
   TabIdSchema,
   type RunnerId,
   type AuthSessionId,
@@ -17,6 +18,7 @@ import type { OpensteerStore } from "@opensteer/database";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import type { TabRecord, TabWrite } from "@opensteer/database";
 import type { BrowserPlacement } from "@opensteer/protocol";
+import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { HostedCatalog } from "./hosted-catalog.js";
 
 const unavailable = () =>
@@ -195,6 +197,7 @@ export class PlacementQuestions {
     if (this.#closed) return;
     // One under way may have been asked before the change that this is about.
     await this.#work;
+    if (this.#closed) return;
     const answered = new Promise<void>((resolve) => {
       this.#waiting.push(resolve);
     });
@@ -381,29 +384,27 @@ export class HostedHome {
         reason: "outcome-unknown",
         message: "Couldn’t confirm the new profile. It appears here if it was made.",
       });
+    const refused = (message: string) => new OpensteerError({ code: "conflict", message });
     if (this.room === undefined)
-      throw new OpensteerError({
-        code: "conflict",
-        message: "This cloud browser has one profile.",
-      });
+      throw raisedBeforeEffect(refused("This cloud browser has one profile."));
     const answer = madeAnswer.safeParse(
       await this.#account.call("make", { key, name }).catch(() => {
+        void this.refresh?.();
         throw unconfirmed();
       }),
     ).data;
     if (!answer) throw unavailable();
     if ("noRoom" in answer) {
       void this.refresh?.();
-      throw new OpensteerError({
-        code: "conflict",
-        message:
+      throw confirmedCommandFailure(
+        refused(
           answer.limit === 1
             ? "This cloud browser has one profile."
             : `This Cloud Computer has room for ${answer.limit} browser profiles.`,
-      });
+        ),
+      );
     }
-    if (answer.browser.erased)
-      throw new OpensteerError({ code: "conflict", message: "This profile was deleted." });
+    if (answer.browser.erased) throw confirmedCommandFailure(refused("This profile was deleted."));
     await this.refresh?.();
     const made = this.#browsers.get(answer.browser.browserId);
     if (!made) throw unconfirmed();

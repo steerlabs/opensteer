@@ -664,6 +664,19 @@ describeStore("Several cloud browsers of one Home", (it) => {
       expect(await join("x-two", "Office")).toEqual({ name: "Office", tell: false });
       // Told once. The next change there counts again.
       expect(await join("x-two", "Lab")).toEqual({ name: "Lab", tell: false });
+      // Given here, and taken back while the Account was hearing of it: it hears of that too, and
+      // that it heard the first one changes nothing here.
+      await rename("Office");
+      expect(await join("x-two", "Lab")).toEqual({ name: "Office", tell: true });
+      await rename("Lab");
+      await store.heardHostedBrowserName({ browserId: "x-two", ownerId, name: "Office" });
+      expect(await here(work.profileId)).toBe("Lab");
+      expect(await join("x-two", "Office")).toEqual({ name: "Lab", tell: true });
+      await store.heardHostedBrowserName({ browserId: "x-two", ownerId, name: "Lab" });
+      expect(await join("x-two", "Lab")).toEqual({ name: "Lab", tell: false });
+      // The name it came with is the Account's: a change there before the first question counts.
+      expect(await join("one", "Home")).toEqual({ name: "Home", tell: false });
+      await browser.renameProfile({ ownerId, profileId: personal.profileId, name: "Personal" });
       // An Account that keeps no name yet: only a name somebody gave is told.
       expect(await join("one")).toEqual({ name: "Personal", tell: true });
       const unnamed = (await f.make("x-three", hostedProfileName))!;
@@ -687,6 +700,13 @@ describeStore("Several cloud browsers of one Home", (it) => {
       // An Account that erases nothing: one that it lists stays.
       await expect(remove()).rejects.toMatchObject({ code: "conflict" });
       home.room = 0;
+      const removed = await store.deleteBrowserProfile({
+        ownerId,
+        profileId: (await f.make("x-three", "Shop"))!.profileId,
+        hostedErases: true,
+      });
+      expect(removed.deletion).toMatchObject({ computerId: runnerId, state: "pending-computer" });
+      await store.settleHostedBrowserErasure({ browserId: "x-three", state: "deleted" });
       await remove();
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(home.ofBrowser("x-two")).toBeUndefined();
@@ -710,27 +730,25 @@ describeStore("Several cloud browsers of one Home", (it) => {
     }
   });
 
-  it("lets only the person make a profile on the Cloud Computer, also in answer to an agent", async ({
+  it("makes a profile as a browser of the Account's, once for each request", async ({
     storeFixture,
   }) => {
     const f = await twoBrowsers(storeFixture, "making-cloud-browsers");
     const { ownerId, runnerId, browser, home, call } = f;
     try {
-      const create = (name: string, administration?: object) =>
+      const create = (name: string) =>
         browser.createProfile({
           ownerId,
           name,
           homeRunnerId: runnerId,
           idempotencyKey: "make " + name,
-          ...(administration ? { administration: administration as never } : {}),
         });
       call.mockClear();
       await expect(create("One")).rejects.toMatchObject({
         message: "This cloud browser has one profile.",
       });
-      home.room = 1;
-      await expect(create("Agent's", {})).rejects.toMatchObject({ code: "conflict" });
       expect(call).not.toHaveBeenCalled();
+      home.room = 1;
       // It appears with the list, like every other.
       call.mockResolvedValue({ browser: { browserId: "x-three", main: false, name: "Shop" } });
       home.refresh = async () => {
@@ -753,6 +771,118 @@ describeStore("Several cloud browsers of one Home", (it) => {
         browser: { browserId: "x-three", main: false, name: "Shop", erased: true },
       });
       await expect(create("Shop")).rejects.toMatchObject({ message: "This profile was deleted." });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("makes a browser for an agent's request only when the request takes the answer", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "asked-cloud-browsers");
+    const { ownerId, runnerId, browser, home, call, store, run } = f;
+    const { requests } = store;
+    try {
+      home.room = 5;
+      const made = new Map<string, string>();
+      const erased: string[] = [];
+      home.refresh = async () => {
+        for (const [browserId, name] of made.entries())
+          if (!home.ofBrowser(browserId) && !erased.includes(browserId))
+            home.keep((await f.make(browserId, name))!);
+        erased.push(...(await store.listHostedBrowserErasures(ownerId)));
+      };
+      const keys = new Map<string, string>();
+      let onMake = async () => {};
+      call.mockImplementation(async (action, body) => {
+        if (action !== "make") return { queued: true };
+        const { key, name } = body as { key: string; name: string };
+        const browserId = keys.get(key) ?? "x-made-" + keys.size;
+        keys.set(key, browserId);
+        if (!made.has(browserId)) made.set(browserId, name);
+        await onMake();
+        return { browser: { browserId, main: false, name: made.get(browserId) } };
+      });
+      const ask = async (callId: string) =>
+        (
+          await browser.requestAccess({
+            callId,
+            ownerId,
+            runId: run.run.id,
+            threadId: run.threadId,
+            reason: "Separate work identity",
+            suggestion: { kind: "new", suggestedName: "Client" },
+          })
+        ).requestId;
+      const answer = (requestId: Awaited<ReturnType<typeof ask>>, revision: string, name: string) =>
+        browser.resolveRequest({
+          requestId,
+          expectedRevision: revision,
+          resolvedBy: ownerId,
+          response: {
+            kind: "external",
+            value: { decision: "fulfilled", createProfile: { name, homeRunnerId: runnerId } },
+          },
+        });
+      const revision = async (id: Awaited<ReturnType<typeof ask>>) =>
+        (await requests.revision(id))!;
+      const profiles = async () =>
+        (await browser.listAgentProfiles(ownerId)).map(({ name }) => name).sort();
+      const before = await profiles();
+
+      // An outdated answer makes nothing.
+      const first = await ask("first");
+      await expect(answer(first, "outdated", "Client")).rejects.toMatchObject({
+        reason: "request-changed",
+      });
+      expect(made.size).toBe(0);
+      // Two devices answer at once: one browser, one answer.
+      const now = await revision(first);
+      const both = await Promise.allSettled([
+        answer(first, now, "Client"),
+        answer(first, now, "Client"),
+      ]);
+      expect(both.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect((await requests.get(first))?.status).toBe("fulfilled");
+      expect([...made.values()]).toEqual(["Client"]);
+      expect(await profiles()).toEqual([...before, "Client"].sort());
+
+      // The request changes while the browser is made: the next answer takes the same one, under
+      // the name it gives.
+      const second = await ask("second");
+      const old = await revision(second);
+      onMake = async () => {
+        onMake = async () => {};
+        await f.database
+          .updateTable("requests")
+          .set({ revision: sql`revision + 1` })
+          .where("id", "=", second)
+          .execute();
+      };
+      await expect(answer(second, old, "Shop")).rejects.toMatchObject({
+        reason: "request-changed",
+      });
+      const { profile } = await answer(second, await revision(second), "Store");
+      expect(profile).toMatchObject({ name: "Store" });
+      expect(made.size).toBe(2);
+      expect(await profiles()).toEqual([...before, "Client", "Store"].sort());
+
+      // The request ends meanwhile: nobody asked for the browser any more, and it goes.
+      const third = await ask("third");
+      onMake = async () => {
+        onMake = async () => {};
+        await f.database
+          .updateTable("requests")
+          .set({ status: "cancelled", cancellationReason: "run-ended", resolvedAt: new Date() })
+          .where("id", "=", third)
+          .execute();
+      };
+      await expect(answer(third, await revision(third), "Gone")).rejects.toMatchObject({
+        code: "conflict",
+      });
+      expect(made.size).toBe(3);
+      expect(await profiles()).toEqual([...before, "Client", "Store"].sort());
+      expect(await store.listHostedBrowserErasures(ownerId)).toEqual(["x-made-2"]);
     } finally {
       await f.close();
     }

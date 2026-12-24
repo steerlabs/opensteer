@@ -6344,6 +6344,7 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
       };
     },
     get: async (id) => this.#requests.get(id) ?? null,
+    revision: async (id) => (this.#requests.has(id) ? "1" : null),
     resolveBrowserRequest: async (input) => {
       const pending = this.#requests.get(input.requestId);
       if (

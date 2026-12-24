@@ -1015,6 +1015,9 @@ export class OpensteerStore {
   joinHostedBrowserName(input: Parameters<typeof browserSessionStore.joinHostedBrowserName>[1]) {
     return browserSessionStore.joinHostedBrowserName(this.#database, input);
   }
+  heardHostedBrowserName(input: Parameters<typeof browserSessionStore.heardHostedBrowserName>[1]) {
+    return browserSessionStore.heardHostedBrowserName(this.#database, input);
+  }
   listHostedBrowserErasures(ownerId: UserId) {
     return browserProfileStorageStore.listHostedBrowserErasures(this.#database, ownerId);
   }

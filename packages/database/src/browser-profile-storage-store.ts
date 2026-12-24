@@ -15,7 +15,7 @@ import {
   type LocalProfileBinding,
   type PendingBrowserProfileDeletion,
 } from "@opensteer/protocol";
-import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { sql, type Insertable, type Kysely, type Selectable, type Transaction } from "kysely";
 import { randomUUID } from "node:crypto";
 import {
   deleteBrowserProfileInTransaction,
@@ -134,35 +134,43 @@ export function publicProfileDeletion(
     ? undefined
     : { profileId: row.profileId, computerId: row.runnerId, state: row.state };
 }
+/** The one deletion of a profile: this one, or the one that is there already. */
+async function keepDeletion(
+  transaction: Transaction<DatabaseSchema>,
+  values: Insertable<BrowserProfileDeletionTable>,
+) {
+  const row = await transaction
+    .insertInto("browserProfileDeletions")
+    .values(values)
+    .onConflict((oc) => oc.column("profileId").doNothing())
+    .returningAll()
+    .executeTakeFirst(databaseOperationOptions());
+  return (
+    row ??
+    (await transaction
+      .selectFrom("browserProfileDeletions")
+      .selectAll()
+      .where("profileId", "=", values.profileId)
+      .executeTakeFirstOrThrow(databaseOperationOptions()))
+  );
+}
 export async function recordBrowserProfileDeletion(
   transaction: Transaction<DatabaseSchema>,
   binding: LocalProfileBinding,
   deletionId: string = randomUUID(),
 ) {
-  const row = await transaction
-    .insertInto("browserProfileDeletions")
-    .values({
-      deletionId,
-      profileId: binding.profileId,
-      bindingVersion: binding.version,
-      deploymentId: binding.deploymentId,
-      runnerId: binding.runnerId,
-      storageInstanceId: binding.storageInstanceId,
-      bindingId: binding.bindingId,
-      engine: binding.engine,
-      state: "pending-computer",
-      deletedAt: null,
-    })
-    .onConflict((oc) => oc.column("profileId").doNothing())
-    .returningAll()
-    .executeTakeFirst(databaseOperationOptions());
-  const deletion =
-    row ??
-    (await transaction
-      .selectFrom("browserProfileDeletions")
-      .selectAll()
-      .where("profileId", "=", binding.profileId)
-      .executeTakeFirstOrThrow(databaseOperationOptions()));
+  const deletion = await keepDeletion(transaction, {
+    deletionId,
+    profileId: binding.profileId,
+    bindingVersion: binding.version,
+    deploymentId: binding.deploymentId,
+    runnerId: binding.runnerId,
+    storageInstanceId: binding.storageInstanceId,
+    bindingId: binding.bindingId,
+    engine: binding.engine,
+    state: "pending-computer",
+    deletedAt: null,
+  });
   if (!sameProfileBinding(deletionBinding(deletion), binding))
     conflict("Browser profile erasure binding does not match.");
   return deletion;
@@ -184,23 +192,18 @@ export async function recordHostedBrowserProfileDeletion(
     .select("id")
     .where("singletonKey", "=", "primary")
     .executeTakeFirstOrThrow(databaseOperationOptions());
-  await transaction
-    .insertInto("browserProfileDeletions")
-    .values({
-      deletionId: randomUUID(),
-      profileId: id,
-      bindingVersion: 1,
-      deploymentId,
-      runnerId: homeRunnerId,
-      storageInstanceId: hostedBrowserId,
-      bindingId: hostedBrowserId,
-      engine: "chromium",
-      state: erases ? "pending-computer" : "unconfirmed",
-      deletedAt: null,
-    })
-    .onConflict((oc) => oc.column("profileId").doNothing())
-    .returningAll()
-    .executeTakeFirst(databaseOperationOptions());
+  return keepDeletion(transaction, {
+    deletionId: randomUUID(),
+    profileId: id,
+    bindingVersion: 1,
+    deploymentId,
+    runnerId: homeRunnerId,
+    storageInstanceId: hostedBrowserId,
+    bindingId: hostedBrowserId,
+    engine: "chromium",
+    state: erases ? "pending-computer" : "unconfirmed",
+    deletedAt: null,
+  });
 }
 /** The cloud browsers whose profiles the person deleted and that the Account has yet to erase. */
 export async function listHostedBrowserErasures(

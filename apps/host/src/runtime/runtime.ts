@@ -3172,7 +3172,7 @@ export async function createHostRuntime(
         if (browser) browser.catalog.profileName = name;
         if (!tell) continue;
         if (await home.name(browserId, name).catch(() => false))
-          await store.joinHostedBrowserName({ ...one, listed: name });
+          await store.heardHostedBrowserName({ browserId, ownerId, name });
         else told = false;
       }
       for (const browserId of await store.listHostedBrowserErasures(ownerId)) {

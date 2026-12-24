@@ -175,8 +175,10 @@ import {
   workOwnerKey,
 } from "@opensteer/core";
 import {
+  assertRequestRevision,
   homeWaitingReason,
   OpensteerStore,
+  withAdministrationTransaction,
   withDatabaseOperationSignal,
   withoutDatabaseOperationSignal,
   type BrowserHistoryStore,
@@ -634,6 +636,7 @@ export interface BrowserSessionRepository extends Pick<
     }>;
     findByCallIdentity(input: RequestCallIdentity): Promise<Request | null>;
     get(id: RequestId): Promise<Request | null>;
+    revision(id: RequestId): Promise<string | null>;
     resolveBrowserRequest(input: {
       readonly requestId: RequestId;
       readonly expectedRevision: string;
@@ -1135,6 +1138,14 @@ interface StandardCdpEntry {
 /** How long a person's close of a page is remembered as the cause of work on it ending. */
 const personClosedMemoryMs = 10 * 60_000;
 
+interface BrowserRequestAnswer {
+  readonly requestId: RequestId;
+  readonly expectedRevision: string;
+  readonly resolvedBy: UserId;
+  readonly settlementSessionId?: string;
+  readonly response: RequestResponse;
+}
+
 export class BrowserService {
   hosted: HostedHome | undefined;
   /** Deleted since this Home started. An Account's answer on its way must not bring one back. */
@@ -1610,12 +1621,15 @@ export class BrowserService {
       input.homeRunnerId ??
       (await this.#defaultProfileHome(input.ownerId, undefined, input.homeRunnerId === undefined));
     if (this.hosted?.runs(homeRunnerId)) {
-      if (input.administration)
-        throw new OpensteerError({
-          code: "conflict",
-          message: "Only the person can make a profile on the Cloud Computer. Ask them for one.",
-        });
-      return this.#makeCloudProfile(input.idempotencyKey, input.name);
+      const made = await this.#makeCloudProfile(input.idempotencyKey, input.name);
+      const { administration } = input;
+      if (!administration || !(this.#repository instanceof OpensteerStore)) return made;
+      // The command door admitted the agent and wrote its attempt before the Account was asked.
+      return withAdministrationTransaction(
+        this.#repository.database,
+        administration,
+        async () => made,
+      );
     }
     const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
     await this.#ownerProfilesChanged(input.ownerId);
@@ -1660,7 +1674,7 @@ export class BrowserService {
     if (hosted) {
       hosted.catalog.profileName = profile.name;
       // The Account keeps the name for the person's own apps. It hears it with the next list.
-      void this.hosted?.refresh?.();
+      if (this.hosted?.room !== undefined) void this.hosted.refresh?.();
     }
     await this.#ownerProfilesChanged(input.ownerId);
     return publicProfile(profile);
@@ -1682,10 +1696,12 @@ export class BrowserService {
     // only when it is missing.
     const erases = this.hosted?.room !== undefined;
     if (current && (current === this.hosted?.main || (!erases && !current.missing)))
-      throw new OpensteerError({
-        code: "conflict",
-        message: "This profile belongs to the Cloud Computer.",
-      });
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "conflict",
+          message: "This profile belongs to the Cloud Computer.",
+        }),
+      );
     const { sessionIds, sessions, retiredTabIds, deletion } = await this.#serializeKey(
       `profile-admission:${input.profileId}`,
       () => this.#repository.deleteBrowserProfile({ ...input, hostedErases: erases }),
@@ -1721,8 +1737,8 @@ export class BrowserService {
       this.hosted?.drop(browserId);
       await this.#repository.failActiveBrowserSessions("hosted:" + browserId);
       if (erases) void this.hosted?.refresh?.();
-    }
-    if (deletion) await this.#eraseLocalProfiles?.(deletion.computerId).catch(() => undefined);
+    } else if (deletion)
+      await this.#eraseLocalProfiles?.(deletion.computerId).catch(() => undefined);
     await this.#ownerProfilesChanged(input.ownerId);
     // Retried agent operations replay admission; subsequent reads show erasure progress.
     if (input.administration) return deletion;
@@ -7911,17 +7927,18 @@ export class BrowserService {
     return "applied";
   }
 
-  async resolveRequest(input: {
-    readonly requestId: RequestId;
-    readonly expectedRevision: string;
-    readonly resolvedBy: UserId;
-    readonly settlementSessionId?: string;
-    readonly response: RequestResponse;
-  }): Promise<{
+  /** The answers to one Request take turns: one may make a browser before the Request is settled. */
+  resolveRequest(input: BrowserRequestAnswer) {
+    return this.#serializeKey(`request:${input.requestId}`, () => this.#resolveRequest(input));
+  }
+
+  async #resolveRequest(input: BrowserRequestAnswer): Promise<{
     readonly profile: BrowserProfile | null;
     readonly request: Request;
   }> {
-    const pending = await this.#repository.requests.get(input.requestId);
+    const { requests } = this.#repository;
+    const { resolvedBy: ownerId } = input;
+    const pending = await requests.get(input.requestId);
     if (
       !pending ||
       pending.status !== "pending" ||
@@ -7934,13 +7951,29 @@ export class BrowserService {
         message: "Browser Request is no longer pending or cannot use this response",
       });
     }
-    const resolved = await this.#repository.requests.resolveBrowserRequest({
-      requestId: input.requestId,
-      expectedRevision: input.expectedRevision,
-      resolvedBy: input.resolvedBy,
-      ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
-      response: await this.#profileRequestResponse(input.response, pending),
+    let made: BrowserProfile | undefined;
+    const response = await this.#profileRequestResponse(input.response, pending, async (name) => {
+      // Nothing is made for an answer that the Request does not take.
+      const revision = (await requests.revision(pending.id)) ?? "";
+      assertRequestRevision({ revision }, input.expectedRevision);
+      made = await this.#makeCloudProfile(pending.id, name);
+      // Made for an earlier answer that was lost, under the name given then.
+      if (made.name !== outsideName(name, 120))
+        made = await this.renameProfile({ ownerId, profileId: made.id, name });
+      return made.id;
     });
+    const resolved = await requests
+      .resolveBrowserRequest({
+        requestId: input.requestId,
+        expectedRevision: input.expectedRevision,
+        resolvedBy: input.resolvedBy,
+        ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
+        response,
+      })
+      .catch(async (error: unknown) => {
+        if (made) await this.#putAwayUnanswered(pending, made.id, error);
+        throw error;
+      });
     if (resolved.request.status === "fulfilled" && resolved.profile)
       this.#onProfilesChanged(input.resolvedBy);
     return {
@@ -7949,9 +7982,23 @@ export class BrowserService {
     };
   }
 
+  /**
+   * The Request did not take the profile that was made for it. One that can be answered again finds
+   * it by its key. Otherwise nobody asked for it.
+   */
+  async #putAwayUnanswered(asked: Request, profileId: BrowserProfileId, error: unknown) {
+    const request = await this.#repository.requests.get(asked.id).catch(() => null);
+    const again =
+      request?.status === "pending" &&
+      (!(error instanceof OpensteerError) || error.reason === "request-changed");
+    if (!request || request.status === "fulfilled" || again) return;
+    await this.deleteProfile({ ownerId: asked.requestedBy, profileId }).catch(this.#onError);
+  }
+
   async #profileRequestResponse(
     response: RequestResponse,
     request: Request,
+    makeCloudProfile: (name: string) => Promise<BrowserProfileId>,
   ): Promise<RequestResponse> {
     if (response.kind !== "external") return response;
     const value = z
@@ -7970,8 +8017,8 @@ export class BrowserService {
     const creation =
       "createProfile" in value.data ? value.data.createProfile : { name: value.data.name };
     const cloud = async () => {
-      const { id } = await this.#makeCloudProfile(request.id, creation.name);
-      return { ...response, value: { decision: "fulfilled" as const, profileId: id } };
+      const profileId = await makeCloudProfile(creation.name);
+      return { ...response, value: { decision: "fulfilled" as const, profileId } };
     };
     if ("homeRunnerId" in creation && creation.homeRunnerId)
       return this.hosted?.runs(creation.homeRunnerId) ? cloud() : response;

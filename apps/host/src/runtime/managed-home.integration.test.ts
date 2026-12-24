@@ -1661,6 +1661,8 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
   const calls: [string, Record<string, string>][] = [];
   /** The next call of this kind is done, and its answer never arrives. */
   let lost: string | undefined;
+  /** An answer about a name waits for this. */
+  let hold: PromiseWithResolvers<void> | undefined;
   const live = () => [...account.values()].filter(({ erasing }) => erasing === undefined).length;
   const shape = ([browserId, { name, erasing }]: [string, Kept]) => ({
     browserId,
@@ -1710,6 +1712,7 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
             const body = JSON.parse(String(init?.body));
             if (action !== "placement") calls.push([action, body]);
             const answer = answerTo(action, body);
+            if (action === "name") await hold?.promise;
             if (lost === action) {
               lost = undefined;
               throw new TypeError("The answer was lost");
@@ -1771,6 +1774,7 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
       reason: "outcome-unknown",
       message: "Couldn’t confirm the new profile. It appears here if it was made.",
     });
+    await expect.poll(async () => (await shown()).profiles, { timeout: 4_000 }).toContain("Shop");
     expect((await make("Shop", "make-shop")).name).toBe("Shop");
     expect(account.size).toBe(3);
     await expect(make("More")).rejects.toMatchObject({
@@ -1796,10 +1800,21 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
     account.get("x-2")!.name = "Shop";
     await host.browser.hosted!.refresh!();
     expect((await shown()).profiles).toEqual(["Cloud Computer", "Shop", "Studio"]);
+    // Given and taken back while the Account is hearing of it.
+    const hearing = (hold = Promise.withResolvers<void>());
+    await host.browser.renameProfile({ ownerId, profileId: shop, name: "Kiosk" });
+    await expect.poll(told, { timeout: 10_000 }).toBe(3);
+    await host.browser.renameProfile({ ownerId, profileId: shop, name: "Shop" });
+    hold = undefined;
+    hearing.resolve();
+    await expect.poll(told, { timeout: 10_000 }).toBe(4);
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Cloud Computer", "Shop", "Studio"]);
+    expect(names()).toEqual([undefined, "Studio", "Shop"]);
     account.get("main")!.name = "Mail";
     await host.browser.hosted!.refresh!();
     expect((await shown()).profiles).toEqual(["Mail", "Shop", "Studio"]);
-    expect(told()).toBe(2);
+    expect(told()).toBe(4);
 
     // Deleted here: gone at once, and shown as not erased until the Account says that it is, also
     // when the Home starts again in between.

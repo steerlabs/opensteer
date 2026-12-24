@@ -587,6 +587,19 @@ export async function joinHostedBrowserName(
   });
 }
 
+/** The Account has heard this name. The person may have given another one since, which stands. */
+export async function heardHostedBrowserName(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly browserId: string; readonly ownerId: UserId; readonly name: string },
+) {
+  await database
+    .updateTable("browserProfiles")
+    .set({ hostedName: input.name })
+    .where("hostedBrowserId", "=", input.browserId)
+    .where("ownerId", "=", input.ownerId)
+    .execute(databaseOperationOptions());
+}
+
 /** Archived identities remain named by session history until native erasure is confirmed. */
 export async function deleteBrowserProfile(
   database: Kysely<DatabaseSchema>,
