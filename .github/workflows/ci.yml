@@ -275,13 +275,13 @@ jobs:
           mapfile -t files < "$RUNNER_TEMP/files"
           pnpm exec vitest run "${files[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=junit --reporter=json --reporter=./scripts/ci-inventory-reporter.ts --outputFile.junit="$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.xml" --outputFile.json="$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.results.json" 2>&1 | tee "$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.log"
       - name: Verify populated Go caches before publishing
-        if: ${{ success() && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' }}
         shell: bash
         run: |
           test -n "$(find "$(go env GOMODCACHE)/cache/download" -name '*.ziphash' -print -quit)"
           test -n "$(find "$(go env GOCACHE)" -name '*-d' -print -quit)"
       - name: Publish compiler-owned Go caches
-        if: ${{ success() && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ steps.setup.outputs.go-cache-paths }}
@@ -352,13 +352,13 @@ jobs:
           mapfile -t files < "$RUNNER_TEMP/files"
           pnpm test:integration -- "${files[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=junit --reporter=json --reporter=./scripts/ci-inventory-reporter.ts --outputFile.junit="$RUNNER_TEMP/evidence/integration-${{ matrix.shard }}.xml" --outputFile.json="$RUNNER_TEMP/evidence/integration-${{ matrix.shard }}.results.json" 2>&1 | tee "$RUNNER_TEMP/evidence/integration-${{ matrix.shard }}.log"
       - name: Verify populated Go caches before publishing
-        if: ${{ success() && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' && needs.changes.outputs.tests == 'false' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' && needs.changes.outputs.tests == 'false' }}
         shell: bash
         run: |
           test -n "$(find "$(go env GOMODCACHE)/cache/download" -name '*.ziphash' -print -quit)"
           test -n "$(find "$(go env GOCACHE)" -name '*-d' -print -quit)"
       - name: Publish compiler-owned Go caches
-        if: ${{ success() && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' && needs.changes.outputs.tests == 'false' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' && needs.changes.outputs.tests == 'false' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ steps.setup.outputs.go-cache-paths }}
@@ -577,9 +577,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/*.gradle') }}
+          key: gradle-android-${{ runner.os }}-${{ runner.arch }}-temurin-21-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/*.gradle') }}
           # Unrelated workspace lockfile edits can reuse downloaded plugins for this toolchain.
-          restore-keys: gradle-${{ needs.changes.outputs.mobile-android }}-${{ runner.os }}-${{ runner.arch }}-temurin-21-
+          restore-keys: gradle-android-${{ runner.os }}-${{ runner.arch }}-temurin-21-
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
           cmdline-tools-version: "13114758"
@@ -631,7 +631,8 @@ jobs:
           await verifyReleaseManifest(readFileSync(file, "utf8"));
           NODE
       - name: Save Gradle cache on main
-        if: success() && github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
+        # Only a run that built both apps holds all that either downloads.
+        if: success() && github.ref == 'refs/heads/main' && needs.changes.outputs.agent-phone != 'false' && needs.changes.outputs.mobile-android != 'false' && steps.gradle-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -658,7 +659,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
