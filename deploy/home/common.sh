@@ -47,8 +47,10 @@ compose() {
     # inspect, back up or uninstall a Home on any machine, so the rest gets placeholders that
     # are never applied.
     if [[ " up create start restart run " == *" ${1:-} "* ]]; then
+      local runs=here
+      if [[ -f "$home_dir/personal-linux" ]]; then runs=elsewhere; fi
       # shellcheck disable=SC2046 # machine_size prints two numbers.
-      sized=$(home_limits $(machine_size)) || return
+      sized=$(home_limits $(machine_size) "$runs") || return
     else
       sized=$(home_limits_unused)
     fi
@@ -95,11 +97,12 @@ machine_size() {
 # clamp <value> <lowest> <highest>
 clamp() { if (($1 < $2)); then echo "$2"; elif (($1 > $3)); then echo "$3"; else echo "$1"; fi; }
 
-# home_limits <memory MiB> <cpus>: the CPU and memory limit of each service that runs on a Cloud
-# Computer's Home (no Browser Runtime or egress proxy
-# runs here). The rule: the machine keeps an eighth of itself, at least 768 MiB, for the kernel,
-# Docker, the system and the page cache, and every part's ordinary peak must fit beside that, the
-# plugin engine's and one Run's at the same time included. On a machine short of that, the
+# home_limits <memory MiB> <cpus> [here|elsewhere]: the CPU and memory limit of each service that
+# runs on a Cloud Computer's Home (no Browser Runtime or egress proxy runs here), where its Runs
+# are on this machine too (the default) or on a computer of their own. The rule: the machine keeps
+# an eighth of itself, at least 768 MiB, for the kernel, Docker, the system and the page cache, and
+# every part's ordinary peak must fit beside that, the plugin engine's and one Run's (where there
+# are any) at the same time included. On a machine short of that, the
 # shortfall comes out of the kept room, said in one line at each start; a machine under
 # machine_floor MiB, where the kept room would fall below 486 MiB, is of another class and is
 # refused. A memory limit is a ceiling that stops a runaway, well above the part's ordinary peak,
@@ -115,8 +118,16 @@ clamp() { if (($1 < $2)); then echo "$2"; elif (($1 > $3)); then echo "$3"; else
 # are at their ordinary peaks, so V8 collects before the kernel kills; the rest is its young
 # generation, code and buffers. The Runner's own process is the exception: its container is the
 # Runs' too, so its old space is a constant sized for the Runner itself.
+#
+# PostgreSQL grows with what the person has ever done, and its limit holds its page cache too.
+# Where no Run is on the machine it has what the others leave, as the Runner has beside it;
+# beside Runs it has an eighth. A quarter of the limit is its shared buffers, an eighth what it may
+# use to build an index. It builds one alone, for each helper takes that much again: at 256 MiB, a
+# year's messages indexed so beside 100 agents at work ended PostgreSQL (2026-12-24). Its
+# connections follow the Host's pool (compose.yaml), not the memory: two processors serve no more.
 home_limits() {
-  local memory=$1 cpus=$2 reserve budget ordinary postgres host gateway channel agents two
+  local memory=$1 cpus=$2 runs=${3:-here}
+  local reserve budget ordinary postgres host gateway channel agents two
   # Ordinary peaks (MiB), measured on a scratch e2-medium Cloud Computer (3,908 MiB) on Nov 25,
   # cgroup v2 sampled every half second. The Host serving connected agents' browser and
   # computer_use calls (in-process worker threads): 324 (its node 346); the packaged Host 281 at
@@ -141,6 +152,11 @@ home_limits() {
   # (2 or 3 GB) is refused, never the machine Opensteer sells after a kernel update.
   local machine_floor=3584
   [[ $memory =~ ^[0-9]+$ ]] || fail "Invalid machine memory: $memory"
+  case $runs in
+    here) ;;
+    elsewhere) run_allowance=0 runner_itself=0 ;;
+    *) fail "Invalid place of the Runs: $runs" ;;
+  esac
   if [[ ! $cpus =~ ^[0-9]+$ ]] || ((cpus < 1)); then fail "Invalid machine CPU count: $cpus"; fi
   # An eighth of the machine, at least 768 MiB: about 570 to 670 were in use outside the
   # containers, and the rest is page cache.
@@ -159,7 +175,10 @@ home_limits() {
   budget=$((memory - reserve))
   # Ceilings: about two and a half times or more each ordinary peak, and a share of a bigger
   # machine. The Host's holds its own peak and the plugin engine's together.
-  postgres=$(clamp $((budget / 16)) 256 2048)
+  postgres=$(clamp $((budget / 8)) 256 2048)
+  if [[ $runs == elsewhere ]]; then
+    postgres=$(clamp $((budget - host_peak - plugin_peak - channel_peak - gateway_peak)) 256 4096)
+  fi
   host=$(clamp $((budget / 8)) 1536 2048)
   gateway=$(clamp $((budget / 64)) 64 256)
   channel=$(clamp $((budget / 32)) 256 512)
@@ -174,6 +193,8 @@ home_limits() {
     "OPENSTEER_HOME_HEAP_HOST=$heap_host" "OPENSTEER_HOME_HEAP_PLUGIN_ENGINE=$heap_engine" \
     "OPENSTEER_HOME_HEAP_RUNNER=$heap_runner" "OPENSTEER_HOME_HEAP_CHANNEL=$heap_channel" \
     "OPENSTEER_HOME_PG_SHARED_BUFFERS=$((postgres / 4))MB" \
+    "OPENSTEER_HOME_PG_MAINTENANCE_MEMORY=$(clamp $((postgres / 8)) 64 1024)MB" \
+    "OPENSTEER_HOME_PG_MAINTENANCE_HELPERS=0" \
     "OPENSTEER_HOME_LIMIT_POSTGRES_CPUS=$two" "OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY=${postgres}m" \
     "OPENSTEER_HOME_LIMIT_HOST_CPUS=$two" "OPENSTEER_HOME_LIMIT_HOST_MEMORY=${host}m" \
     "OPENSTEER_HOME_LIMIT_GATEWAY_CPUS=1" "OPENSTEER_HOME_LIMIT_GATEWAY_MEMORY=${gateway}m" \

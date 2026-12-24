@@ -47,8 +47,9 @@ services:
     # jit=off: compiling a statement costs its connection 50 to 100 MB, which it keeps, and up to a
     # second. When 300 Runs start at once the listing of pending commands is estimated dear enough
     # for it, and the kernel killed PostgreSQL at a Cloud Computer's limit.
-    # shared_buffers: PostgreSQL's 128 MB, or a quarter of a Cloud Computer's PostgreSQL limit
-    # (home_limits), since touched buffers count against it.
+    # shared_buffers, and the memory and helpers of an index being built: PostgreSQL's own 128 MB,
+    # 64 MB and 2, or what a Cloud Computer's machine allows (home_limits), since all of it counts
+    # against the limit.
     command:
       [
         postgres,
@@ -60,6 +61,10 @@ services:
         "max_connections=24",
         -c,
         "shared_buffers=${OPENSTEER_HOME_PG_SHARED_BUFFERS:-128MB}",
+        -c,
+        "maintenance_work_mem=${OPENSTEER_HOME_PG_MAINTENANCE_MEMORY:-64MB}",
+        -c,
+        "max_parallel_maintenance_workers=${OPENSTEER_HOME_PG_MAINTENANCE_HELPERS:-2}",
         -c,
         "wal_level=minimal",
         -c,
