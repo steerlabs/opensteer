@@ -6,6 +6,7 @@ import {
   liveRequest,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
+import { RealtimeHub } from "@opensteer/orchestration";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
 import { expect, onTestFinished, vi } from "vitest";
@@ -42,6 +43,10 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
   const controller = new AbortController();
   const stopped = Promise.withResolvers<void>();
   const read = Promise.withResolvers<void>();
+  let reads = 0;
+  // As the Home does: a commit's scopes wake whoever waits on them, and nothing else does.
+  const realtime = new RealtimeHub();
+  storeFixture.observePersonalCommits((head, scopes) => realtime.wake(head, scopes));
   const hold = new RequestHold({
     store: {
       ...store,
@@ -51,12 +56,14 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
         personSteerCount: (id) => store.requests.personSteerCount(id),
         holdSnapshot: async (...args) => {
           const snapshot = await store.requests.holdSnapshot(...args);
+          reads++;
           read.resolve();
           return snapshot;
         },
       },
     },
     continuations,
+    realtime,
     onError: (error) => {
       throw error;
     },
@@ -145,6 +152,7 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
     controller,
     stopped,
     read,
+    reads: () => reads,
     hold,
     input,
     answer,
@@ -317,6 +325,96 @@ describeStore("Held Request lifecycle", (it) => {
           .where("id", "=", f.run.id)
           .executeTakeFirstOrThrow(),
       ).toEqual({ status: "waiting" });
+    } finally {
+      f.controller.abort();
+      await Promise.allSettled([call]);
+      await f.continuations.close();
+    }
+  });
+
+  // Each kind of commit that can change what a held call reads, made while it waits. Nothing but
+  // that commit wakes the call, so a writer that told nobody would leave it waiting.
+  type Held = Awaited<ReturnType<typeof setup>>;
+  const say = (f: Held, policy: "queue" | "steer") =>
+    f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "Do this instead" }],
+      idempotencyKey: `person-${policy}`,
+      policy,
+      requestedBy: f.userId,
+      source: { kind: "human" },
+      threadId: f.thread.id,
+    });
+  const pending = { record: { status: "pending" } };
+  const endings: readonly (readonly [string, (f: Held) => Promise<unknown>, object | string])[] = [
+    ["an answer", (f) => f.answer(), { record: { status: "declined" } }],
+    [
+      "a withdrawal",
+      (f) =>
+        f.store.requests.withdraw({
+          requestId: f.request.id,
+          threadId: f.thread.id,
+          withdrawnBy: f.userId,
+        }),
+      { record: { status: "withdrawn" } },
+    ],
+    ["a message that waits its turn", (f) => say(f, "queue"), "Run stopped"],
+    [
+      "a delivered steer",
+      async (f) => {
+        const { command, input } = await say(f, "steer");
+        await f.store.claimCommand(command!.id, "held-steer-dispatch");
+        await f.emit("message.injected", { messageId: input.messageId });
+      },
+      { record: { next: expect.stringContaining("A private steer released this call") } },
+    ],
+    ["a move to the background", (f) => f.emit("run.phase", { phase: "background" }), pending],
+    [
+      "the Run's completion",
+      (f) => f.emit("run.completed", { status: "completed" }),
+      "The Request's execution has ended",
+    ],
+    [
+      "the Run's interruption",
+      (f) => f.emit("run.interrupted", { status: "interrupted" }),
+      "The Request's execution has ended",
+    ],
+  ];
+  for (const [name, commit, ending] of endings)
+    it(`wakes a waiting call for ${name}`, async ({ storeFixture }) => {
+      const f = await setup(storeFixture, "wakes-held");
+      const call = f.hold.wait(f.input);
+      void call.catch(() => undefined);
+      try {
+        await deadline(f.read.promise, "Hold never read its Request");
+        await commit(f);
+        const ended = deadline(call, `Nothing told the held call about ${name}`);
+        if (typeof ending === "string") await expect(ended).rejects.toThrow(ending);
+        else expect(await ended).toMatchObject(ending);
+      } finally {
+        f.controller.abort();
+        await Promise.allSettled([call]);
+        await f.continuations.close();
+      }
+    });
+
+  it("reads nothing for another task's commits", async ({ storeFixture }) => {
+    const f = await setup(storeFixture, "held-quiet");
+    const other = await storeFixture.startRunFixture("held-other-task");
+    const call = f.hold.wait(f.input);
+    void call.catch(() => undefined);
+    try {
+      await deadline(f.read.promise, "Hold never read its Request");
+      const before = f.reads();
+      await f.store.enqueueThreadInput({
+        content: [{ type: "text", text: "Elsewhere" }],
+        idempotencyKey: "other-task",
+        policy: "queue",
+        requestedBy: other.userId,
+        source: { kind: "human" },
+        threadId: other.thread.id,
+      });
+      await f.hold.admit(f.input.caller);
+      expect(f.reads()).toBe(before);
     } finally {
       f.controller.abort();
       await Promise.allSettled([call]);

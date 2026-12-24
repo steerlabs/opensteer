@@ -1,5 +1,6 @@
-import { createId } from "@opensteer/core";
-import { PersonalSyncSocket } from "@opensteer/orchestration";
+import { createId, surrogateSafeCut } from "@opensteer/core";
+import { transcriptIdentity } from "@opensteer/database";
+import { PersonalSyncSocket, type PersonalLiveUpdate } from "@opensteer/orchestration";
 import {
   RunnerBootIdSchema,
   RunnerConnectionIdSchema,
@@ -7,9 +8,10 @@ import {
   type RunnerToHostMessage,
 } from "@opensteer/protocol";
 import { ScopedHostMessageSchema, type ScopedHostMessage } from "@opensteer/protocol/personal-sync";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PersonalLiveText } from "./personal-live-text.js";
+
+type RunnerLive = Extract<RunnerToHostMessage, { type: "runner.live" }>;
 
 let fixture: Awaited<ReturnType<typeof liveFixture>>;
 
@@ -165,6 +167,271 @@ it("moves a provisional reply past a tool step that committed before it", async 
   expect(fixture.frames().at(-1)).toMatchObject({ item: { position: "8" } });
 });
 
+it("sends nothing of a card after its close, however often the tail moved it", async () => {
+  const f = recorded();
+  f.live.observeTail(f.threadId, "0");
+  f.append("a");
+  f.append("a");
+  for (const tail of ["1", "2", "3"]) f.live.observeTail(f.threadId, tail);
+  // The move sent the whole text, so nothing is left to send by the clock.
+  expect(vi.getTimerCount()).toBe(0);
+  f.append("a");
+  f.live.observeTail(f.threadId, "4");
+  f.finish("5");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(f.published.map(({ item, update }) => [item?.position, update])).toEqual([
+    ["2", expect.objectContaining({ text: "aa" })],
+    ["3", expect.objectContaining({ text: "aa" })],
+    ["4", expect.objectContaining({ text: "aa" })],
+    ["5", expect.objectContaining({ text: "aaa" })],
+    [undefined, { operation: "close" }],
+  ]);
+});
+
+it("continues a moved card from the text its move sent", async () => {
+  const f = recorded();
+  f.live.observeTail(f.threadId, "0");
+  f.append("Steps\n-");
+  f.live.observeTail(f.threadId, "1");
+  await vi.advanceTimersByTimeAsync(1_000);
+  // Now a list item, so a Markdown boundary lies inside what the viewer already has.
+  f.append(" one");
+  await vi.advanceTimersByTimeAsync(1_000);
+  const texts = f.published.map(({ update }) => ("text" in update ? update.text : ""));
+  expect(texts).toEqual(["Steps\n-", "Steps\n- one"]);
+  expect(f.live.read(f.scope)).toMatchObject([{ update: { text: "Steps\n- one" } }]);
+});
+
+describe("following a thread's tail", () => {
+  /** Tail reads answered by hand, so a commit can land while one is under way. */
+  function tailReads() {
+    const reads: {
+      threadId: string;
+      answer: (position: string) => Promise<void>;
+      fail: () => Promise<void>;
+    }[] = [];
+    const readTail = (threadId: string) => {
+      const { promise, resolve, reject } = Promise.withResolvers<string>();
+      reads.push({
+        threadId,
+        answer: async (position) => {
+          resolve(position);
+          await vi.advanceTimersByTimeAsync(0);
+        },
+        fail: async () => {
+          reject(new Error("connection lost"));
+          await vi.advanceTimersByTimeAsync(0);
+        },
+      });
+      return promise;
+    };
+    return { reads, readTail };
+  }
+
+  it("reads it only for a commit to a thread with a card on screen", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    const other = f.run(undefined, createId("thread"));
+    other.track();
+    expect(reads.map(({ threadId }) => threadId)).toEqual([f.threadId, other.threadId]);
+    await reads[0]!.answer("2");
+    await reads[1]!.answer("2");
+    const inFirst = new Set(["shell", `thread:${f.threadId}`]);
+    const elsewhere = new Set(["shell", `thread:${other.threadId}`, "requests"]);
+    // Nothing on screen: durable commits cost no read.
+    for (let commit = 0; commit < 100; commit++) f.live.committed(inFirst);
+    expect(reads).toHaveLength(2);
+    // The next card reads its own place, after the durable cards those commits placed.
+    f.append("Reply");
+    expect(reads).toHaveLength(3);
+    expect(f.published).toEqual([]);
+    await reads[2]!.answer("5");
+    expect(f.published).toMatchObject([{ item: { position: "6" }, update: { text: "Reply" } }]);
+    for (let commit = 0; commit < 100; commit++) f.live.committed(elsewhere);
+    expect(reads).toHaveLength(3);
+    f.live.committed(inFirst);
+    expect(reads).toHaveLength(4);
+    await reads[3]!.answer("7");
+    expect(f.published.at(-1)).toMatchObject({ item: { position: "8" } });
+  });
+
+  it("never places a card by a tail read before a later commit", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    // A tool step commits while the Run's first read is under way, with no card on screen.
+    f.live.committed(new Set([`thread:${f.threadId}`]));
+    await reads[0]!.answer("2");
+    f.append("Reply.\n\n");
+    expect(f.published).toEqual([]);
+    expect(reads).toHaveLength(2);
+    // Even when the next read fails, the text that follows asks again.
+    await reads[1]!.fail();
+    f.append("More.\n\n");
+    await reads[2]!.answer("3");
+    expect(f.published).toMatchObject([{ item: { position: "4" } }]);
+  });
+
+  it("forgets the tail when the read after a commit fails, for a new card and one on screen", async () => {
+    for (const closed of [true, false]) {
+      const { reads, readTail } = tailReads();
+      const f = recorded({ readTail });
+      await reads[0]!.answer("2");
+      f.append("First.\n\n");
+      expect(f.published.at(-1)).toMatchObject({ item: { position: "3" } });
+      f.live.committed(new Set([`thread:${f.threadId}`]));
+      const next = closed ? f.run() : f;
+      if (closed) {
+        next.track();
+        f.finish("2");
+      }
+      await reads[1]!.fail();
+      next.append("Second.\n\n");
+      await reads[2]!.answer("3");
+      expect(f.published.at(-1)).toMatchObject({ runId: next.runId, item: { position: "4" } });
+    }
+  });
+
+  it("shares one read between the appends that wait for it", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    for (let i = 0; i < 20; i++) f.append("a");
+    await reads[0]!.answer("2");
+    expect(f.published).toMatchObject([
+      { item: { position: "3" }, update: { text: "a".repeat(20) } },
+    ]);
+    expect(reads).toHaveLength(1);
+  });
+
+  it("reads nothing and sends nothing after it closed", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    f.append("Reply");
+    f.live.committed(new Set([`thread:${f.threadId}`]));
+    f.live.close();
+    await reads[0]!.answer("2");
+    expect(reads).toHaveLength(1);
+    expect(f.published).toEqual([]);
+  });
+
+  it("ends every card after the last durable one, however commits, reads and failures mix", async () => {
+    const random = sequence(11);
+    let tail = 0;
+    const under: { at: number; settle: (failed: boolean) => void }[] = [];
+    const count = { reads: 0, commits: 0, failures: 0, checked: 0, closes: 0 };
+    const f = recorded({
+      readTail: () => {
+        count.reads++;
+        const { promise, resolve, reject } = Promise.withResolvers<string>();
+        // It answers with what it found when it began, however late.
+        const at = tail;
+        under.push({
+          at,
+          settle: (failed) => (failed ? reject(new Error("lost")) : resolve(String(at))),
+        });
+        return promise;
+      },
+    });
+    const lengths = new Map<string, number>();
+    const closed = new Set<string>();
+    let blocks = 0;
+    let readFailed = false;
+    let seen = 0;
+    for (let step = 0; step < 4_000; step++) {
+      const kind = random(100);
+      const open = [...lengths.keys()];
+      if (kind < 30) {
+        tail++;
+        count.commits++;
+        f.live.committed(new Set([`thread:${f.threadId}`]));
+      } else if (kind < 65 || open.length === 0) {
+        const blockId =
+          open.length < 3 && random(3) === 0 ? `block-${blocks++}` : open[random(open.length)];
+        if (blockId === undefined) continue;
+        const at = lengths.get(blockId) ?? 0;
+        const text = ["word ", "Paragraph.\n\n", "- item\n"][random(3)]!;
+        // A long card would leave the others no room in one read of the thread.
+        if (at > 2_000) continue;
+        f.accept({ stream: "reasoning", blockId, op: "append", at, text });
+        lengths.set(blockId, at + text.length);
+        // Text that follows a failed read finds every card in place, or asks again.
+        readFailed = false;
+      } else if (kind < 92) {
+        const read = under.shift();
+        if (!read) continue;
+        readFailed = random(6) === 0;
+        if (readFailed) count.failures++;
+        read.settle(readFailed);
+      } else {
+        const blockId = open[random(open.length)]!;
+        lengths.delete(blockId);
+        count.closes++;
+        const itemId = f.reasoningId(blockId);
+        f.closeItem(itemId);
+        closed.add(itemId);
+        seen = f.published.length;
+      }
+      await vi.advanceTimersByTimeAsync(random(3) === 0 ? random(500) : 0);
+      for (const { itemId, update } of f.published.slice(seen))
+        expect(update.operation === "close" || !closed.has(itemId)).toBe(true);
+      seen = f.published.length;
+      if (under.length > 0 || readFailed) continue;
+      for (const { item } of f.live.read(f.scope)) {
+        count.checked++;
+        expect(Number(item!.position)).toBeGreaterThan(tail);
+      }
+    }
+    expect(count.checked).toBeGreaterThan(200);
+    expect(count.closes).toBeGreaterThan(100);
+    // Only a commit or a failed read makes the tail unknown again.
+    expect(count.reads).toBeLessThanOrEqual(1 + count.commits + count.failures);
+  });
+
+  it("reads once more for the commits made during a read, however many", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    // Held until the first read answers, and every append of the held card shares it.
+    for (let i = 0; i < 20; i++) f.append("a");
+    const changed = new Set([`thread:${f.threadId}`]);
+    for (let commit = 0; commit < 20; commit++) f.live.committed(changed);
+    expect(reads).toHaveLength(1);
+    expect(f.published).toEqual([]);
+    await reads[0]!.answer("2");
+    expect(f.published).toMatchObject([{ item: { position: "3" } }]);
+    expect(reads).toHaveLength(2);
+    await reads[1]!.answer("4");
+    expect(f.published.at(-1)).toMatchObject({ item: { position: "5" } });
+    expect(reads).toHaveLength(2);
+  });
+
+  it("moves the cards of every Run in the thread", async () => {
+    const f = recorded();
+    const second = f.run();
+    second.track();
+    f.live.observeTail(f.threadId, "1");
+    f.append("First");
+    second.append("Second");
+    f.live.observeTail(f.threadId, "4");
+    expect(f.published.map(({ runId, item }) => [runId, item?.position])).toEqual([
+      [f.runId, "5"],
+      [second.runId, "5"],
+    ]);
+  });
+
+  it("asks again after a read failed", async () => {
+    const readTail = vi
+      .fn<(threadId: string) => Promise<string | undefined>>()
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValue("2");
+    const onError = vi.fn();
+    const f = recorded({ readTail, onError });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onError).toHaveBeenCalledOnce();
+    f.append("Reply");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.published).toMatchObject([{ item: { position: "3" }, update: { text: "Reply" } }]);
+  });
+});
+
 it("replaces worker placement on the existing run card without creating transcript rows", async () => {
   for (const text of ["checking", "worker", "local"]) {
     fixture.accept({ stream: "placement", op: "replace", text, length: text.length });
@@ -240,6 +507,64 @@ it("tracks incremental frame byte budgets without per-chunk JSON.stringify and h
   });
 });
 
+it("keeps the window that encoding the whole text would keep, over long mixed text", async () => {
+  const f = recorded();
+  f.live.observeTail(f.threadId, "0");
+  const pieces = [
+    "plain words that stream in ",
+    "Paragraph.\n\n- item one\n- item",
+    "```ts\nconst a = 1;\n",
+    "日本語のテキスト",
+    "é🙂🚀👩‍👩‍👧",
+    '\t"quoted\\path"\n',
+    "\u0000\u0001\u001f".repeat(40),
+    "lone high \ud83d",
+    "\ude00 lone low",
+    "🙂".repeat(700),
+    "x".repeat(13_000),
+  ];
+  const random = sequence(7);
+  let text = "";
+  let totalLength = 0;
+  const seen = { full: 0, escaped: 0, resets: 0 };
+  for (let step = 0; step < 1_500; step++) {
+    // The largest piece is rare: the window mostly slides by small appends.
+    const added = pieces[random(random(20) ? pieces.length - 1 : pieces.length)]!;
+    const reset = random(400) === 0;
+    f.accept({
+      stream: "tool",
+      callId: "tool",
+      ...(reset ? { op: "replace", length: added.length + 5 } : { op: "append", at: totalLength }),
+      text: added,
+    });
+    // The whole text encoded, cut to its last 12 KiB at a code point, and decoded.
+    const encoded = Buffer.from(reset ? added : text + added);
+    let from = Math.max(0, encoded.length - 12 * 1024);
+    while ((encoded[from]! & 0xc0) === 0x80) from++;
+    text = encoded.subarray(from).toString("utf8");
+    totalLength = reset ? added.length + 5 : totalLength + added.length;
+    const frame = f.published.at(-1)!;
+    const expected = () => ({
+      operation: "replace" as const,
+      text,
+      totalLength,
+      offset: totalLength - text.length,
+      incomplete: text.length < totalLength,
+    });
+    // Then halved until its JSON, escapes included, fits the frame.
+    while (Buffer.byteLength(JSON.stringify({ ...frame, update: expected() })) > 15 * 1024) {
+      text = text.slice(surrogateSafeCut(text, Math.floor(text.length / 2)));
+      seen.escaped++;
+    }
+    if (from > 0) seen.full++;
+    if (reset) seen.resets++;
+    expect(frame.update).toEqual(expected());
+  }
+  expect(seen.full).toBeGreaterThan(500);
+  expect(seen.escaped).toBeGreaterThan(2);
+  expect(seen.resets).toBeGreaterThan(1);
+});
+
 it("indexes bindings by thread for observeTail, read, re-tracking, and finish across multiple runs", async () => {
   const secondRunId = createId("run");
   const secondAttemptId = createId("runAttempt");
@@ -288,6 +613,87 @@ it("indexes bindings by thread for observeTail, read, re-tracking, and finish ac
   );
   expect(fixture.live.read(fixture.scope)).toEqual([]);
 });
+
+/** A fixed sequence of numbers below a bound (mulberry32), so a failure repeats. */
+function sequence(seed: number) {
+  return (below: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % below;
+  };
+}
+
+/** What the Host itself publishes, before a socket coalesces it. */
+function recorded(
+  options: {
+    readTail?: ConstructorParameters<typeof PersonalLiveText>[2];
+    onError?: (error: unknown) => void;
+  } = {},
+) {
+  const published: PersonalLiveUpdate[] = [];
+  const live = new PersonalLiveText(
+    { publishLive: (_scope, update) => void published.push(update) },
+    () => {},
+    options.readTail,
+    options.onError,
+  );
+  const mainThreadId = createId("thread");
+  const run = (assistantMessageId = createId("message"), threadId = mainThreadId) => {
+    const runId = createId("run");
+    const attemptId = createId("runAttempt");
+    let at = 0;
+    const accept = (item: RunnerLive["progress"]["items"][number]) =>
+      live.accept(
+        {
+          type: "runner.live",
+          bindingGeneration: 1,
+          assistantMessageId,
+          progress: { runId, threadId, items: [item] },
+        } as unknown as RunnerLive,
+        "1",
+      );
+    return {
+      runId,
+      threadId,
+      scope: { kind: "thread", threadId } as const,
+      track: () => live.track(runId, { attemptId, bindingGeneration: 1, threadId }),
+      accept,
+      reasoningId: (blockId: string) =>
+        transcriptIdentity("reasoning", runId, attemptId, 1, null, blockId),
+      closeItem: (itemId: string) =>
+        live.closeItem({
+          type: "liveClosed",
+          itemId,
+          runId,
+          threadId,
+          attemptId,
+          bindingGeneration: 1,
+          nodeId: null,
+          afterSequence: "2",
+        }),
+      append(text: string) {
+        accept({ stream: "assistant", op: "append", at, text });
+        at += text.length;
+      },
+      finish: (afterSequence: string) =>
+        live.finish(
+          {
+            type: "runFinished",
+            runId,
+            threadId,
+            attemptId,
+            bindingGeneration: 1,
+            outcome: "completed",
+          },
+          afterSequence,
+        ),
+    };
+  };
+  const first = run();
+  first.track();
+  return { live, published, run, ...first };
+}
 
 async function liveFixture(options: { readonly tail?: string | null } = {}) {
   const runId = createId("run");
@@ -369,9 +775,7 @@ async function liveFixture(options: { readonly tail?: string | null } = {}) {
   socket.subscribe({ type: "client.subscribe", subscriptionId: "detail:0", generation: 1, scope });
   await vi.advanceTimersByTimeAsync(0);
   expect(deliveries[0]?.type).toBe("host.synchronized");
-  const accept = (
-    item: Extract<RunnerToHostMessage, { type: "runner.live" }>["progress"]["items"][number],
-  ) => {
+  const accept = (item: RunnerLive["progress"]["items"][number]) => {
     live.accept(
       {
         type: "runner.live",

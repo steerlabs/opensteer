@@ -35,9 +35,9 @@ type Stream = {
   readonly subject?: DetailScope;
   readonly frame: PersonalLiveUpdate;
   readonly bytes: number;
-  readonly shellBytes?: number;
-  readonly textUtf8Bytes?: number;
-  readonly textJsonBytes?: number;
+  readonly shellBytes: number;
+  readonly textUtf8Bytes: number;
+  readonly textJsonBytes: number;
   readonly paragraph?: Paragraph;
   /** A provisional card waiting for its thread's tail before its first frame goes out. */
   readonly held?: true;
@@ -56,16 +56,15 @@ const maxBindings = 4096;
 const paragraphIntervalMs = 400;
 const paragraphQuietMs = 800;
 
-function boundedTail(text: string) {
-  if (
-    (text.length * 3 <= maxStreamText || Buffer.byteLength(text, "utf8") <= maxStreamText) &&
-    text.isWellFormed()
-  )
-    return text;
-  const bytes = Buffer.from(text);
-  let from = Math.max(0, bytes.length - maxStreamText);
-  while ((bytes[from]! & 0xc0) === 0x80) from++;
-  return bytes.subarray(from).toString("utf8");
+/** How much of well-formed `text`, `bytes` long in UTF-8, to drop so whole code points fit. */
+function overflowLength(text: string, bytes: number): number {
+  let length = 0;
+  for (let excess = bytes - maxStreamText; excess > 0;) {
+    const code = text.codePointAt(length)!;
+    excess -= code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    length += code < 0x10000 ? 1 : 2;
+  }
+  return length;
 }
 
 /** Extra UTF-8 bytes JSON.stringify adds to a well-formed UTF-16 string (excluding quotes). */
@@ -136,6 +135,15 @@ function boundFrame(frame: TextFrame, exactBytes?: number): { bytes: number; tri
   return { bytes, trimmed };
 }
 
+/** Records what was just sent, so later text continues from it and nothing sent is still due. */
+function markSent(paragraph: Paragraph, through: number, now: number) {
+  paragraph.through = through;
+  paragraph.lastFlushAt = now;
+  paragraph.pendingSince = now;
+  paragraph.maxAt = Infinity;
+  paragraph.dueAt = Infinity;
+}
+
 function provisional(stream: Stream) {
   return stream.frame.item !== undefined && stream.frame.update.operation !== "close";
 }
@@ -158,30 +166,69 @@ export class PersonalLiveText {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #timerAt = Infinity;
   readonly #request: (runId: RunId) => void;
-  readonly #readTail: (threadId: ThreadId) => void;
+  readonly #readTail: (threadId: ThreadId) => Promise<string | undefined>;
+  readonly #onError: (error: unknown) => void;
+  /** Tail reads under way. `stale`: a commit landed since, so what it finds is not kept. */
+  readonly #tailReads = new Map<ThreadId, { stale: boolean }>();
   readonly #repairs = new Set<RunId>();
-  /** Where the next durable card of each tracked thread goes, so provisional cards draw last. */
+  /**
+   * Where the next durable card of each tracked thread goes, so provisional cards draw last.
+   * Known only until the thread's next commit.
+   */
   readonly #tails = new Map<ThreadId, string>();
 
   constructor(
     hub: Pick<RealtimeHub, "publishLive">,
     request: (runId: RunId) => void,
-    readTail: (threadId: ThreadId) => void = () => undefined,
+    /** The thread's last allocated transcript position; undefined when it cannot be read. */
+    readTail: (threadId: ThreadId) => Promise<string | undefined> = async () => undefined,
+    onError: (error: unknown) => void = () => undefined,
   ) {
     this.#hub = hub;
     this.#request = request;
     this.#readTail = readTail;
+    this.#onError = onError;
   }
 
-  /** Threads with a provisional card on screen, whose tail must follow durable commits. */
-  provisionalThreads(): ReadonlySet<ThreadId> {
-    const threads = new Set<ThreadId>();
-    for (const [runId, streams] of this.#runs) {
-      const threadId = this.#bindings.get(runId)?.threadId;
-      if (threadId && [...streams.values()].some((stream) => provisional(stream)))
-        threads.add(threadId);
+  /** A durable card may have been placed: a provisional one on screen moves past it. */
+  committed(changedScopes: ReadonlySet<string>) {
+    for (const scope of changedScopes) {
+      if (!scope.startsWith("thread:")) continue;
+      const threadId = scope.slice("thread:".length) as ThreadId;
+      this.#tails.delete(threadId);
+      const read = this.#tailReads.get(threadId);
+      if (read) read.stale = true;
+      else if (this.#hasProvisional(threadId)) this.#followTail(threadId);
     }
-    return threads;
+  }
+
+  #hasProvisional(threadId: ThreadId) {
+    for (const runId of this.#threadBindings.get(threadId) ?? [])
+      for (const stream of this.#runs.get(runId)?.values() ?? [])
+        if (provisional(stream)) return true;
+    return false;
+  }
+
+  /** Reads the tail unless it is known or being read. After a failure, the next text asks again. */
+  #followTail(threadId: ThreadId) {
+    if (this.#tails.has(threadId) || this.#tailReads.has(threadId)) return;
+    const read = { stale: false };
+    this.#tailReads.set(threadId, read);
+    const ended = (position?: string) => {
+      if (this.#tailReads.get(threadId) !== read) return;
+      this.#tailReads.delete(threadId);
+      // Even a stale position shows a waiting card, so commits in a row never hold it back.
+      if (position !== undefined) this.observeTail(threadId, position);
+      if (!read.stale) return;
+      this.#tails.delete(threadId);
+      if (this.#hasProvisional(threadId)) this.#followTail(threadId);
+    };
+    this.#readTail(threadId)
+      .then(ended, (error: unknown) => {
+        ended();
+        this.#onError(error);
+      })
+      .catch(this.#onError);
   }
 
   /**
@@ -191,23 +238,30 @@ export class PersonalLiveText {
    */
   observeTail(threadId: ThreadId, lastPosition: string) {
     const runIds = this.#threadBindings.get(threadId);
-    if (!runIds || runIds.size === 0) return;
+    if (!runIds) return;
     const next = (BigInt(lastPosition) + 1n).toString();
     const known = this.#tails.get(threadId);
     if (known !== undefined && BigInt(next) <= BigInt(known)) return;
     this.#tails.set(threadId, next);
-    for (const [runId, streams] of this.#runs) {
-      if (!runIds.has(runId)) continue;
+    const now = Date.now();
+    for (const runId of runIds) {
+      const streams = this.#runs.get(runId);
+      if (!streams) continue;
       for (const [itemId, stream] of streams) {
         const item = stream.frame.item;
         if (!provisional(stream) || !item) continue;
         if (!stream.held && BigInt(item.position) >= BigInt(next)) continue;
         const frame = { ...stream.frame, item: { ...item, position: next } };
         const { held: _held, ...rest } = stream;
+        // The replaced stream must not stay pending: it would send its old card after a close.
+        this.#pending.delete(stream);
+        if (stream.paragraph && frame.update.operation === "replace")
+          markSent(stream.paragraph, frame.update.totalLength, now);
         streams.set(itemId, { ...rest, frame });
         this.#hub.publishLive(stream.scope, frame, { replace: true, identify: true });
       }
     }
+    if (!this.#pending.size) this.#clearTimer();
   }
 
   knows(runId: RunId, bindingGeneration: number) {
@@ -235,6 +289,7 @@ export class PersonalLiveText {
           oldestBinding.threadId !== binding.threadId,
         );
     }
+    this.#followTail(binding.threadId);
   }
 
   placeNode(
@@ -314,31 +369,21 @@ export class PersonalLiveText {
       const previous = existing?.frame.update;
       if (previous?.operation === "close") continue;
       const continuing = item.op === "append" && (previous?.totalLength ?? 0) === item.at;
-      const prefix = continuing ? (previous?.text ?? "") : "";
+      const kept = continuing ? existing : undefined;
       const totalLength = item.op === "append" ? item.at + item.text.length : item.length;
-      const deltaWellFormed = item.text.isWellFormed();
-      const deltaUtf8Bytes = deltaWellFormed ? Buffer.byteLength(item.text, "utf8") : -1;
-      let text: string;
-      let textUtf8Bytes: number;
-      let textJsonBytes: number;
-      if (
-        continuing &&
-        existing?.textUtf8Bytes !== undefined &&
-        existing.textJsonBytes !== undefined &&
-        deltaWellFormed &&
-        existing.textUtf8Bytes + deltaUtf8Bytes <= maxStreamText
-      ) {
-        text = prefix + item.text;
-        textUtf8Bytes = existing.textUtf8Bytes + deltaUtf8Bytes;
-        textJsonBytes = existing.textJsonBytes + deltaUtf8Bytes + jsonEscapeExtraBytes(item.text);
-      } else if (!continuing && deltaWellFormed && deltaUtf8Bytes <= maxStreamText) {
-        text = item.text;
-        textUtf8Bytes = deltaUtf8Bytes;
-        textJsonBytes = deltaUtf8Bytes + jsonEscapeExtraBytes(item.text);
-      } else {
-        text = boundedTail(prefix + item.text);
-        textUtf8Bytes = Buffer.byteLength(text, "utf8");
-        textJsonBytes = textUtf8Bytes + jsonEscapeExtraBytes(text);
+      // Counted from what is added and what leaves the window, never by rereading the whole text.
+      const added = item.text.toWellFormed();
+      const addedUtf8Bytes = Buffer.byteLength(added, "utf8");
+      let text = (kept ? (previous?.text ?? "") : "") + added;
+      let textUtf8Bytes = (kept?.textUtf8Bytes ?? 0) + addedUtf8Bytes;
+      let textJsonBytes = (kept?.textJsonBytes ?? 0) + addedUtf8Bytes + jsonEscapeExtraBytes(added);
+      const overflow = overflowLength(text, textUtf8Bytes);
+      if (overflow > 0) {
+        const dropped = text.slice(0, overflow);
+        const droppedUtf8Bytes = Buffer.byteLength(dropped, "utf8");
+        text = text.slice(overflow);
+        textUtf8Bytes -= droppedUtf8Bytes;
+        textJsonBytes -= droppedUtf8Bytes + jsonEscapeExtraBytes(dropped);
       }
       const base = {
         liveBootId: this.#bootId,
@@ -389,13 +434,13 @@ export class PersonalLiveText {
       this.#bytes -= existing?.bytes ?? 0;
       streams.delete(itemId);
       const canReuseShell =
-        existing?.shellBytes !== undefined &&
+        existing !== undefined &&
         (existing.frame.item !== undefined) === (preview !== undefined) &&
         existing.frame.item?.kind === preview?.kind &&
         existing.frame.item?.nodeId === preview?.nodeId &&
         existing.frame.item?.createdAt === createdAt;
       const shellBytes = canReuseShell
-        ? existing.shellBytes!
+        ? existing.shellBytes
         : Buffer.byteLength(
             JSON.stringify({
               ...base,
@@ -460,10 +505,8 @@ export class PersonalLiveText {
         this.#dropRun(oldest);
       }
       if (this.#runs.get(runId) !== streams) continue;
-      if (held) {
-        this.#readTail(threadId);
-        continue;
-      }
+      if (preview) this.#followTail(threadId);
+      if (held) continue;
       if (paragraph) this.#flushParagraph(stream, now, !continuing);
       else {
         this.#hub.publishLive(scope, frame);
@@ -510,10 +553,7 @@ export class PersonalLiveText {
           : paragraph.through;
     let dueAt = Infinity;
     if (replace || through > paragraph.through) {
-      paragraph.through = through;
-      paragraph.lastFlushAt = now;
-      paragraph.pendingSince = now;
-      paragraph.maxAt = Infinity;
+      markSent(paragraph, through, now);
       this.#hub.publishLive(stream.scope, textThrough(frame, through), {
         immediate: true,
         replace,
@@ -658,6 +698,7 @@ export class PersonalLiveText {
 
   close() {
     this.#tails.clear();
+    this.#tailReads.clear();
     this.#clearTimer();
     this.#pending.clear();
     this.#runs.clear();
