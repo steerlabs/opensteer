@@ -7,7 +7,6 @@ import type { AuthSessionId } from "@opensteer/core";
 import {
   threadAccessModeAtMost,
   createId,
-  DEFAULT_THREAD_ACCESS_MODE,
   provisionalThreadTitle,
   isAbsoluteThreadFolder,
   isPlaceContentPart,
@@ -83,7 +82,6 @@ export type ThreadServiceStore = Pick<
   | "confirmThreadUnconfirmedStop"
   | "getAllowedModels"
   | "getEnvironment"
-  | "findThreadCreationByIdempotency"
   | "getAgentHomeSettings"
   | "getExecutionPreferences"
   | "listHarnessInstances"
@@ -316,47 +314,6 @@ export class ThreadService {
         message: "The selected AI engine is not available where this work will run",
       });
     return { environmentId, selection, accessMode, account };
-  }
-  /** Opens a task with no message yet, as released apps do before they send the first one. */
-  async create(userId: UserId, command: Command<"thread.create">) {
-    const { store, commands, runners } = this.options;
-    const actor = { kind: "person", userId } as const;
-    const parent = command.parentThreadId
-      ? await this.assertTarget(actor, command.parentThreadId)
-      : null;
-    const accessMode = command.accessMode ?? parent?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE;
-    const { harnessInstanceId, modelSelection } = command;
-    const input = {
-      accessMode,
-      createdBy: userId,
-      environmentId: command.environmentId,
-      harnessInstanceId,
-      idempotencyKey: command.idempotencyKey,
-      modelSelection,
-      title: command.title,
-      ...(command.folder ? { folder: command.folder } : {}),
-      ...(command.generateTitle ? { generateTitle: true as const } : {}),
-      ...(command.groupId ? { groupId: command.groupId } : {}),
-      ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
-    };
-    const existing = await store.findThreadCreationByIdempotency(input);
-    if (existing) return { ...existing, type: command.type };
-    const { environmentId, account } = await this.placeNewTask(actor, {
-      environmentId: command.environmentId,
-      execution: { accessMode, harnessInstanceId, modelSelection },
-      ...(command.folder ? { folder: command.folder } : {}),
-      ...(command.parentThreadId ? { parentThreadId: command.parentThreadId } : {}),
-    });
-    assertAccessModeEnforceable(runners, environmentId, account.driverKind, accessMode);
-    const created = await commands.createThread({
-      ...input,
-      modelSelection: assertModelSelectionAvailable(
-        (await store.getHarnessCatalog(environmentId, account.id)) ?? undefined,
-        modelSelection,
-        await store.getAllowedModels(),
-      ).modelSelection,
-    });
-    return { ...created, type: command.type };
   }
   private async executionCheck(
     selection: ModelSelection,

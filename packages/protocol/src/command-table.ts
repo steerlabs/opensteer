@@ -286,18 +286,6 @@ export const commandTable: CommandTable = {
     }),
     effect: "database",
   },
-  // Released apps only: an agent starts a task with its message.
-  "thread.create": {
-    family: "tasks",
-    scope: "task",
-    faces: [personView],
-    governsKinds: ["task"],
-    governs: (c) => ({
-      ...resource("task", c.parentThreadId ?? null),
-      ...(c.accessMode ? { mode: c.accessMode } : {}),
-    }),
-    effect: "database",
-  },
   "thread.rename": {
     family: "tasks",
     scope: "task",
@@ -633,14 +621,6 @@ export const commandTable: CommandTable = {
     governs: home("defaults"),
     effect: "database",
   },
-  "viewer.timeZone.update": {
-    family: "settings",
-    scope: "home",
-    faces: [personView],
-    governsKinds: ["home"],
-    governs: home("time-zone"),
-    effect: "database",
-  },
   "ui.publish": {
     family: "home",
     scope: "home",
@@ -674,14 +654,6 @@ export const commandTable: CommandTable = {
     },
     editor: { screen: "general-settings" },
     faces: one("preference"),
-    governsKinds: ["home"],
-    governs: (command) => home(`ui-${command.platform}`)(),
-    effect: "database",
-  },
-  "ui.update": {
-    family: "home",
-    scope: "home",
-    faces: [personView],
     governsKinds: ["home"],
     governs: (command) => home(`ui-${command.platform}`)(),
     effect: "database",
@@ -1047,13 +1019,6 @@ export const commandTable: CommandTable = {
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("account-link"),
-  },
-  "backup.run": {
-    family: "home",
-    scope: "home",
-    faces: one("identity", { personOnly: true }),
-    governsKinds: ["home"],
-    governs: home("main-computer"),
   },
   "mainComputer.change.start": {
     family: "home",

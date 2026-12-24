@@ -2914,21 +2914,6 @@ export async function createHostServer(
         await dependencies.attachments.discard(command.attachmentId, userId);
         return { type: command.type };
 
-      case "thread.create":
-        return threadService.create(userId, command);
-      case "ui.update": {
-        const { thread } = await threadService.start(
-          { kind: "person", userId },
-          {
-            type: "thread.start",
-            content: [{ type: "text", text: command.request ?? interfaceUpdateRequest }],
-            idempotencyKey: command.idempotencyKey,
-            title: "Update my interface",
-          },
-          session.id,
-        );
-        return { type: command.type, platform: command.platform, taskId: thread.id };
-      }
       case "thread.start": {
         const started = await threadService.start({ kind: "person", userId }, command, session.id);
         const [message] = await withClientSendKeys([started.message], readSendKeys(session));
@@ -3369,14 +3354,6 @@ export async function createHostServer(
           ownerId: userId,
         });
         return { type: command.type };
-      case "backup.run":
-        // Known to apps of every version; nothing here backs up to the account any more.
-        throw new OpensteerError({
-          code: "conflict",
-          message:
-            "Backups to your Opensteer account were removed. To keep a copy, download one with Export.",
-          retryable: false,
-        });
       case "mainComputer.restore.resume": {
         if (readmit || !dependencies.resumeRestore)
           throw new OpensteerError({ code: "not_found", message: "No restored Home is waiting." });
@@ -4271,9 +4248,6 @@ export async function advertisedBootstrapMethods(
  * registered at all, so the descriptor can never advertise a surface that
  * answers 404.
  */
-const interfaceUpdateRequest =
-  "Update my custom interface for this version of Opensteer. Keep my layout.";
-
 export function advertisedCapabilities(
   dependencies: Pick<
     HostServerDependencies,

@@ -181,7 +181,7 @@ describe("the interface commands act as the person on the Home", () => {
 
   it("classifies only restrictions known before looking up a target", () => {
     for (const [type, caller, unavailable] of [
-      ["viewer.timeZone.update", callers.a(), "person-only"],
+      ["thread.visit", callers.a(), "person-only"],
       ["ui.activate", callers.d(), "selected-grant"],
       ["channel.me.link", callers.c(), "other-connection"],
       ["ui.publish", { ...callers.a(), subject: binding("trigger:t1") }, "caller-kind"],

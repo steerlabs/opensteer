@@ -247,26 +247,34 @@ describe("personal wire compatibility", () => {
           )
         : baseline;
     expect(minimumHostApiVersion).toBeGreaterThanOrEqual(previous.minimumHostApiVersion);
-    if (previous.minimumHostApiVersion === minimumHostApiVersion)
+    if (previous.minimumHostApiVersion === minimumHostApiVersion) {
+      // Beta 0.2.121 sends none of these commands to an API 81 Home. Compare
+      // the exact removals on that transition. A refreshed baseline expects none.
+      const retired: string[] = [];
+      if (previous.minimumHostApiVersion === 81) {
+        for (const name of [
+          "thread.create",
+          "viewer.timeZone.update",
+          "ui.update",
+          "backup.run",
+          "browser.pool.restart",
+          "browser.pool.notice.seen",
+          "browser.session.dismiss",
+        ]) {
+          if (previous.input[`command ${name}`])
+            retired.push(`input command ${name} was removed`, `output command ${name} was removed`);
+        }
+        if (previous.input["command browser.pool.restart"])
+          retired.push(
+            "output rpc resources.detail.get/properties/data/oneOf[kind=browser-placement]/properties/pools was removed",
+            "output command browser.session.start/properties/session/properties/closeUnconfirmed was removed",
+          );
+      }
       expect(
-        windowBreaks(previous, current),
+        windowBreaks(previous, current).sort(),
         "A supported app or Home would break. Preserve the old shape and gate new features on capabilities.",
-      ).toEqual(
-        // Beta 0.2.121 sends none of these commands and reads neither field.
-        // Only the transition from its baseline loses these eight entries.
-        previous.minimumHostApiVersion === 81 && previous.input["command browser.pool.restart"]
-          ? [
-              "input command browser.pool.restart was removed",
-              "input command browser.session.dismiss was removed",
-              "input command browser.pool.notice.seen was removed",
-              "output rpc resources.detail.get/properties/data/oneOf[kind=browser-placement]/properties/pools was removed",
-              "output command browser.session.start/properties/session/properties/closeUnconfirmed was removed",
-              "output command browser.session.dismiss was removed",
-              "output command browser.pool.restart was removed",
-              "output command browser.pool.notice.seen was removed",
-            ]
-          : [],
-      );
+      ).toEqual(retired.sort());
+    }
     if (process.env[updateVariable] === "1") {
       writeFileSync(baselinePath, `${JSON.stringify(current)}\n`);
       return;

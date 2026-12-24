@@ -424,7 +424,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(await search(full, "notifications")).toEqual([]);
     expect(await search(full, "time zone")).toEqual([]);
     expect(await search(full, "plugins")).toHaveLength(15);
-    for (const type of ["viewer.timeZone.update"]) {
+    for (const type of ["thread.visit"]) {
       const lookup = await call(full, "opensteer_commands", { type });
       expect(lookup.structuredContent).toMatchObject({
         error: { code: "access_denied", message: "Only the person can do this, in Opensteer." },

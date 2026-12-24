@@ -5,12 +5,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (39)
+## Tasks, inputs, Requests (38)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `thread.start` | new task; parent = caller's task (lineage) ← `input` | widen-self | now | now | now | now | Create and send in one transaction |
-| `thread.create` | new task; parent = `input` | person-view | nf | nf | nf | nf | released apps only: they open a task, then send its first message; an agent uses `thread.start` |
 | `thread.rename` | task ← `threadId` | preference | now | now | now | now | agent path `tsvc:470` (`write`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.continueOnMainComputer` | task ← `threadId` | person-view | nf | nf | nf | nf | person only: a task leaves the computer its files are on, or a Run there nobody saw stop |
 | `thread.icon.set` | task ← `threadId` | preference | now | now | now | now | `commands.setThreadIcon` takes no authority (`server.ts:1893`) |
@@ -49,12 +48,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `attachment.upload.create` | an upload slot for the person's client ← name, size | person-view | nf | nf | nf | nf | bytes arrive on the session-bound binary route; agents pass files by path |
 | `attachment.upload.discard` | same ← `attachmentId` | person-view | nf | nf | nf | nf |  |
 
-## Settings and defaults (8)
+## Settings and defaults (7)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `execution.preferences.remember` | execution defaults and model access ← `selection`,`accessMode`,`allowedModels` | preference / approve | now/ask | ask | now/ask | nf | `admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `viewer.timeZone.update` | the person's time zone | person-view | nf | nf | nf | nf | echoes only, stores nothing (`admin-svc:366-367`) |
 | `viewer.quietTasks.update` | quiet-task days | preference | now | ask | now | nf | `admin-svc:342` |
 | `viewer.name.update` | the owner's display name | identity | ask | ask | ask | nf | refused today (`admin-svc:135-137`) |
 | `settings.aiSetup.finish` | AI setup completion | preference | now | ask | now | nf | the shared settings read returns setup completion |
@@ -106,19 +104,17 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `device.exit.enable` | a paired desktop | identity | ask | ask | ask | nf | The person approves the exit change |
 | `device.exit.disable` | a paired desktop | identity | nf | nf | nf | nf | Owner only |
 
-## Remote access, account link, sign-ins (14)
+## Remote access, account link, sign-ins (12)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | Agents publish builds. The owner chooses one in a separate action. |
 | `ui.activate` | interface ← `platform` | preference | ask | ask | ask | nf | Only the owner can switch interfaces. Any agent eligible to publish may request an exact replacement. |
-| `ui.update` | interface ← `platform` | person-view | nf | nf | nf | nf | the button of an interface from before `message-execution-v1`: starts the person's own update task |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | session-bound service (`server.ts:2393`) |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.complete` | same | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.resume` | same | identity | ask | ask | ask | nf |  |
 | `personal.accountLink.unlink` | same | identity | ask | ask | ask | nf |  |
-| `backup.run` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.start` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.restore.resume` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.notNow` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |

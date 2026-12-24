@@ -91,11 +91,15 @@ describe("the command table", () => {
     expect(unionMembers().has("plugins.server.place")).toBe(false);
     expect(unionMembers().has("plugins.server.install")).toBe(true);
   });
-  it("leaves the retired pool and its notices out of the Home API", () => {
+  it("leaves retired commands out of the Home API", () => {
     const commands = unionMembers();
     for (const type of [
       "browser.pool.restart",
       "browser.pool.notice.seen",
+      "backup.run",
+      "thread.create",
+      "ui.update",
+      "viewer.timeZone.update",
       "browser.session.dismiss",
     ])
       expect(commands.has(type), type).toBe(false);
@@ -105,7 +109,7 @@ describe("the command table", () => {
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(179);
+    expect(types).toHaveLength(175);
   });
 
   it("says what the data file says, row by row and face by face", () => {

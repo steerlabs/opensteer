@@ -32,29 +32,6 @@
       }
     },
     {
-      "type": "thread.create",
-      "family": "tasks",
-      "governs": "new task; parent = `input`",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "released apps only: they open a task, then send its first message; an agent uses `thread.start`",
-      "effect": {
-        "where": "database",
-        "why": "thread-service.ts:321 → command-service.ts createThread: one store write",
-        "ongoing": false
-      }
-    },
-    {
       "type": "thread.rename",
       "family": "tasks",
       "governs": "task ← `threadId`",
@@ -987,29 +964,6 @@
       "effect": {
         "where": "database",
         "why": "administration-service.ts:383: one store write",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "viewer.timeZone.update",
-      "family": "settings",
-      "governs": "the person's time zone",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "echoes only, stores nothing (`admin-svc:366-367`)",
-      "effect": {
-        "where": "database",
-        "why": "administration-service.ts:358: writes nothing",
         "ongoing": false
       }
     },
@@ -1965,29 +1919,6 @@
       }
     },
     {
-      "type": "ui.update",
-      "family": "home",
-      "governs": "interface ← `platform`",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "the button of an interface from before `message-execution-v1`: starts the person's own update task",
-      "effect": {
-        "where": "database",
-        "why": "server.ts:2998 → thread-service.ts:133: creates the task and queues its first message in the Home’s database",
-        "ongoing": false
-      }
-    },
-    {
       "type": "personal.remoteAccess.request",
       "family": "home",
       "governs": "Remote access ← `intent`; on widen-other / off narrow",
@@ -2111,30 +2042,6 @@
         "where": "outside",
         "why": "server.ts:2435: the Opensteer account service",
         "ongoing": false
-      }
-    },
-    {
-      "type": "backup.run",
-      "family": "home",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "identity",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2883: the main computer's backups (backups.ts), to the Opensteer account",
-        "ongoing": true,
-        "lineageWhy": "the person's own, in no task's lineage: no agent can start it"
       }
     },
     {
@@ -4752,16 +4659,7 @@
     "thread.start folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts start)",
     "thread.start parentThreadId": "same class; omitted: a new top-level task (thread-service.ts start)",
     "thread.start groupId": "same class; omitted: the task is in no group (thread-service.ts start)",
-    "ui.update platform": "Names the web interface, the only one with updates.",
-    "thread.create accessMode": "person only; omitted: the parent's mode or the default (thread-service.ts create)",
-    "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
-    "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",
-    "thread.create folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts create)",
-    "thread.create groupId": "same class; omitted: the task is in no group (thread-service.ts create)",
-    "thread.create generateTitle": "same class; omitted: the title as given (schema only)",
     "thread.sendMessage taskModel": "Same class. Retired: accepted from 0.1.942 apps and ignored.",
-    "thread.execution.update continuation": "same class; omitted: the task goes on by itself. From a released app on the same account it is Start fresh (thread-store.ts updateThreadExecutionSelection)",
-    "ui.update request": "Instructions for the update task, supplied by the owner.",
-    "ui.update expectedActiveBuildId": "Accepted and left out: the task reads what is in use."
+    "thread.execution.update continuation": "same class; omitted: the task goes on by itself. From a released app on the same account it is Start fresh (thread-store.ts updateThreadExecutionSelection)"
   }
 }
