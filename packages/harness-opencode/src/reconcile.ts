@@ -157,7 +157,7 @@ export async function reconcileTurn(options: ReconcileOptions): Promise<void> {
   if (root.foundPrompt && root.idle && root.idle.time.created >= turn.lastIdleAt) {
     turn.lastIdleAt = root.idle.time.created;
     turn.executionOpen = false;
-    const outcome = idleOutcome(root.idle, secrets);
+    const outcome = idleOutcome(root.idle, secrets, turn.freeModel);
     if (outcome.status !== "interrupted" || turn.outcome?.status !== "failed")
       turn.outcome = outcome;
   } else if (options.serverRestarted && !inboxIds.has(turn.promptId)) {
@@ -179,7 +179,11 @@ export async function reconcileTurn(options: ReconcileOptions): Promise<void> {
   if (inbox.length === 0) turn.releaseLostReports(Date.now(), options.settleMs);
 }
 
-function idleOutcome(idle: HistoryMessage, secrets: readonly string[]): TurnOutcome {
+function idleOutcome(
+  idle: HistoryMessage,
+  secrets: readonly string[],
+  freeModel = false,
+): TurnOutcome {
   if (idle.outcome === "succeeded") return { status: "completed" };
   if (
     idle.outcome === "interrupted" &&
@@ -195,6 +199,7 @@ function idleOutcome(idle: HistoryMessage, secrets: readonly string[]): TurnOutc
           ? { type: idle.reason, message: `OpenCode interrupted the execution (${idle.reason})` }
           : undefined),
       secrets,
+      freeModel,
     ),
   };
 }
