@@ -35,13 +35,13 @@ beforeEach(() => {
 afterEach(() => rmSync(work, { recursive: true, force: true }));
 
 /** The real maintain branch. Only its root check, its lock and Docker itself are stood in for. */
-function maintain(fails = "", byTimer = false, dockerEvents = "sleep 0.2; echo c1; exec sleep 30") {
+function maintain(fails = "", byTimer = false, dockerEvents = "sleep 0.2; echo c1; exec sleep 30", kills = "") {
   rmSync(join(work, "events"), { force: true });
   const command = readFileSync(join(source, "opensteer-home"), "utf8");
   const prelude = /^\[\[ \$EUID == 0 \]\][^\n]*\n[\s\S]*?\n {2}exit 1\nfi\n/mu;
   expect(command).toMatch(prelude);
   const standIn = `
-pod=${JSON.stringify(join(work, "pod"))} events=${JSON.stringify(join(work, "events"))} fails=${JSON.stringify(fails)}
+pod=${JSON.stringify(join(work, "pod"))} events=${JSON.stringify(join(work, "events"))} fails=${JSON.stringify(fails)} kills=${JSON.stringify(kills)}
 sync() { :; }
 lock_release() { :; }
 recover_home() { :; }
@@ -60,8 +60,9 @@ host_pid() { cut -d' ' -f3 "$pod/host"; }
 host_container() { echo c1; }
 pod_snapshot() { local f; for f in "$pod"/*; do [[ -f $f ]] && printf '%s %s\\n' "\${f##*/}" "$(cat "$f")"; done; return 0; }
 compose() {
-  local action=$1 service services=()
+  local action=$1 service services=() waits=false
   shift
+  [[ " $* " != *" --wait "* ]] || waits=true
   while (($#)); do case $1 in --wait-timeout | --pull) shift 2 ;; -*) shift ;; *) services+=("$1"); shift ;; esac; done
   if [[ $action == "$fails" ]]; then echo "$action fails" >> "$events"; return 1; fi
   ((\${#services[@]})) || services=(postgres host gateway runner channel-runtime)
@@ -75,7 +76,10 @@ compose() {
         elif [[ $(cat "$pod/$service") == exited* ]]; then echo "starts $service" >> "$events"
         else continue; fi
         echo 'running healthy 99' > "$pod/$service"
-      done ;;
+        [[ $service != "$kills" ]] || { kills=''; echo 'exited none 0' > "$pod/host"; echo 'host dies again' >> "$events"; }
+      done
+      # Docker Compose waits for every service it was given, and does not see that the Host is gone.
+      if $waits && [[ " \${services[*]} " == *" gateway "* && $(cat "$pod/host") == exited* ]]; then echo 'waits 240 s' >> "$events"; return 1; fi ;;
   esac
 }
 `;
@@ -165,6 +169,17 @@ it("falls back to a clean start of the whole Home when the mending itself fails"
   expect(events).toEqual(
     expect.arrayContaining(["creates postgres", "creates host", "creates gateway"]),
   );
+});
+
+it("does not wait for the others when the Host dies again while they start", () => {
+  dies("host");
+  const { status, events } = maintain("", false, undefined, "gateway");
+  // The pass ends at once with a Home that is down whole; the timer's next pass starts it.
+  expect(events).toContain("host dies again");
+  expect(events).not.toContain("waits 240 s");
+  expect(events.at(-1)).toBe("down");
+  expect(status).not.toBe(0);
+  expect(maintain().events).toEqual(expect.arrayContaining(["creates postgres", "creates host"]));
 });
 
 it("rests after a pass by the timer until a container dies, without the Home's lock", () => {
