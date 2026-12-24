@@ -401,6 +401,7 @@ class Mutation {
   readonly #scopes = new Map<PersonalScopeKey, Map<string, Change>>();
   readonly #scopeByteTotals = new Map<PersonalScopeKey, number>();
   readonly #resetScopes = new Set<PersonalScopeKey>();
+  readonly #derivedScopes = new Set<PersonalScopeKey>();
   readonly #reactions = new Set<() => void | Promise<unknown>>();
   readonly #ownerReactions: PersonalCommitReaction[] = [];
   readonly #transcript = new Map<
@@ -442,6 +443,7 @@ class Mutation {
       this.#privacyPurge ||
       this.#pendingRequestsChanged ||
       this.#scopeChanges > 0 ||
+      this.#derivedScopes.size > 0 ||
       this.resourceKinds.size > 0
     );
   }
@@ -574,6 +576,14 @@ class Mutation {
 
   bumpResource(kind: DurablePersonalResourceKind) {
     this.resourceKinds.add(kind);
+  }
+
+  /**
+   * A value this scope shows changed, and its readers derive it in their own cut: they are woken,
+   * and nothing is written to the feed. `resumedThreadValue` knows which such values moved.
+   */
+  derivedChanged(scope: PersonalScopeKey) {
+    this.#derivedScopes.add(scope);
   }
 
   readonly changedTabs = new Set<string>();
@@ -809,6 +819,7 @@ class Mutation {
       changedTabs: this.changedTabs,
       changedScopes: new Set([
         ...this.#scopes.keys(),
+        ...this.#derivedScopes,
         ...[...this.changedTabs].map((id) => `tab:${id}`),
         ...(this.#pendingRequestsChanged ? ["requests"] : []),
         ...(Object.values(this.#counters).some(Boolean) || this.#pendingRequestsChanged
@@ -854,6 +865,7 @@ export type PersonalMutation = Pick<
   | "afterProjectionWrites"
   | "touchThread"
   | "deferSummary"
+  | "derivedChanged"
   | "ownWorkChanged"
   | "subtreeWorkChanged"
   | "deferQueue"

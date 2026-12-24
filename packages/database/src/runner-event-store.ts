@@ -967,37 +967,29 @@ async function applyEventProjection(
       break;
     }
     case "run.context-measured": {
-      const run = await transaction
-        .selectFrom("runs")
-        .select(["providerSessionId", "maintenance"])
-        .where("id", "=", event.runId)
-        .executeTakeFirstOrThrow();
+      const { bindingGeneration, ordinal, runId: sourceRunId } = event;
       if (run.providerSessionId && !run.maintenance) {
-        const current = await transaction
-          .selectFrom("providerSessions")
-          .select("contextSnapshot")
+        // Only a newer measurement replaces the one there.
+        const { numUpdatedRows } = await transaction
+          .updateTable("providerSessions")
+          .set({
+            contextSnapshot: {
+              ...event.data,
+              sourceRunId,
+              bindingGeneration,
+              ordinal,
+              sequence: mutation.sequence,
+            },
+          })
           .where("id", "=", run.providerSessionId)
-          .executeTakeFirstOrThrow();
-        const prior = current.contextSnapshot;
-        const generation = event.bindingGeneration;
-        if (
-          !prior ||
-          generation > prior.bindingGeneration ||
-          (generation === prior.bindingGeneration && event.ordinal > prior.ordinal)
-        ) {
-          await transaction
-            .updateTable("providerSessions")
-            .set({
-              contextSnapshot: {
-                ...event.data,
-                sourceRunId: event.runId,
-                bindingGeneration: generation,
-                ordinal: event.ordinal,
-              },
-            })
-            .where("id", "=", run.providerSessionId)
-            .execute();
-        }
+          .where(
+            sql<boolean>`(context_snapshot is null
+              or ((context_snapshot->>'bindingGeneration')::int, (context_snapshot->>'ordinal')::int)
+                < (${bindingGeneration}::int, ${ordinal}::int))`,
+          )
+          .executeTakeFirst();
+        // It shows only where the task is open, and those readers take it in their own cut.
+        if (numUpdatedRows) mutation.derivedChanged(`thread:${event.threadId}`);
       }
       break;
     }
@@ -1648,11 +1640,7 @@ export async function commitRunnerEvent(
           });
           if (run.assignmentId) await assignmentActivityEventsForRun(tx, run.id);
         }
-        if (
-          event.type === "run.context-measured" ||
-          event.type === "run.compaction" ||
-          event.type === "run.retry"
-        )
+        if (event.type === "run.compaction" || event.type === "run.retry")
           await publishThreadSummary(tx, run.threadId);
         return "applied";
       },

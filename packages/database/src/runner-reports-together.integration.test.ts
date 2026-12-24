@@ -47,7 +47,10 @@ function step(callId: string, startedAt: number): readonly Report[] {
     },
     {
       type: "assistant.message",
-      data: { content: [{ type: "text", text: "There is one file." }], messageId: createId("message") },
+      data: {
+        content: [{ type: "text", text: "There is one file." }],
+        messageId: createId("message"),
+      },
       emittedAt: at(9),
     },
     {
@@ -150,7 +153,7 @@ describe("reports of a Run that waited together", () => {
       .execute();
     return {
       ...run,
-      contextSnapshot: { ...run.contextSnapshot, sourceRunId: null },
+      contextSnapshot: { ...run.contextSnapshot, sourceRunId: null, sequence: null },
       receipts,
       calls,
       items,

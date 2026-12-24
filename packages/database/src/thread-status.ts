@@ -98,14 +98,13 @@ export async function publishThreadSummaryValues(
       "ps.id as providerSessionId",
       "ps.continuationIdentity as continuationIdentity",
       "ps.contextSnapshot",
-      sql<boolean>`ps.context_snapshot is not null`.as("hasContextSnapshot"),
       threadPendingRequestsSelection,
       threadStartedByOtherSelection,
       threadVisitSelection,
     ])
     .select(threadRunQueued.as("runQueued"))
     .select(threadProviderRetry.as("retry"))
-    .where("threads.id", "in", [...work.keys()])
+    .where(sql<boolean>`threads.id = any(${[...work.keys()]}::text[])`)
     .orderBy("threads.id")
     .execute();
   const threads = await taskPageThreadsFromRows(
