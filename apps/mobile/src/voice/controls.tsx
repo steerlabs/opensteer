@@ -1,16 +1,14 @@
 import { VoiceContext } from "@opensteer/client/react";
 import type { VoiceSnapshot } from "@opensteer/client/voice";
-import { useIsFocused } from "@react-navigation/native";
 import { useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
-import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { color, material, radius } from "../theme.js";
 import { ComposerGlyph } from "../thread/composer-bar.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { notSentIssue } from "../ui/connection-live.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
-import { usePaneInView } from "../ui/pane.js";
+import { useInFront } from "../ui/in-front.js";
 import { Symbol } from "../ui/symbol.js";
 import { DockedBar, FloatingBar } from "./active-bar-loader.js";
 import {
@@ -110,10 +108,7 @@ function changeDocks(delta: number) {
  * it cross-fades in where it stands and brings no air of its own.
  */
 export function VoiceDock(props: { readonly slot?: boolean }): ReactNode {
-  const onScreen = useIsFocused();
-  const inView = usePaneInView();
-  const covered = useSidebarVisible();
-  const focused = onScreen && inView && !covered;
+  const focused = useInFront();
   const controller = useContext(VoiceContext);
   const showing = useVoiceShowing();
   useEffect(() => {

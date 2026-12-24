@@ -216,7 +216,7 @@ function NewTask(
     };
   }, []);
   const staged = useDraftAttachments({ client: hostClient, draftKey, drafts, files });
-  // The places Ask, `+`, `@` or the places sheet put on this draft, kept with
+  // The places Ask, Tabs on `+`, or `@` put on this draft, kept with
   // the words until they are sent or removed.
   const places = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient, userId });
 
@@ -266,14 +266,13 @@ function NewTask(
       select: selectComputer,
     },
   );
-  const attachmentsReady = staged.items.every((item) => draftAttachmentPart(item) !== null);
   const blocker =
     scopeKey === null && phase !== "ready"
       ? null
       : wake && !wake.sends
         ? { choose: false, reason: null }
         : firstMessageBlocker({
-            attachmentsReady,
+            attachmentsReady: staged.settled,
             accountsKnown: snapshot.accountsKnown,
             execution,
           });
@@ -494,6 +493,7 @@ function NewTask(
       ) : null}
       {starts.rows.length === 0 ? null : (
         <FirstMessages
+          deploymentId={deploymentId}
           hostClient={hostClient}
           onNotice={setLine}
           onRestored={onRestored}
@@ -508,7 +508,9 @@ function NewTask(
 
   const composer = (
     <FirstMessageComposer
-      attach
+      endKey={
+        sent === null ? starts.rows.map(({ localId, phase }) => `${localId}:${phase}`).join() : ""
+      }
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
@@ -590,6 +592,7 @@ function NewTask(
       {sent !== null ? (
         <View style={styles.invitation}>
           <FirstMessages
+            deploymentId={deploymentId}
             hostClient={hostClient}
             onNotice={setLine}
             onRestored={onRestored}

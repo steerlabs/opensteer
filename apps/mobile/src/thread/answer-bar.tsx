@@ -8,8 +8,9 @@ import { StyleSheet, TextInput, View, useWindowDimensions } from "react-native";
 import { color, controlFontScaleLimit, space, type } from "../theme.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { ComposerEditor } from "../ui/composer-editor.js";
-import { AnswerAttachMenu, AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
-import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
+import { AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
+import { AttachMenu } from "./attach-menu.js";
+import { ComposerBar, composerLaneHeight } from "./composer-bar.js";
 import { requestAnswerMaxLength } from "./request-form-model.js";
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useQuestionAnswering } from "./use-question-answering.js";
@@ -57,7 +58,7 @@ export function AnswerBar(props: {
   const placeholder = !typing
     ? "Choose an answer above"
     : question.takesFiles
-      ? "Type or attach your answer…"
+      ? "Type or attach…"
       : (field.choices?.length ?? 0) === 0
         ? "Type your answer…"
         : "Type your own answer…";
@@ -100,9 +101,8 @@ export function AnswerBar(props: {
               onBlur={focus.onBlur}
               onChangeText={write}
               onPasteImages={(pasted) => void files.paste(field.id, pasted)}
-              paddingVertical={space[8]}
+              paddingVertical={space[6]}
               placeholder={placeholder}
-              style={styles.editor}
               value={draft.typed}
             />
           ) : (
@@ -128,9 +128,14 @@ export function AnswerBar(props: {
       {...(question.takesFiles
         ? {
             leading: (
-              <AnswerAttachMenu fieldId={field.id} files={files} sending={sending}>
-                <ComposerGlyph count={fieldFiles.length} icon="plus" />
-              </AnswerAttachMenu>
+              <AttachMenu
+                blocked={sending ? "Your answer is on its way." : null}
+                held={files.held}
+                holder="answer"
+                onPick={(from) => void files.pick(field.id, from)}
+                onTake={(photo) => void files.take(field.id, photo)}
+                tabs={null}
+              />
             ),
             shelf: (
               <AnswerFileShelf
@@ -142,14 +147,12 @@ export function AnswerBar(props: {
             ),
           }
         : {})}
-      // Files show above the words, so the bar opens while it holds any.
-      shape={shelf.empty ? "capsule" : "rounded"}
+      shape="capsule"
     />
   );
 }
 
 const styles = StyleSheet.create({
-  editor: { flex: 1 },
   input: {
     color: color.text,
     fontSize: type.body.fontSize,

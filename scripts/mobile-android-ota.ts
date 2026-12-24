@@ -21,6 +21,7 @@ const modules = [
   "phone-browser",
   "phone-connection",
   "phone-display",
+  "reader-focus",
   "remote-text-input",
 ];
 
@@ -184,7 +185,6 @@ export interface ExpectedAndroidBundle {
 }
 
 const blocked = new Set([
-  "CAMERA",
   "BLUETOOTH",
   "BLUETOOTH_ADMIN",
   "BLUETOOTH_CONNECT",

@@ -136,7 +136,15 @@ export function useWaitingEdit(
   if (edit !== kept) setKept(edit);
   const editRef = useRef(edit);
   editRef.current = edit;
-  const files = useEditFiles(hostClient, edit?.messageId ?? null);
+  const parts = edit?.draft.parts;
+  const beside = useMemo(
+    () =>
+      (parts ?? []).flatMap((part) =>
+        part.type === "artifact" ? [{ sizeBytes: part.sizeBytes ?? 0 }] : [],
+      ),
+    [parts],
+  );
+  const files = useEditFiles(hostClient, edit?.messageId ?? null, beside);
   const filesRef = useRef(files);
   filesRef.current = files;
 

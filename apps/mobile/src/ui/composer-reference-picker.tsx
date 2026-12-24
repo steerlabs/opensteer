@@ -24,7 +24,6 @@ import type { HarnessCommand } from "@opensteer/protocol";
 import type { ReactNode, RefObject } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
-import type { NativeMenuOption } from "../thread/composer-menu.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { AppText } from "./primitives.js";
 import { referenceSymbols } from "./reference-symbols.js";
@@ -96,27 +95,6 @@ export function clearReference(
   caret: number,
 ): void {
   editor?.replace({ start: open.start, end: caret }, "");
-}
-
-/** The + menu starts the same search as typing @ and gives the editor focus back. */
-export function referenceMenuOption(
-  input: RefObject<ComposerEditorHandle | null>,
-  disabled: boolean,
-): NativeMenuOption {
-  return {
-    disabled,
-    icon: "link",
-    id: "add-reference",
-    label: "Add a reference…",
-    onPress: () => {
-      const editor = input.current;
-      if (editor === null) return;
-      const { selection, text } = editor.readSnapshot();
-      const before = text.slice(0, selection.start);
-      editor.replace(selection, before === "" || /\s$/u.test(before) ? "@" : " @");
-      editor.focus();
-    },
-  };
 }
 
 /** Recent tasks, automations and computers, from what the Host already sent. */

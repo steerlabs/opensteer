@@ -78,6 +78,7 @@ import { createMockMobileRuntime } from "./client/mock-host-port.js";
 import { MobileClient, type MobileClientState } from "./client/mobile-client.js";
 import { mobileOAuthCallbacks } from "./client/oauth-callbacks.js";
 import { forgetDraftFiles } from "./thread/draft-attachments.js";
+import { currentCopy } from "./platform/attachment-draft-files.js";
 import { readMobileConfiguration } from "./config.js";
 import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import { PendingDestination } from "./pending-destination.js";
@@ -380,6 +381,7 @@ function mobileClient(): MobileRoot {
     catalogFilePath: `${root}${storeName}/deployments.json`,
     quietSeenFilePath: `${root}${storeName}/quiet-seen.json`,
     draftsFilePath: `${root}${storeName}/drafts-v3.json`,
+    currentCopy,
     forgetDraftFiles,
     forgetMessageFiles: forgetDraftFiles,
     usageNoticesFilePath: `${root}${storeName}/usage-notices.json`,

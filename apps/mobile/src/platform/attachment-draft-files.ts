@@ -1,4 +1,5 @@
 import {
+  AttachmentMediaTypeSchema,
   attachmentMaxBytes,
   detectImageMediaType,
   DeploymentIdSchema,
@@ -8,13 +9,13 @@ import {
   UserIdSchema,
 } from "@opensteer/core";
 import { randomUUID } from "expo-crypto";
+import { getDocumentAsync } from "expo-document-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
+import { photoAsJpeg } from "./photo-file.js";
 import { shareFileBytes } from "./share-file-bytes.js";
 import type { HostClient } from "@opensteer/client/host";
 import { discardPastedImage } from "../../modules/composer-editor/files.js";
-
-export { discardPastedImage };
 
 import type { LocalAttachmentDraftScope } from "./attachment-draft-scope.js";
 
@@ -25,6 +26,18 @@ export type {
   LocalAttachmentDraftScope,
 } from "./attachment-draft-scope.js";
 
+/** Something the person chose to attach, before this phone has a copy of its own. */
+export interface AttachmentSource {
+  readonly uri: string;
+  readonly mediaType: string;
+  readonly name: string;
+  /** A temporary file the app was handed: gone once it is copied, or not taken. */
+  readonly temporary: boolean;
+}
+
+/** Why one chosen file cannot be attached, in words for the person. */
+export class AttachmentProblem extends Error {}
+
 export interface PickedAttachmentSource {
   readonly file: File;
   readonly localUri: string;
@@ -33,10 +46,24 @@ export interface PickedAttachmentSource {
   readonly sizeBytes: number;
 }
 
+const copiesFolder = "attachment-drafts";
+
+/**
+ * Where a private copy is now, from the address it was saved with. iOS moves an app's documents
+ * when the app is updated, so of a saved address only the part inside the copies' own folder still
+ * holds: the Home, the person, what the file was for, and its name. What is opened there is still
+ * held to its own scope (`scopedChatDraftFile`).
+ */
+export function currentCopy(saved: string): string {
+  const inside = saved.lastIndexOf(`/${copiesFolder}/`);
+  if (inside === -1) return saved;
+  return `${new Directory(Paths.document).uri.replace(/\/+$/u, "")}${saved.slice(inside)}`;
+}
+
 function userDraftDirectory(scope: { readonly deploymentId: string; readonly userId: string }) {
   return new Directory(
     Paths.document,
-    "attachment-drafts",
+    copiesFolder,
     DeploymentIdSchema.parse(scope.deploymentId),
     UserIdSchema.parse(scope.userId),
   );
@@ -94,22 +121,52 @@ function invalidDraftScope(): never {
   throw new Error("This attachment draft has an invalid scope.");
 }
 
+/** The most of a name the Home stores, in bytes. */
+const nameMaxBytes = 255;
+
+/** The name another app gave a file, as the Home stores one: its start and its extension. */
+function storableName(given: string): string {
+  const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+  let name = given.replace(/[\p{Cc}/\\]+/gu, "-").trim();
+  if (bytes(name) > nameMaxBytes) {
+    const extension = /\.[^.\s]{1,16}$/u.exec(name)?.[0] ?? "";
+    let room = nameMaxBytes - bytes(extension);
+    let stem = "";
+    for (const character of name) {
+      room -= bytes(character);
+      if (room < 0) break;
+      stem += character;
+    }
+    name = `${stem.trim()}${extension}`;
+  }
+  return /^\.{0,2}$/u.test(name) ? "File" : name;
+}
+
+/** A type another app gave a file, without what may follow it, as in `text/plain; charset=utf-8`. */
+function storableMediaType(given: string): string {
+  const type = AttachmentMediaTypeSchema.safeParse(given.split(";")[0]!.trim().toLowerCase());
+  return type.success ? type.data : "application/octet-stream";
+}
+
 async function copyToPrivateDraft(
-  sourceUri: string,
-  metadata: { readonly name: string; readonly mediaType: string },
+  source: Omit<AttachmentSource, "temporary">,
   scope: LocalAttachmentDraftScope,
 ): Promise<PickedAttachmentSource> {
+  const mediaType = storableMediaType(source.mediaType);
+  const name = storableName(source.name);
   const directory = draftDirectory(scope);
   directory.create({ idempotent: true, intermediates: true });
-  const source = new File(sourceUri);
-  if (!source.exists || source.size > attachmentMaxBytes) {
-    throw new Error("Choose an available file smaller than 25 MB.");
-  }
+  const chosen = new File(source.uri);
+  if (!chosen.exists) throw new AttachmentProblem(`${name} is no longer there. Choose it again.`);
+  if (chosen.size > attachmentMaxBytes)
+    throw new AttachmentProblem(
+      `${name} is over ${attachmentMaxBytes / 1_048_576} MB, which is too large to attach.`,
+    );
   const file = new File(directory, `${randomUUID()}.draft`);
-  await source.copy(file);
-  if (!file.exists || file.size !== source.size || file.size > attachmentMaxBytes) {
+  await chosen.copy(file);
+  if (!file.exists || file.size !== chosen.size || file.size > attachmentMaxBytes) {
     if (file.exists) file.delete();
-    throw new Error("The selected file changed while it was being copied. Pick it again.");
+    throw new AttachmentProblem(`${name} changed while it was being copied. Choose it again.`);
   }
   // Pickers label files by name or not at all, and the Host refuses a label
   // the bytes contradict, so an image is named by what it holds.
@@ -123,79 +180,96 @@ async function copyToPrivateDraft(
   if (
     detected === "image/heic" ||
     detected === "image/heif" ||
-    (!detected && /^image\/hei[cf]$/iu.test(metadata.mediaType))
-  ) {
-    file.delete();
-    throw new Error(
-      `${metadata.name} is a HEIC photo, which this app cannot convert yet. Export it as JPEG and attach that instead.`,
-    );
-  }
+    (!detected && /^image\/hei[cf]$/iu.test(mediaType))
+  )
+    return copyAsJpeg(file, name, scope);
   return {
     file,
     localUri: file.uri,
-    mediaType: detected ?? metadata.mediaType,
-    name: metadata.name,
+    mediaType: detected ?? mediaType,
+    name,
     sizeBytes: file.size,
   };
 }
 
-/** The system Files picker can hand out short-lived URIs; copy before reservation/upload. */
-export async function pickChatFile(
+/** Agents and most apps cannot open a HEIC photo, so its private copy is a JPEG. */
+async function copyAsJpeg(
+  heic: File,
+  name: string,
   scope: LocalAttachmentDraftScope,
-): Promise<PickedAttachmentSource | null> {
-  const picked = await File.pickFileAsync();
-  if (picked.canceled) return null;
-  const file = picked.result;
-  return copyToPrivateDraft(
-    file.uri,
-    {
-      name: file.name,
-      mediaType: file.type && file.type.includes("/") ? file.type : "application/octet-stream",
-    },
-    scope,
-  );
+): Promise<PickedAttachmentSource> {
+  let uri: string;
+  try {
+    uri = await photoAsJpeg(heic.uri);
+  } catch {
+    throw new AttachmentProblem(
+      `${name} is a HEIC photo this phone could not convert. Export it as JPEG and attach that instead.`,
+    );
+  } finally {
+    heic.delete();
+  }
+  try {
+    return await copyToPrivateDraft(
+      { mediaType: "image/jpeg", name: `${name.replace(/\.hei[cf]$/iu, "")}.jpg`, uri },
+      scope,
+    );
+  } finally {
+    discardPastedImage(uri);
+  }
 }
 
-/** Keep image selection in native Photos while preserving the exact selected bytes. */
-export async function pickChatPhoto(
-  scope: LocalAttachmentDraftScope,
-): Promise<PickedAttachmentSource | null> {
+/** The system's Files, several at once. */
+export async function chooseFiles(): Promise<readonly AttachmentSource[]> {
+  // Not copied by the picker, so a file too large to attach is refused before it is copied.
+  const picked = await getDocumentAsync({ copyToCacheDirectory: false, multiple: true });
+  if (picked.canceled) return [];
+  return picked.assets.map((file) => ({
+    mediaType: file.mimeType ?? "",
+    name: file.name,
+    // On Android this is the document itself, never a copy to delete.
+    temporary: false,
+    uri: file.uri,
+  }));
+}
+
+/** The system's Photos, up to `room` of them, in the order they were chosen. */
+export async function choosePhotos(room: number): Promise<readonly AttachmentSource[]> {
   const picked = await ImagePicker.launchImageLibraryAsync({
     allowsEditing: false,
-    allowsMultipleSelection: false,
+    allowsMultipleSelection: true,
     base64: false,
     exif: false,
     mediaTypes: ["images"],
+    orderedSelection: true,
     preferredAssetRepresentationMode:
       ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
     quality: 1,
+    selectionLimit: room,
   });
-  if (picked.canceled || picked.assets.length === 0) return null;
-  const asset = picked.assets[0];
-  if (!asset) return null;
-  if (!asset.mimeType?.startsWith("image/")) {
-    throw new Error("The photo format could not be identified. Choose a PNG, JPEG, or WebP image.");
-  }
-  return copyToPrivateDraft(
-    asset.uri,
-    {
-      name: asset.fileName ?? `photo-${randomUUID()}`,
-      mediaType: asset.mimeType,
-    },
-    scope,
-  );
+  if (picked.canceled) return [];
+  return picked.assets.map((asset) => ({
+    mediaType: asset.mimeType ?? "",
+    name: asset.fileName ?? `photo-${randomUUID()}`,
+    temporary: true,
+    uri: asset.uri,
+  }));
 }
 
-/** A pasted image arrives as a temporary file; it is moved into the draft's private storage. */
-export async function importPastedImage(
+/** This phone's own copy of a chosen file, which outlives whatever the picker handed over. */
+export async function importAttachment(
   scope: LocalAttachmentDraftScope,
-  image: { readonly uri: string; readonly mediaType: string; readonly name: string },
+  source: AttachmentSource,
 ): Promise<PickedAttachmentSource> {
   try {
-    return await copyToPrivateDraft(image.uri, image, scope);
+    return await copyToPrivateDraft(source, scope);
   } finally {
-    discardPastedImage(image.uri);
+    discardAttachmentSource(source);
   }
+}
+
+/** Lets go of a chosen file that is not going to be attached. */
+export function discardAttachmentSource(source: AttachmentSource): void {
+  if (source.temporary) discardPastedImage(source.uri);
 }
 
 /** A saved draft URI is opened only within the current authenticated scope. */

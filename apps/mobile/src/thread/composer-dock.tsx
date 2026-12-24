@@ -39,6 +39,7 @@ import { color, space } from "../theme.js";
 import { FieldTapAway } from "../ui/field-tap-away.js";
 import { dockOffset } from "../ui/keyboard-lift.js";
 import { focusedNativeField } from "../ui/native-field-focus.js";
+import { ComposerCameraLayer } from "./composer-camera.js";
 
 export { dockOffset };
 
@@ -153,7 +154,17 @@ export function ComposerDockLayout(props: {
   const layout = useDockLayout(props.avoidKeyboard, bottom - space[8], props.tabDock === true);
   return (
     <DockLayoutContext value={layout}>
-      <View style={styles.fill}>
+      <ComposerCameraLayer
+        // It rides the keyboard with the bar it grows out of.
+        place={(panel) => (
+          <OverDock>
+            <View pointerEvents="box-none" style={[styles.fill, bar.column]}>
+              {panel}
+            </View>
+          </OverDock>
+        )}
+        tabDock={props.tabDock === true}
+      >
         {/* A tap on the content, not the dock, lets the composer go. */}
         <FieldTapAway>{props.children(clearance)}</FieldTapAway>
         <OverDock>
@@ -196,7 +207,7 @@ export function ComposerDockLayout(props: {
             </View>
           </View>
         </OverDock>
-      </View>
+      </ComposerCameraLayer>
     </DockLayoutContext>
   );
 }

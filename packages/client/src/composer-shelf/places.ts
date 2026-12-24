@@ -62,6 +62,21 @@ export function attachablePlaces(places: readonly PlaceItem[]): readonly PlaceIt
 }
 
 /**
+ * Each thing a message can name, once. A message names a Mac app and not one of its windows, so an
+ * app stands where its first window is listed and shows the window used last.
+ */
+export function namedOnce(places: readonly PlaceItem[]): readonly PlaceItem[] {
+  const usedAt = (place: PlaceItem) => Date.parse(place.tab.updatedAt) || 0;
+  const named = new Map<string, PlaceItem>();
+  for (const place of places) {
+    const key = placeItemKey(place) ?? place.key;
+    const held = named.get(key);
+    if (held === undefined || usedAt(place) > usedAt(held)) named.set(key, place);
+  }
+  return [...named.values()];
+}
+
+/**
  * The places a message can carry, in the sidebar's order, narrowed by what was
  * typed: a title, a site or the computer it is on.
  */
@@ -76,18 +91,6 @@ export function pickablePlaces(places: readonly PlaceItem[], query: string): rea
         (place.site ?? "").toLocaleLowerCase().includes(needle) ||
         (place.device?.name ?? "").toLocaleLowerCase().includes(needle)),
   );
-}
-
-/**
- * The few places a person most likely means: the ones that changed last,
- * newest first. Ties keep the sidebar's order.
- */
-export function recentPlaces(places: readonly PlaceItem[], limit = 3): readonly PlaceItem[] {
-  return pickablePlaces(places, "")
-    .map((place, index) => ({ index, place, at: Date.parse(place.tab.updatedAt) || 0 }))
-    .sort((left, right) => right.at - left.at || left.index - right.index)
-    .slice(0, Math.max(0, limit))
-    .map(({ place }) => place);
 }
 
 /**

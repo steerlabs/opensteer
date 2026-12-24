@@ -30,6 +30,8 @@ export const TranscriptHostClientContext = createContext<HostClient | null>(null
 export function MessageAttachments(props: {
   readonly align?: "start" | "end";
   readonly attachments: readonly ArtifactContentPart[];
+  /** Still on this phone: the Home has nothing to play or show of it yet, so each is named. */
+  readonly local?: boolean;
   /** The message's words, which name its visual rather than standing above it. */
   readonly title?: string;
 }): ReactNode {
@@ -39,7 +41,10 @@ export function MessageAttachments(props: {
     <View style={[styles.sent, props.align === "start" && styles.start]}>
       {props.attachments.map((part) => {
         const id = AttachmentIdSchema.safeParse(part.artifactId).data;
-        const shown = id !== undefined && client?.getSnapshot().transcriptMediaAvailable === true;
+        const shown =
+          props.local !== true &&
+          id !== undefined &&
+          client?.getSnapshot().transcriptMediaAvailable === true;
         if (shown && part.mediaType === visualMediaType)
           return (
             <TranscriptVisual
@@ -84,8 +89,9 @@ function SentChip(props: {
     return () => clearTimeout(timer);
   }, [line]);
   const detail = attachmentDetail(part.name, part.mediaType, part.sizeBytes);
+  // Its own row: iOS's hold menu lays what it holds out as a column.
   const face = (
-    <>
+    <View style={styles.sentFace}>
       <Symbol name="doc.text" size={16} tint={color.muted} />
       <View style={styles.chipText}>
         <AppText numberOfLines={1} role="secondary">
@@ -94,7 +100,7 @@ function SentChip(props: {
         <RowSubtitle line={line} subtitle={detail} />
       </View>
       {opening ? <ActivityIndicator color={color.muted} size="small" /> : null}
-    </>
+    </View>
   );
   if (client === null) {
     return (
@@ -156,14 +162,13 @@ const styles = StyleSheet.create({
   start: { alignItems: "flex-start" },
   sentChip: {
     ...material.plate,
-    alignItems: "center",
     borderRadius: radius.md,
-    flexDirection: "row",
-    gap: space[10],
+    justifyContent: "center",
     maxWidth: "100%",
     minHeight: touchTarget,
     paddingHorizontal: space[10] - (1 - StyleSheet.hairlineWidth),
     paddingVertical: space[6] - (1 - StyleSheet.hairlineWidth),
     width: 260,
   },
+  sentFace: { alignItems: "center", flexDirection: "row", gap: space[10] },
 });

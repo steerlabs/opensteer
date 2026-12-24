@@ -48,6 +48,9 @@ export function useSheetGutters(bottomRest: number = space[24]): SheetGutters {
  * darker ground shows between the bar and the content. The bar is its held first child and the
  * content scrolls beneath it. The content is one reading column inside the sheet's gutters
  * (`useSheetGutters`), which is the only place a sheet's side and bottom insets are applied.
+ *
+ * A sheet whose list stands under something that stays, as Add tabs' does under its search field,
+ * is not this: it holds both in one `collapsable={false}` view, or iOS sizes that list too.
  */
 export function SheetScroll(props: {
   readonly ref?: Ref<ScrollViewInstance>;

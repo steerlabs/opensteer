@@ -24,6 +24,10 @@ import { scopedTranscriptFixture } from "@opensteer/client/test-support";
 import { HarnessModelDescriptorSchema } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock(
+  "react-native-gesture-handler",
+  async () => (await import("../../test-support/yoga-frames.js")).layoutGestures,
+);
 // Voice's controls animate with Reanimated, which cannot load here; these tests are not about voice.
 vi.mock("../voice/controls.js", () => ({
   VoiceDock: () => null,

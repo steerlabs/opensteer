@@ -1,15 +1,15 @@
 import { useDockFocus } from "../shell/use-dock-focus.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
-import { presentClientIssue } from "@opensteer/client/feedback";
-import { useHomeSuggestions, VoiceContext } from "@opensteer/client/react";
+import { useAnyListedPlace, useHomeSuggestions, VoiceContext } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
 import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
 import { dictationView } from "@opensteer/client/dictation";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
-import { ComposerField, shelfNeedsAttention, useComposerRoom } from "./composer-field.js";
-import { ComposerPicker, referenceMenuOption } from "../ui/composer-reference-picker.js";
+import { AttachMenu } from "./attach-menu.js";
+import { ComposerField, useComposerRoom } from "./composer-field.js";
+import { ComposerPicker } from "../ui/composer-reference-picker.js";
 import {
   accountGettingReady,
   accessModeLabel,
@@ -24,7 +24,6 @@ import {
   type NewTaskExecution,
   type TaskStarter,
   type ThreadPlacementOption,
-  type PlaceItem,
 } from "@opensteer/client/host";
 import { attachmentMaxBytes } from "@opensteer/core";
 import { useIsFocused } from "@react-navigation/native";
@@ -63,7 +62,7 @@ import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
 import { accountRecovery } from "./settings/settings-controller.js";
 import { UsageNotice } from "./usage-notice.js";
-import { ComposerBar, ComposerGlyph } from "./composer-bar.js";
+import { ComposerBar } from "./composer-bar.js";
 import {
   ComposerDockLayout,
   ComposerDockRow,
@@ -72,11 +71,8 @@ import {
   useComposerMenu,
   useDockKeyboard,
 } from "./composer-dock.js";
-import type { NativeMenuSection } from "./composer-menu.js";
 import { ComposerShelf } from "./shelf/composer-shelf.js";
-import { PlaceSheet } from "./shelf/place-sheet.js";
-import { placeMenuOptions, placeReferenceSection, RecentPlacesMenu } from "./shelf/place-menu.js";
-import { askAbout, RestMark } from "./shelf/shelf-lane.js";
+import { askAbout, placeReferenceSection } from "./shelf/place-menu.js";
 import { useComposerShelf, type DraftPlaces } from "./shelf/use-composer-shelf.js";
 import { attachmentKey, draftAttachmentPart, type DraftAttachments } from "./draft-attachments.js";
 import {
@@ -124,8 +120,6 @@ export interface FirstMessageBlocker {
   /** Null when the draft already shows the reason with its action. */
   readonly reason: string | null;
 }
-
-const filesWaitReason = presentClientIssue({ code: "preparation-required" }).detail ?? "";
 
 export function firstMessageBlocker(input: {
   readonly attachmentsReady: boolean;
@@ -203,7 +197,8 @@ export function firstMessageBlocker(input: {
     };
   }
   if (input.execution.accessReason !== null) return wait(input.execution.accessReason);
-  if (!input.attachmentsReady) return wait(filesWaitReason);
+  // Each file on the message says for itself that it is uploading, waiting or failed.
+  if (!input.attachmentsReady) return { choose: false, reason: null };
   return null;
 }
 
@@ -216,13 +211,12 @@ interface FirstMessageInvitation {
  * The screen a first message is written on: what to ask, above, scrolling;
  * the composer docked below, where every later message is written too.
  *
- * The bar rests as the one-line capsule whatever the draft holds — `+`, the
- * placeholder or the draft's first line, the microphone — so on a root the tab
- * dock can always stand beside it. It opens into its two rows only while it is
- * in use: the field focused, dictation running, or a menu or sheet of its own
- * up; or while what it carries needs to be seen, a file uploading or a reason
- * Send waits. While it is open on a root the dock steps aside and the bar takes
- * the row's whole width (`useTabDockYield`).
+ * The bar rests on one line whatever the draft holds — `+`, the placeholder or
+ * the draft's first line, the microphone — so on a root the tab dock can always
+ * stand beside it; what the message carries stands over that line. It opens
+ * into its two rows only while it is in use: the field focused, dictation
+ * running, or a menu or sheet of its own up. While it is open on a root the
+ * dock steps aside and the bar takes the row's whole width (`useTabDockYield`).
  *
  * Until it is sent, what scrolls is a stage. The invitation stands at the
  * optical centre of the room above the dock, a little above the middle (the
@@ -257,8 +251,6 @@ export function FirstMessageComposer(props: {
   readonly folder?: string | null | undefined;
   /** Where the references an `@` offers come from; none before the computer has answered. */
   readonly hostClient: HostClient | null;
-  /** Whether files can be added: not while nothing can upload them. */
-  readonly attach?: boolean;
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   readonly onChangeText: (text: string) => void;
   readonly onEditorFocus?: (() => void) | undefined;
@@ -275,6 +267,11 @@ export function FirstMessageComposer(props: {
   readonly resourcesUnreadable?: boolean | undefined;
   /** The scrolling content's own pull to refresh. */
   readonly refreshControl?: ReactElement<RefreshControlProps> | undefined;
+  /**
+   * Changes when a message that waits or was refused joins the stage, or its state does: the
+   * stage then shows its end, where that message says what happened and what can be done.
+   */
+  readonly endKey?: string | undefined;
   /** The scrolling content, for going back to its start. */
   readonly scrollRef?: Ref<ScrollViewInstance> | undefined;
   /** A root's own composer, keeping room in its row for the tab dock (`ComposerDockLayout`). */
@@ -312,7 +309,7 @@ export function FirstMessageComposer(props: {
   const { blocker, sending, staged } = props;
   const started = props.started === true;
   const places = props.places ?? null;
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const tabsToAdd = useAnyListedPlace(places?.hostClient ?? null);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const speech = useComposerDictation({
     deploymentId: props.usageScope.deploymentId,
@@ -336,9 +333,6 @@ export function FirstMessageComposer(props: {
     ) ?? null;
   const written =
     displayedText.trim() !== "" || staged.items.length > 0 || (places?.chosen ?? 0) > 0;
-  // What the message carries besides its words, out of sight while the bar rests: its files,
-  // its places and the message it answers.
-  const carried = staged.items.length + (places?.chosen ?? 0) + (props.quote === null ? 0 : 1);
   // A quote alone is a reference, not a message: the durable record refuses
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
@@ -520,50 +514,18 @@ export function FirstMessageComposer(props: {
     withdrawSend();
     props.onChooseAI();
   };
-  const menuSections = (recent: readonly PlaceItem[]): readonly NativeMenuSection[] => [
-    props.attach === false
-      ? []
-      : [
-          {
-            disabled: started,
-            icon: "photo",
-            id: "attach-photo",
-            label: "Photo Library…",
-            onPress: () => void staged.pick("photo"),
-          },
-          {
-            disabled: started,
-            icon: "paperclip",
-            id: "attach-file",
-            label: "Choose File…",
-            onPress: () => void staged.pick("file"),
-          },
-          referenceMenuOption(props.inputRef, started || dictating),
-        ],
-    placeMenuOptions(places, recent, () => setSheetOpen(true), started),
-    [{ icon: "gearshape", id: "model", label: "Choose AI…", onPress: chooseManually }],
-  ];
   const shelf = useComposerShelf({ places, quote: props.quote, sending, staged });
   const firstPlace = places?.shown[0];
   const [caret, setCaret] = useState(props.text.length);
   const field = useDockFocus(props.tabDock === true && focused, props.inputRef);
   const fieldFocused = field.focused;
-  // The bar opens only while it is in use, never for what it holds: at rest it is the capsule,
-  // with the draft's first line in it and the `+` counting what else it carries. A page it
-  // picked up by itself is only its mark in the capsule's lane. What it carries opens it, without
-  // the field or the keyboard, only while that has something to say: a file still uploading, or
-  // a reason it cannot go (a failed upload, a file waiting for the connection, a place that could
-  // not be added). Its shelf says so, and the bar rests again once it is settled.
-  // The same for a written message its AI cannot take as chosen: the bar opens on the choice that
+  // The bar opens only while it is in use, never for what it holds: at rest what the message
+  // carries stands over the capsule's one line, which has the draft's first line in it.
+  // Except a written message its AI cannot take as chosen: the bar opens on the choice that
   // has to change, with the reason beside it, rather than resting on a Send that cannot be pressed.
-  const blockedDraft = written && blocker !== null && !blocker.choose && !blocker.checking;
-  const open =
-    fieldFocused ||
-    dictating ||
-    sheetOpen ||
-    menu.held ||
-    shelfNeedsAttention(shelf) ||
-    blockedDraft;
+  const blockedDraft =
+    written && blocker !== null && blocker.reason !== null && !blocker.choose && !blocker.checking;
+  const open = fieldFocused || dictating || menu.held || blockedDraft;
   const room = useComposerRoom(props.tabDock === true, focused && open);
   const holds = written || props.quote !== null;
   const auto = firstPlace?.auto === true ? firstPlace : null;
@@ -593,6 +555,8 @@ export function FirstMessageComposer(props: {
     const next = event.nativeEvent.layout.height;
     setPaneHeight((current) => (current === next ? current : next));
   }, []);
+
+  const toEnd = useScrollToEnd(props.endKey ?? "", props.scrollRef);
 
   // Use the pane above the keyboard, independent of the dock's own height. Moving the
   // context into the dock must never change the decision. A paired page already resizes its pane.
@@ -717,9 +681,6 @@ export function FirstMessageComposer(props: {
               threadId={null}
             />
           )}
-          {sheetOpen && places !== null ? (
-            <PlaceSheet onClose={() => setSheetOpen(false)} places={places} />
-          ) : null}
           {dictationError === null ? null : (
             <ComposerNotice tone="failed">{dictationError}</ComposerNotice>
           )}
@@ -768,9 +729,6 @@ export function FirstMessageComposer(props: {
                   shelf={shelf}
                 />
               }
-              {...(auto === null
-                ? {}
-                : { restLeading: <RestMark hostClient={props.hostClient} icon={auto.icon} /> })}
               // An accessory holds the bar open, so the model waits for the bar to open.
               accessory={
                 dictating ? (
@@ -851,18 +809,24 @@ export function FirstMessageComposer(props: {
                 />
               }
               leading={
-                <RecentPlacesMenu
-                  accessibilityHint="Add attachments or references, or choose an AI"
-                  accessibilityLabel={
-                    !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
-                  }
+                <AttachMenu
+                  blocked={started || sending ? "Your message is on its way." : null}
+                  held={staged.items.length}
+                  holder="message"
+                  onPick={(from) => void staged.pick(from)}
                   onPresent={holdForMenu}
                   onSettle={menu.settle}
-                  hostClient={places?.hostClient ?? null}
-                  options={menuSections}
-                >
-                  <ComposerGlyph count={open ? 0 : carried} icon="plus" />
-                </RecentPlacesMenu>
+                  tabs={
+                    places === null || !tabsToAdd || props.draft === undefined
+                      ? null
+                      : {
+                          deploymentId: props.usageScope.deploymentId,
+                          draftKey: props.draft.key,
+                          offered: null,
+                        }
+                  }
+                  onTake={(photo) => void staged.take(photo)}
+                />
               }
               shape={open ? "rounded" : "capsule"}
             />
@@ -890,7 +854,7 @@ export function FirstMessageComposer(props: {
           keyboardShouldPersistTaps="handled"
           onLayout={measurePane}
           onTouchStart={menu.held ? menu.settle : undefined}
-          {...(props.scrollRef === undefined ? {} : { ref: props.scrollRef })}
+          {...toEnd}
           refreshControl={props.refreshControl}
           scrollIndicatorInsets={{ bottom: clearance, top: topInset }}
         >
@@ -921,6 +885,34 @@ export function FirstMessageComposer(props: {
       )}
     </ComposerDockLayout>
   );
+}
+
+/**
+ * Keeps the stage at its end from when `key` changes until a finger moves it: a message's files,
+ * then its reason, each make it taller after it is drawn.
+ */
+function useScrollToEnd(key: string, outer: Ref<ScrollViewInstance> | undefined) {
+  const view = useRef<ScrollViewInstance | null>(null);
+  const holding = useRef(false);
+  const show = useCallback(() => {
+    if (holding.current) view.current?.scrollToEnd({ animated: false });
+  }, []);
+  useEffect(() => {
+    holding.current = key !== "";
+    show();
+  }, [key, show]);
+  const ref = useCallback(
+    (next: ScrollViewInstance | null) => {
+      view.current = next;
+      if (typeof outer === "function") outer(next);
+      else if (outer) outer.current = next;
+    },
+    [outer],
+  );
+  const release = useCallback(() => {
+    holding.current = false;
+  }, []);
+  return { onContentSizeChange: show, onScrollBeginDrag: release, ref };
 }
 
 // Android Back keeps the editor focused until the keyboard is gone. Bring the

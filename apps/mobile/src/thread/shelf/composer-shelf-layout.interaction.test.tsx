@@ -12,11 +12,11 @@ import { inside, layout, layoutWindow, overlaps } from "../../../test-support/yo
 
 /*
  * The composer bar holding its shelf, laid out by React Native's own layout engine, on the
- * smallest phone, iPhone Duo beside its bar, a 393-point phone and a 760-point pane, at the default
- * and the largest text size. What can go wrong: a piece runs outside the glass or over the words;
- * places and tiles in one row stand at different heights, or wrap; a photo is not square, or not
+ * smallest phone, iPhone Duo beside its bar, a 393-point phone and a 760-point pane, at rest and
+ * open, at the default and the largest text size. What can go wrong: a piece runs outside the glass
+ * or over the words; pieces in one row stand at different heights, or wrap; a × covers a title; a photo is not square, or not
  * the height of the cards beside it; a title or status is clipped from the top or bottom at a
- * large text size; the reply bar is too short to tap; the resting capsule grows to name its page.
+ * large text size; the reply bar is too short to tap; an empty shelf changes the resting capsule.
  */
 
 const springChain: Record<string, () => unknown> = {};
@@ -32,6 +32,10 @@ vi.mock("react-native", async () => {
       React.createElement("div", null, props.children),
   };
 });
+vi.mock(
+  "react-native-gesture-handler",
+  async () => (await import("../../../test-support/yoga-frames.js")).layoutGestures,
+);
 vi.mock("react-native-reanimated", async () => {
   const { layoutReanimated } = await import("../../../test-support/yoga-frames.js");
   return { ...layoutReanimated, LinearTransition: springChain };
@@ -68,7 +72,6 @@ vi.mock("../../platform/attachment-draft-files.js", () => ({}));
 
 const { ComposerBar, composerLaneHeight } = await import("../composer-bar.js");
 const { ComposerShelf } = await import("./composer-shelf.js");
-const { RestMark } = await import("./shelf-lane.js");
 const { Pressable, View } = (await import("../../../test-support/yoga-frames.js"))
   .layoutReactNative;
 const { controlFontScaleLimit, shelf: tokens, space, type } = await import("../../theme.js");
@@ -159,19 +162,16 @@ const media = (item: ComposerAttachment, transfer: "ready" | "failed" | "paused"
 type Shape = "capsule" | "rounded";
 interface Case {
   readonly name: string;
-  readonly shape: Shape;
   readonly shelf: ComposerShelfInput<ShelfPlace, ComposerAttachment>;
 }
 
 const shelves: readonly Case[] = [
   {
-    name: "places alone, as a line",
-    shape: "rounded",
+    name: "places alone",
     shelf: { places: [place(linkedIn), place(gmail), place(notes)] },
   },
   {
-    name: "a place, a file and a photo, as tiles",
-    shape: "rounded",
+    name: "a place, a file and a photo",
     shelf: {
       media: [media(file("Q4 roadmap.pdf")), media(file("beach.jpg", { mediaType: "image/jpeg" }))],
       places: [place(linkedIn)],
@@ -179,7 +179,6 @@ const shelves: readonly Case[] = [
   },
   {
     name: "a reply above a place",
-    shape: "rounded",
     shelf: {
       places: [place(linkedIn)],
       reply: { attribution: "Codex", excerpt: "I drafted three replies to the hiring thread" },
@@ -187,7 +186,6 @@ const shelves: readonly Case[] = [
   },
   {
     name: "a failed photo and a file waiting for the connection",
-    shape: "rounded",
     shelf: {
       media: [
         media(file("beach.jpg", { mediaType: "image/jpeg", status: "error" }), "failed"),
@@ -199,7 +197,6 @@ const shelves: readonly Case[] = [
 
 function Bar(props: {
   readonly phone: LayoutPhone;
-  readonly rest: boolean;
   readonly shape: Shape;
   readonly shelf: ComposerShelfInput<ShelfPlace, ComposerAttachment>;
 }) {
@@ -234,9 +231,6 @@ function Bar(props: {
           </Pressable>
         }
         leading={<View style={{ height: 44, width: 44 }} testID="plus" />}
-        {...(props.rest
-          ? { restLeading: <RestMark hostClient={null} icon={linkedIn.icon} /> }
-          : {})}
         shape={props.shape}
         shelf={
           <ComposerShelf
@@ -290,15 +284,18 @@ function drawnTexts(element: Element): Element[] {
 }
 
 const cases = phones.flatMap((phone) =>
-  layoutTextSizes.flatMap((fontScale) => shelves.map((shelf) => ({ ...shelf, fontScale, phone }))),
+  layoutTextSizes.flatMap((fontScale) =>
+    shelves.flatMap((shelf) =>
+      (["capsule", "rounded"] as const).map((shape) => ({ ...shelf, fontScale, phone, shape })),
+    ),
+  ),
 );
 
 describe("the composer's shelf, laid out", () => {
   it.each(cases)(
-    "holds $name inside the glass on $phone.name at text size $fontScale",
+    "holds $name inside the $shape glass on $phone.name at text size $fontScale",
     async ({ fontScale, phone, shape, shelf }) => {
       const { by, container, frames } = await laidOut(phone, fontScale, {
-        rest: false,
         shape,
         shelf,
       });
@@ -320,12 +317,17 @@ describe("the composer's shelf, laid out", () => {
         const [first] = pieces;
         expect(first!.frame.x).toBeGreaterThanOrEqual(glass.x + tokens.inset - 0.5);
         expect(first!.frame.y).toBeGreaterThanOrEqual(glass.y + tokens.inset - 0.5);
-        const tile = (shelf.media?.length ?? 0) > 0;
         for (const { element, frame } of pieces) {
-          expect(frame.height).toBeGreaterThanOrEqual(tile ? tokens.tile : tokens.line);
+          expect(frame.height).toBeGreaterThanOrEqual(tokens.tile);
           // Above the words, never over them.
           expect(overlaps(frame, field)).toBe(false);
           expect(frame.y + frame.height).toBeLessThanOrEqual(field.y + 0.5);
+          // Its × is in the same corner of every piece, clear of the words.
+          const badge = frames.frame(element.querySelector('[aria-label^="Remove "]')!);
+          expect(badge.y - frame.y).toBeCloseTo(tokens.badgeInset, 0);
+          expect(frame.x + frame.width - badge.x - badge.width).toBeCloseTo(tokens.badgeInset, 0);
+          for (const text of drawnTexts(element))
+            expect(overlaps(frames.frame(text), badge)).toBe(false);
           // No word clipped from the top or bottom of its piece, at any text size.
           for (const text of drawnTexts(element))
             expect(inside(frames.frame(text), frame)).toBe(true);
@@ -362,41 +364,26 @@ describe("the composer's shelf, laid out", () => {
   );
 
   it.each(phones.flatMap((phone) => layoutTextSizes.map((fontScale) => ({ fontScale, phone }))))(
-    "keeps the resting capsule 48 points with its page's mark in the lane on $phone.name at text size $fontScale",
+    "stands the row over the resting line, and is only that line without one, on $phone.name at text size $fontScale",
     async ({ fontScale, phone }) => {
-      const bare = await laidOut(phone, fontScale, { rest: false, shape: "capsule", shelf: {} });
-      const resting = bare.frames.frame(bare.by("glass")).height;
+      const bare = await laidOut(phone, fontScale, { shape: "capsule", shelf: {} });
+      const line = bare.frames.frame(bare.by("glass")).height;
+      // At the default size that is 48 points inside a hairline rim; larger words grow the one line.
+      if (fontScale === 1) expect(line).toBeLessThan(50);
       act(() => roots.pop()!.unmount());
       document.body.replaceChildren();
-      const { by, frames } = await laidOut(phone, fontScale, {
-        rest: true,
+      const { by, container, frames } = await laidOut(phone, fontScale, {
         shape: "capsule",
         shelf: { places: [place({ ...linkedIn, auto: true })] },
       });
-      expect(frames.settled).toBe(true);
       const glass = frames.frame(by("glass"));
-      const plus = frames.frame(by("plus"));
-      const send = frames.frame(by("send"));
-      const field = frames.frame(by("field"));
-      // The automatic page costs no height: the capsule is the capsule without it, 48 points
-      // inside its hairline rim, and the shelf waits for the bar to open.
-      expect(glass.height).toBeCloseTo(resting, 1);
-      // At the default size that is 48 points; larger words grow the one line, never the mark.
-      if (fontScale === 1) expect(glass.height).toBeLessThan(50);
-      const mark = by("glass").querySelector('[aria-label="Included with your message"]');
-      expect(mark).toBeNull();
-      const lane = [...by("glass").querySelectorAll('[data-rn="View"]')].find(
-        (view) => frames.frame(view).width === 22 && frames.frame(view).height === 22,
-      );
-      expect(lane).toBeDefined();
-      const favicon = frames.frame(lane!);
-      expect(favicon.x).toBeGreaterThanOrEqual(plus.x + plus.width - 0.5);
-      expect(favicon.x + favicon.width).toBeLessThanOrEqual(field.x + 0.5);
-      expect(favicon.x + favicon.width).toBeLessThan(send.x);
-      // Level with the capsule's centre, within its hairline rim.
-      expect(
-        Math.abs(favicon.y + favicon.height / 2 - (glass.y + glass.height / 2)),
-      ).toBeLessThanOrEqual(1);
+      const [piece] = pieceFrames(container, frames);
+      expect(glass.height).toBeCloseTo(line + tokens.inset + piece!.frame.height, 1);
+      // The controls keep to the line under it.
+      for (const control of ["plus", "field", "send"])
+        expect(frames.frame(by(control)).y).toBeGreaterThanOrEqual(
+          piece!.frame.y + piece!.frame.height,
+        );
     },
   );
 });

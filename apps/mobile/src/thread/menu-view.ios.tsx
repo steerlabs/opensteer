@@ -1,5 +1,5 @@
 import { Button, Host, Menu, RNHostView, Section, Text, Toggle } from "@expo/ui/swift-ui";
-import { disabled } from "@expo/ui/swift-ui/modifiers";
+import { disabled, menuOrder } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
 import { ContextMenu } from "../../modules/context-menu/index.js";
 import { radius } from "../theme.js";
@@ -57,6 +57,7 @@ export function MenuView(props: MenuViewProps): ReactNode {
             <>{props.children}</>
           </RNHostView>
         }
+        {...(props.inOrder === true ? { modifiers: [menuOrder("fixed")] } : {})}
       >
         {menuItems(props)}
       </Menu>

@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { listedPlacePart, namedPlacePart, recentPlaces } from "@opensteer/client/composer-shelf";
+import { listedPlacePart, namedPlacePart } from "@opensteer/client/composer-shelf";
 import { placeList, type HostClient, type PlaceItem, type TabStore } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { useAnyListedPlace } from "@opensteer/client/react";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { BrowserPageContentPartSchema, type BrowserPageContentPart } from "@opensteer/core";
-import { act, useState, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,8 +14,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * What can go wrong: a place picked twice is sent twice, or is sent after it was
  * taken off; the page in front stays off for the next message,
  * or comes back for this one; a refused message loses its places; a photo is
- * drawn as a file row; failures and waits stack up as banners; the sheet adds
- * what was already there or drops what was not touched.
+ * drawn as a file row; failures and waits stack up as banners; a piece moved as it arrives stays
+ * faint on Android; a swipe back along the row opens the task list.
  */
 
 vi.mock("react-native", async () => {
@@ -28,10 +29,39 @@ vi.mock("react-native", async () => {
         : React.createElement("div", { "data-modal": "" }, props.children),
   };
 });
-vi.mock(
-  "react-native-reanimated",
-  async () => (await import("../../../test-support/yoga-frames.js")).layoutReanimated,
-);
+const motion = vi.hoisted(() => ({ arrivals: 0, moves: 0, reduced: false }));
+vi.mock("react-native-reanimated", async () => {
+  const { createElement } = await import("react");
+  const { layoutReanimated } = await import("../../../test-support/yoga-frames.js");
+  const { View } = layoutReanimated.default;
+  return {
+    ...layoutReanimated,
+    default: {
+      ...layoutReanimated.default,
+      View: (
+        props: Parameters<typeof View>[0] & {
+          readonly entering?: unknown;
+          readonly layout?: unknown;
+        },
+      ) => {
+        if (props.entering !== undefined) motion.arrivals += 1;
+        if (props.layout !== undefined) motion.moves += 1;
+        return createElement(View, props);
+      },
+    },
+    useReducedMotion: () => motion.reduced,
+  };
+});
+const swipes = vi.hoisted(() => ({ drawer: { handlerTag: 7 }, held: null as unknown }));
+vi.mock("react-native-gesture-handler", () => ({
+  GestureDetector: (props: { readonly children?: ReactNode; readonly gesture: unknown }) => {
+    swipes.held = props.gesture;
+    return props.children;
+  },
+  useNativeGesture: () => "scroll",
+  usePanGesture: (config: unknown) => config,
+  useSimultaneousGestures: (...gestures: unknown[]) => gestures,
+}));
 vi.mock("react-native-safe-area-context", async () => {
   const { View } = (await import("../../../test-support/yoga-frames.js")).layoutReactNative;
   return {
@@ -55,26 +85,18 @@ vi.mock("../../computers/app-mark.js", async () => {
   return { AppMark: Mark, MacAppIcon: Mark };
 });
 
-vi.mock("../menu-view.js", () => ({
-  MenuView: (props: { readonly children?: ReactNode }) => props.children,
-}));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
-vi.mock("../../platform/attachment-draft-files.js", () => ({
-  discardPastedImage: vi.fn(),
-  importPastedImage: vi.fn(),
-  openChatDraftFile: vi.fn(),
-  pickChatFile: vi.fn(async () => null),
-  pickChatPhoto: vi.fn(async () => null),
-  removeChatDraftFile: vi.fn(),
-}));
+vi.mock(
+  "../../platform/attachment-draft-files.js",
+  () => import("../../../test-support/answer-file-platform.js"),
+);
 
 const { createThreadDraftStore } = await import("../../client/thread-drafts.js");
 const { useComposerShelf, useDraftPlaces } = await import("./use-composer-shelf.js");
 const { ComposerShelf } = await import("./composer-shelf.js");
-const { PlaceSheet } = await import("./place-sheet.js");
-const { placeMenuOptions, placeReferenceSection, RecentPlacesMenu } =
-  await import("./place-menu.js");
+const { SidebarSwipeContext } = await import("../../sidebar/sidebar-context.js");
+const { placeReferenceSection } = await import("./place-menu.js");
 type DraftPlaces = import("./use-composer-shelf.js").DraftPlaces;
 type DraftAttachments = import("../draft-attachments.js").DraftAttachments;
 type ComposerAttachment = import("../draft-attachments.js").ComposerAttachment;
@@ -87,6 +109,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.dispose();
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  Object.assign(motion, { arrivals: 0, moves: 0, reduced: false });
 });
 
 const deploymentId = "dep_shelf";
@@ -243,68 +266,39 @@ describe("a draft's places", () => {
   });
 });
 
-describe("+ and @ on a phone", () => {
-  it("lists the recent places, checked while included, then every other behind Tabs & Apps…", async () => {
-    const { client, pages } = await host();
-    const drafts = await draftStore();
-    const draft = await places({ client, drafts, offered: pagePart(pages[0]!) });
-    const open = vi.fn();
-    const recent = recentPlaces(placeList(client.getSnapshot()));
-    const options = placeMenuOptions(draft.current, recent, open, false);
-    expect(recent).toHaveLength(3);
-    expect(options).toHaveLength(recent.length + 1);
-    expect(options.at(-1)).toMatchObject({ id: "places", label: "Tabs & Apps…" });
-    options.at(-1)!.onPress();
-    expect(open).toHaveBeenCalledOnce();
-    for (const [index, place] of recent.entries())
-      expect(options[index]).toMatchObject({ selected: draft.current.includes(place) });
-    expect(placeMenuOptions(null, recent, open, false)).toEqual([]);
-    expect(placeMenuOptions(draft.current, [], open, false)).toEqual([]);
-  });
-
-  it("draws the bar again only for a tab on the draft, while + follows every tab that changes", async () => {
+describe("a composer's bar", () => {
+  it("is drawn again only for a tab on the draft", async () => {
     const { client, pages } = await host();
     const drafts = await draftStore();
     const [mine, other] = pages.filter((place) => place.site !== null) as [PlaceItem, PlaceItem];
     await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [pagePart(mine)]);
     let bars = 0;
-    const menus: (readonly PlaceItem[])[] = [];
     function Bar() {
-      const draft = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient: client, userId });
+      useDraftPlaces({ deploymentId, draftKey, drafts, hostClient: client, userId });
+      useAnyListedPlace(client);
       bars++;
-      return (
-        <RecentPlacesMenu
-          accessibilityLabel="Message actions"
-          hostClient={client}
-          options={(recent) => {
-            menus.push(recent);
-            return [placeMenuOptions(draft, recent, () => undefined, false)];
-          }}
-        >
-          {null}
-        </RecentPlacesMenu>
-      );
+      return null;
     }
     mount(<Bar />);
     const tabs = client.getSnapshot().tabs as unknown as TabStore;
-    const change = (place: PlaceItem, title: string, updatedAt: string) =>
+    const change = (place: PlaceItem) =>
       act(() =>
         tabs.replaceRows(
           [...tabs.rows.values()].map((tab) =>
-            tab.tabId === place.key ? { ...tab, title, updatedAt } : tab,
+            tab.tabId === place.key ? { ...tab, title: "An agent was here" } : tab,
           ),
           true,
         ),
       );
     bars = 0;
-    change(other, "An agent was here", "2099-01-01T00:00:00.000Z");
-    expect(menus.at(-1)?.[0]?.title).toBe("An agent was here");
+    change(other);
     expect(bars).toBe(0);
-    change(mine, "The page on the draft", "2099-01-02T00:00:00.000Z");
-    expect(menus.at(-1)?.[0]?.title).toBe("The page on the draft");
+    change(mine);
     expect(bars).toBeGreaterThan(0);
   });
+});
 
+describe("@ on a phone", () => {
   it("offers the places an @ query matches that the message does not include yet", async () => {
     const { client, pages } = await host();
     const drafts = await draftStore();
@@ -352,6 +346,8 @@ function stagedFiles(items: readonly ComposerAttachment[], patch: Partial<DraftA
     remove: vi.fn(),
     restore: vi.fn(),
     retry: vi.fn(),
+    take: vi.fn(),
+    settled: true,
     waiting: false,
     ...patch,
   } satisfies DraftAttachments;
@@ -390,7 +386,7 @@ const labelled = (container: Element, label: string) =>
   container.querySelector<HTMLElement>(`[aria-label="${label}"]`);
 
 describe("the shelf on a phone", () => {
-  it("draws places alone as a line, and every piece as a tile beside a photo or file", async () => {
+  it("names a place as a person reads it, alone or beside a photo and a file", async () => {
     const { client, notes, pages } = await host();
     const drafts = await draftStore();
     const linear = pages.find((place) => place.title === "Q4 roadmap – Linear")!;
@@ -450,10 +446,15 @@ describe("the shelf on a phone", () => {
     expect(view.container.textContent).toContain("1 file uploads when you’re back online.");
     expect(labelled(view.container, "notes.pdf, Waiting for connection")).not.toBeNull();
 
-    const failed = stagedFiles([attachment("notes.pdf", { status: "error" })]);
+    const failed = stagedFiles([
+      attachment("notes.pdf", {
+        error: "This file did not finish uploading.",
+        status: "error",
+      }),
+    ]);
     view.render(<Shelf hostClient={client} places={null} staged={failed} />);
     expect(view.container.textContent).toContain("notes.pdf couldn’t upload.");
-    act(() => labelled(view.container, "Try uploading notes.pdf again")!.click());
+    act(() => labelled(view.container, "notes.pdf, This file did not finish uploading.")!.click());
     expect(failed.retry).toHaveBeenCalledOnce();
 
     const notice = stagedFiles([], { notice: "A message holds at most 10 files." });
@@ -480,49 +481,38 @@ describe("the shelf on a phone", () => {
     expect(removeReply).toHaveBeenCalledOnce();
   });
 
+  // An arrival cut short by a move is where Android leaves a piece faint.
+  it("moves a piece without arriving by the same means, and moves none for less movement", async () => {
+    const { client } = await host();
+    const staged = stagedFiles([attachment("roadmap.pdf")]);
+    const shown = mount(<Shelf hostClient={client} places={null} staged={staged} />);
+    expect(labelled(shown.container, "roadmap.pdf, PDF · 1.2 MB")).not.toBeNull();
+    expect(motion.moves).toBeGreaterThan(0);
+    expect(motion.arrivals).toBe(0);
+
+    Object.assign(motion, { moves: 0, reduced: true });
+    const still = mount(<Shelf hostClient={client} places={null} staged={staged} />);
+    expect(labelled(still.container, "roadmap.pdf, PDF · 1.2 MB")).not.toBeNull();
+    expect(motion.moves).toBe(0);
+  });
+
+  it("keeps a swipe that begins on the row from the drawer under it", async () => {
+    const { client } = await host();
+    const shelf = (
+      <Shelf hostClient={client} places={null} staged={stagedFiles([attachment("roadmap.pdf")])} />
+    );
+    mount(<SidebarSwipeContext value={swipes.drawer as never}>{shelf}</SidebarSwipeContext>);
+    // Beside the scroll view's own, and sooner than the drawer's.
+    const either = [-8, 8];
+    expect(swipes.held).toEqual(["scroll", { activeOffsetX: either, block: swipes.drawer }]);
+    // Where there is no drawer, there is nothing to hold.
+    mount(shelf);
+    expect(swipes.held).toEqual(["scroll", { activeOffsetX: either }]);
+  });
+
   it("draws nothing for a draft that carries nothing", async () => {
     const { client } = await host();
     const view = mount(<Shelf hostClient={client} places={null} staged={stagedFiles([])} />);
     expect(view.container.textContent).toBe("");
-  });
-});
-
-describe("the places sheet", () => {
-  it("starts with what the message includes checked, and Done adds and takes off only the difference", async () => {
-    const { client, notes, pages, phone } = await host();
-    const drafts = await draftStore();
-    await drafts.writeDraftPlaces(deploymentId, userId, draftKey, [namedPlacePart(phone)!]);
-    const held: { current: DraftPlaces | null } = { current: null };
-    const closed = vi.fn();
-    function Sheet() {
-      const draft = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient: client, userId });
-      held.current = draft;
-      const [open, setOpen] = useState(true);
-      return open ? (
-        <PlaceSheet
-          onClose={() => {
-            closed();
-            setOpen(false);
-          }}
-          places={draft}
-        />
-      ) : null;
-    }
-    const view = mount(<Sheet />);
-    const row = (place: PlaceItem) =>
-      [...view.container.querySelectorAll<HTMLElement>("[aria-label]")].find((element) =>
-        element.getAttribute("aria-label")?.startsWith(`${place.title}, `),
-      )!;
-    expect(view.container.textContent).toContain("BROWSER");
-    expect(view.container.textContent).toContain("APPS");
-    expect(view.container.textContent).toContain("PHONES");
-    act(() => row(notes).click());
-    act(() => row(phone).click());
-    act(() => labelled(view.container, "Done")!.click());
-    expect(closed).toHaveBeenCalledOnce();
-    expect(drafts.readDraft(deploymentId, userId, draftKey)?.places).toEqual([
-      namedPlacePart(notes),
-    ]);
-    expect(held.current!.includes(pages[0]!)).toBe(false);
   });
 });

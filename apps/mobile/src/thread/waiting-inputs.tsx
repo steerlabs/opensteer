@@ -39,7 +39,8 @@ import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { EditedMark } from "./edited-mark.js";
 import type { LinkAction } from "./link-context.js";
 import { Message } from "./transcript.js";
-import { AnswerAttachMenu, AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
+import { AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
+import { AttachMenu } from "./attach-menu.js";
 import { editField, type WaitingEdit, type WaitingEditController } from "./waiting-edit.js";
 import { failureWords } from "../ui/client-feedback.js";
 
@@ -472,11 +473,18 @@ function WaitingEditor(props: {
         />
       </View>
       <View style={styles.editFoot}>
-        <AnswerAttachMenu fieldId={editField} files={files} sending={locked} to="message">
+        <AttachMenu
+          blocked={locked ? "Your message is on its way." : null}
+          held={files.held}
+          holder="message"
+          onPick={(from) => void files.pick(editField, from)}
+          onTake={(photo) => void files.take(editField, photo)}
+          tabs={null}
+        >
           <View style={styles.menu}>
             <Symbol name="paperclip" size={15} tint={color.muted} />
           </View>
-        </AnswerAttachMenu>
+        </AttachMenu>
         {notice === null ? (
           <AppText role="caption" tone="muted">
             {edit.phase === "opening" || edit.phase === "away"

@@ -20,6 +20,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { ComposerAction } from "../ui/composer-action.js";
+import type { ComposerActionProps } from "../ui/composer-action.types.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ComposerGlyph } from "../thread/composer-bar.js";
@@ -58,12 +59,15 @@ export function DictationBar({
   snapshot,
   owner,
   onSend,
+  longPress,
   canSend,
 }: {
   controller: DictationController;
   snapshot: DictationSnapshot;
   owner: string;
   onSend: () => void;
+  /** The other way to send, held. */
+  longPress?: ComposerActionProps["longPress"];
   canSend: boolean;
 }): ReactNode {
   const s = dictationView(snapshot, owner);
@@ -104,6 +108,7 @@ export function DictationBar({
         disabled={!canSend}
         kind="send"
         label="Send message"
+        {...(longPress ? { longPress } : {})}
         onPress={onSend}
       />
     </View>

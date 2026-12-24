@@ -186,17 +186,9 @@ vi.mock("../thread/composer-bar.js", () => ({
 vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../thread/usage-notice.js", () => ({ UsageNotice: () => null }));
 vi.mock("../thread/shelf/composer-shelf.js", () => ({ ComposerShelf: () => null }));
-vi.mock("../thread/shelf/place-sheet.js", () => ({ PlaceSheet: () => null }));
 vi.mock("../thread/shelf/place-mark.js", () => ({ PlaceMark: () => null }));
-vi.mock("../thread/shelf/shelf-lane.js", () => ({
-  askAbout: () => null,
-  RestMark: () => null,
-}));
-vi.mock("../platform/attachment-draft-files.js", () => ({
-  openChatDraftFile: () => undefined,
-  pickChatFile: async () => null,
-  pickChatPhoto: async () => null,
-  removeChatDraftFile: () => undefined,
+vi.mock("../platform/attachment-draft-files.js", async () => ({
+  ...(await import("../../test-support/answer-file-platform.js")),
   shareChatAttachment: async () => undefined,
 }));
 vi.mock("@react-navigation/native", () => ({
@@ -236,11 +228,14 @@ vi.mock("../thread/transcript.js", async () => {
     },
   };
 });
+vi.mock("../thread/surface-chips.js", async () => ({
+  TranscriptSurfacesContext: (await import("react")).createContext(null),
+}));
 vi.mock("../thread/draft-attachments.js", () => ({
   attachmentKey: (item: { readonly id: string }) => item.id,
   draftAttachmentPart: () => null,
   sameDraftAttachmentKeys: () => true,
-  useDraftAttachments: () => ({ items: [], release: () => undefined }),
+  useDraftAttachments: () => ({ items: [], release: () => undefined, settled: true }),
 }));
 vi.mock("../thread/shelf/use-composer-shelf.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../thread/shelf/use-composer-shelf.js")>();
@@ -423,7 +418,7 @@ function watchStarts(host: MockHostClient, answer?: () => Promise<never>) {
 
 /** The `+` menu's choices, one row each, as the bar hands them to the system menu. */
 function plusMenu(): readonly MenuOption[] {
-  return (harness.menus.get("Message actions") ?? []).flatMap((section) =>
+  return (harness.menus.get("Add to your message") ?? []).flatMap((section) =>
     Array.isArray(section) ? section : [section as MenuOption],
   );
 }
@@ -645,8 +640,8 @@ describe("NewTaskPane computer selection", () => {
     });
     await render();
     await act(async () => container.querySelector("textarea")!.focus());
-    expect(plusMenu().some((item) => item.id === "add-reference")).toBe(true);
-    expect(plusMenu().some((item) => item.id === "run-on")).toBe(false);
+    // `+` only adds to the message: what runs it is chosen elsewhere.
+    expect(plusMenu().map((item) => item.id)).toEqual(["camera", "photos", "files", "tabs"]);
     expect(container.querySelector('[data-menu^="Run on "]')).toBeNull();
   });
 
@@ -1117,21 +1112,6 @@ describe("NewTaskPane drawn as Home", () => {
     expect(harness.composerProps?.refreshControl).toBeUndefined();
   });
 
-  it("starts a reference from + without a separate toolbar button", async () => {
-    const { container, render } = await loadHome();
-    await render(homeRoot());
-    const field = container.querySelector("textarea")!;
-    await act(async () => field.focus());
-    expect(container.querySelector('[aria-label="Add a reference"]')).toBeNull();
-    await act(async () =>
-      plusMenu()
-        .find((item) => item.id === "add-reference")!
-        .onPress(),
-    );
-    expect(field.value).toBe("@");
-    expect(container.querySelector('[aria-label="References"]')).not.toBeNull();
-  });
-
   it("lets go of a menu dismissed without a choice at the next touch, so the bar and dock are not left stuck", async () => {
     const { container, render } = await loadHome();
     await render(homeRoot());
@@ -1141,7 +1121,7 @@ describe("NewTaskPane drawn as Home", () => {
     const openMenu = async () => {
       await act(async () => field.focus());
       expect(isOpen()).toBe(true);
-      await act(async () => harness.presents.get("Message actions")!());
+      await act(async () => harness.presents.get("Add to your message")!());
       await act(async () => field.blur());
       expect(isOpen(), "the bar holds its row while the menu is up").toBe(true);
     };
