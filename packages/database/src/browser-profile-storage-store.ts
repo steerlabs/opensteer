@@ -167,6 +167,38 @@ export async function recordBrowserProfileDeletion(
     conflict("Browser profile erasure binding does not match.");
   return deletion;
 }
+/**
+ * Says that the person deleted the profile of a cloud browser, which therefore never comes back here.
+ * Its data is the Account's to erase: no computer gets a job, and nobody here confirms it.
+ */
+export async function recordHostedBrowserProfileDeletion(
+  transaction: Transaction<DatabaseSchema>,
+  profile: Selectable<BrowserProfileTable>,
+) {
+  const { hostedBrowserId, homeRunnerId, id } = profile;
+  if (!hostedBrowserId || !homeRunnerId) return;
+  const { id: deploymentId } = await transaction
+    .selectFrom("deployments")
+    .select("id")
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirstOrThrow(databaseOperationOptions());
+  await transaction
+    .insertInto("browserProfileDeletions")
+    .values({
+      deletionId: randomUUID(),
+      profileId: id,
+      bindingVersion: 1,
+      deploymentId,
+      runnerId: homeRunnerId,
+      storageInstanceId: hostedBrowserId,
+      bindingId: hostedBrowserId,
+      engine: "chromium",
+      state: "unconfirmed",
+      deletedAt: null,
+    })
+    .onConflict((oc) => oc.column("profileId").doNothing())
+    .execute(databaseOperationOptions());
+}
 export async function listBrowserProfileErasureJobs(
   database: Kysely<DatabaseSchema>,
   runnerId: RunnerId,

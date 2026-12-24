@@ -404,6 +404,17 @@ it.skipIf(Boolean(reportPath))(
         return traceBackground(() => onRunnerDisconnected.call(this, computerId, connectionId));
       });
     close.unshift(() => disconnecting.mockRestore());
+    // The start's own computer leaves as the start ends, and what its leaving marks is work the start
+    // leaves running: one transaction that begins before the end and commits after it. The socket's
+    // close runs it on no path. A message the computer still had in hand when its socket closed can
+    // run it on the start's instead, which then showed its first one to three statements.
+    const markLeft = OpensteerStore.prototype.markConnectionAttemptsContactLost;
+    const leaving = vi
+      .spyOn(OpensteerStore.prototype, "markConnectionAttemptsContactLost")
+      .mockImplementation(function (this: OpensteerStore, ...args) {
+        return own.exit(() => markLeft.apply(this, args));
+      });
+    close.unshift(() => leaving.mockRestore());
     // MemoryPassService's provisioning drain (`reconcileMissing`, run by its DeadlineDrain) is
     // work the start leaves running: it is counted on no path, and its cost is pinned on a path
     // of its own, "memory provisioning pass", one pass the test makes by itself. The fixture once held the first

@@ -97,6 +97,7 @@ type Service = Pick<
   | "icons"
   | "install"
   | "activate"
+  | "prepareTools"
   | "remove"
   | "accounts"
   | "createApiKeyAccount"
@@ -224,6 +225,14 @@ export class PluginOwnerApi {
     if (off || narrowed)
       await this.#options.cancelPlugin?.(userId, pluginId, off ? "off" : "account");
     this.#options.changed(userId, accessChanged ? pageChange(pluginId) : { pluginIds: [pluginId] });
+    // Agents may use other accounts now. Listing the tools runs the plugin, so nobody waits for it.
+    if (!off) void this.#prepareTools(userId, pluginId).catch(() => {});
+  }
+
+  async #prepareTools(userId: UserId, pluginId: string) {
+    const plugin = await this.#options.plugins.get(userId, pluginId);
+    if (plugin?.version?.sandbox)
+      await this.#options.service.prepareTools({ plugin: pluginId }, owner);
   }
 
   /** Every plugin an agent may see, as its list shows it: the inventory cut to `visible`. */
