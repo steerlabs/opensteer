@@ -24,6 +24,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.view.WindowManager
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
@@ -108,6 +109,7 @@ class PhoneMediaSurfaceView(
   private var subscriptionKey: SubscriptionKey? = null
   @Volatile private var subscriptionGen: Long = 0L
   private val activePictureGen = AtomicLong(0L)
+  private var mainPictureGen = 0L
   private val activeSurfaceGen = AtomicLong(0L)
   // Owned exclusively by the main thread; worker & picture jobs hold per-generation tokens via `onAttached`.
   private var token: MediaSubscriptionToken? = null
@@ -190,7 +192,13 @@ class PhoneMediaSurfaceView(
   }
   fun setMode(value: String) { mode = value; syncSubscription() }
   fun setActive(value: Boolean) { active = value; syncSubscription() }
-  fun setPreserve(value: Boolean) { preserve = value }
+  fun setPreserve(value: Boolean) {
+    preserve = value
+    if (!value && subscriptionKey == null && stillBitmap != null) {
+      clearPicture()
+      publishState()
+    }
+  }
   fun setUpscale(value: Boolean) { upscale = value; placeLayers() }
   fun setZoomScale(value: Double) {
     if (zoomScale == value) return
@@ -243,6 +251,10 @@ class PhoneMediaSurfaceView(
     subscriptionKey = nextKey
     val gen = ++subscriptionGen
     val initialPictureGen = activePictureGen.incrementAndGet()
+    // A protected event can fence the picture on the link thread while its UI
+    // callback is still queued. Changing subscriptions cancels that callback.
+    if (initialPictureGen != mainPictureGen + 1L) clearPicture()
+    mainPictureGen = initialPictureGen
     dropPendingPictureDecodes(postersOnly = false)
     worker.post {
       workerGen = gen
@@ -252,9 +264,6 @@ class PhoneMediaSurfaceView(
       cancelKeyframeRetryOnWorker()
       keyReqThrottle.resetForNewGeneration()
       clearSurfaceKeyframeOnWorker()
-      // The TextureView retains the last presented buffer. Release only the decoder,
-      // before any CONFIG and initial IDR from a subsequent subscription on this FIFO.
-      if (nextKey == null) releaseCodec()
     }
     // Nothing on screen is from a subscription that has not decoded a frame yet.
     phase = MediaViewPhase.CONNECTING.value
@@ -262,6 +271,20 @@ class PhoneMediaSurfaceView(
     stale = true
 
     if (nextKey == null) {
+      val flags = (rootView.layoutParams as? WindowManager.LayoutParams)?.flags
+      pauseMediaPicture(
+        preserve = preserve && flags != null && (flags and WindowManager.LayoutParams.FLAG_SECURE) == 0,
+        showingVideo = showingVideo,
+        copyVideo = ::copyVideoForPause,
+        showStill = { bitmap ->
+          stillBitmap = bitmap
+          showingVideo = false
+          placeLayers()
+        },
+        clearPicture = ::clearPicture,
+        // FIFO: release before any CONFIG or initial IDR from a quick resume.
+        queueRelease = { worker.post { releaseCodec() } },
+      )
       publishState()
       return
     }
@@ -307,6 +330,7 @@ class PhoneMediaSurfaceView(
           reason = state.reason
           stale = state.stale
           if (state.phase == MediaViewPhase.PROTECTED) {
+            mainPictureGen = activePictureGen.get()
             clearPicture()
           }
           publishState()
@@ -350,6 +374,22 @@ class PhoneMediaSurfaceView(
       viewLongSide = viewLongSide(),
       callbacks = callbacks,
     )
+  }
+
+  private fun copyVideoForPause(): Bitmap? {
+    if (!textureView.isAvailable || surface?.isValid != true) return null
+    // Read back once, in memory only. Never enlarge a small stream to the size of
+    // a zoomed view or copy a high-resolution decoder buffer for a small view.
+    val w = min(textureView.width, displayedConfig?.captureWidth?.toInt() ?: textureView.width)
+    val h = min(textureView.height, displayedConfig?.captureHeight?.toInt() ?: textureView.height)
+    if (w <= 0 || h <= 0) return null
+    return try {
+      textureView.getBitmap(w, h)
+    } catch (_: IllegalStateException) {
+      null // The surface has already gone away.
+    } catch (_: OutOfMemoryError) {
+      null // Let the caller reveal the existing cached still.
+    }
   }
 
   private fun clearPicture() {

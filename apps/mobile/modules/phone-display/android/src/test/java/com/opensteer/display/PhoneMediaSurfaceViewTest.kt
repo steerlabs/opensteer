@@ -7,6 +7,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneMediaSurfaceViewTest {
+  @Test fun pauseReplacesVideoBeforeReleaseAndDoesNotCopyAStillOrProtectedPicture() {
+    fun pause(preserve: Boolean, video: Boolean, frame: String?): List<String> {
+      val events = mutableListOf<String>()
+      pauseMediaPicture(
+        preserve = preserve,
+        showingVideo = video,
+        copyVideo = { events.add("copy"); frame },
+        showStill = { events.add("show $it") },
+        clearPicture = { events.add("clear") },
+        queueRelease = { events.add("release") },
+      )
+      return events
+    }
+    assertEquals(listOf("copy", "show frame", "release"), pause(true, true, "frame"))
+    assertEquals(listOf("copy", "clear", "release"), pause(true, true, null))
+    assertEquals(listOf("release"), pause(true, false, "still"))
+    assertEquals(listOf("clear", "release"), pause(false, true, "private"))
+    assertEquals(listOf("clear", "release"), pause(false, false, "private"))
+  }
+
   private fun frameHeader(seq: Long, key: Boolean, width: Int = 1280, height: Int = 720) =
     MediaFrameHeader(
       flags = if (key) MediaFrameFlags.KEY else 0,

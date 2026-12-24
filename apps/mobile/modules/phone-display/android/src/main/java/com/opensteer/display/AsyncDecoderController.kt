@@ -401,3 +401,23 @@ internal class LatestPictureDecodeGate<Job> {
     return dropped
   }
 }
+
+/** Run on the view thread. Disconnecting the codec can discard the texture's buffer,
+ * so establish a drawable replacement (or report no picture) before queuing release.
+ * A held JPEG or poster needs no copy, including on a quick second pause. */
+internal inline fun <Picture : Any> pauseMediaPicture(
+  preserve: Boolean,
+  showingVideo: Boolean,
+  copyVideo: () -> Picture?,
+  showStill: (Picture) -> Unit,
+  clearPicture: () -> Unit,
+  queueRelease: () -> Unit,
+) {
+  if (!preserve) {
+    clearPicture()
+  } else if (showingVideo) {
+    val picture = copyVideo()
+    if (picture != null) showStill(picture) else clearPicture()
+  }
+  queueRelease()
+}
