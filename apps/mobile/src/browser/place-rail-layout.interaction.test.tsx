@@ -99,7 +99,7 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
 
 const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
-const { PageRail } = await import("./page-rail.js");
+const { PlaceRail } = await import("./place-rail.js");
 const { PlaceBarProvider } = await import("./place-bar.js");
 const { Toolbar, ToolbarButton, ToolbarGroup, ToolbarMenu } = await import("./toolbar.js");
 const { useBottomBar } = await import("../shell/bottom-bar.js");
@@ -173,7 +173,7 @@ function DuoCoverPage(): ReactNode {
           tabs={<ToolbarButton label="Tabs, 4" onPress={noop} symbol="square.on.square" />}
           verticalBar={false}
         >
-          <PageRail here={nobody} history={history} rail={rail} shown />
+          <PlaceRail here={nobody} history={history} rail={rail} shown />
         </PlaceBarProvider>
       ) : null}
     </View>
@@ -246,7 +246,7 @@ describe("iPhone Duo cover vertical rail layout", () => {
           const { container, frames } = await draw();
           const expected = railDockFrame({ bottom: 14, column: 84, inset: 24, rtl, side })!;
 
-          const railFrame = frames.frame(container.querySelector('[data-testid="page-rail"]')!);
+          const railFrame = frames.frame(container.querySelector('[data-testid="place-rail"]')!);
           const toolbarFrame = frames.frame(
             container.querySelector('[data-testid="page-toolbar"]')!,
           );

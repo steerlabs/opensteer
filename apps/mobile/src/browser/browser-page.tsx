@@ -98,20 +98,17 @@ import {
 import { LegacyInput } from "../../modules/remote-text-input/src/legacy-input.js";
 import type { EditingTargetAbilities } from "@opensteer/client/editing";
 import { tapFloor } from "../layout.js";
-import { bottomBarHeight, useBottomBar } from "../shell/bottom-bar.js";
-import { useRailDock } from "../shell/rail-dock.js";
+import { bottomBarHeight } from "../shell/bottom-bar.js";
 import { color, material, radius, space, touchTarget } from "../theme.js";
 import type { ComputerSymbol } from "../screens/settings-model.js";
 import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-menu.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { GlassSurface } from "../ui/glass.js";
 import { useHeld, useVeiledGeometry } from "../ui/held.js";
-import { useNativeLayoutMetrics } from "../ui/native-layout.js";
 import { appear, duration, exit, move } from "../ui/motion.js";
 import {
   TopBandRow,
   useContentInsets,
-  usePaneClearance,
   usePaneGeometry,
   usePaneInView,
   useTopBand,
@@ -127,7 +124,6 @@ import { collapseGeometry, miniPillHeight } from "./bar-collapse.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
 import {
   regularWidth,
-  pageTopInset,
   pageViewport,
   useDesktopSite,
   type PageViewport,
@@ -147,10 +143,10 @@ import { PlaceVoiceDock } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
 import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
 import { headBarGap, pageBarRoom } from "./toolbar-model.js";
-import { PageRail } from "./page-rail.js";
+import { usePlaceLayout } from "./place-layout.js";
+import { PlaceRail } from "./place-rail.js";
 import { openerOf } from "./popup-openers.js";
 import { useSidebarVisible } from "../sidebar/sidebar-context.js";
-import { useKeyboardVisible } from "../ui/keyboard.js";
 import type { PagePresence } from "../ui/page-presence.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarGroup, ToolbarMenu } from "./toolbar.js";
 import { systemBrowserLabel } from "./system-browser.js";
@@ -1094,7 +1090,6 @@ export function BrowserPage(props: {
   const { fontScale } = useWindowDimensions();
   const edge = top ? "top" : "bottom";
   const screenReaderEnabled = useScreenReaderEnabled();
-  const keyboardUp = useKeyboardVisible();
   // A streamed page's save offer stands over its foot, at the bar's resting edge.
   const offeringSave =
     !!passwordSave && !passwordSave.result && passwordSave.offer.offer.kind === "save";
@@ -1181,18 +1176,9 @@ export function BrowserPage(props: {
   const tone = failed || shield ? darkTone : toneOver(pageColor);
   const toneBefore = useSwipeTone(tone);
   usePageStatusBar(tone.scheme);
-  const bottomBar = useBottomBar();
-  const pageTop = pageTopInset(
-    frame,
-    heldInsets.top,
-    usePaneClearance().top,
-    useNativeLayoutMetrics(),
-  );
-  const rail = useRailDock();
+  const { foot: footOutset, keyboardUp, rail, rest, top: pageTop } = usePlaceLayout(heldInsets.top);
   const here = useRankedPlaceAgents(hostClient, tabId);
   const standing = leadPlaceStanding(here);
-  // One bottom baseline across all phones: level with TabDock, PageRail and Home's composer.
-  const footOutset = keyboardUp ? 0 : bottomBar.bottom;
   const sides = useMemo(
     () => ({ left: heldInsets.left, right: heldInsets.right }),
     [heldInsets.left, heldInsets.right],
@@ -1226,17 +1212,14 @@ export function BrowserPage(props: {
       ? band.inBand
         ? band.rowTop + topBarExtent / 2
         : band.rowTop + headBarGap.above + topBarExtent / 2
-      : bottomBar.bottom + bottomBarHeight / 2;
+      : rest + bottomBarHeight / 2;
     const collapsedEdgeOffset = top
       ? band.inBand
         ? wouldVeil
           ? space[12]
           : band.rowTop + (topBarExtent - miniH) / 2
         : band.rowTop + headBarGap.above
-      : Math.max(
-          space[4],
-          Math.min(bottomBar.bottom, tapFloor(heldInsets.bottom, Platform.OS === "ios")),
-        );
+      : Math.max(space[4], Math.min(rest, tapFloor(heldInsets.bottom, Platform.OS === "ios")));
     const barOriginX = top ? band.left : heldInsets.left;
     const column =
       top && band.inBand && !wouldVeil
@@ -1256,7 +1239,7 @@ export function BrowserPage(props: {
     band.left,
     band.right,
     band.rowTop,
-    bottomBar.bottom,
+    rest,
     floats,
     fontScale,
     heldInsets.bottom,
@@ -1507,7 +1490,7 @@ export function BrowserPage(props: {
   const railNode =
     rail === null ? null : (
       <PageToneProvider from={toneBefore} tone={tone}>
-        <PageRail here={here} history={pageHistory} rail={rail} shown={railShown} />
+        <PlaceRail here={here} history={pageHistory} rail={rail} shown={railShown} />
       </PageToneProvider>
     );
 
