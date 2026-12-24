@@ -173,6 +173,8 @@ FROM dependencies AS sources
 COPY tsconfig.base.json tsconfig.json tsconfig.package.json ./
 COPY packages ./packages
 COPY scripts ./scripts
+# The plugin catalog in packages builds in the keys it trusts and the plugins a new Home has.
+COPY plugins/catalog-keys.json plugins/defaults.lock.json ./plugins/
 
 FROM sources AS host-build
 ARG OPENSTEER_SOURCE_REVISION
