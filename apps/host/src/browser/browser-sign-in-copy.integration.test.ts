@@ -539,6 +539,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
     const cloudJar: BrowserCookie[] = [];
     let cloudDropOnChunk: number | null = null;
     let cloudFailGetCookies = false;
+    let cloudOutdated = false;
     let cloudSetCalls = 0;
 
     cdpDoor.on("connection", (socket) => {
@@ -573,6 +574,16 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
             ],
           });
         if (msg.method === "Storage.getCookies") {
+          if (cloudOutdated) {
+            socket.send(
+              JSON.stringify({
+                id: msg.id,
+                error: { code: -32601, message: "'Storage.getCookies' wasn't found" },
+                ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+              }),
+            );
+            return;
+          }
           if (cloudFailGetCookies) {
             socket.terminate();
             return;
@@ -581,6 +592,16 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         }
         if (msg.method === "Target.attachToTarget") return reply({ sessionId: "flush-s" });
         if (msg.method === "Storage.setCookies") {
+          if (cloudOutdated) {
+            socket.send(
+              JSON.stringify({
+                id: msg.id,
+                error: { code: -32601, message: "'Storage.setCookies' wasn't found" },
+                ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+              }),
+            );
+            return;
+          }
           chunk++;
           cloudSetCalls++;
           if (cloudDropOnChunk !== null && chunk === cloudDropOnChunk) {
@@ -656,11 +677,16 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       readonly wire: 4 | 5;
       readonly canListSites?: boolean;
       readonly listSites?: readonly string[];
-      readonly exportSite: (
-        site: string,
-      ) =>
-        | { readonly status: "exported"; readonly cookies: BrowserCookie[] }
-        | { readonly status: "stopped" | "chrome-blocked" | "no-state" };
+      readonly exportSite: (site: string) =>
+        | {
+            readonly status: "exported";
+            readonly cookies: BrowserCookie[];
+            readonly partialPermissions?: true;
+          }
+        | {
+            readonly status: "stopped" | "chrome-blocked" | "no-state";
+            readonly partialPermissions?: true;
+          };
     }) => {
       const pairing = await sources.createPairing({
         caller: { sessionId: null, onThisMac: true },
@@ -720,8 +746,15 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
               operationId: msg.operationId,
               result:
                 outcome.status === "exported"
-                  ? { status: "exported", snapshot: { cookies: outcome.cookies, origins: [] } }
-                  : { status: outcome.status },
+                  ? {
+                      status: "exported",
+                      snapshot: { cookies: outcome.cookies, origins: [] },
+                      ...(outcome.partialPermissions ? { partialPermissions: true } : {}),
+                    }
+                  : {
+                      status: outcome.status,
+                      ...(outcome.partialPermissions ? { partialPermissions: true } : {}),
+                    },
             }),
           );
         }
@@ -786,6 +819,9 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       },
       setCloudFailGetCookies: (fail: boolean) => {
         cloudFailGetCookies = fail;
+      },
+      setCloudOutdated: (outdated: boolean) => {
+        cloudOutdated = outdated;
       },
       getCloudSetCalls: () => cloudSetCalls,
       pairAndConnectChrome,
@@ -2393,6 +2429,57 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       });
       expect(explicit).toEqual({ copied: 1, skipped: [] });
       expect(f.cloudJar.find((c) => c.domain.includes("notion.so"))?.value).toBe("chrome-notion");
+
+      // Wire-5 extension reporting Chrome "On specific sites" partial permissions surfaces
+      // limitedAccess on the copy result (both exported and hidden-only no-state sites).
+      const limited = await f.pairAndConnectChrome({
+        wire: 5,
+        canListSites: true,
+        listSites: ["https://limited.example"],
+        exportSite: (site) =>
+          site === "https://limited.example"
+            ? {
+                status: "exported",
+                cookies: [cookie("limited.example", "s", "v")],
+                partialPermissions: true,
+              }
+            : { status: "no-state", partialPermissions: true },
+      });
+      closeChromes.push(limited.close);
+      const limitedRes = await f.sources.copySignIns({
+        ownerId: f.ownerId,
+        from: limited.sourceId,
+        to: f.cloudProfileId,
+        sites: ["https://limited.example", "https://hidden-only.example"],
+        idempotencyKey: `chrome-limited-${randomUUID()}`,
+      });
+      expect(limitedRes).toEqual({
+        copied: 1,
+        limitedAccess: ["https://limited.example", "https://hidden-only.example"],
+        skipped: [{ site: "https://hidden-only.example", reason: "no-state" }],
+      });
+
+      // An older Cloud browser refusing Storage.getCookies / Storage.setCookies reports
+      // cloud-browser-outdated (distinct from a Mac/Runner's runtime-outdated).
+      f.setCloudOutdated(true);
+      await expect(
+        f.sources.copySignIns({
+          ownerId: f.ownerId,
+          from: f.cloudProfileId,
+          to: f.macAId,
+          idempotencyKey: `cloud-outdated-read-${randomUUID()}`,
+        }),
+      ).rejects.toMatchObject({ code: "conflict", reason: "cloud-browser-outdated" });
+
+      f.macJars.set(f.macAId, [cookie("example.com", "sid", "1")]);
+      await expect(
+        f.sources.copySignIns({
+          ownerId: f.ownerId,
+          from: f.macAId,
+          to: f.cloudProfileId,
+          idempotencyKey: `cloud-outdated-write-${randomUUID()}`,
+        }),
+      ).rejects.toMatchObject({ code: "conflict", reason: "cloud-browser-outdated" });
     } finally {
       for (const close of closeChromes) await close();
       await f.cleanup();

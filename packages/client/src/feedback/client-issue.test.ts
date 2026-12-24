@@ -100,6 +100,29 @@ describe("safe client issues", () => {
     );
   });
   it.each([
+    ["chrome-update-required", "Update the Opensteer extension in Chrome, then copy again."],
+    [
+      "cloud-browser-outdated",
+      "This cloud browser needs an update before it can copy sign-ins. Try again later.",
+    ],
+    ["runtime-outdated", "Update Opensteer on that computer, then copy again."],
+  ])(
+    "explains a browser sign-in copy refusal by its reason, never the Host's text (%s)",
+    (reason, detail) => {
+      const error = new HostClientRequestError({
+        code: "conflict",
+        message: "RAW_HOST_DETAIL_DO_NOT_SHOW",
+        reason,
+        status: 409,
+      });
+      const issue = clientIssue(error, { operation: "action", label: "copy sign-ins" });
+      expect(issue).toMatchObject({ code: "rejected", reason });
+      const title = presentClientIssue({ ...issue!, done: "copied" }).title;
+      expect(title).toBe(`Not copied. ${detail}`);
+      expect(title).not.toContain("RAW_HOST_DETAIL");
+    },
+  );
+  it.each([
     [
       "bridge-anyone-grant",
       "When anyone in the conversation can message it, it can use only tasks and the plugins you choose.",

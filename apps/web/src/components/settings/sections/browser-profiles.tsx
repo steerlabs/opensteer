@@ -467,6 +467,84 @@ function BrowserProfileRow({
   );
 }
 
+interface CopySignInOption {
+  readonly disabled?: boolean;
+  readonly id: string;
+  readonly label: string;
+}
+
+function CopySignInSelect({
+  ariaLabel,
+  buttonRef,
+  disabled,
+  onChoose,
+  options,
+  value,
+}: {
+  readonly ariaLabel: string;
+  readonly buttonRef?: React.RefObject<HTMLButtonElement | null>;
+  readonly disabled: boolean;
+  readonly onChoose: (id: string) => void;
+  readonly options: readonly CopySignInOption[];
+  readonly value: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const localRef = useRef<HTMLButtonElement>(null);
+  const anchorRef = buttonRef ?? localRef;
+  const selected = options.find((option) => option.id === value);
+  return (
+    <>
+      <button
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label={ariaLabel}
+        className={`btn btn--small browser-profile-settings__copy-select${open ? " is-open" : ""}`}
+        disabled={disabled}
+        onClick={() => setOpen((was) => !was)}
+        ref={anchorRef}
+        title={selected?.label}
+        type="button"
+      >
+        <span className="browser-profile-settings__copy-select-value">{selected?.label ?? ""}</span>
+        <Icon className="browser-profile-settings__copy-select-chevron" name="chevron-down" />
+      </button>
+      {open && anchorRef.current ? (
+        <Popover
+          anchor={anchorRef.current}
+          below
+          className="popover--surface popover--copy-select"
+          label={ariaLabel}
+          onClose={() => setOpen(false)}
+          returnFocusTo={anchorRef.current}
+        >
+          <div className="picker__section">
+            {options.map((option) => (
+              <button
+                aria-checked={option.id === value}
+                className="picker__row"
+                disabled={option.disabled}
+                key={option.id}
+                onClick={() => {
+                  setOpen(false);
+                  onChoose(option.id);
+                }}
+                role="menuitemradio"
+                title={option.label}
+                type="button"
+              >
+                <span className="picker__check">
+                  {option.id === value ? <Icon name="check" /> : null}
+                </span>
+                <span className="picker__label">{option.label}</span>
+              </button>
+            ))}
+          </div>
+        </Popover>
+      ) : null}
+    </>
+  );
+}
+
 function CopySignInsForm({
   allRows,
   hereId,
@@ -488,7 +566,7 @@ function CopySignInsForm({
     readonly summary: string;
     readonly note: string | null;
   } | null>(null);
-  const fromRef = useRef<HTMLSelectElement>(null);
+  const fromRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     fromRef.current?.focus();
@@ -592,13 +670,13 @@ function CopySignInsForm({
       onSubmit={submit}
     >
       <div className="browser-profile-settings__copy-fields">
-        <label className="browser-profile-settings__copy-field">
+        <div className="browser-profile-settings__copy-field">
           <span>From</span>
-          <select
-            aria-label="Copy sign-ins from"
+          <CopySignInSelect
+            ariaLabel="Copy sign-ins from"
+            buttonRef={fromRef}
             disabled={pending}
-            onChange={(event) => {
-              const nextFrom = event.target.value;
+            onChoose={(nextFrom) => {
               setChosenFrom(nextFrom);
               setOutcome(null);
               setError(null);
@@ -607,44 +685,40 @@ function CopySignInsForm({
                 if (other) setChosenTo(other.profile.id);
               }
             }}
-            ref={fromRef}
+            options={[
+              ...allRows.map((entry) => ({
+                id: entry.profile.id,
+                label: profileOptionLabel(entry),
+              })),
+              ...chromeSources.map((source) => ({
+                disabled: !source.connected,
+                id: source.id,
+                label: source.connected
+                  ? `Chrome — ${source.name}`
+                  : `Chrome — ${source.name} (offline)`,
+              })),
+            ]}
             value={from}
-          >
-            {allRows.map((entry) => (
-              <option key={entry.profile.id} value={entry.profile.id}>
-                {profileOptionLabel(entry)}
-              </option>
-            ))}
-            {chromeSources.map((source) => (
-              <option disabled={!source.connected} key={source.id} value={source.id}>
-                {source.connected ? `Chrome — ${source.name}` : `Chrome — ${source.name} (offline)`}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="browser-profile-settings__copy-field">
+          />
+        </div>
+        <div className="browser-profile-settings__copy-field">
           <span>To</span>
-          <select
-            aria-label="Copy sign-ins to"
+          <CopySignInSelect
+            ariaLabel="Copy sign-ins to"
             disabled={pending}
-            onChange={(event) => {
-              setChosenTo(event.target.value);
+            onChoose={(nextTo) => {
+              setChosenTo(nextTo);
               setOutcome(null);
               setError(null);
             }}
+            options={allRows.map((entry) => ({
+              disabled: entry.profile.id === from,
+              id: entry.profile.id,
+              label: profileOptionLabel(entry),
+            }))}
             value={to}
-          >
-            {allRows.map((entry) => (
-              <option
-                disabled={entry.profile.id === from}
-                key={entry.profile.id}
-                value={entry.profile.id}
-              >
-                {profileOptionLabel(entry)}
-              </option>
-            ))}
-          </select>
-        </label>
+          />
+        </div>
       </div>
       <div className="settings-item__confirm-actions">
         <button className="btn btn--small" onClick={onClose} type="button">

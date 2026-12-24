@@ -1055,6 +1055,7 @@
   flex: 1 1 18rem;
   flex-wrap: wrap;
   gap: var(--space-10);
+  min-width: 0;
 }
 
 .browser-profile-settings__copy-field {
@@ -1065,6 +1066,38 @@
   min-width: 0;
   color: var(--text-soft);
   font-size: var(--text-sm);
+}
+
+.browser-profile-settings__copy-select {
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  padding-inline: var(--space-10) var(--space-8);
+  border-color: var(--rim-selected);
+  font-weight: var(--weight-normal);
+  text-align: start;
+}
+
+.browser-profile-settings__copy-select.is-open {
+  background-color: var(--fill-plate-hover);
+}
+
+.browser-profile-settings__copy-select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-profile-settings__copy-select-chevron {
+  flex: none;
+  color: var(--muted);
+}
+
+.popover--copy-select {
+  min-width: min(240px, calc(100vw - 20px));
+  max-width: min(360px, calc(100vw - 20px));
 }
 
 .browser-profile-settings__copy-status {
@@ -1082,6 +1115,11 @@
 @media (max-width: 560px) {
   .browser-profile-settings__copy {
     margin-left: var(--space-16);
+  }
+
+  .browser-profile-settings__copy-fields,
+  .browser-profile-settings__copy-field {
+    flex-basis: 100%;
   }
 }
 

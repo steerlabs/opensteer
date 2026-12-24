@@ -232,7 +232,10 @@ describe("worker native messaging auto-connect", () => {
         ),
       },
       runtime: {
-        getManifest: () => ({ version: "0.1.0" }),
+        getManifest: () => ({
+          action: { default_popup: "b/build123/popup.html" },
+          version: "0.1.0",
+        }),
         getPlatformInfo: async () => ({ os: "mac" }),
         getURL: (p: string) => `chrome-extension://oikoblakkddmchfnkdmhfcnljnadohkp/${p}`,
         id: "oikoblakkddmchfnkdmhfcnljnadohkp",
@@ -758,13 +761,31 @@ describe("worker native messaging auto-connect", () => {
     });
     const createMock = chrome.notifications!.create as ReturnType<typeof vi.fn>;
     expect(createMock).toHaveBeenCalledTimes(1);
-    const [notifId, notifOpts] = createMock.mock.calls[0] as [string, { title: string }];
+    const [notifId, notifOpts] = createMock.mock.calls[0] as [
+      string,
+      { title: string; message: string },
+    ];
     expect(notifId).toBe(`copy\n${sourceId}`);
-    expect(notifOpts.title).toBe("Opensteer is copying your sign-ins from this Chrome (143 sites)");
+    expect(notifOpts.title).toBe("Copying your sign-ins (143 sites)");
+    expect(notifOpts.message).toBe(
+      "Opensteer is copying from this Chrome. Click to view shared sites or stop.",
+    );
     notificationClickListener!(notifId);
     await vi.waitFor(() => {
       expect(chrome.action!.openPopup).toHaveBeenCalledTimes(1);
       expect(chrome.notifications!.clear).toHaveBeenCalledWith(notifId);
+    });
+
+    // When openPopup rejects (e.g. no active browser window), fallback opens the built popup path
+    // from manifest.action.default_popup, never bare "popup.html".
+    (chrome.action!.openPopup as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error("no active window"),
+    );
+    notificationClickListener!(notifId);
+    await vi.waitFor(() => {
+      expect(chrome.tabs.create).toHaveBeenCalledWith({
+        url: "chrome-extension://oikoblakkddmchfnkdmhfcnljnadohkp/b/build123/popup.html",
+      });
     });
 
     // 2. Single site export (no source.sites) -> zero copy notifications.
@@ -810,7 +831,39 @@ describe("worker native messaging auto-connect", () => {
     );
     expect(copyCallsForBurst).toHaveLength(1);
     expect((copyCallsForBurst[0]![1] as { title: string }).title).toBe(
-      "Opensteer is copying your sign-ins from this Chrome (21 sites)",
+      "Copying your sign-ins (21 sites)",
     );
+
+    // 4. Chrome "On specific sites" granting https:// only (missing http:// or subdomains) flags
+    // partialPermissions: true on wire-5 exports (both exported and no-state).
+    await setupConnected(["limited.example"]);
+    blockedOrigins.add("http://limited.example/*");
+    blockedOrigins.add("http://hidden-only.example/*");
+    const limitedOpId = "77777777-7777-4777-8777-777777777777";
+    lastSocket!.receive({
+      type: "source.export",
+      operationId: limitedOpId,
+      site: "https://limited.example",
+    });
+    const hiddenOnlyOpId = "88888888-8888-4888-8888-888888888888";
+    lastSocket!.receive({
+      type: "source.export",
+      operationId: hiddenOnlyOpId,
+      site: "https://hidden-only.example",
+    });
+    await vi.waitFor(() => {
+      expect(
+        sentFrames.find((f) => f.type === "source.export.result" && f.operationId === limitedOpId),
+      ).toMatchObject({
+        result: { status: "exported", partialPermissions: true },
+      });
+      expect(
+        sentFrames.find(
+          (f) => f.type === "source.export.result" && f.operationId === hiddenOnlyOpId,
+        ),
+      ).toMatchObject({
+        result: { status: "no-state", partialPermissions: true },
+      });
+    });
   });
 });
