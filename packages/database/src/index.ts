@@ -53,6 +53,7 @@ export {
   withDatabaseOperationSignal,
   withoutDatabaseOperationSignal,
 } from "./operation-budget.js";
+export { personFirst } from "./person-first.js";
 
 export * from "./resource-access.js";
 export * from "./run-personal-context.js";
