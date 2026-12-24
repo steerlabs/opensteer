@@ -23,14 +23,15 @@ import {
 } from "./main-computer-change.js";
 import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
 
+const computer = {
+  id: "desk",
+  kind: "computer",
+  ownership: "mine",
+  status: "online",
+  device: { platform: "linux" },
+} as MachineSummary;
+
 it("rechecks the same device list before a move and marks refusals before effect", () => {
-  const computer = {
-    id: "desk",
-    kind: "computer",
-    ownership: "mine",
-    status: "online",
-    device: { platform: "linux" },
-  } as MachineSummary;
   requireReadyMoveDevice([computer], computer.id);
   for (const [patch, reason] of [
     [{ status: "offline" }, "device-offline"],
@@ -498,15 +499,7 @@ describe("MainComputerChange", () => {
   it("answers the same press before checking a destination that went away", async () => {
     const { ports, account, state } = await harness();
     let status: MachineSummary["status"] = "online";
-    const machines = () => [
-      {
-        id: mac.deviceId,
-        kind: "computer",
-        device: { platform: "linux" },
-        ownership: "mine",
-        status,
-      } as MachineSummary,
-    ];
+    const machines = () => [{ ...computer, id: mac.deviceId, status }];
     const change = new MainComputerChange({
       ...ports,
       resolveTarget: async (target) => {
