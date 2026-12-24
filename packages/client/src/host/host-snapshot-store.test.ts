@@ -9,6 +9,14 @@ import {
 } from "./host-snapshot-store.js";
 
 describe("Host snapshot selectors", () => {
+  it("keeps the shell still when only the run queue is republished", () => {
+    const harness = clientHarness();
+    const initial = harness.snapshot();
+    expect(sameStableHostSnapshot(initial, { ...initial, runQueue: [...initial.runQueue] })).toBe(
+      true,
+    );
+  });
+
   it("publishes platform reachability changes even when Host connection state is unchanged", () => {
     const harness = clientHarness();
     const store = hostSnapshotStore(harness.client);
