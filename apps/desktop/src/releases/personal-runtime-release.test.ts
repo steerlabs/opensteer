@@ -11,11 +11,11 @@ import {
 } from "@opensteer/core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  PersonalRuntimeReleaseError,
   PersonalRuntimeReleaseManifestSchema,
   personalRuntimePostgresBinDirectory,
   readPersonalRuntimeRelease,
 } from "./personal-runtime-release.js";
+import { PersonalRuntimeReleaseError } from "./release-artifact.js";
 
 const shippedHarnesses = harnessCatalog.filter(shipsHarnessRuntimeBytes);
 

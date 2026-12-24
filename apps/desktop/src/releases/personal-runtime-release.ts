@@ -1,12 +1,23 @@
 import { harnessCatalog, shippedHarnessKindRecord, type ShippedHarnessKind } from "@opensteer/core";
-import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
-import { arch as hostArchitecture, platform as hostPlatform } from "node:os";
+import { arch as hostArchitecture, availableParallelism, platform as hostPlatform } from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { z } from "zod";
+import {
+  absent,
+  artifactFingerprint,
+  incompatible,
+  missing,
+  PersonalRuntimeReleaseError,
+  tampered,
+  type ArtifactCheck,
+  type ArtifactReport,
+  type ReadArtifact,
+} from "./release-artifact.js";
 
 const RelativeArtifactPathSchema = z
   .string()
@@ -25,10 +36,10 @@ const StableVersionSchema = z
   .string()
   .max(120)
   .regex(/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/u);
-const maximumArtifactBytes = 1 * 1_024 * 1_024 * 1_024;
-const maximumArchitectureHeaderBytes = 64 * 1_024;
 const maximumReleaseEntries = 8_192;
-const artifactVerificationConcurrency = 24;
+const artifactLookupConcurrency = 24;
+/** More read no faster: a few programs are most of the bytes, and each is read by one worker. */
+const artifactWorkers = 4;
 
 const releaseVerifications = new Map<string, Promise<VerifiedPersonalRuntimeRelease>>();
 const verifiedReleaseCache = new Map<
@@ -223,29 +234,6 @@ export const PersonalRuntimeReleaseManifestSchema = z
     }
   });
 export type PersonalRuntimeReleaseManifest = z.infer<typeof PersonalRuntimeReleaseManifestSchema>;
-
-/**
- * The release as shipped cannot be used: an artifact is missing, it was built
- * for another Desktop or computer, or it is not what was signed. Anything else
- * the reader throws is the file system failing to read it (too many open
- * files, a full or failing disk), which can pass.
- */
-export class PersonalRuntimeReleaseError extends Error {
-  readonly kind: "incompatible" | "missing" | "tampered";
-
-  constructor(kind: PersonalRuntimeReleaseError["kind"], message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "PersonalRuntimeReleaseError";
-    this.kind = kind;
-  }
-}
-
-const missing = (message: string, options?: ErrorOptions) =>
-  new PersonalRuntimeReleaseError("missing", message, options);
-const incompatible = (message: string, options?: ErrorOptions) =>
-  new PersonalRuntimeReleaseError("incompatible", message, options);
-const tampered = (message: string, options?: ErrorOptions) =>
-  new PersonalRuntimeReleaseError("tampered", message, options);
 
 export interface VerifiedPersonalRuntimeRelease {
   readonly assets: {
@@ -445,21 +433,29 @@ async function verifyPersonalRuntimeRelease(
   ]);
   const programHeaders = new Map<string, Buffer>();
   const fileFingerprints = new Map<string, string>();
-  await runBounded(manifest.files, artifactVerificationConcurrency, async (file) => {
-    const artifactPath = resolveArtifactPath(directory, file.path);
-    const verified = await verifyArtifactFile(
-      realDirectory,
-      artifactPath,
-      `Personal runtime artifact ${file.path}`,
-      file.mode === "executable",
-      expectedOperatingSystem,
-    );
-    if (verified.sha256 !== file.sha256) {
+  // The programs first: they are the large files, and one taken last would be waited for alone.
+  const files = [
+    ...manifest.files.filter((file) => programPaths.has(file.path)),
+    ...manifest.files.filter((file) => !programPaths.has(file.path)),
+  ];
+  const read = await readArtifacts({
+    files: files.map((file) => ({
+      label: `Personal runtime artifact ${file.path}`,
+      mustBeExecutable: file.mode === "executable" && expectedOperatingSystem !== "win32",
+      path: resolveArtifactPath(directory, file.path),
+      program: programPaths.has(file.path),
+    })),
+    next: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+    realDirectory,
+  });
+  for (const [index, file] of files.entries()) {
+    const verified = read.get(index);
+    if (verified?.sha256 !== file.sha256) {
       throw tampered(`Personal runtime artifact ${file.path} failed release verification.`);
     }
     fileFingerprints.set(file.path, verified.fingerprint);
-    if (programPaths.has(file.path)) programHeaders.set(file.path, verified.header);
-  });
+    if (verified.header) programHeaders.set(file.path, Buffer.from(verified.header));
+  }
   for (const [label, programs] of [
     ["entrypoint", manifest.entrypoints],
     ["harness", machineCodeHarnesses],
@@ -528,6 +524,51 @@ async function verifyPersonalRuntimeRelease(
   };
 }
 
+/** Every file as `release-artifact-worker` read it, by its index; the first failure ends them all. */
+async function readArtifacts(check: ArtifactCheck): Promise<ReadonlyMap<number, ReadArtifact>> {
+  const source = import.meta.url.endsWith(".ts");
+  const entry = new URL(
+    source ? "../release-artifact-worker.ts" : "./release-artifact-worker.js",
+    import.meta.url,
+  );
+  const read = new Map<number, ReadArtifact>();
+  const workers = Array.from(
+    { length: Math.min(artifactWorkers, availableParallelism(), check.files.length) },
+    () => new Worker(entry, { execArgv: source ? ["--import", "tsx"] : [], workerData: check }),
+  );
+  try {
+    await Promise.all(
+      workers.map(
+        (worker) =>
+          new Promise<void>((resolve, reject) => {
+            worker.once("message", (report: ArtifactReport) => {
+              if ("error" in report) return reject(reportedError(report));
+              for (const artifact of report.read) read.set(artifact.index, artifact);
+              resolve();
+            });
+            worker.once("error", reject);
+            worker.once("exit", () =>
+              reject(new Error("The Personal runtime release could not be read.")),
+            );
+          }),
+      ),
+    );
+  } finally {
+    await Promise.all(workers.map((worker) => worker.terminate()));
+  }
+  return read;
+}
+
+function reportedError({
+  error,
+  fields,
+}: Extract<ArtifactReport, { readonly error: unknown }>): unknown {
+  if (!(error instanceof Error)) return error;
+  return fields.kind
+    ? new PersonalRuntimeReleaseError(fields.kind, error.message, { cause: error.cause })
+    : Object.assign(error, fields);
+}
+
 async function releaseTreeUnchanged(
   directory: string,
   expectedFingerprints: ReadonlyMap<string, string>,
@@ -539,7 +580,7 @@ async function releaseTreeUnchanged(
     let unchanged = true;
     await runBounded(
       [...expectedFingerprints.entries()],
-      artifactVerificationConcurrency,
+      artifactLookupConcurrency,
       async ([relative, expected]) => {
         if (!unchanged) return;
         if (!actualFiles.has(relative)) {
@@ -552,8 +593,7 @@ async function releaseTreeUnchanged(
           unchanged = false;
           return;
         }
-        const fingerprint = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.mode}`;
-        if (fingerprint !== expected) unchanged = false;
+        if (artifactFingerprint(info) !== expected) unchanged = false;
       },
     );
     return unchanged;
@@ -677,76 +717,6 @@ async function enumerateReleaseFiles(directory: string): Promise<ReadonlySet<str
   return files;
 }
 
-async function verifyArtifactFile(
-  realDirectory: string,
-  candidate: string,
-  label: string,
-  executable: boolean,
-  operatingSystem: "darwin" | "linux" | "win32",
-): Promise<{ readonly fingerprint: string; readonly header: Buffer; readonly sha256: string }> {
-  const before = await lstat(candidate).catch((error: unknown) => {
-    throw absent(error, `${label} is missing from the Desktop release.`);
-  });
-  if (before.isSymbolicLink() || !before.isFile()) {
-    throw tampered(`${label} must be a real regular file.`);
-  }
-  if (before.size < 1 || before.size > maximumArtifactBytes) {
-    throw tampered(`${label} has an invalid size.`);
-  }
-  const realCandidate = await realpath(candidate);
-  if (!realCandidate.startsWith(`${realDirectory}${path.sep}`)) {
-    throw tampered(`${label} resolves outside the Desktop release.`);
-  }
-  const handle = await open(candidate, constants.O_RDONLY | noFollowFlag());
-  try {
-    const opened = await handle.stat();
-    if (
-      !opened.isFile() ||
-      opened.dev !== before.dev ||
-      opened.ino !== before.ino ||
-      opened.size !== before.size
-    ) {
-      throw tampered(`${label} changed while it was opened.`);
-    }
-    if (executable && operatingSystem !== "win32" && (opened.mode & 0o111) === 0) {
-      throw tampered(`${label} is not executable.`);
-    }
-    const digest = createHash("sha256");
-    const header = Buffer.allocUnsafe(Math.min(maximumArchitectureHeaderBytes, opened.size));
-    const buffer = Buffer.allocUnsafe(Math.min(1 * 1_024 * 1_024, opened.size));
-    let headerBytes = 0;
-    let offset = 0;
-    while (offset < opened.size) {
-      const length = Math.min(buffer.byteLength, opened.size - offset);
-      const { bytesRead } = await handle.read(buffer, 0, length, offset);
-      if (bytesRead === 0) throw tampered(`${label} changed while it was read.`);
-      const chunk = buffer.subarray(0, bytesRead);
-      digest.update(chunk);
-      if (headerBytes < header.byteLength) {
-        const copied = Math.min(header.byteLength - headerBytes, bytesRead);
-        chunk.copy(header, headerBytes, 0, copied);
-        headerBytes += copied;
-      }
-      offset += bytesRead;
-    }
-    const after = await handle.stat();
-    if (
-      after.size !== opened.size ||
-      after.mtimeMs !== opened.mtimeMs ||
-      after.ctimeMs !== opened.ctimeMs
-    ) {
-      throw tampered(`${label} changed while it was verified.`);
-    }
-    return {
-      fingerprint: `${after.dev}:${after.ino}:${after.size}:${after.mtimeMs}:${after.ctimeMs}:${after.mode}`,
-      header,
-      sha256: digest.digest("hex"),
-    };
-  } finally {
-    await handle.close();
-  }
-}
-
 function normalizeOperatingSystem(value: string): "darwin" | "linux" | "win32" {
   if (value === "darwin" || value === "linux" || value === "win32") return value;
   throw incompatible(`Personal runtime releases are unsupported on ${value}.`);
@@ -841,13 +811,4 @@ function machCpuArchitecture(cpu: number): "amd64" | "arm64" {
   if (cpu === 0x01000007) return "amd64";
   if (cpu === 0x0100000c) return "arm64";
   throw incompatible("Personal macOS entrypoint has an unsupported architecture.");
-}
-
-/**
- * A path that is not there is an artifact missing from the release; any other
- * failure to look it up is the file system's, and passes on unchanged.
- */
-function absent(error: unknown, message: string): unknown {
-  const code = nodeErrorCode(error);
-  return code === "ENOENT" || code === "ENOTDIR" ? missing(message, { cause: error }) : error;
 }
