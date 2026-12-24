@@ -1743,13 +1743,41 @@ integration.sequential("automation failure notices", () => {
       }),
     );
     const wokenNotice = await tell();
+    // A watch that crashed again and again, and one that has kept running since.
+    const watchNotice = async (name: string, stillCrashing: boolean) => {
+      const watch = (await createCronTrigger(fixture, name)).trigger.id;
+      await commitPersonalMutation(database, async (transaction) => {
+        await recordAutomationFailure(transaction, {
+          detail: "The watch exited repeatedly.",
+          reason: "watch-crash-loop",
+          triggerId: watch,
+        });
+        await transaction
+          .updateTable("triggers")
+          .set({ watchCrashNotifiedAt: stillCrashing ? new Date() : null })
+          .where("id", "=", watch)
+          .execute();
+      });
+      return tell();
+    };
+    const steadyWatch = await watchNotice("steady-watch", false);
+    const crashingWatch = await watchNotice("crashing-watch", true);
     await complete(fixture, await fireManual(fixture, mended), "succeeded", "works-again");
+    await complete(fixture, await fireManual(fixture, broken), "succeeded", "works-for-once");
+    await failManual(fixture, broken, "broken-again");
+    const brokenAgain = await tell();
 
+    const withdrawn = { cancelReason: "withdrawn", state: "cancelled" };
     await finish();
-    expect(await input(mendedNotice)).toEqual({ cancelReason: "withdrawn", state: "cancelled" });
-    expect((await working()).seedInputId).toBe(brokenNotice);
-    await finish();
+    expect(await input(mendedNotice)).toEqual(withdrawn);
+    // Its trouble came back, and the later notice tells of that.
+    expect(await input(brokenNotice)).toEqual(withdrawn);
     expect((await working()).seedInputId).toBe(wokenNotice);
+    await finish();
+    expect(await input(steadyWatch)).toEqual(withdrawn);
+    expect((await working()).seedInputId).toBe(crashingWatch);
+    await finish();
+    expect((await working()).seedInputId).toBe(brokenAgain);
   });
 
   /** A reminder: one scheduled run a minute from now. */
