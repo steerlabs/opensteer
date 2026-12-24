@@ -110,6 +110,27 @@ describe("useMobileMediaEndpoint", () => {
     expect(current).toHaveBeenCalledTimes(4);
   });
 
+  it("resumes with the Host's rotated credential before the refresh resolves", async () => {
+    const host = {};
+    let cached = "Bearer first";
+    const pending = Promise.withResolvers<string>();
+    const current = vi.fn(async () => pending.promise).mockResolvedValueOnce(cached);
+    registerMobileMediaHost(host, {
+      origin: "https://held.example",
+      authorization: { cached: () => cached, current },
+    });
+    const harness = mountHook(host);
+    await harness.mount();
+    await harness.render(host, true, false);
+    cached = "Bearer rotated";
+    await harness.render(host);
+    expect(harness.current().endpoint?.authHeader).toBe(cached);
+    await act(async () => {
+      pending.resolve("Bearer fresh");
+    });
+    expect(harness.current().endpoint?.authHeader).toBe("Bearer fresh");
+  });
+
   it("never leaks Host A's endpoint or lets A's in-flight fetch swallow or clobber Host B", async () => {
     const hostA = {};
     const hostB = {};

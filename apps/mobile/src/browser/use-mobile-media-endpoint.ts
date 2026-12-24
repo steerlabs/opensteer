@@ -1,5 +1,5 @@
 import { hostApiVersion } from "@opensteer/deployment-authority";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppForeground } from "../ui/foreground.js";
 import {
   getMobileMediaHost,
@@ -35,6 +35,12 @@ function endpointForBinding(
     authHeader,
     apiVersion: String(binding.apiVersion?.() ?? hostApiVersion),
   };
+}
+
+function cachedEndpoint(binding: MobileMediaHostBinding | null): BoundEndpoint | null {
+  if (!binding) return null;
+  const header = binding.authorization.cached();
+  return header === null ? null : { binding, endpoint: endpointForBinding(binding, header) };
 }
 
 function sameEndpoint(
@@ -75,17 +81,18 @@ export function useMobileMediaEndpoint(
   const foreground = useAppForeground();
   const refreshing = enabled && active && foreground;
 
-  const cachedForBinding = useMemo<ResolvedMobileMediaEndpoint | null>(() => {
-    if (!binding || !enabled) return null;
-    const cached = binding.authorization.cached();
-    // Wait for `current()` before connecting if no credential is cached yet (avoids guaranteed 401).
-    if (cached === null) return null;
-    return endpointForBinding(binding, cached);
-  }, [binding, enabled]);
-
-  const [resolved, setResolved] = useState<BoundEndpoint | null>(() =>
-    binding && cachedForBinding ? { binding, endpoint: cachedForBinding } : null,
-  );
+  const activeBinding = refreshing ? binding : null;
+  const [resolved, setResolved] = useState(() => cachedEndpoint(enabled ? binding : null));
+  const [previous, setPrevious] = useState(activeBinding);
+  // Refresh the synchronous hint before native sees active=true. Another user of
+  // this Host may have rotated the credential while the picture was held.
+  if (previous !== activeBinding) {
+    setPrevious(activeBinding);
+    if (activeBinding) {
+      const cached = cachedEndpoint(activeBinding);
+      if (cached || resolved?.binding !== activeBinding) setResolved(cached);
+    }
+  }
   const [failure, setFailure] = useState<BoundFailure | null>(null);
 
   const resolvedRef = useRef<BoundEndpoint | null>(resolved);
@@ -101,7 +108,7 @@ export function useMobileMediaEndpoint(
   const coldRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const activeBindingRef = useRef<MobileMediaHostBinding | null>(null);
-  activeBindingRef.current = refreshing ? binding : null;
+  activeBindingRef.current = activeBinding;
 
   const clearColdRetry = useCallback(() => {
     if (coldRetryTimerRef.current !== null) {
@@ -205,11 +212,6 @@ export function useMobileMediaEndpoint(
 
     // A held surface needs its existing endpoint to stay mounted with its last picture.
     if (!refreshing) return;
-    setResolved((prev) =>
-      prev?.binding === binding
-        ? prev
-        : cachedForBinding && { binding, endpoint: cachedForBinding },
-    );
     fetchLatest(binding);
 
     const timer = setInterval(() => {
@@ -220,7 +222,7 @@ export function useMobileMediaEndpoint(
       clearInterval(timer);
       clearColdRetry();
     };
-  }, [binding, cachedForBinding, clearColdRetry, enabled, fetchLatest, refreshing]);
+  }, [binding, clearColdRetry, enabled, fetchLatest, refreshing]);
 
   const retry = useCallback(() => {
     const target = activeBindingRef.current;
@@ -240,12 +242,7 @@ export function useMobileMediaEndpoint(
     fetchLatest(target);
   }, [fetchLatest]);
 
-  const endpoint =
-    binding && enabled
-      ? resolved?.binding === binding
-        ? resolved.endpoint
-        : cachedForBinding
-      : null;
+  const endpoint = binding && enabled && resolved?.binding === binding ? resolved.endpoint : null;
   const activeFailure = binding && enabled && failure?.binding === binding ? failure : null;
 
   return {
