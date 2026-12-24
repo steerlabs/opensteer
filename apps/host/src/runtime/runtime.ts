@@ -3058,20 +3058,17 @@ export async function createHostRuntime(
       // Without an answer, what is known holds. What was saved is for a Home that has just started.
       if (!confirmed && hostedHome?.runs(runnerId)) return false;
       const { ownerId } = settings;
-      const kept = async () => {
-        const rows = await database
-          .selectFrom("browserProfiles")
-          .select("hostedBrowserId")
-          .where("ownerId", "=", ownerId)
-          .where("homeRunnerId", "=", runnerId)
-          .where("hostedBrowserId", "is not", null)
-          .where("archivedAt", "is", null)
-          .orderBy("createdAt")
-          .orderBy("id")
-          .execute();
-        return new Set(rows.map((row) => row.hostedBrowserId!));
-      };
-      const known = await kept();
+      const saved = await database
+        .selectFrom("browserProfiles")
+        .select("hostedBrowserId")
+        .where("ownerId", "=", ownerId)
+        .where("homeRunnerId", "=", runnerId)
+        .where("hostedBrowserId", "is not", null)
+        .where("archivedAt", "is", null)
+        .orderBy("createdAt")
+        .orderBy("id")
+        .execute();
+      const known = new Set(saved.map((row) => row.hostedBrowserId!));
       const named = new Set(placement.browsers.map(({ browserId }) => browserId));
       const unnamed = confirmed ? [...known].filter((browserId) => !named.has(browserId)) : [];
       // Everything is made ready first and then told to the Home at once: no road into a browser
@@ -3114,9 +3111,11 @@ export async function createHostRuntime(
           empty.push(browserId);
         } else await make({ browserId }, { missing: "unlisted" });
       }
-      // The person may have deleted one in the meantime.
-      const still = await kept();
-      const browsers = ready.filter(({ catalog }) => still.has(catalog.browserId));
+      // From here on nothing waits. The person may have deleted one until now; one they delete
+      // later is let go of by the deletion.
+      const browsers = ready.filter(
+        ({ catalog }) => !browser.deletedProfiles.has(catalog.profileId),
+      );
       const before = hostedHome && JSON.stringify(hostedHome.placement);
       const old = hostedHome?.runs(runnerId) ? hostedHome : undefined;
       // Without the Account's main one, because the person deleted it, what was here stays in front.

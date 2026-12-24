@@ -1135,6 +1135,8 @@ const personClosedMemoryMs = 10 * 60_000;
 
 export class BrowserService {
   hosted: HostedHome | undefined;
+  /** Deleted since this Home started. An Account's answer on its way must not bring one back. */
+  readonly deletedProfiles = new Set<BrowserProfileId>();
   readonly #deploymentId: DeploymentId;
   readonly #personal: boolean;
   readonly #profileRequestRunner: BrowserServiceOptions["profileRequestRunner"];
@@ -1656,8 +1658,8 @@ export class BrowserService {
     readonly ownerId: UserId;
     readonly profileId: BrowserProfileId;
   }): Promise<PendingBrowserProfileDeletion | undefined> {
-    const hosted = this.hosted?.ofProfile(input.profileId);
-    if (hosted && (hosted === this.hosted?.main || !hosted.missing))
+    const current = this.hosted?.ofProfile(input.profileId);
+    if (current && (current === this.hosted?.main || !current.missing))
       throw new OpensteerError({
         code: "conflict",
         message: "This profile belongs to the Cloud Computer.",
@@ -1666,6 +1668,7 @@ export class BrowserService {
       `profile-admission:${input.profileId}`,
       () => this.#repository.deleteBrowserProfile(input),
     );
+    this.deletedProfiles.add(input.profileId);
     // The archive has already retired and published these tabs. Clear their Watch places
     // before waiting on the device to stop or erase anything.
     if (retiredTabIds?.length) {
@@ -1688,6 +1691,7 @@ export class BrowserService {
         : sessionIds.map((sessionId) => this.stop(input.ownerId, sessionId)),
     );
     for (const stop of stops) if (stop.status === "rejected") this.#onError(stop.reason);
+    const hosted = this.hosted?.ofProfile(input.profileId);
     if (hosted) {
       const { browserId } = hosted.catalog;
       for (const { hostedSessionId, close } of this.#deviceAttachments.values())

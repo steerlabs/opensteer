@@ -1555,7 +1555,61 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
     answer = list({ browserId: "first", main: false, erased: true });
     host = await start();
     expect(await shown()).toEqual(erased);
+    // The Account lists it again as there, with a new one. While the Home takes in the new one, the
+    // person deletes the first: the answer on its way does not bring it back.
+    const { store } = host;
+    const taking = Promise.withResolvers<void>();
+    const taken = Promise.withResolvers<void>();
+    const returnProfile = store.returnHostedBrowserProfile.bind(store);
+    const returning = vi
+      .spyOn(store, "returnHostedBrowserProfile")
+      .mockImplementationOnce(async (input) => {
+        taking.resolve();
+        await taken.promise;
+        return returnProfile(input);
+      });
+    answer = list({ browserId: "first", main: false }, { browserId: "fifth", main: false });
+    closes = "second";
+    await openMain();
+    await taking.promise;
     await host.browser.deleteProfile({ ownerId, profileId: first.profileId });
+    taken.resolve();
+    await expect.poll(async () => (await shown()).others).toEqual([["fifth", undefined]]);
+    returning.mockRestore();
+
+    // The other way round: the answer is taken in while the deletion is still ending.
+    const fifth = host.browser.hosted!.ofBrowser("fifth")!;
+    const kept = { id: "kept", title: "kept", url: "https://example.test/kept", openerId: null };
+    await fifth.catalog.hint({
+      browserId: "fifth",
+      tabs: [{ ...kept, documentId: "doc" }],
+      closed: [],
+      visits: [],
+    });
+    answer = list();
+    await openMain();
+    await expect.poll(() => fifth.missing).toBe("unlisted");
+    const deleted = Promise.withResolvers<void>();
+    const ending = Promise.withResolvers<void>();
+    const deleteProfile = store.deleteBrowserProfile.bind(store);
+    const deleting = vi
+      .spyOn(store, "deleteBrowserProfile")
+      .mockImplementationOnce(async (input) => {
+        const result = await deleteProfile(input);
+        deleted.resolve();
+        await ending.promise;
+        return result;
+      });
+    const { profileId } = fifth.catalog;
+    const deletion = host.browser.deleteProfile({ ownerId, profileId });
+    await deleted.promise;
+    answer = list({ browserId: "fifth", main: false });
+    await openMain();
+    await expect.poll(() => fifth.missing).toBeUndefined();
+    ending.resolve();
+    await deletion;
+    expect((await shown()).others).toBeUndefined();
+    deleting.mockRestore();
     const alone = {
       profiles: [second.profileId],
       main: "second",
