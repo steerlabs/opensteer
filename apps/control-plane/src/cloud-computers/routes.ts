@@ -304,7 +304,9 @@ export function registerCloudComputerRoutes(
       adopting.claimantKey,
       parsed.archive,
     );
-    return CloudComputerTransferClaimResponseSchema.parse({ claim });
+    const copy =
+      claim === null && parsed.copies ? await options.transfers.copyOffer(id, ["host"]) : null;
+    return CloudComputerTransferClaimResponseSchema.parse({ claim, ...(copy ? { copy } : {}) });
   });
 
   // An adopted Cloud Computer still waiting on its local Host reconciles the transfer state here.

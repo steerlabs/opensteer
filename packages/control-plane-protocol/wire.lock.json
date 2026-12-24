@@ -4722,6 +4722,10 @@
       "archive": {
         "type": "string",
         "const": "source"
+      },
+      "copies": {
+        "type": "boolean",
+        "const": true
       }
     },
     "additionalProperties": false
@@ -4858,6 +4862,73 @@
             "type": "null"
           }
         ]
+      },
+      "copy": {
+        "type": "object",
+        "properties": {
+          "transferId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "deploymentId": {
+            "type": "string",
+            "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "archiveId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "copies": {
+            "minItems": 1,
+            "maxItems": 2,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "enum": [
+                    "host",
+                    "agent-home"
+                  ]
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "dataKey": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9+/]{43}=$"
+                },
+                "downloadToken": {
+                  "type": "string",
+                  "pattern": "^otd_[A-Za-z0-9_-]{43}$"
+                }
+              },
+              "required": [
+                "name",
+                "url",
+                "dataKey",
+                "downloadToken"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "transferId",
+          "deploymentId",
+          "archiveId",
+          "copies"
+        ],
+        "additionalProperties": false
       }
     },
     "required": [
@@ -9758,6 +9829,60 @@
     "required": [
       "deploymentCredential",
       "epoch"
+    ],
+    "additionalProperties": false
+  },
+  "HostTransferCopyRequestSchema": {
+    "type": "object",
+    "properties": {
+      "archiveId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "dataKey": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9+/]{43}=$"
+      },
+      "downloadToken": {
+        "type": "string",
+        "pattern": "^otd_[A-Za-z0-9_-]{43}$"
+      },
+      "agentHome": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "archiveId",
+      "dataKey",
+      "downloadToken",
+      "agentHome"
+    ],
+    "additionalProperties": false
+  },
+  "HostTransferCopyResponseSchema": {
+    "type": "object",
+    "properties": {
+      "transferId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "state": {
+        "type": "string",
+        "enum": [
+          "preparing",
+          "ready",
+          "completed",
+          "cancelled"
+        ]
+      }
+    },
+    "required": [
+      "transferId",
+      "state"
     ],
     "additionalProperties": false
   },

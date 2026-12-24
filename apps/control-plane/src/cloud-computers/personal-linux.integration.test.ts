@@ -9,9 +9,22 @@ import {
   managedWorkspaceCheckPath,
   type CloudComputerDesired,
 } from "@opensteer/control-plane-protocol";
+import {
+  hostTransferArchivePath,
+  hostTransferCopyPath,
+  hostTransfersPath,
+  type TransferCopyName,
+} from "@opensteer/control-plane-protocol/main-computer";
+import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
+import { cloudComputerTransferClaimPath } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { cloudComputerHealthPath } from "@opensteer/protocol/problems";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
+import {
+  insertMacDeployment,
+  publishConnectRoute,
+  sourceArchive,
+} from "../main-computer/main-computer.test-support.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
 
 integration("a small Home and a personal Linux main computer", () => {
@@ -20,12 +33,14 @@ integration("a small Home and a personal Linux main computer", () => {
   const change = vi.fn<WorkspaceProvider["change"]>(async () => {});
   const views = vi.fn<WorkspaceProvider["views"]>(async () => new Map());
   const verifyPermit = vi.fn<NonNullable<WorkspaceProvider["verifyPermit"]>>(async () => true);
+  const arrive = vi.fn<NonNullable<WorkspaceProvider["arrivePersonalLinux"]>>(async () => true);
   const f = cloudComputerFixture({
     snapshotCapacity: 8,
     personalLinux: true,
     workspaces: {
       checkPersonalLinuxCapacity: capacity,
       setupPersonalLinux: setup,
+      arrivePersonalLinux: arrive,
       change,
       views,
       wake: async () => {},
@@ -36,6 +51,8 @@ integration("a small Home and a personal Linux main computer", () => {
     await f.cloud.checkOffer();
     expect(f.cloud.offer?.personalLinux).toBe(true);
     setup.mockClear();
+    arrive.mockClear();
+    arrive.mockImplementation(async () => true);
     change.mockClear();
   });
   it("sells only while a controller that would build it holds the lease", async () => {
@@ -238,6 +255,163 @@ integration("a small Home and a personal Linux main computer", () => {
       requestId,
       subject: account.id,
       personalLinux: true,
+    });
+  });
+
+  describe("while an Opensteer is still on its way", () => {
+    const stable = (id: string) => `https://connect-${id.slice(4)}.connect.test.invalid`;
+    /** A Mac with an Opensteer, and the computer its owner bought to move it to, waiting. */
+    async function moving() {
+      const buyer = await f.createAccount();
+      const mac = await insertMacDeployment(f.database, buyer.id);
+      const deploymentId = mac.host.deploymentId;
+      await publishConnectRoute(f.database, deploymentId, stable(deploymentId));
+      const order = f.purchase(buyer.id);
+      const checkout = await f.requestAs(buyer, "POST", accountCloudComputerCheckoutPath, {
+        requestId: order.requestId,
+        personalLinux: true,
+      });
+      expect(checkout.statusCode).toBe(200);
+      expect((await f.webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+      const { id } = await f.database
+        .selectFrom("cloudComputers")
+        .select("id")
+        .where("accountId", "=", buyer.id)
+        .executeTakeFirstOrThrow();
+      const computer = (await f.getDesired(id, "google"))!;
+      const seen = { phase: "provisioning", observedIdentity: null, ...machine(computer) } as const;
+      expect((await f.report(computer, seen)).json()).toEqual({ recorded: true });
+      const boot = CloudComputerSnapshotBootSchema.parse((await f.boot(computer)).json());
+      const { clientId, clientSecret } = boot.managedHome.oidc;
+      const home = "Basic " + Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+      const post = (url: string, authorization: string, payload: object) =>
+        f.http({ method: "POST", url, headers: { authorization }, payload });
+      const host = `Bearer ${mac.credential}`;
+      const begun = await post(hostTransfersPath, host, {
+        deploymentId,
+        hostInstanceId: mac.host.hostInstanceId,
+        epoch: 1,
+        target: { kind: "cloud-computer", computerId: id },
+        archive: "source",
+      });
+      expect(begun.statusCode, begun.body).toBe(200);
+      const { transferId } = begun.json() as { transferId: string };
+      const archive = sourceArchive();
+      const offer = {
+        archiveId: archive.manifest.archiveId,
+        dataKey: archive.dataKey,
+        downloadToken: archive.downloadToken,
+        agentHome: "/Users/me/Opensteer",
+      };
+      return {
+        id,
+        buyer,
+        deploymentId,
+        transferId,
+        archive,
+        offer,
+        copy: (body: object = offer) => post(hostTransferCopyPath(transferId), host, body),
+        attach: () => post(hostTransferArchivePath(transferId), host, archive),
+        ask: async (copies = true) =>
+          (
+            await post(cloudComputerTransferClaimPath(id), home, {
+              archive: "source",
+              ...(copies ? { copies: true } : {}),
+            })
+          ).json() as { claim: unknown; copy?: unknown },
+        cancel: () => f.transfers.cancelByOwner(buyer.id, transferId),
+      };
+    }
+
+    it("makes the Linux computer and hands each machine its copy, before anything is claimed", async () => {
+      const move = await moving();
+      expect(await move.ask()).toEqual({ claim: null });
+      expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toBeNull();
+      expect(arrive).not.toHaveBeenCalled();
+
+      expect((await move.copy()).statusCode).toBe(200);
+      expect(arrive).toHaveBeenCalledTimes(1);
+      const url = (name: string) =>
+        `${stable(move.deploymentId)}/maintenance/v1/transfers/${move.transferId}/copies/${name}`;
+      const common = {
+        transferId: move.transferId,
+        deploymentId: move.deploymentId,
+        archiveId: move.offer.archiveId,
+      };
+      const copy = (name: TransferCopyName) => ({
+        name,
+        url: url(name),
+        ...transferCopySecrets(move.offer, name),
+      });
+      expect(await move.ask()).toEqual({
+        claim: null,
+        copy: { ...common, copies: [copy("host")] },
+      });
+      expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toEqual({
+        ...common,
+        from: "/Users/me/Opensteer",
+        copies: [copy("agent-home")],
+      });
+      // What the Linux computer gets opens Agent home alone, never the archive or its database.
+      const linux = JSON.stringify(await f.transfers.copyOffer(move.id, ["agent-home"]));
+      expect(linux).not.toContain(move.offer.dataKey);
+      expect(linux).not.toContain(move.offer.downloadToken);
+      // One that does not bring copies is told nothing it could not read.
+      expect(await move.ask(false)).toEqual({ claim: null });
+      // Nobody else's computer hears of it.
+      const other = await moving();
+      expect(await f.transfers.copyOffer(other.id, ["agent-home"])).toBeNull();
+
+      // Said again it is the same offer; another key is refused, for the archive too.
+      expect((await move.copy()).statusCode).toBe(200);
+      const another = { ...move.offer, dataKey: Buffer.alloc(32, 5).toString("base64") };
+      expect((await move.copy(another)).statusCode).toBe(409);
+
+      expect((await move.attach()).statusCode).toBe(200);
+      expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toBeNull();
+      expect((await move.copy()).statusCode).toBe(409);
+      expect(await move.ask()).toMatchObject({ claim: { transferId: move.transferId } });
+    });
+
+    it("offers no copy when no Linux computer can bring it, so the archive carries everything", async () => {
+      const move = await moving();
+      arrive.mockImplementation(async () => false);
+      expect((await move.copy()).statusCode).toBe(404);
+      expect(await move.ask()).toEqual({ claim: null });
+      expect((await move.attach()).statusCode).toBe(200);
+      expect(await move.ask()).toMatchObject({ claim: { transferId: move.transferId } });
+    });
+
+    it("stops offering the copy once the move is given up", async () => {
+      const move = await moving();
+      expect((await move.copy()).statusCode).toBe(200);
+      await move.cancel();
+      expect(await move.ask()).toEqual({ claim: null });
+      expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toBeNull();
+    });
+
+    it("ends a move nobody finished, so its Linux computer does not run on for it", async () => {
+      const move = await moving();
+      expect((await move.copy()).statusCode).toBe(200);
+      const state = async () =>
+        (
+          await f.database
+            .selectFrom("deploymentTransfers")
+            .select("state")
+            .where("id", "=", move.transferId)
+            .executeTakeFirstOrThrow()
+        ).state;
+      const later = async (days: number) => {
+        f.now = new Date(f.now.getTime() + days * 24 * 60 * 60_000);
+        await f.transfers.sweep();
+      };
+      await later(6);
+      expect(await f.transfers.copyOffer(move.id, ["agent-home"])).not.toBeNull();
+      expect(await state()).toBe("preparing");
+      await later(2);
+      expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toBeNull();
+      expect(await state()).toBe("cancelled");
+      expect((await move.copy()).statusCode).toBe(409);
     });
   });
 });
