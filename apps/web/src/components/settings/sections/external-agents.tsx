@@ -33,6 +33,7 @@ import { AgentConsent } from "../../mcp-authorization.js";
 import { useShowsAsks } from "../../asks-in-view.js";
 import { Icon } from "../../icon.js";
 import { useWebRemoteAccess } from "../../../account/remote-access-port.js";
+import { customInterface } from "../../../standard-interface.js";
 import {
   SectionHeader,
   SettingsError,
@@ -69,9 +70,7 @@ export function ExternalAgentsSection({
 function WaitingSignInRoute({ client }: { readonly client: HostClient }) {
   const { requestId } = useParams();
   const { desktopBridge } = useShell();
-  const custom =
-    !!document.documentElement.dataset.customInterface ||
-    window.location.hostname.startsWith("home-ui-");
+  const custom = customInterface();
   useEffect(() => {
     if (!custom) return;
     if (desktopBridge) void desktopBridge.openStandardUi?.(window.location.pathname);

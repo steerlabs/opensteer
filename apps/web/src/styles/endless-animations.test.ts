@@ -1,7 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import webConfig from "../../vite.config.js";
+import { describe, expect, it } from "vitest";
 
 const source = path.resolve(import.meta.dirname, "..");
 const sheets = readdirSync(source, { recursive: true, encoding: "utf8" })
@@ -61,27 +60,5 @@ describe("animations that never end", () => {
             .map((property) => `${name} animates ${property}`),
         ),
     ).toEqual([]);
-  });
-});
-
-describe("a person's own build", () => {
-  afterEach(() => vi.unstubAllEnvs());
-
-  const drawn = async () => {
-    const { plugins } = await webConfig({ command: "build", mode: "production" });
-    const html = '<!doctype html><html lang="en"></html>';
-    return (plugins as { transformIndexHtml?: (html: string) => string }[]).reduce(
-      (page, plugin) => plugin.transformIndexHtml?.(page) ?? page,
-      html,
-    );
-  };
-
-  it("trusts no ground, for its backgrounds may have changed", async () => {
-    expect(await drawn()).not.toContain("data-interface");
-    vi.stubEnv("OPENSTEER_INTERFACE_BASE", "0".repeat(40));
-    expect(await drawn()).toContain('data-interface="custom"');
-    expect(sheets.join("\n")).toMatch(
-      /html\[data-interface="custom"\]\s*\{\s*--solid-holds:\s*initial;/u,
-    );
   });
 });

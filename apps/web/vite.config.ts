@@ -58,8 +58,10 @@ export default defineConfig(({ mode }) => {
       "import.meta.env.OPENSTEER_RUNNER_SOURCE_REVISION": JSON.stringify(
         process.env.OPENSTEER_RUNNER_SOURCE_REVISION ?? process.env.OPENSTEER_SOURCE_REVISION ?? "",
       ),
+      // The release this is. A build that names what it is based on is a person's own, whatever
+      // else its environment says.
       "import.meta.env.OPENSTEER_SOURCE_REVISION": JSON.stringify(
-        process.env.OPENSTEER_SOURCE_REVISION ?? "",
+        process.env.OPENSTEER_INTERFACE_BASE ? "" : (process.env.OPENSTEER_SOURCE_REVISION ?? ""),
       ),
     },
     plugins: [
@@ -75,12 +77,6 @@ export default defineConfig(({ mode }) => {
           });
         },
         name: "opensteer-interface-stamp",
-        // A person's own build may have changed any background, so its stylesheet trusts none
-        // (`--solid-holds` in tokens.css).
-        transformIndexHtml: (html) =>
-          process.env.OPENSTEER_INTERFACE_BASE
-            ? html.replace("<html ", '<html data-interface="custom" ')
-            : html,
       },
       {
         configurePreviewServer(server) {

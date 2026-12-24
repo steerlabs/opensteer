@@ -186,10 +186,9 @@
      the composer) are drawn by covering with that colour, which the compositor
      moves alone. Anywhere else they are drawn with masks, which suit any
      ground and have the GPU blend the whole window for every frame.
-     A person's own build may have changed a background and not its promise, so
-     there no promise holds until its author has checked them and removes the
-     rule for `data-interface` below. */
-  --solid-holds: yes;
+     Promises hold only in Opensteer's own release (`data-standard-interface`,
+     below). Any other build may have changed a background and not its promise:
+     its author checks them, then sets `--solid-holds: yes` here. */
 
   /* The gutter a sheet keeps on every side: every gap between surfaces. */
   --sheet-gutter: var(--space-6);
@@ -370,8 +369,8 @@
   --bubble-group-gap: 10px;
 }
 
-html[data-interface="custom"] {
-  --solid-holds: initial;
+html[data-standard-interface] {
+  --solid-holds: yes;
 }
 
 /* Glass only when the person has not asked for less transparency. Browsers
