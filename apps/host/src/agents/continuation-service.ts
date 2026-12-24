@@ -204,7 +204,13 @@ export class ContinuationService {
             publishing = true;
             break;
           }
-          outcomes.push({ request, text: outcome.text, files: answerAttachments(outcome.request) });
+          outcomes.push({
+            request,
+            text: [shownWithAnsweredQuestion(outcome.request), outcome.text]
+              .filter((part) => part !== null)
+              .join("\n\n"),
+            files: answerAttachments(outcome.request),
+          });
         } catch (error) {
           this.#onError(error);
           outcomes.push({
@@ -552,6 +558,22 @@ export function personQuestionContinuation(request: Request): string {
       ? "Their attached files come with this message. Continue with what they said and sent."
       : "Continue with what they said.",
   ].join("\n");
+}
+
+/**
+ * What the agent showed the person with a question they answered, such as the draft they approved.
+ * An answer that comes later can find a task that started fresh or was compacted since it asked,
+ * where "Send it" alone no longer says what. A call that still waits has it and is not told again.
+ */
+function shownWithAnsweredQuestion(request: Request): string | null {
+  if (
+    request.kind !== "person.question" ||
+    request.status !== "fulfilled" ||
+    request.presentation.kind !== "form" ||
+    !request.presentation.detail?.trim()
+  )
+    return null;
+  return `What you showed the person with your question ${JSON.stringify(request.presentation.title)}, word for word:\n---\n${request.presentation.detail}\n---`;
 }
 
 /**
