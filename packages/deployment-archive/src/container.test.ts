@@ -94,6 +94,7 @@ async function stagingUnder(
         "host/apps",
         "host/media-blobs",
         "host/output-images",
+        "host/ui-builds",
         "agent-home",
       ] as const
     ).map((name) => [name, join(directory, name.replace("/", "-"))]),

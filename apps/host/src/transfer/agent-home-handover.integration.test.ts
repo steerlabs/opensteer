@@ -535,6 +535,7 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
                 "host/apps",
                 "host/media-blobs",
                 "host/output-images",
+                "host/ui-builds",
                 "agent-home",
               ] as const
             ).map((tree) => [tree, join(out, tree.replace("/", "-"))]),
