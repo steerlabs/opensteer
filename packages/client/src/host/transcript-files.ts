@@ -15,7 +15,7 @@ import {
 import type { ReferenceReadPorts } from "../references/contracts.js";
 import type { AssetUrlStore } from "./asset-urls.js";
 import type { HostSnapshot } from "./client.js";
-import { environmentWakesForTask } from "./thread-placement.js";
+import { environmentWakesForTask, wakingWords } from "./thread-placement.js";
 import {
   classifyClientFailure,
   clientEndpointUnavailable,
@@ -62,14 +62,14 @@ export interface TranscriptFileImages {
   readonly deploymentId: () => string | null;
 }
 
-/** The name of a task's computer while it sleeps or wakes: opening a file there starts it. */
+/** What to say of a task's computer while it sleeps or wakes: opening a file there starts it. */
 export function sleepingFileComputer(
   { environments, threads }: Pick<HostSnapshot, "environments" | "threads">,
   threadId: string | null,
 ): string | null {
   const thread = threads.find(({ id }) => id === threadId);
   const environment = environments.find(({ id }) => id === thread?.environmentId);
-  return environment && environmentWakesForTask(environment) ? environment.name : null;
+  return environment && environmentWakesForTask(environment) ? wakingWords(environment) : null;
 }
 
 export class TranscriptFileController {

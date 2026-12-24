@@ -614,6 +614,7 @@ it.each([true, false])(
       const connected = vi.fn(() => false);
       const stopped = vi.fn((): Date | null => null);
       const asleep = vi.fn(() => false);
+      const startsAnew = vi.fn(() => false);
       const computerFetch = vi.fn<typeof globalThis.fetch>(account);
       const computer = managedWorkspaceComputer({
         ...config.managedHome!,
@@ -627,6 +628,7 @@ it.each([true, false])(
         fetch: computerFetch,
         reread: vi.fn(),
         refused: vi.fn(),
+        startsAnew: vi.fn(),
         runners: {
           agentsStoppedSince: stopped,
           isRunnerConnected: connected,
@@ -649,6 +651,7 @@ it.each([true, false])(
             identityForEnvironment: () => undefined,
             isRunnerConnected: connected,
             offeredAgents: () => (asleep() ? { harnessDrivers: engines } : undefined),
+            startsAnew,
             takesWork: asleep,
           },
         } as never,
@@ -684,6 +687,9 @@ it.each([true, false])(
           harnessDrivers: [{ driverKind: "native", accessModes: ["approval-required"] }],
         },
       ]);
+      expect((await detail(environmentId))[0]).not.toHaveProperty("startsAnew");
+      startsAnew.mockReturnValueOnce(true);
+      expect(await detail(environmentId)).toMatchObject([{ startsAnew: true }]);
       asleep.mockReturnValue(false);
       if (!primary) expect(await detail(config.personal!.environmentId)).toEqual([]);
       expect(await computer.identify(db, createId("user"))).toBeUndefined();

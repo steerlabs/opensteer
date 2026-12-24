@@ -204,7 +204,7 @@ it("asks again while the file's computer wakes, and only then", async () => {
   });
   expect(openFile).toHaveBeenCalledTimes(1);
 });
-it("names the computer of a task only while it sleeps", () => {
+it("says that the computer of a task wakes only while it sleeps", () => {
   const environment = (overrides: object) =>
     ({ id: "linux", name: "Ubuntu", connected: false, ...overrides }) as never;
   const named = (overrides: object, threadId: string | null = "one") =>
@@ -216,7 +216,10 @@ it("names the computer of a task only while it sleeps", () => {
       threadId,
     );
   const can = { executeTasks: true, wakeWorkspace: true };
-  expect(named({ can })).toBe("Ubuntu");
+  expect(named({ can })).toBe("Waking Ubuntu.");
+  expect(named({ can, startsAnew: true })).toBe(
+    "There was no room to wake Ubuntu, so it starts anew. Your files are there, programs that were open are not.",
+  );
   expect(named({ can, connected: true })).toBeNull();
   expect(named({ can: { executeTasks: true } })).toBeNull();
   expect(named({ can }, "another")).toBeNull();

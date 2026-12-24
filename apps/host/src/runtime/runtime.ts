@@ -4711,6 +4711,9 @@ export async function createHostRuntime(
                   .setDeviceAsleep(runnerId, null, generation)
                   .then(() => runnerChanged(), reportMutationFailure);
             },
+            startsAnew: () => {
+              if (runners.wakeStartsAnew()) runnerChanged();
+            },
           })
         : undefined;
     watchService = new WatchService({

@@ -156,6 +156,8 @@ export interface EnvironmentSummary {
   runnerId: string | null;
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
+  /** Asleep, and there was no room to wake it: it comes back without what was open. */
+  startsAnew?: true | undefined;
 
   can: {
     readonly executeTasks: boolean;

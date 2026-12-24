@@ -610,6 +610,8 @@ export const LinuxWorkspaceSchema = z.object({
     .optional(),
 });
 export type LinuxWorkspace = z.infer<typeof LinuxWorkspaceSchema>;
+/** On the Account's answer to a wake, as `startsAnew` in its view of the computer. */
+export const workspaceStartsAnewHeader = "x-opensteer-starts-anew";
 
 const cloudComputerViewFields = {
   canResubscribe: z.literal(true).optional(),
