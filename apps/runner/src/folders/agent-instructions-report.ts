@@ -1,8 +1,12 @@
 import { statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from "node:fs";
-import { lstat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { lstat, readlink } from "node:fs/promises";
+import { basename, isAbsolute, join, relative } from "node:path";
 import type { RunnerAgentInstructionsReport } from "@opensteer/protocol";
-import { agentInstructionsErrorMessage, readAgentHomeInstructions } from "./agent-home.js";
+import {
+  agentInstructionsErrorMessage,
+  isOutsideRoot,
+  readAgentHomeInstructions,
+} from "./agent-home.js";
 
 type Result = RunnerAgentInstructionsReport["result"];
 
@@ -15,6 +19,42 @@ function dirIdentity(dirPath: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The same entry of a folder, however its name is written. */
+const nameKey = (name: string) => name.normalize("NFC").toLowerCase();
+
+const maxLinks = 40;
+
+/**
+ * Every folder a linked AGENTS.md is looked up in, missing ones included, with the names looked up
+ * there: no other change can lead the link elsewhere. Null once it leaves Agent home, whose parents
+ * can be as large as the disk to watch.
+ */
+async function linkedNames(home: string): Promise<ReadonlyMap<string, Set<string>> | null> {
+  const names = new Map<string, Set<string>>();
+  let folder = home;
+  let rest = ["AGENTS.md"];
+  for (let links = 0; rest.length > 0;) {
+    const name = rest.shift()!;
+    const path = join(folder, name);
+    if (isOutsideRoot(relative(home, path))) return null;
+    if (name === "" || name === "." || name === "..") {
+      folder = path;
+      continue;
+    }
+    names.set(folder, (names.get(folder) ?? new Set()).add(nameKey(name)));
+    const target = await readlink(path).catch(() => null);
+    if (target === null) {
+      folder = path;
+      continue;
+    }
+    if ((links += 1) > maxLinks) return null;
+    if (isAbsolute(target)) folder = home;
+    const from = isAbsolute(target) ? relative(home, target) : target;
+    rest = [...from.split(process.platform === "win32" ? /[\\/]/u : "/"), ...rest];
+  }
+  return names;
 }
 
 /** Reports the initial read and watches Agent home until the Host connection ends. */
@@ -30,6 +70,11 @@ export function watchAgentHomeInstructions(
   let watchedHomeKey: string | undefined;
   let pollingSymlink = false;
   let polledPresent: boolean | undefined;
+  let linkNames: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+  const linkWatchers = new Map<
+    string,
+    { readonly identity: string; readonly watcher: FSWatcher }
+  >();
   let reports = Promise.resolve();
 
   const path = join(agentHomePath, "AGENTS.md");
@@ -47,9 +92,41 @@ export function watchAgentHomeInstructions(
     schedule();
   };
 
-  const syncSymlinkPoll = (isSymlink: boolean, isPresent: boolean) => {
+  /** Watches the folders a link leads through. False when one of them cannot be watched. */
+  const watchLink = (names: ReadonlyMap<string, ReadonlySet<string>>): boolean => {
+    linkNames = names;
+    for (const [folder, { identity, watcher }] of linkWatchers) {
+      if (names.has(folder) && dirIdentity(folder) === identity) continue;
+      watcher.close();
+      linkWatchers.delete(folder);
+    }
+    for (const folder of names.keys()) {
+      // Agent home has its own watch, and a missing folder is seen to appear in the one before it.
+      if (folder === agentHomePath || linkWatchers.has(folder)) continue;
+      const identity = dirIdentity(folder);
+      if (identity === null) continue;
+      try {
+        const watcher = watch(folder, { persistent: false }, (_event, name) => {
+          if (name === null || linkNames.get(folder)?.has(nameKey(name))) schedule();
+        });
+        watcher.on("error", () => {
+          watcher.close();
+          if (linkWatchers.get(folder)?.watcher === watcher) linkWatchers.delete(folder);
+          schedule();
+        });
+        linkWatchers.set(folder, { identity, watcher });
+        // Reads once more what may have changed before the watch took hold.
+        schedule();
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const syncSymlinkPoll = (needed: boolean, isPresent: boolean) => {
     if (signal.aborted) return;
-    if (!isSymlink) {
+    if (!needed) {
       if (!pollingSymlink) return;
       pollingSymlink = false;
       polledPresent = undefined;
@@ -98,7 +175,11 @@ export function watchAgentHomeInstructions(
     if (identity !== null) {
       try {
         const watcher = watch(agentHomePath, { persistent: false }, (event, name) => {
-          if (name === null || name === "AGENTS.md") {
+          if (
+            name === null ||
+            name === "AGENTS.md" ||
+            linkNames.get(agentHomePath)?.has(nameKey(name))
+          ) {
             dropHomeWatcherIfReplaced();
             schedule();
             return;
@@ -133,7 +214,10 @@ export function watchAgentHomeInstructions(
       if (signal.aborted) return;
       if (dropHomeWatcherIfReplaced() || !homeWatcher) attachHomeWatcher();
       const entry = await lstat(path).catch(() => null);
+      const isSymlink = entry?.isSymbolicLink() === true;
+      const names = isSymlink ? await linkedNames(agentHomePath) : null;
       if (signal.aborted) return;
+      const watched = watchLink(names ?? new Map()) && names !== null;
       const result = await readAgentHomeInstructions(agentHomePath).then(
         (read): Result => (read ? { status: "present", text: read.text } : { status: "missing" }),
         (error: unknown): Result => ({
@@ -142,7 +226,7 @@ export function watchAgentHomeInstructions(
         }),
       );
       if (signal.aborted) return;
-      syncSymlinkPoll(entry?.isSymbolicLink() === true, result.status === "present");
+      syncSymlinkPoll(isSymlink && !watched, result.status === "present");
       await report(result).catch(() => undefined);
     });
     return reports;
@@ -162,6 +246,8 @@ export function watchAgentHomeInstructions(
       homeWatcher?.close();
       homeWatcher = undefined;
       watchedHomeKey = undefined;
+      for (const { watcher } of linkWatchers.values()) watcher.close();
+      linkWatchers.clear();
       if (pollingSymlink) {
         pollingSymlink = false;
         polledPresent = undefined;
