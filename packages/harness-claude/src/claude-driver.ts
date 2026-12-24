@@ -35,8 +35,9 @@ import {
   type ClaudeRenewal,
   type ClaudeStartHold,
 } from "./worker-sign-in.js";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isRecord } from "@opensteer/shared/isRecord";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import {
   engineDiagnosticSecrets,
@@ -67,7 +68,7 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
@@ -3560,6 +3561,13 @@ class ClaudeHarnessSession implements HarnessSession {
           this.#endAlreadyShown(active);
         await this.#settled!.promise;
       } else {
+        if (profile && this.#context.providerState.kind === "isolated")
+          await pointToPersonInstructions(profile, environment.HOME ?? homedir()).catch(
+            (error: unknown) =>
+              this.#log?.("warn", "claude.person_instructions_missing", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+          );
         if (profile && this.#hasProviderTranscript)
           active.usageBaseline = await readClaudeRunningCount(
             profile,
@@ -6801,6 +6809,24 @@ export async function claudeWorkerLaunch(
     // read on resume. Global settings and process registries stay private.
     links: ["projects", "file-history", "tasks", "plans"],
   };
+}
+
+/**
+ * An account with a folder of its own still follows the person's instructions. Claude Code found
+ * them in `~/.claude` above the work folder until 2.1.347, which stopped that for such an account;
+ * its folder now points there. Either version loads each file once, and files the account's folder
+ * already has are left alone.
+ */
+async function pointToPersonInstructions(claudeConfigDir: string, home: string): Promise<void> {
+  const unlessPresent = (error: unknown) => {
+    if (nodeErrorCode(error) !== "EEXIST") throw error;
+  };
+  await writeFile(join(claudeConfigDir, "CLAUDE.md"), "@~/.claude/CLAUDE.md\n", {
+    flag: "wx",
+  }).catch(unlessPresent);
+  const rules = join(home, ".claude", "rules");
+  if (await stat(rules).catch(() => undefined))
+    await symlink(rules, join(claudeConfigDir, "rules"), "junction").catch(unlessPresent);
 }
 
 async function claudeProviderEnvironment(

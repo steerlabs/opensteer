@@ -316,6 +316,7 @@ async function openHarness(
     readonly dependencies?: Partial<ClaudeHarnessDependencies>;
     readonly environment?: Readonly<Record<string, string>>;
     readonly protocolLogDirectory?: string;
+    readonly providerStateKind?: "ambient" | "isolated";
     readonly resumeReference?: string;
     readonly claudeConfigDir?: string;
   } = {},
@@ -1001,6 +1002,49 @@ describe("Claude harness T3 parity overhaul", () => {
       await observer.done;
       await adapter.close();
     });
+  });
+
+  describe("The person's own instructions", () => {
+    it.each(["isolated", "ambient"] as const)(
+      "reach an account with a folder of its own, and leave its files alone (%s)",
+      async (providerStateKind) => {
+        const home = await makeTempDir("claude-person-");
+        const claudeConfigDir = await makeTempDir("claude-account-");
+        await mkdir(join(home, ".claude", "rules"), { recursive: true });
+        await writeFile(join(home, ".claude", "rules", "dog.md"), "The dog is called Biscuit.");
+        const sdk: ClaudeAgentSdk = {
+          query: ({ options }) => {
+            const id = providerSessionIdOf(options);
+            return scriptedHandle([initFrame(id), successFrame(id, "Hello.")]);
+          },
+        };
+        const turn = async () => {
+          const { adapter, session } = await openHarness(sdk, {
+            claudeConfigDir,
+            environment: { HOME: home },
+            providerStateKind,
+          });
+          const observer = observe(session.events);
+          await runTurn(session, "Hello");
+          await session.stop();
+          await observer.done;
+          await adapter.close();
+        };
+        const own = () => readFile(join(claudeConfigDir, "CLAUDE.md"), "utf8").catch(() => null);
+        const rule = () =>
+          readFile(join(claudeConfigDir, "rules", "dog.md"), "utf8").catch(() => null);
+
+        await turn();
+        // The person's normal account reads `~/.claude` itself.
+        const separate = providerStateKind === "isolated";
+        expect(await own()).toBe(separate ? "@~/.claude/CLAUDE.md\n" : null);
+        expect(await rule()).toBe(separate ? "The dog is called Biscuit." : null);
+
+        await writeFile(join(claudeConfigDir, "CLAUDE.md"), "Written by the person.");
+        await turn();
+        expect(await own()).toBe("Written by the person.");
+      },
+    );
   });
 
   describe("5. Session ID adoption, benign post-terminal warm reuse, empty task-notification filter", () => {
