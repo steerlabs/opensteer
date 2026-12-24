@@ -3582,29 +3582,6 @@
       }
     },
     {
-      "type": "browser.session.dismiss",
-      "family": "browser",
-      "governs": "an unconfirmed closed browser ← `sessionId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "the person's dismissal of an unconfirmed-close warning; an agent must not clear it",
-      "effect": {
-        "where": "database",
-        "why": "server.ts:2615: dismisses the unconfirmed-close flag in one database transaction",
-        "ongoing": false
-      }
-    },
-    {
       "type": "browser.profile.create",
       "family": "browser",
       "governs": "a new profile ← `input.name`",
@@ -3898,52 +3875,6 @@
       "effect": {
         "where": "outside",
         "why": "browser-source-registration.ts:149: a sign-in in the person's browser",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "browser.pool.restart",
-      "family": "browser",
-      "governs": "a Cloud Computer's pooled browser ← `runnerId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "destroy",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2638: the pooled browser",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "browser.pool.notice.seen",
-      "family": "browser",
-      "governs": "a notice shown to the person",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2631: not shown to be one transaction",
         "ongoing": false
       }
     },

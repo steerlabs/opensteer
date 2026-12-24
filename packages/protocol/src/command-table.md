@@ -193,13 +193,12 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `channel.chat.create` | a new chat connection (an AgentConnection) on a chat account ← `accountId`, `conversation` (null = its direct messages), `senders` (fixed for life), `accessMode`, `grant` | widen-other | ask | ask | nf | nf | branch `host-api.ts:1026-1044`, `channel-handlers.ts:66-77`; "anyone" senders only for a named channel, holding tasks and plugins only; X13: a chat account and its chats are other connections, so not found for every connected agent |
 | `channel.me.link` | the person's own identity on a chat account ← `accountId`; returns a code the person sends from that account | identity | ask | ask | nf | nf | branch `host-api.ts:1046-1054`, `channel-handlers.ts:80-83`; the code is never returned to an agent; X13: a chat account and its chats are other connections, so not found for every connected agent |
 
-## Browser (18)
+## Browser (15)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `browser.session.start` | a page in a profile ← `input.profileId` | widen-self | now | now | now | now | owner-only `browser.start` (`server.ts:2504`); `tab_open` is the actor path; X11: the session goes on for the task it was started for, so a connection asks unless that lineage is its own |
 | `browser.session.close` | a browser session ← `sessionId` | narrow | now | now | now | now |  |
-| `browser.session.dismiss` | an unconfirmed closed browser ← `sessionId` | person-view | nf | nf | nf | nf | the person's dismissal of an unconfirmed-close warning; an agent must not clear it |
 | `browser.profile.create` | a new profile ← `input.name` | widen-self | now | ask | now | ask | its handler admits the agent where the profile is written (`browser-session-store.ts` createBrowserProfile) |
 | `browser.profile.rename` | a profile ← `profileId` | preference | now | ask | now | now | `admin-svc:613`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `browser.profile.delete` | a profile and its sign-ins ← `profileId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
@@ -212,8 +211,6 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.session.sign-in` | copy a site's Chrome sign-in into a session ← `sessionId`,`sourceId`,`url` | approve | ask | ask | ask | ask | today's `chrome_cookies_request` |
 | `browser.sign-in.respond` | a sign-in Request ← `requestId`; allow approve / decline narrow | approve / narrow | ask | ask | ask | ask | allow face points at the same Request |
 | `browser.password-sign-in.respond` | decline a saved-password sign-in ← `requestId` | approve / narrow | ask | ask | ask | ask | needs `context.session` (`bsr:150-154`); review G2: approve and approve-card release a saved login or a card (`apps/host/src/browser/password-sign-in-service.ts:815-927`); the allow face points at the same Request |
-| `browser.pool.restart` | a Cloud Computer's pooled browser ← `runnerId` | destroy | now | ask | now | nf |  |
-| `browser.pool.notice.seen` | a notice shown to the person | person-view | nf | nf | nf | nf |  |
 | `browser.exit.set` | Cloud Browser exit | identity | ask | ask | ask | nf | The person approves the exit change |
 
 ## Tabs and apps (10)

@@ -163,7 +163,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "channel.me.link": "Link your own chat identity",
   "browser.session.start": "Open a browser",
   "browser.session.close": "Close a browser",
-  "browser.session.dismiss": "Dismiss an unconfirmed closed browser",
   "browser.profile.create": "Create a browser profile",
   "browser.profile.rename": "Rename a browser profile",
   "browser.profile.delete": "Delete a browser profile",
@@ -179,8 +178,6 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "device.exit.enable": "Add a computer for Cloud Browser traffic",
   "device.exit.disable": "Stop carrying Cloud Browser traffic",
   "browser.exit.set": "Change the Cloud Browser exit for all tabs and agents",
-  "browser.pool.restart": "Restart a Cloud Computer's browser",
-  "browser.pool.notice.seen": "Dismiss a browser notice",
   "tab.open": "Open a tab",
   "tab.close": "Close tabs",
   "tab.reopen": "Reopen a closed tab",
@@ -225,7 +222,6 @@ const familyEditors: { readonly [F in CommandFamily]: CommandEditor } = {
 };
 /** Commands no existing screen performs: the person confirms them on a plain card. */
 const noEditor = new Set<CommandType>([
-  "browser.pool.restart",
   "connection.remove",
   "session.revoke",
   "plugins.webhook.removal.confirm",

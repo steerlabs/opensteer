@@ -102,12 +102,7 @@ it("keeps unsupported commands out of discovery and refuses them before parsing"
           },
         });
       }
-      for (const type of [
-        "device.exit.enable",
-        "device.exit.disable",
-        "browser.exit.set",
-        "browser.pool.restart",
-      ]) {
+      for (const type of ["device.exit.enable", "device.exit.disable", "browser.exit.set"]) {
         const lookup = await call(client, "opensteer_commands", { type });
         expect(lookup.structuredContent).toMatchObject({
           error: { code: "access_denied", message: "This Home doesn't offer that command." },

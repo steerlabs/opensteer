@@ -1568,14 +1568,6 @@ export const commandTable: CommandTable = {
     governsKinds: ["browser-session"],
     governs: (c) => resource("browser-session", c.sessionId),
   },
-  "browser.session.dismiss": {
-    family: "browser",
-    scope: "task",
-    faces: [personView],
-    governsKinds: ["browser-session"],
-    governs: (c) => resource("browser-session", c.sessionId),
-    effect: "database",
-  },
   "browser.profile.create": {
     family: "browser",
     scope: "new",
@@ -1698,21 +1690,6 @@ export const commandTable: CommandTable = {
         ? resource("device", c.setting.deviceId)
         : resource("home", "browser"),
   },
-  "browser.pool.restart": {
-    family: "browser",
-    scope: "home",
-    faces: one("destroy"),
-    governsKinds: ["device"],
-    governs: (c) => resource("device", c.runnerId),
-  },
-  "browser.pool.notice.seen": {
-    family: "browser",
-    scope: "home",
-    faces: [personView],
-    governsKinds: ["home"],
-    governs: home("notices"),
-  },
-
   // Tabs and apps
   "tab.open": {
     family: "tabs-apps",

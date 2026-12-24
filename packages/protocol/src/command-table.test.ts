@@ -91,12 +91,21 @@ describe("the command table", () => {
     expect(unionMembers().has("plugins.server.place")).toBe(false);
     expect(unionMembers().has("plugins.server.install")).toBe(true);
   });
+  it("leaves the retired pool and its notices out of the Home API", () => {
+    const commands = unionMembers();
+    for (const type of [
+      "browser.pool.restart",
+      "browser.pool.notice.seen",
+      "browser.session.dismiss",
+    ])
+      expect(commands.has(type), type).toBe(false);
+  });
   it("has exactly one row for every command type the Home accepts", () => {
     // A type added to the union without a row fails here (and fails to compile in the table).
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(182);
+    expect(types).toHaveLength(179);
   });
 
   it("says what the data file says, row by row and face by face", () => {
@@ -907,7 +916,7 @@ describe("the command table", () => {
       if (editor !== null) expect(editor.screen.length, type).toBeGreaterThan(0);
     }
     expect(commandEditor("connection.update")).toEqual({ screen: "connected-agent" });
-    expect(commandEditor("browser.pool.restart")).toBeNull();
+    expect(commandEditor("connection.remove")).toBeNull();
   });
 
   it("decides the face from the input where the input can tell", () => {
