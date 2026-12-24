@@ -48,22 +48,20 @@ function mountHook(initialHost: object, initialEnabled = true) {
   function Probe({
     host,
     enabled,
-    active,
   }: {
     readonly host: object;
     readonly enabled: boolean;
-    readonly active: boolean;
   }): ReactNode {
-    latest = useMobileMediaEndpoint(host, enabled, active);
+    latest = useMobileMediaEndpoint(host, enabled);
     return null;
   }
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  const render = async (host: object, enabled = true, active = true) => {
+  const render = async (host: object, enabled = true) => {
     await act(async () => {
-      root.render(<Probe active={active} enabled={enabled} host={host} />);
+      root.render(<Probe enabled={enabled} host={host} />);
     });
   };
   return {
@@ -77,60 +75,6 @@ function mountHook(initialHost: object, initialEnabled = true) {
 }
 
 describe("useMobileMediaEndpoint", () => {
-  it("holds the picture without refreshing while inactive or backgrounded", async () => {
-    vi.useFakeTimers();
-    const host = {};
-    const current = vi.fn(async () => "Bearer held");
-    registerMobileMediaHost(host, {
-      origin: "https://held.example",
-      authorization: { cached: () => null, current },
-    });
-    const harness = mountHook(host);
-    await harness.mount();
-    const endpoint = harness.current().endpoint;
-    expect(endpoint).not.toBeNull();
-    await harness.render(host, true, false);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(600_000);
-    });
-    expect(harness.current().endpoint).toBe(endpoint);
-    expect(current).toHaveBeenCalledTimes(1);
-    await harness.render(host);
-    expect(current).toHaveBeenCalledTimes(2);
-    await act(async () => setForeground(false));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(600_000);
-    });
-    expect(current).toHaveBeenCalledTimes(2);
-    await act(async () => setForeground(true));
-    expect(current).toHaveBeenCalledTimes(3);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(240_000);
-    });
-    expect(current).toHaveBeenCalledTimes(4);
-  });
-
-  it("resumes with the Host's rotated credential before the refresh resolves", async () => {
-    const host = {};
-    let cached = "Bearer first";
-    const pending = Promise.withResolvers<string>();
-    const current = vi.fn(async () => pending.promise).mockResolvedValueOnce(cached);
-    registerMobileMediaHost(host, {
-      origin: "https://held.example",
-      authorization: { cached: () => cached, current },
-    });
-    const harness = mountHook(host);
-    await harness.mount();
-    await harness.render(host, true, false);
-    cached = "Bearer rotated";
-    await harness.render(host);
-    expect(harness.current().endpoint?.authHeader).toBe(cached);
-    await act(async () => {
-      pending.resolve("Bearer fresh");
-    });
-    expect(harness.current().endpoint?.authHeader).toBe("Bearer fresh");
-  });
-
   it("never leaks Host A's endpoint or lets A's in-flight fetch swallow or clobber Host B", async () => {
     const hostA = {};
     const hostB = {};

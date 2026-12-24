@@ -33,7 +33,6 @@ export function MobileMediaSurface({
   const { endpoint, error, retrying, refreshAuth } = useMobileMediaEndpoint(
     hostClient,
     mock === null,
-    props.active,
   );
   const onMediaState = useCallback(
     ({ nativeEvent }: { nativeEvent: NativeMediaStatePayload }) => {
