@@ -45,6 +45,7 @@ import { randomUUID } from "node:crypto";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
 import {
+  pccRunTakesFolder,
   sharedComputerEnvironment,
   sharedComputerNotice,
 } from "../workers/shared-computer-notice.js";
@@ -5612,7 +5613,10 @@ export class RunnerRuntime {
           // Codex reads only in this mode, and elsewhere each command waits for the person.
           this.#workers &&
             context.accessMode !== "approval-required" &&
-            sharedComputerNotice(!worker && this.#workers.enabled()),
+            sharedComputerNotice(
+              !worker && this.#workers.enabled(),
+              !worker && pccRunTakesFolder(),
+            ),
           pluginNotice,
         ]
           .filter(Boolean)
