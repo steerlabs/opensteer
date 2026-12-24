@@ -151,6 +151,8 @@ export const RunnerCapabilitySchema = z.enum([
   // Takes over Agent home from the Host after a move (a welcome's `agentHomeHandover`) and gives
   // the Host a copy of it (`host.home-files.pack`): a main Runner on its own machine.
   "agent-home-transfer-v1",
+  // Takes part in a move's copies, which travel while everybody works (`host.home-files.copy`).
+  "agent-home-copy-v1",
   "interface-update-v1",
   "task-files-v1",
   "file-search-v1",

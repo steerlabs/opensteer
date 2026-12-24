@@ -1035,3 +1035,72 @@ export async function treesBytes(trees: TreeCopySenderOptions["trees"]): Promise
   }
   return bytes;
 }
+
+/** How far a copy is, as its source knows it. */
+export interface CopyProgress {
+  readonly caughtUp: boolean;
+  /** The seal the target has everything under. */
+  readonly completed: string | null;
+  readonly sentBytes: number;
+  /** The bytes of all the files the copy brings, once counted. */
+  readonly totalBytes: number | null;
+}
+
+/**
+ * A copy's source for whoever serves it: an answer has to begin before anything on the way gives up
+ * on it, so what takes longer is "making" until it is there.
+ */
+export class ServedCopy {
+  readonly #sender: TreeCopySender;
+  readonly #withinMs: number;
+  readonly #answers = new Map<string, Promise<NextPart>>();
+  #totalBytes: number | null = null;
+
+  private constructor(sender: TreeCopySender, withinMs: number) {
+    this.#sender = sender;
+    this.#withinMs = withinMs;
+  }
+
+  static async open(
+    options: TreeCopySenderOptions & { readonly answerWithinMs: number },
+  ): Promise<ServedCopy> {
+    const { answerWithinMs, ...sender } = options;
+    const copy = new ServedCopy(await TreeCopySender.open(sender), answerWithinMs);
+    void treesBytes(options.trees).then(
+      (bytes) => {
+        copy.#totalBytes = bytes;
+      },
+      () => undefined,
+    );
+    return copy;
+  }
+
+  get progress(): CopyProgress {
+    const { caughtUp, completed, sentBytes } = this.#sender;
+    return { caughtUp, completed, sentBytes, totalBytes: this.#totalBytes };
+  }
+
+  async next(
+    position: CopyPosition,
+    state: { readonly seal: string | null },
+  ): Promise<NextPart | "making"> {
+    const asked = `${position.part} ${position.chain} ${state.seal}`;
+    let answer = this.#answers.get(asked);
+    if (!answer) {
+      answer = this.#sender.next(position, state);
+      this.#answers.set(asked, answer);
+      const forget = () => this.#answers.delete(asked);
+      answer.then(forget, forget);
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<"making">((resolve) => {
+      timer = setTimeout(() => resolve("making"), this.#withinMs);
+    });
+    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+  }
+
+  /** Ends what is being read; the copy stays on disk for the next start. */
+  close(): Promise<void> {
+    return this.#sender.close();
+  }
+}

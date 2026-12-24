@@ -32,6 +32,7 @@ import {
   interfaceUpdateCapability,
   interfaceUpdateTimeoutMs,
   agentHomeHandoverPath,
+  agentHomeCopyCapability,
   agentHomeTransferCapability,
   agentHomeTreeContentType,
   automaticEngineUpdatesCapability,
@@ -1345,6 +1346,7 @@ export class ReconnectingHostConnection {
               agentHomeFilesCapability,
               interfaceUpdateCapability,
               agentHomeTransferCapability,
+              agentHomeCopyCapability,
               taskFilesCapability,
               fileSearchCapability,
               filePiecesCapability,
@@ -2190,6 +2192,7 @@ export const stoppedWorkAllowed = {
   "host.home-files.interface": true,
   "host.home-files.pack": true,
   "host.home-files.put": false,
+  "host.home-files.copy": true,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
   "host.home-files.search": true,
@@ -2558,6 +2561,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.instructions":
       case "host.home-files.interface":
       case "host.home-files.pack":
+      case "host.home-files.copy":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
         void this.#answerHomeFileRequest(message).catch(() =>
@@ -3507,6 +3511,7 @@ function reachOnlyWorkSession(
         case "host.home-files.instructions":
         case "host.home-files.interface":
         case "host.home-files.pack":
+        case "host.home-files.copy":
         case "host.home-files.cancel":
           await sink.send({
             type: "runner.home-files.result",

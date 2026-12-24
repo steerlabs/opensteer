@@ -68,7 +68,7 @@ export interface MainComputerChangePorts {
   /** The files that travel before the Home seals (`move-copies.ts`); absent, all go in the archive. */
   readonly copies?: Pick<
     MoveCopies,
-    "agentHome" | "asked" | "caughtUp" | "completed" | "sentBytes" | "totalBytes"
+    "agentHome" | "asked" | "caughtUp" | "completed" | "fraction" | "reach"
   >;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
@@ -137,9 +137,8 @@ export function offeredMoveCopies(
   const change = row.change as StoredChange | null;
   if (
     change?.transferId !== transferId ||
-    change.target.kind !== "cloud-computer" ||
-    change.step === "beginning" ||
     change.step === "cancelling" ||
+    !(change.step === "copying" || change.copied) ||
     !change.archiveId ||
     !change.dataKey ||
     !change.downloadToken
@@ -544,7 +543,7 @@ export class MainComputerChange {
           });
           throw error;
         }
-        const copies = this.#ports.copies && change.target.kind === "cloud-computer";
+        const copies = await this.#ports.copies?.reach(change.target, signal);
         await this.#transition(change, {
           step: copies ? "copying" : "sealing",
           transferId: begun.transferId,
@@ -695,13 +694,12 @@ export class MainComputerChange {
   async #untilCopied(change: StoredChange, signal: AbortSignal): Promise<boolean> {
     const copies = this.#ports.copies!;
     const since = this.#now();
-    const total = await copies.totalBytes().catch(() => null);
     let reported = change.fraction;
     for (;;) {
       signal.throwIfAborted();
       if (copies.caughtUp) return true;
       if (!copies.asked && this.#now() - since > firstPartsAskedMs) return false;
-      const fraction = total ? Math.min(copies.sentBytes / total, 0.99) : 0;
+      const fraction = Math.min(copies.fraction ?? reported, 0.99);
       if (Math.abs(fraction - reported) >= 0.01) {
         reported = fraction;
         await this.#transition(change, { fraction });

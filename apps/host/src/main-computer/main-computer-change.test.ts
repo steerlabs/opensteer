@@ -164,11 +164,11 @@ describe("a move whose files travel first", () => {
     asked: true,
     caughtUp: false,
     done: null as string | null,
-    sentBytes: 0,
+    fraction: null as number | null,
+    reach: async () => true,
     completed(seal: string) {
       return this.done === "always" || this.done === seal;
     },
-    totalBytes: async () => 1_000,
     agentHome: async () => "/Users/me/Opensteer",
   });
   const recorded = (state: MemoryMainComputerState) =>
@@ -179,7 +179,7 @@ describe("a move whose files travel first", () => {
     copies.done = "always";
     const { change, state, account, steps } = await harness({ copies });
     await change.start(cloud);
-    copies.sentBytes = 400;
+    copies.fraction = 0.4;
     await vi.waitFor(() =>
       expect(recorded(state)).toMatchObject({ step: "copying", fraction: 0.4 }),
     );
