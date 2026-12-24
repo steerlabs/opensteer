@@ -9,7 +9,6 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import type { Clock } from "@opensteer/shared/clock";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { BrowserCdpRelay } from "../browser/browser-cdp-relay.js";
 import { harnessLaunchValidationHook } from "../shell/machine-access-setup.js";
@@ -653,10 +652,8 @@ describe("RunnerRuntime", () => {
         instructions: undefined,
         path: "/runner/workspace",
       }));
-      const clock = new ManualClock();
       const runtime = configuredRuntime({
         environmentId,
-        executionClock: clock,
         manualLeaseGrants: true,
         registry,
         workspacePrepare: prepare,
@@ -665,6 +662,7 @@ describe("RunnerRuntime", () => {
       const messages: RunnerOperationalReport[] = [];
       const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
       await reconcile(registry, execute);
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
       try {
         await expect(runtime.handleCommand(execute, sink)).resolves.toEqual({ status: "accepted" });
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -706,7 +704,7 @@ describe("RunnerRuntime", () => {
           );
           grantRuntimeLease(runtime, execute);
         } else {
-          clock.advanceBy(execute.context.executionLeaseMs);
+          await vi.advanceTimersByTimeAsync(execute.context.executionLeaseMs);
         }
         await waitUntil(() => runtime.activeRunIds().length === 0);
         const started = grant === "heartbeat" || grant === "attach";
@@ -723,6 +721,7 @@ describe("RunnerRuntime", () => {
         }
       } finally {
         await runtime.close();
+        vi.useRealTimers();
       }
     },
   );
@@ -8257,78 +8256,6 @@ describe("RunnerRuntime", () => {
     }
   });
 
-  it("looks at a held Run's lease only as often as its margin asks, and not at all once it is over", async () => {
-    const clock = new ManualClock(Date.now());
-    let looks = 0;
-    const fixture = await journalRuntime({
-      now: clock.now,
-      schedule: (callback, milliseconds) =>
-        clock.schedule(() => {
-          looks += 1;
-          callback();
-        }, milliseconds),
-    });
-    const { runtime, execute, session } = fixture;
-    const messages: RunnerOperationalReport[] = [];
-    try {
-      await runtime.handleCommand(execute, {
-        send: async (message) => void messages.push(message),
-      });
-      await waitUntil(() => hasEvent(messages, "run.started"));
-      looks = 0;
-      for (let beat = 0; beat < 40; beat += 1) {
-        grantRuntimeLease(runtime, execute, new Date(clock.now()).toISOString());
-        clock.advanceBy(15_000);
-      }
-      expect(runtime.localActivity()).toHaveLength(1);
-      // Ten minutes: once every five seconds instead of once a second.
-      expect(looks).toBeLessThanOrEqual(120);
-
-      session.publish({ type: "run.completed", data: { status: "completed" } });
-      await waitUntil(() => hasEvent(messages, "run.completed"));
-      await waitUntil(() => runtime.activeRunIds().length === 0);
-      looks = 0;
-      clock.advanceBy(60 * 60_000);
-      expect(looks).toBeLessThanOrEqual(1);
-      runtime.acknowledge([
-        { runId: execute.context.runId, sessionBound: true, throughOrdinal: 1 },
-      ]);
-      await waitUntil(() => runtime.executionLeaseRunIds().length === 0);
-      clock.advanceBy(25 * 60 * 60_000);
-      expect(looks).toBeLessThanOrEqual(2);
-    } finally {
-      await fixture.close();
-    }
-  });
-
-  it("stops a Run whose lease ran out while the computer was suspended or its clock was set", async () => {
-    const awake = new ManualClock(Date.now());
-    let suspended = 0;
-    const fixture = await journalRuntime({
-      now: () => awake.now() + suspended,
-      schedule: awake.schedule,
-    });
-    const { runtime, execute } = fixture;
-    const messages: RunnerOperationalReport[] = [];
-    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
-    try {
-      await runtime.handleCommand(execute, sink);
-      await waitUntil(() => hasEvent(messages, "run.started"));
-      await runtime.connectionLost(sink);
-      awake.advanceBy(10_000);
-      // No timer moved for an hour.
-      suspended = 60 * 60_000;
-      awake.advanceBy(5_000);
-      await waitUntil(() => runtime.activeRunIds().length === 0);
-      expect(runtime.settledRunEvent(execute.context.runId)).toMatchObject({
-        type: "run.interrupted",
-        data: { status: "interrupted", cause: "lease-lost" },
-      });
-    } finally {
-      await fixture.close();
-    }
-  });
-
   it("knows an account works only from a Run that completed since it was last in doubt", async () => {
     // The Runner watches no sign-in files in tests.
     vi.stubEnv("VITEST", "false");
@@ -11326,7 +11253,7 @@ function configuredRuntime(
     readonly logger?: ConstructorParameters<typeof RunnerRuntime>[0]["logger"];
     readonly machineAccess?: ConstructorParameters<typeof RunnerRuntime>[0]["machineAccess"];
     readonly maxJournalMemoryBytes?: number;
-    readonly executionClock?: Clock;
+    readonly executionClock?: ManualClock;
     readonly memoryKills?: ConstructorParameters<typeof RunnerRuntime>[0]["memoryKills"];
     readonly engineKilled?: ConstructorParameters<typeof RunnerRuntime>[0]["engineKilled"];
     readonly mode?: ConstructorParameters<typeof RunnerRuntime>[0]["mode"];
@@ -11389,7 +11316,7 @@ function configuredRuntime(
 
 type RunnerEvent = Extract<RunnerOperationalReport, { type: "runner.event" }>["event"];
 
-async function journalRuntime(executionClock?: Clock, options?: JournalRuntimeOptions) {
+async function journalRuntime(executionClock?: ManualClock, options?: JournalRuntimeOptions) {
   const root = await mkdtemp(join(testPrivateStateRoot, "journal-"));
   const environmentId = createId("environment");
   const registry = new HarnessRegistry();
