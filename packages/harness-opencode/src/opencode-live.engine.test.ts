@@ -18,6 +18,7 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { OpencodeHarnessConfigSchema, TESTED_OPENCODE_VERSION } from "./config.js";
 import {
+  materializeOpencodeSkills,
   opencodeAgentToolsConfiguration,
   opencodeInspectionConfiguration,
   opencodeSessionConfiguration,
@@ -91,6 +92,8 @@ async function localProvider() {
           tool = { name: "opensteer_echo", input: { value: "hello" } };
         if (user.includes("OPENSTEER_DENY"))
           tool = { name: "shell", input: { command: "echo should-not-run" } };
+        if (user.includes("OPENSTEER_SKILL"))
+          tool = { name: "skill", input: { id: "opensteer:selected" } };
         if (user.includes("OPENSTEER_FORM")) tool = { name: "question", input: pick };
         if (user.includes("OPENSTEER_LONG"))
           tool = { name: "shell", input: { command: "sleep 3" } };
@@ -256,8 +259,7 @@ it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissi
     const configHome = join(directory, "config");
     const realHome = join(directory, "real-home");
     const foreignSkill = join(realHome, ".agents", "skills", "foreign");
-    const skills = join(directory, "skills");
-    const selectedSkill = join(skills, "selected");
+    const selectedSkill = join(directory, "opensteer-skills", "selected");
     const instructions = join(directory, "instructions.md");
     for (const [path, name] of [
       [foreignSkill, "foreign"],
@@ -269,6 +271,19 @@ it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissi
         `---\nname: ${name}\ndescription: A fixture skill\n---\n\nFixture skill.\n`,
       );
     }
+    const skills = await materializeOpencodeSkills({
+      skills: {
+        skills: [
+          {
+            fullName: "opensteer:selected",
+            localName: "selected",
+            path: selectedSkill,
+            plugin: "opensteer",
+          },
+        ],
+      },
+      threadStateDirectory: directory,
+    } as unknown as HarnessSessionContext);
     await writeFile(instructions, "Fixture instructions.");
     // The Workspace's own configuration and instructions, which a Run's server
     // reads; its same-named MCP server never takes the place of Opensteer's.
@@ -330,7 +345,7 @@ it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissi
       policies: configuration.policies,
     });
     const skillNames = (await api.skills()).map((skill) => String(skill.name).toLowerCase());
-    expect(skillNames).toContain("selected");
+    expect(skillNames).toContain("opensteer:selected");
     expect(skillNames).not.toContain("foreign");
     await vi.waitFor(
       async () =>
@@ -395,6 +410,10 @@ it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissi
     ])
       expect(firstRequest).toContain(marker);
     expect(provider.requests.every((request) => request.auth === `Bearer ${key}`)).toBe(true);
+
+    // OpenCode's own loader finds a skill by the name Opensteer gives it.
+    await succeeded(await start("OPENSTEER_SKILL"));
+    expect(JSON.stringify(provider.requests.at(-1)?.chat.messages)).toContain("Fixture skill.");
 
     const denied = await start("OPENSTEER_DENY", [
       ...permissions,

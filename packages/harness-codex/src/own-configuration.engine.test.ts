@@ -181,6 +181,7 @@ async function codexRun(input: {
   readonly accessMode: ThreadAccessMode;
   readonly isolated?: true;
   readonly rules?: false;
+  readonly readsSkill?: true;
 }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-codex-own-")));
   cleanups.push(() => rm(root, { force: true, maxRetries: 20, recursive: true, retryDelay: 100 }));
@@ -191,7 +192,15 @@ async function codexRun(input: {
   const hookRan = join(root, "hook-ran");
   await mkdir(join(codexHome, "rules"), { recursive: true });
   await mkdir(join(project, ".codex", "rules"), { recursive: true });
-  const api = await startStubApi("touch ran.txt");
+  const skill = join(root, "opensteer-skills", "plugins");
+  await mkdir(skill, { recursive: true });
+  await writeFile(
+    join(skill, "SKILL.md"),
+    "---\nname: plugins\ndescription: A skill Opensteer selected.\n---\nSKILL-BODY-MARKER\n",
+  );
+  const api = await startStubApi(
+    input.readsSkill ? `cat '${join(skill, "SKILL.md")}'` : "touch ran.txt",
+  );
   await writeFile(
     join(codexHome, "auth.json"),
     JSON.stringify({ OPENAI_API_KEY: "sk-local-stub", auth_mode: "apikey" }),
@@ -315,7 +324,11 @@ async function codexRun(input: {
           store: { directory: codexHome, id: "own-configuration" },
         },
     signal: AbortSignal.timeout(180_000),
-    skills: { skills: [] },
+    skills: {
+      skills: [
+        { fullName: "opensteer:plugins", localName: "plugins", path: skill, plugin: "opensteer" },
+      ],
+    },
     threadId: createId("thread"),
     threadStateDirectory,
     workspacePath: project,
@@ -381,6 +394,7 @@ async function codexRun(input: {
     hookRan,
     notifyRan,
     requests: api.requests,
+    skill,
     startFailure,
     state: await readdir(state),
   };
@@ -412,6 +426,15 @@ it("runs an ambient Codex Run with everything of the person's own Codex", async 
     run.state.filter((entry) => entry.startsWith("codex-") && entry.endsWith("-home")),
   ).toEqual([]);
 }, 240_000);
+
+it("tells Codex of Opensteer's skills by name and file, and Codex reads one", async () => {
+  const run = await codexRun({ accessMode: "full-access", readsSkill: true });
+  expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
+  expect(run.requests[0]).toContain("opensteer:plugins");
+  expect(run.requests[0]).toContain(join(run.skill, "SKILL.md"));
+  expect(run.requests[0]).not.toContain("SKILL-BODY-MARKER");
+  expect(run.requests.at(-1)).toContain("SKILL-BODY-MARKER");
+}, 180_000);
 
 it("holds Supervised through Codex's own approvals when no rule of the person's allows the command", async () => {
   const run = await codexRun({ accessMode: "approval-required", rules: false });
