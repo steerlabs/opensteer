@@ -1129,13 +1129,8 @@ describe("browser REPL", () => {
     const send = (message: ToWorker) => worker.postMessage(message);
     const context = "replacement";
     try {
-      const completed = new Promise<void>((resolve) =>
-        worker.on("message", (input: unknown) => {
-          const message = FromWorkerSchema.parse(input);
-          messages.push(message);
-          if (message.type === "done" && message.callId === "new") resolve();
-        }),
-      );
+      worker.on("message", (input: unknown) => messages.push(FromWorkerSchema.parse(input)));
+      const done = () => messages.filter((message) => message.type === "done");
       await once(worker, "online");
       send({
         type: "execute",
@@ -1144,12 +1139,31 @@ describe("browser REPL", () => {
         code: "globalThis.old = true; await sleep(100000)",
       });
       send({ type: "cancel", context, callId: "old" });
-      send({ type: "execute", context, callId: "new", code: "return typeof old" });
+      send({
+        type: "execute",
+        context,
+        callId: "new",
+        code: "globalThis.kept = 1; return typeof old",
+      });
       send({ type: "cancel", context, callId: "old" });
-      await completed;
-      expect(
-        messages.filter((message) => message.context === context && message.type === "text"),
-      ).toEqual([{ ...text("undefined"), context, callId: "new" }]);
+      await vi.waitFor(
+        () => expect(done()).toContainEqual({ type: "done", context, callId: "new" }),
+        20_000,
+      );
+      send({ type: "execute", context, callId: "later", code: "await sleep(50); return kept" });
+      send({ type: "execute", context, callId: "overlapping", code: "return 1" });
+      await vi.waitFor(() => expect(done().at(-1)?.callId).toBe("later"), 20_000);
+      // The cancelled call's engine went quietly, with no answer of its own. A call that fails
+      // takes no other call's engine with it: the state is still there at the end.
+      expect(done()).toEqual([
+        { type: "done", context, callId: "new" },
+        expect.objectContaining({ callId: "overlapping", error: expect.anything() }),
+        { type: "done", context, callId: "later" },
+      ]);
+      expect(messages.filter((message) => message.type === "text")).toEqual([
+        { ...text("undefined"), context, callId: "new" },
+        { ...text(1), context, callId: "later" },
+      ]);
     } finally {
       await worker.terminate();
     }

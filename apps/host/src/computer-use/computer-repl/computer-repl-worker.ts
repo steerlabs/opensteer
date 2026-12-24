@@ -154,6 +154,10 @@ function dispose(key: string, discard = false) {
   // to free. Nothing outside this context shares its WASM module: dropping
   // the complete island lets V8 collect it without executing guest cleanup.
   if (discard || context.call) return;
+  free(context);
+}
+/** Every handle kept beside the context goes first: the engine aborts over one still held. */
+function free(context: Context) {
   context.receiveEvents?.dispose();
   context.endBrowserCall?.dispose();
   context.settleBrowserCall?.dispose();
@@ -652,7 +656,9 @@ port.on("message", (input: unknown) => {
         parsed.data.type === "events")
     ) {
       if (browser) console.error("browser.repl.worker.failed", error);
-      dispose(parsed.data.context, true);
+      // The name may already hold the engine of a later script: only this call's own goes.
+      if (contexts.get(parsed.data.context)?.call?.id === parsed.data.callId)
+        dispose(parsed.data.context, true);
       send({
         type: "done",
         context: parsed.data.context,
@@ -696,12 +702,7 @@ async function handle(input: unknown) {
         throw error;
       }
       if (creations.get(message.context) !== creating) {
-        context.receiveEvents?.dispose();
-        context.endBrowserCall?.dispose();
-        context.browserCodec?.dispose();
-        context.computerFailure?.dispose();
-        context.vm.dispose();
-        context.runtime.dispose();
+        free(context);
         return;
       }
       creations.delete(message.context);
