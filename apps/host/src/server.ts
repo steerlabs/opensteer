@@ -1,8 +1,16 @@
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { isDeepStrictEqual } from "node:util";
-import { accessDeviceId, setAccessRule, type DeviceAccessEffects } from "@opensteer/database";
+import {
+  accessDeviceId,
+  assertCommandAdmitted,
+  assertHomeMayStartWork,
+  setAccessRule,
+  type DeviceAccessEffects,
+} from "@opensteer/database";
 import { accessView } from "./access/access-view.js";
 import type { AccessCommand } from "./commands/registry.js";
+import { commandAttempts } from "./commands/command-effect.js";
+import { assertCallerStanding } from "./commands/dispatch.js";
 import { TabIdSchema } from "@opensteer/core";
 import {
   browserExitCapability,
@@ -1120,6 +1128,7 @@ export async function createHostServer(
     },
     service: dependencies.browserSources,
     passwords: dependencies.passwordSignIns,
+    database: dependencies.store.database,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
     authority: dependencies.discovery,
     personal: dependencies.personalRemoteAccess !== undefined,
@@ -3632,6 +3641,7 @@ export async function createHostServer(
         ? (command, apply) => dependencies.sealedHome!.run(command, apply)
         : undefined,
       accessCommand,
+      commandAttempts(dependencies.store.database),
     ),
     ...(dependencies.connections
       ? createConnectionRpcHandlers(
@@ -3725,7 +3735,7 @@ export async function createHostServer(
       : {}),
   });
   // The agents' command door runs the person's own code for these, as the owner (no session).
-  dependencies.ownerCommands?.(async (userId, command) => {
+  dependencies.ownerCommands?.(async (userId, command, _idempotencyKey, authority) => {
     const owner = { userId, sessionId: null };
     const output = await (async (): Promise<HostApiCommandOutput> => {
       switch (command.kind) {
@@ -3747,7 +3757,25 @@ export async function createHostServer(
           return result as HostApiCommandOutput;
         }
         case "browser-source":
-          return ownerBrowserSourceCommand(browserSourceRpcOptions, userId, command.command);
+          return ownerBrowserSourceCommand(
+            browserSourceRpcOptions,
+            userId,
+            command.command,
+            authority
+              ? {
+                  callerKey: authority.caller.key,
+                  readmit: async () => {
+                    await assertHomeMayStartWork(dependencies.store.database);
+                    await assertCallerStanding(dependencies.store.database, authority.caller);
+                    await assertCommandAdmitted(dependencies.store.database, {
+                      ownerUserId: userId,
+                      subject: authority.subject,
+                      command: command.command,
+                    });
+                  },
+                }
+              : undefined,
+          );
         case "plugin-oauth":
           return ownerPluginOAuthCommand(dependencies.pluginOAuth, userId, command.command);
       }

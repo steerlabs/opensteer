@@ -215,8 +215,13 @@ function familyHandler(
       } as HostApiCommandOutput;
     };
   if (isBrowserSourceCommand(probe))
-    return (_actor, command, context) =>
-      handleBrowserSourceCommand(families.browserSources, command as BrowserSourceCommand, context);
+    return (actor, command, context) =>
+      handleBrowserSourceCommand(
+        families.browserSources,
+        command as BrowserSourceCommand,
+        context,
+        actor.proposal,
+      );
   // Plugin account sign-in.
   if (isPluginOAuthCommand(probe))
     return (_actor, command, context) =>

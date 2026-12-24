@@ -1189,6 +1189,8 @@ export class BrowserService {
   readonly #transferWokenSessions = new Set<BrowserSessionId>();
   /** Active transfer callers currently using each woken or open session. */
   readonly #transferHolders = new Map<BrowserSessionId, number>();
+  /** Viewers currently mid-attach to each session, held across `ready()` / `signedIn()`. */
+  readonly #pendingViewerAttaches = new Map<BrowserSessionId, number>();
   /** Shadow comparisons of the catalog with what each session's runtime reports. */
   readonly #shadows = new Map<BrowserSessionId, ShadowHostSession>();
   /** Reads every shadow comparison's cut, one at a time for the whole Host. */
@@ -7779,6 +7781,7 @@ export class BrowserService {
     this.#boundTabs.delete(sessionId);
     this.#transferWokenSessions.delete(sessionId);
     this.#transferHolders.delete(sessionId);
+    this.#pendingViewerAttaches.delete(sessionId);
     if (!tabs?.size) return;
     const byOwner = new Map<UserId, BrowserSurfaceId[]>();
     for (const [surfaceId, bindings] of tabs)
@@ -8258,6 +8261,49 @@ export class BrowserService {
     );
   }
 
+  /**
+   * Stops a transfer-woken session iff no transfer, viewer (attached or attaching), actor, or Run
+   * holds it. Always called under `transfer-session:${broker.sessionId}` so attaching and stopping
+   * share one decision lock (lock order: `profile-wake` < `profile-admission` < `transfer-session` < `#serialize`).
+   */
+  async #stopTransferSessionIfIdle(ownerId: UserId, broker: HostedBrowserBroker): Promise<void> {
+    const sessionId = broker.sessionId;
+    if (
+      !this.#transferWokenSessions.has(sessionId) ||
+      this.#brokers.get(sessionId) !== broker ||
+      !broker.live ||
+      (this.#transferHolders.get(sessionId) ?? 0) > 0 ||
+      (this.#pendingViewerAttaches.get(sessionId) ?? 0) > 0
+    ) {
+      return;
+    }
+    if (broker.consumerCount > 0) {
+      this.#transferWokenSessions.delete(sessionId);
+      return;
+    }
+    for (const actor of this.#actors.values()) {
+      if (actor.sessionId === sessionId) {
+        this.#transferWokenSessions.delete(sessionId);
+        return;
+      }
+    }
+    const runs = await this.#repository.countBrowserSessionAttachments(sessionId).catch(() => 1);
+    if (
+      runs > 0 ||
+      broker.consumerCount > 0 ||
+      (this.#transferHolders.get(sessionId) ?? 0) > 0 ||
+      (this.#pendingViewerAttaches.get(sessionId) ?? 0) > 0 ||
+      !this.#transferWokenSessions.has(sessionId) ||
+      this.#brokers.get(sessionId) !== broker ||
+      !broker.live
+    ) {
+      if (runs > 0 || broker.consumerCount > 0) this.#transferWokenSessions.delete(sessionId);
+      return;
+    }
+    this.#transferWokenSessions.delete(sessionId);
+    await this.stop(ownerId, sessionId).catch(() => undefined);
+  }
+
   async #withProfileBroker<T>(
     ownerId: UserId,
     profileId: BrowserProfileId,
@@ -8266,11 +8312,19 @@ export class BrowserService {
     const broker = await this.#serializeKey(`profile-wake:${profileId}`, async () => {
       for (const existing of this.#brokers.values()) {
         if (existing.live && existing.ownerId === ownerId && existing.profileId === profileId) {
-          this.#transferHolders.set(
-            existing.sessionId,
-            (this.#transferHolders.get(existing.sessionId) ?? 0) + 1,
+          const claimed = await this.#serializeKey(
+            `transfer-session:${existing.sessionId}`,
+            async () => {
+              if (this.#brokers.get(existing.sessionId) !== existing || !existing.live)
+                return false;
+              this.#transferHolders.set(
+                existing.sessionId,
+                (this.#transferHolders.get(existing.sessionId) ?? 0) + 1,
+              );
+              return true;
+            },
           );
-          return existing;
+          if (claimed) return existing;
         }
       }
       let started: StartBrowserSessionResult;
@@ -8286,52 +8340,33 @@ export class BrowserService {
           ? raisedBeforeEffect(error)
           : error;
       }
-      const live = this.#brokers.get(started.session.id);
+      const live = await this.#serializeKey(`transfer-session:${started.session.id}`, async () => {
+        const current = this.#brokers.get(started.session.id);
+        if (!current) return undefined;
+        if (!started.wasExisting) this.#transferWokenSessions.add(current.sessionId);
+        this.#transferHolders.set(
+          current.sessionId,
+          (this.#transferHolders.get(current.sessionId) ?? 0) + 1,
+        );
+        return current;
+      });
       if (!live) throw profileTransferError("session-closed");
-      if (!started.wasExisting) this.#transferWokenSessions.add(live.sessionId);
-      this.#transferHolders.set(
-        live.sessionId,
-        (this.#transferHolders.get(live.sessionId) ?? 0) + 1,
-      );
       return live;
     });
     try {
       return await run(broker);
     } finally {
-      await this.#serializeKey(`profile-wake:${profileId}`, async () => {
-        const remaining = (this.#transferHolders.get(broker.sessionId) ?? 1) - 1;
-        if (remaining > 0) {
-          this.#transferHolders.set(broker.sessionId, remaining);
-          return;
-        }
-        this.#transferHolders.delete(broker.sessionId);
-        if (!this.#transferWokenSessions.has(broker.sessionId) || !broker.live) return;
-        if (broker.consumerCount > 0) {
-          this.#transferWokenSessions.delete(broker.sessionId);
-          return;
-        }
-        for (const actor of this.#actors.values()) {
-          if (actor.sessionId === broker.sessionId) {
-            this.#transferWokenSessions.delete(broker.sessionId);
+      await this.#serializeKey(`profile-wake:${profileId}`, () =>
+        this.#serializeKey(`transfer-session:${broker.sessionId}`, async () => {
+          const remaining = (this.#transferHolders.get(broker.sessionId) ?? 1) - 1;
+          if (remaining > 0) {
+            this.#transferHolders.set(broker.sessionId, remaining);
             return;
           }
-        }
-        const runs = await this.#repository
-          .countBrowserSessionAttachments(broker.sessionId)
-          .catch(() => 1);
-        if (
-          runs > 0 ||
-          broker.consumerCount > 0 ||
-          (this.#transferHolders.get(broker.sessionId) ?? 0) > 0 ||
-          !this.#transferWokenSessions.has(broker.sessionId) ||
-          !broker.live
-        ) {
-          this.#transferWokenSessions.delete(broker.sessionId);
-          return;
-        }
-        this.#transferWokenSessions.delete(broker.sessionId);
-        await this.stop(ownerId, broker.sessionId).catch(() => undefined);
-      });
+          this.#transferHolders.delete(broker.sessionId);
+          await this.#stopTransferSessionIfIdle(ownerId, broker);
+        }),
+      );
     }
   }
 
@@ -8464,21 +8499,49 @@ export class BrowserService {
       peers.delete(peer);
       if (peers.size === 0) this.#authConsumers.delete(options.authSessionId);
     };
+    let pendingClaim = false;
+    const releasePendingClaim = async (attached: boolean) => {
+      if (!pendingClaim) return;
+      pendingClaim = false;
+      await this.#serializeKey(`transfer-session:${sessionId}`, async () => {
+        const remaining = (this.#pendingViewerAttaches.get(sessionId) ?? 1) - 1;
+        if (remaining > 0) this.#pendingViewerAttaches.set(sessionId, remaining);
+        else this.#pendingViewerAttaches.delete(sessionId);
+        if (attached) {
+          // Once the owner's viewer opens a woken transfer session, keep the browser open.
+          this.#transferWokenSessions.delete(sessionId);
+          return;
+        }
+        // If attach failed after the last transfer already finished waiting, close the idle woken session.
+        const current = this.#brokers.get(sessionId);
+        if (current && (this.#transferHolders.get(sessionId) ?? 0) === 0) {
+          await this.#stopTransferSessionIfIdle(ownerId, current);
+        }
+      });
+    };
     try {
-      let persisted = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
-      if (!persisted) {
-        throw hiddenTarget("Browser session not found.", "not_found");
-      }
-
-      const broker = this.#brokers.get(sessionId);
-      if (!broker || this.#ended(persisted)) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "The browser session is no longer attached to its Runtime.",
-        });
-      }
-      // Once the owner's viewer opens a woken transfer session, keep the browser open.
-      this.#transferWokenSessions.delete(sessionId);
+      // Decide attach under the same per-session lock as `#stopTransferSessionIfIdle` so a woken
+      // browser can never be closed right as a viewer opens it.
+      const broker = await this.#serializeKey(`transfer-session:${sessionId}`, async () => {
+        if (this.#closed) throw unavailable("The Host browser service is shutting down.");
+        const persisted = await this.#repository.getBrowserSessionForOwner(sessionId, ownerId);
+        if (!persisted) {
+          throw hiddenTarget("Browser session not found.", "not_found");
+        }
+        const liveBroker = this.#brokers.get(sessionId);
+        if (!liveBroker || this.#ended(persisted)) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "The browser session is no longer attached to its Runtime.",
+          });
+        }
+        this.#pendingViewerAttaches.set(
+          sessionId,
+          (this.#pendingViewerAttaches.get(sessionId) ?? 0) + 1,
+        );
+        pendingClaim = true;
+        return liveBroker;
+      });
       await withTimeout(broker.ready(), this.#connectTimeoutMs, {
         timeoutError: () => unavailable("Browser is reconnecting."),
       });
@@ -8517,10 +8580,12 @@ export class BrowserService {
           autofill: options.autofill,
         },
       );
+      await releasePendingClaim(true);
 
       return attached;
     } catch (error) {
       detachAuth();
+      await releasePendingClaim(false).catch(() => undefined);
       throw error;
     }
   }
@@ -8731,6 +8796,7 @@ export class BrowserService {
       this.#brokers.clear();
       this.#transferWokenSessions.clear();
       this.#transferHolders.clear();
+      this.#pendingViewerAttaches.clear();
       for (const id of this.#personUseGroups.keys()) this.#endPersonUse(id);
       this.#requestPins.clear();
     })();
@@ -8796,18 +8862,33 @@ export class BrowserService {
             message: "This browser browser session is running on another placement.",
           });
         }
-        this.#transferWokenSessions.delete(existing.id);
-        return async () => {
-          await broker.ready();
-          return { session: await this.#personSession(existing, input.ownerId), wasExisting: true };
-        };
+        const claimed = await this.#serializeKey(`transfer-session:${existing.id}`, async () => {
+          if (this.#brokers.get(existing.id) !== broker) return false;
+          this.#transferWokenSessions.delete(existing.id);
+          return true;
+        });
+        if (claimed) {
+          return async () => {
+            await broker.ready();
+            return {
+              session: await this.#personSession(existing, input.ownerId),
+              wasExisting: true,
+            };
+          };
+        }
       }
 
-      await this.#transitionBrowserSession({
-        from: ["starting", "ready", "closing"],
-        sessionId: existing.id,
-        state: "failed",
-      });
+      const latestExisting = await this.#repository.getBrowserSessionForOwner(
+        existing.id,
+        input.ownerId,
+      );
+      if (latestExisting && !this.#ended(latestExisting)) {
+        await this.#transitionBrowserSession({
+          from: ["starting", "ready", "closing"],
+          sessionId: existing.id,
+          state: "failed",
+        });
+      }
     }
 
     const profile = input.profileId

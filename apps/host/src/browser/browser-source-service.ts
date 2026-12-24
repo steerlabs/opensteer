@@ -655,11 +655,17 @@ export class BrowserSourceService {
    * Opensteer's own addresses and loopback); whole-site replacement means the source wins cleanly.
    */
   async copySignIns(input: {
+    readonly callerKey?: string | undefined;
     readonly ownerId: UserId;
     readonly from: BrowserProfileId | BrowserSourceId;
     readonly to: BrowserProfileId;
     readonly sites?: readonly string[];
     readonly idempotencyKey: string;
+    /**
+     * Re-admits the caller (agent grant, mode, device browser switch, or approved Request)
+     * after reading and before any write begins.
+     */
+    readonly readmit?: (() => Promise<void>) | undefined;
   }): Promise<{
     copied: number;
     skipped: { site: string; reason: BrowserSignInProblem }[];
@@ -668,7 +674,9 @@ export class BrowserSourceService {
       throw raisedBeforeEffect(
         new OpensteerError({ code: "bad_request", message: "Choose two different browsers." }),
       );
-    const invocationId = invocationUuid(`copy:${input.ownerId}:${input.idempotencyKey}`);
+    const invocationId = invocationUuid(
+      `copy:${input.ownerId}:${input.callerKey ?? ""}:${input.idempotencyKey}`,
+    );
     if (this.#uncertainInvocations.has(invocationId))
       throw new OperationOutcomeUnknown(
         "The sign-in may have been applied. Check the page before trying again.",
@@ -692,6 +700,29 @@ export class BrowserSourceService {
       readonly site: string;
       readonly cookies: readonly import("@opensteer/browser-profile/cookies").BrowserCookie[];
     }[] = [];
+    let chromePeer: SourceSocket | undefined;
+    // One pre-write check for every source and caller: verify the source is still the same
+    // live unrevoked Chrome connection (same id, unrevoked, same generation) or existing profile,
+    // the target profile still exists, and any agent/proposal admission still holds.
+    const assertSourceAndAccess = async () => {
+      if (chromePeer) {
+        const current = await this.#store.get(chromePeer.sourceId, input.ownerId);
+        if (!current || current.generation !== chromePeer.generation)
+          throw new OpensteerError({
+            code: "not_found",
+            message: "That Chrome is no longer connected.",
+          });
+        if (this.#connections.get(chromePeer.sourceId) !== chromePeer || !chromePeer.ready)
+          throw new OpensteerError({ code: "runner_offline", message: "That Chrome is offline." });
+      } else if (
+        !(await this.#browser.hasProfile!(input.ownerId, input.from as BrowserProfileId))
+      ) {
+        throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
+      }
+      if (!(await this.#browser.hasProfile!(input.ownerId, input.to)))
+        throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
+      await input.readmit?.();
+    };
     try {
       if (!(await this.#browser.hasProfile(input.ownerId, input.to)))
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
@@ -721,14 +752,16 @@ export class BrowserSourceService {
         if (allowed.length === 0) return { copied: 0, skipped };
       }
       if (input.from.startsWith("bsr_")) {
-        const source = (await this.#store.list(input.ownerId)).find((row) => row.id === input.from);
+        const source = await this.#store.get(input.from as BrowserSourceId, input.ownerId);
         if (!source)
           throw new OpensteerError({
             code: "not_found",
             message: "That Chrome is no longer connected.",
           });
-        if (!this.#isConnected(source.id))
+        const peer = this.#connections.get(source.id);
+        if (!peer?.ready || peer.ownerId !== input.ownerId || peer.generation !== source.generation)
           throw new OpensteerError({ code: "runner_offline", message: "That Chrome is offline." });
+        chromePeer = peer;
         if (!requested)
           throw new OpensteerError({
             code: "conflict",
@@ -736,9 +769,16 @@ export class BrowserSourceService {
             message: "Update the Opensteer Chrome extension or pass sites to copy from Chrome.",
           });
         for (const site of allowed) {
-          const exported = await this.#exportChromeSite(source, site);
-          if (exported.status === "exported") entries.push({ site, cookies: exported.cookies });
-          else skip(site, exported.problem);
+          if (this.#connections.get(peer.sourceId) !== peer || !peer.ready) break;
+          const exported = await this.#exportChromeSite(source, site, peer);
+          if (exported.status === "exported") {
+            if (exported.peer !== peer) break;
+            entries.push({ site, cookies: exported.cookies });
+          } else if (this.#connections.get(peer.sourceId) !== peer || !peer.ready) {
+            break;
+          } else {
+            skip(site, exported.problem);
+          }
         }
       } else {
         const read = await this.#browser.readProfileCookies(
@@ -752,6 +792,7 @@ export class BrowserSourceService {
           else entries.push(entry);
         }
       }
+      await assertSourceAndAccess();
     } catch (error) {
       throw error instanceof Error && !(error instanceof OperationOutcomeUnknown)
         ? raisedBeforeEffect(error)
@@ -1473,6 +1514,7 @@ export class BrowserSourceService {
   async #exportChromeSite(
     source: BrowserSourceRecord,
     site: string,
+    expectedPeer?: SourceSocket,
   ): Promise<
     | {
         readonly status: "exported";
@@ -1482,7 +1524,8 @@ export class BrowserSourceService {
     | { readonly status: "problem"; readonly problem: BrowserSignInProblem }
   > {
     const peer = this.#connections.get(source.id);
-    if (!peer?.ready) return { status: "problem", problem: "chrome-offline" };
+    if (!peer?.ready || (expectedPeer && peer !== expectedPeer))
+      return { status: "problem", problem: "chrome-offline" };
     let reply: SourceReply;
     try {
       reply = await this.#request(peer, { type: "source.export", operationId: randomUUID(), site });

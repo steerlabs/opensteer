@@ -2,10 +2,18 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { siteCookieReplacementBatch } from "@opensteer/browser-runtime-core";
-import { createId, isRaisedBeforeEffect, type AgentGrant } from "@opensteer/core";
+import {
+  createId,
+  isRaisedBeforeEffect,
+  OpensteerError,
+  raisedBeforeEffect,
+  type AgentGrant,
+} from "@opensteer/core";
 import {
   admitCommand,
   AgentConnectionStore,
+  assertCommandAdmitted,
+  assertHomeMayStartWork,
   BrowserSourceStore,
   RequestStore,
 } from "@opensteer/database";
@@ -14,12 +22,21 @@ import {
   BrowserSurfaceIdSchema,
   type BrowserClientMessage,
   type BrowserRuntimeServerMessage,
+  type HostApiServerContext,
 } from "@opensteer/protocol";
+import { browserSourceWireCurrent } from "@opensteer/protocol/browser-sources";
 import { commandAgentOutput, commandTable } from "@opensteer/protocol/command-table";
 import { sql } from "kysely";
 import { expect, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { personActor, type CommandProposal } from "../commands/actor.js";
+import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
+import { commandAttempts } from "../commands/command-effect.js";
+import { assertCallerStanding, dispatchCommand, type CommandDoor } from "../commands/dispatch.js";
+import { createCommandRegistry } from "../commands/registry.js";
+import type { ConnectionCaller } from "../mcp/agent-caller.js";
+import { ownerBrowserSourceCommand } from "../server/browser-source-registration.js";
 import { BrowserLocalProfiles } from "./browser-local-profiles.js";
 import { BrowserService, type BrowserRuntimeConnection } from "./browser-service.js";
 import { BrowserSourceService } from "./browser-source-service.js";
@@ -55,10 +72,7 @@ type ImportHookResult =
     }
   | Promise<"reply" | "drop-and-close">;
 
-type ExportHook = (
-  msg: Extract<BrowserClientMessage, { type: "state.export" }>,
-  jar: readonly BrowserCookie[],
-) =>
+type ExportHookResult =
   | {
       readonly cookies?: BrowserCookie[];
       readonly error: {
@@ -70,6 +84,11 @@ type ExportHook = (
       readonly skipped?: { readonly site: string; readonly reason: "too-large" }[];
     }
   | undefined;
+
+type ExportHook = (
+  msg: Extract<BrowserClientMessage, { type: "state.export" }>,
+  jar: readonly BrowserCookie[],
+) => ExportHookResult | Promise<ExportHookResult>;
 
 class FakeMacRuntimeSocket extends EventEmitter implements BrowserRuntimeConnection {
   readyState: number = WebSocket.OPEN;
@@ -157,19 +176,22 @@ class FakeMacRuntimeSocket extends EventEmitter implements BrowserRuntimeConnect
     this.received.push(message);
     callback();
     if (message.type === "state.export") {
+      const replyExport = (custom: ExportHookResult) =>
+        queueMicrotask(() =>
+          this.#reply(
+            (custom
+              ? { ...custom, operationId: message.operationId, type: "state.export.result" }
+              : {
+                  cookies: [...this.#jar],
+                  error: null,
+                  operationId: message.operationId,
+                  type: "state.export.result",
+                }) as BrowserRuntimeServerMessage,
+          ),
+        );
       const custom = this.#onExport?.(message, this.#jar);
-      queueMicrotask(() =>
-        this.#reply(
-          (custom
-            ? { ...custom, operationId: message.operationId, type: "state.export.result" }
-            : {
-                cookies: [...this.#jar],
-                error: null,
-                operationId: message.operationId,
-                type: "state.export.result",
-              }) as BrowserRuntimeServerMessage,
-        ),
-      );
+      if (custom instanceof Promise) void custom.then(replyExport);
+      else replyExport(custom);
     } else if (message.type === "state.import") {
       const applyAndReply = (
         mode:
@@ -561,6 +583,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
 
     return {
       ownerId,
+      deploymentId,
       database,
       browser,
       sources,
@@ -1083,10 +1106,9 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         sites: ["https://beta.example"],
         idempotencyKey: `conc-b-${randomUUID()}`,
       });
-      await vi.waitFor(() => expect(hasProfileReturned).toBe(3));
+      await vi.waitFor(() => expect(hasProfileReturned).toBe(5));
       // Allow Copy B's microtask continuation to register its transfer holder on Mac B.
-      await Promise.resolve();
-      await Promise.resolve();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
       // Release Copy A so it finishes completely while Copy B is still mid-transfer on Mac B.
       releaseAlpha.resolve("reply");
       expect(await copyA).toEqual({ copied: 1, skipped: [] });
@@ -1239,6 +1261,730 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         "chunk2.example",
         "chunk3.example",
       ]);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("records durable commandAttempts on the person's road: replays done receipt without overwriting newer sign-ins, survives Home restart after unknown, and retries after pre-effect failure", async ({
+    storeFixture,
+  }) => {
+    const f = await setup(storeFixture);
+    let restartedSources: BrowserSourceService | undefined;
+    try {
+      const makePersonDoor = (sources: BrowserSourceService) => {
+        const registry = createCommandRegistry({
+          triggers: {} as never,
+          channels: {} as never,
+          browserSources: {
+            authority: {} as never,
+            canonicalOrigin: homeOrigin,
+            currentRoute: async () => null,
+            deploymentName: async () => "Test",
+            passwords: {} as never,
+            personal: true,
+            revalidateSession: async () => {},
+            service: sources,
+            signInvitation: () => "",
+          },
+          handleCoreCommand: async () => {
+            throw new Error("unused");
+          },
+          secretDigestKey: Buffer.alloc(32),
+        });
+        return {
+          registry,
+          attempts: commandAttempts(f.database),
+        } satisfies CommandDoor;
+      };
+      const context = {
+        session: { id: createId("authSession"), user: { id: f.ownerId } },
+        surface: "canonical",
+      } as unknown as HostApiServerContext;
+      const door = makePersonDoor(f.sources);
+
+      // 1a. Done replay does NOT re-run copySignIns or overwrite newer sign-ins on target.
+      f.macJars.set(f.macAId, [cookie("github.com", "sid", "old-v1")]);
+      const doneKey = `person-done-${randomUUID()}`;
+      const cmd = {
+        type: "browser.sign-in.copy" as const,
+        from: f.macAId,
+        to: f.cloudProfileId,
+        idempotencyKey: doneKey,
+      };
+      const first = await dispatchCommand(personActor(context), cmd, door, context);
+      expect(first).toEqual({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
+      expect(f.cloudJar).toEqual([
+        expect.objectContaining({ domain: "github.com", value: "old-v1" }),
+      ]);
+
+      const attemptRow = await f.database
+        .selectFrom("commandAttempts")
+        .selectAll()
+        .where("requestedBy", "=", f.ownerId)
+        .where("callerKey", "=", "person")
+        .where("idempotencyKey", "=", doneKey)
+        .executeTakeFirst();
+      expect(attemptRow).toMatchObject({
+        connectionId: null,
+        type: "browser.sign-in.copy",
+        state: "done",
+      });
+
+      // Mutate target to a newer sign-in and source to stale value; replay must return stored receipt untouched.
+      f.cloudJar.length = 0;
+      f.cloudJar.push(cookie("github.com", "sid", "newer-v2"));
+      f.macJars.set(f.macAId, [cookie("github.com", "sid", "stale-v0")]);
+      const replayed = await dispatchCommand(personActor(context), cmd, door, context);
+      expect(replayed).toEqual({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
+      expect(f.cloudJar).toEqual([
+        expect.objectContaining({ domain: "github.com", value: "newer-v2" }),
+      ]);
+
+      // 1b. Unknown survives a Home restart (brand-new BrowserSourceService with empty in-memory set).
+      const bigJar: BrowserCookie[] = [];
+      for (let s = 0; s < 30; s++) {
+        for (let c = 0; c < 100; c++) {
+          bigJar.push(cookie(`site-${s}.example`, `k_${c}`, `v_${s}_${c}`));
+        }
+      }
+      f.macJars.set(f.macAId, bigJar);
+      f.cloudJar.length = 0;
+      f.setCloudDropOnChunk(2);
+      const unknownKey = `person-unknown-${randomUUID()}`;
+      const unknownCmd = {
+        type: "browser.sign-in.copy" as const,
+        from: f.macAId,
+        to: f.cloudProfileId,
+        idempotencyKey: unknownKey,
+      };
+      await expect(
+        dispatchCommand(personActor(context), unknownCmd, door, context),
+      ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+
+      const unknownRow = await f.database
+        .selectFrom("commandAttempts")
+        .selectAll()
+        .where("requestedBy", "=", f.ownerId)
+        .where("callerKey", "=", "person")
+        .where("idempotencyKey", "=", unknownKey)
+        .executeTakeFirst();
+      expect(unknownRow?.state).toBe("unknown");
+
+      // Simulate Home restart: fresh BrowserSourceService, healthy Cloud target.
+      f.setCloudDropOnChunk(null);
+      f.cloudJar.length = 0;
+      restartedSources = new BrowserSourceService({
+        browser: f.browser,
+        canonicalOrigin: homeOrigin,
+        currentRoute: async () => null,
+        deploymentId: f.deploymentId,
+        requests: new RequestStore(f.database),
+        sign: () => "a".repeat(86),
+        store: new BrowserSourceStore(f.database),
+      });
+      const restartedDoor = makePersonDoor(restartedSources);
+      await expect(
+        dispatchCommand(personActor(context), unknownCmd, restartedDoor, context),
+      ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(f.cloudJar).toHaveLength(0);
+
+      // 1c. Pre-effect failure settles failed and allows retrying with the same idempotencyKey.
+      f.macJars.set(f.macAId, [cookie("retry.example", "r", "ok")]);
+      f.cloudJar.length = 0;
+      const retryKey = `person-retry-${randomUUID()}`;
+      await expect(
+        dispatchCommand(
+          personActor(context),
+          {
+            type: "browser.sign-in.copy",
+            from: f.macAId,
+            to: f.macAId,
+            idempotencyKey: retryKey,
+          },
+          door,
+          context,
+        ),
+      ).rejects.toBeInstanceOf(OpensteerError);
+      const retried = await dispatchCommand(
+        personActor(context),
+        {
+          type: "browser.sign-in.copy",
+          from: f.macAId,
+          to: f.cloudProfileId,
+          idempotencyKey: retryKey,
+        },
+        door,
+        context,
+      );
+      expect(retried).toEqual({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
+
+      // 1d. Person approving an agent proposal does not record a duplicate "person" attempt.
+      const proposalKey = `command-request:${createId("request")}`;
+      const proposal: CommandProposal = {
+        requestId: createId("request"),
+        revision: "rev-1",
+        proposedBy: { kind: "connection" },
+      };
+      await dispatchCommand(
+        personActor(context, proposal),
+        {
+          type: "browser.sign-in.copy",
+          from: f.macAId,
+          to: f.cloudProfileId,
+          idempotencyKey: proposalKey,
+        },
+        door,
+        context,
+      );
+      const duplicatePersonAttempt = await f.database
+        .selectFrom("commandAttempts")
+        .selectAll()
+        .where("requestedBy", "=", f.ownerId)
+        .where("callerKey", "=", "person")
+        .where("idempotencyKey", "=", proposalKey)
+        .executeTakeFirst();
+      expect(duplicatePersonAttempt).toBeUndefined();
+    } finally {
+      restartedSources?.close();
+      await f.cleanup();
+    }
+  });
+
+  it("aborts before writing when Chrome is unpaired or replaced mid-read, or when a profile's device switch or agent grant is revoked mid-read", async ({
+    storeFixture,
+  }) => {
+    const f = await setup(storeFixture);
+    const chromeServer = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    chromeServer.on("connection", (socket, req) =>
+      f.sources.acceptSocket(
+        socket,
+        homeOrigin,
+        "127.0.0.1",
+        new URL(req.url ?? "/", "ws://source-host.test").searchParams,
+      ),
+    );
+    await once(chromeServer, "listening");
+    const openChromeSockets: WebSocket[] = [];
+    const connectMockChrome = async (
+      name: string,
+      onExport: (
+        msg: { readonly operationId: string; readonly site: string },
+        socket: WebSocket,
+        sourceId: import("@opensteer/core").BrowserSourceId,
+      ) => void | Promise<void>,
+    ) => {
+      const pairing = await f.sources.createPairing({
+        caller: { sessionId: null, onThisMac: true },
+        ownerId: f.ownerId,
+        route: null,
+      });
+      const paired = await f.sources.pair(
+        {
+          code: pairing.code,
+          name,
+          origin: homeOrigin,
+          replaces: null,
+          routeGeneration: null,
+          version: browserSourceWireCurrent,
+        },
+        homeOrigin,
+        "127.0.0.1",
+      );
+      const addr = chromeServer.address();
+      if (!addr || typeof addr === "string") throw new Error("No chrome ws addr");
+      const socket = new WebSocket(`ws://127.0.0.1:${addr.port}/?wire=${browserSourceWireCurrent}`);
+      openChromeSockets.push(socket);
+      await once(socket, "open");
+      const ready = Promise.withResolvers<void>();
+      socket.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as {
+          type: string;
+          operationId?: string;
+          site?: string;
+        };
+        if (msg.type === "source.proof") {
+          socket.send(
+            JSON.stringify({
+              sourceId: paired.sourceId,
+              token: paired.token,
+              type: "source.hello",
+              version: browserSourceWireCurrent,
+            }),
+          );
+        } else if (msg.type === "source.ready") {
+          ready.resolve();
+        } else if (msg.type === "source.export" && msg.operationId && msg.site) {
+          void onExport({ operationId: msg.operationId, site: msg.site }, socket, paired.sourceId);
+        }
+      });
+      socket.send(
+        JSON.stringify({
+          nonce: randomUUID(),
+          origin: homeOrigin,
+          routeGeneration: null,
+          sourceId: paired.sourceId,
+          type: "source.challenge",
+        }),
+      );
+      await ready.promise;
+      return { sourceId: paired.sourceId, socket };
+    };
+
+    try {
+      // 2a. Chrome unpaired after site 1 exported: site 1 must NOT be written to target.
+      f.cloudJar.length = 0;
+      const chromeA = await connectMockChrome("Chrome Unpair", async (msg, socket, sourceId) => {
+        if (msg.site === "https://first.example") {
+          socket.send(
+            JSON.stringify({
+              operationId: msg.operationId,
+              result: {
+                snapshot: { cookies: [cookie("first.example", "a", "1")], origins: [] },
+                status: "exported",
+              },
+              type: "source.export.result",
+            }),
+          );
+          return;
+        }
+        await f.sources.revokeSource({ ownerId: f.ownerId, sourceId });
+      });
+      const unpairErr = await f.sources
+        .copySignIns({
+          ownerId: f.ownerId,
+          from: chromeA.sourceId,
+          to: f.cloudProfileId,
+          sites: ["https://first.example", "https://second.example"],
+          idempotencyKey: `chrome-unpair-${randomUUID()}`,
+        })
+        .catch((error: unknown) => error);
+      expect(unpairErr).toBeInstanceOf(OpensteerError);
+      expect((unpairErr as OpensteerError).code).toBe("not_found");
+      expect(isRaisedBeforeEffect(unpairErr)).toBe(true);
+      expect(f.cloudJar).toHaveLength(0);
+
+      // 2b. Chrome generation changed mid-read on a single-site copy (socket still open).
+      const chromeB = await connectMockChrome("Chrome Rotated", async (msg, socket, sourceId) => {
+        await f.database
+          .updateTable("browserSources")
+          .set({ generation: sql`generation + 1` })
+          .where("id", "=", sourceId)
+          .execute();
+        socket.send(
+          JSON.stringify({
+            operationId: msg.operationId,
+            result: {
+              snapshot: { cookies: [cookie("only.example", "b", "2")], origins: [] },
+              status: "exported",
+            },
+            type: "source.export.result",
+          }),
+        );
+      });
+      const genErr = await f.sources
+        .copySignIns({
+          ownerId: f.ownerId,
+          from: chromeB.sourceId,
+          to: f.cloudProfileId,
+          sites: ["https://only.example"],
+          idempotencyKey: `chrome-gen-${randomUUID()}`,
+        })
+        .catch((error: unknown) => error);
+      expect(genErr).toBeInstanceOf(OpensteerError);
+      expect((genErr as OpensteerError).code).toBe("not_found");
+      expect(isRaisedBeforeEffect(genErr)).toBe(true);
+      expect(f.cloudJar).toHaveLength(0);
+
+      // Control: a healthy live Chrome source with matching generation copies cleanly.
+      const chromeOk = await connectMockChrome("Chrome Healthy", (msg, socket) => {
+        socket.send(
+          JSON.stringify({
+            operationId: msg.operationId,
+            result: {
+              snapshot: { cookies: [cookie("ok.example", "ok", "yes")], origins: [] },
+              status: "exported",
+            },
+            type: "source.export.result",
+          }),
+        );
+      });
+      expect(
+        await f.sources.copySignIns({
+          ownerId: f.ownerId,
+          from: chromeOk.sourceId,
+          to: f.cloudProfileId,
+          sites: ["https://ok.example"],
+          idempotencyKey: `chrome-ok-${randomUUID()}`,
+        }),
+      ).toEqual({ copied: 1, skipped: [] });
+      expect(f.cloudJar).toEqual([expect.objectContaining({ domain: "ok.example", value: "yes" })]);
+      f.cloudJar.length = 0;
+
+      // 2c. Agent direct copy: Mac device browser switch disabled OR grant narrowed mid-read -> fails before effect, zero writes.
+      const connections = new AgentConnectionStore(f.database);
+      const bothProfilesGrant: AgentGrant = {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "browser-profile", profileId: f.macAId },
+          { kind: "browser-profile", profileId: f.cloudProfileId },
+        ],
+      };
+      const created = await connections.createToken({
+        userId: f.ownerId,
+        connectionId: createId("agentConnection"),
+        label: "agent-mid-read",
+        accessMode: "full-access",
+        grant: bothProfilesGrant,
+        tokenHash: createHash("sha256").update(randomUUID()).digest("hex"),
+      });
+      const agentCaller: ConnectionCaller = {
+        kind: "connection",
+        connectionId: created.connection.id,
+        key: `connection:${created.connection.id}`,
+        userId: f.ownerId,
+        accessMode: "full-access",
+        grant: bothProfilesGrant,
+        grantRevision: created.connection.grantRevision,
+      };
+      const ownerRun: import("../commands/owner-commands.js").OwnerCommandRun = async (
+        userId,
+        command,
+        _key,
+        authority,
+      ) => {
+        if (command.kind !== "browser-source") throw new Error("unexpected command");
+        return ownerBrowserSourceCommand(
+          { service: f.sources },
+          userId,
+          command.command,
+          authority
+            ? {
+                callerKey: authority.caller.key,
+                readmit: async () => {
+                  await assertHomeMayStartWork(f.database);
+                  await assertCallerStanding(f.database, authority.caller);
+                  await assertCommandAdmitted(f.database, {
+                    ownerUserId: userId,
+                    subject: authority.subject,
+                    command: command.command,
+                  });
+                },
+              }
+            : undefined,
+        );
+      };
+      const agentDoor = agentCommandDoor({
+        database: f.database,
+        registry: agentCommandRegistry({
+          administration: {} as never,
+          owner: () => ownerRun,
+        }),
+        secretDigestKey: Buffer.alloc(32),
+      });
+
+      // Turn off Mac device browser switch while Mac A state.export is in flight.
+      f.macJars.set(f.macAId, [cookie("github.com", "sid", "tok-secret")]);
+      f.cloudJar.length = 0;
+      const exportStarted = Promise.withResolvers<void>();
+      const releaseExport = Promise.withResolvers<ExportHookResult>();
+      f.setExportHook(() => {
+        exportStarted.resolve();
+        return releaseExport.promise;
+      });
+      const switchKey = `agent-switch-${randomUUID()}`;
+      const switchCopy = dispatchCommand(
+        agentCaller,
+        {
+          type: "browser.sign-in.copy",
+          from: f.macAId,
+          to: f.cloudProfileId,
+          idempotencyKey: switchKey,
+        },
+        agentDoor,
+      );
+      await exportStarted.promise;
+      await f.database
+        .updateTable("devices")
+        .set({ accessPolicy: sql`'{"reach":"owner","use":true,"browser":false}'::jsonb` })
+        .where("id", "=", f.macDeviceId)
+        .execute();
+      releaseExport.resolve(undefined);
+      const switchErr = await switchCopy.catch((error: unknown) => error);
+      expect(switchErr).toBeInstanceOf(OpensteerError);
+      expect((switchErr as OpensteerError).code).toBe("not_found");
+      expect(f.cloudJar).toHaveLength(0);
+      const switchAttempt = await f.database
+        .selectFrom("commandAttempts")
+        .select("state")
+        .where("idempotencyKey", "=", switchKey)
+        .executeTakeFirst();
+      expect(switchAttempt?.state).toBe("failed");
+
+      // Restore switch, then narrow the agent connection's grant mid-read.
+      await f.database
+        .updateTable("devices")
+        .set({ accessPolicy: sql`'{"reach":"owner","use":true,"browser":true}'::jsonb` })
+        .where("id", "=", f.macDeviceId)
+        .execute();
+      const exportStarted2 = Promise.withResolvers<void>();
+      const releaseExport2 = Promise.withResolvers<ExportHookResult>();
+      f.setExportHook(() => {
+        exportStarted2.resolve();
+        return releaseExport2.promise;
+      });
+      const grantKey = `agent-grant-${randomUUID()}`;
+      const grantCopy = dispatchCommand(
+        agentCaller,
+        {
+          type: "browser.sign-in.copy",
+          from: f.macAId,
+          to: f.cloudProfileId,
+          idempotencyKey: grantKey,
+        },
+        agentDoor,
+      );
+      await exportStarted2.promise;
+      await f.database
+        .updateTable("agentConnections")
+        .set({
+          grant: sql`${JSON.stringify({
+            scope: "selected",
+            tasks: false,
+            resources: [{ kind: "browser-profile", profileId: f.macAId }],
+          })}::jsonb`,
+        })
+        .where("id", "=", created.connection.id)
+        .execute();
+      releaseExport2.resolve(undefined);
+      const grantErr = await grantCopy.catch((error: unknown) => error);
+      expect(grantErr).toBeInstanceOf(OpensteerError);
+      expect((grantErr as OpensteerError).code).toBe("not_found");
+      expect(f.cloudJar).toHaveLength(0);
+      const grantAttempt = await f.database
+        .selectFrom("commandAttempts")
+        .select("state")
+        .where("idempotencyKey", "=", grantKey)
+        .executeTakeFirst();
+      expect(grantAttempt?.state).toBe("failed");
+      f.setExportHook(undefined);
+
+      // 2d. Approved proposal readmit (through registry -> handleBrowserSourceCommand) fails before write with zero cookies.
+      const approvedRegistry = createCommandRegistry({
+        triggers: {} as never,
+        channels: {} as never,
+        browserSources: {
+          authority: {} as never,
+          canonicalOrigin: homeOrigin,
+          currentRoute: async () => null,
+          database: f.database,
+          deploymentName: async () => "Test",
+          passwords: {} as never,
+          personal: true,
+          revalidateSession: async () => {},
+          service: f.sources,
+          signInvitation: () => "",
+        },
+        handleCoreCommand: async () => {
+          throw new Error("unused");
+        },
+        secretDigestKey: Buffer.alloc(32),
+      });
+      const approvalContext = {
+        session: { id: createId("authSession"), user: { id: f.ownerId } },
+        surface: "canonical",
+      } as unknown as HostApiServerContext;
+      const readmitCalled = vi.fn(async () => {
+        throw raisedBeforeEffect(
+          new OpensteerError({ code: "forbidden", message: "Proposer access ended." }),
+        );
+      });
+      const readmitErr = await dispatchCommand(
+        personActor(approvalContext, {
+          requestId: createId("request"),
+          revision: "rev-1",
+          proposedBy: { kind: "connection" },
+          readmit: readmitCalled,
+        }),
+        {
+          type: "browser.sign-in.copy",
+          from: f.macAId,
+          to: f.cloudProfileId,
+          idempotencyKey: `readmit-fail-${randomUUID()}`,
+        },
+        { registry: approvedRegistry, attempts: commandAttempts(f.database) },
+        approvalContext,
+      ).catch((error: unknown) => error);
+      expect(readmitCalled).toHaveBeenCalledTimes(1);
+      expect(readmitErr).toBeInstanceOf(OpensteerError);
+      expect(isRaisedBeforeEffect(readmitErr)).toBe(true);
+      expect(f.cloudJar).toHaveLength(0);
+    } finally {
+      for (const s of openChromeSockets) s.close();
+      await new Promise<void>((resolve) => chromeServer.close(() => resolve()));
+      await f.cleanup();
+    }
+  });
+
+  it("serializes woken-profile stop with BrowserService.attach so an attaching viewer is never closed out from under itself and a failed attach does not leak", async ({
+    storeFixture,
+  }) => {
+    const f = await setup(storeFixture);
+    try {
+      // 3a. Concurrent attach while #withProfileBroker's stop is in flight: either stop wins before
+      // attach enters (attach rejects cleanly), or attach wins and the woken browser stays open.
+      // A viewer that successfully attaches must NEVER be killed immediately by #withProfileBroker.
+      f.cloudJar.push(cookie("race.example", "k", "v"));
+      f.macJars.set(f.macBId, []);
+      const origStop = f.browser.stop.bind(f.browser);
+      const stopEntered = Promise.withResolvers<import("@opensteer/protocol").BrowserSessionId>();
+      const releaseStop = Promise.withResolvers<void>();
+      const stopSpy = vi.spyOn(f.browser, "stop").mockImplementation(async (ownerId, sessionId) => {
+        stopEntered.resolve(sessionId);
+        await releaseStop.promise;
+        return origStop(ownerId, sessionId);
+      });
+
+      const copyA = f.sources.copySignIns({
+        ownerId: f.ownerId,
+        from: f.cloudProfileId,
+        to: f.macBId,
+        idempotencyKey: `race-stop-${randomUUID()}`,
+      });
+      const wokenSessionId = await stopEntered.promise;
+      const wokenSocketA = f.macSockets.find((s) => s.socket.sessionId === wokenSessionId)!.socket;
+      let viewerClosed = false;
+      const attachRace = f.browser.attach(
+        f.ownerId,
+        wokenSessionId,
+        {
+          id: "viewer-race",
+          isOpen: () => !viewerClosed,
+          close: () => {
+            viewerClosed = true;
+          },
+          send: async () => {},
+        },
+        {
+          authSessionId: createId("authSession"),
+          mode: "control",
+          signedIn: async () => true,
+        },
+      );
+      // Give attach a tick to attempt entering before stop finishes.
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseStop.resolve();
+      const [copyRes, attachRes] = await Promise.allSettled([copyA, attachRace]);
+      expect(copyRes.status).toBe("fulfilled");
+      if (attachRes.status === "fulfilled") {
+        // If attach won, the browser must still be alive and the viewer must not have been closed.
+        try {
+          expect(wokenSocketA.closed).toBe(false);
+          expect(viewerClosed).toBe(false);
+        } finally {
+          attachRes.value.close();
+        }
+      } else {
+        // If stop won first, attach cleanly saw the closed session instead of attaching to a dying broker.
+        expect(attachRes.reason).toBeInstanceOf(OpensteerError);
+        expect((attachRes.reason as OpensteerError).code).toBe("conflict");
+        expect(wokenSocketA.closed).toBe(true);
+      }
+      stopSpy.mockRestore();
+
+      // 3b-i. Viewer begins attaching during transfer and completes signedIn() AFTER transfer ends -> stays open.
+      const importPaused1 = Promise.withResolvers<FakeMacRuntimeSocket>();
+      const releaseImport1 = Promise.withResolvers<"reply">();
+      f.setImportHook((_msg, socket) => {
+        importPaused1.resolve(socket);
+        return releaseImport1.promise;
+      });
+      const copyB = f.sources.copySignIns({
+        ownerId: f.ownerId,
+        from: f.cloudProfileId,
+        to: f.macBId,
+        idempotencyKey: `attach-ok-${randomUUID()}`,
+      });
+      const wokenSocketB = await importPaused1.promise;
+      const signedInStarted1 = Promise.withResolvers<void>();
+      const signedInGate1 = Promise.withResolvers<boolean>();
+      const attachOk = f.browser.attach(
+        f.ownerId,
+        wokenSocketB.sessionId as never,
+        {
+          id: "viewer-slow-ok",
+          isOpen: () => true,
+          close: () => {},
+          send: async () => {},
+        },
+        {
+          authSessionId: createId("authSession"),
+          mode: "control",
+          signedIn: () => {
+            signedInStarted1.resolve();
+            return signedInGate1.promise;
+          },
+        },
+      );
+      await signedInStarted1.promise;
+      releaseImport1.resolve("reply");
+      expect(await copyB).toEqual({ copied: 1, skipped: [] });
+      expect(wokenSocketB.closed).toBe(false);
+      signedInGate1.resolve(true);
+      const attachedOk = await attachOk;
+      try {
+        expect(wokenSocketB.closed).toBe(false);
+      } finally {
+        attachedOk.close();
+      }
+      await f.browser.stop(f.ownerId, wokenSocketB.sessionId as never);
+
+      // 3b-ii. Viewer begins attaching during transfer, transfer finishes, then signedIn() returns false -> woken browser closes (no leak).
+      const importPaused2 = Promise.withResolvers<FakeMacRuntimeSocket>();
+      const releaseImport2 = Promise.withResolvers<"reply">();
+      f.setImportHook((_msg, socket) => {
+        importPaused2.resolve(socket);
+        return releaseImport2.promise;
+      });
+      const copyC = f.sources.copySignIns({
+        ownerId: f.ownerId,
+        from: f.cloudProfileId,
+        to: f.macBId,
+        idempotencyKey: `attach-fail-${randomUUID()}`,
+      });
+      const wokenSocketC = await importPaused2.promise;
+      const signedInStarted2 = Promise.withResolvers<void>();
+      const signedInGate2 = Promise.withResolvers<boolean>();
+      let peerClosedC = false;
+      const attachFail = f.browser.attach(
+        f.ownerId,
+        wokenSocketC.sessionId as never,
+        {
+          id: "viewer-slow-fail",
+          isOpen: () => !peerClosedC,
+          close: () => {
+            peerClosedC = true;
+          },
+          send: async () => {},
+        },
+        {
+          authSessionId: createId("authSession"),
+          mode: "control",
+          signedIn: () => {
+            signedInStarted2.resolve();
+            return signedInGate2.promise;
+          },
+        },
+      );
+      await signedInStarted2.promise;
+      releaseImport2.resolve("reply");
+      expect(await copyC).toEqual({ copied: 1, skipped: [] });
+      expect(wokenSocketC.closed).toBe(false);
+      signedInGate2.resolve(false);
+      await expect(attachFail).rejects.toMatchObject({ code: "forbidden" });
+      await vi.waitFor(() => expect(wokenSocketC.closed).toBe(true));
     } finally {
       await f.cleanup();
     }
