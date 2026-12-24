@@ -513,11 +513,11 @@ export class DesktopHostTransport extends HostTransport {
       ...(timeoutMs ? { timeoutMs } : {}),
     };
     const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
-    const command =
-      pathname === "/v1/rpc/commands.dispatch" && body ? enrollmentCommand(body) : null;
+    const command = pathname === "/v1/rpc/commands.dispatch" && body ? observedCommand(body) : null;
     // Enrolling this computer is desktop-local setup main completes, whichever of the
     // window's UIs asked: the route admitted only Opensteer's own UI or the Home's own.
-    if (command) return this.#forwardEnrollment(transport, command, forwarded);
+    // A move of Opensteer may be a move to this computer, which main then carries out.
+    if (command) return this.#forwardObserved(transport, command, forwarded);
     const fromAppOrigin = isDesktopUiOrigin(initiator);
     const relayed = relay(
       transport,
@@ -553,7 +553,7 @@ export class DesktopHostTransport extends HostTransport {
    * Main owns this Mac's device key, so it prepares enrollment before the Host
    * issues a token and records the issued token before the renderer sees it.
    */
-  async #forwardEnrollment(
+  async #forwardObserved(
     transport: HostTransport,
     command: HostApiCommandInput,
     request: Parameters<HostTransport["exchange"]>[0] & {
@@ -582,7 +582,7 @@ export class DesktopHostTransport extends HostTransport {
         headers: response.headers,
       });
     };
-    return this.#withPreparedEnrollment
+    return this.#withPreparedEnrollment && command.type === "runner.enrollment.createLocal"
       ? this.#withPreparedEnrollment(deploymentId, command, exchange)
       : exchange();
   }
@@ -1544,9 +1544,11 @@ function transportFailure(error: unknown): Response {
   });
 }
 
-function enrollmentCommand(body: Uint8Array): HostApiCommandInput | null {
+function observedCommand(body: Uint8Array): HostApiCommandInput | null {
   const command = hostApi["commands.dispatch"].payload.safeParse(parseJson(body));
-  return command.success && command.data.type === "runner.enrollment.createLocal"
+  return command.success &&
+    (command.data.type === "runner.enrollment.createLocal" ||
+      command.data.type === "mainComputer.change.start")
     ? command.data
     : null;
 }
