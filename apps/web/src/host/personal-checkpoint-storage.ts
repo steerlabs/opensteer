@@ -269,6 +269,15 @@ export function checkpointSessionMarker(origin: string, now: () => number = Date
   };
 }
 
+/**
+ * Ends every session recorded here, for every Host: the desktop app's person signed out. What was
+ * saved under them is read by nothing from here on, and the next start deletes it.
+ */
+export function endCheckpointSessions(): void {
+  for (const key of Object.keys(window.localStorage))
+    if (key.startsWith(sessionMarkerPrefix)) window.localStorage.removeItem(key);
+}
+
 /** How often a session confirmed again renews its marker; well inside the maximum age. */
 const markerRenewalMs = 60 * 60 * 1_000;
 

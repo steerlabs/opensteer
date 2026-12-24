@@ -68,6 +68,7 @@ import {
 } from "./desktop-deployment-selection.js";
 import { PopUpProvider } from "../components/pop-up.js";
 import { createBrowserHostClient } from "../host/browser-host-client.js";
+import { endCheckpointSessions } from "../host/personal-checkpoint-storage.js";
 import { openDesktopHostMediaPort } from "../media/media-viewer-client.js";
 import { disposeMessageOutbox } from "@opensteer/client/host";
 import { UnreachableHomeLine } from "../components/asleep-moment.js";
@@ -359,6 +360,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         : {}),
     });
   }, [admittedIdentity, bridge, hostTransportIdentity, passkeyMode]);
+
+  const signedOut =
+    snapshot !== null && snapshot.account.available && snapshot.account.status === "signed-out";
+  useEffect(() => {
+    if (signedOut) endCheckpointSessions();
+  }, [signedOut]);
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
   const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
