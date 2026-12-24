@@ -42,6 +42,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
+import { sharedComputerNotice } from "../workers/shared-computer-notice.js";
 import {
   WorkerPlacement,
   pccPrivateRoot,
@@ -5523,6 +5524,10 @@ export class RunnerRuntime {
               "This run’s process group stops when the run ends. Other processes, including containers and system services, can keep running and writing to the shared home until the worker is released and may be gone next time.",
               "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
             ].join("\n"),
+          // Codex reads only in this mode, and elsewhere each command waits for the person.
+          this.#workers &&
+            context.accessMode !== "approval-required" &&
+            sharedComputerNotice(!worker && this.#workers.enabled()),
           pluginNotice,
         ]
           .filter(Boolean)
