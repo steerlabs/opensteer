@@ -188,6 +188,7 @@ import { MessageFold } from "./message-fold.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
 import { usePopUps } from "./pop-up.js";
 import { TaskMark } from "./workspace/task-mark.js";
+import { observeOffscreenCssAnimation } from "../lib/visible-animation.js";
 import { automationPath, useMediaQuery } from "../ui-utils.js";
 import { LiveShade } from "./live-shade.js";
 import { AreaLink } from "./workspace/area-link.js";
@@ -1701,7 +1702,7 @@ function Typing({ turnKey = null }: { turnKey?: string | null }) {
   useActivityAnchor(panelId, controlRef);
   const live = useContext(TranscriptLive);
   const dots = (
-    <span aria-hidden className="typing__dots">
+    <span aria-hidden className="typing__dots" ref={observeOffscreenCssAnimation}>
       <i />
       <i />
       <i />
@@ -2242,7 +2243,9 @@ function Reply({
             <Markdown streaming={streaming} text={message.body} />
           </Suspense>
         ) : null}
-        {streaming ? <span aria-hidden className="stream-caret" /> : null}
+        {streaming ? (
+          <span aria-hidden className="stream-caret" ref={observeOffscreenCssAnimation} />
+        ) : null}
         <MessagePages pages={message.pages ?? []} />
         <MessagePlaces places={message.places ?? []} />
         <MessageAttachments attachments={message.attachments ?? []} visualTitle={visualTitle} />
