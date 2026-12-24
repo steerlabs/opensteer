@@ -1,12 +1,30 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { createProviderProtocolLogger, noopProtocolLogger } from "./protocol-logger.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const appendSpy = vi.hoisted(() => vi.fn());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    appendFile: ((...args: Parameters<typeof actual.appendFile>) => {
+      appendSpy(...args);
+      return actual.appendFile(...args);
+    }) as typeof actual.appendFile,
+  };
+});
+
+import {
+  createProviderProtocolLogger,
+  noopProtocolLogger,
+  type ProviderProtocolLogger,
+} from "./protocol-logger.js";
 
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  appendSpy.mockClear();
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { force: true, recursive: true })));
 });
 
@@ -59,5 +77,90 @@ describe("ProviderProtocolLogger", () => {
     expect(allText).not.toContain("sk-ant-secret1234567890");
     expect(allText).toContain("[redacted]");
     expect(allText).toContain("warning: slow mcp");
+  });
+
+  async function streamLogger(maxBytes?: number) {
+    const dir = await mkdtemp(path.join(tmpdir(), "opensteer-protocol-log-"));
+    tempDirs.push(dir);
+    const logger = createProviderProtocolLogger({
+      directory: dir,
+      driver: "claude",
+      sessionKey: "thr",
+      ...(maxBytes ? { maxBytes } : {}),
+    });
+    const file = path.join(dir, "events.claude.thr.log");
+    const events = async (name = file) =>
+      (await readFile(name, "utf8").catch(() => ""))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => (JSON.parse(line) as { event: string }).event);
+    return { logger, file, events };
+  }
+
+  it("writes a stream's lines together once a second, in order, and leaves none behind on close", async () => {
+    const { logger, file, events } = await streamLogger();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const sent = Array.from({ length: 60 }, (_, index) => `frame-${index}`);
+    try {
+      for (const event of sent) {
+        logger.logIncoming(event, { text: "words " });
+        await vi.advanceTimersByTimeAsync(40);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    await logger.close();
+    // 2.4 seconds of frames: two on the timer and the rest on close.
+    expect(appendSpy).toHaveBeenCalledTimes(3);
+    expect(await events()).toEqual(sent);
+    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
+    logger.logIncoming("late");
+    await logger.close();
+    expect(await events()).toEqual(sent);
+  });
+
+  it("keeps the last frames of an engine that crashed, though nothing closes its log", async () => {
+    const { logger, events } = await streamLogger();
+    logger.logIncoming("last frame");
+    await vi.waitFor(async () => expect(await events()).toEqual(["last frame"]), {
+      timeout: 3_000,
+    });
+  });
+
+  it.each([
+    ["stderr", (log: ProviderProtocolLogger) => log.logStderr("panic")],
+    ["process.exited", (log: ProviderProtocolLogger) => log.logMeta("process.exited", { code: 1 })],
+    ["result/error", (log: ProviderProtocolLogger) => log.logIncoming("result/error")],
+  ])("writes %s at once, after the frames before it", async (event, write) => {
+    const { logger, events } = await streamLogger();
+    logger.logIncoming("frame");
+    write(logger);
+    await vi.waitFor(async () => expect(await events()).toEqual(["frame", event]), {
+      interval: 10,
+      timeout: 700,
+    });
+  });
+
+  it("writes a full buffer at once and keeps the bound on lines not yet written", async () => {
+    const { logger, events } = await streamLogger();
+    for (let index = 0; index < 600; index += 1) logger.logIncoming(`frame-${index}`);
+    await vi.waitFor(async () => expect(await events()).toHaveLength(512), {
+      interval: 10,
+      timeout: 700,
+    });
+    logger.logIncoming("after");
+    await logger.close();
+    expect((await events()).at(-1)).toBe("after");
+  });
+
+  it("rotates inside a batch, so no file passes its limit", async () => {
+    const { logger, file, events } = await streamLogger(4_096);
+    const sent = Array.from({ length: 30 }, (_, index) => `frame-${index}`);
+    for (const event of sent) logger.logIncoming(event, "x".repeat(200));
+    await logger.close();
+    const files = [`${file}.2`, `${file}.1`, file];
+    for (const name of files) expect((await stat(name)).size).toBeLessThanOrEqual(4_096);
+    const kept = (await Promise.all(files.map(events))).flat();
+    expect(kept).toEqual(sent.slice(-kept.length));
   });
 });

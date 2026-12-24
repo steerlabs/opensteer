@@ -30,8 +30,14 @@ export interface ProviderProtocolLoggerOptions {
 const defaultMaxBytes = 2 * 1_024 * 1_024;
 const defaultMaxBackups = 2;
 const defaultMaxEntryChars = 8 * 1_024;
-const maxQueuedWrites = 512;
+const maxQueuedLines = 512;
+/** Opening the file costs far more than a line does, so a stream's lines are written together. */
+const appendIntervalMs = 1_000;
+const fullBufferBytes = 64 * 1_024;
+/** Leaves the rest of the queue for lines that arrive while these are written. */
+const fullBufferLines = maxQueuedLines / 2;
 
+const errorEventPattern = /error|fail/iu;
 const sensitiveKeyPattern =
   /(?:api[_-]?key|auth(?:orization)?|bearer|cookie|credential|password|passwd|private[_-]?key|refresh[_-]?token|secret|session[_-]?token|token)/iu;
 const secretValuePattern =
@@ -151,7 +157,8 @@ function serializeEntry(
 /**
  * Creates a rotating, redacted per-session NDJSON protocol event logger
  * (`events.<driver>.<session>.log`). Non-blocking and fault-tolerant: disk
- * failures never throw into the active provider session. Returns
+ * failures never throw into the active provider session. Streamed frames reach
+ * the file within a second; what the engine says as it fails, at once. Returns
  * `noopProtocolLogger` when no directory is configured.
  */
 export function createProviderProtocolLogger(
@@ -170,19 +177,15 @@ export function createProviderProtocolLogger(
 
   let closed = false;
   let dirReady = false;
+  /** Lines accepted and not yet written: those waiting and those being written. */
   let queued = 0;
+  let waiting: { readonly text: string; readonly bytes: number }[] = [];
+  let waitingBytes = 0;
+  let timer: NodeJS.Timeout | undefined;
   let approxBytes = -1;
   let tail: Promise<void> = Promise.resolve();
 
-  const rotateIfNeeded = async (nextChunkBytes: number): Promise<void> => {
-    if (approxBytes < 0) {
-      try {
-        approxBytes = (await stat(filePath)).size;
-      } catch {
-        approxBytes = 0;
-      }
-    }
-    if (approxBytes + nextChunkBytes <= maxBytes) return;
+  const rotate = async (): Promise<void> => {
     // Shift backups: .(maxBackups - 1) -> .maxBackups, ..., active -> .1
     for (let index = maxBackups; index >= 1; index -= 1) {
       const target = `${filePath}.${index}`;
@@ -195,25 +198,70 @@ export function createProviderProtocolLogger(
     approxBytes = 0;
   };
 
+  const append = async (lines: typeof waiting): Promise<void> => {
+    if (!dirReady) {
+      await mkdir(directory, { recursive: true });
+      dirReady = true;
+    }
+    if (approxBytes < 0) {
+      approxBytes = await stat(filePath).then(
+        ({ size }) => size,
+        () => 0,
+      );
+    }
+    let text = "";
+    let bytes = 0;
+    const write = async () => {
+      if (!text) return;
+      await appendFile(filePath, text, { encoding: "utf8", mode: 0o600 });
+      approxBytes += bytes;
+      text = "";
+      bytes = 0;
+    };
+    for (const line of lines) {
+      if (approxBytes + bytes + line.bytes > maxBytes) {
+        await write();
+        await rotate();
+      }
+      text += line.text;
+      bytes += line.bytes;
+    }
+    await write();
+  };
+
+  /** Writes what waits, after any write under way and with whatever arrives until then. */
+  const flush = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+    tail = tail.then(async () => {
+      const lines = waiting;
+      if (lines.length === 0) return;
+      waiting = [];
+      waitingBytes = 0;
+      await append(lines).catch(() => undefined);
+      queued -= lines.length;
+    });
+  };
+
   const enqueue = (dir: ProtocolLogDirection, event: string, data?: unknown): void => {
-    if (closed || queued >= maxQueuedWrites) return;
-    const line = serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets);
-    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (closed || queued >= maxQueuedLines) return;
+    const text = serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets);
+    const bytes = Buffer.byteLength(text, "utf8");
+    waiting.push({ text, bytes });
+    waitingBytes += bytes;
     queued += 1;
-    tail = tail
-      .then(async () => {
-        if (!dirReady) {
-          await mkdir(directory, { recursive: true });
-          dirReady = true;
-        }
-        await rotateIfNeeded(lineBytes);
-        await appendFile(filePath, line, { encoding: "utf8", mode: 0o600 });
-        approxBytes += lineBytes;
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        queued -= 1;
-      });
+    // Only traffic streams. Stderr, errors and the adapter's own notes (exits, timeouts) are rare,
+    // and are what explains a failure.
+    if (
+      dir === "stderr" ||
+      dir === "meta" ||
+      errorEventPattern.test(event) ||
+      waitingBytes >= fullBufferBytes ||
+      waiting.length >= fullBufferLines
+    )
+      flush();
+    // Holds the process until it is written, as a write under way does.
+    else timer ??= setTimeout(flush, appendIntervalMs);
   };
 
   return {
@@ -234,6 +282,7 @@ export function createProviderProtocolLogger(
     },
     async close() {
       closed = true;
+      flush();
       await tail;
     },
   };
