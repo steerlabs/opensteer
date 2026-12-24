@@ -47,7 +47,7 @@ function folderAway(
 export class TranscriptFiles {
   readonly access: TranscriptFileAccess;
   readonly assets: AssetService;
-  /** For what the person opens: it starts a sleeping computer. Looking and searching do not. */
+  /** For what the person opens or brings: it starts a sleeping computer. Searching does not. */
   readonly #opening: TranscriptFileAccess;
   constructor(access: TranscriptFileAccess, assets: AssetService, opening = access) {
     this.access = access;
@@ -129,7 +129,7 @@ export class TranscriptFiles {
     signal: AbortSignal,
   ): Promise<FilePutAnswer> {
     try {
-      const receipt = await this.access.put(input, bytes, actor.userId, signal);
+      const receipt = await onceAwake(() => this.#opening.put(input, bytes, actor.userId, signal));
       return receipt ? { status: "ok", ...receipt } : { status: "unavailable" };
     } catch (e) {
       signal.throwIfAborted();

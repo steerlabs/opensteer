@@ -262,9 +262,12 @@ describe("a file too large to attach", () => {
     const connection = fakeConnection();
     const there = new Map<string, number>();
     const pieces: [string, number][] = [];
+    let asleep = 1;
     let lost = 1;
     const putFile = vi.fn<HostClient["putFile"]>(async ({ offset, sizeBytes, uploadId }) => {
       pieces.push([uploadId, offset]);
+      // The first question's answer is lost while the computer wakes: it is asked again.
+      if (asleep-- > 0) throw new HostTransportError("timed-out");
       if (offset > 0 && lost-- > 0) throw new HostTransportError("unreachable");
       // The test's file has no bytes of its own: a piece is as long as it may be.
       const end = offset === 0 && !there.has(uploadId) ? 0 : offset + 8 * 1_024 * 1_024;
@@ -285,7 +288,15 @@ describe("a file too large to attach", () => {
     });
     // The second piece was lost and went again; nothing went twice that had arrived.
     const piece = 8 * 1_024 * 1_024;
-    expect(pieces.map(([, offset]) => offset)).toEqual([0, 0, piece, piece, 2 * piece, 3 * piece]);
+    expect(pieces.map(([, offset]) => offset)).toEqual([
+      0,
+      0,
+      0,
+      piece,
+      piece,
+      2 * piece,
+      3 * piece,
+    ]);
     const [first] = pieces;
     // Another folder, before the task is started: the file goes there too, as another upload.
     await show(client, { environmentId: "env_1", folder: "project" });

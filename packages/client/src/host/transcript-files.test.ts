@@ -29,7 +29,7 @@ it("brings a large file in pieces, and asks again for one the line lost", async 
     readFile.mockImplementation(async ({ range }: TranscriptFileContentInput) => {
       if (range!.offset === filePieceMaxBytes && lost-- > 0) throw unreachable();
       const bytes = new Uint8Array(range!.length).fill(range!.offset / filePieceMaxBytes);
-      return { bytes, metadata: { ...pieceMetadata, sizeBytes: size } };
+      return { bytes, metadata: { ...pieceMetadata, sizeBytes: range!.length } };
     });
     const shares: number[] = [];
     const file = { resource: { kind: "home", key: "k", revision: "1" }, sizeBytes: size } as const;

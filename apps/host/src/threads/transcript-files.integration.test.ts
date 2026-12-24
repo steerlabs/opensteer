@@ -25,6 +25,7 @@ import {
   machineAccessPolicyDefault,
   TranscriptFileOpenSchema,
   TranscriptFileContentSchema,
+  type FilePutInput,
   type FileSearchInput,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -152,6 +153,21 @@ it("starts a sleeping computer for a file the person opens, never for the transc
       f.actor,
     );
     expect(Buffer.from(content.bytes).toString()).toBe("ready");
+    // A file the person brings starts it as well, and arrives once.
+    computer.asleep = true;
+    const brought = Buffer.from("brought");
+    const piece = {
+      place: { threadId: f.task.threadId },
+      uploadId: randomUUID(),
+      name: "brought.txt",
+      sizeBytes: brought.byteLength,
+      offset: 0,
+    } as FilePutInput;
+    expect(await f.files.put(piece, brought, f.actor, AbortSignal.timeout(5_000))).toEqual({
+      status: "ok",
+      path: "Uploads/brought.txt",
+      received: brought.byteLength,
+    });
     // Access that ended while the computer was on its way up is refused, not remembered.
     f.admit.mockClear();
     f.admit.mockResolvedValueOnce(true).mockResolvedValue(false);

@@ -1,4 +1,4 @@
-import { filePieceMaxBytes, type FilePutAnswer } from "@opensteer/protocol";
+import { filePieceMaxBytes, type FilePieceReceipt, type FilePutAnswer } from "@opensteer/protocol";
 import { classifyClientFailure } from "../connections/operation-error.js";
 import type { FileSearchPlace, HostClient } from "./client.js";
 
@@ -37,7 +37,7 @@ export async function bringFile(
   },
 ): Promise<string> {
   const { file, name, onProgress, place, signal, uploadId } = input;
-  const put = async (offset: number, end: number) => {
+  const put = async (offset: number, end: number): Promise<FilePieceReceipt> => {
     const answer = await client.putFile(
       { name, offset, place, sizeBytes: file.size, uploadId },
       file.slice(offset, end),
@@ -48,12 +48,14 @@ export async function bringFile(
     onProgress(answer.received / file.size);
     return answer;
   };
-  let there = await put(0, 0);
+  // Asked first, which also wakes a sleeping computer: the pieces go once it is up.
+  let there: FilePieceReceipt | null = null;
   let lost = 0;
-  while (there.path === null) {
+  while (there === null || there.path === null) {
     try {
-      const next = await put(there.received, there.received + filePieceMaxBytes);
-      if (next.path === null && next.received <= there.received)
+      const from: number = there?.received ?? 0;
+      const next = await put(from, there ? from + filePieceMaxBytes : 0);
+      if (there && next.path === null && next.received <= there.received)
         throw new Error("The computer did not take the next piece.");
       there = next;
       lost = 0;
