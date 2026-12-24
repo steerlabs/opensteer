@@ -3,7 +3,7 @@ import { BrowserHistoryStore } from "./browser-history-store.js";
 import { readAgentRequest } from "./request-agent-response.js";
 import { createId, ModelIdSchema } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
-import { sql, type Transaction } from "kysely";
+import { CompiledQuery, sql, type Transaction } from "kysely";
 import { expect } from "vitest";
 import type { DatabaseSchema } from "./schema.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
@@ -105,6 +105,46 @@ const readers: Record<string, (tx: Transaction<DatabaseSchema>, f: Fixture) => P
 };
 
 describeStore("Personal readers", (it) => {
+  it("searches tasks by words through the message index, never by reading every message", async ({
+    storeFixture,
+  }) => {
+    const { database, startRunFixture } = storeFixture;
+    const f = await startRunFixture("task-search-plan");
+    // Enough history that PostgreSQL's own choice shows, as on a Home in use.
+    await sql`insert into messages(id,thread_id,sequence,kind,actor_principal_id,author,content,created_at,published)
+      select 'msg_90000000-0000-4000-8000-'||lpad(n::text,12,'0'),thread_id,1000+n,'assistant',actor_principal_id,author,
+        jsonb_build_array(jsonb_build_object('type','text','text','Update '||n||' about order '||n%50)),created_at,true
+      from (select * from messages where thread_id=${f.thread.id} limit 1) sent
+        cross join generate_series(1,2000) n`.execute(database);
+    // As autovacuum leaves the table: before it, one task's many new messages are read directly.
+    await sql`vacuum analyze messages`.execute(database);
+    const statements: CompiledQuery[] = [];
+    const recorded = database.withPlugin({
+      transformQuery({ node, queryId }) {
+        statements.push(database.getExecutor().compileQuery(node, queryId));
+        return node;
+      },
+      transformResult: async ({ result }) => result,
+    });
+    await agentThreadPageForOwner(recorded, {
+      reader: { kind: "work", threadId: f.thread.id },
+      ownerId: f.userId,
+      scope: { kind: "personal" },
+      scopeId: f.userId,
+      query: "invoice",
+    });
+    // The page and its count each search.
+    const searches = statements.filter(({ sql }) => sql.includes("plainto_tsquery"));
+    expect(searches).toHaveLength(2);
+    for (const { sql: text, parameters } of searches) {
+      const { rows } = await database.executeQuery(
+        CompiledQuery.raw(`explain ${text}`, [...parameters]),
+      );
+      const plan = JSON.stringify(rows);
+      expect(plan).toContain("messages_conversation_search");
+      expect(plan).not.toContain("Seq Scan on messages");
+    }
+  });
   it("seeks consecutive model rows within one authorized harness catalog", async ({
     storeFixture,
   }) => {
