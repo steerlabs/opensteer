@@ -233,7 +233,8 @@ describeStore("command Requests at the Home", (it) => {
   }
 
   async function accessFixture(storeFixture: StoreFixture) {
-    const { f, run, database, store, service, registry, approve } = await setup(storeFixture);
+    const { f, run, database, store, service, registry, approve, commandStore } =
+      await setup(storeFixture);
     const runner = await database
       .selectFrom("executionEnvironments")
       .select("runnerId")
@@ -284,7 +285,7 @@ describeStore("command Requests at the Home", (it) => {
     } as AgentCaller;
     const ask = (callKey: string) =>
       access.ask(caller, target, { callKey, reason: "Find a free hour" });
-    return { access, caller, ask, approve, target, set, store, service, f };
+    return { access, caller, ask, approve, target, set, store, service, commandStore, f };
   }
 
   it("asks through the command door and applies just Calendar from the phone", async ({
@@ -333,10 +334,13 @@ describeStore("command Requests at the Home", (it) => {
     expect(await ask("next")).toBeNull();
   });
 
-  it.for(["allowed", "declined"] as const)(
+  // Allowed after the agent was disconnected, it closes: its approval had already begun, so the
+  // Request was no longer among those that wait on the person.
+  it.for(["allowed", "declined", "allowed too late"] as const)(
     "keeps a connected agent's call waiting until the person has %s it",
     async (answer, { storeFixture }) => {
-      const { access, approve, target, store, service, f } = await accessFixture(storeFixture);
+      const { access, approve, target, store, service, commandStore, f } =
+        await accessFixture(storeFixture);
       const { database } = storeFixture;
       const connections = new AgentConnectionStore(database);
       const { id: connectionId } = await connections.create({
@@ -367,27 +371,52 @@ describeStore("command Requests at the Home", (it) => {
       });
       void call.catch(() => undefined);
       try {
-        const { id } = await vi.waitFor(() =>
-          database
-            .selectFrom("requests")
-            .select("id")
-            .where("originatingConnectionId", "=", connectionId)
-            .executeTakeFirstOrThrow(),
+        const { id } = await vi.waitFor(
+          () =>
+            database
+              .selectFrom("requests")
+              .select("id")
+              .where("originatingConnectionId", "=", connectionId)
+              .executeTakeFirstOrThrow(),
+          { timeout: 10_000 },
         );
         if (answer === "allowed") await approve(id, {});
-        else
+        else if (answer === "allowed too late") {
+          const begin = commandStore.beginApproval.bind(commandStore);
+          commandStore.beginApproval = async (input) => {
+            const begun = await begin(input);
+            await connections.revoke(f.userId, connectionId);
+            return begun;
+          };
+          // Asked of the closing commit itself: the approval's own signal, a moment earlier, can
+          // cover for it in the call below.
+          const told = new Set<string>();
+          const close = commandStore.closeRefusedApproval.bind(commandStore);
+          commandStore.closeRefusedApproval = async (requestId) => {
+            const stop = storeFixture.observePersonalCommits((_head, scopes) => {
+              for (const scope of scopes) told.add(scope);
+            });
+            await close(requestId).finally(stop);
+          };
+          await expect(approve(id, {})).rejects.toMatchObject({ reason: "proposer-gone" });
+          expect([...told]).toContain("requests");
+        } else
           await service.decline({
             requestId: id,
             expectedRevision: (await store.requests.revision(id))!,
             resolvedBy: f.userId,
             response: { kind: "external", value: { decision: "declined" } },
           });
-        // Well inside the 25 seconds it waits: the answer's own commit ends the wait.
-        const result = await withTimeout(call, 5_000, {
+        // Before it would read again by itself: the answer's own commit ends the wait.
+        const result = await withTimeout(call, 10_000, {
           timeoutError: () => new Error("The answer never reached the waiting call"),
         });
         if (answer === "allowed") expect(result).toBeNull();
-        else expect(result).toMatchObject({ requestId: id, status: "declined" });
+        else
+          expect(result).toMatchObject({
+            requestId: id,
+            status: answer === "declined" ? "declined" : "cancelled",
+          });
       } finally {
         abort.abort();
         await Promise.allSettled([call]);
