@@ -26,13 +26,13 @@ import {
   type TabId,
   type TabOpenedBy,
 } from "@opensteer/core";
-import { browserStateImportHostTimeoutMs, HostedHintSchema } from "@opensteer/protocol";
+import { HostedHintSchema } from "@opensteer/protocol";
 import { browserNotOpened, isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
 import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
 
 type Options = {
-  grant(): Promise<string>;
+  grant(signal?: AbortSignal): Promise<string>;
   authorize(): Promise<void>;
   connect?: (url: string) => WebSocket;
   onEvent: (event: CdpEvent) => void;
@@ -88,6 +88,16 @@ const unconfirmed = () =>
 const asSession = z.object({ sessionId: z.string() });
 const asTarget = z.object({ targetId: z.string() });
 const asCookies = z.object({ cookies: z.array(z.unknown()) });
+// Covers waking a sleeping/cold cloud browser (~8 s RAM/disk, up to ~25 s cold) plus setup and
+// cookie transfer (matching HostedBrowser.agent()'s 60 s wake budget; Mac's 30 s timeout assumes
+// an already-awake browser).
+const hostedSiteCookiesTimeoutMs = 60_000;
+const siteCookieTimeout = () =>
+  new OpensteerError({
+    code: "timeout",
+    message: "Cloud browser did not apply the sign-in in time.",
+    retryable: true,
+  });
 type Budget = { maxBytes: number; maxDepth: number; maxEntries: number };
 type Listener = (method: string, params: CdpParameters) => void;
 const files = new Set(["Opensteer.stageFile", "Opensteer.downloads", "Opensteer.readDownload"]);
@@ -339,9 +349,9 @@ export class HostedCdp {
       throw lost();
     return targetId;
   }
-  async #open() {
+  async #open(signal?: AbortSignal) {
     const options = this.#options;
-    const url = await options.grant().catch(async (error: unknown) => {
+    const url = await options.grant(signal).catch(async (error: unknown) => {
       // Whoever lost access while waiting hears of that, and nothing of the browser.
       await options.authorize();
       throw error;
@@ -496,11 +506,11 @@ export class HostedCdp {
       );
     } else router.onEvent(this.#id, options.onEvent);
   }
-  async #ready() {
+  async #ready(signal?: AbortSignal) {
     if (this.#closed) throw lost();
     await this.#options.authorize();
     if (!this.#opening) {
-      const opening = this.#open().catch((error) => {
+      const opening = this.#open(signal).catch((error) => {
         if (this.#opening === opening) {
           if (this.#socket) this.#disconnect(this.#socket);
           this.#opening = undefined;
@@ -640,16 +650,23 @@ export class HostedCdp {
     site: string,
     cookies: readonly BrowserCookie[],
     unknownOutcomeWords: string,
-    timeoutMs = browserStateImportHostTimeoutMs,
+    timeoutMs = hostedSiteCookiesTimeoutMs,
   ): Promise<"applied" | "session-closed" | "runtime-outdated"> {
     siteCookieReplacementBatch(site, [], cookies);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new AbortController();
+    const timer = setTimeout(() => {
+      deadline.abort();
+      this.close();
+    }, timeoutMs);
+    timer.unref();
+    const onAbort = new Promise<never>((_, reject) => {
+      deadline.signal.addEventListener("abort", () => reject(siteCookieTimeout()), { once: true });
+    });
+    onAbort.catch(() => {});
     try {
-      await this.#ready();
-      timer = setTimeout(() => {
-        if (this.#socket) this.#disconnect(this.#socket);
-      }, timeoutMs);
-      timer.unref();
+      const ready = this.#ready(deadline.signal);
+      ready.catch(() => {});
+      await Promise.race([ready, onAbort]);
       const { cookies: live } = asCookies.parse(await this.#wire("Storage.getCookies", {}));
       const batch = siteCookieReplacementBatch(site, live, cookies);
       if (batch.length === 0) return "applied";
@@ -669,6 +686,7 @@ export class HostedCdp {
         : undefined;
 
       await this.#options.authorize();
+      if (deadline.signal.aborted) throw siteCookieTimeout();
       if (this.#closed) return "session-closed";
       try {
         await this.#wire("Storage.setCookies", { cookies: batch }, undefined, true);
@@ -692,6 +710,8 @@ export class HostedCdp {
       }
       return "applied";
     } catch (error) {
+      if (error instanceof OperationOutcomeUnknown) throw error;
+      if (deadline.signal.aborted) throw siteCookieTimeout();
       if (cdpCode(error) === -32601) return "runtime-outdated";
       if (cdpCode(error) !== undefined)
         throw new OpensteerError({ code: "runner_offline", message: "Cloud browser unavailable." });

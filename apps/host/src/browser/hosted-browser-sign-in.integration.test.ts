@@ -16,6 +16,7 @@ import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { chromeCookiesAgentResult } from "./agent-request-results.js";
 import { BrowserService } from "./browser-service.js";
 import { BrowserSourceService } from "./browser-source-service.js";
+import { HostedCdp } from "./hosted-cdp.js";
 import { HostedCatalog } from "./hosted-catalog.js";
 import { HostedAccount, HostedHome } from "./hosted-home.js";
 import { page } from "./hosted-browser.test-support.js";
@@ -101,7 +102,8 @@ describeStore("cloud browser site cookies", (it) => {
     const grant = vi.spyOn(home.main, "agent").mockResolvedValue(cdpUrl);
 
     const cdpReceived: RecordedCdp[] = [];
-    let cdpMode: "allow" | "outdated" | "drop-after-set" = "allow";
+    let cdpMode: "allow" | "outdated" | "drop-after-set" | "silent-once" = "allow";
+    let silentUsed = false;
     const liveJar: Array<Record<string, unknown>> = [
       {
         domain: "app.example.com",
@@ -126,6 +128,11 @@ describeStore("cloud browser site cookies", (it) => {
     ];
 
     cdpDoor.on("connection", (socket) => {
+      if (cdpMode === "silent-once" && !silentUsed) {
+        silentUsed = true;
+        // Open the socket and answer nothing so setup stalls until the deadline closes it.
+        return;
+      }
       socket.on("message", (raw) => {
         const msg = JSON.parse(raw.toString()) as RecordedCdp;
         cdpReceived.push(msg);
@@ -318,7 +325,7 @@ describeStore("cloud browser site cookies", (it) => {
       grant,
       cdpReceived,
       logs,
-      setCdpMode: (mode: "allow" | "outdated" | "drop-after-set") => {
+      setCdpMode: (mode: "allow" | "outdated" | "drop-after-set" | "silent-once") => {
         cdpMode = mode;
       },
       close,
@@ -616,6 +623,57 @@ describeStore("cloud browser site cookies", (it) => {
       ).rejects.toBeInstanceOf(OperationOutcomeUnknown);
       expect(h.cdpReceived.filter((m) => m.method === "Storage.setCookies")).toHaveLength(1);
     } finally {
+      await h.close();
+    }
+  });
+
+  it("unblocks subsequent sign-ins after a silent socket times out during setup without marking unconfirmed", async ({
+    storeFixture,
+  }) => {
+    const h = await setupHarness(storeFixture);
+    const realApply = HostedCdp.prototype.applySiteCookies;
+    const spy = vi.spyOn(HostedCdp.prototype, "applySiteCookies").mockImplementationOnce(function (
+      this: HostedCdp,
+      site,
+      cookies,
+      words,
+    ) {
+      return realApply.call(this, site, cookies, words, 150);
+    });
+    try {
+      h.setCdpMode("silent-once");
+      const firstKey = randomUUID();
+      const first = h.sourceService
+        .sessionSignIn({
+          ownerId: h.ownerId,
+          sessionId: h.catalog.sessionId,
+          url: "https://app.example.com/login",
+          sourceId: h.paired.sourceId,
+          idempotencyKey: firstKey,
+        })
+        .catch((error: unknown) => error);
+      // Queue a second copy right behind the stalled one on the same cloud browser.
+      const second = h.sourceService.sessionSignIn({
+        ownerId: h.ownerId,
+        sessionId: h.catalog.sessionId,
+        url: "https://app.example.com/login",
+        sourceId: h.paired.sourceId,
+        idempotencyKey: randomUUID(),
+      });
+
+      const firstErr = await first;
+      expect(firstErr).toBeInstanceOf(OpensteerError);
+      expect(firstErr).not.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(firstErr).toMatchObject({ code: "timeout", retryable: true });
+
+      expect(await second).toEqual({
+        status: "applied",
+        site: "https://example.com",
+        sourceName: "Personal Chrome",
+        profileName: h.catalog.profileName,
+      });
+    } finally {
+      spy.mockRestore();
       await h.close();
     }
   });

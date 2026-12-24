@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
+import { OpensteerError } from "@opensteer/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -341,6 +342,110 @@ describe("HostedCdp.applySiteCookies", () => {
 
     expect(err).toBeInstanceOf(BrowserConnectionLost);
     expect(err).not.toBeInstanceOf(OperationOutcomeUnknown);
+  });
+
+  it("times out cleanly during setup when the socket opens and answers nothing, closes it, and lets the next copy succeed", async () => {
+    let connections = 0;
+    const closedFirst = Promise.withResolvers<void>();
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No mock port");
+    const url = `ws://127.0.0.1:${address.port}`;
+    server.on("connection", (socket) => {
+      const conn = ++connections;
+      if (conn === 1) {
+        socket.on("close", () => closedFirst.resolve());
+        // Open the socket and answer nothing (stalls Target.setDiscoverTargets / Opensteer.tabs).
+        return;
+      }
+      socket.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as MockMessage;
+        const reply = (result: unknown) =>
+          socket.send(
+            JSON.stringify({
+              id: msg.id,
+              result,
+              ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+            }),
+          );
+        if (msg.method === "Opensteer.tabs")
+          return reply({ tabs: [guestTab("w1", "https://app.example.com/")] });
+        if (msg.method === "Storage.getCookies") return reply({ cookies: [] });
+        if (msg.method === "Target.attachToTarget") return reply({ sessionId: "s2" });
+        return reply({});
+      });
+    });
+
+    const err = await makeCdp(url)
+      .applySiteCookies("https://example.com", [cookie()], unknownWords, 120)
+      .catch((error: unknown) => error);
+
+    expect(err).toBeInstanceOf(OpensteerError);
+    expect(err).not.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(err).toMatchObject({ code: "timeout", retryable: true });
+    await closedFirst.promise;
+
+    const second = await makeCdp(url).applySiteCookies(
+      "https://example.com",
+      [cookie()],
+      unknownWords,
+    );
+    expect(second).toBe("applied");
+    expect(connections).toBe(2);
+  });
+
+  it("times out cleanly before Storage.setCookies when Opensteer.tabs or Storage.getCookies stalls, or when grant hangs", async () => {
+    const stalledTabs = await startMockGuest((msg, _socket, reply) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      // Stall Opensteer.tabs.
+    });
+    const tabsErr = await makeCdp(stalledTabs.url)
+      .applySiteCookies("https://example.com", [cookie()], unknownWords, 120)
+      .catch((error: unknown) => error);
+    expect(tabsErr).toBeInstanceOf(OpensteerError);
+    expect(tabsErr).not.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(tabsErr).toMatchObject({ code: "timeout", retryable: true });
+    await stalledTabs.closed;
+
+    const stalledGet = await startMockGuest((msg, _socket, reply) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      if (msg.method === "Opensteer.tabs") return reply({ tabs: [] });
+      // Stall Storage.getCookies (still before Storage.setCookies).
+    });
+    const getErr = await makeCdp(stalledGet.url)
+      .applySiteCookies("https://example.com", [cookie()], unknownWords, 120)
+      .catch((error: unknown) => error);
+    expect(getErr).toBeInstanceOf(OpensteerError);
+    expect(getErr).not.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(getErr).toMatchObject({ code: "timeout", retryable: true });
+    await stalledGet.closed;
+
+    let grantAborted = false;
+    const hangingGrant = new HostedCdp({
+      grant: (signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              grantAborted = true;
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        }),
+      authorize: async () => {},
+      onEvent: () => {},
+      targets: async () => {},
+    });
+    const grantErr = await hangingGrant
+      .applySiteCookies("https://example.com", [cookie()], unknownWords, 120)
+      .catch((error: unknown) => error);
+    expect(grantAborted).toBe(true);
+    expect(grantErr).toBeInstanceOf(OpensteerError);
+    expect(grantErr).not.toBeInstanceOf(OperationOutcomeUnknown);
+    expect(grantErr).toMatchObject({ code: "timeout", retryable: true });
   });
 
   it("rejects out-of-scope cookies before calling grant", async () => {

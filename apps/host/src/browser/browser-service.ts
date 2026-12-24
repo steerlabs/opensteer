@@ -8014,7 +8014,7 @@ export class BrowserService {
       return this.#serializeKey(`hosted-state-import:${sessionId}`, async () => {
         if (!stillOpen()) return "session-closed";
         const cdp = new HostedCdp({
-          grant: () => hosted.agent(),
+          grant: (signal) => hosted.agent(signal),
           authorize: async () => {
             if (!stillOpen()) throw new BrowserConnectionLost("Cloud browser closed.");
           },
