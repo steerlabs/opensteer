@@ -26,6 +26,7 @@ import { isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import {
   AutomaticEngineUpdates,
+  previousVersionPlan,
   runEngineMaintenance,
   verifyEngineUpdate,
 } from "../harness/engine-maintenance.js";
@@ -346,6 +347,8 @@ export interface RunnerRuntimeOptions {
   readonly projectContinuationIdentity: ProviderContinuationIdentityProjector;
   /** This computer can get a new key and keep its engines' stores, as a restored one does. */
   readonly storesOutliveKey?: boolean;
+  /** Keep the engines current from the beginning, until the person turns that off. */
+  readonly automaticEngineUpdates?: boolean | undefined;
   readonly scriptExecutor?: Pick<AutomationScriptExecutor, "execute">;
   readonly agentHome: AgentHomeAccess;
   readonly watchSupervisor?: Pick<
@@ -1037,7 +1040,10 @@ export class RunnerRuntime {
     this.#journalShutdownDrainMs = options.journalShutdownDrainMs ?? 5_000;
     this.#machineAccess = options.machineAccess;
     this.#privateStateDirectory = resolve(options.privateStateDirectory);
-    this.#automaticUpdates = new AutomaticEngineUpdates(this.#privateStateDirectory);
+    this.#automaticUpdates = new AutomaticEngineUpdates(
+      this.#privateStateDirectory,
+      options.automaticEngineUpdates,
+    );
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
@@ -2983,7 +2989,9 @@ export class RunnerRuntime {
   ): Promise<void> {
     let outcome: HarnessInstallation;
     let observed = previous;
+    let answered = false;
     try {
+      answered = automatic && (await this.#engineAnswers(driverKind));
       await this.#warm.evict((engine) => {
         const definition = this.#harnesses.state(engine.harnessInstanceId)?.definition;
         return (
@@ -3049,6 +3057,18 @@ export class RunnerRuntime {
         this.#driverInstallationFacts.set(driverKind, observed);
       }
       const verified = verifyEngineUpdate(previous, plan, refreshed && observed);
+      // Nobody is there to see that a version prints its number and then doesn't start.
+      const back = answered && previousVersionPlan(plan, previous.version);
+      if (back && !(await this.#engineAnswers(driverKind))) {
+        await this.#installationQueues.run(plan.serializationKey, () =>
+          runEngineMaintenance("update", back, this.#installationLifetime.signal),
+        );
+        await this.#harnesses.invalidateDriver(driverKind);
+        observed = previous;
+        throw new Error(
+          `Version ${verified.version} did not start, so ${previous.version} is back.`,
+        );
+      }
       outcome =
         verified.version === previous.version
           ? verified
@@ -3068,6 +3088,21 @@ export class RunnerRuntime {
       this.#driverMaintenance.delete(driverKind);
       void this.#engineChecks?.lookAhead();
     }
+  }
+
+  /** Whether the engine starts for any of its accounts here, signed in or not. */
+  async #engineAnswers(driverKind: HarnessId): Promise<boolean> {
+    const definitions = this.#harnesses
+      .listInstances()
+      .flatMap(({ definition }) =>
+        definition.driverKind === driverKind &&
+        this.#harnesses.installationAffects(driverKind, definition.stateKind)
+          ? [definition]
+          : [],
+      );
+    const catalogs = await this.inspectHarnesses(definitions, this.#installationLifetime.signal);
+    // An engine that ends at its start is an "error" there, one that isn't there "unavailable".
+    return catalogs.some(({ status }) => status !== "error" && status !== "unavailable");
   }
 
   async #startHarnessInstall(

@@ -696,6 +696,8 @@ async function startAgentsRunner(input: {
       privateStateDirectory,
       projectContinuationIdentity: providerContinuationIdentityProjector(identity.privateKey),
       storesOutliveKey: isLinuxWorkspace(config, applicationConfig),
+      // Nobody sits at a Cloud Computer to update its tools.
+      automaticEngineUpdates: isLinuxWorkspace(config, applicationConfig),
       agentHome,
     });
     const startedMessaging = messagingModule;
