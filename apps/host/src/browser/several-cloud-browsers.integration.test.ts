@@ -874,7 +874,9 @@ describeStore("Several cloud browsers of one Home", (it) => {
       await expect(answer(third, await revision(third), "Bank")).rejects.toMatchObject({
         reason: "outcome-unknown",
       });
-      await expect.poll(profiles).toContain("Bank");
+      // Its profile is written first; the Home has the browser once all of it is ready.
+      await expect.poll(() => home.ofBrowser("x-made-2"), { timeout: 10_000 }).toBeDefined();
+      expect(await profiles()).toContain("Bank");
       const { catalog } = home.ofBrowser("x-made-2")!;
       await catalog.hint({
         browserId: "x-made-2",
