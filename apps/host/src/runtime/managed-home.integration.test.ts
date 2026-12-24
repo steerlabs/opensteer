@@ -1917,13 +1917,12 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
     expect(await claiming.claim(await assertion(identity, { subject }))).toBeDefined();
     claiming.done();
-    // Claimed, it turns its Connect route on by itself, once its Account link is active.
-    await host.close();
-    host = await start();
+    // Claimed, it turns its Connect route on by itself and at once: its owner is waiting for it, and
+    // the next check of the connector is a minute away.
     const connected = async () =>
       expect
         .poll(() => projections.filter(({ state }) => state === "ready").length, {
-          timeout: 60_000,
+          timeout: 15_000,
         })
         .toBeGreaterThan(0);
     await connected();

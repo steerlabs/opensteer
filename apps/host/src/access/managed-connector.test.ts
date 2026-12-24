@@ -53,6 +53,27 @@ describe("ManagedConnector", () => {
     await subject.close();
   });
 
+  it("connects as soon as its Account links it, also in the middle of a check", async () => {
+    const { launches, remoteAccess, subject } = await connector({ tunnelToken: "tunnel-token" });
+    const asked = Promise.withResolvers<null>();
+    remoteAccess.ensureManagedConnect
+      .mockResolvedValueOnce(null)
+      .mockReturnValueOnce(asked.promise as never);
+    subject.start();
+    await vi.waitFor(() => expect(remoteAccess.ensureManagedConnect).toHaveBeenCalledTimes(1));
+    // Not linked yet: the next check is a minute away, unless it is told.
+    await vi.waitFor(() => {
+      subject.linked();
+      expect(remoteAccess.ensureManagedConnect).toHaveBeenCalledTimes(2);
+    });
+    subject.linked();
+    asked.resolve(null);
+    await vi.waitFor(() => expect(launches).toHaveLength(1));
+    await subject.close();
+    subject.linked();
+    expect(launches).toHaveLength(1);
+  });
+
   it("runs the route's connector from a private token file, and stops it for good on close", async () => {
     const { children, directory, launches, remoteAccess, subject } = await connector({
       tunnelToken: "tunnel-token-value",

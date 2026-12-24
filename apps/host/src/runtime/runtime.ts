@@ -6197,6 +6197,7 @@ export async function createHostRuntime(
             ...(options.managedClaimRetryMs === undefined
               ? {}
               : { retryMs: options.managedClaimRetryMs }),
+            onRecorded: () => managedConnector?.linked(),
             onError: (error) =>
               app.log.warn({ err: error }, "This Cloud Computer is not claimed for its owner yet"),
           })
