@@ -421,6 +421,17 @@ export async function createStoreFixture(
         .executeTakeFirstOrThrow();
       return id;
     }
+    /** What the Home says in a chat, committed as a Run's notice is. */
+    async function sayInChannel(
+      conversationId: ChannelConversationId,
+      text: string,
+    ): Promise<void> {
+      const { enqueueChannelConversationStatus } = await import("./channel-deliveries.js");
+      const { commitPersonalMutation } = await import("./personal-mutation.js");
+      await commitPersonalMutation(database, (transaction) =>
+        enqueueChannelConversationStatus(transaction, { conversationId, text }),
+      );
+    }
     /**
      * A provider account with one bridge on it, and the chat side of a message: commit it as
      * the messaging runtime would, claim it, and decide it as the Host does.
@@ -758,6 +769,7 @@ export async function createStoreFixture(
       enrollMessagingRunner,
       createChannelDeliveryFixture,
       insertChannelDelivery,
+      sayInChannel,
       createBridgeFixture,
       triggers,
       enqueueHumanTrigger,

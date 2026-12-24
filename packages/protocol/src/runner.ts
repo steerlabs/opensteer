@@ -1953,6 +1953,13 @@ export type RunnerBrowserModule = z.infer<typeof RunnerBrowserModuleSchema>;
 
 export const RunnerMessagingModuleSchema = z.object({
   capabilities: z.array(ChannelRuntimeCapabilitySchema).min(1).max(64),
+  /** Takes `host.deliveries.available`, so it need not keep asking for work. */
+  deliveryWake: z
+    .number()
+    .int()
+    .positive()
+    .transform((version) => (version === 1 ? (1 as const) : undefined))
+    .optional(),
 });
 export type RunnerMessagingModule = z.infer<typeof RunnerMessagingModuleSchema>;
 

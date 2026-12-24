@@ -297,16 +297,23 @@ it("runs no PostgreSQL queries from idle queue and execution owners for five min
   const failureStore = new AutomationFailureStore(database);
   const coordinatorPlanned = Promise.withResolvers<void>();
   const channelPlanned = Promise.withResolvers<void>();
+  const deliveriesPlanned = Promise.withResolvers<void>();
   const continuationPlanned = Promise.withResolvers<void>();
   const failuresPlanned = Promise.withResolvers<void>();
   const onError = vi.fn();
-  // The channel drain's pass ends with this read (after the ingress deadline): the startup reads
-  // are done when it returns.
-  const settleDeliveryLeases = channelStore.settleDeliveryLeases.bind(channelStore);
+  // Each of the channel service's two passes ends with one of these reads: the startup reads are
+  // done when both return.
+  const nextIngressDeadline = channelStore.nextIngressDeadline.bind(channelStore);
+  const claimableDeliveryRunners = channelStore.claimableDeliveryRunners.bind(channelStore);
   const nextContinuationDeadline = store.requests.nextContinuationDeadline.bind(store.requests);
-  vi.spyOn(channelStore, "settleDeliveryLeases").mockImplementation(async (asOf) => {
-    const result = await settleDeliveryLeases(asOf);
+  vi.spyOn(channelStore, "nextIngressDeadline").mockImplementation(async (asOf) => {
+    const result = await nextIngressDeadline(asOf);
     channelPlanned.resolve();
+    return result;
+  });
+  vi.spyOn(channelStore, "claimableDeliveryRunners").mockImplementation(async () => {
+    const result = await claimableDeliveryRunners();
+    deliveriesPlanned.resolve();
     return result;
   });
   vi.spyOn(store.requests, "nextContinuationDeadline").mockImplementation(async (...args) => {
@@ -363,6 +370,7 @@ it("runs no PostgreSQL queries from idle queue and execution owners for five min
     const planned = withTimeout(
       Promise.all([
         channelPlanned.promise,
+        deliveriesPlanned.promise,
         continuationPlanned.promise,
         failuresPlanned.promise,
         coordinatorPlanned.promise,

@@ -87,6 +87,8 @@ export const RunnerAuxiliaryWelcomeSchema = z
      * when the descriptor carries `computerUseDriver`; older Hosts receive none of them.
      */
     computerUseDriver: z.literal(12).optional(),
+    /** The Host says when a chat reply may be sent. Opt in only when the descriptor offers it. */
+    deliveryWake: z.literal(1).optional(),
     heartbeatIntervalMs: z.number().int().min(1_000).max(300_000),
     module: RunnerAuxiliaryModuleSchema,
     serverTime: IsoDateTimeSchema,
@@ -106,6 +108,10 @@ export const RunnerAuxiliaryWelcomeSchema = z
   .refine(
     (welcome) => welcome.computerUseDriver === undefined || welcome.module === "integrations",
     "The computer-use driver is negotiated on integrations only",
+  )
+  .refine(
+    (welcome) => welcome.deliveryWake === undefined || welcome.module === "messaging",
+    "Delivery wakes are negotiated on messaging only",
   );
 export type RunnerAuxiliaryWelcome = z.infer<typeof RunnerAuxiliaryWelcomeSchema>;
 
