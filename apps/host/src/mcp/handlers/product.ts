@@ -84,6 +84,7 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
   catalogDefaultModelSelection,
+  chosenOn,
   isPlaceContentPart,
   zeroSequence,
   taskLineageMaxDepth,
@@ -2232,7 +2233,7 @@ export class ProductToolHandlers {
       if (assignment) throw conflict("task already has an open delegation");
     }
     const preferences = await this.#store.getExecutionPreferences(caller.userId);
-    const preferred = preferences.history.find((entry) => entry.environmentId === environmentId);
+    const preferred = chosenOn(preferences.history, environmentId);
     const named = existing?.harnessInstanceId ?? input.aiAccountId ?? preferred?.harnessInstanceId;
     const automatic = named
       ? null

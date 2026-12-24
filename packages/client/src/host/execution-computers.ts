@@ -17,7 +17,7 @@ import {
 } from "./execution-preferences.js";
 import { composerExecutionSelection, placementForSelection } from "./model-catalog.js";
 
-import { selectionForDefaultModel } from "@opensteer/core";
+import { chosenOn, selectionForDefaultModel } from "@opensteer/core";
 export { selectionForExecutionComputer } from "@opensteer/core";
 import {
   automaticallyRunnable,
@@ -355,7 +355,7 @@ export function resolveComposerExecution(
           environmentId,
           placements: runnable,
         }) ??
-        input.executionPreferences.history.find((entry) => entry.environmentId === environmentId) ??
+        chosenOn(input.executionPreferences.history, environmentId) ??
         null)
       : remembered;
   const mainIds =

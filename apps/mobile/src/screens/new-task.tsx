@@ -25,6 +25,7 @@ import {
   newTaskExecution,
   newTaskPlace,
   placementForSelection,
+  rememberFreePick,
   resolveExecutionSelection,
   sameWorkspaceTarget,
   type HostClient,
@@ -377,6 +378,7 @@ function NewTask(
           localAttachmentUris: carried.map((item) => item.localUri),
         },
       );
+      rememberFreePick(hostClient, chosen);
       sentAt.current = Date.now();
       setSentKey(key);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

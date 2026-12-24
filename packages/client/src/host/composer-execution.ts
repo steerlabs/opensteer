@@ -1,6 +1,8 @@
 import {
   ExecutionSelectionSchema,
   harnessDriverLabel,
+  isFreeModel,
+  sameExecutionChoice,
   ThreadAccessModeSchema,
   type ExecutionPreferences,
   type ThreadAccessMode,
@@ -207,6 +209,25 @@ export function newTaskExecution(
         : null,
     keptAccessMode,
   };
+}
+
+/**
+ * As a new task is sent: tells the Home of a free model the person picked for it. The Home takes
+ * one it isn't told of for the one Opensteer starts on by itself, and forgets it once the person
+ * has an AI account.
+ */
+export function rememberFreePick(
+  client: Pick<HostClient, "getSnapshot" | "rememberExecution">,
+  selection: ExecutionSelection,
+): void {
+  if (!isFreeModel(selection.modelSelection)) return;
+  const own = newTaskExecution(
+    { ...client.getSnapshot(), chosenEnvironmentId: selection.environmentId },
+    undefined,
+  ).selection;
+  if (own && sameExecutionChoice(own, selection)) return;
+  // Not waited for: the task runs on it either way.
+  void client.rememberExecution({ selection }).catch(() => undefined);
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { ModelDefault } from "./execution-preferences.js";
+import { chosenOn, type ModelDefault } from "./execution-preferences.js";
 import type { SelectionModelDescriptor } from "./model-candidates.js";
 import { findModel } from "./model-selection.js";
 import {
@@ -215,7 +215,7 @@ export function selectionForDefaultModel(input: {
 export function selectionForExecutionComputer(input: {
   readonly environmentId: string;
   readonly defaultModel?: ModelDefault | undefined;
-  readonly history: readonly TaskSelection[];
+  readonly history: readonly (TaskSelection & { readonly picked?: boolean | undefined })[];
   readonly placements: readonly TaskPlacement[];
 }): TaskSelection | null {
   const envPlacements = input.placements.filter(
@@ -223,8 +223,10 @@ export function selectionForExecutionComputer(input: {
   );
   const preferred = selectionForDefaultModel(input);
   if (preferred) return preferred;
-  const remembered = input.history.find((entry) => entry.environmentId === input.environmentId);
-  const resolved = resolveExecutionSelection(remembered, envPlacements);
+  const resolved = resolveExecutionSelection(
+    chosenOn(input.history, input.environmentId),
+    envPlacements,
+  );
   if (resolved) return resolved;
   const fallback =
     envPlacements.find((option) => automaticallyRunnable(option) && option.defaultAccount) ??

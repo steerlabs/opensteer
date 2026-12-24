@@ -261,6 +261,8 @@ export type ThreadInputSource =
     };
 export interface EnqueueThreadInputRequest {
   readonly execution?: MessageExecution;
+  /** The first message of a new task, which carries its AI whether or not the person picked it. */
+  readonly startsTask?: true;
   readonly validateExecution?: (
     environmentId: EnvironmentId,
     driver: HarnessId,
@@ -1402,6 +1404,7 @@ export async function startThread(
       const sent = await enqueueThreadInputInTransaction(transaction, {
         ...request.message,
         ...(request.authority ? { authority: request.authority } : {}),
+        startsTask: true,
         threadId: created.thread.id,
         requestedBy: request.createdBy,
         idempotencyKey: request.idempotencyKey,
@@ -1939,6 +1942,7 @@ export async function updateThreadExecutionSelection(
             harnessInstanceId: input.harnessInstanceId,
             modelSelection,
           },
+          picked: true,
           accessMode: thread.accessMode,
         });
       const selectionChanged =

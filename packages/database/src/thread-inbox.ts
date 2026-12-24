@@ -3097,6 +3097,7 @@ export async function enqueueThreadInputInTransaction(
           harnessInstanceId: execution.harnessInstanceId,
           modelSelection,
         },
+        picked: !request.startsTask,
         accessMode: mode,
         offeredModes: validated?.accessModes,
       });

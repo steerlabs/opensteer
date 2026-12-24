@@ -3255,7 +3255,7 @@ async function executeMockCommand(
         ...(command.title ? {} : { generateTitle: true }),
         title: command.title ?? provisionalThreadTitle(body || (file?.name ?? "")),
       });
-      if (command.execution) client.rememberTaskChoice(selection, accessMode);
+      if (command.execution) client.rememberTaskChoice(selection, accessMode, false);
       const { running: _running, ...result } = await client.sendMessage({
         body,
         clientSendKey: command.idempotencyKey,
@@ -3477,7 +3477,7 @@ async function executeMockCommand(
             ...(command.defaultModel === undefined ? {} : { defaultModel: command.defaultModel }),
             ...(command.favorite ? { favorite: command.favorite } : {}),
             ...(command.hiddenModel ? { hiddenModel: command.hiddenModel } : {}),
-            ...(command.selection ? { selection: command.selection } : {}),
+            ...(command.selection ? { picked: true, selection: command.selection } : {}),
           }),
           type: command.type,
         }),
@@ -13849,6 +13849,7 @@ class MockHostState {
   rememberTaskChoice(
     task: Pick<ThreadSummary, "environmentId" | "harnessInstanceId" | "modelSelection">,
     accessMode?: ThreadAccessMode,
+    picked = true,
   ): void {
     const { environments, executionPreferences, harnesses } = this.snapshot;
     const placement = placementForSelection(threadPlacementOptions(environments, harnesses), task);
@@ -13856,6 +13857,7 @@ class MockHostState {
     const forced = placement !== null && engineAccessMode(preferred, placement) !== preferred;
     this.rememberExecution({
       ...(accessMode && !forced ? { accessMode } : {}),
+      picked,
       selection: ExecutionSelectionSchema.parse({
         environmentId: task.environmentId,
         harnessInstanceId: task.harnessInstanceId,

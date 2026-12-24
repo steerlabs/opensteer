@@ -970,6 +970,24 @@ describe("executionComputers", () => {
         }).selection,
       ).toMatchObject(earlierHomeEntry);
 
+    // The free model a first task started on is no choice: the person's own account takes over.
+    const starter = {
+      environmentId: "env-home",
+      harnessInstanceId: "hin_starter",
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "big-pickle",
+        options: {},
+        providerId: "opencode",
+      }),
+    };
+    expect(
+      resolveComposerExecution({
+        environments: [homeEnv],
+        executionPreferences: { history: [starter, earlierHomeEntry] },
+        harnesses,
+      }).selection,
+    ).toMatchObject(earlierHomeEntry);
+
     // Last task ran on a laptop that was then removed, with no Home history:
     // falls back to Home's default placement instead of blocking on the removed laptop.
     const fellBackToDefault = resolveComposerExecution({

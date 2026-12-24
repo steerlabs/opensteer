@@ -2317,10 +2317,17 @@ describeStore("shaped agent task tools", (it) => {
     modes.mockReturnValue(ThreadAccessModeSchema.options);
     await start("full-access");
     expect((await preferences()).accessMode).toBe("full-access");
+    // A task carries its AI whether the person picked it or not; a later message only a pick.
+    expect((await preferences()).history).toEqual([
+      { ...selection, environmentId: f.environmentId },
+    ]);
     modes.mockReturnValue(["approval-required"]);
     expect((await start("approval-required")).thread.accessMode).toBe("approval-required");
     await send();
-    expect(await preferences()).toMatchObject({ accessMode: "full-access", history: [selection] });
+    expect(await preferences()).toMatchObject({
+      accessMode: "full-access",
+      history: [{ ...selection, picked: true }],
+    });
     modes.mockReturnValue(ThreadAccessModeSchema.options);
     expect((await start()).thread.accessMode).toBe("full-access");
     await send();

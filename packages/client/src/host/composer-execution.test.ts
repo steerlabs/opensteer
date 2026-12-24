@@ -1,15 +1,23 @@
-import { createId, ModelSelectionSchema, type ThreadAccessMode } from "@opensteer/core";
-import { describe, expect, it } from "vitest";
+import {
+  createId,
+  emptyExecutionPreferences,
+  ModelSelectionSchema,
+  type ThreadAccessMode,
+} from "@opensteer/core";
+import { describe, expect, it, vi } from "vitest";
 import {
   engineAccessMode,
   executionChangeLabel,
   keptPick,
   lastOutboxExecution,
   messageExecution,
+  newTaskExecution,
   nextTaskExecution,
   pickedExecution,
   pickExecution,
+  rememberFreePick,
 } from "./composer-execution.js";
+import type { HostClient } from "./client.js";
 import type { ExecutionSelection } from "./execution-preferences.js";
 import type { StoredMessage } from "./message-outbox.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
@@ -78,6 +86,49 @@ describe("a pick", () => {
       freshContext: true,
     });
   });
+});
+
+it("tells the Home of a free model only when the person picked it for a new task", () => {
+  const free = (modelId: string) => ({
+    ...selection("starter", modelId),
+    modelSelection: ModelSelectionSchema.parse({ modelId, options: {}, providerId: "opencode" }),
+  });
+  const remember = vi.fn(async () => emptyExecutionPreferences);
+  const models = ["big-pickle", "hy4-flash-free"].map((modelId, index) => ({
+    aliases: [],
+    displayName: modelId,
+    isDefault: index === 0,
+    modelId,
+    options: [],
+    providerId: "opencode",
+  }));
+  const client = {
+    getSnapshot: () => ({
+      environments: [
+        { can: { executeTasks: true }, connected: true, id: "home", kind: "main", name: "Home" },
+      ],
+      executionPreferences: emptyExecutionPreferences,
+      harnesses: [],
+      placements: [
+        {
+          ...placement("starter", all),
+          available: true,
+          defaultAccount: true,
+          driverKind: "opencode",
+          models,
+        },
+      ],
+    }),
+    rememberExecution: remember,
+  } as unknown as HostClient;
+  const start = (chosen: ExecutionSelection) => rememberFreePick(client, chosen);
+  start(claude);
+  const own = newTaskExecution({ ...client.getSnapshot(), chosenEnvironmentId: "home" }, undefined);
+  start(own.selection!);
+  expect(remember).not.toHaveBeenCalled();
+  const other = models.find(({ modelId }) => modelId !== own.selection!.modelSelection.modelId)!;
+  start(free(other.modelId));
+  expect(remember).toHaveBeenCalledExactlyOnceWith({ selection: free(other.modelId) });
 });
 
 describe("what a message without a pick runs on", () => {

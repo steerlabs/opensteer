@@ -33,7 +33,7 @@ import { ExecutionControls, useModelPickerActions } from "../execution-controls.
 import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { UsageNotice } from "../usage-notice.js";
 import { SignInInvite } from "../sign-in-invite.js";
-import { hostMessageOutbox } from "@opensteer/client/host";
+import { hostMessageOutbox, rememberFreePick } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { ActionNotDone } from "../use-action.js";
 import { AreaHeader, NewTaskMark } from "../workspace/conversation-header.js";
@@ -338,6 +338,7 @@ function NewTaskComposer({
         },
       },
     );
+    rememberFreePick(hostClient, startingSelection);
     const cleared = await composerDrafts.consume(draftKey, draftRevision, assertLogin, sentPick);
     if (cleared) {
       setSentKey(key);
