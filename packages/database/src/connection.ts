@@ -73,7 +73,8 @@ const namingOften = new AsyncLocalStorage<true>();
 /** Names given by `namingFrequentStatements`, and how often each other statement was sent there. */
 const frequentNames = new Map<string, string>();
 const sentCounts = new Map<string, number>();
-const sentOften = 50;
+/** What a Run's reports send all the time, not what starting some tasks sends once each. */
+const sentOften = 1_000;
 /** Each name keeps about 100 KB on every server connection that used it. */
 const maxFrequentNames = 40;
 const maxCountedStatements = 2_000;

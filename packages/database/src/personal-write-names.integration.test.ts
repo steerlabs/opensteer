@@ -35,14 +35,30 @@ describe("statements a Personal write sends often", () => {
       .execute(db)
       .then(({ rows }) => rows[0]?.value);
 
+  const often = 1_100;
+  /** So many sends, spread over a few writes. */
+  const sendInWrites = async (marker: string, times: number) => {
+    for (let sent = 0; sent < times; sent += 100)
+      await commitPersonalMutation(database, async (tx) => {
+        for (let index = sent; index < Math.min(sent + 100, times); index++)
+          expect(await ask(tx, index, marker)).toBe(index);
+      });
+  };
+
+  it("leave the few places to the most frequent, also after 100 tasks started at once", async () => {
+    // One start sends about 150 statements once; a Run's reports send a dozen all the time.
+    for (let statement = 0; statement < 60; statement++)
+      await sendInWrites(`of a start ${statement} `, 100);
+    await sendInWrites("of every report", often);
+    expect(await prepared("of every report")).toHaveLength(1);
+    expect(await prepared("of a start")).toEqual([]);
+  });
+
   it("are planned once, and answer each time for the values given", async () => {
-    for (let index = 0; index < 80; index++)
-      expect(
-        await commitPersonalMutation(database, (tx) => ask(tx, index, "asked in a write")),
-      ).toBe(index);
+    await sendInWrites("asked in a write", often);
     const runs = await prepared("asked in a write");
     expect(runs).toHaveLength(1);
-    expect(runs[0]).toBeGreaterThanOrEqual(30);
+    expect(runs[0]).toBeGreaterThanOrEqual(100);
     // The same words outside a write, such as in a migration, keep no plan.
     for (let index = 0; index < 5; index++) await ask(database, index, "asked in a write");
     expect(await prepared("asked in a write")).toEqual(runs);
