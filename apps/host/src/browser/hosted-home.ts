@@ -494,7 +494,9 @@ export class HostedHome {
         throw error;
       });
     if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.(person);
-    if (browser === this.#main) this.exits?.noteMainBrowserOpened();
+    // Not for one still asleep or waiting: a Watch asks for those again every second.
+    if (browser === this.#main && z.object({ url: z.string() }).safeParse(answer).success)
+      this.exits?.noteMainBrowserOpened();
     return answer;
   }
   // Wakes on sign-out, open, LISTEN notifications and reconnects, and arms
@@ -683,10 +685,8 @@ export class HostedHome {
     if (this.#ending.signal.aborted) return;
     const db = this.#main.catalog.store.database;
     if (!ended) {
-      if (sessionId === "agent" || !(await this.#expire(sessionId, expiresAt))) {
-        this.wake();
-        return;
-      }
+      // Extended meanwhile. The pass that found it due has armed the next look.
+      if (sessionId === "agent" || !(await this.#expire(sessionId, expiresAt))) return;
     }
     const answer = await this.#account.call(
       "end",
