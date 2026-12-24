@@ -37,6 +37,100 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
     socket.emit("close", 1009);
   });
 
+  it.each(["sleep", "wake", "close"])(
+    "keeps power in wire order during a busy heartbeat: %s",
+    async (end) => {
+      const socket = Object.assign(new EventEmitter(), {
+        OPEN: 1,
+        readyState: 1,
+        bufferedAmount: 0,
+        close: vi.fn(),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        send: (_data: unknown, cb: () => void) => cb(),
+      });
+      const uuid = crypto.randomUUID();
+      const challengeId = `rch_${uuid}`;
+      const fence = {
+        bootId: `rbt_${uuid}`,
+        connectionId: `rcn_${uuid}`,
+        connectionLeaseId: `rls_${uuid}`,
+        runnerId: createId("runner"),
+        connectionGeneration: 1,
+      };
+      const gate = Promise.withResolvers<void>();
+      const seen: string[] = [];
+      const handle = async (_peer: unknown, message: { type: string; sentAt?: string }) => {
+        seen.push(message.sentAt ?? message.type);
+        if (seen.length === 1) await gate.promise;
+      };
+      const error = vi.fn();
+      attachRunnerSocket(
+        socket as never,
+        {
+          issueChallenge: () => ({
+            challengeId,
+            expiresAt: new Date(Date.now() + 60000).toISOString(),
+            type: "host.challenge",
+          }),
+          authenticate: async () => fence,
+        } as never,
+        { register: async () => true, handle, disconnect: () => seen.push("closed") } as never,
+        vi.fn(),
+        { error } as never,
+        vi.fn(),
+      );
+      const send = async (message: object, bytes = 0) => {
+        socket.emit("message", Buffer.from(JSON.stringify(message).padEnd(bytes)), false);
+        await new Promise((resolve) => setImmediate(resolve));
+      };
+      try {
+        await send({
+          type: "runner.authenticate",
+          challengeId,
+          descriptor: {},
+          signature: "s".repeat(86),
+        });
+        const at = (n: number) => new Date(n * 10_000).toISOString();
+        const heartbeat = (n: number) =>
+          send({
+            ...fence,
+            type: "runner.heartbeat",
+            sentAt: at(n),
+            activeRunIds: [],
+            activeTriggerOccurrenceIds: [],
+            activeWatchActivationIds: [],
+          });
+        const sleep = () => send({ ...fence, type: "runner.power.sleeping" });
+        await heartbeat(1);
+        await heartbeat(2);
+        await sleep();
+        if (end === "close") {
+          socket.emit("close", 1000);
+          await new Promise((resolve) => setImmediate(resolve));
+          expect(seen).toEqual([at(1), "runner.power.sleeping", "closed"]);
+        } else {
+          await heartbeat(3);
+          await heartbeat(4);
+          if (end === "sleep") await sleep();
+          gate.resolve();
+          await new Promise((resolve) => setImmediate(resolve));
+          expect(seen).toEqual([
+            at(1),
+            at(2),
+            "runner.power.sleeping",
+            at(4),
+            ...(end === "sleep" ? ["runner.power.sleeping"] : []),
+          ]);
+        }
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        gate.resolve();
+        socket.emit("close", 1000);
+      }
+    },
+  );
+
   it("reserves room for receipts and controls while a full Run lane waits", async () => {
     const socket = Object.assign(new EventEmitter(), {
       OPEN: 1,
