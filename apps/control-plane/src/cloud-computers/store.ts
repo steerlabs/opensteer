@@ -2986,6 +2986,7 @@ export class CloudComputerStore {
           .set({
             ...clearBootToken,
             generation,
+            release: JSON.stringify(this.#options.config.release),
             generationReady: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
@@ -3725,6 +3726,9 @@ export class CloudComputerStore {
     return {
       ...clearBootToken,
       generation,
+      // What is given out now, not what its first Home was made with: Opensteer has been updated
+      // since, and an older Home refuses a newer one's data.
+      release: JSON.stringify(this.#options.config.release),
       generationReady: false,
       bootCompletedAt: null,
       completedBootDigest: null,
