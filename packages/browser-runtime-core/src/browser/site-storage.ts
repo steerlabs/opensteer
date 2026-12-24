@@ -196,7 +196,11 @@ export class SiteStorage {
     // A world of its own: an extension's script in this page sees nothing of ours.
     const world = await page.send("Page.createIsolatedWorld", { frameId, worldName: "storage" });
     contextId = (world as { executionContextId: number }).executionContextId;
-    const install = `(${siteStorageInPage.toString()})(${maxUnpackedBytes})`;
+    // tsx and esbuild's --keep-names write __name(...) into functions; a page does not have it.
+    const install = `(() => {
+      const __name = (target, value) => Object.defineProperty(target, "name", { value, configurable: true });
+      return (${siteStorageInPage.toString()})(${maxUnpackedBytes});
+    })()`;
     // Chromium may have made the address another one, https for http.
     if ((await evaluate(`globalThis.opensteerStorage = ${install}; location.origin`)) !== origin)
       throw new BrowserRuntimeError("conflict", "The site's page came to another address.");

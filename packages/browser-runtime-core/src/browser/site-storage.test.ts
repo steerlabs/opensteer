@@ -16,6 +16,7 @@ function browser(
 ) {
   const asked: string[] = [];
   const answered: string[] = [];
+  const installed: string[] = [];
   const pages = { opened: 0, closed: 0 };
   const listeners = new Map<string, (parameters: Record<string, unknown>) => void>();
   const send: StoragePage["send"] = async (method, parameters) => {
@@ -38,8 +39,10 @@ function browser(
       else listeners.get("Page.loadEventFired")!({});
     }
     if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
-    if (expression.endsWith("location.origin"))
+    if (expression.endsWith("location.origin")) {
+      installed.push(expression);
       return { result: { value: answers.lands ?? origin } };
+    }
     if (step === "pack") return { result: { value: { size: answers.size ?? 3, partial: false } } };
     if (step === "part") return { result: { value: "abc" } };
     return { result: {} };
@@ -59,6 +62,7 @@ function browser(
     storage,
     asked,
     answered,
+    installed,
     pages,
     emptied: () => asked.includes("Storage.clearDataForOrigin"),
   };
@@ -76,6 +80,12 @@ it("does not take the end of an earlier page for the site's", async () => {
   const world = asked.indexOf("Page.createIsolatedWorld");
   const answers = asked.slice(0, world).filter((method) => method === "Fetch.fulfillRequest");
   expect(answers).toHaveLength(2);
+});
+
+it("brings the helper tsx writes into every function, which a page does not have", async () => {
+  const { storage, installed } = browser();
+  await storage.read(origin, 0);
+  expect(installed[0]).toContain("const __name =");
 });
 
 it("neither reads nor writes where the page landed at another address", async () => {
