@@ -32,6 +32,7 @@
  */
 
 import {
+  MEDIA_BROWSER_WARM_FPS,
   MEDIA_FRAME_HEADER_BYTES,
   MEDIA_MAX_FRAME_PAYLOAD_BYTES,
   MediaCodec,
@@ -441,6 +442,7 @@ export class StreamEncoderWorker {
     this.#sourceGen += 1;
     this.#clearTimers();
     try {
+      // Older Hosts still call keepTabPoster for browser posters, including sleep transitions.
       await this.#emitPosterIfNeeded(true);
     } catch {
       // Best-effort final thumbnail.
@@ -548,7 +550,7 @@ export class StreamEncoderWorker {
 
     // Host reserves the 1 fps browser RATE for viewerless linger. Keep sampling the
     // track so rejoin can request the latest picture without restarting capture.
-    if (this.#hostMaxFps === 1) {
+    if (this.#warm) {
       frame.close();
       return;
     }
@@ -776,7 +778,7 @@ export class StreamEncoderWorker {
         );
         return;
       }
-      if (!ensured || this.#closed || this.#hostMaxFps === 1 || !this.#encoder) return;
+      if (!ensured || this.#closed || this.#warm || !this.#encoder) return;
       // Never stamp a pre-resize/pre-navigation frame with a newer config epoch if updateConfig
       // arrived while #ensureEncoder awaited codec capability probes.
       if (this.#hostConfigSeq !== configSeqBefore || this.#stale) return;
@@ -794,6 +796,10 @@ export class StreamEncoderWorker {
     return this.#softwarePinned
       ? Math.min(this.#maxLongSide, SOFTWARE_MAX_LONG_SIDE)
       : this.#maxLongSide;
+  }
+
+  get #warm(): boolean {
+    return this.#hostMaxFps === MEDIA_BROWSER_WARM_FPS;
   }
 
   #desiredCaptureFps(): number {
@@ -1420,7 +1426,7 @@ export class StreamEncoderWorker {
           }
         }
         this.#syncCaptureConstraints(hostFpsChanged);
-        if (this.#hostMaxFps === 1) {
+        if (this.#warm) {
           this.#pending.clear();
           this.#clearCadenceTimer();
           this.#clearRefineTimer();
@@ -1478,7 +1484,7 @@ export class StreamEncoderWorker {
   }
 
   #queueRetainedFrame(): void {
-    if (!this.#retainedFrame || this.#hostMaxFps === 1) return;
+    if (!this.#retainedFrame || this.#warm) return;
     try {
       this.#pending.replace(this.#retainedFrame.clone());
       this.#syncWatchdog();
@@ -1533,7 +1539,7 @@ export class StreamEncoderWorker {
   }
 
   #scheduleRefine(): void {
-    if (this.#closed) return;
+    if (this.#closed || this.#warm) return;
     const targetDelay = this.#targetRefineDelayMs();
     if (targetDelay === null) return;
     const now = performance.now();
@@ -1544,7 +1550,7 @@ export class StreamEncoderWorker {
   }
 
   #schedulePosterOnConvergence(now: number): void {
-    if (this.#closed || this.#hostMaxFps === 1 || this.#stale || !this.#retainedFrame) return;
+    if (this.#closed || this.#warm || this.#stale || !this.#retainedFrame) return;
     if (this.#refineStep >= REFINE_DELAYS_MS.length) return;
     this.#clearRefineTimer();
     const remaining = Number.isFinite(this.#lastActivityMs)
@@ -1559,7 +1565,7 @@ export class StreamEncoderWorker {
   }
 
   #onRefineTimer(): void {
-    if (this.#closed || this.#hostMaxFps === 1 || this.#stale || !this.#retainedFrame) return;
+    if (this.#closed || this.#warm || this.#stale || !this.#retainedFrame) return;
     const targetDelay = this.#targetRefineDelayMs();
     if (targetDelay === null) return;
     const now = performance.now();
@@ -1574,7 +1580,7 @@ export class StreamEncoderWorker {
   }
 
   #attemptRefineStep(): void {
-    if (this.#closed || this.#hostMaxFps === 1 || this.#stale || !this.#retainedFrame) return;
+    if (this.#closed || this.#warm || this.#stale || !this.#retainedFrame) return;
     if (this.#refineStep >= REFINE_DELAYS_MS.length) return;
     if (this.#refineConverged) {
       this.#refineDeferred = false;

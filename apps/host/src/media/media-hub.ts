@@ -18,6 +18,7 @@
 import type { UserId } from "@opensteer/core";
 import { OpensteerError } from "@opensteer/core";
 import {
+  MEDIA_BROWSER_WARM_FPS,
   MEDIA_INITIAL_BITRATE_BPS,
   MEDIA_FRAME_HEADER_BYTES,
   MEDIA_MAX_BITRATE_BPS,
@@ -84,7 +85,6 @@ export function endsMediaProducer(code: number): boolean {
 }
 
 const defaultWarmLingerMs = 15_000;
-const warmBrowserFps = 1;
 const defaultMaxWarmPerProducer = 4;
 /** A picture owed this long is reported to every viewer as `failed` / `no-picture`. */
 const pictureDeadlineMs = 3_500;
@@ -245,6 +245,7 @@ interface ViewerConnection {
   readonly aliases: Map<string, ViewerAlias>;
   /** Excess bytes of one in-flight key per stream on this shared socket. */
   readonly writingKeys: Map<number, number>;
+  waitingForDrain: boolean;
   ping: { readonly payload: string; readonly atMs: number } | null;
   pingedAtMs: number;
   closed: boolean;
@@ -394,7 +395,6 @@ interface MediaStreamEntry {
   keyRequestedAtMs: number;
   pendingKeyRequest: {
     readonly dueAtMs: number;
-    readonly timer: NodeJS.Timeout;
     readonly reason: KeyRequestReason;
   } | null;
   readonly diagnostics: StreamDiagnostics;
@@ -406,6 +406,7 @@ interface MediaStreamEntry {
   maxLongSide: number;
   bitrateAtMs: number;
   profileAtMs: number | null;
+  rateAtMs: number;
   rateDownscale: { readonly sinceMs: number; longSide: number } | null;
   lastRateDownscaleAtMs: number;
   smallUpscale: { readonly longSide: number; readonly sinceMs: number } | null;
@@ -445,7 +446,8 @@ export class MediaHub {
 
   #nextHandle = 1;
   #nextViewerId = 1;
-  #timer: ReturnType<typeof setInterval> | null = null;
+  #timer: NodeJS.Timeout | null = null;
+  #timerAt = Infinity;
   #closed = false;
 
   constructor(options: MediaHubOptions) {
@@ -593,6 +595,7 @@ export class MediaHub {
         this.#restartProducerStream(stream, attachedNow);
       }
     }
+    this.#armSweep();
     return conn;
   }
 
@@ -685,6 +688,8 @@ export class MediaHub {
         error: error instanceof Error ? error.message : String(error),
       });
       this.#teardownStream(stream, "invalid-media-record", true);
+    } finally {
+      this.#armSweep();
     }
   }
 
@@ -704,6 +709,7 @@ export class MediaHub {
       pendingRequests: new Map(),
       aliases: new Map(),
       writingKeys: new Map(),
+      waitingForDrain: false,
       ping: null,
       pingedAtMs: -Infinity,
       closed: false,
@@ -719,6 +725,7 @@ export class MediaHub {
         for (const sub of viewer.subscriptions.values()) {
           this.#reconcileRate(sub.stream, now);
         }
+        this.#armSweep();
       }
     });
     this.#pingViewer(viewer);
@@ -730,6 +737,7 @@ export class MediaHub {
         return;
       }
       this.#handleViewerRecord(viewer, rawDataBuffer(raw));
+      this.#armSweep();
     });
 
     const cleanup = () => {
@@ -757,6 +765,7 @@ export class MediaHub {
     if (driver?.userId === userId && driver.authSessionId === authSessionId) return;
     stream.lastDriver = authSessionId === undefined ? { userId } : { userId, authSessionId };
     this.#reconcileRate(stream, this.#now(), "driver");
+    this.#armSweep();
   }
 
   /** Discard the previous page's poster before another viewer can join. */
@@ -800,6 +809,7 @@ export class MediaHub {
       this.#sendBinary(sub.viewer.socket, stateRecord);
       if (stream.poster) this.#sendBinary(sub.viewer.socket, stream.poster);
     }
+    this.#armSweep();
   }
 
   /** Transitions a previously asleep tab back to live streaming if viewers are still attached. */
@@ -811,6 +821,7 @@ export class MediaHub {
       return;
     }
     this.#restartProducerStream(stream, this.#now());
+    this.#armSweep();
   }
 
   /**
@@ -834,6 +845,7 @@ export class MediaHub {
       this.#broadcast(stream, this.#stateRecord(stream));
     }
     if (!open && stream.pictureOwedSinceMs !== null) stream.pictureOwedSinceMs = this.#now();
+    this.#armSweep();
   }
 
   #dialogOpen(stream: MediaStreamEntry): boolean {
@@ -987,6 +999,7 @@ export class MediaHub {
       if (stream.producerId === null) {
         this.#removeAlias(alias);
         this.#join(viewer, request, auth, true);
+        this.#armSweep();
         return;
       }
       this.#closeAlias(alias, "window-not-current", mediaCloseCodes.tryAgain);
@@ -994,7 +1007,7 @@ export class MediaHub {
     auth.onDetached?.();
   }
 
-  /** Periodic 100ms sweep (also directly callable in fake-clock tests). */
+  /** Deadline sweep (also directly callable in fake-clock tests). */
   sweep(): void {
     const now = this.#now();
     for (const stream of Array.from(this.#streamsByHandle.values())) {
@@ -1052,13 +1065,14 @@ export class MediaHub {
       }
       this.#reconcileRate(stream, now);
     }
+    this.#armSweep();
   }
 
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
     if (this.#timer) {
-      clearInterval(this.#timer);
+      clearTimeout(this.#timer);
       this.#timer = null;
     }
     for (const stream of Array.from(this.#streamsByHandle.values())) {
@@ -1146,6 +1160,7 @@ export class MediaHub {
       if (stream.state !== "live") {
         stream.reason = undefined;
         this.#publishState(stream, "live");
+        stream.rateAtMs = now;
       }
     }
 
@@ -1233,6 +1248,7 @@ export class MediaHub {
     stream.configEpoch = epoch;
     stream.viewportLongSide = Math.max(rec.body.viewportWidth, rec.body.viewportHeight);
     const hadAspect = stream.hasCaptureAspect;
+    stream.rateAtMs = now;
     if (rec.body.captureWidth > 0 && rec.body.captureHeight > 0) {
       stream.hasCaptureAspect = true;
       stream.captureAspectWidth = rec.body.captureWidth;
@@ -1521,6 +1537,7 @@ export class MediaHub {
     }
 
     this.#join(viewer, body, auth);
+    this.#armSweep();
   }
 
   #join(
@@ -1565,6 +1582,7 @@ export class MediaHub {
         maxLongSide: defaultMaxLongSide,
         bitrateAtMs: -Infinity,
         profileAtMs: null,
+        rateAtMs: Infinity,
         rateDownscale: null,
         lastRateDownscaleAtMs: -Infinity,
         smallUpscale: null,
@@ -1581,7 +1599,6 @@ export class MediaHub {
       };
       this.#streamsByHandle.set(handle, stream);
       this.#streamsByTarget.set(auth.targetKey, stream);
-      this.#ensureTimer();
     } else {
       // Cancel warm linger immediately on rejoin!
       stream.warmExpiresAtMs = null;
@@ -1740,6 +1757,7 @@ export class MediaHub {
         stream.profileAtMs = now;
       }
       this.#reconcileRate(stream, now);
+      this.#armSweep();
       return;
     }
 
@@ -1762,10 +1780,10 @@ export class MediaHub {
     // Nobody is owed a picture now: a viewer that returns is owed one afresh, with its own
     // deadline, and never told `failed` for the one before.
     if (stream.target.kind === "browser" && stream.state === "failed") stream.state = "starting";
-    if (stream.warmPolicy === "provider") return;
+    if (stream.warmPolicy === "provider") return this.#armSweep();
     if (stream.target.kind === "browser") {
       const previousFps = stream.maxFps;
-      stream.maxFps = warmBrowserFps;
+      stream.maxFps = MEDIA_BROWSER_WARM_FPS;
       this.#sendRate(
         stream,
         this.#now(),
@@ -1782,6 +1800,7 @@ export class MediaHub {
     for (const evicted of warm.slice(0, Math.max(0, warm.length - this.#maxWarmPerProducer))) {
       this.#teardownStream(evicted, "warm-capacity", true);
     }
+    this.#armSweep();
   }
 
   /** A viewer that made no delivery progress for `stuckMs` is closed; it reconnects. */
@@ -1846,6 +1865,7 @@ export class MediaHub {
         }),
       );
     }
+    this.#armSweep();
   }
 
   #startProducer(targetStream: MediaStreamEntry): void {
@@ -1927,10 +1947,7 @@ export class MediaHub {
       this.#stopProducer(stream);
     }
 
-    if (this.#streamsByHandle.size === 0 && this.#timer) {
-      clearInterval(this.#timer);
-      this.#timer = null;
-    }
+    this.#armSweep();
     this.#logDiagnostics(stream, "teardown", reason);
   }
 
@@ -1962,20 +1979,11 @@ export class MediaHub {
     const dueAtMs = stream.keyRequestedAtMs + keyRequestCoalesceMs;
     if (now >= dueAtMs) return this.#sendKeyRequest(stream, now, reason);
     if (stream.pendingKeyRequest) return;
-    const timer = setTimeout(
-      () => {
-        stream.pendingKeyRequest = null;
-        this.#requestKeyframe(stream, this.#now(), reason, true);
-      },
-      Math.ceil(dueAtMs - now),
-    );
-    timer.unref();
-    stream.pendingKeyRequest = { dueAtMs, timer, reason };
+    stream.pendingKeyRequest = { dueAtMs, reason };
   }
 
   #cancelKeyRequest(stream: MediaStreamEntry): void {
     if (!stream.pendingKeyRequest) return;
-    clearTimeout(stream.pendingKeyRequest.timer);
     stream.pendingKeyRequest = null;
   }
 
@@ -2098,6 +2106,7 @@ export class MediaHub {
   }
 
   #rateLongSide(stream: MediaStreamEntry, view: number, now: number): number {
+    stream.rateAtMs = Infinity;
     const isDisplay = stream.target.kind === "display";
     const effectiveCap =
       stream.maxBitrateBps >= MEDIA_MAX_BITRATE_BPS ? null : stream.maxBitrateBps;
@@ -2149,7 +2158,10 @@ export class MediaHub {
       // Avoid flapping back up immediately after a rate-driven downscale or on the
       // estimator's sawtooth boundary: require upscale hold + 15% bitrate headroom.
       if (effectiveCap !== null) {
-        if (now - stream.lastRateDownscaleAtMs < resolutionUpscaleHoldMs) return current;
+        if (now - stream.lastRateDownscaleAtMs < resolutionUpscaleHoldMs) {
+          stream.rateAtMs = stream.lastRateDownscaleAtMs + resolutionUpscaleHoldMs;
+          return current;
+        }
         const headroomTarget = computeTarget(Math.floor(effectiveCap / resolutionUpscaleHeadroom));
         return Math.max(current, Math.min(view, headroomTarget));
       }
@@ -2171,10 +2183,25 @@ export class MediaHub {
         30,
       ) < current;
     const holdMs = below30 ? motionDownscaleMs : resolutionDownscaleMs;
-    if (now - pending.sinceMs < holdMs) return current;
+    if (now - pending.sinceMs < holdMs) {
+      stream.rateAtMs = pending.sinceMs + holdMs;
+      return current;
+    }
+    if (pending.longSide - target >= minProfileStep) stream.rateAtMs = now;
     stream.rateDownscale = null;
     stream.lastRateDownscaleAtMs = now;
     return Math.min(current, pending.longSide);
+  }
+
+  #bitrateDueAt(stream: MediaStreamEntry, next: number): number {
+    if (next < stream.maxBitrateBps) return -Infinity;
+    if (next === stream.maxBitrateBps) return Infinity;
+    if (
+      next < MEDIA_MAX_BITRATE_BPS &&
+      (next - stream.maxBitrateBps) / Math.max(1, stream.maxBitrateBps) < 0.1
+    )
+      return Infinity;
+    return stream.bitrateAtMs + 300;
   }
 
   #reconcileRate(stream: MediaStreamEntry, now: number, reason?: RateReason): void {
@@ -2188,16 +2215,7 @@ export class MediaHub {
     if (changed) reason = "resume";
     stream.maxFps = defaultMaxFps;
     const prevBitrate = stream.maxBitrateBps;
-    const decreasing = nextCap < stream.maxBitrateBps;
-    const hitsMax =
-      nextCap >= MEDIA_MAX_BITRATE_BPS && stream.maxBitrateBps < MEDIA_MAX_BITRATE_BPS;
-    if (
-      nextCap !== stream.maxBitrateBps &&
-      (decreasing ||
-        (now - stream.bitrateAtMs >= 300 &&
-          (hitsMax ||
-            Math.abs(nextCap - stream.maxBitrateBps) / Math.max(1, stream.maxBitrateBps) >= 0.1)))
-    ) {
+    if (now >= this.#bitrateDueAt(stream, nextCap)) {
       stream.maxBitrateBps = nextCap;
       stream.bitrateAtMs = now;
       changed = true;
@@ -2327,15 +2345,79 @@ export class MediaHub {
     }
     socket.send(bytes, { binary: true }, (error) => {
       if (keySub && writingKey) keySub.viewer.writingKeys.delete(keySub.stream.handle);
+      const viewer = this.#viewersBySocket.get(socket);
+      if (viewer?.waitingForDrain && !error) {
+        viewer.waitingForDrain = false;
+        this.#armSweep();
+      }
       if (error && socket.readyState === socket.OPEN) {
         socket.close(mediaCloseCodes.tryAgain, "Media send failed");
       }
     });
   }
 
-  #ensureTimer(): void {
-    if (this.#timer || this.#closed) return;
-    this.#timer = setInterval(() => this.sweep(), 100);
+  // Recompute after producer attach/loss/records, subscription changes, viewer records,
+  // pong/input, sleep/wake/dialog and sweep. A single link estimate can affect several streams.
+  #armSweep(): void {
+    if (this.#closed) return;
+    const now = this.#now();
+    let at = Infinity;
+    for (const stream of this.#streamsByHandle.values()) {
+      // Last detach and producer disconnect, including streams without viewers.
+      at = Math.min(
+        at,
+        stream.warmExpiresAtMs ?? Infinity,
+        stream.producerGraceUntilMs ?? Infinity,
+      );
+      if (!stream.producerStarted || !stream.subscribers.size) continue;
+      // Start, epoch change, decoder reset or join. Dialogs suspend only the picture clock.
+      if (stream.pictureOwedSinceMs !== null && !this.#dialogOpen(stream)) {
+        at = Math.min(
+          at,
+          stream.firstPictureDeadlineMs ??
+            stream.pictureOwedSinceMs +
+              (stream.state === "failed" ? pictureRestartMs : pictureDeadlineMs),
+        );
+      }
+      at = Math.min(at, stream.pendingKeyRequest?.dueAtMs ?? Infinity, stream.rateAtMs);
+      if (stream.profileAtMs !== null)
+        at = Math.min(
+          at,
+          Math.max(
+            stream.profileAtMs,
+            stream.smallUpscale ? stream.smallUpscale.sinceMs + smallUpscaleHoldMs : -Infinity,
+          ),
+        );
+      // ACKs and stalls on sibling streams share the viewer's cap.
+      at = Math.min(at, this.#bitrateDueAt(stream, this.#targetBitrate(stream)));
+      for (const sub of stream.subscribers) {
+        if (sub.viewer.socket.readyState !== sub.viewer.socket.OPEN) continue;
+        at = Math.min(at, sub.pacer.nextSweepAt(now));
+        // A queued key waits for a socket write to finish, or the pacer's stuck deadline.
+        if (
+          sub.pacer.readyForKey &&
+          stream.pictureOwedSinceMs === null &&
+          stream.state !== "asleep" &&
+          stream.state !== "protected"
+        ) {
+          if (this.#congested(sub)) sub.viewer.waitingForDrain = true;
+          else at = Math.min(at, now);
+        }
+      }
+    }
+    if (at === this.#timerAt) return;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timerAt = at;
+    this.#timer = null;
+    if (at === Infinity) return;
+    this.#timer = setTimeout(
+      () => {
+        this.#timer = null;
+        this.#timerAt = Infinity;
+        this.sweep();
+      },
+      Math.max(1, Math.ceil(at - now)),
+    );
     this.#timer.unref();
   }
 }
