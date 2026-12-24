@@ -969,8 +969,11 @@ export async function createHostRuntime(
         options.onPersonalReaction?.(reaction);
       },
       onFailure: (error, operation) => {
-        if (operation === "wake" || operation === "authority")
+        if (operation === "wake" || operation === "authority") {
           realtime.closeAll("Personal state delivery failed");
+          // Sockets reconnect and resynchronize. A held call has none, so it reads again now.
+          realtime.wake(syncHead, new Set(["deployment"]));
+        }
         reportMutationFailure(error);
       },
     });
@@ -1979,7 +1982,11 @@ export async function createHostRuntime(
               )?.label) ?? "An agent",
       }),
       onError: (error) => reportBrowserSignInError(error),
-      onContinuationReady: () => notifyIntegrationContinuations(),
+      onContinuationReady: () => {
+        notifyIntegrationContinuations();
+        // The Request settled in an earlier commit. A call held on it waits for this too.
+        realtime.wake(syncHead, new Set(["requests"]));
+      },
       onDeadlineChanged: () => deadlines?.wake(),
       onPendingBrowserPins: (key, pins) => browser.setRequestPins(key, pins),
 
@@ -4855,6 +4862,7 @@ export async function createHostRuntime(
     const requestHold = new RequestHold({
       store,
       continuations,
+      realtime,
       onStopped: () => {
         wakeExecutionCoordinator();
       },
@@ -5303,6 +5311,7 @@ export async function createHostRuntime(
       () => commandRequests,
       requestHold,
       (caller) => longRequestHold(caller.claims.runId),
+      realtime,
     );
     const commandTools = new CommandTools({
       realtime,

@@ -2369,16 +2369,18 @@ export class RequestStore {
 
   /** A person's steers the engine has taken so far: a hold's cutoff, free of any clock. */
   async personSteerCount(runId: RunId): Promise<number> {
-    const { count } = await this.#database
+    const { count } = await this.#personSteers(runId).executeTakeFirstOrThrow();
+    return Number(count);
+  }
+  #personSteers(runId: RunId) {
+    return this.#database
       .selectFrom("threadInputs")
       .innerJoin("commands", "commands.id", "threadInputs.steerCommandId")
       .select(({ fn }) => fn.countAll<string>().as("count"))
       .where("commands.runId", "=", runId)
       .where("commands.type", "=", "run.steer")
       .where("threadInputs.deliveredAt", "is not", null)
-      .where(sql<string>`thread_inputs.authority_source->>'kind'`, "in", personAuthorities)
-      .executeTakeFirstOrThrow();
-    return Number(count);
+      .where(sql<string>`thread_inputs.authority_source->>'kind'`, "in", personAuthorities);
   }
   async holdSnapshot(requestId: RequestId, runId: RunId, steersAtAdmission: number) {
     const row = await this.#database
@@ -2399,6 +2401,7 @@ export class RequestStore {
           )
           .as("queued"),
       )
+      .select((eb) => eb(this.#personSteers(runId), ">", String(steersAtAdmission)).as("steered"))
       .where("requests.id", "=", requestId)
       .where("requests.mode", "=", "durable")
       .where("runs.id", "=", runId)
@@ -2411,7 +2414,7 @@ export class RequestStore {
             phase: row.runPhase,
             voiceSessionId: row.voiceSessionId,
           },
-          steered: (await this.personSteerCount(runId)) > steersAtAdmission,
+          steered: Boolean(row.steered),
           queued: row.queued,
         }
       : null;

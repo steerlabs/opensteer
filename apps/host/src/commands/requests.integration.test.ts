@@ -5,6 +5,7 @@ import type { AccessChange } from "@opensteer/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { RealtimeHub } from "@opensteer/orchestration";
 import {
   agentWorkIdleMs,
   createId,
@@ -53,6 +54,7 @@ import {
   type HostApiServerContext,
 } from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { expect, vi } from "vitest";
 import { commandContinuation } from "../agents/continuation-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
@@ -272,7 +274,9 @@ describeStore("command Requests at the Home", (it) => {
       },
     });
     await set({ ...target, rule: "ask" });
-    const access = new AccessAsk(database, () => service);
+    const realtime = new RealtimeHub();
+    storeFixture.observePersonalCommits((head, scopes) => realtime.wake(head, scopes));
+    const access = new AccessAsk(database, () => service, undefined, undefined, realtime);
     const caller = {
       ...run,
       thread: { id: f.threadId },
@@ -328,6 +332,68 @@ describeStore("command Requests at the Home", (it) => {
     expect(await approve(proposal!.requestId, {})).toMatchObject({ status: "done" });
     expect(await ask("next")).toBeNull();
   });
+
+  it.for(["allowed", "declined"] as const)(
+    "keeps a connected agent's call waiting until the person has %s it",
+    async (answer, { storeFixture }) => {
+      const { access, approve, target, store, service, f } = await accessFixture(storeFixture);
+      const { database } = storeFixture;
+      const connections = new AgentConnectionStore(database);
+      const { id: connectionId } = await connections.create({
+        userId: f.userId,
+        label: "Claude Code",
+        clientName: "Fixture",
+        accessMode: "full-access",
+        resource: "https://home.test/mcp",
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+        grant: { scope: "everything" },
+      });
+      await connections.connect(connectionId, { accessHash: randomUUID() });
+      const caller = {
+        kind: "connection",
+        key: `connection:${connectionId}`,
+        connectionId,
+        userId: f.userId,
+        accessMode: "full-access",
+        grant: { scope: "everything" },
+        grantRevision: 1,
+      } as AgentCaller;
+      const abort = new AbortController();
+      const call = access.ask(caller, target, {
+        callKey: "held",
+        hold: true,
+        reason: "Find a free hour",
+        signal: abort.signal,
+      });
+      void call.catch(() => undefined);
+      try {
+        const { id } = await vi.waitFor(() =>
+          database
+            .selectFrom("requests")
+            .select("id")
+            .where("originatingConnectionId", "=", connectionId)
+            .executeTakeFirstOrThrow(),
+        );
+        if (answer === "allowed") await approve(id, {});
+        else
+          await service.decline({
+            requestId: id,
+            expectedRevision: (await store.requests.revision(id))!,
+            resolvedBy: f.userId,
+            response: { kind: "external", value: { decision: "declined" } },
+          });
+        // Well inside the 25 seconds it waits: the answer's own commit ends the wait.
+        const result = await withTimeout(call, 5_000, {
+          timeoutError: () => new Error("The answer never reached the waiting call"),
+        });
+        if (answer === "allowed") expect(result).toBeNull();
+        else expect(result).toMatchObject({ requestId: id, status: "declined" });
+      } finally {
+        abort.abort();
+        await Promise.allSettled([call]);
+      }
+    },
+  );
 
   it("carries on when Settings allowed it while it was being asked", async ({ storeFixture }) => {
     const { ask, target, set, service } = await accessFixture(storeFixture);

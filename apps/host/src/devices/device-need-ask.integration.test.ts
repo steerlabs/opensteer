@@ -10,6 +10,7 @@ import { sql } from "kysely";
 import { expect, vi } from "vitest";
 import { ContinuationService } from "../agents/continuation-service.js";
 import type { ProgramCaller, RunCaller } from "../mcp/agent-caller.js";
+import { RealtimeHub } from "@opensteer/orchestration";
 import { RequestHold } from "../mcp/request-hold.js";
 import { DeviceAskReconciler } from "./device-ask-reconciler.js";
 import { DeviceNeedAsk, type DeviceNeeds } from "./device-need-ask.js";
@@ -62,10 +63,12 @@ async function setup(f: StoreFixture, suffix: string) {
     onError,
   });
   const caughtUp = vi.fn(async () => undefined);
+  const realtime = new RealtimeHub();
+  f.observePersonalCommits((head, scopes) => realtime.wake(head, scopes));
   const asks = new DeviceNeedAsk({
     database,
     requests: store.requests,
-    hold: new RequestHold({ store, continuations, onError, onStopped: () => undefined }),
+    hold: new RequestHold({ store, continuations, realtime, onError, onStopped: () => undefined }),
     caughtUp,
   });
   const caller = {

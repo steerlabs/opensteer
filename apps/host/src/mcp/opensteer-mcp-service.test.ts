@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentCaller, RunCaller } from "./agent-caller.js";
 import type { AgentToolHandlers } from "./handlers/types.js";
 import { RequestHold } from "./request-hold.js";
+import { RealtimeHub } from "@opensteer/orchestration";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import { operationArgumentDigest } from "../agent-work/agent-work-service.js";
 import { ProductToolHandlers } from "./handlers/product.js";
@@ -166,12 +167,14 @@ function fixture() {
     },
     onToolError: vi.fn(),
   };
+  const hub = new RealtimeHub();
   const configuredOptions = {
     ...options,
     longRequestHold: vi.fn(async (_caller: RunCaller) => false),
     requestHold: new RequestHold({
       store: { ...options.store, stopHeldRun },
       continuations: { outcome },
+      realtime: hub,
       onStopped: vi.fn(),
       onError: vi.fn(),
     }),
@@ -181,6 +184,8 @@ function fixture() {
     markToolDelivered,
     outcome,
     stopHeldRun,
+    /** A Request's change, as its commit tells the Home's hub. */
+    requestCommitted: () => hub.wake("1", new Set(["requests"])),
     /** Any Home frame, as the realtime hub hands it to its observers. */
     emit: (type: string) => {
       for (const listener of changes) listener({ type } as never);
@@ -432,6 +437,7 @@ describe("Opensteer MCP spine", () => {
         });
         if (!early) expect(returned).toBe(false);
         Object.assign(request, { status: "declined" });
+        f.requestCommitted();
         const result = await call;
         expect(result).toMatchObject({
           structuredContent: { status: "declined", next: "Answered declined" },

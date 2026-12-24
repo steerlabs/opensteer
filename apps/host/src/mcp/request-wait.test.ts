@@ -39,6 +39,18 @@ describe("waiting on a Request", () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
+  it("reads at the start and at the deadline of a wait in which nothing changes", async () => {
+    vi.useFakeTimers();
+    const read = vi.fn(async () => "pending");
+    const result = readUntilSettled({ waitMs: 25_000, subscribe: () => () => {}, read, pending });
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(read).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toBe("pending");
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("rechecks access on timeout, even if the revocation notification was lost", async () => {
     vi.useFakeTimers();
     const unsubscribe = vi.fn();

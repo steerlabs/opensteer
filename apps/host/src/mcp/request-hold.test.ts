@@ -1,4 +1,5 @@
-import { commandRequestAnswers, createId, type Request } from "@opensteer/core";
+import { commandRequestAnswers, createId, requestHoldLimitMs, type Request } from "@opensteer/core";
+import { RealtimeHub } from "@opensteer/orchestration";
 import { commandContinuation } from "../agents/continuation-service.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunCaller } from "./agent-caller.js";
@@ -33,17 +34,22 @@ function fixture() {
   });
   const onStopped = vi.fn();
   const onError = vi.fn();
+  const threadId = createId("thread");
+  const realtime = new RealtimeHub();
+  /** A commit that changed these scopes, as the Home's hub hears it. */
+  const committed = (...scopes: string[]) => realtime.wake("1", new Set(scopes));
   const hold = new RequestHold({
     store: {
       requests: { holdSnapshot, markToolDelivered, personSteerCount: async () => 0 },
       stopHeldRun,
     },
     continuations: { outcome },
+    realtime,
     onStopped,
     onError,
   });
   const input = {
-    caller: { claims: { runId: createId("run") } } as RunCaller,
+    caller: { claims: { runId: createId("run"), threadId } } as RunCaller,
     result: {
       next: "The person was asked; you will be told when they answer.",
       requestId: request.id,
@@ -67,6 +73,8 @@ function fixture() {
     stopHeldRun,
     onError,
     controller,
+    committed,
+    thread: `thread:${threadId}`,
   };
 }
 
@@ -147,15 +155,85 @@ describe("Request hold", () => {
     });
     await vi.advanceTimersByTimeAsync(500);
     f.snapshot.run.status = "waiting";
-    await vi.advanceTimersByTimeAsync(500);
+    f.committed(f.thread);
+    await vi.advanceTimersByTimeAsync(0);
     expect(returned).toBe(false);
     f.snapshot.request = { ...f.snapshot.request, status: "declined" } as Request;
-    await vi.advanceTimersByTimeAsync(500);
+    f.committed("requests");
+    await vi.advanceTimersByTimeAsync(0);
     expect(await result).toMatchObject({
       record: { status: "declined", selectedAuth: "oauth", authNote: "Keep this" },
       text: "Answered declined",
     });
     expect(f.markToolDelivered).toHaveBeenCalledOnce();
+  });
+
+  it("reads once in ten minutes in which nothing it reads changes, then stops the Run", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const call = f.hold.wait({ ...f.input, limitMs: requestHoldLimitMs });
+    void call.catch(() => undefined);
+    for (let minute = 0; minute < 10; minute++) {
+      await vi.advanceTimersByTimeAsync(59_999);
+      // Another task's work, a browser tab and the sidebar are no concern of this call.
+      f.committed(`thread:${createId("thread")}`, "shell", "tab:one");
+    }
+    expect(f.holdSnapshot).toHaveBeenCalledOnce();
+    expect(f.outcome).toHaveBeenCalledOnce();
+    expect(f.stopHeldRun).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(f.holdSnapshot).toHaveBeenCalledTimes(2);
+    expect(f.stopHeldRun).toHaveBeenCalledExactlyOnceWith(f.input.caller.claims, "limit");
+    await expect(call).rejects.toThrow("stopped");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a change that commits while it reads, and many as one more read", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.holdSnapshot.mockImplementationOnce(async () => {
+      const before = { ...f.snapshot };
+      f.snapshot.request = { ...f.snapshot.request, status: "declined" } as Request;
+      for (let commit = 0; commit < 10; commit++) f.committed("requests", f.thread);
+      return before;
+    });
+    expect(await f.hold.wait(f.input)).toMatchObject({ record: { status: "declined" } });
+    expect(f.holdSnapshot).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("returns the turn when the Run moves to the background or a voice call", async () => {
+    vi.useFakeTimers();
+    for (const change of [{ phase: "background" as const }, { voiceSessionId: "call" }]) {
+      const f = fixture();
+      const call = f.hold.wait(f.input);
+      await vi.advanceTimersByTimeAsync(0);
+      Object.assign(f.snapshot.run, change);
+      f.committed(f.thread);
+      expect(await call).toMatchObject({ record: { status: "pending" } });
+      expect(f.stopHeldRun).not.toHaveBeenCalled();
+    }
+  });
+
+  it("stops listening however the wait ends", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const ended = vi.fn();
+    const observe = f.hold.options.realtime.observeScopes;
+    vi.spyOn(f.hold.options.realtime, "observeScopes").mockImplementation((scopes, wake) => {
+      const stop = observe.call(f.hold.options.realtime, scopes, wake);
+      return () => {
+        ended();
+        return stop();
+      };
+    });
+    const call = f.hold.wait(f.input);
+    void call.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    f.controller.abort(new Error("disconnected"));
+    await expect(call).rejects.toThrow("disconnected");
+    expect(ended).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("returns an answer settled before the first read", async () => {
@@ -207,8 +285,16 @@ describe("Request hold", () => {
     try {
       await vi.advanceTimersByTimeAsync(0);
       f.snapshot.run.phase = "background";
+      f.committed(f.thread);
       await vi.advanceTimersByTimeAsync(500);
       expect(returned).toBe(false);
+      // Then it waits for the Run's end, not for the clock.
+      const reads = f.holdSnapshot.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(f.holdSnapshot).toHaveBeenCalledTimes(reads);
+      f.snapshot.run.status = "interrupted";
+      f.committed(f.thread, "authority");
+      await expect(call).rejects.toThrow("The Request's execution has ended");
     } finally {
       f.controller.abort(new Error("stopped"));
       await call.catch(() => undefined);
@@ -265,11 +351,15 @@ describe("Request hold", () => {
     expect(f.onError).toHaveBeenCalledOnce();
   });
 
-  it("recovers from a failed read and still returns the answer", async () => {
+  it("recovers from a failed read by itself, and still returns the answer", async () => {
+    vi.useFakeTimers();
     const f = fixture();
     Object.assign(f.snapshot.request, { status: "declined" });
     f.holdSnapshot.mockRejectedValueOnce(new Error("connection lost"));
-    await expect(f.hold.wait(f.input)).resolves.toMatchObject({ text: expect.any(String) });
+    const call = f.hold.wait(f.input);
+    // No commit says a database answers again.
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(call).resolves.toMatchObject({ text: expect.any(String) });
     expect(f.stopHeldRun).not.toHaveBeenCalled();
     expect(f.markToolDelivered).toHaveBeenCalledOnce();
   });
