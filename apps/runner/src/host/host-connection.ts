@@ -823,10 +823,14 @@ export class ReconnectingHostConnection {
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
     // A Home that does not answer cannot keep the computer up.
     const late = setTimeout(() => socket.terminate(), stoppingRecordTimeoutMs);
-    await this.notifySleeping();
-    socket.close(1001, "This computer is going to sleep");
-    await closed;
-    clearTimeout(late);
+    try {
+      await this.notifySleeping();
+      if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
+      else socket.close(1001, "This computer is going to sleep");
+      await closed;
+    } finally {
+      clearTimeout(late);
+    }
   }
 
   wakeFromSleep(): void {

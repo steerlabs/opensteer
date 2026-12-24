@@ -80,7 +80,13 @@ export async function startDesktopRunnerControl(
       clearTimeout(sleeping);
       sleeping = setTimeout(release, sleepMs);
       sleeping.unref();
-      void power.sleep().then(() => response.writeHead(204).end());
+      void power.sleep().then(
+        () => response.writeHead(204).end(),
+        () => {
+          release();
+          response.writeHead(409).end();
+        },
+      );
       return;
     }
     if (request.url !== "/hold" || held() || !idle()) {

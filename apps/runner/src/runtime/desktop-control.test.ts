@@ -121,6 +121,31 @@ it("sleeps only under a hold, takes nothing until the wake, and wakes by itself 
   }
 });
 
+it("goes on working when it could not leave for a sleep", async () => {
+  const wake = vi.fn();
+  const control = await startDesktopRunnerControl(() => true, true, true, undefined, undefined, {
+    sleep: async () => {
+      throw new Error("no");
+    },
+    wake,
+  });
+  const post = async (path: string) =>
+    (
+      await fetch("http://127.0.0.1:" + control.ready.port + path, {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      })
+    ).status;
+  try {
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(409);
+    expect(control.held()).toBe(false);
+    expect(wake).toHaveBeenCalledOnce();
+  } finally {
+    control.close();
+  }
+});
+
 it("emits the runner cgroup idle header on /idle and /hold only when cgroupIdle returns true", async () => {
   let cgroupIdle = false;
   const control = await startDesktopRunnerControl(

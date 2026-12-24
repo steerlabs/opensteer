@@ -3323,6 +3323,25 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it("goes to sleep while it is still connecting", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await runner.connection.sleep();
+      expect(host.attaches).toHaveLength(0);
+      runner.connection.wakeFromSleep();
+      await host.until(() => host.attaches.length === 1, "attach after the wake");
+      expect(runner.errors).toEqual([]);
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   it("tries a connection anew that does not come up right after a wake", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true);
