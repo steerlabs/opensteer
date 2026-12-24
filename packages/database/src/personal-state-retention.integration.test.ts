@@ -3,12 +3,16 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
 import { expect, test } from "vitest";
 import { commitPersonalMutation, installPersonalMutationHooks } from "./personal-mutation.js";
-import { createPersonalStateFixture } from "./personal-state.test-support.js";
+import {
+  createPersonalStateFixture,
+  expectExactRetainedTotals,
+} from "./personal-state.test-support.js";
 import {
   authorizedSyncState,
   readPersonalScopeCut,
   withPersonalSyncRead,
 } from "./personal-sync-store.js";
+import { traceStatements } from "./trace-statements.test-support.js";
 
 test("a replay cut either sees its whole commit or the new retention floor", async () => {
   const fixture = await createPersonalStateFixture("retention-cut");
@@ -45,7 +49,7 @@ test("a replay cut either sees its whole commit or the new retention floor", asy
     const filled = (BigInt(head) + BigInt(fill)).toString();
     await database
       .updateTable("clientSyncState")
-      .set({ sequence: filled, retainedChangeCount: 4096 })
+      .set({ sequence: filled, retainedChangeCount: 4096, retainedChangeBytes: 4096 * 2 })
       .execute();
     const read = {
       viewerId: run.userId,
@@ -206,6 +210,7 @@ test("retention rounds up to a complete commit and purges old scope cursors", as
       .set({
         sequence: (BigInt(initial.sequence) + 32n).toString(),
         retainedChangeCount: 4096,
+        retainedChangeBytes: 4096 * 2,
       })
       .execute();
     await commitPersonalMutation(database, async (_tx, mutation) => {
@@ -223,6 +228,7 @@ test("retention rounds up to a complete commit and purges old scope cursors", as
     // The cut frees a 512-row chunk and rounds up to the fifth whole commit.
     expect(point.prunedThroughSequence).toBe((BigInt(initial.sequence) + 5n).toString());
     expect(point.retainedChangeCount).toBe(4096 - 5 * 128 + 1);
+    await expectExactRetainedTotals(database);
     const purged = await commitPersonalMutation(database, async (_tx, mutation) => {
       mutation.purge(`thread:${run.threadId}`);
       return mutation.sequence;
@@ -243,11 +249,108 @@ test("retention rounds up to a complete commit and purges old scope cursors", as
     expect(await read(point.sequence)).toMatchObject({ kind: "snapshot", snapshot: "repaired" });
     expect(await read(purged)).toMatchObject({
       kind: "replay",
-      state: { retainedChangeCount: 0 },
+      state: { retainedChangeCount: 0, retainedChangeBytes: 0 },
       commits: [],
     });
+    await expectExactRetainedTotals(database);
   } finally {
     removeHooks();
+    await fixture.close();
+  }
+});
+
+test("counts the feed's bytes as it changes, and reads the feed only to free some", async () => {
+  const fixture = await createPersonalStateFixture("retention-bytes");
+  const { database, run } = fixture;
+  const scopeKey = `thread:${run.threadId}` as const;
+  const message = (text: string) =>
+    traceStatements(() =>
+      commitPersonalMutation(database, async (_tx, mutation) => {
+        const id = createId("message");
+        mutation.change(
+          { scopeKey, entityKind: "item", entityId: id, operation: "upsert" },
+          () => ({
+            id,
+            kind: "message",
+            revision: mutation.sequence,
+            position: mutation.sequence,
+            runId: run.runId,
+            attemptId: null,
+            nodeId: null,
+            isTurnStart: false,
+            createdAt: mutation.state.now.toISOString(),
+            messageId: id,
+            messageKind: "assistant",
+            author: {
+              kind: "agent",
+              displayName: "Opensteer",
+              threadId: run.threadId,
+              runId: run.runId,
+            },
+            view: { preview: "" },
+            text,
+          }),
+        );
+      }),
+    );
+  const feedReads = (statements: readonly string[]) =>
+    statements.filter((text) => /over \(order by|delete from "client_changes"/u.test(text)).length;
+  try {
+    // Small commits past a 64-row boundary, and large ones, only add to the total.
+    for (let index = 0; index < 70; index++) expect(feedReads(await message("Short"))).toBe(0);
+    // Escapes and multi-byte text are longer stored than sent.
+    for (const text of ["\u0001é".repeat(8_000), "m".repeat(300 * 1024)])
+      expect(feedReads(await message(text))).toBe(0);
+    const kept = await expectExactRetainedTotals(database);
+    expect(kept).toMatchObject({ retainedChangeCount: 72 });
+    expect(kept.retainedChangeBytes).toBeGreaterThan(300 * 1024);
+
+    // A commit that fails after it wrote its totals leaves them as they were.
+    await expect(
+      commitPersonalMutation(database, async (_tx, mutation) => {
+        mutation.change({ scopeKey, entityKind: "thread", entityId: "gone", operation: "remove" });
+        mutation.afterProjectionWrites(async () => {
+          throw new Error("rolled back");
+        });
+      }),
+    ).rejects.toThrow("rolled back");
+    expect(await expectExactRetainedTotals(database)).toEqual(kept);
+
+    // A reset of every scope empties the feed.
+    await commitPersonalMutation(database, async (_tx, mutation) => {
+      for (let index = 0; index < 129; index++) mutation.resetScope(`node:reset-${index}`);
+    });
+    const reset = await expectExactRetainedTotals(database);
+    expect(reset).toMatchObject({
+      prunedThroughSequence: reset.sequence,
+      retainedChangeCount: 0,
+      retainedChangeBytes: 0,
+    });
+
+    // 34 commits of two large rows each, about 1 MiB short of the feed's size.
+    await sql`insert into client_changes(deployment_id,sequence,scope_key,ordinal,entity_kind,entity_id,operation,payload,created_at)
+      select ${run.deploymentId}, n+${reset.sequence}::bigint, 'node:retention-fill', i, 'item', 'fill-'||n||'-'||i, 'upsert',
+        jsonb_build_object('text', repeat('x', 480000)), clock_timestamp()
+      from generate_series(1,34) n cross join generate_series(0,1) i`.execute(database);
+    await sql`update client_sync_state set sequence = sequence + 34,
+      (retained_change_count, retained_change_bytes) =
+        (select count(*), sum(byte_count) from client_changes)`.execute(database);
+    const large = "p".repeat(400 * 1024);
+    for (let index = 0; index < 2; index++) expect(feedReads(await message(large))).toBe(0);
+    const full = await expectExactRetainedTotals(database);
+    expect(full.retainedChangeCount).toBe(70);
+
+    // The one that passes 32 MiB frees 4 MiB more, in whole commits, with one statement.
+    expect(feedReads(await message(large))).toBe(1);
+    const pruned = await expectExactRetainedTotals(database);
+    expect(pruned).toMatchObject({
+      prunedThroughSequence: (BigInt(reset.sequence) + 5n).toString(),
+      retainedChangeCount: 71 - 5 * 2,
+    });
+    expect(pruned.retainedChangeBytes).toBeLessThanOrEqual(28 * 1024 * 1024);
+    expect(feedReads(await message(large))).toBe(0);
+    await expectExactRetainedTotals(database);
+  } finally {
     await fixture.close();
   }
 });

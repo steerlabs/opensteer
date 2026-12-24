@@ -218,6 +218,11 @@ export { aiSetupMigrationName };
 import { applyHostedName, hostedNameMigrationName } from "./hosted-name-migration.js";
 export { hostedNameMigrationName };
 import {
+  applyRetainedChangeBytes,
+  retainedChangeBytesMigrationName,
+} from "./retained-change-bytes-migration.js";
+export { retainedChangeBytesMigrationName };
+import {
   applyCausalChainsWithoutBudgets,
   causalChainsWithoutBudgetsMigrationName,
 } from "./causal-chains-without-budgets-migration.js";
@@ -2012,6 +2017,7 @@ export function migrationProvider(options?: {
                     options?.defaultPlugins,
                   ),
               },
+              [retainedChangeBytesMigrationName]: { up: applyRetainedChangeBytes },
             }
           : {}),
       };
