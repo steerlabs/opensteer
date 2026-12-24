@@ -98,6 +98,7 @@ import {
   type PreviewCheckPhase,
   type PreviewFrameCoverage,
 } from "./preview-dom.js";
+import { InputDocumentLeft } from "@opensteer/browser-core/input-lane";
 import { BrowserInputLane, inputLaneCapacity } from "./input-lane.js";
 import { keyEventParameters } from "./key-codes.js";
 import { visualViewportMetricsSchema } from "./layout-metrics.js";
@@ -265,6 +266,7 @@ interface PointerGesture {
   readonly cdp: CdpChannel;
   /** Resize and departure may converge while CDP is acknowledging cleanup. */
   cleanup: Promise<void> | null;
+  readonly press: { readonly x: number; readonly y: number };
   readonly buttons: Set<PointerButton>;
   /** Buttons whose mouseReleased has already been dispatched to Chromium. */
   readonly releasing: Set<PointerButton>;
@@ -1841,6 +1843,9 @@ export class BrowserController {
         });
       else await this.dispatch(message, surfaceId);
     } catch (error) {
+      // A normal form submission can replace the document before its keyUp answers.
+      // Keep that outcome in the lane diagnostics without asking the viewer to act.
+      if (error instanceof InputDocumentLeft) throw error;
       await this.refuseClipboard(message);
       const normalized = normalizeControllerError(error, isCdpRequest(message));
       if (isCdpRequest(message) && message.replyBudget && normalized.code === "internal")
@@ -2633,7 +2638,7 @@ export class BrowserController {
         gesture.y = point.y;
       }
       this.recordPasskeyInput(message, message.surfaceId);
-      await binding.cdp.send("Input.dispatchMouseEvent", {
+      await this.sendPointer(message.surfaceId, binding.cdp, point, {
         button: "none",
         buttons: pressedButtonMask(gesture?.buttons ?? noButtons),
         modifiers: editingModifiers(
@@ -2679,9 +2684,9 @@ export class BrowserController {
         keys.set(message.code, message);
         this.keyOwners.set(message.surfaceId, inputProducer(message));
       }
-      const dispatch = () => {
+      const sendKey = () => {
         this.recordPasskeyInput(message, message.surfaceId);
-        return cdp.send("Input.dispatchKeyEvent", {
+        const reply = cdp.send("Input.dispatchKeyEvent", {
           code: message.code,
           key: message.key,
           modifiers,
@@ -2695,7 +2700,18 @@ export class BrowserController {
             : {}),
           ...resolved,
         });
+        // Once sent, an unconfirmed release must not be sent again during cleanup.
+        if (message.action === "up") {
+          keys.delete(message.code);
+          if (!keys.size) {
+            this.keys.delete(message.surfaceId);
+            this.keyOwners.delete(message.surfaceId);
+          }
+        }
+        return reply;
       };
+      const dispatch = () =>
+        this.observers.get(message.surfaceId)?.observer.dispatchInput(sendKey) ?? sendKey();
       let selection: string | null = null;
       if (copyKind && this.editing) {
         const observer = await this.editingObserver(active.surface.id);
@@ -2712,13 +2728,6 @@ export class BrowserController {
       } else if (this.editing)
         await (await this.editingObserver(active.surface.id)).input(dispatch, message.producerId);
       else await dispatch();
-      if (message.action === "up") {
-        keys.delete(message.code);
-        if (!keys.size) {
-          this.keys.delete(message.surfaceId);
-          this.keyOwners.delete(message.surfaceId);
-        }
-      }
       if (selection) {
         await this.send({
           text: selection,
@@ -2865,6 +2874,16 @@ export class BrowserController {
       );
   }
 
+  private sendPointer(
+    surfaceId: BrowserSurfaceId,
+    cdp: CdpChannel,
+    point: { x: number; y: number },
+    parameters: Record<string, unknown>,
+  ): Promise<unknown> {
+    const send = () => cdp.send("Input.dispatchMouseEvent", parameters);
+    return this.observers.get(surfaceId)?.observer.dispatchInput(send, point) ?? send();
+  }
+
   private async dispatchPointer(
     message: Extract<BrowserClientMessage, { type: "input.pointer" }>,
   ): Promise<void> {
@@ -2902,6 +2921,7 @@ export class BrowserController {
     if (message.action === "down" && button) {
       gesture ??= {
         cdp: binding.cdp,
+        press: point,
         cleanup: null,
         buttons: new Set(),
         releasing: new Set(),
@@ -2963,7 +2983,7 @@ export class BrowserController {
       this.recordPasskeyInput(message, message.surfaceId);
       const cdp = gesture?.cdp ?? binding.cdp;
       this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp });
-      await cdp.send("Input.dispatchMouseEvent", {
+      await this.sendPointer(message.surfaceId, cdp, gesture?.press ?? point, {
         button: effectiveButton,
         buttons: pressedButtonMask(held),
         modifiers: editingModifiers(
@@ -2982,14 +3002,15 @@ export class BrowserController {
         y: point.y,
       });
       settleCursor?.();
-      if (gesture && message.action === "up" && button) {
-        gesture.buttons.delete(button);
-        if (!gesture.buttons.size) this.gestures.delete(message.surfaceId);
-      }
     } catch (error) {
       hints?.invalidate();
       if (!this.ledger.binding(message.surfaceId)) this.gestures.delete(message.surfaceId);
       throw error;
+    } finally {
+      if (gesture && message.action === "up" && button) {
+        gesture.buttons.delete(button);
+        if (!gesture.buttons.size) this.gestures.delete(message.surfaceId);
+      }
     }
   }
 
@@ -3173,6 +3194,7 @@ export class BrowserController {
       if (type === "mousePressed" && button && button !== "none") {
         gesture ??= {
           cdp,
+          press: { x, y },
           cleanup: null,
           surfaceId,
           owner: inputProducer(message),
