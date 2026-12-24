@@ -7,7 +7,8 @@ import {
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { expect, vi } from "vitest";
+import { sql } from "kysely";
+import { expect, onTestFinished, vi } from "vitest";
 import { ContinuationService } from "../agents/continuation-service.js";
 import type { RunCaller } from "./agent-caller.js";
 import { RequestHold } from "./request-hold.js";
@@ -414,20 +415,40 @@ describeStore("Held Request lifecycle", (it) => {
     });
   }
 
-  /** Parked long enough that only the event itself, not a read already on its way, can end it. */
+  /**
+   * A call that has waited a while, so that only the event itself, and not a read already on its
+   * way, can end it. Its timers are the test's to move; the database answers for real.
+   */
   async function parked(f: Awaited<ReturnType<typeof setup>>) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     let settled = false;
     const call = f.hold.wait(f.input);
     void call.catch(() => undefined).then(() => (settled = true));
-    await deadline(f.read.promise, "Hold never read its Request");
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
-    expect(settled, "the call did not wait").toBe(false);
-    return call;
+    const quiet = async () => {
+      for (let spent = 0; spent < 3_000; spent += 250) {
+        await vi.advanceTimersByTimeAsync(250);
+        for (let turn = 0; turn < 3; turn++) await sql`select 1`.execute(f.database);
+      }
+      expect(settled, "the call ended with nothing to end it").toBe(false);
+    };
+    await quiet();
+    return {
+      call,
+      quiet,
+      /** What ended it must reach it within 3 s. */
+      async ends(message: string) {
+        await vi.waitFor(() => expect(settled, message).toBe(true), { timeout: 3_000 });
+        return call;
+      },
+    };
   }
 
   it("stops for a message the person queues while the call is parked", async ({ storeFixture }) => {
     const f = await setup(storeFixture, "parked-queued");
-    const call = await parked(f);
+    const hold = await parked(f);
     try {
       await f.store.enqueueThreadInput({
         content: [{ type: "text", text: "Do this next" }],
@@ -437,12 +458,14 @@ describeStore("Held Request lifecycle", (it) => {
         source: { kind: "human" },
         threadId: f.thread.id,
       });
-      await deadline(f.stopped.promise, "The queued message never ended the hold");
-      await expect(call).rejects.toThrow("Run stopped");
+      await expect(hold.ends("The queued message never ended the hold")).rejects.toThrow(
+        "Run stopped",
+      );
       expect((await f.store.requests.get(f.request.id))?.status).toBe("pending");
     } finally {
       f.controller.abort();
-      await Promise.allSettled([call]);
+      vi.useRealTimers();
+      await Promise.allSettled([hold.call]);
       await f.continuations.close();
     }
   });
@@ -451,9 +474,7 @@ describeStore("Held Request lifecycle", (it) => {
     storeFixture,
   }) => {
     const f = await setup(storeFixture, "parked-steer");
-    const call = await parked(f);
-    let settled = false;
-    void call.catch(() => undefined).then(() => (settled = true));
+    const hold = await parked(f);
     try {
       const steered = await f.store.enqueueThreadInput({
         content: [{ type: "text", text: "Use another route" }],
@@ -464,16 +485,16 @@ describeStore("Held Request lifecycle", (it) => {
         threadId: f.thread.id,
       });
       await f.store.claimCommand(steered.command!.id, "steer-dispatch");
-      await new Promise((resolve) => setTimeout(resolve, 1_200));
-      expect(settled, "a steer still on its way ended the hold").toBe(false);
+      await hold.quiet();
       await f.emit("message.injected", { messageId: steered.input.messageId });
-      expect(await deadline(call, "The steer never released the call")).toMatchObject({
+      expect(await hold.ends("The steer never released the call")).toMatchObject({
         record: { status: "pending", next: expect.stringContaining("private steer") },
       });
       expect((await f.store.requests.get(f.request.id))?.status).toBe("pending");
     } finally {
       f.controller.abort();
-      await Promise.allSettled([call]);
+      vi.useRealTimers();
+      await Promise.allSettled([hold.call]);
       await f.continuations.close();
     }
   });
@@ -482,15 +503,16 @@ describeStore("Held Request lifecycle", (it) => {
     storeFixture,
   }) => {
     const f = await setup(storeFixture, "parked-background");
-    const call = await parked(f);
+    const hold = await parked(f);
     try {
       await f.emit("run.phase", { phase: "background" });
-      expect(await deadline(call, "The call stayed parked")).toMatchObject({
+      expect(await hold.ends("The call stayed parked")).toMatchObject({
         record: { status: "pending", next: expect.any(String) },
       });
     } finally {
       f.controller.abort();
-      await Promise.allSettled([call]);
+      vi.useRealTimers();
+      await Promise.allSettled([hold.call]);
       await f.continuations.close();
     }
   });
