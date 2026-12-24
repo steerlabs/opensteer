@@ -1215,18 +1215,6 @@ class PhoneDeskTest {
         assertTrue(changes.none { it })
     }
 
-    /** A toast or a keyboard belongs to another package and opens over Opensteer. */
-    @Test fun anotherPackagesWindowLiftsNothingWhileOpensteerStaysInFront() {
-        observe()
-        device.ownApp = true
-        desk.windowChanged(true)
-        desk.windowChanged(false)
-        assertEquals("opensteer-app", desk.displayProtection())
-        device.ownApp = false
-        desk.windowChanged(false)
-        assertEquals(null, desk.displayProtection())
-    }
-
     @Test fun wakeLooksAtTheAppInFrontBeforeItsHelperHidesIt() {
         val id = observe().observation().string("observationId")
         device.ownApp = true
@@ -1235,6 +1223,14 @@ class PhoneDeskTest {
         assertEquals("opensteer-app", desk.displayProtection())
         device.helper = true
         assertEquals(ComputerUseErrorCode.APP_NOT_ALLOWED, desk.gate(touch = true)?.code)
+    }
+
+    @Test fun wakeStillWorksWhenTheAppInFrontCannotBeRead() {
+        val id = observe().observation().string("observationId")
+        // The first read is the act's own.
+        device.duringNextRead = { device.duringNextRead = { throw java.io.IOException("No accessibility connection") } }
+        actValue(id, PhoneAction.Wake)
+        assertEquals(listOf("wake"), device.did)
     }
 
     /** Missing roots and transparent helpers cannot lift protection over Opensteer's underlying UI. */

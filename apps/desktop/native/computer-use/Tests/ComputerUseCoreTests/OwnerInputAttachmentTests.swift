@@ -24,76 +24,91 @@ final class OwnerInputAttachmentTests: XCTestCase {
     XCTAssertEqual(checks.current, 0)
   }
 
-  private func cadencePasses(
-    seconds: Int, cadence: inout OwnerContextCadence, from start: TimeInterval,
-    pictures: (Int) -> UInt64, context: (Int) -> MacOwnerInput.Context
-  ) -> (reads: [Int], sends: [Int]) {
+  private func map(
+    generation: Int = 1, crop: CGFloat = 100, windows: [CGWindowID] = [1], revision: Int = 1
+  ) -> MacOwnerInputMap {
+    .init(
+      generation: generation, crop: CGRect(x: 0, y: 0, width: crop, height: crop),
+      windows: windows.map { .init(windowID: $0, frame: CGRect(x: 0, y: 0, width: 100, height: 100)) },
+      revision: revision)
+  }
+
+  private func caret(_ x: Double) -> MacOwnerInput.Context {
+    .init(
+      contextId: "a", field: .init(kind: "text", multiline: false, sensitive: false),
+      caret: .init(x: x, y: 0, height: 0.1))
+  }
+
+  /// The caret each tick sends, and the ticks that had to ask the app where it is.
+  private func ownerTicks(
+    _ count: Int, pictures: (Int) -> UInt64, agentRevision: (Int) -> Int = { _ in 0 },
+    app: (Int) -> Double
+  ) -> (sent: [Double?], reads: [Int]) {
+    var memory = OwnerContextMemory()
+    var sent: [Double?] = []
     var reads: [Int] = []
-    var sends: [Int] = []
-    for tick in 0..<(seconds * 10) {
-      let now = start + Double(tick) / 10
-      guard cadence.shouldRead(pictures: pictures(tick), agentRevision: 0, now: now) else { continue }
-      reads.append(tick)
-      if cadence.shouldSend(context(tick), generation: 1, now: now) { sends.append(tick) }
+    for tick in 0..<count {
+      let now = 1000 + Double(tick) / 10
+      if let again = memory.context(
+        for: map(), pictures: pictures(tick), agentRevision: agentRevision(tick), now: now)
+      {
+        sent.append(again.caret?.x)
+      } else {
+        let read = caret(app(tick))
+        memory.remember(read, map: map(), readAt: now)
+        reads.append(tick)
+        sent.append(read.caret?.x)
+      }
     }
-    return (reads, sends)
+    return (sent, reads)
   }
 
-  func testAnIdleOwnerViewReadsAndSendsItsContextTwiceASecond() {
-    let still = MacOwnerInput.Context(contextId: "a", field: nil, caret: nil)
-    var cadence = OwnerContextCadence()
-    let minute = cadencePasses(
-      seconds: 60, cadence: &cadence, from: 1000, pictures: { _ in 1 }, context: { _ in still })
-    XCTAssertLessThanOrEqual(minute.reads.count, 125, "Ten reads a second would be 600")
-    XCTAssertLessThanOrEqual(minute.sends.count, 120)
-    XCTAssertGreaterThanOrEqual(minute.sends.count, 100, "A viewer that joins again needs it soon")
+  func testAnIdleOwnerViewSendsOnEveryTickAndAsksTheAppTwiceASecond() {
+    let still = ownerTicks(600, pictures: { _ in 1 }, app: { _ in 0.5 })
+    XCTAssertEqual(still.sent, Array(repeating: 0.5, count: 600))
+    XCTAssertLessThanOrEqual(still.reads.count, 125, "Every tick asked before: 600")
+    let blinking = ownerTicks(600, pictures: { UInt64($0 / 5) }, app: { _ in 0.5 })
+    XCTAssertEqual(blinking.sent.count, 600)
+    XCTAssertLessThanOrEqual(blinking.reads.count, 360)
   }
 
-  func testABlinkingCaretSendsNoMoreThanAStillView() {
-    let still = MacOwnerInput.Context(contextId: "a", field: nil, caret: nil)
-    var cadence = OwnerContextCadence()
-    let minute = cadencePasses(
-      seconds: 60, cadence: &cadence, from: 1000, pictures: { UInt64($0 / 5) },
-      context: { _ in still })
-    XCTAssertLessThanOrEqual(minute.sends.count, 120)
-  }
-
-  func testAMovedCaretIsReadAndSentOnTheNextTickAndWhileTheAppCatchesUp() {
-    func caret(_ x: Double) -> MacOwnerInput.Context {
-      .init(contextId: "a", field: .init(kind: "text", multiline: false, sensitive: false),
-        caret: .init(x: x, y: 0, height: 0.1))
-    }
+  func testAMovedCaretIsSentOnTheTickItWasSentOnBefore() {
+    // The app's accessibility tree follows its picture, or an agent's action, up to two ticks later.
     for lag in 0...2 {
-      var cadence = OwnerContextCadence()
-      let passes = cadencePasses(
-        seconds: 3, cadence: &cadence, from: 1000, pictures: { $0 >= 17 ? 2 : 1 },
-        context: { caret($0 >= 17 + lag ? 0.6 : 0.5) })
-      XCTAssertTrue(passes.reads.contains(17))
-      XCTAssertTrue(passes.sends.contains(17 + lag), "The new caret waited: \(passes.sends)")
+      for moved in [
+        ownerTicks(40, pictures: { $0 >= 17 ? 2 : 1 }, app: { $0 >= 17 + lag ? 0.6 : 0.5 }),
+        ownerTicks(
+          40, pictures: { _ in 1 }, agentRevision: { $0 >= 17 ? 1 : 0 },
+          app: { $0 >= 17 + lag ? 0.6 : 0.5 }),
+      ] {
+        XCTAssertEqual(moved.sent, (0..<40).map { $0 >= 17 + lag ? 0.6 : 0.5 })
+      }
     }
-    // Input reaches the app before any picture shows it.
-    var cadence = OwnerContextCadence()
-    _ = cadence.shouldRead(pictures: 1, agentRevision: 0, now: 1000)
-    _ = cadence.shouldSend(caret(0.5), generation: 1, now: 1000)
-    XCTAssertFalse(cadence.shouldRead(pictures: 1, agentRevision: 0, now: 1000.35))
-    cadence.inputEnded(now: 1000.36)
-    XCTAssertTrue(cadence.shouldRead(pictures: 1, agentRevision: 0, now: 1000.4))
-    // So does an agent's action in the same app.
-    XCTAssertTrue(cadence.shouldRead(pictures: 1, agentRevision: 1, now: 1000.45))
-    XCTAssertFalse(cadence.shouldSend(caret(0.5), generation: 1, now: 1000.45))
-    XCTAssertTrue(cadence.shouldSend(caret(0.5), generation: 2, now: 1000.45))
+    // A move that no picture showed waits for the next regular read.
+    let unseen = ownerTicks(40, pictures: { _ in 1 }, app: { $0 >= 17 ? 0.6 : 0.5 })
+    XCTAssertEqual(unseen.sent[17 + 5], 0.6)
   }
 
-  func testAJoiningViewerGetsTheContextOnEveryTickUntilTheHostHasAdmittedIt() {
-    let still = MacOwnerInput.Context(contextId: "a", field: nil, caret: nil)
-    var cadence = OwnerContextCadence()
-    _ = cadencePasses(
-      seconds: 5, cadence: &cadence, from: 1000, pictures: { _ in 1 }, context: { _ in still })
-    cadence.viewerJoins(now: 1005.05)
-    let joining = cadencePasses(
-      seconds: 3, cadence: &cadence, from: 1005.05, pictures: { _ in 1 }, context: { _ in still })
-    XCTAssertEqual(Array(joining.sends.prefix(10)), Array(0..<10))
-    XCTAssertLessThanOrEqual(joining.sends.count, 15, "It must quieten again")
+  func testAContextIsNeverSentAgainForAnotherGenerationOrWindowOrAfterInput() {
+    var memory = OwnerContextMemory()
+    func again(_ next: MacOwnerInputMap, now: TimeInterval = 1000.4) -> Bool {
+      memory.context(for: next, pictures: 1, agentRevision: 0, now: now) != nil
+    }
+    _ = again(map(), now: 1000)
+    memory.remember(caret(0.5), map: map(), readAt: 1000)
+    XCTAssertTrue(again(map()))
+    XCTAssertFalse(again(map(generation: 2)))
+    XCTAssertFalse(again(map(crop: 90)))
+    XCTAssertFalse(again(map(windows: [1, 2])), "A menu or popup opened")
+    XCTAssertFalse(again(map(windows: [2])))
+    XCTAssertFalse(again(map(revision: 2)))
+    XCTAssertFalse(again(map(), now: 1000.5))
+    // The app gave no complete answer: ask again on the next tick, as before.
+    memory.remember(nil, map: map(), readAt: 1000)
+    XCTAssertFalse(again(map()))
+    memory.remember(caret(0.5), map: map(), readAt: 1000.39)
+    memory.inputEnded(now: 1000.05)
+    XCTAssertFalse(again(map()))
   }
 
   private func readResponse(_ descriptor: Int32) throws -> [String: Any] {
@@ -790,7 +805,9 @@ final class OwnerInputAttachmentTests: XCTestCase {
     try await test(runtime, connection, lease)
   }
 
-  @MainActor func testIdleTicksSendTheOwnerContextOnceUntilItIsDueAgain() async throws {
+  @MainActor func testEveryIdleTickSendsAndAnOldContextNeverOutlivesItsChecksOrAttachment()
+    async throws
+  {
     try await withOwnerViewRuntime { runtime, _, app in
       let person = try peer(1, input: 2)
       defer {
@@ -807,52 +824,60 @@ final class OwnerInputAttachmentTests: XCTestCase {
       let view = try await openView(runtime, peer: person, app: app)
       _ = try await startViewStream(runtime, peer: person, source: view, stream: stream)
       let picture = try XCTUnwrap(producer.current)
-      let lease = try XCTUnwrap(
-        runtime.installOwnerAttachment(
-          streamID: stream,
-          source: MacVideoSource(
-            kind: "owner-view", sessionId: nil, appKey: nil, viewId: "view", generation: 1),
-          connection: person.0, binding: picture.binding, producer: picture,
-          path: "/Fixture.app"))
-      func pendingEvents() throws -> Int {
+      @MainActor func attach() throws -> MacOwnerAttachment {
+        try XCTUnwrap(
+          runtime.installOwnerAttachment(
+            streamID: stream,
+            source: MacVideoSource(
+              kind: "owner-view", sessionId: nil, appKey: nil, viewId: "view", generation: 1),
+            connection: person.0, binding: picture.binding, producer: picture,
+            path: "/Fixture.app"))
+      }
+      func sentContexts() throws -> [[String: Any]] {
         var next: UInt8 = 0
-        var events = 0
+        var contexts: [[String: Any]] = []
         while recv(person.1, &next, 1, MSG_PEEK | MSG_DONTWAIT) > 0 {
-          let message = try readResponse(person.1)
-          let params = message["params"] as? [String: Any]
-          if message["event"] as? String == "display.owner-input",
-            (params?["message"] as? [String: Any])?["type"] as? String == "display.editing"
-          {
-            events += 1
+          let event = try readResponse(person.1)
+          let message = (event["params"] as? [String: Any])?["message"] as? [String: Any]
+          if message?["type"] as? String == "display.editing" {
+            contexts.append(try XCTUnwrap(message?["context"] as? [String: Any]))
           }
         }
-        return events
+        return contexts
       }
-      @MainActor func tick() async throws {
+      @MainActor func tick(_ lease: MacOwnerAttachment) async throws {
         runtime.tickOwnerInput(trusted: true, unlocked: true)
         while lease.contextPending.current { try await Task.sleep(for: .milliseconds(1)) }
       }
-      _ = try pendingEvents()
-      for _ in 0..<3 { try await tick() }
-      let first = try pendingEvents()
-      try await Task.sleep(for: .seconds(OwnerContextCadence.interval))
-      try await tick()
-      let again = try pendingEvents()
-      XCTAssertEqual(first, 1)
-      XCTAssertEqual(again, 1)
+      let first = try attach()
+      _ = try sentContexts()
+      for _ in 0..<5 { try await tick(first) }
+      XCTAssertEqual(try sentContexts().count, 5)
 
-      // A viewer that attaches, or attaches again, has its source resolved first, and the Host
-      // drops what arrives before it admits that viewer. So the context goes at once and repeats.
-      let other = try await request(
-        runtime, person, "display.resolve",
-        ["source": ["kind": "owner-view", "viewId": "view", "generation": 1]])
-      XCTAssertEqual(other["windowId"] as? String, windowId)
-      while lease.contextPending.current { try await Task.sleep(for: .milliseconds(1)) }
-      let joined = try pendingEvents()
-      XCTAssertEqual(joined, 1, "The viewer that attached waited for its context")
-      for _ in 0..<3 { try await tick() }
-      let repeated = try pendingEvents()
-      XCTAssertEqual(repeated, 3)
+      // A test process passes none of the live checks, as a window that went away passes none.
+      let map = try XCTUnwrap(picture.inputMap)
+      let known = caret(0.5)
+      await Task { @PersonInputActor in
+        let now = ProcessInfo.processInfo.systemUptime
+        first.worker.memory = OwnerContextMemory()
+        _ = first.worker.memory.context(for: map, pictures: 0, agentRevision: 0, now: now - 1)
+        first.worker.memory.remember(known, map: map, readAt: now)
+        XCTAssertNotNil(
+          first.worker.memory.context(for: map, pictures: 0, agentRevision: 0, now: now))
+      }.value
+      try await tick(first)
+      let after = try sentContexts()
+      XCTAssertEqual(after.count, 1)
+      XCTAssertNotEqual(after.first?["contextId"] as? String, known.contextId)
+      XCTAssertTrue(after.first?["field"] is NSNull)
+
+      picture.setGeneration(2)
+      runtime.tickOwnerInput(trusted: true, unlocked: true)
+      await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        first.queue.enqueue { done.resume() }
+      }
+      let second = try attach()
+      XCTAssertFalse(second.worker === first.worker, "What was read belongs to its attachment")
     }
   }
 

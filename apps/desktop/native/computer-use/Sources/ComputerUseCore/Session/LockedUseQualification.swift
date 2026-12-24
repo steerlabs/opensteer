@@ -69,8 +69,10 @@ struct LockedUseQualification: LockedUseQualifying {
 
   let guardianExecutable: URL
   let guardianRequirement: String
-  private let pluginRequirement: String
-  private let expectedPluginRevision: String
+  let pluginRequirement: String
+  let expectedPluginRevision: String
+  /// Always where macOS loads it from, except in a test.
+  var plugin = Self.pluginURL
 
   static func current(bundle: Bundle = .main) -> LockedUseQualification? {
     let version = ProcessInfo.processInfo.operatingSystemVersion
@@ -99,21 +101,16 @@ struct LockedUseQualification: LockedUseQualifying {
     let version = ProcessInfo.processInfo.operatingSystemVersion
     return (version.majorVersion > 14 || (version.majorVersion == 14 && version.minorVersion >= 4))
       && Self.validates(guardianExecutable, requirement: guardianRequirement)
-      && Self.validates(Self.pluginURL, requirement: pluginRequirement)
-      && LockedUsePluginRevision.read(bundleAt: Self.pluginURL) == expectedPluginRevision
+      && Self.validates(plugin, requirement: pluginRequirement)
+      && LockedUsePluginRevision.read(bundleAt: plugin) == expectedPluginRevision
       && ruleIsInstalled()
   }
 
   func files() -> LockedUseBundleFiles? {
-    LockedUseBundleFiles(bundles: Self.bundles(guardianExecutable: guardianExecutable))
-  }
-
-  /// Every bundle whose signature `isCurrent` verifies.
-  static func bundles(guardianExecutable: URL) -> [URL] {
     // Contents/MacOS/<executable>, inside the guardian's own bundle.
     let guardian = guardianExecutable.deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent()
-    return [guardian, pluginURL]
+    return LockedUseBundleFiles(bundles: [guardian, plugin])
   }
 
   private static func validates(_ url: URL, requirement text: String) -> Bool {

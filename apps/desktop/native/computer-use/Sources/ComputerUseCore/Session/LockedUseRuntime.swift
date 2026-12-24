@@ -147,7 +147,7 @@ actor LockedUseRuntime {
   /// How long an idle helper goes by a full check. Trust can end without any file changing.
   static let recheckInterval: Duration = .seconds(15 * 60)
 
-  /// An answer about the installation, and how many full checks had failed when it was given.
+  /// An answer about the installation, and how many checks had failed when it was given.
   private struct Check {
     let passed: Bool
     let failures: Int
@@ -240,7 +240,8 @@ actor LockedUseRuntime {
       guard session == login else { throw LockedUseRuntimeError.consoleChanged }
       guard negotiated else { throw LockedUseRuntimeError.negotiationRequired }
       guard let runID, !runID.isEmpty else { throw LockedUseRuntimeError.runRequired }
-      guard check().passed else {
+      let qualified = check()
+      guard qualified.passed else {
         await coordinator.setServiceAvailable(false)
         throw LockedUseRuntimeError.unavailable
       }
@@ -252,7 +253,11 @@ actor LockedUseRuntime {
         try gate.check()
         await coordinator.setPolicy(.enabled)
         try gate.check()
-        await coordinator.setServiceAvailable(true)
+        if holds(qualified) { await coordinator.setServiceAvailable(true) }
+        guard holds(qualified) else {
+          await coordinator.setServiceAvailable(false)
+          throw LockedUseRuntimeError.unavailable
+        }
         try gate.check()
         lease = try await coordinator.beginTurn(
           LockedUseTurn(runID: runID, turnID: sessionID), in: session)
@@ -485,12 +490,14 @@ actor LockedUseRuntime {
 
   private func check() -> Check {
     let current = qualification.isCurrent()
-    if !current {
-      failedChecks += 1
-      // Whoever found it, an idle pass verifies in full again until that passes.
-      verified = nil
-    }
-    return Check(passed: current, failures: failedChecks)
+    // Whoever found it, an idle pass verifies in full again until that passes.
+    if !current { verified = nil }
+    return counted(current)
+  }
+
+  private func counted(_ passed: Bool) -> Check {
+    if !passed { failedChecks += 1 }
+    return Check(passed: passed, failures: failedChecks)
   }
 
   /// Verifying signatures hashes both bundles and asks the system's trust service. An idle pass does
@@ -504,7 +511,7 @@ actor LockedUseRuntime {
       now() < last.at + Self.recheckInterval
     {
       verified?.locked = locked
-      return Check(passed: qualification.ruleIsInstalled(), failures: failedChecks)
+      return counted(qualification.ruleIsInstalled())
     }
     let result = check()
     if result.passed {

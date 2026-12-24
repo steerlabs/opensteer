@@ -81,23 +81,23 @@ final class LockedUseIdleCheckTests: XCTestCase {
   }
 
   func testBothSignedBundlesAreCompared() throws {
-    let guardian = URL(fileURLWithPath: "/Helper.app/Contents/Helpers/Guardian.app")
-    XCTAssertEqual(
-      LockedUseQualification.bundles(
-        guardianExecutable: guardian.appendingPathComponent("Contents/MacOS/Guardian")
-      ).map(\.path),
-      [guardian.path, LockedUseQualification.pluginURL.path])
-
-    let first = try Fixture()
-    let second = try Fixture()
-    let bundles = [first.bundle, second.bundle]
-    for fixture in [first, second] {
-      let before = try XCTUnwrap(LockedUseBundleFiles(bundles: bundles))
+    let guardian = try Fixture()
+    let plugin = try Fixture()
+    var qualification = LockedUseQualification(
+      guardianExecutable: guardian.bundle.appendingPathComponent("Contents/MacOS/plugin"),
+      guardianRequirement: "", pluginRequirement: "", expectedPluginRevision: "")
+    XCTAssertEqual(qualification.plugin, LockedUseQualification.pluginURL)
+    qualification.plugin = plugin.bundle
+    for (name, fixture) in [("guardian", guardian), ("plug-in", plugin)] {
+      var before = try XCTUnwrap(qualification.files())
       try fixture.rewriteUnnoticeably()
-      XCTAssertNotEqual(LockedUseBundleFiles(bundles: bundles), before)
+      XCTAssertNotEqual(qualification.files(), before, name)
+      before = try XCTUnwrap(qualification.files())
+      try Data().write(to: fixture.bundle.appendingPathComponent("Contents/Info.plist"))
+      XCTAssertNotEqual(qualification.files(), before, "\(name): only its executable is compared")
     }
-    try FileManager.default.removeItem(at: second.bundle)
-    XCTAssertNil(LockedUseBundleFiles(bundles: bundles))
+    try FileManager.default.removeItem(at: guardian.bundle)
+    XCTAssertNil(qualification.files())
   }
 
   func testARemovedAuthorizationRuleTurnsAvailabilityOffInTheNextPass() async throws {
@@ -112,16 +112,110 @@ final class LockedUseIdleCheckTests: XCTestCase {
 
   func testAnOpenVerifiesInFullAndItsFailureEndsTheIdleShortcut() async throws {
     let fixture = try Fixture()
-    try await fixture.assertAvailable(true)
-    // Trust can end without any file changing.
-    fixture.qualification.signed = false
+    // A pass has seen the lock, so that only the open can find what ends next: trust, and no file.
     fixture.console.set(.locked(fixture.session))
+    try await fixture.assertAvailable(true)
+    fixture.qualification.signed = false
     do {
       _ = try await fixture.openLease()
       XCTFail("Opened without a valid signature")
     } catch LockedUseRuntimeError.unavailable {}
     XCTAssertTrue(fixture.arming.armed.isEmpty)
     try await fixture.assertAvailable(false)
+    let status = await fixture.coordinator.status
+    XCTAssertFalse(status.serviceAvailable)
+  }
+
+  @MainActor
+  func testNothingOverrulesACheckThatFailsMeanwhile() async throws {
+    guard #available(macOS 15, *) else { throw XCTSkip("Needs task executors") }
+    let permits: @Sendable (Fixture) async -> Void = { fixture in
+      let lease = LockedUseLease(
+        id: UUID(), turn: LockedUseTurn(runID: "other", turnID: "other"), console: fixture.session,
+        expiresAt: ContinuousClock.now.advanced(by: .seconds(60)), episodeID: UUID())
+      _ = await fixture.runtime.permits(sessionID: "other", lease: lease)
+    }
+    let open: @Sendable (Fixture) async -> Bool = { (try? await $0.openLease()) != nil }
+
+    var overruled = try await interrupt("a pass", by: permits) { fixture in
+      try await fixture.assertAvailable(true)
+    } operation: { await $0.runtime.refresh(idle: false) }
+
+    // An idle pass reads only the rule. Its failure counts as much as a full check's.
+    let idlePass: @Sendable (Fixture) async -> Void = { _ = await $0.runtime.refresh(idle: true) }
+    overruled += try await interrupt("an answer", by: idlePass) { fixture in
+      try await fixture.assertAvailable(true)
+    } operation: { await $0.runtime.availability() }
+
+    overruled += try await interrupt("an open", by: permits) { fixture in
+      try await fixture.assertAvailable(true)
+      fixture.console.set(.locked(fixture.session))
+    } operation: { await open($0) }
+
+    // The service is off already, so the failure that comes last suppresses nothing by itself.
+    overruled += try await interrupt("an open whose first check failed", by: permits) { fixture in
+      fixture.console.set(.locked(fixture.session))
+      let qualification = fixture.qualification
+      qualification.signed = false
+      qualification.duringCheck = {
+        if qualification.fullChecks == 1, !qualification.ended { qualification.signed = true }
+      }
+    } operation: { await open($0) }
+    // Asserted once, here: XCTest loses some of the failures that are recorded between the steps.
+    XCTAssertEqual(overruled, [])
+  }
+
+  /// Runs `operation` once for each moment it is suspended, and ends trust at that moment, where
+  /// `interruption` finds out. Whichever of the two gets its turn first, the failure must win.
+  /// Returns the moments at which it did not.
+  @available(macOS 15, *)
+  private func interrupt(
+    _ name: String, by interruption: @escaping @Sendable (Fixture) async -> Void,
+    prepare: (Fixture) async throws -> Void,
+    operation: @escaping @Sendable (Fixture) async -> Bool
+  ) async throws -> [String] {
+    let alone = try Fixture()
+    try await prepare(alone)
+    guard await operation(alone) else { return ["\(name) fails by itself"] }
+
+    var overruled: [String] = []
+    for priority in [TaskPriority.high, .medium] {
+      var moment = 0
+      while true {
+        let fixture = try Fixture()
+        try await prepare(fixture)
+        let steps = Steps(pausingAt: moment) {
+          // From here on the coordinator revokes the lease itself.
+          if fixture.guardian.started.current { return nil }
+          let failures = fixture.qualification.failures
+          fixture.qualification.ended = true
+          let other = Task(priority: priority) { await interruption(fixture) }
+          // It cannot run at all while its actor's next turn is the paused one.
+          for _ in 0..<50 where fixture.qualification.failures == failures { usleep(1000) }
+          usleep(2000)
+          return .init(other: other, failed: fixture.qualification.failures > failures)
+        }
+        // Awaiting the task itself would raise it to this test's priority. `.high` must overtake it.
+        let answer = await withCheckedContinuation { answered in
+          _ = Task(executorPreference: steps, priority: .medium) {
+            answered.resume(returning: await operation(fixture))
+          }
+        }
+        guard let pause = steps.pause else { break }
+        await pause.other.value
+        let status = await fixture.coordinator.status
+        if status.serviceAvailable {
+          overruled.append("\(name): service, \(priority) at \(moment)")
+        }
+        // The last step only hands over an answer that was given before.
+        if answer, pause.failed, steps.count > moment + 1 {
+          overruled.append("\(name): answer, \(priority) at \(moment)")
+        }
+        moment += 1
+      }
+      if moment <= 6 { overruled.append("\(name) was hardly interrupted") }
+    }
+    return overruled
   }
 
   func testALiveLeaseIsVerifiedInFullOnEveryOperationAndPass() async throws {
@@ -280,7 +374,15 @@ private final class FakeQualification: LockedUseQualifying, @unchecked Sendable 
     var rule = true
     var fullChecks = 0
     var ruleReads = 0
+    var failures = 0
+    var ended = false
     var duringCheck: @Sendable () -> Void = {}
+
+    mutating func answer(_ passed: Bool) -> Bool {
+      let passed = passed && !ended
+      if !passed { failures += 1 }
+      return passed
+    }
   }
   private let state = Locked(State())
   private let bundle: URL
@@ -297,6 +399,12 @@ private final class FakeQualification: LockedUseQualifying, @unchecked Sendable 
     get { state.current.duringCheck }
     set { state.withLock { $0.duringCheck = newValue } }
   }
+  /// Ends trust and the rule for good.
+  var ended: Bool {
+    get { state.current.ended }
+    set { state.withLock { $0.ended = newValue } }
+  }
+  var failures: Int { state.current.failures }
   var fullChecks: Int { state.current.fullChecks }
   var ruleReads: Int { state.current.ruleReads }
 
@@ -310,14 +418,14 @@ private final class FakeQualification: LockedUseQualifying, @unchecked Sendable 
     duringCheck()
     return state.withLock {
       $0.fullChecks += 1
-      return $0.signed && $0.rule
+      return $0.answer($0.signed && $0.rule)
     }
   }
   func files() -> LockedUseBundleFiles? { LockedUseBundleFiles(bundles: [bundle]) }
   func ruleIsInstalled() -> Bool {
     state.withLock {
       $0.ruleReads += 1
-      return $0.rule
+      return $0.answer($0.rule)
     }
   }
 }
@@ -326,6 +434,37 @@ private final class TestClock: Sendable {
   private let instant = Locked(ContinuousClock.now)
   var now: ContinuousClock.Instant { instant.current }
   func advance(by duration: Duration) { instant.withLock { $0 += duration } }
+}
+
+/// Runs a task one step at a time, so that something else can happen between any two of them.
+@available(macOS 15, *)
+private final class Steps: TaskExecutor {
+  struct Pause {
+    let other: Task<Void, Never>
+    let failed: Bool
+  }
+  private let queue = DispatchQueue(label: "com.opensteer.locked-use.steps")
+  private let state = Locked((count: 0, pause: Pause?.none))
+  private let moment: Int
+  private let interrupt: @Sendable () -> Pause?
+  var count: Int { state.current.count }
+  var pause: Pause? { state.current.pause }
+
+  init(pausingAt moment: Int, _ interrupt: @escaping @Sendable () -> Pause?) {
+    self.moment = moment
+    self.interrupt = interrupt
+  }
+
+  func enqueue(_ job: UnownedJob) {
+    queue.async { [self] in
+      if count == moment {
+        let pause = interrupt()
+        state.withLock { $0.pause = pause }
+      }
+      state.withLock { $0.count += 1 }
+      job.runSynchronously(on: asUnownedTaskExecutor())
+    }
+  }
 }
 
 private final class FakeConsole: LockedUseConsoleObserving {
@@ -378,6 +517,7 @@ private actor TestGuardian: LockedUseGuardian {
   private var failures = 0
   private var blocks = false
   private var blocked: CheckedContinuation<Void, Never>?
+  nonisolated let started = Locked(false)
 
   func fail(times: Int) { failures = times }
   func block() { blocks = true }
@@ -391,7 +531,7 @@ private actor TestGuardian: LockedUseGuardian {
   func start(
     _: LockedUseLease,
     onInterruption _: @escaping @Sendable (LockedUseGuardianInterruption) async -> Void
-  ) async throws {}
+  ) async throws { started.withLock { $0 = true } }
   func relockAndRelease(_: LockedUseLease) async throws {
     if blocks { await withCheckedContinuation { blocked = $0 } }
     if failures > 0 {
