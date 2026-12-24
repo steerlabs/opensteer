@@ -121,7 +121,7 @@ async function harness(
 
 describe("MainComputerChange", () => {
   it("begins the transfer, seals, writes the quiesced archive here, tells the Account and waits", async () => {
-    const { change, state, account, steps, writes, removed } = await harness();
+    const { change, state, account, steps, writes, removed, renewals } = await harness();
     const status = await change.start(mac);
     expect(status.change).toEqual({ step: "preparing" });
     await change.idle();
@@ -154,6 +154,8 @@ describe("MainComputerChange", () => {
       },
     ]);
     expect(account.transfer?.state).toBe("ready");
+    // The lease's answers say when the other computer took over: asked from now on.
+    expect(renewals()).toBe(1);
     expect(steps).toEqual(["seal:trf_1", "write"]);
     expect(removed).toEqual([]);
     expect(state.row!.sealedTransferId).toBe("trf_1");
@@ -214,6 +216,7 @@ describe("MainComputerChange", () => {
     const { change, state, account, renewals } = await harness();
     await change.start({ kind: "cloud-computer", computerId: "cc_chosen" });
     await change.idle();
+    const asked = renewals();
     await change.stopForNarrowing();
     await change.idle();
     expect(account.transfer?.state).toBe("cancelled");
@@ -221,7 +224,7 @@ describe("MainComputerChange", () => {
     expect(state.row!.change).toBeNull();
     // They did not turn the Cloud Computer down: it is still offered.
     expect(state.row!.declinedCloudComputerIds).toEqual([]);
-    expect(renewals()).toBe(0);
+    expect(renewals()).toBe(asked);
   });
 
   it("answers a narrowing only once the Account confirmed the move ended", async () => {
