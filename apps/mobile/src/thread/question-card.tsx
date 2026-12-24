@@ -32,7 +32,8 @@ import { useArrivalGuard } from "../ui/arrival-guard.js";
 import { AppText } from "../ui/primitives.js";
 import { ActionLine } from "../ui/action-line.js";
 import { Symbol } from "../ui/symbol.js";
-import { AnswerAttachMenu, AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
+import { AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
+import { AttachMenu } from "./attach-menu.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import { requestTitle } from "./docked-requests.js";
@@ -370,14 +371,21 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
             sending={locked}
             shelf={shelf}
           />
-          <AnswerAttachMenu fieldId={field.id} files={question.files} sending={locked}>
+          <AttachMenu
+            blocked={locked ? "Your answer is on its way." : null}
+            held={question.files.held}
+            holder="answer"
+            onPick={(from) => void question.files.pick(field.id, from)}
+            onTake={(photo) => void question.files.take(field.id, photo)}
+            tabs={null}
+          >
             <View style={styles.attach}>
               <Symbol name="paperclip" size={15} tint={color.textSoft} />
               <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="soft">
                 {question.fieldFiles.length === 0 ? "Attach a photo or file" : "Attach another"}
               </AppText>
             </View>
-          </AnswerAttachMenu>
+          </AttachMenu>
         </View>
       ) : null}
       {reason === null && session.failure === null ? null : (

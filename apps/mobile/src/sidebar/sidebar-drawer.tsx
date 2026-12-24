@@ -22,6 +22,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { color } from "../theme.js";
+import { SidebarSwipeContext } from "./sidebar-context.js";
 import { SidebarBackdrop, useSidebarStageStyle } from "./backdrop.js";
 import {
   blend,
@@ -216,6 +217,9 @@ export function SidebarDrawer(props: {
     },
   });
 
+  // Named to the screen once: a gesture is its tag, which stays while how it is set up changes.
+  const [swipe] = useState(pan);
+
   const stageBlur = useSidebarStageStyle(progress);
   // The list where the finger has it: as far in as the drawer is open, and a little past open
   // while it is pulled there. Closed, it is not drawn at all, so the screen costs nothing more.
@@ -228,6 +232,7 @@ export function SidebarDrawer(props: {
     };
   });
 
+  const stage = <SidebarSwipeContext value={swipe}>{props.children}</SidebarSwipeContext>;
   return (
     <GestureDetector gesture={pan}>
       <View style={styles.root}>
@@ -253,10 +258,10 @@ export function SidebarDrawer(props: {
               importantForAccessibility={shown ? "no-hide-descendants" : "auto"}
               style={styles.stage}
             >
-              {props.children}
+              {stage}
             </View>
           ) : (
-            props.children
+            stage
           )}
         </Animated.View>
         <SidebarBackdrop progress={progress} ready={ready} />

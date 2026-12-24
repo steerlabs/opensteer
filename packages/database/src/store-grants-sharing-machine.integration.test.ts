@@ -4,12 +4,19 @@ import type { StoreFixture } from "./store.integration.test-support.js";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { createId, OpensteerError, type RunId, type RunnerId } from "@opensteer/core";
+import {
+  createId,
+  OpensteerError,
+  taskLineageMaxDepth,
+  type RunId,
+  type RunnerId,
+} from "@opensteer/core";
 import { ShellSessionIdSchema } from "@opensteer/protocol";
 import { sql } from "kysely";
 
 import { describe, expect } from "vitest";
-import { runToolMaxDelegationDepth, OpensteerStore } from "./index.js";
+import { OpensteerStore } from "./index.js";
+import { descendsByParentLink, topLevelThread } from "./thread-lineage.js";
 import {
   describeStore,
   testModelSelection,
@@ -981,12 +988,14 @@ describeStore("PostgreSQL store", (it) => {
       code: "forbidden",
     });
   });
-  it("rejects delegation below the durable maximum lineage depth", async ({ storeFixture }) => {
+  it("follows a task as deep as the lineage queries reach, and refuses one deeper", async ({
+    storeFixture,
+  }) => {
     const { createRunFixture, store, enqueueHumanTrigger, database } = storeFixture;
     const fixture = await createRunFixture("agent-admission-depth");
     let parent = fixture.thread;
     const lineage = [fixture.thread];
-    for (let depth = 1; depth <= runToolMaxDelegationDepth; depth += 1) {
+    for (let depth = 1; depth <= taskLineageMaxDepth; depth += 1) {
       const created = await store.createThread({
         createdBy: fixture.userId,
         environmentId: fixture.environmentId,
@@ -999,13 +1008,13 @@ describeStore("PostgreSQL store", (it) => {
       parent = created.thread;
       lineage.push(parent);
     }
-    const allowedSource = lineage[runToolMaxDelegationDepth - 1];
-    const blockedSource = lineage[runToolMaxDelegationDepth];
+    const allowedSource = lineage[taskLineageMaxDepth - 1];
+    const blockedSource = lineage[taskLineageMaxDepth];
     if (!allowedSource || !blockedSource) throw new Error("Depth fixture is incomplete");
     const allowedTurn = await enqueueHumanTrigger({
       content: [
         {
-          text: "Delegate to depth four",
+          text: "Delegate to the deepest level",
           type: "text",
         },
       ],
@@ -1039,21 +1048,28 @@ describeStore("PostgreSQL store", (it) => {
           type: "text" as const,
         },
       ],
-      title: "Depth four child",
+      title: "Deepest child",
     };
-    await expect(store.delegateThread(allowedInput)).resolves.toMatchObject({
+    const deepest = await store.delegateThread(allowedInput);
+    expect(deepest).toMatchObject({
       thread: {
         parentThreadId: allowedSource.id,
       },
       wasDuplicate: false,
     });
+    // From the deepest task the queries still reach the top.
+    expect(await topLevelThread(database, deepest.thread.id)).toEqual({
+      threadId: fixture.thread.id,
+      via: lineage[1]!.id,
+    });
+    expect(await descendsByParentLink(database, deepest.thread.id, fixture.thread.id)).toBe(true);
     await expect(new OpensteerStore(database).delegateThread(allowedInput)).resolves.toMatchObject({
       wasDuplicate: true,
     });
     const blockedTurn = await enqueueHumanTrigger({
       content: [
         {
-          text: "Attempt depth five",
+          text: "Delegate one level deeper",
           type: "text",
         },
       ],
@@ -1078,13 +1094,14 @@ describeStore("PostgreSQL store", (it) => {
           parentRunId: blockedTurn.run.id,
           parentThreadId: blockedSource.id,
         },
-        title: "Depth five child",
+        title: "Too deep child",
       }),
     ).rejects.toMatchObject({
       code: "conflict",
       details: {
-        maxDelegationDepth: runToolMaxDelegationDepth,
+        maxDelegationDepth: taskLineageMaxDepth,
       },
+      message: expect.stringContaining(`already has ${taskLineageMaxDepth} tasks above it`),
     });
   });
 

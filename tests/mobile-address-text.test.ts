@@ -55,8 +55,8 @@ export const drawingFiles: Readonly<Record<string, string>> = {
 export const hostLineFiles: Readonly<Record<string, string>> = {
   "apps/mobile/src/browser/address-bar.tsx":
     "the bar names the page shown, and a press opens the field with the whole address; the switch-to-tab suggestion goes to a tab already open",
-  "apps/mobile/src/tabs/tab-list.tsx":
-    "a tab's row names its site beside its title; opening the tab decides nothing about the site",
+  "apps/mobile/src/tabs/tab-face.tsx":
+    "a tab's card names its site where it has no picture; opening the tab or adding it to a message decides nothing about the site",
   "apps/mobile/src/thread/live-place.tsx":
     "the cover of a page still loading names its site; nothing is asked of the person",
   "apps/mobile/src/thread/place-row.tsx":
@@ -65,8 +65,6 @@ export const hostLineFiles: Readonly<Record<string, string>> = {
     "a trace's page row names the site an agent worked on beside its title; a press opens the page, nothing more",
   "apps/mobile/src/thread/shelf/shelf-pieces.tsx":
     "a piece of the composer's shelf names the site of a page the message includes; removing it or sending decides nothing about the site",
-  "apps/mobile/src/thread/shelf/place-sheet.tsx":
-    "a row of the places sheet names a tab's site beside its title; checking it includes the page in a message, deciding nothing about the site",
 };
 
 /** A name that says the value is an address, a host or a URL: whole, or as its camelCase end. */

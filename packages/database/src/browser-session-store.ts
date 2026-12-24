@@ -20,6 +20,7 @@ import {
   type AgentConnectionId,
   type BrowserProfileId,
   BrowserProfileIdSchema,
+  type BrowserPageContentPart,
   type TabId,
   type ContentPart,
   OpensteerError,
@@ -31,6 +32,7 @@ import {
   type UserId,
   type WorkOwner,
   createId,
+  noBrowserSessionId,
   nonTerminalRunStatuses,
   utf8Prefix,
   workOwnerKey,
@@ -1234,7 +1236,7 @@ export async function resolvePlaceActors(
       union all
       select l.run_id, d.parent_thread_id, d.parent_assignment_id, l.generation, l.depth + 1, l.path || d.id::text
       from lineage l join delegations d on d.id = l.assignment_id
-      where l.depth < 64 and not d.id::text = any(l.path)
+      where not d.id::text = any(l.path)
     )
     select distinct on (l.run_id) l.run_id, l.thread_id, t.created_by as owner_id, l.generation,
       array(select l2.thread_id from lineage l2 where l2.run_id = l.run_id order by l2.depth) as lineage_thread_ids
@@ -1734,10 +1736,65 @@ async function personBrowserThread(
 }
 
 /**
+ * The owner's session a page included in a message is in: the one it names or, named by its tab
+ * alone, the one the tab is bound to. Null for a page no session holds, such as one a phone shows
+ * by itself, and for one that is not the owner's.
+ */
+export async function includedPageSession(
+  database: Kysely<DatabaseSchema>,
+  page: Pick<BrowserPageContentPart, "sessionId" | "tabId">,
+  ownerId: UserId,
+): Promise<BrowserSessionRecord | null> {
+  if (page.sessionId !== noBrowserSessionId)
+    return getBrowserSessionForOwner(database, page.sessionId, ownerId);
+  const tab = await database
+    .selectFrom("personalTabs")
+    .select("pageBinding")
+    .where("ownerId", "=", ownerId)
+    .where("id", "=", page.tabId)
+    .where("kind", "=", "page")
+    .where("closedAt", "is", null)
+    .executeTakeFirst(databaseOperationOptions());
+  return tab?.pageBinding
+    ? getBrowserSessionForOwner(database, tab.pageBinding.sessionId, ownerId)
+    : null;
+}
+
+/**
+ * The profile of each of these that is a page tab, open or closed: null for Guest. One whose
+ * profile is no longer the person's to browse in is left out, as is one of another `ownerId`.
+ */
+export async function pageTabProfiles(
+  database: Kysely<DatabaseSchema>,
+  tabIds: readonly TabId[],
+  ownerId?: UserId,
+): Promise<ReadonlyMap<string, BrowserProfileId | null>> {
+  if (tabIds.length === 0) return new Map();
+  const rows = await database
+    .selectFrom("personalTabs")
+    .leftJoin("browserProfiles", "browserProfiles.id", "personalTabs.profileId")
+    .select(["personalTabs.id", "personalTabs.profileId"])
+    .where("personalTabs.kind", "=", "page")
+    .where("personalTabs.id", "in", [...new Set(tabIds)])
+    .$if(ownerId !== undefined, (query) => query.where("personalTabs.ownerId", "=", ownerId!))
+    .where((or) =>
+      or.or([
+        or("personalTabs.profileId", "is", null),
+        or.and([
+          or("browserProfiles.archivedAt", "is", null),
+          or("browserProfiles.purpose", "=", "person"),
+        ]),
+      ]),
+    )
+    .execute(databaseOperationOptions());
+  return new Map(rows.map(({ id, profileId }) => [id, profileId]));
+}
+
+/**
  * Credits a conversation with the pages a person included in a message, in
  * the transaction that keeps the message, so the message never exists without
  * its pages counting as used there. A page of a session the sender can no
- * longer see refuses the message.
+ * longer see refuses the message; one named by its tab alone credits nothing.
  */
 export async function recordIncludedBrowserPages(
   transaction: Transaction<DatabaseSchema>,
@@ -1747,7 +1804,9 @@ export async function recordIncludedBrowserPages(
     readonly threadId: ThreadId;
   },
 ): Promise<readonly BrowserUsageCredit[]> {
-  const pages = input.content.flatMap((part) => (part.type === "browser-page" ? [part] : []));
+  const pages = input.content.flatMap((part) =>
+    part.type === "browser-page" && part.sessionId !== noBrowserSessionId ? [part] : [],
+  );
   if (pages.length === 0) return [];
   const threadId = await personBrowserThread(transaction, input);
   if (!threadId) throw new OpensteerError({ code: "not_found", message: "Task not found" });

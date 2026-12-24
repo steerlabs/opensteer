@@ -328,20 +328,6 @@ export async function recoverThreadWorkQueues(database: Kysely<DatabaseSchema>):
         .where("type", "=", "run.execute")
         .where("status", "in", ["pending", "dispatched", "unknown"])
         .execute();
-      const seedMessage = await transaction
-        .selectFrom("messages")
-        .select("kind")
-        .where("id", "=", run.seedInputId)
-        .executeTakeFirstOrThrow();
-      if (seedMessage.kind !== "run-result" && seedMessage.kind !== "continuation") {
-        await transaction
-          .updateTable("causalChains")
-          .set({
-            usedAutonomousRuns: sql`greatest(used_autonomous_runs - 1, 0)`,
-          })
-          .where("id", "=", run.causalChainId)
-          .execute();
-      }
       const reportAuthorityCurrent = await threadExecutionIsAvailableToUser(
         transaction,
         run.threadId,

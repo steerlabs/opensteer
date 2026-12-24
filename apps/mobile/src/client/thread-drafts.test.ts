@@ -49,9 +49,13 @@ class FlakyFilesystem extends MemoryPrivateFilesystem {
   }
 }
 
-function open(privateFiles: MemoryPrivateFilesystem = new FlakyFilesystem()) {
+function open(
+  privateFiles: MemoryPrivateFilesystem = new FlakyFilesystem(),
+  currentCopy?: (saved: string) => string,
+) {
   return {
     drafts: createThreadDraftStore({
+      ...(currentCopy ? { currentCopy } : {}),
       filePath,
       now: () => new Date("2026-09-14T12:00:00.000Z"),
       privateFiles,
@@ -173,6 +177,61 @@ describe("createThreadDraftStore", () => {
       quote: { messageId: draftQuote },
       places: [page, { ...page, tabId: "another-tab" }],
     });
+  });
+
+  it("finds a draft's copies where the phone keeps them after an update", async () => {
+    const { drafts, privateFiles } = open();
+    const file = (name: string, localUri: string | null) => ({
+      attachmentId: `att:${name}`,
+      localUri,
+      mediaType: "image/jpeg",
+      name,
+      sizeBytes: 4,
+      status: "ready" as const,
+    });
+    await drafts.writeDraftAttachments(deploymentId, userId, threadId, [
+      file("beach.jpg", "file:///old/beach.draft"),
+      file("held.jpg", null),
+    ]);
+    const saved = drafts.readDraft(deploymentId, userId, threadId)!;
+    const updated = open(privateFiles, (uri) => uri.replace("/old/", "/new/")).drafts;
+    await updated.load();
+    const draft = updated.readDraft(deploymentId, userId, threadId)!;
+    expect(draft.attachments?.map(({ localUri }) => localUri)).toEqual([
+      "file:///new/beach.draft",
+      null,
+    ]);
+    // The same words and files, so a send already under way still settles this draft.
+    expect(draft.revision).toBe(saved.revision);
+  });
+
+  it("has a refused message's files checked again, and trusts those of one that never went", async () => {
+    const { drafts } = open();
+    const file = {
+      type: "artifact",
+      artifactId: "att_0192f4a1-1111-4000-8000-000000000001",
+      mediaType: "text/plain",
+      name: "hours.txt",
+      sizeBytes: 4,
+    };
+    const row = startRow({ text: "Plan a day" });
+    const held = {
+      ...row,
+      command: { ...row.command, content: [...row.command.content, file] },
+      localAttachmentUris: ["file:///hours.draft"],
+    } as StoredMessage;
+    const key = newTaskDraftKey("home");
+    const restored = async (entry: StoredMessage) => {
+      await drafts.discardDraft(deploymentId, userId, key);
+      await drafts.restoreMessage(scope, entry);
+      return drafts.readDraft(deploymentId, userId, key)?.attachments;
+    };
+    expect(await restored(held)).toMatchObject([
+      { attachmentId: file.artifactId, localUri: "file:///hours.draft", status: "ready" },
+    ]);
+    expect(await restored({ ...held, rejection: { code: "rejected" } })).toMatchObject([
+      { attachmentId: file.artifactId, localUri: "file:///hours.draft", status: "staged" },
+    ]);
   });
 
   it("puts a refused new task back in Home's draft in one write, its pick and places with it", async () => {

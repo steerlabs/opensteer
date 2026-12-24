@@ -92,10 +92,8 @@ import {
   ThreadAccessModeSchema,
   ThreadInputPolicySchema,
   requestOptionDeclines,
-  causalChainMaxDelegations,
   backgroundEndedCause,
   backgroundWakeCause,
-  causalChainMaxAutonomousRuns,
   createId,
   moveQueueItem,
   modelEffortLabel,
@@ -244,7 +242,7 @@ function canManageQueuedInput(
 
 /**
  * The durable Thread Inbox is the sole scheduler for new model input. It owns
- * admission, fixed-batch claiming, active-Run steering, causal budgets, and
+ * admission, fixed-batch claiming, active-Run steering, causal chains, and
  * delegation completion. Harnesses receive only references to this state.
  */
 
@@ -3362,7 +3360,6 @@ export async function enqueueThreadInputInTransaction(
     threadIds: [thread.id],
     runIds: prelockedActiveRunId ? [prelockedActiveRunId] : [],
     attachmentIds: content.flatMap((part) => (part.type === "artifact" ? [part.artifactId] : [])),
-    causalChainIds: facts.causalChainId ? [facts.causalChainId] : [],
     assignmentIds: observedAssignment ? [observedAssignment.id] : [],
   });
   const activeAssignment =
@@ -3578,12 +3575,8 @@ export async function enqueueThreadInputInTransaction(
         .insertInto("causalChains")
         .values({
           id: causalChainId,
-          maxDelegations: causalChainMaxDelegations,
-          maxAutonomousRuns: causalChainMaxAutonomousRuns,
           rootMessageId: messageId,
           rootOccurrenceId: null,
-          usedDelegations: 0,
-          usedAutonomousRuns: 0,
         })
         .executeTakeFirstOrThrow();
     }
@@ -4127,12 +4120,8 @@ async function resolveThreadInputFacts(
         .insertInto("causalChains")
         .values({
           id: createId("causalChain"),
-          maxDelegations: causalChainMaxDelegations,
-          maxAutonomousRuns: causalChainMaxAutonomousRuns,
           rootMessageId: null,
           rootOccurrenceId: origin.occurrenceId,
-          usedDelegations: 0,
-          usedAutonomousRuns: 0,
         })
         .returning("id")
         .executeTakeFirstOrThrow();
@@ -4765,39 +4754,8 @@ export async function ensureQueuedRun(
       if (cancelled) await refreshInputQueue(transaction, thread.id, cancelled.messageId);
       continue;
     }
-    if (isGuaranteedCompletionKind(candidate.messageKind)) {
-      seed = candidate;
-      break;
-    }
-    const budget = await transaction
-      .updateTable("causalChains")
-      .set((expression) => ({
-        usedAutonomousRuns: expression("usedAutonomousRuns", "+", 1),
-      }))
-      .where("id", "=", candidate.causalChainId)
-      .whereRef("usedAutonomousRuns", "<", "maxAutonomousRuns")
-      .returning("id")
-      .executeTakeFirst();
-    if (budget) {
-      seed = candidate;
-      break;
-    }
-    const cancelled = await transaction
-      .updateTable("threadInputs")
-      .set({
-        cancelReason: "causal-run-budget-exhausted",
-        state: "cancelled",
-        updatedAt: new Date(),
-      })
-      .where("threadId", "=", thread.id)
-      .where("causalChainId", "=", candidate.causalChainId)
-      .where("policy", "=", "queue")
-      .where("state", "=", "pending")
-      .returningAll()
-      .execute();
-    for (const row of cancelled) {
-      await refreshInputQueue(transaction, thread.id, row.messageId);
-    }
+    seed = candidate;
+    break;
   }
   if (!seed) return { command: null, run: null };
   thread = inputChoice(thread, seed.execution);
@@ -4981,9 +4939,6 @@ async function placeQueuedMessage(
     runId,
     move: moved,
   });
-}
-function isGuaranteedCompletionKind(kind: MessageKind): boolean {
-  return kind === "run-result" || kind === "continuation";
 }
 async function replayThreadInput(
   transaction: Transaction<DatabaseSchema>,
@@ -5482,6 +5437,12 @@ async function deliverAssignmentReturnTransaction(
     )
       continue;
     const members = [...(await assignmentReturnMembers(transaction, messageId)), member];
+    // Results are shortened to fit, but each still names its task: a full message takes no more.
+    if (
+      Buffer.byteLength(JSON.stringify(assignmentReturnContent(members)), "utf8") >
+      assignmentReturnMaxBytes
+    )
+      continue;
     const updated = await transaction
       .updateTable("delegations")
       .set((expression) => ({
@@ -6239,14 +6200,10 @@ async function watchObservationCausalChain(
       .insertInto("causalChains")
       .values({
         id: createId("causalChain"),
-        maxDelegations: causalChainMaxDelegations,
-        maxAutonomousRuns: causalChainMaxAutonomousRuns,
         rootMessageId: null,
         rootOccurrenceId: null,
         rootWatchActivationId: activationId,
         rootWatchObservationId: observationId,
-        usedDelegations: 0,
-        usedAutonomousRuns: 0,
       })
       .returning("id")
       .executeTakeFirstOrThrow()
@@ -6315,7 +6272,6 @@ export async function delegateThreadInTransaction(
   }
   let parentRunReplyTarget: ReplyTarget | null = null;
   let parentAssignmentId: AssignmentId | null = null;
-  let parentCausalChainId: CausalChainId | null = null;
   if (input.origin.kind === "run") {
     const parentRun = await transaction
       .selectFrom("runs")
@@ -6323,7 +6279,6 @@ export async function delegateThreadInTransaction(
       .select([
         "runs.assignmentId",
         "runs.replyTarget",
-        "runs.causalChainId",
         "runs.requestedBy",
         "runs.status",
         "runs.threadId",
@@ -6346,7 +6301,6 @@ export async function delegateThreadInTransaction(
       ? ReplyTargetSchema.parse(parentRun.replyTarget)
       : null;
     parentAssignmentId = parentRun.assignmentId;
-    parentCausalChainId = parentRun.causalChainId;
   }
   let parentTriggerId: TriggerId | null = null;
   if (input.origin.kind === "trigger") {
@@ -6354,7 +6308,6 @@ export async function delegateThreadInTransaction(
       .selectFrom("triggerOccurrences")
       .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
       .select([
-        "triggerOccurrences.causalChainId",
         "triggerOccurrences.status",
         "triggers.anchorThreadId",
         "triggers.createdBy",
@@ -6375,30 +6328,6 @@ export async function delegateThreadInTransaction(
       });
     }
     parentTriggerId = occurrence.triggerId;
-    parentCausalChainId = occurrence.causalChainId;
-    if (!parentCausalChainId) {
-      parentCausalChainId = createId("causalChain");
-      await transaction
-        .insertInto("causalChains")
-        .values({
-          id: parentCausalChainId,
-          maxDelegations: causalChainMaxDelegations,
-          maxAutonomousRuns: causalChainMaxAutonomousRuns,
-          rootMessageId: null,
-          rootOccurrenceId: input.origin.occurrenceId,
-          usedDelegations: 0,
-          usedAutonomousRuns: 0,
-        })
-        .executeTakeFirstOrThrow();
-      await transaction
-        .updateTable("triggerOccurrences")
-        .set({
-          causalChainId: parentCausalChainId,
-        })
-        .where("id", "=", input.origin.occurrenceId)
-        .where("causalChainId", "is", null)
-        .executeTakeFirstOrThrow();
-    }
   }
   const insertThread = await prepareThreadInsertion(
     transaction,
@@ -6469,11 +6398,6 @@ export async function delegateThreadInTransaction(
         message: "Parent Watch is invalid",
       });
     }
-    parentCausalChainId = await watchObservationCausalChain(
-      transaction,
-      input.origin.activationId,
-      input.origin.observationId,
-    );
   }
   await assertDelegationDepth(transaction, parent.id);
   // A child inherits its delegator's lineage; read after the delegator's row is locked, so it
@@ -6492,16 +6416,9 @@ export async function delegateThreadInTransaction(
     await liveDelegatingConnection(transaction, input.createdBy, childConnectionId, {
       computer: { environmentId: input.environmentId },
     });
-  if (!parentCausalChainId) {
-    throw new OpensteerError({
-      code: "internal",
-      message: "Delegation has no causal chain",
-    });
-  }
   await lockThreadProjectionParents(transaction, {
     threadIds: [parent.id, ...(input.threadId ? [input.threadId] : [])],
     runIds: input.origin.kind === "run" ? [input.origin.parentRunId] : [],
-    causalChainIds: [parentCausalChainId],
     assignmentIds: parentAssignmentId ? [parentAssignmentId] : [],
   });
   if (
@@ -6512,20 +6429,6 @@ export async function delegateThreadInTransaction(
     throw new OpensteerError({
       code: "conflict",
       message: "Parent delegation is finished",
-    });
-  }
-  const delegationBudget = await transaction
-    .updateTable("causalChains")
-    .set((expression) => ({
-      usedDelegations: expression("usedDelegations", "+", 1),
-    }))
-    .where("id", "=", parentCausalChainId)
-    .whereRef("usedDelegations", "<", "maxDelegations")
-    .executeTakeFirst();
-  if (delegationBudget.numUpdatedRows !== 1n) {
-    throw new OpensteerError({
-      code: "resource_exhausted",
-      message: `This causal chain reached its ${causalChainMaxDelegations}-delegation budget`,
     });
   }
   const actorPrincipalId = await principalIdForUser(transaction, input.createdBy);

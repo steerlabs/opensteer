@@ -1,24 +1,24 @@
 import { classifyClientFailure } from "@opensteer/client/connections";
 import { mutationIdempotencyKey, stageAttachment, type HostClient } from "@opensteer/client/host";
-import {
-  attachmentMessageMaxBytes,
-  attachmentMessageMaxCount,
-  type ArtifactContentPart,
-} from "@opensteer/core";
+import type { ArtifactContentPart } from "@opensteer/core";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { PastedImages } from "../../modules/composer-editor/index.js";
 import {
-  discardPastedImage,
-  importPastedImage,
   openChatDraftFile,
-  pickChatFile,
-  pickChatPhoto,
   removeHeldDraftFiles,
-  removeChatDraftFile,
+  type AttachmentSource,
   type HeldAttachmentDraftScope,
   type PickedAttachmentSource,
 } from "../platform/attachment-draft-files.js";
 import { failureWords } from "../ui/client-feedback.js";
+import {
+  addAttachments,
+  forgetCopy,
+  pasteAttachments,
+  pickAttachments,
+  useAdding,
+  type AttachmentTarget,
+} from "./attach.js";
 
 /** One file attached to one question's answer, or added to a waiting message being edited. */
 export interface AnswerFile {
@@ -39,13 +39,16 @@ export interface AnswerFile {
 
 export interface AnswerFiles {
   readonly items: readonly AnswerFile[];
+  /** How many files there are, with the ones a message being edited has already. */
+  readonly held: number;
   /** Why a file was not added, until the next pick or until it is dismissed. */
   readonly notice: string | null;
-  /** Every file is on the Host, so the answer can go. */
+  /** Every chosen file is here and on the Host, so the answer can go with all of them. */
   readonly settled: boolean;
   /** The finished uploads attached to each question, by its id. */
   readonly parts: ReadonlyMap<string, readonly ArtifactContentPart[]>;
-  pick(fieldId: string, kind: "file" | "photo"): Promise<void>;
+  pick(fieldId: string, from: "photos" | "files"): Promise<void>;
+  take(fieldId: string, photo: AttachmentSource): Promise<void>;
   paste(fieldId: string, pasted: PastedImages): Promise<void>;
   remove(key: string): void;
   retry(key: string): void;
@@ -82,20 +85,21 @@ const noState: TrayState = { items: [], notice: null };
 
 /**
  * The files a person is attaching to one Request's answers, or to one message they edit. It
- * outlives the
- * card and the composer that show it, as the Request's session does, so an
- * upload goes on while the person moves between questions or screens.
+ * outlives the card and the composer that show it, as the Request's session does, so an upload
+ * goes on while the person moves between questions or screens.
  */
 class AnswerFileTray {
   readonly #client: HostClient;
-  readonly #scope: HeldAttachmentDraftScope;
+  readonly scope: HeldAttachmentDraftScope;
   readonly #records = new Map<string, FileRecord>();
   readonly #listeners = new Set<() => void>();
   #state: TrayState = noState;
+  /** Files already on the message being edited, which share its limits. */
+  beside: readonly { readonly sizeBytes: number }[] = [];
 
   constructor(client: HostClient, scope: HeldAttachmentDraftScope) {
     this.#client = client;
-    this.#scope = scope;
+    this.scope = scope;
   }
 
   get client(): HostClient {
@@ -107,11 +111,7 @@ class AnswerFileTray {
   }
 
   get id(): string {
-    return this.#scope.kind === "answer" ? this.#scope.requestId : this.#scope.messageId;
-  }
-
-  get #subject(): string {
-    return this.#scope.kind === "answer" ? "An answer" : "A message";
+    return this.scope.kind === "answer" ? this.scope.requestId : this.scope.messageId;
   }
 
   readonly snapshot = (): TrayState => this.#state;
@@ -133,23 +133,26 @@ class AnswerFileTray {
     });
   }
 
-  /** The same limits a message keeps, over every question's files together. */
-  #refusal(sizeBytes: number, name: string): string | null {
-    const { items } = this.#state;
-    if (items.length >= attachmentMessageMaxCount)
-      return `${this.#subject} holds at most ${attachmentMessageMaxCount} files.`;
-    if (items.reduce((sum, item) => sum + item.sizeBytes, sizeBytes) > attachmentMessageMaxBytes)
-      return `${name} would take this past ${attachmentMessageMaxBytes / 1_048_576} MB.`;
-    return null;
+  /** The limits hold over every question's files together, as a message's do. */
+  async #attach(
+    fieldId: string,
+    add: (target: AttachmentTarget) => Promise<string | null>,
+  ): Promise<void> {
+    this.dismissNotice();
+    const notice = await add({
+      held: () => [...this.beside, ...this.#state.items],
+      holder: this.scope.kind === "answer" ? "answer" : "message",
+      keep: async (picked, refuses) => {
+        if (refuses([...this.beside, ...this.#state.items])) return false;
+        this.#keep(fieldId, picked);
+        return true;
+      },
+      scope: this.scope,
+    });
+    if (notice !== null) this.#set({ ...this.#state, notice });
   }
 
-  #keep(fieldId: string, picked: PickedAttachmentSource): boolean {
-    const refusal = this.#refusal(picked.sizeBytes, picked.name);
-    if (refusal !== null) {
-      this.#forgetCopy(picked.localUri);
-      this.#set({ ...this.#state, notice: refusal });
-      return false;
-    }
+  #keep(fieldId: string, picked: PickedAttachmentSource): void {
     const key = picked.localUri;
     this.#records.set(key, {
       attachmentId: null,
@@ -158,7 +161,7 @@ class AnswerFileTray {
       reservationKey: mutationIdempotencyKey("attachment:answer"),
     });
     this.#set({
-      notice: null,
+      ...this.#state,
       items: [
         ...this.#state.items,
         {
@@ -175,54 +178,16 @@ class AnswerFileTray {
       ],
     });
     this.#upload(key);
-    return true;
   }
 
-  readonly pick = async (fieldId: string, kind: "file" | "photo"): Promise<void> => {
-    if (this.#state.items.length >= attachmentMessageMaxCount) {
-      this.#set({
-        ...this.#state,
-        notice: `${this.#subject} holds at most ${attachmentMessageMaxCount} files.`,
-      });
-      return;
-    }
-    try {
-      const picked =
-        kind === "photo" ? await pickChatPhoto(this.#scope) : await pickChatFile(this.#scope);
-      if (picked !== null) this.#keep(fieldId, picked);
-    } catch (error) {
-      this.#set({
-        ...this.#state,
-        notice: failureWords(error, attachWords, "This file could not be attached.") ?? null,
-      });
-    }
-  };
+  readonly pick = (fieldId: string, from: "photos" | "files"): Promise<void> =>
+    this.#attach(fieldId, (target) => pickAttachments(target, from));
 
-  readonly paste = async (fieldId: string, pasted: PastedImages): Promise<void> => {
-    const waiting = [...pasted.images];
-    let problem: string | null = null;
-    for (let image = waiting.shift(); image !== undefined; image = waiting.shift()) {
-      let picked: PickedAttachmentSource;
-      try {
-        picked = await importPastedImage(this.#scope, image);
-      } catch (error) {
-        problem = failureWords(error, attachWords, "A pasted image could not be attached.");
-        continue;
-      }
-      if (!this.#keep(fieldId, picked)) {
-        for (const rest of waiting) discardPastedImage(rest.uri);
-        return;
-      }
-    }
-    const notice =
-      problem ??
-      (pasted.tooLarge > 0
-        ? "A pasted image is too large to attach."
-        : pasted.failed > 0
-          ? "A pasted image could not be read."
-          : null);
-    if (notice !== null) this.#set({ ...this.#state, notice });
-  };
+  readonly take = (fieldId: string, photo: AttachmentSource): Promise<void> =>
+    this.#attach(fieldId, (target) => addAttachments(target, [photo]));
+
+  readonly paste = (fieldId: string, pasted: PastedImages): Promise<void> =>
+    this.#attach(fieldId, (target) => pasteAttachments(target, pasted));
 
   #upload(key: string): void {
     const record = this.#records.get(key);
@@ -236,7 +201,7 @@ class AnswerFileTray {
       try {
         const attachment = await stageAttachment(this.#client, {
           attachmentId: record.attachmentId,
-          deploymentId: this.#scope.deploymentId,
+          deploymentId: this.scope.deploymentId,
           mediaType: item.mediaType,
           name: item.name,
           onReserved: (attachmentId) => {
@@ -245,7 +210,7 @@ class AnswerFileTray {
           reservationKey: record.reservationKey,
           signal: controller.signal,
           sizeBytes: item.sizeBytes,
-          source: openChatDraftFile(this.#scope, key),
+          source: openChatDraftFile(this.scope, key),
         });
         if (controller.signal.aborted) return;
         record.attachmentId = attachment.id;
@@ -308,7 +273,7 @@ class AnswerFileTray {
     record?.controller?.abort();
     if (record?.attachmentId)
       void this.#client.discardAttachment(record.attachmentId).catch(() => {});
-    this.#forgetCopy(key);
+    forgetCopy(this.scope, key);
     this.#set({ ...this.#state, items: this.#state.items.filter((item) => item.key !== key) });
   };
 
@@ -319,7 +284,7 @@ class AnswerFileTray {
   readonly release = (): void => {
     for (const [key, record] of this.#records) {
       record.controller?.abort();
-      this.#forgetCopy(key);
+      forgetCopy(this.scope, key);
     }
     this.#records.clear();
     this.#set(noState);
@@ -329,14 +294,6 @@ class AnswerFileTray {
     for (const key of this.#records.keys()) this.remove(key);
     this.#set(noState);
   };
-
-  #forgetCopy(localUri: string): void {
-    try {
-      removeChatDraftFile(this.#scope, localUri);
-    } catch {
-      // A copy outside this scope was never this tray's to delete.
-    }
-  }
 }
 
 /** Oldest idle tray out first, as Request sessions are kept. */
@@ -379,6 +336,7 @@ function answerFileTray(
 const noTray: AnswerFiles = {
   dismissNotice: () => undefined,
   discard: () => undefined,
+  held: 0,
   items: [],
   notice: null,
   parts: new Map(),
@@ -389,6 +347,7 @@ const noTray: AnswerFiles = {
   remove: () => undefined,
   retry: () => undefined,
   settled: true,
+  take: async () => undefined,
 };
 const noSubscription = () => () => undefined;
 const noSnapshot = () => noState;
@@ -408,15 +367,26 @@ export function useAnswerFiles(input: {
   return useHeldFiles(input.hostClient, { kind: "answer", requestId }, input.open);
 }
 
-/** The files added to the waiting message being edited, and none while none is. */
-export function useEditFiles(hostClient: HostClient, messageId: string | null): AnswerFiles {
-  return useHeldFiles(hostClient, messageId === null ? null : { kind: "edit", messageId }, true);
+/**
+ * The files added to the waiting message being edited, and none while none is. `beside` are the
+ * ones it has already and keeps.
+ */
+export function useEditFiles(
+  hostClient: HostClient,
+  messageId: string | null,
+  beside: readonly { readonly sizeBytes: number }[],
+): AnswerFiles {
+  const held = messageId === null ? null : ({ kind: "edit", messageId } as const);
+  return useHeldFiles(hostClient, held, true, beside);
 }
+
+const nothingBeside = [] as const;
 
 function useHeldFiles(
   hostClient: HostClient,
   held: { kind: "answer"; requestId: string } | { kind: "edit"; messageId: string } | null,
   open: boolean,
+  beside: readonly { readonly sizeBytes: number }[] = nothingBeside,
 ): AnswerFiles {
   const { deploymentId, user } = hostClient.getSnapshot();
   const userId = user?.id ?? null;
@@ -432,6 +402,10 @@ function useHeldFiles(
     tray?.subscribe ?? noSubscription,
     tray?.snapshot ?? noSnapshot,
   );
+  const adding = useAdding(tray?.scope ?? null);
+  useEffect(() => {
+    if (tray !== null) tray.beside = beside;
+  }, [beside, tray]);
   useEffect(() => {
     if (tray === null) return;
     // Answered on another device, dismissed or withdrawn: nothing will send these.
@@ -448,6 +422,7 @@ function useHeldFiles(
     return {
       dismissNotice: tray.dismissNotice,
       discard: tray.discard,
+      held: beside.length + state.items.length,
       items: state.items,
       notice: state.notice,
       parts,
@@ -457,9 +432,10 @@ function useHeldFiles(
       release: tray.release,
       remove: tray.remove,
       retry: tray.retry,
-      settled: state.items.every((item) => item.status === "ready"),
+      settled: !adding && state.items.every((item) => item.status === "ready"),
+      take: tray.take,
     };
-  }, [tray, state]);
+  }, [adding, beside, tray, state]);
 }
 
 /** Test seam: forget every tray between cases. */

@@ -280,6 +280,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         workFollowsMainComputerMigrationName,
         waitingCloudComputerMigrationName,
         "0259_ai_setup",
+        "0260_causal_chains_without_budgets_contract",
         "0261_hosted_browser_name",
       ]);
       const endings = await sql<{ name: string; definition: string }>`

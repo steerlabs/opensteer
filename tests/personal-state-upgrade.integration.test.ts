@@ -48,6 +48,7 @@ import {
   workFollowsMainComputerMigrationName,
   waitingCloudComputerMigrationName,
   aiSetupMigrationName,
+  causalChainsWithoutBudgetsMigrationName,
   hostedNameMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
@@ -442,6 +443,7 @@ test("carries a person's work from a database the released Home last migrated th
       workFollowsMainComputerMigrationName,
       waitingCloudComputerMigrationName,
       aiSetupMigrationName,
+      causalChainsWithoutBudgetsMigrationName,
       hostedNameMigrationName,
     ]);
     await migrateToLatest(database, {

@@ -12,9 +12,10 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine, useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
-import { ComposerField, shelfNeedsAttention, useComposerRoom } from "./composer-field.js";
-import { ComposerPicker, referenceMenuOption } from "../ui/composer-reference-picker.js";
-import { useCompactionOffer } from "@opensteer/client/react";
+import { AttachMenu } from "./attach-menu.js";
+import { ComposerField, useComposerRoom } from "./composer-field.js";
+import { ComposerPicker } from "../ui/composer-reference-picker.js";
+import { useAnyListedPlace, useCompactionOffer } from "@opensteer/client/react";
 import {
   commandRequestView,
   compactionKeepLabel,
@@ -47,11 +48,9 @@ import {
   type ThreadPlacementOption,
   type ThreadSummary,
   type UsageLimitNotice,
-  type PlaceItem,
 } from "@opensteer/client/host";
 import {
   attachmentMaxBytes,
-  attachmentMessageMaxCount,
   type AuthenticatedUser,
   type BrowserPageContentPart,
   type Request,
@@ -72,8 +71,7 @@ import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
 import { ComposerDockRow, useComposerTabDock, type ComposerMenu } from "./composer-dock.js";
-import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
-import type { NativeMenuOption, NativeMenuSection } from "./composer-menu.js";
+import { ComposerBar, composerLaneHeight } from "./composer-bar.js";
 import { composerView } from "./composer-model.js";
 import { ComposerPills } from "./composer-pills.js";
 import { ContextMeter } from "./context-meter.js";
@@ -84,9 +82,7 @@ import {
   useDraftAttachments,
 } from "./draft-attachments.js";
 import { ComposerShelf } from "./shelf/composer-shelf.js";
-import { PlaceSheet } from "./shelf/place-sheet.js";
-import { placeMenuOptions, placeReferenceSection, RecentPlacesMenu } from "./shelf/place-menu.js";
-import { askAbout, RestMark } from "./shelf/shelf-lane.js";
+import { askAbout, placeReferenceSection } from "./shelf/place-menu.js";
 import { useComposerShelf, useDraftPlaces } from "./shelf/use-composer-shelf.js";
 import { AnswerBar } from "./answer-bar.js";
 import { CommandRequestCard } from "./command-request-card.js";
@@ -154,8 +150,6 @@ export const Composer = memo(function Composer(props: {
    */
   readonly page?: BrowserPageContentPart | null;
   readonly onChangeModel: (conversation?: boolean) => void;
-  /** This Thread's own actions, where no title menu carries them. */
-  readonly conversationActions: readonly NativeMenuOption[];
   readonly placeholder: string;
   readonly requests: readonly Request[];
   readonly onMoreRequests?: () => void;
@@ -307,8 +301,6 @@ export const Composer = memo(function Composer(props: {
     if (!inView) input.current?.blur();
   }, [inView]);
   const { held: menuHeld, settle } = props.menu;
-  /** "Tabs & Apps…" is open over the bar. */
-  const [sheetOpen, setSheetOpen] = useState(false);
   const inFlight = useRef(false);
   const draftText = useRef(text);
   draftText.current = text;
@@ -332,6 +324,7 @@ export const Composer = memo(function Composer(props: {
   });
   // Files still on their way, or a place still being read, hold Send; the
   // shelf says why on its one line.
+  const tabsToAdd = useAnyListedPlace(hostClient);
   const places = useDraftPlaces({
     deploymentId,
     draftKey: threadId,
@@ -340,8 +333,6 @@ export const Composer = memo(function Composer(props: {
     offered: props.page ?? null,
     userId,
   });
-  const attachmentsReady =
-    staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading;
 
   // A Host with quiet-tasks-v1 reopens a Done task when it is written to.
   // While the main computer is asleep, messages still queue, but nothing can stop or answer.
@@ -389,23 +380,18 @@ export const Composer = memo(function Composer(props: {
     sending,
     staged,
   });
-  const carried = staged.items.length + places.chosen + (quote === null ? 0 : 1);
-  const inUse =
-    !readOnly &&
-    !textHidden &&
-    !answering &&
-    (focused || dictating || menuHeld || sheetOpen || shelfNeedsAttention(shelf));
+  const inUse = !readOnly && !textHidden && !answering && (focused || dictating || menuHeld);
   const room = useComposerRoom(tabDock, props.observed !== false && inUse);
   const voiceReady = useVoiceAvailable() && props.voice === true;
   const view = composerView({
     attachments: staged.items.length + places.chosen,
-    attachmentsReady,
+    attachmentsReady: staged.settled,
     canRespond: outbox !== null,
     disabledReason: props.disabledReason,
     compactAtRest: room.compact,
     focused,
     pendingCommand: false,
-    presenting: room.compact ? inUse : menuHeld || sheetOpen,
+    presenting: room.compact ? inUse : menuHeld,
     quote: quote !== null,
     readOnly,
     resumable: props.resume != null && !executionBlockedReason && !executionPending,
@@ -416,11 +402,19 @@ export const Composer = memo(function Composer(props: {
     voice: voiceReady,
   });
   const resting = room.compact && !view.expanded;
-  const hiddenCount = resting ? carried : 0;
+  // While dictating, Send is in the dictation bar and Stop keeps its place here.
+  const showStop = view.stopBesideSend || (dictating && props.running && !readOnly);
   // A narrow reply lane gives up the microphone before Stop or Send.
-  const showMic = !dictating && !voiceOn && (!resting || room.fits(2));
-  const canSend = view.canSend || (dictating && !disabled && !sending && attachmentsReady);
-  const canQueue = props.running && props.variant !== "conversation" && holdsDraft;
+  const showMic = !dictating && !voiceOn && (!resting || room.fits(showStop ? 3 : 2));
+  const canSend = view.canSend || (dictating && !disabled && !sending && staged.settled);
+  // While the agent works a message reaches it at once; a held Send waits for its reply to end.
+  const canQueue =
+    props.running &&
+    props.variant !== "conversation" &&
+    (holdsDraft || displayedText.trim() !== "");
+  const queue = canQueue
+    ? { longPress: { label: "Queue message", onPress: () => void send("queue") } }
+    : {};
   const changeText = (next: string): void => {
     draftText.current = next;
     speech.syncDraftText(next);
@@ -634,61 +628,11 @@ export const Composer = memo(function Composer(props: {
     if (!resting) props.menu.hold();
   }, [props.menu, resting]);
 
-  const cannotAttach = disabled || textHidden || staged.items.length >= attachmentMessageMaxCount;
-  // Media first, then the places the message can carry, then this Thread's own.
-  const menuSections = (recent: readonly PlaceItem[]): readonly NativeMenuSection[] => [
-    [
-      {
-        disabled: cannotAttach,
-        icon: "photo",
-        id: "attach-photo",
-        label: "Photo Library…",
-        onPress: () => void staged.pick("photo"),
-      },
-      {
-        disabled: cannotAttach,
-        icon: "paperclip",
-        id: "attach-file",
-        label: "Choose File…",
-        onPress: () => void staged.pick("file"),
-      },
-      ...(view.showField ? [referenceMenuOption(input, disabled || dictating)] : []),
-    ],
-    placeMenuOptions(places, recent, () => setSheetOpen(true), disabled || textHidden),
-    [
-      {
-        icon: "gearshape",
-        id: "model",
-        label: props.variant === "conversation" ? "AI settings" : "Change model…",
-        onPress: () => props.onChangeModel(),
-      },
-      ...props.conversationActions,
-      // While the agent works a message reaches it at once; this one waits for its reply to end.
-      ...(canQueue
-        ? [
-            {
-              disabled: !canSend,
-              icon: "clock" as const,
-              id: "queue",
-              label: "Queue message",
-              onPress: () => void send("queue"),
-            } satisfies NativeMenuOption,
-          ]
-        : []),
-      ...(props.running
-        ? [
-            {
-              destructive: true,
-              icon: "stop.fill" as const,
-              id: "stop",
-              disabled: away !== null,
-              label: props.stopLabel ?? "Stop run",
-              onPress: () => void stop(),
-            } satisfies NativeMenuOption,
-          ]
-        : []),
-    ],
-  ];
+  const cannotAttach = textHidden
+    ? "Answer the request above first."
+    : disabled
+      ? (props.disabledReason ?? "Nothing can be added to this task right now.")
+      : null;
 
   const reduceMotion = useReduceMotion();
   // Writing past an open approval answers it: the Home declines it and gives the agent the words.
@@ -870,7 +814,6 @@ export const Composer = memo(function Composer(props: {
         }
         threadId={threadId}
       />
-      {sheetOpen ? <PlaceSheet onClose={() => setSheetOpen(false)} places={places} /> : null}
       <DictationStatus controller={speech.controller} snapshot={speech.snapshot} owner={owner} />
       <VoiceDock />
       <View style={room.compact ? styles.dock : undefined}>
@@ -893,9 +836,6 @@ export const Composer = memo(function Composer(props: {
           ) : (
             <ComposerBar
               shape={view.shape}
-              // What the message carries stands above the words once the bar opens.
-              // At rest the capsule's one line belongs to the words; a page it
-              // picked up by itself is only its mark there, and the placeholder names it.
               {...(view.readOnly
                 ? {}
                 : {
@@ -903,10 +843,7 @@ export const Composer = memo(function Composer(props: {
                       <ComposerShelf
                         disabled={disabled}
                         hostClient={hostClient}
-                        onDismissNotice={() => {
-                          staged.dismissNotice();
-                          places.dismissError();
-                        }}
+                        onDismissNotice={staged.dismissNotice}
                         onRemoveFile={staged.remove}
                         onRemovePlace={places.remove}
                         onRemoveReply={() => changeQuote(null)}
@@ -917,27 +854,24 @@ export const Composer = memo(function Composer(props: {
                       />
                     ),
                   })}
-              {...(firstPlace?.auto === true
-                ? { restLeading: <RestMark hostClient={hostClient} icon={firstPlace.icon} /> }
-                : {})}
               {...(view.readOnly
                 ? {}
                 : {
                     leading: (
-                      <RecentPlacesMenu
-                        accessibilityHint="Add attachments or references, change the model, or see more actions"
-                        accessibilityLabel={
-                          hiddenCount === 0
-                            ? "Thread actions"
-                            : `Thread actions, ${hiddenCount} added`
-                        }
+                      <AttachMenu
+                        blocked={cannotAttach}
+                        held={staged.items.length}
+                        holder="message"
+                        onPick={(from) => void staged.pick(from)}
                         onPresent={hold}
                         onSettle={settle}
-                        hostClient={hostClient}
-                        options={menuSections}
-                      >
-                        <ComposerGlyph icon="plus" count={hiddenCount} />
-                      </RecentPlacesMenu>
+                        tabs={
+                          tabsToAdd
+                            ? { deploymentId, draftKey: threadId, offered: props.page ?? null }
+                            : null
+                        }
+                        onTake={(photo) => void staged.take(photo)}
+                      />
                     ),
                   })}
               field={
@@ -980,9 +914,9 @@ export const Composer = memo(function Composer(props: {
                     value={text}
                   />
                 ) : (
-                  // The open Request is answered by choosing, so the bar holds only
-                  // its controls — and still holds the line they sit on.
-                  <View style={styles.spacer} />
+                  // The open Request is answered by choosing, so the bar holds only its
+                  // controls: the AI stands where the words would, on their line.
+                  <View style={styles.controlsLane}>{pills}</View>
                 )
               }
               {...(view.action === null
@@ -997,6 +931,15 @@ export const Composer = memo(function Composer(props: {
                             owner={owner}
                             disabled={readOnly || textHidden}
                             onStart={speech.start}
+                          />
+                        ) : null}
+                        {showStop ? (
+                          <ComposerAction
+                            busy={stopping || props.runStopping}
+                            disabled={stopping || props.runStopping || away !== null}
+                            kind="stop"
+                            label={props.stopLabel ?? "Stop this run"}
+                            onPress={() => void stop()}
                           />
                         ) : null}
                         {!dictating ? (
@@ -1035,14 +978,7 @@ export const Composer = memo(function Composer(props: {
                                       ? "Summarize and send"
                                       : "Send message"
                                 }
-                                {...(canQueue
-                                  ? {
-                                      longPress: {
-                                        label: "Queue message",
-                                        onPress: () => void send("queue"),
-                                      },
-                                    }
-                                  : {})}
+                                {...queue}
                                 onPress={() => void send()}
                               />
                             )}
@@ -1055,6 +991,7 @@ export const Composer = memo(function Composer(props: {
                 ? {
                     accessory: (
                       <DictationBar
+                        {...queue}
                         canSend={canSend}
                         controller={speech.controller}
                         onSend={() => void send()}
@@ -1084,8 +1021,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[6],
   },
   dock: { gap: space[8] },
+  controlsLane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight, minWidth: 0 },
   // The model gives way to the meter beside it, never the other way round.
   model: { flexShrink: 1, minWidth: 0 },
   pills: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
-  spacer: { flex: 1, minHeight: composerLaneHeight },
 });

@@ -1,12 +1,6 @@
 import { useDraftVersion } from "./use-draft-version.js";
 import { classifyClientFailure } from "@opensteer/client/connections";
-import {
-  attachmentMaxBytes,
-  attachmentMessageMaxBytes,
-  attachmentMessageMaxCount,
-  type ArtifactContentPart,
-  type Attachment,
-} from "@opensteer/core";
+import { type ArtifactContentPart, type Attachment } from "@opensteer/core";
 import { stageAttachment, type HostClient } from "@opensteer/client/host";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
@@ -19,16 +13,20 @@ import {
 import type { PastedImages } from "../../modules/composer-editor/index.js";
 import type { DraftPaste } from "../../modules/composer-editor/paste-events.js";
 import {
-  discardPastedImage,
-  importPastedImage,
+  discardAttachmentSource,
   openChatDraftFile,
-  pickChatFile,
-  pickChatPhoto,
-  removeChatDraftFile,
+  type AttachmentSource,
   type LocalAttachmentDraftScope,
-  type PickedAttachmentSource,
 } from "../platform/attachment-draft-files.js";
 import { failureWords } from "../ui/client-feedback.js";
+import {
+  addAttachments,
+  forgetCopy,
+  pasteAttachments,
+  pickAttachments,
+  useAdding,
+  type AttachmentTarget,
+} from "./attach.js";
 
 /**
  * One file on the draft. `localUri` names this phone's private copy; it is
@@ -45,12 +43,17 @@ export interface ComposerAttachment extends DraftAttachment {
 
 export interface DraftAttachments {
   readonly items: readonly ComposerAttachment[];
+  /** Every chosen file is here and on the Host, so the message can go with all of them. */
+  readonly settled: boolean;
   /** Out of reach: files not yet uploaded wait, and go by themselves once it is back. */
   readonly waiting: boolean;
   /** Why a file was not added, until the next pick or until it is dismissed. */
   readonly notice: string | null;
   dismissNotice(): void;
-  pick(kind: "file" | "photo"): Promise<void>;
+  /** Opens the system's picker, and adds what is chosen in it. */
+  pick(from: "photos" | "files"): Promise<void>;
+  /** Adds a photo the camera just took. */
+  take(photo: AttachmentSource): Promise<void>;
   /** Adds images pasted into the message field, as temporary files the paste wrote. */
   paste(pasted: PastedImages): Promise<void>;
   readonly pasteTarget?: string | undefined;
@@ -93,76 +96,32 @@ const pasteNotices = new WeakMap<
   Set<(target: string, notice: string | null) => void>
 >();
 
-async function keepPickedAttachment(
-  files: LocalAttachmentDraftScope,
-  picked: PickedAttachmentSource,
-  complete: CompleteDraftEdit,
-): Promise<{ kept: boolean; notice: string | null }> {
-  const item: DraftAttachment = {
-    attachmentId: null,
-    localUri: picked.localUri,
-    mediaType: picked.mediaType,
-    name: picked.name,
-    sizeBytes: picked.sizeBytes,
-    status: "staged",
-  };
-  let notice: string | null = null;
-  try {
-    const kept = await complete((draft) => {
-      const attached = draft?.attachments ?? [];
-      if (attached.length >= attachmentMessageMaxCount)
-        notice = `A message holds at most ${attachmentMessageMaxCount} files.`;
-      else if (
-        attached.reduce((sum, file) => sum + file.sizeBytes, item.sizeBytes) >
-        attachmentMessageMaxBytes
-      )
-        notice = `${item.name} would take this message past ${attachmentMessageMaxBytes / 1_048_576} MB. Send what is here first.`;
-      return notice ? null : { attachments: [...attached, item] };
-    });
-    if (!kept) forgetCopy(files, picked.localUri);
-    return { kept, notice };
-  } catch {
-    return { kept: false, notice: "This file could not be saved on this phone." };
-  }
-}
-
-async function keepPastedImages(
+/** A draft to add files to, as it was when the person chose them: a sent or retired one takes none. */
+function draftTarget(
   drafts: ThreadDraftStore,
   files: LocalAttachmentDraftScope,
   draftKey: string,
-  pasted: PastedImages,
   complete: CompleteDraftEdit,
-): Promise<string | null> {
-  const { deploymentId, userId } = files;
-  const waiting = [...pasted.images];
-  let problem: string | null = null;
-  for (let image = waiting.shift(); image !== undefined; image = waiting.shift()) {
-    if (
-      (drafts.readDraft(deploymentId, userId, draftKey)?.attachments?.length ?? 0) >=
-      attachmentMessageMaxCount
-    ) {
-      for (const rest of [image, ...waiting]) discardPastedImage(rest.uri);
-      return `A message holds at most ${attachmentMessageMaxCount} files.`;
-    }
-    let picked: PickedAttachmentSource;
-    try {
-      picked = await importPastedImage(files, image);
-    } catch (error) {
-      problem = failureWords(error, attachWords, "A pasted image could not be attached.");
-      continue;
-    }
-    const result = await keepPickedAttachment(files, picked, complete);
-    if (!result.kept) {
-      for (const rest of waiting) discardPastedImage(rest.uri);
-      return result.notice;
-    }
-  }
-  if (problem !== null) return problem;
-  if (pasted.tooLarge > 0)
-    return `A pasted image is over ${attachmentMaxBytes / 1_048_576} MB, which a message cannot carry.`;
-  if (pasted.failed === 1) return "A pasted image could not be read.";
-  if (pasted.failed > 1) return `${pasted.failed} pasted images could not be read.`;
-  return null;
+): AttachmentTarget {
+  return {
+    held: () => drafts.readDraft(files.deploymentId, files.userId, draftKey)?.attachments ?? [],
+    holder: "message",
+    keep: (picked, refuses) =>
+      complete((draft) => {
+        const attached = draft?.attachments ?? [];
+        if (refuses(attached)) return null;
+        const item: DraftAttachment = {
+          attachmentId: null,
+          localUri: picked.localUri,
+          mediaType: picked.mediaType,
+          name: picked.name,
+          sizeBytes: picked.sizeBytes,
+          status: "staged",
+        };
+        return { attachments: [...attached, item] };
+      }),
+    scope: files,
+  };
 }
 
 /** The native loader can finish after its editor has left the view hierarchy. */
@@ -176,11 +135,11 @@ export function receiveNativeDraftPastes(
     try {
       parsed = PasteTargetSchema.safeParse(JSON.parse(target));
     } catch {
-      for (const image of pasted.images) discardPastedImage(image.uri);
+      for (const image of pasted.images) discardAttachmentSource({ ...image, temporary: true });
       return;
     }
     if (!parsed.success) {
-      for (const image of pasted.images) discardPastedImage(image.uri);
+      for (const image of pasted.images) discardAttachmentSource({ ...image, temporary: true });
       return;
     }
     const { draftId, deploymentId, threadId, userId, editId } = parsed.data;
@@ -188,8 +147,11 @@ export function receiveNativeDraftPastes(
       draftId === undefined
         ? { deploymentId, threadId, userId }
         : { kind: "new-task", deploymentId, draftId, userId };
-    void keepPastedImages(drafts, files, threadId, pasted, (change) =>
-      drafts.completeEdit({ deploymentId, threadId, userId, editId }, change),
+    void pasteAttachments(
+      draftTarget(drafts, files, threadId, (change) =>
+        drafts.completeEdit({ deploymentId, threadId, userId, editId }, change),
+      ),
+      pasted,
     ).then(
       (notice) => {
         for (const receive of pasteNotices.get(drafts) ?? []) receive(target, notice);
@@ -292,6 +254,7 @@ export function useDraftAttachments(options: {
           : { deploymentId, kind: "home-intro", userId },
     [deploymentId, fileThreadId, newTaskDraftId, userId],
   );
+  const adding = useAdding(files);
   const pasteTarget =
     nativePasteStores.has(drafts) && (fileThreadId !== null || newTaskDraftId !== null)
       ? JSON.stringify({
@@ -544,38 +507,15 @@ export function useDraftAttachments(options: {
     resume();
   }, [items, ready, readyRevision, resume]);
 
-  const pick = async (kind: "file" | "photo"): Promise<void> => {
-    setNotice(null);
-    if (latest.current.length >= attachmentMessageMaxCount) {
-      setNotice(`A message holds at most ${attachmentMessageMaxCount} files.`);
-      return;
-    }
-    const complete = drafts.reserveEdit(deploymentId, userId, draftKey);
-    let picked: PickedAttachmentSource | null;
-    try {
-      picked = kind === "photo" ? await pickChatPhoto(files) : await pickChatFile(files);
-    } catch (error) {
-      if (mounted.current)
-        setNotice(failureWords(error, attachWords, "That file could not be attached."));
-      return;
-    }
-    if (picked !== null) {
-      const result = await keepPickedAttachment(files, picked, complete);
-      if (mounted.current) {
-        setNotice(result.notice);
-        if (result.kept) syncFromStore();
-      }
-    }
-  };
-
-  const paste = async (pasted: PastedImages): Promise<void> => {
+  const attach = async (
+    add: (target: AttachmentTarget) => Promise<string | null>,
+  ): Promise<void> => {
     setNotice(null);
     const complete = drafts.reserveEdit(deploymentId, userId, draftKey);
-    const notice = await keepPastedImages(drafts, files, draftKey, pasted, complete);
-    if (mounted.current) {
-      setNotice(notice);
-      syncFromStore();
-    }
+    const problem = await add(draftTarget(drafts, files, draftKey, complete));
+    if (!mounted.current) return;
+    setNotice(problem);
+    syncFromStore();
   };
 
   const remove = (key: string): void => {
@@ -630,13 +570,15 @@ export function useDraftAttachments(options: {
     dismissNotice: () => setNotice(null),
     items,
     notice,
-    paste,
+    paste: (pasted) => attach((target) => pasteAttachments(target, pasted)),
     pasteTarget,
-    pick,
+    pick: (from) => attach((target) => pickAttachments(target, from)),
+    take: (photo) => attach((target) => addAttachments(target, [photo])),
     release,
     remove,
     restore,
     retry,
+    settled: !adding && items.every((item) => draftAttachmentPart(item) !== null),
     waiting: !ready,
   };
 }
@@ -699,16 +641,7 @@ function draftFileId(localUri: string): string {
   return /([0-9a-f-]{36})\.draft$/u.exec(localUri)?.[1] ?? localUri;
 }
 
-function forgetCopy(scope: LocalAttachmentDraftScope, localUri: string): void {
-  try {
-    removeChatDraftFile(scope, localUri);
-  } catch {
-    // Already gone, or never this draft's: there is nothing left to delete.
-  }
-}
-
 const uploadWords = { label: "upload this file", done: "uploaded" } as const;
-const attachWords = { label: "attach this file", done: "attached" } as const;
 
 /** Only a refusal of this very file stops it; anything else may go next time. */
 function retryable(error: unknown): boolean {

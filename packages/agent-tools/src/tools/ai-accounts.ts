@@ -24,7 +24,7 @@ export const opensteer_ai_account_list = defineAgentTool({
   name: "opensteer_ai_account_list",
   title: "List AI accounts",
   description:
-    "List the AI accounts that can run tasks, with their models and options, your access ceiling, budgets and the default for delegated tasks. aiAccountId and model values work only when copied exactly; an unavailable choice has no substitute.",
+    "List the AI accounts that can run tasks, with their models and options, your access ceiling, time limits and the default for delegated tasks. aiAccountId and model values work only when copied exactly; an unavailable choice has no substitute.",
   input: AiAccountListInputSchema,
   output: AiAccountListOutputSchema,
   access: "read",

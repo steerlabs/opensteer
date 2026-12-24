@@ -22,7 +22,7 @@ import type { ComputerUseService } from "./computer-use-service.js";
 type ComputerUseInventory = Awaited<ReturnType<ComputerUseService["eligibleInventory"]>>;
 
 interface PlaceContextDependencies {
-  readonly browser: Pick<BrowserService, "assertPagesUsable">;
+  readonly browser: Pick<BrowserService, "assertPagesIncludable" | "assertPagesUsable">;
   readonly computerUse: Pick<ComputerUseService, "eligibleInventory" | "sessionsForRunner">;
   readonly connections: {
     listConnections(owner: UserId): Promise<readonly DeviceIntegrationConnectionSummary[]>;
@@ -51,7 +51,7 @@ export class PlaceContextService {
     readonly threadId: ThreadId;
   }): Promise<void> {
     const pages = input.parts.filter((part) => part.type === "browser-page");
-    if (pages.length) await this.#dependencies.browser.assertPagesUsable({ ...input, pages });
+    if (pages.length) await this.#dependencies.browser.assertPagesIncludable({ ...input, pages });
     const native = input.parts.filter(
       (part) => part.type === "computer-app" || part.type === "phone",
     );

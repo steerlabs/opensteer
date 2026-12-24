@@ -39,6 +39,7 @@ export type SFSymbolName =
   | "arrow.down.backward.circle"
   | "arrow.left"
   | "arrow.right"
+  | "arrow.triangle.2.circlepath.camera"
   | "arrow.triangle.branch"
   | "arrow.turn.down.right"
   | "arrow.up"
@@ -284,6 +285,7 @@ const glyph: Record<SFSymbolName, string> = {
   "arrow.down.backward.circle": "↙",
   "arrow.left": "←",
   "arrow.right": "→",
+  "arrow.triangle.2.circlepath.camera": "⟲",
   "arrow.triangle.branch": "⑂",
   "arrow.turn.down.right": "↳",
   "arrow.up": "↑",

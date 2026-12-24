@@ -5,9 +5,10 @@ import {
 } from "@opensteer/client/host";
 import type { AgentConnection } from "@opensteer/protocol";
 import { useState, type ReactNode } from "react";
-import { KeyboardAvoidingView, Modal, Platform, StyleSheet, View } from "react-native";
+import { KeyboardAvoidingView, Platform, StyleSheet, View } from "react-native";
 import { material, space } from "../theme.js";
 import { AppText, Field, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
+import { Modal } from "../ui/modal.js";
 
 /** What a rename that did not save says, by why. */
 const unsaved = {

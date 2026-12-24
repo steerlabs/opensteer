@@ -1,4 +1,9 @@
-import { TabIdSchema, PersonShowTargetSchema, WorkOwnerViewSchema } from "@opensteer/core";
+import {
+  TabIdSchema,
+  PersonShowTargetSchema,
+  WorkOwnerViewSchema,
+  taskLineageMaxDepth,
+} from "@opensteer/core";
 import { z } from "zod";
 import { RunIdSchema, ThreadIdSchema, IsoDateTimeSchema } from "@opensteer/core";
 
@@ -27,12 +32,12 @@ export const PersonShowMessageSchema = z.object({
    * so on, and the delegator of each open delegation any of them works, and theirs. A device
    * showing any of them shows this Run's work, so it acts on the show as on one from that Thread.
    */
-  aboveThreadIds: z.array(ThreadIdSchema).max(64).optional(),
+  aboveThreadIds: z.array(ThreadIdSchema).max(taskLineageMaxDepth).optional(),
   /**
    * The Runs whose open delegations lead up from `threadId`. A voice call acts on a show from
    * work its own Run handed out, never from work an earlier call left running.
    */
-  aboveRunIds: z.array(RunIdSchema).max(64).optional(),
+  aboveRunIds: z.array(RunIdSchema).max(taskLineageMaxDepth).optional(),
   target: z.union([
     z.object(PersonShowTargetSchema.options[0].shape),
     z.object(PersonShowTargetSchema.options[1].shape),

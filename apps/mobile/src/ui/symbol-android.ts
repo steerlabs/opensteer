@@ -23,6 +23,7 @@ export const androidMaterialSymbol: Readonly<Record<SFSymbolName, AndroidSymbol>
   "arrow.down.backward.circle": "south_west",
   "arrow.left": "arrow_back",
   "arrow.right": "arrow_forward",
+  "arrow.triangle.2.circlepath.camera": "cameraswitch",
   "arrow.triangle.branch": "call_split",
   "arrow.turn.down.right": "subdirectory_arrow_right",
   "arrow.up": "arrow_upward",
@@ -38,8 +39,7 @@ export const androidMaterialSymbol: Readonly<Record<SFSymbolName, AndroidSymbol>
   "bubble.left.fill": "chat_bubble",
   "bubble.left.and.bubble.right": "forum",
   calendar: "calendar_today",
-  // Settings names cameras as devices on the network, not the phone's own lens.
-  camera: "videocam",
+  camera: "photo_camera",
   checklist: "checklist",
   circle: "circle",
   checkmark: "check",

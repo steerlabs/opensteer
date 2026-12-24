@@ -1,7 +1,6 @@
 import {
   nonTerminalRunStatuses,
   type AssignmentId,
-  type CausalChainId,
   type CommandId,
   type MessageId,
   type ProviderSessionId,
@@ -27,7 +26,6 @@ type ProjectionScope = {
   readonly threadIds: readonly ThreadId[];
   readonly inputMessageIds?: readonly MessageId[];
   readonly assignmentIds?: readonly AssignmentId[];
-  readonly causalChainIds?: readonly CausalChainId[];
   /** Caller already ran lockThreadProjectionParents for these rows in this transaction. */
   readonly parentsLocked?: boolean;
   /** Caller already checked `doneWhenFinished` for every Run in `runIds`. */
@@ -122,41 +120,6 @@ export async function lockThreadProjectionParents(
     )
     .orderBy("id", "asc")
     .forNoKeyUpdate()
-    .execute();
-  await transaction
-    .selectFrom("causalChains")
-    .select("id")
-    .where((eb) =>
-      eb.or([
-        eb("id", "in", projectionInputs(transaction, input).select("causalChainId")),
-        ...(runIds.length
-          ? [
-              eb(
-                "id",
-                "in",
-                eb.selectFrom("runs").select("causalChainId").where("id", "in", runIds),
-              ),
-            ]
-          : []),
-        ...(input.causalChainIds?.length ? [eb("id", "in", [...input.causalChainIds])] : []),
-        // A removed task takes the chains rooted at its messages with it.
-        ...(input.forRemoval
-          ? [
-              eb(
-                "rootMessageId",
-                "in",
-                eb
-                  .selectFrom("messages")
-                  .select("messages.id")
-                  .where("messages.threadId", "in", [...input.threadIds]),
-              ),
-            ]
-          : []),
-      ]),
-    )
-    .orderBy("id", "asc")
-    // FOR UPDATE: Removing an ask task deletes the chains rooted at its messages.
-    .$call((query) => (input.forRemoval ? query.forUpdate() : query.forNoKeyUpdate()))
     .execute();
   if (input.attachmentIds?.length)
     await transaction

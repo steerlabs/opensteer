@@ -127,12 +127,6 @@ describe("AI account model discovery", () => {
         ],
         accessCeiling: "full-access",
         limits: {
-          maxDepth: 4,
-          remainingDepth: 4,
-          maxTasks: 32,
-          remainingTasks: 32,
-          maxAutonomousRuns: 64,
-          remainingAutonomousRuns: 64,
           maxWaitMs: 100000,
           taskDeadlineAt: null,
         },

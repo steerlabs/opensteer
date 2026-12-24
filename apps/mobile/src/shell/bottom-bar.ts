@@ -31,7 +31,7 @@ export interface BottomBar {
   readonly gap: number;
   /** How far the column stands in from each side of a pane wider than it. */
   readonly margin: number;
-  /** The column the row is drawn in. */
+  /** The column the row is drawn in. Layout decides its width, so it is right in the frame a pane turns. */
   readonly column: ViewStyle;
   /** The row's own width, inside its gutters, before any of it is kept for the tab dock. */
   readonly width: number;
@@ -60,7 +60,11 @@ export function useBottomBar(): BottomBar {
   return useMemo(
     () => ({
       bottom,
-      column: { alignSelf: "stretch", marginHorizontal: margin },
+      column: {
+        alignSelf: "center",
+        width: "100%",
+        maxWidth: readingWidth === null ? "100%" : readingWidth + insets.left + insets.right,
+      },
       gap: space[8],
       height: bottomBarHeight,
       left,
@@ -68,6 +72,6 @@ export function useBottomBar(): BottomBar {
       right,
       width: Math.max(0, columnWidth - 2 * gutter),
     }),
-    [bottom, columnWidth, left, margin, right],
+    [bottom, columnWidth, insets.left, insets.right, left, margin, readingWidth, right],
   );
 }

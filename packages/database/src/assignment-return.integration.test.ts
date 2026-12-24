@@ -17,6 +17,7 @@ import {
 import type { PendingAgentEventV2 } from "@opensteer/protocol";
 
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { startPersonalQueuedRunFixture } from "./personal-run-fixture.test-support.js";
 import { sql } from "kysely";
 import { expect, vi } from "vitest";
 import {
@@ -74,13 +75,14 @@ async function deliveryFixture(storeFixture: StoreFixture, suffix: string, steer
       parentRunId: f.run.id,
       parentThreadId: f.thread.id,
     },
+    key = title,
   ) => {
     const task = await store.delegateThread({
       accessMode: f.thread.accessMode,
       createdBy: f.userId,
       environmentId: f.environmentId,
       harnessInstanceId: f.harnessInstance.id,
-      idempotencyKey: `${suffix}-${title}`,
+      idempotencyKey: `${suffix}-${key}`,
       modelSelection: testModelSelection,
       origin,
       task: [
@@ -91,12 +93,12 @@ async function deliveryFixture(storeFixture: StoreFixture, suffix: string, steer
       ],
       title,
     });
-    await store.claimCommand(task.command.id, `${suffix}-${title}-dispatcher`);
+    await store.claimCommand(task.command.id, `${suffix}-${key}-dispatcher`);
     const binding = await store.acquireExecutionBinding({
       bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
       continuationIdentity: testContinuationIdentity,
       harnessInstanceId: f.harnessInstance.id,
-      leaseTokenHash: `${suffix}-${title}-lease`,
+      leaseTokenHash: `${suffix}-${key}-lease`,
       runnerBootId: f.runnerBootId,
       runnerId: f.runnerId,
       runId: task.run.id,
@@ -1181,6 +1183,95 @@ describeStore("Assignment result delivery", (it) => {
     expect(JSON.stringify(after[1]!.content)).toContain("Late result");
     expect((await s.returns())[0]!.content).toEqual(sealedContent);
   });
+  it("runs any number of delegations in one chain, and returns every result in messages that fit", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "many-workers", false);
+    const workers = 70;
+    const assignmentIds: AssignmentId[] = [];
+    for (let index = 0; index < workers; index++) {
+      // Long names: together they are more than one message holds, even with every result shortened.
+      const task = await s.delegate(`${"調".repeat(230)} ${index}`, undefined, `worker-${index}`);
+      await task.settle(`Result ${index} ${"x".repeat(1_000)}`);
+      await s.store.drainAssignmentReturn(task.assignment.id);
+      assignmentIds.push(task.assignment.id);
+    }
+    // The first Run, then one for each worker, all of the chain the first began.
+    const { rows } = await sql<{ runs: number; delegations: number }>`
+      select count(*)::int as runs, count(delegations.id)::int as delegations
+      from runs left join delegations on delegations.child_run_id = runs.id
+      where runs.causal_chain_id = ${s.f.run.causalChainId}`.execute(s.database);
+    expect(rows).toEqual([{ runs: workers + 1, delegations: workers }]);
+
+    const messages = (await s.returns()).map(({ content }) => JSON.stringify(content));
+    expect(messages.length).toBeGreaterThan(1);
+    for (const message of messages)
+      expect(Buffer.byteLength(message)).toBeLessThanOrEqual(64 * 1_024);
+    for (const id of assignmentIds)
+      expect(messages.filter((message) => message.includes(`Delegation: ${id}`))).toHaveLength(1);
+  }, 180_000);
+  it("returns a result all the way up from six levels down", async ({ storeFixture }) => {
+    const s = await deliveryFixture(storeFixture, "deep-return", false);
+    const tasks = [await s.delegate("Level 1")];
+    for (let level = 2; level <= 6; level++) {
+      const parent = tasks.at(-1)!;
+      tasks.push(
+        await s.delegate(`Level ${level}`, {
+          kind: "run",
+          parentRunId: parent.run.id,
+          parentThreadId: parent.thread.id,
+        }),
+      );
+    }
+    let answer = "Found at level 6";
+    await tasks[5]!.settle(answer);
+    await s.store.drainAssignmentReturn(tasks[5]!.assignment.id);
+    for (let level = 5; level >= 1; level--) {
+      const task = tasks[level - 1]!;
+      // Its first Run ends with the result waiting, so the result starts the next one.
+      await task.emit({ ordinal: 1, type: "run.completed", data: { status: "completed" } });
+      const next = await s.database
+        .selectFrom("runs")
+        .innerJoin("messages", "messages.id", "runs.seedInputId")
+        .select(["runs.id", "runs.assignmentId", "messages.content"])
+        .where("runs.threadId", "=", task.thread.id)
+        .where("runs.status", "=", "queued")
+        .executeTakeFirstOrThrow();
+      expect(next.assignmentId).toBe(task.assignment.id);
+      expect(JSON.stringify(next.content)).toContain(answer);
+      const { bindingGeneration } = await startPersonalQueuedRunFixture(
+        s.store,
+        next.id,
+        s.f.runnerBootId,
+      );
+      const event = {
+        environmentId: s.f.environmentId,
+        bindingGeneration,
+        runId: next.id,
+        threadId: task.thread.id,
+      };
+      const commit = (detail: Pick<PendingAgentEventV2, "ordinal" | "type" | "data">) =>
+        s.store.commitRunnerEvent({
+          environmentId: s.f.environmentId,
+          runnerBootId: s.f.runnerBootId,
+          runnerId: s.f.runnerId,
+          event: pendingEvent({ ...event, ...detail } as Parameters<typeof pendingEvent>[0]),
+        });
+      answer = `Level ${level} heard: ${answer}`;
+      await commit({
+        ordinal: 1,
+        type: "assistant.message",
+        data: { content: [{ type: "text", text: answer }], messageId: createId("message") },
+      });
+      await commit({ ordinal: 2, type: "run.completed", data: { status: "completed" } });
+      await s.store.drainAssignmentReturn(task.assignment.id);
+    }
+    const returned = await s.returns();
+    expect(returned).toHaveLength(1);
+    expect(JSON.stringify(returned[0]!.content)).toContain(
+      "Level 1 heard: Level 2 heard: Level 3 heard: Level 4 heard: Level 5 heard: Found at level 6",
+    );
+  }, 60_000);
   it("keeps every result when sibling returns race, and reading removes only its member", async ({
     storeFixture,
   }) => {

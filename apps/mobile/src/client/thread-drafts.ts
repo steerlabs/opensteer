@@ -47,7 +47,7 @@ import { z } from "zod";
 const maxDraftCharacters = 16_000;
 const maxDraftAttachments = 10;
 /** The places one draft carries: every tab, app and phone a person would name in one message. */
-const maxDraftPlaces = 16;
+export const maxDraftPlaces = 16;
 // A hard file cap covers escaped text, keys and metadata, and is the only bound
 // on how many drafts a phone keeps. Drafts and messages share it: a write past
 // it is refused and the composer says so, rather than dropping an older draft.
@@ -429,6 +429,8 @@ export function createThreadDraftStore(options: {
     scope: FirstMessageAttachmentDraftScope,
     localUris: readonly (string | null)[],
   ) => void | Promise<void>;
+  /** Where a private copy saved under this address is now: an app update can move the app's files. */
+  readonly currentCopy?: (saved: string) => string;
 }): ThreadDraftStore {
   let drafts = new Map<string, ThreadDraft>();
   let pending = new Map<string, TaskStartRecord>();
@@ -919,6 +921,22 @@ export function createThreadDraftStore(options: {
           if (!steering.success) return;
           ({ drafts, pending } = withoutSteeringDecisions(steering.data));
         }
+        const { currentCopy } = options;
+        if (currentCopy !== undefined) {
+          const moved = (uri: string | null) => (uri === null ? null : currentCopy(uri));
+          for (const [entryKey, { attachments, ...draft }] of drafts)
+            if (attachments !== undefined)
+              drafts.set(entryKey, {
+                ...draft,
+                attachments: attachments.map((item) => ({
+                  ...item,
+                  localUri: moved(item.localUri),
+                })),
+              });
+          for (const [entryKey, { localUris, ...message }] of pending)
+            if (localUris !== undefined)
+              pending.set(entryKey, { ...message, localUris: localUris.map(moved) });
+        }
         const hydrated = new Set([...drafts.keys(), ...pending.keys()]);
         const obsolete = new Map<
           string,
@@ -1062,7 +1080,9 @@ export function createThreadDraftStore(options: {
               mediaType: part.mediaType,
               name: part.name,
               sizeBytes: part.sizeBytes ?? 0,
-              status: "ready" as const,
+              // The Home may have refused it because it no longer has them: it keeps a file sent
+              // with nothing for a day. Each is checked again, and goes up again if it has gone.
+              status: entry.rejection ? ("staged" as const) : ("ready" as const),
             }))
             .filter((part) => !kept.some((item) => item.attachmentId === part.attachmentId)),
         ];

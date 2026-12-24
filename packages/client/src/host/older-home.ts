@@ -1,4 +1,9 @@
-import { provisionalThreadTitle, type ThreadViewSchema } from "@opensteer/core";
+import {
+  noBrowserSessionId,
+  provisionalThreadTitle,
+  type ContentPart,
+  type ThreadViewSchema,
+} from "@opensteer/core";
 import type { HostApiCommand, HostApiCommandOutput } from "@opensteer/protocol";
 import type { z } from "zod";
 import { HostClientRequestError } from "./client.js";
@@ -6,6 +11,30 @@ import { HostClientRequestError } from "./client.js";
 type ThreadView = z.infer<typeof ThreadViewSchema>;
 type Command<Type extends HostApiCommand["type"]> = Extract<HostApiCommand, { type: Type }>;
 type Output<Type extends HostApiCommand["type"]> = Extract<HostApiCommandOutput, { type: Type }>;
+
+/**
+ * A message for a Home from before `page-by-tab-v1`, which knows a page only by its session: one
+ * named by its tab alone is written out, after the rest, as the title and address it stands for.
+ * Goes once no Home this app still speaks to is without that capability.
+ */
+export function writePagesOut<Message extends { readonly content: readonly ContentPart[] }>(
+  message: Message,
+): Message {
+  const pages = message.content.flatMap((part) =>
+    part.type === "browser-page" && part.sessionId === noBrowserSessionId ? [part] : [],
+  );
+  if (pages.length === 0) return message;
+  return {
+    ...message,
+    content: [
+      ...message.content.filter((part) => !pages.some((page) => page === part)),
+      ...pages.map(({ title, url }) => ({
+        type: "text" as const,
+        text: [title, url].filter(Boolean).join("\n"),
+      })),
+    ],
+  };
+}
 
 /** The Home, as this module needs it: one command at a time, and a task as it stands there. */
 export interface OlderHome {

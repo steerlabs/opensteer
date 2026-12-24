@@ -1,5 +1,4 @@
 import type {
-  ShelfDensity,
   ShelfFilePiece,
   ShelfImagePiece,
   ShelfPlacePiece,
@@ -34,38 +33,26 @@ import { PlaceMark } from "./place-mark.js";
 import type { ShelfPlace } from "./use-composer-shelf.js";
 
 /**
- * The pieces of the composer's shelf. A place is a 32-point line beside other
- * places and a 56-point card beside files; a photo is a square tile, the
- * picture itself; a file is a card with a document marked with its kind.
- * Every piece's × is always there, its hit area a full touch target, and
- * VoiceOver offers the same actions on the piece itself.
+ * The pieces of the composer's shelf, one look for all: as tall as each other, with the same × in
+ * the same corner. A place or a file is a card — its mark, its title and one line under it — and
+ * a photo is the picture itself, square. Each × has a full touch target, and VoiceOver offers the
+ * same actions on the piece.
  *
- * Words grow with Dynamic Type up to `controlFontScaleLimit`, on one line each.
- * From `stackedFontScale` a card keeps only its title, so it does not have to
- * grow; below it a card grows to its two lines and a photo grows with it, so
- * the row stays one height.
+ * Words grow with Dynamic Type up to `controlFontScaleLimit`, on one line each. From
+ * `stackedFontScale` a card keeps only its title, so it does not have to grow; below it a card
+ * grows to its two lines and a photo grows with it, so the row stays one height.
  */
 
-/** The heights the row's pieces share at this text size. */
-export function useShelfMetrics(): {
-  readonly line: number;
-  readonly stacked: boolean;
-  readonly tile: number;
-} {
+/** The height the row's pieces share at this text size. */
+export function useShelfMetrics(): { readonly stacked: boolean; readonly tile: number } {
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(fontScale, controlFontScaleLimit);
   const stacked = fontScale >= stackedFontScale;
   const words = type.caption.lineHeight * scale * (stacked ? 1 : 2);
-  return {
-    line: Math.max(shelf.line, Math.ceil(type.caption.lineHeight * scale)),
-    stacked,
-    tile: Math.max(shelf.tile, Math.ceil(words + cardPadding * 2)),
-  };
+  return { stacked, tile: Math.max(shelf.tile, Math.ceil(words + cardPadding * 2)) };
 }
 
 const cardPadding = space[6];
-const removeSize = 28;
-const removeSlop = (touchTarget - removeSize) / 2;
 const badgeSlop = (touchTarget - shelf.badge) / 2;
 const amberText = mix(color.amber, color.text, 0.45);
 
@@ -75,92 +62,47 @@ function actionHandler(handlers: Readonly<Record<string, (() => void) | null>>) 
   return (event: AccessibilityActionEvent) => handlers[event.nativeEvent.actionName]?.();
 }
 
-/** The × on a line or card: a quiet glyph, with a full touch target around it. */
-function RemoveButton(props: { readonly label: string; readonly onPress: () => void }): ReactNode {
+/** The × in a piece's corner, on a ground that reads over any picture. */
+function RemoveBadge(props: { readonly label: string; readonly onPress: () => void }): ReactNode {
   return (
     <Pressable
       accessibilityLabel={props.label}
       accessibilityRole="button"
-      hitSlop={removeSlop}
+      hitSlop={badgeSlop}
       onPress={props.onPress}
-      style={({ pressed }) => [styles.remove, pressed && styles.removePressed]}
+      style={({ pressed }) => [styles.badge, pressed && styles.badgePressed]}
     >
-      <Symbol name="xmark" size={11} tint={color.muted} weight="semibold" />
+      <Symbol name="xmark" size={9} tint={color.text} weight="bold" />
     </Pressable>
   );
 }
 
 /** A place the message carries: its mark, its title as a person reads it, and where it is. */
 export const PlacePiece = memo(function PlacePiece(props: {
-  readonly density: ShelfDensity;
   readonly hostClient: HostClient | null;
   readonly onRemove: Remove;
   readonly piece: ShelfPlacePiece<ShelfPlace>;
 }): ReactNode {
-  const { density, piece } = props;
+  const { piece } = props;
   const metrics = useShelfMetrics();
-  const card = density === "tile";
-  const reading = piece.state === "reading";
+  const app = piece.source.icon.kind === "app";
   const remove = () => props.onRemove(piece.key);
-  const mark = reading ? (
-    <ActivityIndicator color={color.textSoft} size="small" />
-  ) : (
-    <PlaceMark
-      hostClient={props.hostClient}
-      icon={piece.source.icon}
-      size={card && piece.source.icon.kind === "app" ? shelf.well : card ? 20 : 16}
-    />
-  );
-  // A page's site is drawn as an address, never as plain words (`HostLine`); a state, or the
-  // computer an app or phone is on, is plain words.
-  const line = !card && piece.state === "ready";
-  const secondary =
-    piece.site !== null && piece.subtitleLead !== null ? (
-      <HostLine
-        before={line ? "" : piece.subtitleLead}
-        host={piece.site}
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        oneLine
-        role="caption"
-        style={line ? styles.lineSite : undefined}
-        tone="muted"
-      />
-    ) : line && piece.detail === null ? null : (
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        numberOfLines={1}
-        role="caption"
-        style={line ? styles.lineSite : undefined}
-        tone="muted"
-      >
-        {line ? piece.detail : piece.subtitle}
-      </AppText>
-    );
   return (
-    <View
-      accessibilityActions={[{ name: "remove", label: piece.removeLabel }]}
-      accessibilityLabel={piece.label}
-      accessibilityState={{ busy: reading }}
-      accessible
-      onAccessibilityAction={actionHandler({ remove })}
-      style={[
-        card
-          ? [styles.card, { minHeight: metrics.tile }]
-          : [styles.line, { minHeight: metrics.line }],
-        piece.auto && styles.quiet,
-        piece.state === "gone" && styles.gone,
-      ]}
-    >
-      {card ? (
-        <View
-          style={[styles.well, piece.source.icon.kind === "app" && !reading && styles.wellBare]}
-        >
-          {mark}
+    <View style={piece.state === "gone" && styles.gone}>
+      <View
+        accessibilityActions={[{ name: "remove", label: piece.removeLabel }]}
+        accessibilityLabel={piece.label}
+        accessible
+        onAccessibilityAction={actionHandler({ remove })}
+        style={[styles.card, { minHeight: metrics.tile }, piece.auto && styles.quiet]}
+      >
+        <View style={[styles.well, app && styles.wellBare]}>
+          <PlaceMark
+            hostClient={props.hostClient}
+            icon={piece.source.icon}
+            size={app ? shelf.well : 20}
+          />
         </View>
-      ) : (
-        <View style={styles.lineMark}>{mark}</View>
-      )}
-      {card ? (
         <View style={styles.words}>
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
@@ -170,30 +112,37 @@ export const PlacePiece = memo(function PlacePiece(props: {
           >
             {piece.title}
           </AppText>
-          {metrics.stacked ? null : secondary}
+          {metrics.stacked ? null : piece.site !== null && piece.subtitleLead !== null ? (
+            // A page's site is drawn as an address, never as plain words (`HostLine`); a state,
+            // or the computer an app or phone is on, is plain words.
+            <HostLine
+              before={piece.subtitleLead}
+              host={piece.site}
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              oneLine
+              role="caption"
+              tone="muted"
+            />
+          ) : (
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              numberOfLines={1}
+              role="caption"
+              tone="muted"
+            >
+              {piece.subtitle}
+            </AppText>
+          )}
         </View>
-      ) : (
-        <View style={styles.lineWords}>
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={1}
-            role="caption"
-            style={[styles.title, styles.lineTitle, piece.auto && styles.titleQuiet]}
-          >
-            {piece.title}
-          </AppText>
-          {secondary}
-        </View>
-      )}
-      <RemoveButton label={piece.removeLabel} onPress={remove} />
+      </View>
+      <RemoveBadge label={piece.removeLabel} onPress={remove} />
     </View>
   );
 });
 
 /**
  * A photo: the picture is the piece. A tap opens it larger, or tries a failed
- * upload again; its × badge sits in the corner, on a ground that reads over any
- * picture.
+ * upload again.
  */
 export const ImagePiece = memo(function ImagePiece(props: {
   readonly onPreview: (key: string) => void;
@@ -233,22 +182,15 @@ export const ImagePiece = memo(function ImagePiece(props: {
         <TransferVeil transfer={piece.transfer} />
       </Pressable>
       <View pointerEvents="none" style={[styles.rim, failed && styles.rimFailed]} />
-      {remove === null ? null : (
-        <Pressable
-          accessibilityLabel={piece.removeLabel}
-          accessibilityRole="button"
-          hitSlop={badgeSlop}
-          onPress={remove}
-          style={styles.badge}
-        >
-          <Symbol name="xmark" size={9} tint={color.text} weight="bold" />
-        </Pressable>
-      )}
+      {remove === null ? null : <RemoveBadge label={piece.removeLabel} onPress={remove} />}
     </View>
   );
 });
 
-/** A file: a document marked with its kind, its name, and where its upload stands. */
+/**
+ * A file: a document marked with its kind, its name, and where its upload stands. A tap tries a
+ * failed upload again.
+ */
 export const FilePiece = memo(function FilePiece(props: {
   readonly onRemove: Remove;
   readonly onRetry: (keys: readonly string[]) => void;
@@ -257,64 +199,55 @@ export const FilePiece = memo(function FilePiece(props: {
   const { piece } = props;
   const metrics = useShelfMetrics();
   const failed = piece.transfer === "failed";
-  const paused = piece.transfer === "paused";
   const sending = piece.transfer === "sending";
   const retry = failed && piece.retryable ? () => props.onRetry([piece.key]) : null;
   const remove = sending ? null : () => props.onRemove(piece.key);
   return (
-    <View
-      accessibilityActions={[
-        ...(retry ? [{ name: "retry", label: piece.retryLabel }] : []),
-        ...(remove ? [{ name: "remove", label: piece.removeLabel }] : []),
-      ]}
-      accessibilityLabel={piece.label}
-      accessibilityState={{ busy: busy(piece.transfer) }}
-      accessible
-      onAccessibilityAction={actionHandler({ remove, retry })}
-      style={[
-        styles.card,
-        { minHeight: metrics.tile },
-        failed && styles.cardFailed,
-        sending && styles.sending,
-      ]}
-    >
-      <View style={styles.well}>
-        <DocumentBadge kind={piece.badge} />
-        <TransferVeil transfer={piece.transfer} />
-      </View>
-      <View style={styles.words}>
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          role="caption"
-          style={styles.title}
-        >
-          {piece.name}
-        </AppText>
-        {metrics.stacked ? null : (
+    <View style={sending && styles.sending}>
+      <Pressable
+        accessibilityActions={[
+          ...(retry ? [{ name: "retry", label: piece.retryLabel }] : []),
+          ...(remove ? [{ name: "remove", label: piece.removeLabel }] : []),
+        ]}
+        accessibilityLabel={piece.label}
+        accessibilityState={{ busy: busy(piece.transfer) }}
+        onAccessibilityAction={actionHandler({ remove, retry })}
+        {...(retry === null
+          ? {}
+          : {
+              accessibilityHint: "Tries the upload again",
+              accessibilityRole: "button" as const,
+              onPress: retry,
+            })}
+        style={[styles.card, { minHeight: metrics.tile }, failed && styles.cardFailed]}
+      >
+        <View style={styles.well}>
+          <DocumentBadge kind={piece.badge} />
+          <TransferVeil transfer={piece.transfer} />
+        </View>
+        <View style={styles.words}>
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
             numberOfLines={1}
             role="caption"
-            style={paused ? styles.paused : undefined}
-            tone={failed ? "danger" : "muted"}
+            style={styles.title}
           >
-            {piece.detail}
+            {piece.name}
           </AppText>
-        )}
-      </View>
-      {retry === null ? null : (
-        <Pressable
-          accessibilityLabel={piece.retryLabel}
-          accessibilityRole="button"
-          hitSlop={removeSlop}
-          onPress={retry}
-          style={styles.remove}
-        >
-          <Symbol name="arrow.clockwise" size={13} tint={color.ember} weight="semibold" />
-        </Pressable>
-      )}
-      {remove === null ? null : <RemoveButton label={piece.removeLabel} onPress={remove} />}
+          {metrics.stacked ? null : (
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              numberOfLines={1}
+              role="caption"
+              style={piece.transfer === "paused" ? styles.paused : undefined}
+              tone={failed ? "danger" : "muted"}
+            >
+              {piece.detail}
+            </AppText>
+          )}
+        </View>
+      </Pressable>
+      {remove === null ? null : <RemoveBadge label={piece.removeLabel} onPress={remove} />}
     </View>
   );
 });
@@ -377,11 +310,12 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     height: shelf.badge,
     justifyContent: "center",
+    end: shelf.badgeInset,
     position: "absolute",
-    right: space[4],
-    top: space[4],
+    top: shelf.badgeInset,
     width: shelf.badge,
   },
+  badgePressed: { opacity: 0.6 },
   card: {
     ...material.plate,
     alignItems: "center",
@@ -390,8 +324,9 @@ const styles = StyleSheet.create({
     gap: space[10],
     maxWidth: shelf.cardMaxWidth,
     minWidth: shelf.cardMinWidth,
-    paddingLeft: (shelf.tile - shelf.well) / 2 - 1,
-    paddingRight: space[2],
+    // The words end where the × begins.
+    paddingEnd: shelf.badgeInset + shelf.badge + space[4] - 1,
+    paddingStart: (shelf.tile - shelf.well) / 2 - 1,
     paddingVertical: cardPadding - 1,
   },
   cardFailed: {
@@ -436,26 +371,6 @@ const styles = StyleSheet.create({
     borderRadius: shelf.radius,
     overflow: "hidden",
   },
-  line: {
-    ...material.plate,
-    alignItems: "center",
-    borderRadius: shelf.radius,
-    flexDirection: "row",
-    gap: space[6],
-    maxWidth: 280,
-    paddingLeft: space[10] - 1,
-    paddingRight: space[2] - 1,
-  },
-  lineMark: { alignItems: "center", height: 16, justifyContent: "center", width: 16 },
-  lineSite: { flexShrink: 100 },
-  lineTitle: { flexShrink: 1 },
-  lineWords: {
-    alignItems: "center",
-    flexDirection: "row",
-    flexShrink: 1,
-    gap: space[6],
-    minWidth: 0,
-  },
   pause: {
     alignItems: "center",
     backgroundColor: "rgba(0, 0, 0, 0.5)",
@@ -474,14 +389,6 @@ const styles = StyleSheet.create({
     borderColor: "transparent",
     boxShadow: [],
   },
-  remove: {
-    alignItems: "center",
-    borderRadius: removeSize / 2,
-    height: removeSize,
-    justifyContent: "center",
-    width: removeSize,
-  },
-  removePressed: { backgroundColor: "rgba(255, 255, 255, 0.08)" },
   rim: {
     ...fill,
     borderColor: "rgba(255, 255, 255, 0.12)",

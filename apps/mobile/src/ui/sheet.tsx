@@ -11,7 +11,6 @@ import {
 import {
   type HostInstance,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -24,6 +23,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { color, controlFontScaleLimit, space, touchTarget } from "../theme.js";
 import { createOverlayPortalLayer, OverlayPortalProvider } from "./overlay-portal.js";
 import { AppText } from "./primitives.js";
+import { Modal } from "./modal.js";
 
 interface SheetLocation {
   readonly id: string;

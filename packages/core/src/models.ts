@@ -578,6 +578,7 @@ export const BrowserPageContentPartSchema = z.object({
   auto: z.boolean().optional(),
   /** The exact document the page showed when it was included. */
   documentId: z.string().min(1).max(255).optional(),
+  /** The session the page was seen in, or `noBrowserSessionId`: the tab alone names the page. */
   sessionId: BrowserSessionIdSchema,
   tabId: BrowserSurfaceIdSchema,
   title: z.string().max(256),
@@ -954,9 +955,11 @@ export function moveQueueItem<Item>(
   return rest;
 }
 
-export const causalChainMaxAutonomousRuns = 64;
-export const causalChainMaxDelegations = 32;
-export const agentDelegationMaxDepth = 4;
+/**
+ * How many Threads may be above a task. Not a policy on delegation: the recursive queries that walk
+ * a task's parent links stop here, and would give wrong answers about a task nested deeper.
+ */
+export const taskLineageMaxDepth = 64;
 export const threadInputMaxPendingEntries = 100;
 export const threadInputMaxPendingSerializedBytes = 4 * 1_024 * 1_024;
 export const threadReportMaxPendingEntries = 1_000;
