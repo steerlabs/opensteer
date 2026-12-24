@@ -155,8 +155,9 @@ export function offeredMoveCopies(
 
 const progressEveryMs = 1_000;
 /**
- * How long each of the target's computers has to ask for its first part. One is only made once the
- * copies are offered; nobody waits for it, so there is plenty.
+ * How long each of a Cloud Computer's machines has to ask for its first part. One is only made once
+ * the copies are offered; nobody waits for it, so there is plenty. A Mac has all the time there is:
+ * it may sleep, or its person has yet to sign in there.
  */
 const firstPartsAskedMs = 15 * 60_000;
 /**
@@ -689,16 +690,18 @@ export class MainComputerChange {
 
   /**
    * Waits until the target's computers have all but a little of the files, however long that takes.
-   * False when one of them never asks: this target takes everything in the archive.
+   * False when a Cloud Computer's never asks: this target takes everything in the archive.
    */
   async #untilCopied(change: StoredChange, signal: AbortSignal): Promise<boolean> {
     const copies = this.#ports.copies!;
     const since = this.#now();
+    const late = () =>
+      change.target.kind === "cloud-computer" && this.#now() - since > firstPartsAskedMs;
     let reported = change.fraction;
     for (;;) {
       signal.throwIfAborted();
       if (copies.caughtUp) return true;
-      if (!copies.asked && this.#now() - since > firstPartsAskedMs) return false;
+      if (!copies.asked && late()) return false;
       const fraction = Math.min(copies.fraction ?? reported, 0.99);
       if (Math.abs(fraction - reported) >= 0.01) {
         reported = fraction;

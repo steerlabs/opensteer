@@ -33,11 +33,12 @@ export interface ShelvedHome {
  */
 export class PersonalHomeShelf {
   readonly #dataDirectory: string;
-  readonly #agentHome: string;
+  /** Where this Mac's own Opensteer has its Agent home. */
+  readonly agentHome: string;
 
   constructor(options: { readonly dataDirectory: string; readonly agentHome: string }) {
     this.#dataDirectory = path.resolve(options.dataDirectory);
-    this.#agentHome = path.resolve(options.agentHome);
+    this.agentHome = path.resolve(options.agentHome);
   }
 
   get manifestPath(): string {
@@ -122,18 +123,18 @@ export class PersonalHomeShelf {
       await rm(this.manifestPath, { force: true });
       await syncDirectory(this.#dataDirectory);
       // Each try's Agent home is kept under its own name: an earlier try's is never in the way.
-      if (!(await emptyOrAbsent(this.#agentHome)))
+      if (!(await emptyOrAbsent(this.agentHome)))
         await moveAside(
-          this.#agentHome,
-          await unused(`${this.#agentHome}.unfinished-${hostInstanceId}`),
+          this.agentHome,
+          await unused(`${this.agentHome}.unfinished-${hostInstanceId}`),
         );
       return;
     }
     if (current) await moveAside(this.manifestPath, `${this.manifestPath}${label}`);
     const root = this.#root(deploymentId);
     await moveAside(root, `${root}${label}`);
-    if (!(await emptyOrAbsent(this.#agentHome)))
-      await moveAside(this.#agentHome, `${this.#agentHome}${label}`);
+    if (!(await emptyOrAbsent(this.agentHome)))
+      await moveAside(this.agentHome, `${this.agentHome}${label}`);
   }
 
   /**
@@ -159,8 +160,8 @@ export class PersonalHomeShelf {
       const root = this.#root(adopted.deploymentId);
       await moveAside(root, `${root}${parked}`);
       // Each try's Agent home is kept under its own name: an earlier try's is never in the way.
-      if (!(await emptyOrAbsent(this.#agentHome)))
-        await moveAside(this.#agentHome, await unused(`${this.#agentHome}${parked}`));
+      if (!(await emptyOrAbsent(this.agentHome)))
+        await moveAside(this.agentHome, await unused(`${this.agentHome}${parked}`));
       await putBack(parking, `${this.manifestPath}${parked}`);
     }
     const deployments = path.join(this.#dataDirectory, "deployments");
@@ -170,7 +171,7 @@ export class PersonalHomeShelf {
           path.join(deployments, name),
           path.join(deployments, name.slice(0, -label.length)),
         );
-    await putBack(`${this.#agentHome}${label}`, this.#agentHome);
+    await putBack(`${this.agentHome}${label}`, this.agentHome);
     await putBack(`${this.manifestPath}${label}`, this.manifestPath);
   }
 

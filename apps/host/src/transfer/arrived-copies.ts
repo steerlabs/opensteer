@@ -1,14 +1,12 @@
 import { constants as fsConstants } from "node:fs";
 import { copyFile, mkdir, open, readdir, rm } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
 import {
-  CopyEndedError,
-  CopyNoRoomError,
-  TreeCopyReceiver,
   archiveCopyRoots,
+  arrive,
+  arriveAgentHome,
   arrivedCopy,
-  receiveCopy,
   type ArchiveDirectoryMode,
   type ArchiveTreeRoot,
 } from "@opensteer/deployment-archive";
@@ -23,6 +21,7 @@ import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
 function arrival(folder: string, archiveId: string) {
   const own = join(resolve(folder), archiveId);
   return {
+    folder: own,
     directories: Object.fromEntries(
       archiveCopyRoots.host.map((root) => [root, join(own, root.replace("/", "-"))]),
     ) as Partial<Record<ArchiveTreeRoot, string>>,
@@ -30,7 +29,7 @@ function arrival(folder: string, archiveId: string) {
   };
 }
 
-/** Brings the Home's own files here until all of the sealed source's are; its exit status. */
+/** Brings the Home's own files here until all of the sealed source's are; its answer is `arrive`'s. */
 export async function receiveHostCopy(
   folder: string,
   offer: TransferCopyOffer,
@@ -38,32 +37,47 @@ export async function receiveHostCopy(
 ): Promise<number> {
   const copy = offer.copies.find(({ name }) => name === "host");
   if (!copy) throw new Error("This offer has none of the Home's own files");
+  await mkdir(folder, { recursive: true, mode: 0o700 });
   // What an earlier move that ended brought is of no use to this one.
   for (const name of await readdir(folder))
     if (name !== offer.archiveId) await rm(join(folder, name), { recursive: true, force: true });
-  const { directories, stateDirectory } = arrival(folder, offer.archiveId);
-  await mkdir(dirname(stateDirectory), { recursive: true, mode: 0o700 });
-  try {
-    await receiveCopy({
-      url: copy.url,
-      downloadToken: copy.downloadToken,
-      receiver: await TreeCopyReceiver.open({
-        archiveId: offer.archiveId,
-        deploymentId: offer.deploymentId,
-        name: "host",
-        dataKey: Buffer.from(copy.dataKey, "base64"),
-        directories,
-        stateDirectory,
-      }),
-      ...(signal ? { signal } : {}),
-    });
-    return 0;
-  } catch (error) {
-    if (error instanceof CopyNoRoomError) return 6;
-    if (!(error instanceof CopyEndedError)) throw error;
-    await rm(dirname(stateDirectory), { recursive: true, force: true });
-    return 5;
-  }
+  return arrive({ ...offer, ...copy }, arrival(folder, offer.archiveId), signal);
+}
+
+/**
+ * Brings both of a move's copies to a computer that has Agent home itself: the Home's own files as
+ * above, and Agent home beside the one here, for the Runner to put in place. Its answer is the first
+ * that is not 0. Where one ends or fails the other stops too, and goes on when this is run again.
+ */
+export async function receiveCopies(
+  folder: string,
+  agentHome: string,
+  offer: TransferCopyOffer,
+  signal?: AbortSignal,
+): Promise<number> {
+  const copy = offer.copies.find(({ name }) => name === "agent-home");
+  if (!copy) throw new Error("This offer has no Agent home");
+  const ended = new AbortController();
+  const either = AbortSignal.any([ended.signal, ...(signal ? [signal] : [])]);
+  /** How the first of them ended that did not bring everything. */
+  let first: { readonly status: number } | { readonly error: unknown } | undefined;
+  const end = (how: NonNullable<typeof first>) => {
+    first ??= how;
+    ended.abort(new Error("The other copy ended"));
+  };
+  await Promise.all(
+    [
+      receiveHostCopy(folder, offer, either),
+      arriveAgentHome(agentHome, { ...offer, ...copy }, either),
+    ].map((copying) =>
+      copying.then(
+        (status) => void (status !== 0 && end({ status })),
+        (error: unknown) => end({ error }),
+      ),
+    ),
+  );
+  if (first && "error" in first) throw first.error;
+  return first?.status ?? 0;
 }
 
 export interface ArrivedHostCopy {
@@ -97,7 +111,11 @@ export async function arrivedHostCopy(
   };
 }
 
-/** Plain files and folders only, as the Home's own trees hold; every file is on disk afterwards. */
+/**
+ * Plain files and folders only, as the Home's own trees hold; every file is on disk afterwards. A
+ * clone shares the bytes of a file that was on disk when it arrived, so its folder is all that has to
+ * be written: a Mac takes several milliseconds for each file it is made to write out.
+ */
 async function copyInto(from: string, to: string): Promise<void> {
   for (const entry of await readdir(from, { withFileTypes: true })) {
     const [source, target] = [join(from, entry.name), join(to, entry.name)];
@@ -105,7 +123,8 @@ async function copyInto(from: string, to: string): Promise<void> {
       await mkdir(target, { mode: 0o700 });
       await copyInto(source, target);
     } else if (entry.isFile()) {
-      await copyFile(source, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+      if (await cloned(source, target)) continue;
+      await copyFile(source, target, fsConstants.COPYFILE_EXCL);
       const handle = await open(target, fsConstants.O_RDONLY | noFollowFlag());
       try {
         await handle.sync();
@@ -115,4 +134,16 @@ async function copyInto(from: string, to: string): Promise<void> {
     } else throw new Error(`${source} is neither a file nor a folder`);
   }
   await syncDirectory(to);
+}
+
+/** Whether this file system made `target` a clone of `source`; there is no `target` otherwise. */
+async function cloned(source: string, target: string): Promise<boolean> {
+  try {
+    await copyFile(source, target, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE_FORCE);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+    await rm(target, { force: true });
+    return false;
+  }
 }

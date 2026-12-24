@@ -257,7 +257,7 @@ describe("Change main computer", () => {
         },
       }),
     ).toEqual([
-      "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
+      "Your files go first, while you work. Then agents pause and running tasks stop until Opensteer has moved. Keep both computers on until it’s done.",
       "Moving along: 12 tasks and 1 automation. Each task goes on with its messages so far.",
       "Staying on Studio Mac: 2 tasks, for the files in /Users/sam/code and /Users/sam/site there.",
       "Studio Mac becomes one of your devices and keeps its own saved passwords and cards.",

@@ -76,6 +76,7 @@ import { homeMigrations } from "../runtime/home-migrations.js";
 import {
   agentHomeHandoverDirectory,
   agentHomeHandoverPending,
+  arrivedAgentHome,
   recordAgentHomeArrival,
 } from "./agent-home-handover.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
@@ -252,6 +253,16 @@ export async function exportDeployment(
     // Agent home on its own machine is read there. Until that machine has it after a move, the
     // copy the move left here is the only one.
     const remoteAgentHome = config.managedHome?.personalLinux === true;
+    // Brought here by a move, and not in its place yet: whatever is there is not Agent home.
+    if (
+      (await arrivedAgentHome(dataDirectory)) !== null &&
+      (await agentHomeHandoverPending(database))
+    )
+      throw new OpensteerError({
+        code: "folder_unavailable",
+        message: "Agent home has just moved here and is still being put in place. Try again soon.",
+        retryable: true,
+      });
     if (remoteAgentHome && options.agentHome !== undefined)
       throw new OpensteerError({
         code: "folder_unavailable",
@@ -527,17 +538,10 @@ export async function adoptDeployment(
             code: "conflict",
             message: "This computer is set up for a different Opensteer than this archive",
           });
-        if (manifest.copied) {
-          if (!config.managedHome?.personalLinux)
-            throw new OpensteerError({
-              code: "conflict",
-              message:
-                "This archive's files went to a Cloud Computer, so it can only be adopted there",
-            });
-          arrived = await arrivedHostCopy(options.arrived, manifest.archiveId);
-        }
+        if (manifest.copied) arrived = await arrivedHostCopy(options.arrived, manifest.archiveId);
         const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
-        // Agent home of a move whose copies came first went to its own computer: nothing of it here.
+        // Agent home of a move whose copies came first is with the main computer's Runner, which puts
+        // it in place once the Home runs (`AgentHomeHandover`): nothing of it here.
         const trees = Object.fromEntries(
           archiveTreeRoots.map((root) => [
             root,

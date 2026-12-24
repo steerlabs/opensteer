@@ -31,6 +31,13 @@ export {
   type PostgresConnection,
 } from "./postgres-tools.js";
 export {
+  agentHomeArrival,
+  arrive,
+  arriveAgentHome,
+  clearArrivals,
+  type OfferedCopy,
+} from "./arriving.js";
+export {
   arrivedCopy,
   CopyLostError,
   ServedCopy,

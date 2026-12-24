@@ -57,6 +57,8 @@ import {
 } from "@opensteer/shared/processSecrets";
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
+import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
+import { clearArrivals } from "@opensteer/deployment-archive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomBytes, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
 import { readDeviceSigningIdentity, runnerModules } from "./local-runner-service.js";
@@ -118,6 +120,7 @@ import type {
 } from "./personal-local-runtime.js";
 import {
   BoundedPersonalLog,
+  PersonalProcessTimeoutError,
   processSensitiveValues,
   type PersonalChildProcess,
   type PersonalProcessPort,
@@ -850,6 +853,57 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   }
 
   /**
+   * Brings over what travels ahead of a move onto this Mac, with `deployment-transfer receive`: the
+   * Home's own files into `arrivedPath`, and Agent home beside its place, where the main Runner takes
+   * it from after `adopt`. Touches no Home on this Mac. It runs for as long as one command may and
+   * goes on where it stopped the next time.
+   */
+  async receiveArriving(
+    offer: TransferCopyOffer,
+    arrivedPath: string,
+    signal: AbortSignal,
+  ): Promise<"done" | "again" | "ended" | "full"> {
+    if (!this.#shelf) throw new Error("Moving Opensteer to this Mac isn't available.");
+    const release = await this.#release();
+    try {
+      const result = await this.#processes.run(
+        {
+          arguments: [
+            path.join(release.directory, "services", "deployment-transfer.mjs"),
+            "receive",
+            "--into",
+            arrivedPath,
+            "--agent-home",
+            this.#shelf.agentHome,
+          ],
+          component: "host",
+          cwd: release.directory,
+          environment: {},
+          executable: release.entrypoints.node,
+          stdin: JSON.stringify(offer),
+        },
+        { signal, timeoutMs: oneCommandMs },
+      );
+      if (result.code === 0) return "done";
+      if (result.code === copiesEndedExitCode) return "ended";
+      if (result.code === diskFullExitCode) return "full";
+      throw new Error(
+        `Opensteer's files couldn't be brought to this Mac: ${safeErrorDetail(
+          result.stderr || `exit ${result.code ?? result.signal}`,
+        )}`,
+      );
+    } catch (error) {
+      if (error instanceof PersonalProcessTimeoutError) return "again";
+      throw error;
+    }
+  }
+
+  /** Removes what travelled ahead of a move that is over and lies beside Agent home. */
+  async forgetArriving(): Promise<void> {
+    if (this.#shelf) await clearArrivals(this.#shelf.agentHome);
+  }
+
+  /**
    * Makes this Mac's own Opensteer from an archive the account handed over, with
    * `deployment-transfer adopt`, and leaves its Host unstarted: `start` starts it, and that Host
    * completes the move at the account by itself. Whatever Home this Mac kept is set aside first,
@@ -928,7 +982,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
                 input,
                 keyOut,
               ),
-              { signal: abort.signal, timeoutMs: adoptTimeoutMs },
+              { signal: abort.signal, timeoutMs: oneCommandMs },
             );
             if (result.code === adoptNeedsUpdateExitCode)
               throw new PersonalAdoptionNeedsUpdateError(safeErrorDetail(result.stderr));
@@ -4313,6 +4367,8 @@ export interface PersonalAdoption {
   readonly hostInstanceId: string;
   readonly transferId: string;
   readonly archivePath: string;
+  /** Where the Home's own files that travelled ahead are, if any did. */
+  readonly arrivedPath: string;
   readonly dataKeyPath: string;
   readonly completionTokenPath: string;
   /** The epoch the claim moves from; the adopted Home takes the next one. */
@@ -4345,8 +4401,12 @@ export class PersonalAdoptionArchiveRefusedError extends Error {
 const adoptNeedsUpdateExitCode = 3;
 /** ...and 4 when the archive didn't authenticate. */
 const adoptArchiveRefusedExitCode = 4;
+/** `deployment-transfer receive`: the old main computer offers the copies no longer. */
+const copiesEndedExitCode = 5;
+/** ...and the disk is full. */
+const diskFullExitCode = 6;
 /** The longest one adoption may take: the process port's own ceiling for a one-shot. */
-const adoptTimeoutMs = 10 * 60_000;
+const oneCommandMs = 10 * 60_000;
 
 /**
  * The Host's own configuration, running `deployment-transfer adopt` (bundled beside the Host as
@@ -4367,6 +4427,8 @@ function adoptSpec(
       "adopt",
       "--input",
       input.archivePath,
+      "--arrived",
+      input.arrivedPath,
       "--data-key-file",
       input.dataKeyPath,
       "--transfer-id",

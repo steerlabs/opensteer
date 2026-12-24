@@ -280,7 +280,31 @@ describe("a move whose files travel first", () => {
     expect(recorded(state).step).toBe("waiting");
   });
 
-  it("carries everything in the archive through an Account from before copies, and to a Mac", async () => {
+  it("waits for a Mac whose person has yet to sign in there: nobody is kept from working", async () => {
+    let [looks, caughtUp] = [0, false];
+    const copies = {
+      ...fakeCopies(),
+      asked: false,
+      get caughtUp() {
+        looks += 1;
+        return caughtUp;
+      },
+    };
+    const { change, state, steps, advance } = await harness({ copies });
+    await change.start(mac);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    expect(offeredMoveCopies(state.row, "trf_1")).toMatchObject({ seal: null });
+    advance(24 * 60 * 60_000);
+    const before = looks;
+    await vi.waitFor(() => expect(looks).toBeGreaterThan(before + 2));
+    expect(recorded(state).step).toBe("copying");
+    expect(steps).toEqual(["unseal:trf_1"]);
+    [caughtUp, copies.done] = [true, "always"];
+    await change.idle();
+    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write what is left"]);
+  });
+
+  it("carries everything in the archive through an Account or to a Mac from before copies", async () => {
     const copies = fakeCopies();
     const old = new FakeMainComputerAccount();
     old.takesCopies = false;
@@ -289,7 +313,7 @@ describe("a move whose files travel first", () => {
     await change.idle();
     expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write"]);
 
-    const toMac = await harness({ copies });
+    const toMac = await harness({ copies: { ...copies, reach: async () => false } });
     await toMac.change.start(mac);
     await toMac.change.idle();
     expect(toMac.steps).toEqual(["seal:trf_1", "write"]);

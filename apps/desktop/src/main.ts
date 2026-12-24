@@ -25,6 +25,8 @@ import {
   TransferClaimSchema,
   accountDeploymentAbandonPath,
   accountTransferClaimPath,
+  accountTransferCopyPath,
+  AccountTransferCopyResponseSchema,
   accountTransferPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type {
@@ -2014,6 +2016,10 @@ async function runDesktop(
             method: "GET",
           }),
         ),
+      copy: async (transferId, body) =>
+        AccountTransferCopyResponseSchema.parse(
+          await accountPost(accountTransferCopyPath(transferId), body),
+        ).copy,
       claim: async (transferId, body) =>
         TransferClaimSchema.parse(await accountPost(accountTransferClaimPath(transferId), body)),
       cancel: async (transferId) => {
@@ -2031,6 +2037,8 @@ async function runDesktop(
       fetch: serviceNetwork.fetch.bind(serviceNetwork),
     }),
     home: {
+      receive: (offer, arrivedPath, signal) => personal.receiveArriving(offer, arrivedPath, signal),
+      forgetArrived: () => personal.forgetArriving(),
       adopt: async (input) => {
         const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
         const environmentId = input.promoteRunnerId

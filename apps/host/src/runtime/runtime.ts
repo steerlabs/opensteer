@@ -401,6 +401,7 @@ import {
 import { exportDeployment } from "../transfer/deployment-transfer.js";
 import {
   AgentHomeHandover,
+  arrivedAgentHome,
   prepareAgentHomeCopy,
   pullAgentHomeTree,
 } from "../transfer/agent-home-handover.js";
@@ -816,11 +817,14 @@ export async function createHostRuntime(
           readonly signal: AbortSignal;
         }
       | undefined;
-    // Agent home on the Home's own personal Linux computer: a moved-in Agent home waits here
-    // until that computer takes it over, and is bound to it only then.
-    const agentHomeHandover = config.managedHome?.personalLinux
-      ? new AgentHomeHandover({ database, dataDirectory })
-      : undefined;
+    /** Agent home is on the Home's own personal Linux computer, never here. */
+    const agentHomeApart = config.managedHome?.personalLinux === true;
+    // A moved-in Agent home waits, here or already beside its place, until the main computer takes it
+    // over, and is bound to it only then.
+    const agentHomeHandover =
+      agentHomeApart || (await arrivedAgentHome(dataDirectory)) !== null
+        ? new AgentHomeHandover({ database, dataDirectory })
+        : undefined;
     // A copy left after Agent home was bound to that computer is stale: it goes, and is never read.
     await agentHomeHandover?.discard().catch(() => undefined);
     const initializePersonal = async () => {
@@ -5650,7 +5654,7 @@ export async function createHostRuntime(
           );
         },
       );
-    const agentHomeTree = agentHomeHandover
+    const agentHomeTree = agentHomeApart
       ? async (agentHome: { readonly computerId: RunnerId }, signal: AbortSignal) => {
           const registry = requiredService(runnerRegistry, "Runner registry");
           await agentHomeAwake(agentHome.computerId, signal);
@@ -5676,7 +5680,7 @@ export async function createHostRuntime(
         ?.capabilities.includes(agentHomeCopyCapability) === true;
     const moveCopies = new MoveCopies({
       open: async (offer, name) =>
-        name === "agent-home" && agentHomeHandover
+        name === "agent-home" && agentHomeApart
           ? agentHomeCopy({
               archiveId: offer.archiveId,
               deploymentId: deployment.id,
@@ -5702,7 +5706,7 @@ export async function createHostRuntime(
       // A computer from before copies, or one that is not connected: all goes in the archive.
       reach: async (target, signal) => {
         if (target.kind === "device" && !copying(target.deviceId)) return false;
-        if (!agentHomeHandover) return true;
+        if (!agentHomeApart) return true;
         const { computerId } = await homeWithAgents();
         await agentHomeAwake(computerId, signal).catch(() => undefined);
         return copying(computerId);

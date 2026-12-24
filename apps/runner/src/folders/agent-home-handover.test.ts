@@ -19,6 +19,7 @@ import { Readable } from "node:stream";
 import {
   TreeCopyReceiver,
   TreeCopySender,
+  agentHomeArrival,
   packTree,
   unpackTree,
 } from "@opensteer/deployment-archive";
@@ -27,7 +28,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AgentHomeHandoverError,
   AgentHomePacker,
-  agentHomeArrival,
   applyAgentHomeHandover,
   type AgentHomePackRequest,
 } from "./agent-home-handover.js";
