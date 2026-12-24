@@ -314,6 +314,13 @@
   --request-tuck: var(--composer-radius);
 }
 
+/* Under a form that stands in the message box's place, where its Stop would be. */
+.input-surface__stop {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--space-8);
+}
+
 .input-surface > .request-stack--docked {
   margin-bottom: calc(var(--composer-radius) * -1);
   padding: 0;
