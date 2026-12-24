@@ -9,6 +9,7 @@ import {
   opensteerMobileClient,
 } from "@opensteer/core";
 import { beforeAll, describe, expect, it } from "vitest";
+import { loadCloudComputerConfig } from "./cloud-computers/config.js";
 import {
   assertNativeOAuthConfig,
   loadControlPlaneConfig,
@@ -167,6 +168,25 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     expect(watched?.sales).toBe("open");
     expect(watched?.notReadyAfterMinutes).toBe(45);
     expect(watched?.heartbeatUrl?.href).toBe("https://hc.example.com/ping/billing");
+    // With nothing for sale no Stripe setting is needed, and nobody can know the webhook's secret.
+    const stripeless = () =>
+      loadCloudComputerConfig({
+        ...Object.fromEntries(Object.entries(files).filter(([name]) => !name.includes("_STRIPE_"))),
+        OPENSTEER_CLOUD_COMPUTER_SALES: "closed",
+      });
+    expect(stripeless()).toMatchObject({ sales: "closed", stripePriceId: "unset" });
+    expect(stripeless()?.stripeWebhookSecret).toMatch(/^whsec_[0-9a-f]{64}$/u);
+    expect(stripeless()?.stripeWebhookSecret).not.toBe(stripeless()?.stripeWebhookSecret);
+    expect(stripeless()?.payments).toBe(false);
+    // All of them or none: with a key the others must be there, for sale or not.
+    for (const sales of ["invited", "open", "closed"])
+      expect(() =>
+        loadCloudComputerConfig({
+          ...files,
+          OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: undefined,
+          OPENSTEER_CLOUD_COMPUTER_SALES: sales,
+        }),
+      ).toThrow(/OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID/u);
     expect(config.cloudComputers?.appsDomain).toBeUndefined();
     expect(config.cloudComputers?.appsDomainTrial).toBe(false);
     // M1: non-public-suffix apps domain is refused without OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL=1.
