@@ -542,7 +542,7 @@ describe("the personal stack from source", () => {
     const pluginId = published.pluginId;
     expect(await rpc("plugins.get", { pluginId })).toMatchObject({
       plugin: { name: "Greeting" },
-      server: { kind: "start", state: "running" },
+      server: { kind: "start", installations: [{ state: "running" }] },
     });
     expect((await rpc("tabs.state", {})).tabs).toEqual([]);
 

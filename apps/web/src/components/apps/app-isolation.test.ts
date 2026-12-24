@@ -33,7 +33,8 @@ it("runs a server-style app with relative JSON POST, assets, incremental SSE and
       import {AppCard} from './src/components/apps/app-card.tsx';
       import {TranscriptHostClientContext} from './src/components/attachments/message-attachments.tsx';
       const snapshot = {connection:'connected',session:'authenticated',pluginViewVersions:{},tabs:{rows:new Map()}};
-      const client = {subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewPluginPage:async()=>({title:'Chart',url:location.origin+'${appPrefix}'})};
+      const connection = {subscribe:()=>()=>{},getSnapshot:()=>({readyRevision:0})};
+      const client = {connection,subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewPluginPage:async()=>({title:'Chart',url:location.origin+'${appPrefix}'})};
       localStorage.setItem('session','secret');window.appHeights=[];window.appReady=false;
       addEventListener('message',e=>{if(e.data.type==='isolation-result')window.appResult=e.data.result;if(e.data.type==='opensteer-app:size')window.appHeights.push(e.data.height);if(e.data.type==='opensteer-app:ready')window.appReady=true});
       document.addEventListener('load',e=>{if(e.target.tagName==='IFRAME')window.appReadyAtLoad=window.appReady},true);
@@ -237,7 +238,8 @@ it("opens a person's clicks out of an app as workspace tabs at once, never asks,
       import {TranscriptHostClientContext} from './src/components/attachments/message-attachments.tsx';
       import {PopUpProvider} from './src/components/pop-up.tsx';
       const snapshot = {connection:'connected',session:'authenticated',pluginViewVersions:{},tabs:{rows:new Map()}};
-      const client = {subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewPluginPage:async()=>({title:'Leads',url:location.origin+'${appPrefix}'})};
+      const connection = {subscribe:()=>()=>{},getSnapshot:()=>({readyRevision:0})};
+      const client = {connection,subscribe:()=>()=>{},getSnapshot:()=>snapshot,viewPluginPage:async()=>({title:'Leads',url:location.origin+'${appPrefix}'})};
       window.opened=[];
       const card=React.createElement(TranscriptHostClientContext,{value:client},React.createElement(AppCard,{entry:{kind:'plugin',pluginId:'app_test',title:'Leads'}}));
       createRoot(document.getElementById('root')).render(React.createElement(MemoryRouter,null,React.createElement(PopUpProvider,null,
