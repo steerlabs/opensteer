@@ -347,14 +347,16 @@ try {
       const badges = await page.evaluate(
         () => document.querySelectorAll('.side-results [role="option"] .pbadge').length,
       );
+      // A task can be found by the same word, and has no profile.
+      const tabs = found.groups.find(({ heading }) => heading === "Tabs")?.options ?? [];
       expectThat(
         { found, badges },
-        found.options.length >= 1 &&
-          badges === found.options.length &&
-          found.options.every((option) => option.text.includes("Work")),
+        tabs.length >= 1 &&
+          badges === tabs.length &&
+          tabs.every((option) => option.text.endsWith(", Work")),
         "a tab found by its profile did not say which",
       );
-      return { options: found.options.length, badges };
+      return { options: tabs.length, badges };
     },
   );
 

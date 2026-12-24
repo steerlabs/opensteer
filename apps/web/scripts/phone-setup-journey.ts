@@ -9,8 +9,8 @@
  *  2. A phone that signs in does not move Add a phone on to say it is added, the passing notice
  *     says it a second time, or its offer of screen control does not lead to the cable setup.
  *  3. The cable chooser lists a phone that already has screen control, or Back loses the way.
- *  4. Setting up an iPhone's screen does not end on a finish that says what agents can do, or
- *     its access choice does not change what it says.
+ *  4. Setting up an iPhone's screen does not end on a finish that says what agents may do with it,
+ *     or the choice made there is not the one the phone's page shows.
  *  5. A phone's page has no Screen control section, offers Set up where it is set up (or not
  *     where it isn't), or its exits do not ask first.
  *  6. A phone that joins while nothing is open is not announced, or its notice can't open it.
@@ -23,7 +23,7 @@ import type { MockHostClient } from "@opensteer/client/mock";
 import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import { expectThat, finishJourney, journeyChecks, openMockWeb } from "./mock-web-journey.js";
 
 const artifactDirectory = path.resolve(
@@ -162,7 +162,7 @@ try {
         },
       );
 
-      await check(`${label}: an iPhone's screen setup ends saying what agents can do`, async () => {
+      await check(`${label}: an iPhone's screen setup ends with what agents may do`, async () => {
         // The Mac plays the setup; the person picks the iPhone and keeps it to the cable.
         await dialog.locator(".iphone-setup__choices > button").first().click({ timeout: 15_000 });
         await button("Only when plugged in").click({ timeout: 30_000 });
@@ -170,29 +170,34 @@ try {
         await add.waitFor();
         await shot("iphone-name");
         await add.click();
-        const finish = page.getByText(/^Agents can use .+’s screen$/u);
+        const finish = page.getByText(/^.+’s screen is set up$/u);
         await finish.waitFor({ timeout: 15_000 });
         const title = await finish.innerText();
         await shot("iphone-finish");
-        await dialog.getByRole("radio", { name: /^View only/u }).check();
-        await page.getByText(/^Agents can see .+’s screen$/u).waitFor();
+        // Setting it up lets agents use it. The person can go back to being asked right here.
+        await chosen(dialog, "Allow");
+        const changed = dialog.getByText("Changed from Ask first");
+        await changed.waitFor();
+        await screenChoice(dialog).selectOption({ label: "Ask first" });
+        await changed.waitFor({ state: "detached" });
         const footer = await dialog.locator(".dialog__footer").innerText();
         expectThat(
           { footer, title },
           /Open phone’s page/u.test(footer) && /Done/u.test(footer) && /Open screen/u.test(footer),
           "the finish lacks its page, Done or Open screen",
         );
-        await shot("iphone-view-only");
+        await shot("iphone-asks-first");
         await button("Done").click();
         await dialog.waitFor({ state: "detached" });
+        await openDevice(page, title.replace(/’s screen is set up$/u, ""));
+        await chosen(page, "Ask first");
         return { footer, title };
       });
 
       await check(`${label}: every phone's page has its Screen control section`, async () => {
         const pixel = await openDevice(page, "Pixel 7");
-        await screenSection(page)
-          .getByRole("radio", { checked: true, name: "View and control" })
-          .waitFor();
+        await screenSection(page).waitFor();
+        await chosen(page, "Allow");
         await shot("pixel-page");
         await button("Remove phone").scrollIntoViewIfNeeded();
         await shot("pixel-screen");
@@ -212,9 +217,7 @@ try {
         await shot("galaxy-page");
 
         await openDevice(page, "Lab Pixel");
-        await screenSection(page)
-          .getByRole("radio", { checked: true, name: "View only" })
-          .waitFor();
+        await screenSection(page).waitFor();
         const labExits = await exits(page);
         await shot("lab-pixel-page");
 
@@ -232,8 +235,7 @@ try {
         await shot("iphone-turn-off");
         await dialog.getByRole("button", { exact: true, name: "Turn off screen control" }).click();
         await dialog.waitFor({ state: "detached" });
-        // Turned off, not merely disconnected: its approval went with it.
-        await screenSection(page).getByText("Off", { exact: true }).waitFor();
+        await screenSection(page).getByText("Not connected", { exact: true }).waitFor();
         const iphoneExitsAfter = await exits(page);
         await shot("iphone-screen-off");
         const observed = {
@@ -340,6 +342,15 @@ function screenSection(page: Page) {
   return page.locator("section.device-uses", {
     has: page.getByRole("heading", { name: "Screen control" }),
   });
+}
+
+/** What agents may do with the phone's screen: the choice, and that it says `label` now. */
+function screenChoice(within: Locator | Page) {
+  return within.getByRole("combobox", { exact: true, name: "Screen" });
+}
+async function chosen(within: Locator | Page, label: string): Promise<void> {
+  const shown = screenChoice(within).locator("option:checked", { hasText: label });
+  await shown.waitFor({ state: "attached" });
 }
 
 /** The ways off a phone's page, in order. */
