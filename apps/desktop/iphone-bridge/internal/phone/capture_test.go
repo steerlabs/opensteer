@@ -3,6 +3,8 @@ package phone
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -406,5 +408,43 @@ func TestObservationAfterViewerInput(t *testing.T) {
 	got, err := s.observe(t.Context(), &wire.ObserveParams{ScreenRef: p.ScreenRef, IncludeScreenshot: &include}, okay)
 	if err != nil || got.(*Observation).Screenshot == nil || b.captures != 0 || cold.starts != 0 || len(b.channel.sent) != 2 {
 		t.Fatalf("unexpected post-input capture: %v", err)
+	}
+}
+
+// An agent may read a screen without its picture and act on it, so a point means the same place
+// either way, at every size a phone draws and whichever way it is held.
+func TestObservationGeometryIsTheSameWithoutItsScreenshot(t *testing.T) {
+	for _, size := range []struct{ width, height int }{{1178, 2556}, {2556, 1178}, {750, 1334}, {333, 719}, {100, 200}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			s, _, p, media := captureFixture(t)
+			media.wait = func(context.Context, time.Time) (*MediaFrame, bool) {
+				frame := captureFixtureFrame()
+				frame.Width, frame.Height = size.width, size.height
+				frame.RGBA = make([]byte, size.width*size.height*4)
+				return frame, true
+			}
+			observe := func(include bool) *Observation {
+				t.Helper()
+				got, err := s.observe(t.Context(), &wire.ObserveParams{ScreenRef: p.ScreenRef, IncludeScreenshot: &include}, okay)
+				if err != nil {
+					t.Fatal(err)
+				}
+				o := got.(*Observation)
+				if (o.Screenshot != nil) != include {
+					t.Fatalf("screenshot present = %v, want %v", o.Screenshot != nil, include)
+				}
+				return o
+			}
+			with, without := observe(true), observe(false)
+			if !reflect.DeepEqual(with.Geometry, without.Geometry) {
+				t.Fatalf("geometry differs: %+v with a screenshot, %+v without", with.Geometry, without.Geometry)
+			}
+			if with.Geometry.CaptureWidth == 0 || with.Geometry.Width == 0 {
+				t.Fatalf("empty geometry: %+v", with.Geometry)
+			}
+			if !reflect.DeepEqual(with.Foreground, without.Foreground) || !reflect.DeepEqual(with.State, without.State) {
+				t.Fatal("the screen's state depends on whether its picture was asked for")
+			}
+		})
 	}
 }
