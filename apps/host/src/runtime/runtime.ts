@@ -5346,6 +5346,14 @@ export async function createHostRuntime(
         longRequestHold(caller.claims.runId),
     };
     const transcriptFileServices = createTranscriptFileServices({
+      wake: async (runnerId, signal) =>
+        computerWakes.wakes(runnerId) &&
+        (await computerWakes.wake({
+          runnerId,
+          ownerId: (await personalSettings(database)).ownerId,
+          here: () => runners.isRunnerConnected(runnerId),
+          signal,
+        })) === null,
       authSecret: config.authSecret,
       dataDirectory,
       deploymentId: deployment.id,
