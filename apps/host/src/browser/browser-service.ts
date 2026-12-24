@@ -155,6 +155,7 @@ import {
   threadAccessModeAtMost,
   RunnerIdSchema,
   RunIdSchema,
+  TabIdSchema,
   type AuthSessionId,
   type BrowserAccessSuggestion,
   type BrowserProfileId,
@@ -7535,10 +7536,20 @@ export class BrowserService {
       record.profileId === null
         ? null
         : await this.#repository.getStoredBrowserProfile(record.profileId, input.ownerId);
-    const broker = this.#brokers.get(record.id);
+    const hosted = this.hosted?.ofSession(record.id);
+    const hostedLive = () =>
+      Boolean(hosted && !ended && !this.#closed && record.state === "ready" && !hosted.missing);
+    const broker = hosted ? undefined : this.#brokers.get(record.id);
     let tabId =
       input.tabId ?? (input.surfaceId ? BrowserSurfaceIdSchema.parse(input.surfaceId) : undefined);
-    if (tabId && (ended || !broker?.pageOf(tabId))) {
+    const hostedPage = (id: BrowserSurfaceId) => {
+      const parsed = hostedLive() ? TabIdSchema.safeParse(id) : null;
+      return parsed?.success
+        ? hosted!.catalog.binding(parsed.data).catch(() => null)
+        : Promise.resolve(null);
+    };
+    let hostedTab = hosted && tabId ? await hostedPage(tabId) : null;
+    if (tabId && (hosted ? !hostedTab : ended || !broker?.pageOf(tabId))) {
       if (input.tabId && input.agentBindingId === undefined) return null;
       throw new OpensteerError({
         code: "not_found",
@@ -7563,12 +7574,14 @@ export class BrowserService {
       const latest = currentWorkspace?.pageBinding
         ? { id: currentWorkspace.pageBinding.sessionId }
         : null;
+      if (hosted) hostedTab = await hostedPage(input.tabId);
+      const pageAlive = hosted ? hostedTab !== null : Boolean(broker?.pageOf(input.tabId));
       if (
         !latest ||
         latest.id !== record.id ||
         (workspaceRow && currentWorkspace?.generation !== workspaceRow.generation) ||
         ended ||
-        !broker?.pageOf(input.tabId)
+        !pageAlive
       ) {
         if (input.agentBindingId === undefined) return null;
         throw new OpensteerError({
@@ -7578,16 +7591,21 @@ export class BrowserService {
       }
     }
     const target = this.#resolveTarget(placementOf(record));
+    const isHostedLive = hostedLive();
     return {
       ...(tabId ? { tabId } : {}),
       ...(workspaceRow
         ? {
             tabGeneration: workspaceRow.generation,
-            tabUrl: (tabId && broker?.pageOf(tabId)?.site) || null,
+            tabUrl: hosted
+              ? hostedTab?.url
+                ? browserPageSite(hostedTab.url).slice(0, 2048) || null
+                : null
+              : (tabId && broker?.pageOf(tabId)?.site) || null,
           }
         : {}),
       ...(input.agentBindingId ? { agentBindingId: input.agentBindingId } : {}),
-      live: !ended && record.state === "ready" && broker?.live === true,
+      live: hosted ? isHostedLive : !ended && record.state === "ready" && broker?.live === true,
       profileId: record.profileId,
       profileName: profile?.name ?? null,
       sessionId: record.id,
@@ -7595,7 +7613,7 @@ export class BrowserService {
       cardFill: broker?.cardFill ?? false,
       signIn: broker?.signIn ?? false,
       computer: broker?.computer ?? null,
-      stateImport: broker?.stateImport ?? false,
+      stateImport: hosted ? isHostedLive : (broker?.stateImport ?? false),
       ...(target?.localProfileStorage ? { engine: target.localProfileStorage.engine } : {}),
     };
   }
@@ -7987,8 +8005,33 @@ export class BrowserService {
     site: string,
     cookies: readonly BrowserCookie[],
   ): Promise<ApplySiteCookiesResult> {
+    if (this.#closed) return "session-closed";
+    const hosted = this.hosted?.ofSession(sessionId);
+    if (hosted) {
+      if (hosted.missing) return "session-closed";
+      const stillOpen = () =>
+        !this.#closed && !hosted.missing && this.hosted?.ofSession(sessionId) === hosted;
+      return this.#serializeKey(`hosted-state-import:${sessionId}`, async () => {
+        if (!stillOpen()) return "session-closed";
+        const cdp = new HostedCdp({
+          grant: () => hosted.agent(),
+          authorize: async () => {
+            if (!stillOpen()) throw new BrowserConnectionLost("Cloud browser closed.");
+          },
+          onEvent: () => {},
+          targets: async () => {},
+        });
+        try {
+          return await cdp.applySiteCookies(site, cookies, browserSignInOutcomeUnknownWords);
+        } catch (error) {
+          if (error instanceof OperationOutcomeUnknown) throw error;
+          if (!stillOpen()) return "session-closed";
+          throw error;
+        }
+      });
+    }
     const broker = this.#brokers.get(sessionId);
-    if (!broker || this.#closed) return "session-closed";
+    if (!broker) return "session-closed";
     if (!broker.stateImport) return "runtime-outdated";
     try {
       await broker.requestStateImport(site, cookies);
