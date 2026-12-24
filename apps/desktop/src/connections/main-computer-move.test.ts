@@ -40,7 +40,7 @@ function world() {
     transfer: null as null | {
       transferId: string;
       kind: "change";
-      state: "ready" | "cancelled" | "completed";
+      state: "preparing" | "ready" | "cancelled" | "completed";
       target: { kind: "device"; deviceId: string; name: string } | null;
       completedHostInstanceId?: string;
     },
@@ -104,11 +104,11 @@ function world() {
     mainComputer: { kind: "mac", name: "Studio Mac", lastSeenAt: "2026-12-01T10:00:00.000Z" },
     leaseExpired: state.leaseEndsAt === null,
     transfer:
-      state.transfer && state.transfer.state === "ready"
+      state.transfer?.state === "ready" || state.transfer?.state === "preparing"
         ? {
             transferId: state.transfer.transferId,
             kind: state.transfer.kind,
-            state: "ready",
+            state: state.transfer.state,
             target: state.transfer.target,
           }
         : null,
@@ -307,7 +307,8 @@ function world() {
       target: { kind: "device", deviceId: "run_this_mac", name: "This Mac" },
     };
   };
-  return { move, state, settle, relaunch, changeHere, listed };
+  const scheduled = () => timers.length;
+  return { move, state, settle, relaunch, changeHere, listed, scheduled };
 }
 
 /** A gate: the call it holds waits until `open`. */
@@ -363,6 +364,66 @@ describe("a Change aimed at this Mac", () => {
     expect(state.archives.size).toBe(0);
     expect(move.view()).toBeNull();
     expect(move.notice()).toBeNull();
+  });
+
+  it("notices by itself a Change asked for at this Mac, while the other computer still packs", async () => {
+    const { move, state, settle, changeHere } = world();
+    // The person presses Move here and stays at the window: nobody else reads the list.
+    move.expectChange();
+    await settle(2);
+    expect(state.steps).toEqual([]);
+    changeHere();
+    state.transfer!.state = "preparing";
+    await settle(3);
+    expect(state.steps).toEqual([]);
+    state.transfer!.state = "ready";
+    await settle();
+    expect(state.steps).toContain("claim");
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
+  it("ends its looking when a Change never comes, is cancelled, or the Account stays away", async () => {
+    const { move, state, settle, changeHere, scheduled } = world();
+    move.expectChange();
+    await settle(40);
+    expect(scheduled()).toBe(0);
+    changeHere();
+    await settle();
+    expect(state.steps).toEqual([]);
+
+    state.transfer!.state = "preparing";
+    move.expectChange();
+    await settle(3);
+    expect(scheduled()).toBe(1);
+    state.transfer!.state = "cancelled";
+    await settle(1);
+    expect(scheduled()).toBe(0);
+
+    state.unreachable = true;
+    move.expectChange();
+    await settle(5);
+    expect(scheduled()).toBe(1);
+    await settle(40);
+    expect(scheduled()).toBe(0);
+  });
+
+  it("never goes on looking for another account", async () => {
+    const { move, state, settle, changeHere, scheduled } = world();
+    move.expectChange();
+    const release = await move.suspend();
+    expect(scheduled()).toBe(0);
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    release();
+    await settle();
+    expect(scheduled()).toBe(0);
+    // Signed in as somebody else without a sign-out seen here: the armed look ends by itself.
+    state.account = { issuer: "https://account.example", subject: "acct_tim" };
+    move.expectChange();
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    changeHere();
+    await settle();
+    expect(scheduled()).toBe(0);
+    expect(state.steps).toEqual([]);
   });
 
   it("writes the data key and the completion token only as owner-only files", async () => {

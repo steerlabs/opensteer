@@ -322,6 +322,15 @@ export interface MainComputerMoveOptions {
 
 const firstRetryMilliseconds = 5_000;
 const maxRetryMilliseconds = 5 * 60_000;
+/** How many looks in a row for a Change here may find nothing, or fail, before that ends. */
+const maxLooks = 12;
+
+/** A Change here is looked for: whose, how many more looks may find nothing, whether it was seen. */
+interface ChangeLooks {
+  readonly account: MoveAccount;
+  readonly left: number;
+  readonly seen: boolean;
+}
 
 /**
  * Runs one move onto this Mac at a time. `observe` hands it each fresh read of the account's list
@@ -357,6 +366,8 @@ export class MainComputerMove {
   #again = false;
   #retry = 0;
   #cancelTimer: (() => void) | null = null;
+  #cancelLook: (() => void) | null = null;
+  #looks: ChangeLooks | null = null;
   #abort = new AbortController();
   #disposed = false;
 
@@ -448,6 +459,43 @@ export class MainComputerMove {
   }
 
   /**
+   * This app asked Opensteer to move to a computer, perhaps this one. The person stays at this
+   * window, so nothing else would read the account's list: look for the Change here.
+   */
+  expectChange(): void {
+    const account = this.#ports.account.identity();
+    if (account) this.#lookSoon({ account, left: maxLooks, seen: false });
+  }
+
+  /** One look after a moment; `null`, or none left, ends it. */
+  #lookSoon(looks: ChangeLooks | null): void {
+    this.#cancelLook?.();
+    this.#cancelLook = null;
+    this.#looks = looks && looks.left > 0 && !this.#disposed ? looks : null;
+    if (this.#looks)
+      this.#cancelLook = this.#setTimer(() => void this.#look(), this.#pollMilliseconds);
+  }
+
+  async #look(): Promise<void> {
+    this.#cancelLook = null;
+    const looks = this.#looks;
+    const current = () =>
+      looks !== null &&
+      looks === this.#looks &&
+      sameAccount(this.#ports.account.identity(), looks.account);
+    if (!looks || !current()) return this.#lookSoon(null);
+    try {
+      const listed = await this.#ports.account.read();
+      if (current()) this.observe(listed);
+    } catch (error) {
+      if (current())
+        this.#lookSoon(
+          classifyAccountFailure(error) === "sign-in" ? null : { ...looks, left: looks.left - 1 },
+        );
+    }
+  }
+
+  /**
    * Sign out (or anything else that changes whose this Mac is) begins: until the returned
    * release is called no pass runs, a pass already running acts on nothing more, and this
    * resolves once a step it had begun on this Mac's Home has returned. Release starts a pass.
@@ -455,6 +503,7 @@ export class MainComputerMove {
   async suspend(): Promise<() => void> {
     this.#holds += 1;
     this.#generation += 1;
+    this.#lookSoon(null);
     let released = false;
     const release = () => {
       if (released) return;
@@ -552,6 +601,7 @@ export class MainComputerMove {
     this.#abort.abort(new Error("Opensteer is quitting."));
     this.#cancelTimer?.();
     this.#cancelTimer = null;
+    this.#lookSoon(null);
     this.#listeners.clear();
   }
 
@@ -717,16 +767,20 @@ export class MainComputerMove {
     const account = this.#listed?.account ?? null;
     const listed = this.#listedOurs();
     const transfer = listed?.transfer;
-    if (
-      !listed ||
-      !transfer ||
-      transfer.kind !== "change" ||
-      transfer.state !== "ready" ||
-      transfer.target?.kind !== "device"
-    )
+    const looks = this.#looks;
+    if (!listed || transfer?.kind !== "change" || transfer.target?.kind !== "device") {
+      // Not named yet, or over.
+      if (looks) this.#lookSoon(looks.seen ? null : { ...looks, left: looks.left - 1 });
       return;
+    }
     const runnerId = await this.#ports.device.runnerFor(listed.deploymentId);
-    if (!runnerId || runnerId !== transfer.target.deviceId || !account) return;
+    // The other computer is still packing: look until its copy is ready, or the Change is over.
+    const here = account !== null && runnerId !== null && runnerId === transfer.target.deviceId;
+    if (generation === this.#generation)
+      this.#lookSoon(
+        here && transfer.state === "preparing" ? { account, left: maxLooks, seen: true } : null,
+      );
+    if (!here || transfer.state !== "ready") return;
     await this.#begin(
       {
         deploymentId: listed.deploymentId,
