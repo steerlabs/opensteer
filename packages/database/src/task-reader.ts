@@ -1,6 +1,7 @@
 import { sql, type RawBuilder } from "kysely";
 import type { ThreadId } from "@opensteer/core";
 import { lineageHasPersonalContext } from "./resource-access.js";
+import { sidebarTaskSql } from "./sidebar-task.js";
 
 /**
  * Who reads a task. The person, and a connected agent, read what their own rules allow. Work
@@ -48,4 +49,20 @@ export function readerSees(
     lineages.map((lineage) => lineageHasPersonalContext(lineage)),
     sql` and `,
   )}))`;
+}
+
+/** Whose list of tasks it is: `listedOnly` for one that names what the person's own list shows. */
+export interface TaskListReader {
+  readonly reader: TaskReader;
+  readonly listedOnly?: boolean;
+}
+
+/**
+ * The tasks a reader's list names (`opensteer_task_list`). Whatever else names tasks to a reader
+ * asks this too, so nothing tells of a task its list leaves out.
+ */
+export function readerLists({ reader, listedOnly }: TaskListReader): RawBuilder<boolean> {
+  return sql<boolean>`(threads.removed_at is null
+    and ${listedOnly === true ? sidebarTaskSql() : sql`true`}
+    and ${readerSees(reader, sql.ref("threads.origin_connection_id"))})`;
 }

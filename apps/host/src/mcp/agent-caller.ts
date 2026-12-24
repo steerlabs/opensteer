@@ -11,6 +11,7 @@ import type {
   BridgeChatSource,
   OpensteerStore,
   TaskReader,
+  TaskListReader,
 } from "@opensteer/database";
 import type { RunToolScope, RunToolTokenService } from "../agents/run-tool-tokens.js";
 import type {
@@ -290,6 +291,15 @@ export function callerReader(caller: AgentCaller): TaskReader {
   return caller.kind === "connection"
     ? { kind: "connection" }
     : { kind: "work", threadId: callerThread(caller).id };
+}
+/** The tasks a caller's list names, for every view that names tasks: a plugin's are the listed ones. */
+export function callerTaskList(caller: AgentCaller): TaskListReader {
+  return {
+    reader: callerReader(caller),
+    ...(caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin"
+      ? { listedOnly: true }
+      : {}),
+  };
 }
 export function callerThread(caller: AgentCaller): Thread {
   if (caller.kind === "connection") throw unavailable();

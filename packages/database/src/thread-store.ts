@@ -158,7 +158,7 @@ import {
 import { connectionTaskReadScope, lineagePersonalContext } from "./resource-access.js";
 import { isSidebarTask, sidebarTaskSql } from "./sidebar-task.js";
 import { notAListedTask, requireTaskGroup } from "./task-groups.js";
-import { personTaskReader, readerSees, type TaskReader } from "./task-reader.js";
+import { personTaskReader, readerLists, readerSees, type TaskReader } from "./task-reader.js";
 import {
   projectThreadState,
   publishRunQueue,
@@ -996,13 +996,9 @@ export async function agentThreadPageForOwner(
           : null;
       let base = transaction
         .selectFrom("threads")
-        .where("threads.removedAt", "is", null)
+        .where(readerLists(input))
         .$if(input.folder !== undefined, (q) => q.where("threads.folder", "=", input.folder!))
         .$if(input.groupId !== undefined, (q) => q.where("threads.groupId", "=", input.groupId!))
-        .$if(input.listedOnly === true, (q) => q.where(sidebarTaskSql()))
-        .$if(input.reader.kind === "work", (query) =>
-          query.where(readerSees(input.reader, sql.ref("threads.origin_connection_id"))),
-        )
         .$if(since !== null, (query) =>
           query.innerJoin(
             changedTasksSubquery(
