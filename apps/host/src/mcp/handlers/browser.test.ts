@@ -2,6 +2,7 @@ import {
   hiddenTargetMessage,
   createId,
   OpensteerError,
+  raisedBeforeEffect,
   requestOperationCallsMaxLength,
   type AgentConnectionId,
   type AgentGrant,
@@ -21,6 +22,7 @@ import {
   type DirectOperation,
   type DirectOperationContext,
 } from "../../agent-work/agent-work-service.js";
+import { browserNotOpened } from "../../browser/browser-not-opened.js";
 import { BrowserCdpConnectionEnded } from "../../browser/browser-service.js";
 import type { BrowserBindingTabActor } from "../../tabs/ports.js";
 import type { ConnectionCaller } from "../agent-caller.js";
@@ -438,4 +440,17 @@ describe("BrowserScriptConfinement", () => {
       narrowed.open(actor(), { kind: "page", profileId: mine, url: "about:blank" }, "k"),
     ).rejects.toMatchObject({ code: "forbidden" });
   });
+});
+
+it.each([
+  [true, "No room for this cloud browser right now."],
+  [false, "This cloud browser did not open in time."],
+])("says that nothing was done only where that is proved (full: %s)", (full, sentence) => {
+  const message = (error: Error) => agentToolFailure(error, "write").message;
+  expect(message(raisedBeforeEffect(browserNotOpened(full)))).toBe(`${sentence} Nothing was done.`);
+  // An earlier step of the same script may have done something.
+  expect(message(browserNotOpened(full))).toBe(sentence);
+  // Every other refusal keeps its own words.
+  const other = new OpensteerError({ code: "runner_offline", message: "The device is offline." });
+  expect(message(raisedBeforeEffect(other))).toBe("The device is offline.");
 });
