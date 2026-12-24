@@ -5492,6 +5492,107 @@ describe("BrowserController", () => {
     return { agent, channel };
   }
 
+  it.each(["key cancel", "button cancel", "leave", "advert", "missing"])(
+    "keeps input ordered when a frame disappears during %s",
+    async (kind) => {
+      const controller = createController(
+        undefined,
+        {},
+        validClaims({ editingVersion: 2, clipboard: false }),
+      );
+      const cdp = page.cdpSession;
+      const reply = Promise.withResolvers<unknown>();
+      await controller.start();
+      try {
+        await flushMicrotasks();
+        const surfaceId = activeSurfaceId(),
+          producerId = randomUUID();
+        const key = {
+          type: "input.key" as const,
+          action: "down" as const,
+          surfaceId,
+          producerId,
+          key: "Enter",
+          code: "Enter",
+          modifiers: [],
+        };
+        const pointer = {
+          type: "input.pointer" as const,
+          surfaceId,
+          producerId,
+          x: 0.1,
+          y: 0.1,
+          viewportWidth: 1280,
+          viewportHeight: 720,
+        };
+        const press = { ...pointer, action: "down" as const, button: "left" as const };
+        const missing = kind === "advert" || kind === "missing";
+        if (kind === "key cancel") await controller.handle(key);
+        else if (kind === "leave")
+          await controller.handle({ ...pointer, action: "move", button: "none" });
+        else if (!missing) await controller.handle(press);
+        cdp.responses.set("DOM.getFrameOwner", () => {
+          if (missing) throw new Error("Frame gone");
+          return { backendNodeId: 1 };
+        });
+        cdp.responses.set("DOM.getBoxModel", {
+          model: { content: [0, 0, 400, 0, 400, 600, 0, 600] },
+        });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const sent: unknown[] = [];
+        cdp.responses.set("Input.dispatchMouseEvent", (p: Record<string, unknown> | undefined) => {
+          sent.push(p?.type);
+          return reply.promise;
+        });
+        cdp.responses.set("Input.dispatchKeyEvent", (p: Record<string, unknown> | undefined) => {
+          sent.push(p?.key);
+          return p?.key === "Enter" ? reply.promise : {};
+        });
+        const pending = controller.handle(
+          missing
+            ? press
+            : kind === "leave"
+              ? { ...pointer, action: "leave", button: "none" }
+              : { type: "input.cancel", surfaceId, producerId },
+        );
+        const next = controller.handle({
+          ...key,
+          producerId: missing ? producerId : randomUUID(),
+          key: "x",
+          code: "KeyX",
+        });
+        await flushMicrotasks();
+        expect(sent).toHaveLength(1);
+        cdp.emit("Page.frameDetached", { frameId: "child", reason: "remove" });
+        await flushMicrotasks();
+        if (missing) {
+          await vi.advanceTimersByTimeAsync(kind === "advert" ? 50 : 999);
+          expect([...sent]).toEqual(["mousePressed"]);
+          if (kind === "advert") reply.resolve({});
+          else await vi.advanceTimersByTimeAsync(1);
+          await flushMicrotasks();
+        }
+        expect([...sent]).toEqual([
+          kind === "key cancel"
+            ? "Enter"
+            : kind === "leave"
+              ? "mouseMoved"
+              : missing
+                ? "mousePressed"
+                : "mouseReleased",
+          "x",
+        ]);
+        await Promise.all([pending, next]);
+        expect(sink.messages.filter((m) => m.type === "browser.error")).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        reply.resolve({});
+        await controller.close();
+        await ledger.close();
+      }
+    },
+  );
+
   it.each(
     ["move", "wheel", "drag", "up", "down"].flatMap((action) =>
       ["viewer", "budgeted agent"].map((source) => ({ action, source })),

@@ -24,6 +24,9 @@ import { FrameCdpSessions } from "./frame-cdp.js";
 import type { CdpSession, NativeEditingTransport } from "./backend.js";
 import { installEditingObserver } from "./editing-dom.js";
 
+/** The frame vanished before it could be located, and its input still went unanswered. */
+export class InputGraceExpired extends InputDocumentLeft {}
+
 interface InputPoint {
   readonly x: number;
   readonly y: number;
@@ -1158,11 +1161,13 @@ export class PageEditingObserver {
   // next key to the old widget between clearing its contexts and swapping it out.
   #awaitingMainWorld = false;
   #keyTarget: KeyTarget | null = null;
-  #pendingInput: {
+  // A resize can release held input while a lane operation is still in flight.
+  readonly #pendingInputs = new Set<{
     point: InputPoint | undefined;
     target: KeyTarget | null;
-    left: () => void;
-  } | null = null;
+    left: (expired?: boolean) => void;
+    timers: Set<ReturnType<typeof setTimeout>>;
+  }>();
 
   async dispatchInput<T>(send: () => Promise<T>, point?: InputPoint): Promise<T> {
     if (this.#native) return send();
@@ -1170,13 +1175,16 @@ export class PageEditingObserver {
     const pending = {
       point,
       target: this.#keyTarget,
-      left: () => left.reject(new InputDocumentLeft()),
+      left: (expired = false) =>
+        left.reject(expired ? new InputGraceExpired() : new InputDocumentLeft()),
+      timers: new Set<ReturnType<typeof setTimeout>>(),
     };
-    this.#pendingInput = pending;
+    this.#pendingInputs.add(pending);
     try {
       return await Promise.race([send(), left.promise]);
     } finally {
-      if (this.#pendingInput === pending) this.#pendingInput = null;
+      this.#pendingInputs.delete(pending);
+      for (const timer of pending.timers) clearTimeout(timer);
     }
   }
 
@@ -1190,17 +1198,25 @@ export class PageEditingObserver {
       ((frame === undefined || frame === this.#rootFrame) &&
         (this === root || target.observer === this));
     if (left(root.#keyTarget)) root.#keyTarget = null;
-    const pending = root.#pendingInput;
-    if (!pending) return;
-    if (!pending.point) {
-      if (left(pending.target)) pending.left();
-      return;
+    for (const pending of root.#pendingInputs) {
+      if (!pending.point) {
+        if (left(pending.target)) pending.left();
+        continue;
+      }
+      // A missing frame owner might be an unrelated advert. Keep ordering while
+      // the real acknowledgement can still arrive, even if the box lookup stalls.
+      const timer = setTimeout(() => pending.left(true), 1000);
+      timer.unref();
+      pending.timers.add(timer);
+      void this.#containsPoint(frame ?? this.#rootFrame, pending.point).then(
+        (inside) => {
+          clearTimeout(timer);
+          pending.timers.delete(timer);
+          if (inside) pending.left();
+        },
+        () => undefined,
+      );
     }
-    // Hit testing belongs to Chromium. Only look up a box if a frame goes away
-    // during dispatch. A removed frame may already have lost its owner.
-    void this.#containsPoint(frame ?? this.#rootFrame, pending.point).then((inside) => {
-      if (inside && root.#pendingInput === pending) pending.left();
-    }, pending.left);
   }
 
   async #frameBox(frameId: string): Promise<number[]> {

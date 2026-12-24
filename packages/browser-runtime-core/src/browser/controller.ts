@@ -83,6 +83,7 @@ import {
 } from "./editing-commands.js";
 import { PageCursorHints } from "./cursor-hints.js";
 import {
+  InputGraceExpired,
   PageEditingObserver,
   type PersonFillBinding,
   type PersonFillObservation,
@@ -256,6 +257,12 @@ const screenshotParameters = z.object({
   quality: z.number().int().min(0).max(100).optional(),
   optimizeForSpeed: z.boolean().optional(),
 });
+
+// A release sent to a departed document is over. Finish clearing ownership
+// and release the remaining buttons and keys. Real dispatch errors still fence.
+function ignoreDepartedInput(error: unknown): void {
+  if (!(error instanceof InputDocumentLeft)) throw error;
+}
 
 /**
  * A press the person holds on one page. It is complete before the press is
@@ -726,7 +733,10 @@ export class BrowserController {
    */
   private readonly forwarded = new WeakSet<BrowserClientMessage>();
   private readonly canceledGenerations = new Map<string, number>();
-  private readonly hoverOwners = new Map<BrowserSurfaceId, { owner: string; cdp: CdpChannel }>();
+  private readonly hoverOwners = new Map<
+    BrowserSurfaceId,
+    { owner: string; cdp: CdpChannel; point: { x: number; y: number } }
+  >();
   private readonly cleanupReservations = new Set<string>();
   private readonly laneIdleTimers = new Map<BrowserSurfaceId, ReturnType<typeof setTimeout>>();
   private readonly laneGeometries = new Map<BrowserSurfaceId, number>();
@@ -2987,7 +2997,7 @@ export class BrowserController {
     try {
       this.recordPasskeyInput(message, message.surfaceId);
       const cdp = gesture?.cdp ?? binding.cdp;
-      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp });
+      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp, point });
       await this.sendPointer(message.surfaceId, cdp, gesture?.press ?? point, {
         button: effectiveButton,
         buttons: pressedButtonMask(held),
@@ -3096,13 +3106,19 @@ export class BrowserController {
       const binding = this.ledger.binding(surfaceId);
       if (keys && binding)
         for (const [code, key] of keys) {
-          await binding.cdp.send("Input.dispatchKeyEvent", {
-            ...keyEventParameters({ ...key, action: "up" }),
-            code,
-            key: key.key,
-            modifiers: 0,
-            ...(this.editing ? { location: key.location ?? 0, isKeypad: key.location === 3 } : {}),
-          });
+          const release = () =>
+            binding.cdp.send("Input.dispatchKeyEvent", {
+              ...keyEventParameters({ ...key, action: "up" }),
+              code,
+              key: key.key,
+              modifiers: 0,
+              ...(this.editing
+                ? { location: key.location ?? 0, isKeypad: key.location === 3 }
+                : {}),
+            });
+          await (this.observers.get(surfaceId)?.observer.dispatchInput(release) ?? release()).catch(
+            ignoreDepartedInput,
+          );
           keys.delete(code);
         }
       this.keys.delete(surfaceId);
@@ -3147,14 +3163,14 @@ export class BrowserController {
         const remaining = new Set(gesture.buttons);
         remaining.delete(button);
         // Keep ownership fenced until a live target actually acknowledges cleanup.
-        await gesture.cdp.send("Input.dispatchMouseEvent", {
+        await this.sendPointer(gesture.surfaceId, gesture.cdp, gesture.press, {
           button,
           buttons: pressedButtonMask(remaining),
           clickCount: 1,
           type: "mouseReleased",
           x: gesture.x,
           y: gesture.y,
-        });
+        }).catch(ignoreDepartedInput);
         gesture.buttons.delete(button);
       }
     }
@@ -3166,13 +3182,13 @@ export class BrowserController {
     const hover = this.hoverOwners.get(surfaceId);
     if (!hover || hover.owner !== owner || this.liveGesture(surfaceId)) return;
     if (this.ledger.binding(surfaceId))
-      await hover.cdp.send("Input.dispatchMouseEvent", {
+      await this.sendPointer(surfaceId, hover.cdp, hover.point, {
         type: "mouseMoved",
         button: "none",
         buttons: 0,
         x: -1,
         y: -1,
-      });
+      }).catch(ignoreDepartedInput);
     this.hoverOwners.delete(surfaceId);
   }
 
@@ -3194,7 +3210,7 @@ export class BrowserController {
       if (!parsed.success) return () => undefined;
       const { type, x, y, button } = parsed.data;
       const cdp = this.cdpRouter.inputChannel(this.claims.sessionId, command);
-      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), cdp });
+      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), cdp, point: { x, y } });
       let gesture = this.liveGesture(surfaceId);
       if (type === "mousePressed" && button && button !== "none") {
         gesture ??= {
@@ -3929,20 +3945,22 @@ export class BrowserController {
   // Only this request waits for it, never the input lane or the physical channel.
   private async answerDepartedInput(
     message: Extract<BrowserClientMessage, { type: "cdp.command" }>,
-    reply: Promise<unknown>,
+    reply: Promise<unknown> | null,
   ): Promise<void> {
     const requestId = message.requestId;
-    try {
-      const result = await withTimeout(reply, 1000, {
-        timeoutError: () => new Error("Input acknowledgement did not arrive."),
-      });
-      // Both dispatch methods have an empty result. Never forward arbitrary late data.
-      if (z.strictObject({}).safeParse(result).success) {
-        this.cdpRouter.admitPageResult({}, message.replyBudget);
-        return this.send({ type: "cdp.result", requestId, result: {} });
+    if (reply) {
+      try {
+        const result = await withTimeout(reply, 1000, {
+          timeoutError: () => new Error("Input acknowledgement did not arrive."),
+        });
+        // Both dispatch methods have an empty result. Never forward arbitrary late data.
+        if (z.strictObject({}).safeParse(result).success) {
+          this.cdpRouter.admitPageResult({}, message.replyBudget);
+          return this.send({ type: "cdp.result", requestId, result: {} });
+        }
+      } catch {
+        // The document left after dispatch. A lost channel cannot prove a refusal.
       }
-    } catch {
-      // The document left after dispatch. A lost channel cannot prove a refusal.
     }
     const input = message.command.method === "Input.dispatchKeyEvent" ? "key" : "pointer event";
     await this.send({
@@ -3995,7 +4013,10 @@ export class BrowserController {
           // Nobody may be waiting for this answer, and a socket that is closing refuses it.
           this.departedInputReplies.set(
             message,
-            this.answerDepartedInput(message, reply).catch(() => undefined),
+            this.answerDepartedInput(
+              message,
+              error instanceof InputGraceExpired ? null : reply,
+            ).catch(() => undefined),
           );
         throw error;
       }
