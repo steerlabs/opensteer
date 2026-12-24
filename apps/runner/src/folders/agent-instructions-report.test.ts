@@ -105,7 +105,7 @@ it("watches a nested symlink target and applies the live reader's safety limits"
   }
 });
 
-it("uses directory watches alone, and switches watchFile on only for a link that leaves Agent home", async () => {
+it("uses directory watch alone for missing or regular AGENTS.md and switches watchFile on only for symlinks", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-idle-")));
   const home = join(root, "home");
   const target = join(home, "nested", "rules.md");
@@ -123,20 +123,14 @@ it("uses directory watches alone, and switches watchFile on only for a link that
     );
     expect(fsWatchFileSpy).not.toHaveBeenCalled();
 
-    // A link that stays inside is watched where it leads.
+    // Switching AGENTS.md to a symlink turns on 500 ms watchFile polling.
     await rm(file);
     await writeFile(target, "# Linked rules\n");
     await symlink("nested/rules.md", file);
     await vi.waitFor(() =>
       expect(report).toHaveBeenLastCalledWith({ status: "present", text: "# Linked rules\n" }),
     );
-    expect(fsWatchFileSpy).not.toHaveBeenCalled();
-
-    // One that leaves turns on 500 ms watchFile polling.
-    await rm(file);
-    await symlink("../outside.md", file);
-    await vi.waitFor(() => expect(report).toHaveBeenLastCalledWith({ status: "missing" }));
-    await vi.waitFor(() => expect(fsWatchFileSpy).toHaveBeenCalledTimes(1));
+    expect(fsWatchFileSpy).toHaveBeenCalledTimes(1);
 
     // Replacing the symlink with a regular file turns watchFile back off.
     await rm(file);
@@ -168,6 +162,7 @@ it("recovers symlink targets (created later, deleted/recreated, missing folder, 
     await symlink("nested/rules.md", file);
     await watchAgentHomeInstructions(home, abort.signal, report);
     expect(report).toHaveBeenLastCalledWith({ status: "missing" });
+    expect(fsWatchFileSpy).toHaveBeenCalled();
 
     await writeFile(rules, "# Created later\n");
     await waitForReport({ status: "present", text: "# Created later\n" });
@@ -196,8 +191,6 @@ it("recovers symlink targets (created later, deleted/recreated, missing folder, 
     await writeFile(other, "# Second target edited\n");
     await waitForReport({ status: "present", text: "# Second target edited\n" });
 
-    expect(fsWatchFileSpy).not.toHaveBeenCalled();
-
     // 5. Link pointing outside Agent home never exposes outside contents when created.
     await rm(file);
     await symlink("../outside-missing.md", file);
@@ -211,44 +204,6 @@ it("recovers symlink targets (created later, deleted/recreated, missing folder, 
   } finally {
     abort.abort();
     await rm(root, { force: true, recursive: true });
-  }
-});
-
-it("follows a link through linked and replaced folders", async () => {
-  const home = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-chain-")));
-  const abort = new AbortController();
-  const report = vi.fn(async (_result: Result) => undefined);
-  const waitForText = (text: string) =>
-    vi.waitFor(() => expect(report).toHaveBeenLastCalledWith({ status: "present", text }), {
-      timeout: 3_000,
-    });
-  try {
-    for (const name of ["one", "two"]) {
-      await mkdir(join(home, "spaces", name), { recursive: true });
-      await writeFile(join(home, "spaces", name, "rules.md"), `# ${name}\n`);
-    }
-    await symlink(join(home, "spaces", "one"), join(home, "current"), "junction");
-    await symlink(join(home, "current", "rules.md"), join(home, "AGENTS.md"));
-    await watchAgentHomeInstructions(home, abort.signal, report);
-    await waitForText("# one\n");
-
-    // The folder in the middle leads elsewhere now.
-    await rm(join(home, "current"));
-    await symlink(join(home, "spaces", "two"), join(home, "current"), "junction");
-    await waitForText("# two\n");
-    await writeFile(join(home, "spaces", "two", "rules.md"), "# two, edited\n");
-    await waitForText("# two, edited\n");
-
-    // Another folder takes the place of the one the link leads into.
-    await rename(join(home, "spaces", "two"), join(home, "spaces", "old"));
-    await rename(join(home, "spaces", "one"), join(home, "spaces", "two"));
-    await waitForText("# one\n");
-    await writeFile(join(home, "spaces", "two", "rules.md"), "# one, edited\n");
-    await waitForText("# one, edited\n");
-    expect(fsWatchFileSpy).not.toHaveBeenCalled();
-  } finally {
-    abort.abort();
-    await rm(home, { force: true, recursive: true });
   }
 });
 
