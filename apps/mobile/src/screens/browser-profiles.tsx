@@ -1,5 +1,6 @@
 import {
   exitOptions,
+  otherBrowsersExitWords,
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
@@ -10,7 +11,12 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useBrowserExit, useHostSelector, useUnreadableResources } from "@opensteer/client/react";
+import {
+  useBrowserExit,
+  useHostSelector,
+  useOtherCloudBrowsers,
+  useUnreadableResources,
+} from "@opensteer/client/react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
 import {
@@ -100,6 +106,7 @@ function BrowserProfilesSettings({
   const deletions = browserProfileDeletionRows(snapshot);
   const view = useBrowserExit(hostClient);
   const exit = view ? exitOptions(view, snapshot.machines) : null;
+  const others = useOtherCloudBrowsers(hostClient);
   const insets = useListContentInsets(space[32]);
   const [draft, setDraft] = useState<string | null>(null);
   const scroll = useRef<ScrollViewInstance>(null);
@@ -167,6 +174,9 @@ function BrowserProfilesSettings({
             <RowGroup>
               <AppText>Cloud Browser exit</AppText>
               <AppText role="secondary">{exit.description}</AppText>
+              {others && view?.selected.kind === "device" ? (
+                <AppText role="secondary">{otherBrowsersExitWords}</AppText>
+              ) : null}
               {exit.editable ? (
                 exit.options
                   .filter((o) => !o.selected || exit.reapply)
@@ -465,6 +475,11 @@ function ProfileRow({
                   : "Your agent's profile"}
             </AppText>
           )}
+          {row.missing ? (
+            <AppText role="caption" tone="muted">
+              {row.missing}
+            </AppText>
+          ) : null}
           {stacked ? <ProfileHome row={row} stacked /> : null}
         </View>
         {stacked ? null : <ProfileHome row={row} stacked={false} />}

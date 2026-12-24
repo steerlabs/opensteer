@@ -23,7 +23,7 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string) {
     .execute();
   const make = (browserId: string, name: string) =>
     HostedCatalog.create(store, browserId, ownerId, runnerId, [environmentId], () => {}, name);
-  const [personal, work] = [(await make("one", "Personal"))!, (await make("two", "Work"))!];
+  const [personal, work] = [(await make("one", "Personal"))!, (await make("x-two", "Work"))!];
   const browser = new BrowserService({
     deploymentId: createId("deployment"),
     hostOrigin: new URL("https://host.test"),
@@ -44,7 +44,7 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string) {
   // The browser service: each browser at an address of its own, with pages of its own.
   const inventory: Record<string, ReturnType<typeof target>[]> = {
     one: [target("mail")],
-    two: [target("desk")],
+    "x-two": [target("desk")],
   };
   function target(id: string) {
     return { ...page(id), targetId: "T-" + id };
@@ -283,10 +283,10 @@ describeStore("Several cloud browsers of one Home", (it) => {
       alone.close();
       call.mockClear();
       await f.home.main.agent();
-      await f.home.ofBrowser("two")!.agent();
+      await f.home.ofBrowser("x-two")!.agent();
       expect(bodies()).toEqual([
         ["agent", { browserId: "one" }],
-        ["agent", { browserId: "two" }],
+        ["agent", { browserId: "x-two" }],
       ]);
       // An Account that went back to an earlier version takes no name, and has the main one only.
       const refused = vi.fn();
@@ -294,7 +294,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
       f.home.earlier = true;
       call.mockClear();
       await f.home.main.agent();
-      await expect(f.home.ofBrowser("two")!.agent()).rejects.toMatchObject({
+      await expect(f.home.ofBrowser("x-two")!.agent()).rejects.toMatchObject({
         code: "runner_offline",
       });
       expect(bodies()).toEqual([["agent", {}]]);
@@ -332,35 +332,35 @@ describeStore("Several cloud browsers of one Home", (it) => {
       const watch = () =>
         f.home.open(f.ownerId, session, {
           watch: true,
-          browserId: "two",
+          browserId: "x-two",
           tabId: f.work.id("desk"),
         });
-      expect(await open("two")).toEqual({ url: "https://browsers.example/page" });
+      expect(await open("x-two")).toEqual({ url: "https://browsers.example/page" });
       expect(call.mock.calls[0]!.slice(0, 2)).toEqual([
         "open",
-        expect.objectContaining({ browserId: "two", deviceSessionId: session }),
+        expect.objectContaining({ browserId: "x-two", deviceSessionId: session }),
       ]);
       await expect(open("three")).rejects.toMatchObject({ code: "not_found" });
       expect(call).toHaveBeenCalledTimes(1);
       expect(refused).not.toHaveBeenCalled();
       call.mockResolvedValue({ closed: true });
-      expect(await open("two")).toEqual({ closed: true });
+      expect(await open("x-two")).toEqual({ closed: true });
       call.mockRejectedValue(new Error("refused"));
-      await expect(open("two")).rejects.toMatchObject({ code: "runner_offline" });
+      await expect(open("x-two")).rejects.toMatchObject({ code: "runner_offline" });
       // A Watch asks by itself, without a person.
       await expect(watch()).rejects.toMatchObject({ code: "runner_offline" });
       expect(refused.mock.calls).toEqual([[true], [true], [false]]);
       // One that is missing is not asked for. Whether it is back is another question.
       call.mockReset().mockResolvedValue({ url: "https://browsers.example/page" });
       refused.mockClear();
-      const two = f.home.ofBrowser("two")!;
+      const two = f.home.ofBrowser("x-two")!;
       two.missing = "unlisted";
-      await expect(open("two")).rejects.toMatchObject({ code: "runner_offline" });
+      await expect(open("x-two")).rejects.toMatchObject({ code: "runner_offline" });
       await expect(watch()).rejects.toMatchObject({ code: "runner_offline" });
       await expect(two.agent()).rejects.toMatchObject({ code: "runner_offline" });
       expect(refused.mock.calls).toEqual([[true], [false], [false]]);
       two.missing = "erased";
-      await expect(open("two")).rejects.toMatchObject({ code: "runner_offline" });
+      await expect(open("x-two")).rejects.toMatchObject({ code: "runner_offline" });
       expect(refused).toHaveBeenCalledTimes(3);
       expect(call).not.toHaveBeenCalled();
       f.home.earlier = true;
@@ -389,8 +389,8 @@ describeStore("Several cloud browsers of one Home", (it) => {
         const relay = await browser.attachCdpForAgent({ ...authority, sessionId }, () => {});
         await relay.request({ method: "Target.getTargets" });
         const desk = (await work.tabs.get(f.ownerId, work.id("desk")))!;
-        f.tickets.get("two")!.mockClear();
-        f.home.ofBrowser("two")!.missing = missing;
+        f.tickets.get("x-two")!.mockClear();
+        f.home.ofBrowser("x-two")!.missing = missing;
         for (const [road, attempt] of Object.entries({
           profile: () => browser.openAgentSession({ ...authority, profileId }),
           session: () => browser.openAgentSession({ ...authority, sessionId }),
@@ -409,7 +409,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
             browser.attachStandardCdpForAgent(claims, new AbortController().signal),
         }))
           await expect(attempt(), road).rejects.toThrow("Cloud browser unavailable.");
-        expect(f.tickets.get("two")).not.toHaveBeenCalled();
+        expect(f.tickets.get("x-two")).not.toHaveBeenCalled();
         // The other one is as before.
         const { personal } = f;
         const opened = await browser.openAgentSession({
@@ -450,7 +450,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
       const relay = await attach();
       await relay.request({ method: "Target.getTargets" });
       expect(f.tickets.get("one")).toHaveBeenCalledTimes(1);
-      expect(f.tickets.get("two")).not.toHaveBeenCalled();
+      expect(f.tickets.get("x-two")).not.toHaveBeenCalled();
       relay.close();
       // It ends with that browser, not in another.
       home.drop("one");
@@ -465,7 +465,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
         .where("placementKey", "like", "isolated:%")
         .execute();
       expect(separate).toEqual([{ id: session.id }]);
-      expect(f.tickets.get("two")).not.toHaveBeenCalled();
+      expect(f.tickets.get("x-two")).not.toHaveBeenCalled();
     } finally {
       await f.close();
     }
@@ -500,17 +500,19 @@ describeStore("Several cloud browsers of one Home", (it) => {
         browserId: "b" + i,
       }));
       expect(BrowserPlacementSchema.parse({ ...row, hostedOthers }).hostedOthers).toHaveLength(127);
+      // A released app takes every `hbt:<browser>:` for the main browser, and must not know this one.
+      expect([personal.id("mail"), work.id("desk")]).toEqual(["hbt:one:mail", "hbt::x-two:desk"]);
       expect(await states()).toMatchObject({
         [personal.id("mail")]: { state: "open" },
         [work.id("desk")]: { state: "open" },
       });
-      home.ofBrowser("two")!.missing = "unlisted";
+      home.ofBrowser("x-two")!.missing = "unlisted";
       expect(placements()[0]!.hostedOthers).toEqual([{ ...place(work), missing: "unlisted" }]);
       expect(await states()).toMatchObject({
         [personal.id("mail")]: { state: "open" },
         [work.id("desk")]: { state: "asleep" },
       });
-      home.ofBrowser("two")!.missing = "erased";
+      home.ofBrowser("x-two")!.missing = "erased";
       expect(await states()).toMatchObject({
         [personal.id("mail")]: { state: "open" },
         [work.id("desk")]: {
@@ -523,7 +525,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
       const remove = (profileId: typeof work.profileId) =>
         browser.deleteProfile({ ownerId: f.ownerId, profileId });
       await expect(remove(personal.profileId)).rejects.toMatchObject({ code: "conflict" });
-      home.ofBrowser("two")!.missing = undefined;
+      home.ofBrowser("x-two")!.missing = undefined;
       await expect(remove(work.profileId)).rejects.toMatchObject({ code: "conflict" });
       const { authority } = f;
       const { sessionId } = work;
@@ -540,7 +542,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
       await browser.openAgentSession(other);
       const stays = vi.fn();
       const relay = await browser.attachCdpForAgent(other, () => {}, stays);
-      home.ofBrowser("two")!.missing = "erased";
+      home.ofBrowser("x-two")!.missing = "erased";
       await remove(work.profileId);
       expect(placements()[0]).not.toHaveProperty("hostedOthers");
       const { rows } = await work.tabs.snapshot(f.ownerId);
@@ -558,9 +560,9 @@ describeStore("Several cloud browsers of one Home", (it) => {
       // And it never comes back, however often it is named: not with its sign-ins, and not for the
       // agents that were once allowed in it.
       const { store, ownerId, runnerId } = f;
-      const again = { browserId: "two", ownerId, runnerId };
+      const again = { browserId: "x-two", ownerId, runnerId };
       expect(await store.returnHostedBrowserProfile(again)).toBe("deleted");
-      expect(await f.make("two", "Work")).toBeUndefined();
+      expect(await f.make("x-two", "Work")).toBeUndefined();
       expect((await store.listBrowserProfiles(ownerId)).map(({ name }) => name)).toEqual([
         "Personal",
       ]);
@@ -658,7 +660,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
       const once = { ...page("gone"), documentId: "doc" };
       await visited.hint({ browserId: "visited", tabs: [once], closed: [], visits: [] });
       await visited.hint({ browserId: "visited", tabs: [], closed: ["gone"], visits: [] });
-      for (const browserId of ["one", "two", "named", "visited"])
+      for (const browserId of ["one", "x-two", "named", "visited"])
         expect([browserId, await putAway(browserId)]).toEqual([browserId, false]);
       expect(await putAway("empty")).toBe(true);
       expect(await putAway("empty")).toBe(false);
@@ -676,7 +678,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
         await store.returnHostedBrowserProfile({ browserId: "never", ownerId, runnerId }),
       ).toBeUndefined();
       // The same browser keeps its profile and its name, however often it is made.
-      expect((await f.make("two", "Another name"))!.profileId).toBe(f.work.profileId);
+      expect((await f.make("x-two", "Another name"))!.profileId).toBe(f.work.profileId);
       expect((await f.make("named", hostedProfileName))!.profileName).toBe("Shopping");
     } finally {
       await f.close();

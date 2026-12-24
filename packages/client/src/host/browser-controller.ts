@@ -5,11 +5,14 @@ import type {
   BrowserPlacementSummary,
   BrowserProfileSummary,
   HostClient,
+  HostedBrowserPlacement,
+  HostedMissing,
   HostSnapshot,
 } from "./client.js";
 import { HostClientRequestError } from "./client.js";
 import { hostSnapshotStore, rawSnapshot } from "./host-snapshot-store.js";
 import { HostedBrowser, hostedCapabilities } from "./hosted-browser.js";
+import { hostedRetryMessage } from "./hosted-browser-frame.js";
 import {
   hostedIdentity,
   hostedBrowserHome,
@@ -29,14 +32,45 @@ const localCapabilities: BrowserCapabilities = Object.freeze({
   extensions: true,
 });
 
+// Room for one more cloud browser is room for one more profile.
+const roomyCapabilities: BrowserCapabilities = Object.freeze({
+  ...hostedCapabilities,
+  extraProfiles: true,
+});
+
 /** Consult the destination, including for pickers shown before a tab exists. */
 export function browserCapabilities(placement?: BrowserPlacementSummary): BrowserCapabilities {
-  if (placement?.hosted) return hostedCapabilities;
+  if (placement?.hosted) return placement.hostedRoom ? roomyCapabilities : hostedCapabilities;
   switch (placement?.kind) {
     case "runner":
     case undefined:
       return localCapabilities;
   }
+}
+
+export interface HostedPlace extends HostedBrowserPlacement {
+  readonly missing?: HostedMissing | undefined;
+  /** The row it stands in: its computer's. */
+  readonly placement: BrowserPlacementSummary;
+}
+/** Every cloud browser of these computers, a computer's main one first. */
+export function hostedPlaces(
+  placements: readonly BrowserPlacementSummary[] | undefined,
+): readonly HostedPlace[] {
+  return (placements ?? []).flatMap((placement) =>
+    placement.hosted
+      ? [placement.hosted, ...(placement.hostedOthers ?? [])].map((place) => ({
+          ...place,
+          placement,
+        }))
+      : [],
+  );
+}
+/** What a page or a profile of such a browser says instead of opening. */
+export function hostedMissingWords(missing: HostedMissing): string {
+  return missing === "erased"
+    ? "This cloud browser was erased. Delete its profile to remove its tabs."
+    : "This cloud browser isn’t available right now.";
 }
 
 export interface LocalDevice {
@@ -196,29 +230,50 @@ export function createWorkspaceBrowsers(
   const controllers = new Map<string | undefined, BrowserController>();
   const hosted = new Map<string, BrowserController>();
   const listeners = new Set<() => void>();
+  // One browser at a time opens on its own; the others wait in the order they came. Each with how
+  // many of its requests need it.
+  const launches = new Map<HostedBrowser, { holds: number; unsubscribe: () => void }>();
   let launching: HostedBrowser | null = null;
-  let holds = 0;
-  function launch(browser: HostedBrowser) {
-    if (browser.frame.mounted && browser.frame.visible && !launching) return () => undefined;
-    if (launching && launching !== browser) throw new Error("Another browser is opening.");
-    launching = browser;
-    holds++;
+  function advance() {
+    // One that needs the person, offline or failed, does not keep the next one waiting.
+    if (launching && launches.size > 1 && hostedRetryMessage(launching.getSnapshot().phase))
+      launching.cancel();
+    const next: HostedBrowser | null = launches.keys().next().value ?? null;
+    if (next === launching) return;
+    launching = next;
     for (const listener of listeners) listener();
+    advance();
+  }
+  function launch(browser: HostedBrowser) {
+    const held = launches.get(browser);
+    // On screen already, it needs no turn.
+    if (!held && browser.frame.mounted && browser.frame.visible) return () => undefined;
+    if (held) held.holds++;
+    else launches.set(browser, { holds: 1, unsubscribe: browser.subscribe(advance) });
+    advance();
     return () => {
-      if (--holds !== 0) return;
-      launching = null;
-      for (const listener of listeners) listener();
+      const entry = launches.get(browser);
+      if (!entry || --entry.holds > 0) return;
+      launches.delete(browser);
+      entry.unsubscribe();
+      advance();
     };
   }
+  // Browsers this app saw missing. One that had closed for good and is back starts afresh.
+  const missing = new Set<string>();
   function forRunner(
     snapshot: HostSnapshot,
     runnerId?: string,
-    placement = snapshot.browserPlacements?.find((p) => p.runnerId === runnerId),
+    destination: Omit<HostedPlace, "placement"> | undefined = snapshot.browserPlacements?.find(
+      (p) => p.runnerId === runnerId,
+    )?.hosted,
   ) {
-    const destination = placement?.hosted;
     if (destination) {
-      const held = hosted.get(destination.browserId);
-      if (held) return held;
+      const { browserId } = destination;
+      if (destination.missing) missing.add(browserId);
+      const back = !destination.missing && missing.delete(browserId);
+      const held = hosted.get(browserId);
+      if (held && !(back && held.hosted?.getSnapshot().phase === "closed")) return held;
       const browser = new HostedBrowser(client, destination, home, launch);
       const controller: BrowserController = {
         hosted: browser,
@@ -296,10 +351,11 @@ export function createWorkspaceBrowsers(
       const snapshot = rawSnapshot(client.getSnapshot());
       const binding = hostedIdentity(tabId);
       if (binding) {
-        const placement = snapshot.browserPlacements?.find(
-          (p) => p.hosted?.browserId === binding.browserId,
+        const place = hostedPlaces(snapshot.browserPlacements).find(
+          (p) => p.browserId === binding.browserId,
         );
-        if (placement) return forRunner(snapshot, placement.runnerId, placement);
+        // Never in another browser of that computer instead.
+        return place ? forRunner(snapshot, place.placement.runnerId, place) : forRunner(snapshot);
       }
       const row = tabId === undefined ? undefined : snapshot.tabs?.get(tabId as TabId);
       return forRunner(
@@ -310,14 +366,13 @@ export function createWorkspaceBrowsers(
     forTarget(target) {
       const snapshot = rawSnapshot(client.getSnapshot());
       if (target.kind !== "page") return forRunner(snapshot);
-      const placement = snapshot.browserPlacements?.find(
-        (p) =>
-          p.hosted &&
-          ("profileId" in target
-            ? p.hosted.profileId === target.profileId
-            : p.hosted.computerId === target.computerId),
+      // A computer without a profile means its main browser, which stands first.
+      const place = hostedPlaces(snapshot.browserPlacements).find((p) =>
+        "profileId" in target
+          ? p.profileId === target.profileId
+          : p.computerId === target.computerId,
       );
-      if (placement) return forRunner(snapshot, placement.runnerId, placement);
+      if (place) return forRunner(snapshot, place.placement.runnerId, place);
       return forRunner(
         snapshot,
         "profileId" in target

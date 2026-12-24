@@ -173,6 +173,7 @@ it("waits visibly for the selected computer and sends a versioned choice only wh
   };
   const { page, dispatch } = await mount({ browserExit });
   expect(page.textContent).toContain("is asleep");
+  expect(page.textContent).not.toContain("Your other cloud browsers");
   const select = page.querySelector<HTMLSelectElement>('select[aria-label="Cloud Browser exit"]')!;
   expect(select.value).toBe(deviceId);
   await act(async () => {
@@ -189,6 +190,50 @@ it("waits visibly for the selected computer and sends a versioned choice only wh
       setting: { kind: "proxy", source: "managed" },
     }),
   );
+});
+
+it("says what the other cloud browsers use, and why one of them cannot open", async () => {
+  const deviceId = createId("device");
+  const computerId = createId("runner");
+  const browserExit = (selected: NonNullable<HostSnapshot["browserExit"]>["selected"]) => ({
+    browserId: "main",
+    version: 1,
+    appliedVersion: null,
+    mutable: true,
+    health: "asleep" as const,
+    selected,
+    devices: [{ deviceId, revision: 1, enabled: true, online: false, up: false }],
+  });
+  const placements: HostSnapshot["browserPlacements"] = [
+    {
+      kind: "runner",
+      runnerId: computerId,
+      label: "Cloud",
+      runtimeId: null,
+      available: true,
+      environmentIds: [],
+      hosted: { browserId: "main", computerId, profileId: "bpr_work" },
+      hostedOthers: [
+        { browserId: "two", computerId, profileId: "bpr_shopping", missing: "unlisted" },
+      ],
+    },
+  ];
+  const words = "Your other cloud browsers use the managed connection.";
+  const { page } = await mount({
+    browserExit: browserExit({ kind: "device", deviceId, revision: 1 }),
+    placements,
+  });
+  expect(page.textContent).toContain(words);
+  const row = (name: string) =>
+    [...page.querySelectorAll("li, .card__row")].find((entry) => entry.textContent?.includes(name));
+  expect(row("Shopping")?.textContent).toContain("This cloud browser isn’t available right now.");
+  expect(row("Work")?.textContent).not.toContain("available right now");
+  // With the managed connection for all of them there is nothing to say.
+  const { page: managed } = await mount({
+    browserExit: browserExit({ kind: "proxy", source: "managed" }),
+    placements,
+  });
+  expect(managed.textContent).not.toContain(words);
 });
 
 it("expires a disconnected viewer’s proof and warns before restarting a live browser", async () => {
@@ -284,6 +329,7 @@ async function mount(
     readonly path?: string;
     readonly deletions?: HostSnapshot["browserProfileDeletions"];
     readonly browserExit?: HostSnapshot["browserExit"];
+    readonly placements?: HostSnapshot["browserPlacements"];
     readonly engineSignIns?: HostSnapshot["engineSignInProfiles"];
     readonly unreadable?: boolean;
     /** Whether a complete inventory of the profiles was read before the failure. */
@@ -312,6 +358,7 @@ async function mount(
     browserProfileDeletions: input.deletions,
     engineSignInProfiles: input.engineSignIns,
     browserExit: input.browserExit,
+    browserPlacements: input.placements ?? base.browserPlacements,
     machines: [
       {
         ...base.machines[0]!,

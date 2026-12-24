@@ -1,4 +1,3 @@
-import { TabIdSchema, type TabId } from "@opensteer/core";
 import type {
   HostedHint,
   HostedOpen,
@@ -30,13 +29,4 @@ export function hostedBrowserHome(client: HostClient): HostedBrowserHome {
   };
 }
 
-const prefix = "hbt:";
-export function hostedTabId(browserId: string, id: string): TabId {
-  return TabIdSchema.parse(prefix + browserId + ":" + id);
-}
-export function hostedIdentity(tabId: string | undefined) {
-  if (!tabId?.startsWith(prefix)) return null;
-  const separator = tabId.indexOf(":", prefix.length);
-  if (separator <= prefix.length || separator === tabId.length - 1) return null;
-  return { browserId: tabId.slice(prefix.length, separator), id: tabId.slice(separator + 1) };
-}
+export { hostedIdentity, hostedTabId } from "@opensteer/protocol";

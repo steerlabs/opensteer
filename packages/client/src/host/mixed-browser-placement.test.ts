@@ -1,6 +1,12 @@
 import examples from "../../../protocol/fixtures/frame-v1/from-frame.json" with { type: "json" };
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createId, DeviceIdSchema, TabIdSchema, TabTargetSchema } from "@opensteer/core";
+import {
+  createId,
+  DeviceIdSchema,
+  TabIdSchema,
+  TabTargetSchema,
+  type TabTarget,
+} from "@opensteer/core";
 import {
   HostedBrowserCommandSchema,
   HostedBrowserEventSchema,
@@ -10,6 +16,7 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import { BrowserSurfaceIdSchema, createBrowserSessionId } from "@opensteer/protocol";
 import { readPageCandidate } from "../composer-shelf/read-place.js";
 import { createWorkspaceBrowsers, workspaceBrowsers } from "./browser-controller.js";
+import type { BrowserPlacementSummary } from "./client.js";
 import { tabSuccessor } from "./tab-strip.js";
 import type { HostedBrowserHome, HostedOpenAnswer } from "./hosted-browser-home.js";
 import type { HostedFrameHost } from "./hosted-browser-frame.js";
@@ -1921,4 +1928,119 @@ it("keeps a late list usable if Home could not answer the advisory probe", async
   expect(browser.getSnapshot().phase).toBe("live");
   expect(browser.inputTab()).toBe("one");
   expect(frame.loads).toHaveLength(1);
+});
+
+/** The same computer with a second cloud browser, "Work", beside the main one. */
+function twoClouds() {
+  const f = setup();
+  const snapshot = f.client.getSnapshot();
+  const [mac, cloud] = snapshot.browserPlacements;
+  const work = { ...cloud!.hosted!, browserId: "x-work", profileId: createId("browserProfile") };
+  const others = (...hostedOthers: NonNullable<BrowserPlacementSummary["hostedOthers"]>) =>
+    vi.mocked(f.client.getSnapshot).mockReturnValue({
+      ...snapshot,
+      browserProfiles: [
+        ...snapshot.browserProfiles,
+        { id: work.profileId, homeRunnerId: work.computerId, name: "Work" },
+      ],
+      browserPlacements: [mac!, { ...cloud!, hostedOthers }],
+    });
+  others(work);
+  const targetOf = (profileId: string) =>
+    TabTargetSchema.parse({ kind: "page", profileId, url: "https://example.org/new" });
+  return { ...f, work, others, targetOf };
+}
+
+it("opens a tab and a profile in the cloud browser they belong to, and a computer in its main one", async () => {
+  const { workspace, browser, work, profileId, targetOf } = twoClouds();
+  const { hosted } = workspace.forTab("hbt::x-work:one");
+  expect(hosted?.placement.browserId).toBe("x-work");
+  expect(workspace.forTarget(targetOf(work.profileId)).hosted).toBe(hosted);
+  expect(workspace.forTab("hbt:cloud:one").hosted).toBe(browser);
+  expect(workspace.forTarget(targetOf(profileId)).hosted).toBe(browser);
+  const computer = { kind: "page", computerId: work.computerId, url } as TabTarget;
+  expect(workspace.forTarget(computer).hosted).toBe(browser);
+  await expect(workspace.forTab("hbt::x-work:one").openTab(targetOf(profileId))).rejects.toThrow(
+    "Choose the browser’s profile.",
+  );
+  // One that is not there is no reason to open another.
+  expect(workspace.forTab("hbt::x-gone:one").hosted).toBeUndefined();
+});
+
+it("lets a browser wait for its turn instead of refusing it", async () => {
+  const { workspace, browser, work, profileId, targetOf, mount } = twoClouds();
+  const turns = vi.fn();
+  workspace.subscribe(turns);
+  const second = workspace.forTab("hbt::x-work:one").hosted!;
+  const opening = [profileId, work.profileId].map((id) =>
+    workspace.forTarget(targetOf(id)).openTab(targetOf(id)),
+  );
+  for (const [i, owner] of [browser, second].entries()) {
+    expect(workspace.launching()).toBe(owner);
+    const frame = mount(owner);
+    await frame.connect();
+    frame.receive({ ...two, requestId: "1" });
+    expect((await opening[i]!).tabId).toBe(owner.id("two"));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(workspace.launching()).toBeNull();
+  expect(turns).toHaveBeenCalledTimes(3);
+});
+
+it("does not keep others waiting for a browser that waits for the person", async () => {
+  const { workspace, browser, work, profileId, targetOf, mount, open } = twoClouds();
+  const second = workspace.forTab("hbt::x-work:one").hosted!;
+  open.mockRejectedValueOnce(new Error("offline"));
+  const first = workspace.forTarget(targetOf(profileId)).openTab(targetOf(profileId));
+  const lost = expect(first).rejects.toThrow("The browser is unavailable.");
+  await mount(browser).show();
+  // Alone it stays, for the person to try again.
+  expect(browser.getSnapshot().phase).toBe("offline");
+  expect(workspace.launching()).toBe(browser);
+  const next = workspace.forTarget(targetOf(work.profileId)).openTab(targetOf(work.profileId));
+  await lost;
+  expect(workspace.launching()).toBe(second);
+  const frame = mount(second);
+  await frame.connect();
+  frame.receive({ ...two, requestId: "1" });
+  expect((await next).tabId).toBe(second.id("two"));
+});
+
+it("needs no turn for the browser on screen", async () => {
+  const { workspace, browser, work, profileId, targetOf, mount } = twoClouds();
+  const frame = mount(browser);
+  await frame.connect();
+  const waiting = workspace.forTarget(targetOf(work.profileId)).openTab(targetOf(work.profileId));
+  const second = workspace.forTab("hbt::x-work:one").hosted!;
+  expect(workspace.launching()).toBe(second);
+  const here = workspace.forTarget(targetOf(profileId)).openTab(targetOf(profileId));
+  frame.receive({ ...two, requestId: "1" });
+  expect((await here).tabId).toBe(browser.id("two"));
+  expect(workspace.launching()).toBe(second);
+  second.cancel();
+  await expect(waiting).rejects.toThrow("unavailable");
+});
+
+it("starts a browser afresh that had closed for good and is there again", async () => {
+  const { workspace, others, work, mount, open } = twoClouds();
+  const forWork = () => workspace.forTab("hbt::x-work:one").hosted!;
+  const before = forWork();
+  open.mockResolvedValueOnce({ closed: true });
+  await mount(before).show();
+  expect(before.getSnapshot().phase).toBe("closed");
+  // Closed is final as long as nobody said anything else.
+  expect(forWork()).toBe(before);
+  others({ ...work, missing: "unlisted" });
+  expect(forWork()).toBe(before);
+  others(work);
+  const after = forWork();
+  expect(after).not.toBe(before);
+  expect(forWork()).toBe(after);
+  await mount(after).connect();
+  expect(after.getSnapshot().phase).toBe("live");
+  // One that never closed keeps its pages.
+  others({ ...work, missing: "unlisted" });
+  forWork();
+  others(work);
+  expect(forWork()).toBe(after);
 });

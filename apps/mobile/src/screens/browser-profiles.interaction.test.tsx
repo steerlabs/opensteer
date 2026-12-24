@@ -314,6 +314,37 @@ describe("mobile browser profiles", () => {
     expect(browserPreferences.browserChoice).toBeNull();
   });
 
+  it("says why a cloud browser cannot open, and what the others use", async () => {
+    const { snapshot } = host();
+    const computerId = "restart-device";
+    const place = (browserId: string, profileId: string) => ({ browserId, computerId, profileId });
+    const placement = (missing?: string) => ({
+      kind: "runner",
+      runnerId: computerId,
+      available: true,
+      hosted: place("main", "bpr_work"),
+      hostedOthers: [{ ...place("two", "bpr_personal"), missing }],
+    });
+    Object.assign(snapshot, {
+      browserPlacements: [placement("erased")],
+      browserExit: {
+        browserId: "main",
+        version: 1,
+        appliedVersion: null,
+        mutable: true,
+        health: "asleep",
+        selected: { kind: "device", deviceId: computerId, revision: 1 },
+        devices: [{ deviceId: computerId, revision: 1, enabled: true, online: false, up: false }],
+      },
+    });
+    const repaint = await render();
+    expect(text()).toContain("Your other cloud browsers use the managed connection.");
+    expect(text().split("This cloud browser was erased.")).toHaveLength(2);
+    Object.assign(snapshot, { browserPlacements: [placement()] });
+    await repaint();
+    expect(text()).not.toContain("was erased");
+  });
+
   it("lists a device's AI engine sign-in to erase, with no name, history or rename", async () => {
     const { dispatch, snapshot } = host();
     snapshot.engineSignInProfiles = [

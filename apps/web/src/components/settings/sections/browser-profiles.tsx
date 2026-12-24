@@ -319,6 +319,7 @@ function BrowserProfileRow({
           <>
             <span className="card__row-body">
               <span className="card__row-title">{title}</span>
+              {row.missing ? <span className="card__row-detail">{row.missing}</span> : null}
             </span>
             {row.device ? (
               <DeviceLabel className="browser-profile-settings__device" device={row.device} />

@@ -21,7 +21,7 @@ import {
 import { useLocation } from "react-router";
 import type { ReactNode } from "react";
 import type { HostClient, HostedBrowser, PlaceItem, PlaceListSource } from "@opensteer/client/host";
-import { placeOf } from "@opensteer/client/host";
+import { hostedPlaces, placeOf } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema, type TabId, type WorkOwner } from "@opensteer/core";
 import {
   useClientConnection,
@@ -196,8 +196,8 @@ function usePresentedBrowsers(client: HostClient, active: HostedBrowser | null) 
       shown.filter(
         (browser) =>
           browser === active ||
-          (snapshot.browserPlacements.some(
-            (p) => p.hosted?.browserId === browser.placement.browserId,
+          (hostedPlaces(snapshot.browserPlacements).some(
+            (p) => p.browserId === browser.placement.browserId,
           ) &&
             snapshot.tabs.strip.ordered.some((id) => browser.guest(id))),
       ),

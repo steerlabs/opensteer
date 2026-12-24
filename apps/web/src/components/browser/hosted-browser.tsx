@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { HostClient, HostedBrowser } from "@opensteer/client/host";
 import { Link } from "react-router";
-import { exitOptions, hostedRetryMessage } from "@opensteer/client/host";
+import { hostedRetryMessage } from "@opensteer/client/host";
 import {
-  useBrowserExit,
+  useHostedExit,
+  useHostedMissing,
   useHostedState,
   useHostedRestore,
   useHostedWatch,
@@ -102,8 +103,8 @@ export function HostedBrowserView({
   const { asleep, restore, opening } = useHostedRestore(client, tabId, visible, (id) =>
     nav.showPlace({ kind: "tab", tabId: id }),
   );
-  const view = useBrowserExit(client);
-  const exit = view && exitOptions(view, client.getSnapshot().machines);
+  const exit = useHostedExit(client, browser);
+  const missing = useHostedMissing(client, browser);
   const state = useHostedState(browser);
   const stageRef = useRef<HTMLDivElement>(null);
   const [finding, setFinding] = useState(false);
@@ -193,14 +194,17 @@ export function HostedBrowserView({
     [browser, id, nav, visible],
   );
   const retryMessage = hostedRetryMessage(state.phase);
+  // Selecting a sleeping page opens it at once, so a browser that is not there fails to open first.
   const failure =
-    state.phase === "signedOut"
-      ? "Sign in to use this browser."
-      : state.phase === "closed"
-        ? "This browser has closed."
-        : state.phase === "capacity"
-          ? "Waiting for a browser…"
-          : retryMessage;
+    missing.words && (missing.erased || state.phase === "offline")
+      ? missing.words
+      : state.phase === "signedOut"
+        ? "Sign in to use this browser."
+        : state.phase === "closed"
+          ? "This browser has closed."
+          : state.phase === "capacity"
+            ? "Waiting for a browser…"
+            : retryMessage;
   const notice =
     tab?.loadError?.name ??
     state.error ??
@@ -281,25 +285,28 @@ export function HostedBrowserView({
           </div>
         ) : null}
         <div ref={stageRef} className="browser-stage">
-          <div hidden={asleep && !opening} style={asleep ? { visibility: "hidden" } : undefined}>
+          <div
+            hidden={(asleep && !opening) || missing.erased}
+            style={asleep ? { visibility: "hidden" } : undefined}
+          >
             <Frame
               browser={browser}
               tabId={asleep ? undefined : (tabId ?? undefined)}
-              shown={visible && (!asleep || opening)}
+              shown={visible && !missing.erased && (!asleep || opening)}
               wasChosen={nav.wasChosen}
             />
           </div>
-          {asleep && !opening ? (
+          {asleep && !opening && !missing.erased ? (
             <div role="status" className="place-state">
-              <span>This page has closed.</span>
+              <span>{missing.words ?? "This page has closed."}</span>
               <button className="btn btn--small" type="button" onClick={restore}>
-                Open page
+                {missing.words ? "Try again" : "Open page"}
               </button>
             </div>
           ) : failure || opening || (!tabId && browser.creating) || !browser.listed ? (
             <div role="status" className="place-state">
               <span>{failure ?? "Opening your browser…"}</span>
-              {retryMessage ? (
+              {retryMessage && !missing.erased ? (
                 <button
                   type="button"
                   className="btn btn--small"

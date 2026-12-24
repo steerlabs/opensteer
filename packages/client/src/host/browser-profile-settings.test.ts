@@ -91,6 +91,55 @@ describe("browser profile settings", () => {
     }
   });
 
+  it("says of a cloud browser that cannot open why, beside its profile", () => {
+    const mock = new MockHostClient({ latencyMs: 0 });
+    try {
+      const snapshot = mock.getSnapshot();
+      const runnerId = snapshot.machines[0]!.id;
+      const place = { computerId: runnerId };
+      const hosted = { ...place, browserId: "one", profileId: "bpr_main" };
+      const rows = browserProfileSettingsRows(
+        {
+          ...snapshot,
+          browserProfiles: ["Main", "Gone", "Quiet", "Work"].map((name) => ({
+            homeRunnerId: runnerId,
+            id: "bpr_" + name.toLowerCase(),
+            name,
+          })),
+          browserPlacements: [
+            {
+              kind: "runner",
+              runnerId,
+              label: "Cloud",
+              runtimeId: null,
+              available: true,
+              environmentIds: [],
+              hosted,
+              hostedOthers: [
+                { ...place, browserId: "two", profileId: "bpr_gone", missing: "erased" },
+                { ...place, browserId: "three", profileId: "bpr_quiet", missing: "unlisted" },
+                { ...place, browserId: "four", profileId: "bpr_work" },
+              ],
+            },
+          ],
+        },
+        null,
+      );
+      expect(Object.fromEntries(rows.map((row) => [row.profile.name, row.missing]))).toEqual({
+        Main: null,
+        Gone: "This cloud browser was erased. Delete its profile to remove its tabs.",
+        Quiet: "This cloud browser isn’t available right now.",
+        Work: null,
+      });
+      const quiet = rows.find((row) => row.profile.name === "Quiet")!;
+      expect(browserProfileDeleteConsequence(quiet)).toBe(
+        "Its history is erased from this Opensteer. This can’t be undone.",
+      );
+    } finally {
+      mock.dispose();
+    }
+  });
+
   it("names where a profile lives only away from it, and says when it has none yet", () => {
     const mock = new MockHostClient({ latencyMs: 0 });
     try {
@@ -157,6 +206,38 @@ describe("browser profile settings", () => {
       // Nothing to choose: one device, or a Host that does not say.
       expect(choice(null, { ...snapshot, browserProfileHomes: [id("Mac mini")] })).toBeNull();
       expect(choice(null, { ...snapshot, browserProfileHomes: undefined })).toBeNull();
+
+      // A Cloud Computer is a choice while it has room for one more browser.
+      const [studio, mini] = [id("Studio Mac"), id("Mac mini")];
+      const hosted = { browserId: "one", computerId: studio, profileId: "bpr_cloud" };
+      const cloud = (hostedRoom: number | undefined, homes: string[]) => ({
+        ...snapshot,
+        browserProfileHomes: homes,
+        browserPlacements: [
+          {
+            kind: "runner" as const,
+            runnerId: studio,
+            label: "Studio Mac",
+            runtimeId: null,
+            available: true,
+            environmentIds: [],
+            hosted,
+            hostedRoom,
+          },
+        ],
+      });
+      expect(choice(studio, cloud(1, [studio, mini]))).toEqual({
+        initial: "Studio Mac",
+        options: ["Studio Mac", "Mac mini"],
+      });
+      // Full, or a Home that says nothing of room: the other device, by name, so that the Home does
+      // not take the full one by itself.
+      for (const room of [0, undefined])
+        expect(choice(studio, cloud(room, [studio, mini]))).toEqual({
+          initial: "Mac mini",
+          options: ["Mac mini"],
+        });
+      expect(choice(studio, cloud(0, [studio]))).toBeNull();
 
       // One an agent asked for starts where the Host would put it, never on the reader's device.
       const asking = createId("thread");
