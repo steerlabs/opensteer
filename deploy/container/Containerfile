@@ -547,11 +547,14 @@ RUN --mount=type=tmpfs,target=/tmp \
     node dist/verify-harness-runtimes-main.js --require-claude-version "$(node -p "require('/tmp/claude-code.json').version")" && \
     test -x /opt/opensteer/control/opensteer-entrypoint.mjs && \
     { "$OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE"; test $? -eq 64; }
-RUN install --directory --mode 0700 /tmp/opensteer-native-fs-probe
-RUN printf '%s' '{"operation":"probe","root":"/tmp/opensteer-native-fs-probe","version":1}' | \
+# The helper answers a request it refuses too, with its name and version: only `ok` says it opened the
+# folder under its containment. Its version is its source's.
+RUN --mount=type=bind,source=apps/runner/native-fs-helper/main.go,target=/tmp/native-fs-main.go \
+    install --directory --mode 0700 /tmp/opensteer-native-fs-probe && \
+    printf '%s' '{"operation":"probe","root":"/tmp/opensteer-native-fs-probe","rootPolicy":"isolated-mount"}' | \
     ./native-fs-helper/opensteer-native-fs | \
-    grep --fixed-strings '"binaryIdentity":"opensteer-native-fs"'
-RUN rmdir /tmp/opensteer-native-fs-probe
+    node -e 'const fs=require("node:fs"); const {ok,binaryIdentity,binaryVersion,containment,platform,error}=JSON.parse(fs.readFileSync(0,"utf8")); const version=/^\s*helperBinaryVersion\s*=\s*"([^"]+)"$/mu.exec(fs.readFileSync(process.argv[1],"utf8"))[1]; require("node:assert/strict").deepEqual({ok,binaryIdentity,binaryVersion,containment,platform,error},{ok:true,binaryIdentity:"opensteer-native-fs",binaryVersion:version,containment:"linux-openat2",platform:"linux",error:undefined});' /tmp/native-fs-main.go && \
+    rmdir /tmp/opensteer-native-fs-probe
 RUN --mount=type=bind,source=deploy/container/assert-readable-tree.sh,target=/tmp/assert-readable-tree.sh \
     sh /tmp/assert-readable-tree.sh /app /usr/local/share/opensteer
 ARG OPENSTEER_RELEASE_VERSION

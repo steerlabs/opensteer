@@ -233,6 +233,56 @@ describe("container build context", () => {
     expect(runnerStage).not.toContain("/etc/mtab");
   });
 
+  it("proves the native file helper opens a folder under its containment, in a request it accepts", async () => {
+    const containerfile = await readFile(resolve("deploy/container/Containerfile"), "utf8");
+    const main = resolve("apps/runner/native-fs-helper/main.go");
+    const source = await readFile(main, "utf8");
+    const probe =
+      /printf '%s' '([^'\n]+)' \| \\\n\s*\.\/native-fs-helper\/opensteer-native-fs \| \\\n\s*node -e '([^'\n]+)' \/tmp\/native-fs-main\.go/u.exec(
+        containerfile,
+      );
+    expect(probe).not.toBeNull();
+    const [, sent, program] = probe!;
+    // The helper refuses a property it does not know, and one of these policies is required.
+    const known = [
+      .../type request struct \{([^}]*)\}/u.exec(source)![1]!.matchAll(/json:"([^",]+)/gu),
+    ].map(([, name]) => name);
+    const request = JSON.parse(sent!) as Record<string, string>;
+    expect(known).toEqual(expect.arrayContaining(Object.keys(request)));
+    expect(request).toMatchObject({ operation: "probe", rootPolicy: "isolated-mount" });
+
+    const version = /helperBinaryVersion\s*=\s*"([^"]+)"/u.exec(source)![1];
+    const opened = {
+      binaryIdentity: "opensteer-native-fs",
+      binaryVersion: version,
+      containment: "linux-openat2",
+      ok: true,
+      platform: "linux",
+      result: {},
+    };
+    const accepts = async (answer: string) => {
+      const child = promisify(execFile)(process.execPath, ["-e", program!, main]);
+      child.child.stdin!.end(answer);
+      return await child.then(
+        () => true,
+        () => false,
+      );
+    };
+    const refusal = { code: "invalid-request", message: "Native filesystem request is invalid" };
+    expect(
+      await Promise.all(
+        [
+          JSON.stringify(opened),
+          // What the build took for a proof before: a refusal that names the binary.
+          JSON.stringify({ ...opened, ok: false, result: undefined, error: refusal }),
+          JSON.stringify({ ...opened, binaryVersion: "0.0.1" }),
+          JSON.stringify({ ...opened, containment: "posix-openat-nofollow" }),
+          "",
+        ].map(accepts),
+      ),
+    ).toEqual([true, false, false, false, false]);
+  });
+
   it("projects exact Browser and Runner OCI seccomp profiles", async () => {
     const directory = await mkdtemp(join(tmpdir(), "opensteer-seccomp-"));
     const compiler = resolve("deploy/container/compile-seccomp-profile.mjs");
