@@ -16,7 +16,7 @@ import { createId } from "@opensteer/core";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Preload the lazy app bundle outside per-test timeouts.
 import "../app.js";
 import {
@@ -316,98 +316,132 @@ async function savedCount(): Promise<number> {
   return count;
 }
 
-it("opens on the saved tasks while this Mac's Host is still starting, and asks it nothing", async () => {
-  const mac = desktop();
-  await mac.usedBefore();
-  const opened = await mac.open(mac.at("starting"));
-  await opened.shows(mac.title);
-  expect(opened.container.textContent).not.toContain("Starting Opensteer");
-  // The models here weren't read yet, which is not the same as there being none.
-  expect(opened.container.innerHTML).not.toContain("Choose an available model");
-  await mac.goLive(opened);
-  expect(mac.early).toEqual([]);
+describe("a Mac last used on its list of tasks", () => {
+  let mac: ReturnType<typeof desktop>;
+  beforeEach(async () => {
+    mac = desktop();
+    await mac.usedBefore();
+  });
+
+  it("opens on the saved tasks while this Mac's Host is still starting, and asks it nothing", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    await opened.shows(mac.title);
+    expect(opened.container.textContent).not.toContain("Starting Opensteer");
+    // The models here weren't read yet, which is not the same as there being none.
+    expect(opened.container.innerHTML).not.toContain("Choose an available model");
+    await mac.goLive(opened);
+    expect(mac.early).toEqual([]);
+  });
+
+  it("goes live in place: the same rows, the draft, its focus and the scroll position", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    await opened.shows(mac.title);
+    const row = [...opened.container.querySelectorAll("a, button")].find((each) =>
+      each.textContent?.includes(mac.title),
+    )!;
+    const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
+    typeInto(composer, "half a thought");
+    composer.focus();
+    const scroller = row.closest("[class*=scroll], nav, aside") ?? row.parentElement!;
+    scroller.scrollTop = 40;
+    opened.drawn.length = 0;
+
+    // The Host comes up at another address of its own, as main then says.
+    await mac.goLive(opened, { activeOrigin: "http://127.0.0.1:45001" });
+    expect(row.isConnected).toBe(true);
+    expect(composer.isConnected).toBe(true);
+    expect(composerText(composer)).toContain("half a thought");
+    expect(document.activeElement).toBe(composer);
+    expect(scroller.scrollTop).toBe(40);
+    expect(mac.host.sockets.size).toBe(1);
+    // No frame between the two was anything but the app.
+    expect(opened.drawn.filter(({ text }) => !text.includes(mac.title))).toEqual([]);
+  });
+
+  it("clears what it showed when the Host answers as another viewer's session", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    await opened.shows(mac.title);
+    mac.state.viewer = { sessionId: createId("authSession"), title: "Somebody else’s task" };
+    await mac.goLive(opened);
+    await opened.shows("Somebody else’s task");
+    expect(opened.container.textContent).not.toContain(mac.title);
+    // Never the two together, in any frame.
+    expect(
+      opened.drawn.filter(
+        ({ text }) => text.includes(mac.title) && text.includes("Somebody else’s task"),
+      ),
+    ).toEqual([]);
+    opened.close();
+    mac.state.up = false;
+    const next = await mac.open(mac.at("starting"));
+    await mac.goLive(next);
+    expect(saved(next.drawn, mac.title)).toEqual([]);
+  });
 });
 
-it("goes live in place: the same rows, the draft, its focus and the scroll position", async () => {
-  const mac = desktop();
-  await mac.usedBefore();
-  const opened = await mac.open(mac.at("starting"));
-  await opened.shows(mac.title);
-  const row = [...opened.container.querySelectorAll("a, button")].find((each) =>
-    each.textContent?.includes(mac.title),
-  )!;
-  const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
-  typeInto(composer, "half a thought");
-  composer.focus();
-  const scroller = row.closest("[class*=scroll], nav, aside") ?? row.parentElement!;
-  scroller.scrollTop = 40;
-  opened.drawn.length = 0;
+describe("a Mac last used on a task waiting for an approval", () => {
+  let mac: ReturnType<typeof desktop>;
+  beforeEach(async () => {
+    mac = desktop();
+    await mac.seed.load();
+    // A task waiting on a write to approve, open when the app was last used.
+    const { threads } = mac.seed.getSnapshot();
+    const asking = threads.find(({ title }) => title === "Close ENG-412 in Linear")!;
+    window.history.replaceState(null, "", taskPath(asking.id));
+    await mac.usedBefore({}, "ENG-412 shipped yesterday");
+  });
 
-  // The Host comes up at another address of its own, as main then says.
-  await mac.goLive(opened, { activeOrigin: "http://127.0.0.1:45001" });
-  expect(row.isConnected).toBe(true);
-  expect(composer.isConnected).toBe(true);
-  expect(composerText(composer)).toContain("half a thought");
-  expect(document.activeElement).toBe(composer);
-  expect(scroller.scrollTop).toBe(40);
-  expect(mac.host.sockets.size).toBe(1);
-  // No frame between the two was anything but the app.
-  expect(opened.drawn.filter(({ text }) => !text.includes(mac.title))).toEqual([]);
+  it("answers no approval from what was saved, and offers it again once the Host is there", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    const answers = () =>
+      [...opened.container.querySelectorAll("button")].filter((each) =>
+        /^(Allow|Approve|Deny|Decline|Don’t allow)/u.test(each.textContent ?? ""),
+      );
+    // Its place is held by the connection: whether it still waits is the Host's to say.
+    await opened.shows("ENG-412 shipped yesterday");
+    await opened.shows("Connecting to Workshop…");
+    expect(answers()).toEqual([]);
+    expect(opened.container.textContent).not.toContain("Offline");
+    await mac.goLive(opened);
+    await vi.waitFor(() => expect(answers().length).toBeGreaterThan(0), 4_000);
+    expect(mac.early).toEqual([]);
+    expect(mac.commands).not.toContain("request.respond");
+  });
 });
 
-it("answers no approval from what was saved, and offers it again once the Host is there", async () => {
-  const mac = desktop();
-  await mac.seed.load();
-  // A task waiting on a write to approve, open when the app was last used.
-  const asking = mac.seed
-    .getSnapshot()
-    .threads.find(({ title }) => title === "Close ENG-412 in Linear")!;
-  window.history.replaceState(null, "", taskPath(asking.id));
-  await mac.usedBefore({}, "ENG-412 shipped yesterday");
-  const opened = await mac.open(mac.at("starting"));
-  const answers = () =>
-    [...opened.container.querySelectorAll("button")].filter((each) =>
-      /^(Allow|Approve|Deny|Decline|Don’t allow)/u.test(each.textContent ?? ""),
-    );
-  // Its place is held by the connection: whether it still waits is the Host's to say.
-  await opened.shows("ENG-412 shipped yesterday");
-  await opened.shows("Connecting to Workshop…");
-  expect(answers()).toEqual([]);
-  expect(opened.container.textContent).not.toContain("Offline");
-  await mac.goLive(opened);
-  await vi.waitFor(() => expect(answers().length).toBeGreaterThan(0), 4_000);
-  expect(mac.early).toEqual([]);
-  expect(mac.commands).not.toContain("request.respond");
-});
+describe("a Mac last used on a conversation", () => {
+  let mac: ReturnType<typeof desktop>;
+  beforeEach(async () => {
+    mac = desktop();
+    await mac.seed.load();
+    const { threads } = mac.seed.getSnapshot();
+    const task = threads.find(({ title }) => title === "Weekly inbox triage")!;
+    window.history.replaceState(null, "", taskPath(task.id));
+    await mac.usedBefore();
+  });
 
-it("keeps a message sent before the Host is there, and sends it once when it is", async () => {
-  const mac = desktop();
-  await mac.seed.load();
-  const thread = mac.seed
-    .getSnapshot()
-    .threads.find((each) => each.title === "Weekly inbox triage")!;
-  window.history.replaceState(null, "", taskPath(thread.id));
-  await mac.usedBefore();
-  const opened = await mac.open(mac.at("starting"));
-  await opened.shows(thread.title);
-  const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
-  typeInto(composer, "while you were away");
-  await vi.waitFor(() => {
-    const send = opened.container.querySelector<HTMLButtonElement>("button[aria-label^=Send]");
-    expect(send?.disabled).toBe(false);
-    send!.click();
-  }, 4_000);
-  await opened.shows("Waiting to send");
-  expect(opened.container.textContent).toContain("while you were away");
-  const sent = () => mac.commands.filter((type) => type === "thread.sendMessage");
-  expect(sent()).toHaveLength(0);
-  await mac.goLive(opened);
-  await vi.waitFor(() => {
-    expect(sent().length).toBeGreaterThan(0);
-    expect(opened.container.textContent).not.toContain("Waiting to send");
-  }, 4_000);
-  expect(sent()).toHaveLength(1);
-  expect(mac.early).toEqual([]);
+  it("keeps a message sent before the Host is there, and sends it once when it is", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    await opened.shows("Weekly inbox triage");
+    const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
+    typeInto(composer, "while you were away");
+    await vi.waitFor(() => {
+      const send = opened.container.querySelector<HTMLButtonElement>("button[aria-label^=Send]");
+      expect(send?.disabled).toBe(false);
+      send!.click();
+    }, 4_000);
+    await opened.shows("Waiting to send");
+    expect(opened.container.textContent).toContain("while you were away");
+    const sent = () => mac.commands.filter((type) => type === "thread.sendMessage");
+    expect(sent()).toHaveLength(0);
+    await mac.goLive(opened);
+    await vi.waitFor(() => {
+      expect(sent().length).toBeGreaterThan(0);
+      expect(opened.container.textContent).not.toContain("Waiting to send");
+    }, 4_000);
+    expect(sent()).toHaveLength(1);
+    expect(mac.early).toEqual([]);
+  });
 });
 
 it.each([
@@ -485,28 +519,6 @@ it("erases everything saved once signed out, so the next sign-in starts with not
   const again = await mac.open(mac.at("starting", { heldLogin: "login-2" }));
   await mac.goLive(again, { heldLogin: "login-2" });
   expect(saved(again.drawn, mac.title)).toEqual([]);
-});
-
-it("clears what it showed when the Host answers as another viewer's session", async () => {
-  const mac = desktop();
-  await mac.usedBefore();
-  const opened = await mac.open(mac.at("starting"));
-  await opened.shows(mac.title);
-  mac.state.viewer = { sessionId: createId("authSession"), title: "Somebody else’s task" };
-  await mac.goLive(opened);
-  await opened.shows("Somebody else’s task");
-  expect(opened.container.textContent).not.toContain(mac.title);
-  // Never the two together, in any frame.
-  expect(
-    opened.drawn.filter(
-      ({ text }) => text.includes(mac.title) && text.includes("Somebody else’s task"),
-    ),
-  ).toEqual([]);
-  opened.close();
-  mac.state.up = false;
-  const next = await mac.open(mac.at("starting"));
-  await mac.goLive(next);
-  expect(saved(next.drawn, mac.title)).toEqual([]);
 });
 
 it("shows nothing saved again once the Host said this Mac lost access, even if erasing it failed", async () => {
