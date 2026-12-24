@@ -183,6 +183,8 @@ async function codexRun(input: {
   readonly rules?: false;
   /** Opensteer's own MCP server does not answer. */
   readonly opensteerDown?: true;
+  /** What the Host planned for the Run; the stand-in for its MCP server serves no tool. */
+  readonly plannedTools?: readonly string[];
   /** A local MCP server of the person's that takes a while to start. */
   readonly ownServer?: true;
 }) {
@@ -312,7 +314,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       instructions: "",
       skills: [],
       token: "local-stub",
-      tools: [],
+      tools: input.plannedTools ?? [],
       toolsRevision: "own-configuration",
       // Port 9 (discard) has no listener, so a connection to it is refused.
       url: input.opensteerDown ? "http://127.0.0.1:9/mcp" : api.mcpUrl,
@@ -452,6 +454,14 @@ it("refuses the conversation when Opensteer's required server is down, before an
   const run = await codexRun({ accessMode: "full-access", opensteerDown: true });
   expect(run.startFailure).toMatchObject({
     message: expect.stringContaining("required MCP servers failed to initialize: opensteer"),
+  });
+  expect(run.requests).toEqual([]);
+}, 240_000);
+
+it("refuses the conversation when the Host serves other tools than it planned", async () => {
+  const run = await codexRun({ accessMode: "full-access", plannedTools: ["opensteer_task_read"] });
+  expect(run.startFailure).toMatchObject({
+    details: { missingTools: ["opensteer_task_read"], extraTools: [] },
   });
   expect(run.requests).toEqual([]);
 }, 240_000);
