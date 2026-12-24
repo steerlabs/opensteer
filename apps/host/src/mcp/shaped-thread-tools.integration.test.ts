@@ -1519,7 +1519,10 @@ describeStore("shaped agent task tools", (it) => {
     storeFixture,
   }) => {
     const s = await waitingTask(storeFixture, "wait-timeout");
-    expect(await s.wait(1)).toMatchObject({ status: "timed_out" });
+    expect(await s.wait(1)).toMatchObject({
+      status: "timed_out",
+      next: "The wait timed out. It did not stop the work. With nothing else to do, end your reply: the result comes back to you by itself. To keep waiting, call opensteer_delegation_wait.",
+    });
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     expect(await s.returns()).toHaveLength(1);
