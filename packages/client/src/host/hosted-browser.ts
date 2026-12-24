@@ -302,7 +302,11 @@ export class HostedBrowser {
     this.frame.signOut();
   }
   cancel() {
-    for (const pending of this.#pending.values()) pending.reject(unavailable());
+    const reason =
+      this.#state.phase === "capacity"
+        ? new Error("No room for your browser right now. Try again later.")
+        : unavailable();
+    for (const pending of this.#pending.values()) pending.reject(reason);
     for (const reload of this.#reloads) reload();
   }
   id(id: string) {

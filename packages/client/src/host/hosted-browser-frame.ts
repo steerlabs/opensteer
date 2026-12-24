@@ -31,6 +31,9 @@ export function hostedRetryMessage(phase: HostedPhase) {
   return null;
 }
 
+export const hostedNoRoom =
+  "No room for your browser right now. It opens by itself as soon as there is.";
+
 export interface HostedPasskeysAdapter {
   available(): Promise<boolean>;
   perform(input: {
@@ -357,7 +360,11 @@ export class HostedBrowserFrame {
         return;
       }
       if ("waiting" in answer) {
-        this.again("waiting");
+        if (answer.waiting === "full") {
+          // Room comes when somebody else is done, so this wait has no end of its own.
+          this.stopAdmission();
+          this.again("capacity", 5000);
+        } else this.again("waiting");
         return;
       }
       if (Date.now() - started >= minute) {
@@ -483,14 +490,14 @@ export class HostedBrowserFrame {
       this.reopen("startup");
     }, remaining);
   }
-  private again(phase: HostedPhase) {
+  private again(phase: HostedPhase, pause = 1000) {
     this.#phase(phase);
     if (!this.#visible || this.#terminal) return;
     clearTimeout(this.#retry);
     this.#retry = setTimeout(() => {
       void this.open();
       this.#retry = undefined;
-    }, 1000);
+    }, pause);
   }
   private recovered() {
     this.stopAdmission();

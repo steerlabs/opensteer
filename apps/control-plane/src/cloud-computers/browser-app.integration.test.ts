@@ -623,6 +623,16 @@ integration("The service owner's native browser apps", () => {
     await addExit();
     controller.mockRejectedValueOnce(new Error("The browser service is away"));
     expect(await open(access)).toEqual(wait("opening"));
+    // The one reason of the browser service's that the person can do something with: wait.
+    for (const [waiting, reason] of [
+      ["full", "full"],
+      ["its page is kept on host-1, which is full", "kept"],
+    ]) {
+      controller.mockResolvedValueOnce({ waiting, reason, held: false });
+      expect(await open(access)).toEqual([200, { waiting: "full", retryAfterMs: 5000 }]);
+    }
+    controller.mockResolvedValueOnce({ waiting: "no host answers", reason: "no-host" });
+    expect(await open(access)).toEqual(wait("opening"));
     expect(await open(access)).toEqual([200, { url: page }]);
     const set = (values: object) =>
       db.updateTable("cloudComputers").set(values).where("id", "=", id).execute();

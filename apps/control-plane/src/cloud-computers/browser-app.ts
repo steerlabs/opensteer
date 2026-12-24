@@ -370,6 +370,8 @@ export function registerBrowserAppRoutes(
     // It may have been suspended or deleted while the browser service answered.
     if ("closed" in answer)
       return refusal(await browsers.ofAccount(signIn.accountId, browserId)) ?? answer;
-    return "waiting" in answer ? { ...answer, retryAfterMs: 1000 } : answer;
+    return "waiting" in answer
+      ? { ...answer, retryAfterMs: answer.waiting === "full" ? 5000 : 1000 }
+      : answer;
   });
 }

@@ -126,6 +126,7 @@ type Person = z.infer<typeof browserOpenInput>;
 const response = z.object({
   url: z.string().optional(),
   waiting: z.string().optional(),
+  reason: z.string().optional(),
   asleep: z.literal(true).optional(),
   stopped: z.literal(true).optional(),
   provisioned: z.literal(true).optional(),
@@ -138,11 +139,14 @@ const response = z.object({
   version: z.int().nonnegative().optional(),
 });
 const wait = { waiting: "opening" } as const;
+/** Every host that could take the browser is full. It opens when it is asked for once there is room. */
+const full = { waiting: "full" } as const;
 const noExit = { waiting: "exit not configured" } as const;
 const signedOut = { signedOut: true } as const;
 const closed = { closed: true } as const;
 type OpenAnswer =
   | typeof wait
+  | typeof full
   | typeof noExit
   | typeof signedOut
   | typeof closed
@@ -794,7 +798,10 @@ export class CloudBrowsers {
                 return noExit;
               const answer = decode(reply);
               if (answer.stopped) return wait;
-              if (answer.waiting) return answer.waiting.startsWith("no exit:") ? noExit : wait;
+              if (answer.waiting) {
+                if (answer.reason === "full" || answer.reason === "kept") return full;
+                return answer.waiting.startsWith("no exit:") ? noExit : wait;
+              }
               if (answer.closed || answer.terminal) return closed;
               if (request.path === "/exit/read") {
                 if (answer.version !== undefined)

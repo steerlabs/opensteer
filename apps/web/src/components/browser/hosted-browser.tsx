@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { HostClient, HostedBrowser, HostedBrowserPasskeyState } from "@opensteer/client/host";
 import { Link } from "react-router";
-import { hostedRetryMessage } from "@opensteer/client/host";
+import { hostedNoRoom, hostedRetryMessage } from "@opensteer/client/host";
 import {
   useHostedExit,
   useHostedMissing,
@@ -243,7 +243,7 @@ export function HostedBrowserView({
         : state.phase === "closed"
           ? "This browser has closed."
           : state.phase === "capacity"
-            ? "Waiting for a browser…"
+            ? hostedNoRoom
             : retryMessage;
   const notice =
     tab?.loadError?.name ??
