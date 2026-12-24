@@ -5456,6 +5456,507 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
+  async function attachInputAgent(controller: BrowserController, source: string) {
+    const attachment = randomUUID();
+    const budget = { maxBytes: 4096, maxDepth: 8, maxEntries: 64 };
+    const agent = (
+      requestId: string,
+      command: Extract<BrowserClientMessage, { type: "cdp.command" }>["command"],
+    ) =>
+      controller.handle({
+        type: "cdp.command",
+        requestId,
+        scriptAttachmentId: attachment,
+        command,
+        ...(source === "budgeted agent" ? { replyBudget: budget } : {}),
+      });
+    let channel = "";
+    if (source !== "viewer") {
+      const targetId = await page.targetId();
+      cdpRouter.openScriptAttachment(
+        validClaims().sessionId,
+        attachment,
+        targetId,
+        budget,
+        () => {},
+      );
+      const attachId = randomUUID();
+      await agent(attachId, { method: "Target.attachToTarget", parameters: { targetId } });
+      const response = sink.messages.find(
+        (m) => m.type === "cdp.result" && m.requestId === attachId,
+      );
+      if (response?.type !== "cdp.result" || typeof response.result.sessionId !== "string")
+        throw new Error("Missing agent channel.");
+      channel = response.result.sessionId;
+    }
+    return { agent, channel };
+  }
+
+  it.each(["key cancel", "button cancel", "leave", "advert", "missing"])(
+    "keeps input ordered when a frame disappears during %s",
+    async (kind) => {
+      const controller = createController(
+        undefined,
+        {},
+        validClaims({ editingVersion: 2, clipboard: false }),
+      );
+      const cdp = page.cdpSession;
+      const reply = Promise.withResolvers<unknown>();
+      await controller.start();
+      try {
+        await flushMicrotasks();
+        const surfaceId = activeSurfaceId(),
+          producerId = randomUUID();
+        const key = {
+          type: "input.key" as const,
+          action: "down" as const,
+          surfaceId,
+          producerId,
+          key: "Enter",
+          code: "Enter",
+          modifiers: [],
+        };
+        const pointer = {
+          type: "input.pointer" as const,
+          surfaceId,
+          producerId,
+          x: 0.1,
+          y: 0.1,
+          viewportWidth: 1280,
+          viewportHeight: 720,
+        };
+        const press = { ...pointer, action: "down" as const, button: "left" as const };
+        const missing = kind === "advert" || kind === "missing";
+        if (kind === "key cancel") await controller.handle(key);
+        else if (kind === "leave")
+          await controller.handle({ ...pointer, action: "move", button: "none" });
+        else if (!missing) await controller.handle(press);
+        cdp.responses.set("DOM.getFrameOwner", () => {
+          if (missing) throw new Error("Frame gone");
+          return { backendNodeId: 1 };
+        });
+        cdp.responses.set("DOM.getBoxModel", {
+          model: { content: [0, 0, 400, 0, 400, 600, 0, 600] },
+        });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const sent: unknown[] = [];
+        cdp.responses.set("Input.dispatchMouseEvent", (p: Record<string, unknown> | undefined) => {
+          sent.push(p?.type);
+          return reply.promise;
+        });
+        cdp.responses.set("Input.dispatchKeyEvent", (p: Record<string, unknown> | undefined) => {
+          sent.push(p?.key);
+          return p?.key === "Enter" ? reply.promise : {};
+        });
+        const pending = controller.handle(
+          missing
+            ? press
+            : kind === "leave"
+              ? { ...pointer, action: "leave", button: "none" }
+              : { type: "input.cancel", surfaceId, producerId },
+        );
+        const next = controller.handle({
+          ...key,
+          producerId: missing ? producerId : randomUUID(),
+          key: "x",
+          code: "KeyX",
+        });
+        await flushMicrotasks();
+        expect(sent).toHaveLength(1);
+        cdp.emit("Page.frameDetached", { frameId: "child", reason: "remove" });
+        await flushMicrotasks();
+        if (missing) {
+          await vi.advanceTimersByTimeAsync(kind === "advert" ? 50 : 999);
+          expect([...sent]).toEqual(["mousePressed"]);
+          if (kind === "advert") reply.resolve({});
+          else await vi.advanceTimersByTimeAsync(1);
+          await flushMicrotasks();
+        }
+        expect([...sent]).toEqual([
+          kind === "key cancel"
+            ? "Enter"
+            : kind === "leave"
+              ? "mouseMoved"
+              : missing
+                ? "mousePressed"
+                : "mouseReleased",
+          "x",
+        ]);
+        await Promise.all([pending, next]);
+        expect(sink.messages.filter((m) => m.type === "browser.error")).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        reply.resolve({});
+        await controller.close();
+        await ledger.close();
+      }
+    },
+  );
+
+  it.each(
+    ["move", "wheel", "drag", "up", "down"].flatMap((action) =>
+      ["viewer", "budgeted agent"].map((source) => ({ action, source })),
+    ),
+  )(
+    "releases a pending $action only when its frame leaves ($source)",
+    async ({ action, source }) => {
+      const controller = createController(
+        undefined,
+        {},
+        validClaims({ editingVersion: 2, clipboard: false }),
+      );
+      const cdp = page.cdpSession;
+      const reply = Promise.withResolvers<unknown>();
+      await controller.start();
+      try {
+        await flushMicrotasks();
+        const base = {
+          surfaceId: activeSurfaceId(),
+          producerId: randomUUID(),
+          x: 0.1,
+          y: 0.1,
+          viewportWidth: 1280,
+          viewportHeight: 720,
+        };
+        const down = {
+          ...base,
+          type: "input.pointer" as const,
+          action: "down" as const,
+          button: "left" as const,
+        };
+        const { agent, channel } = await attachInputAgent(controller, source);
+        const mouse = (id: string, type: string) =>
+          agent(id, {
+            method: "Input.dispatchMouseEvent",
+            sessionId: channel,
+            parameters: {
+              type,
+              x: action === "drag" && type === "mouseMoved" ? 900 : 128,
+              y: 72,
+              button: type === "mousePressed" || type === "mouseReleased" ? "left" : "none",
+              ...(type === "mouseWheel" ? { deltaX: 0, deltaY: 25 } : {}),
+            },
+          });
+        if (action === "drag" || action === "up")
+          await (channel ? mouse(randomUUID(), "mousePressed") : controller.handle(down));
+        const box = vi.fn((p: Record<string, unknown> | undefined) => ({
+          backendNodeId: p?.frameId === "other" ? 1 : 2,
+        }));
+        cdp.responses.set("DOM.getFrameOwner", box);
+        cdp.responses.set("DOM.getBoxModel", (p: Record<string, unknown> | undefined) => ({
+          model: {
+            content:
+              p?.backendNodeId === 1
+                ? [800, 0, 1000, 0, 1000, 600, 800, 600]
+                : [0, 0, 400, 0, 400, 600, 0, 600],
+          },
+        }));
+        cdp.responses.set("Input.dispatchMouseEvent", () => reply.promise);
+        const id = randomUUID();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const pending = channel
+          ? mouse(
+              id,
+              action === "wheel"
+                ? "mouseWheel"
+                : action === "down"
+                  ? "mousePressed"
+                  : action === "up"
+                    ? "mouseReleased"
+                    : "mouseMoved",
+            )
+          : controller.handle(
+              action === "wheel"
+                ? { ...base, type: "input.wheel", deltaX: 0, deltaY: 25 }
+                : action === "down" || action === "up"
+                  ? { ...down, action }
+                  : {
+                      ...base,
+                      type: "input.pointer",
+                      action: "move",
+                      button: "none",
+                      x: action === "drag" ? 0.7 : base.x,
+                    },
+            );
+        await flushMicrotasks();
+        expect(box).not.toHaveBeenCalled();
+        let ended = false;
+        void pending.then(() => {
+          ended = true;
+        });
+        const navigate = (id: string) =>
+          cdp.emit("Page.frameNavigated", { frame: { id, parentId: "main" } });
+        navigate("other");
+        await flushMicrotasks();
+        expect(ended).toBe(false);
+        navigate("child");
+        await flushMicrotasks();
+        if (channel) {
+          expect(ended).toBe(false);
+          await vi.advanceTimersByTimeAsync(1000);
+        }
+        expect(ended).toBe(true);
+        expect(sink.messages.filter((m) => m.type === "browser.error")).toEqual([]);
+        if (channel) {
+          const answer = sink.messages.find((m) => m.type === "cdp.error" && m.requestId === id);
+          if (answer?.type !== "cdp.error") throw new Error("Missing unknown mouse outcome.");
+          expect(answer.error.unsent).toBeUndefined();
+          expect(answer.error.retryable).toBe(false);
+        }
+        reply.resolve({});
+        if (channel)
+          await agent(randomUUID(), { method: browserHostMethods.closeScriptAttachment });
+        else
+          await controller.handle({
+            type: "input.cancel",
+            surfaceId: base.surfaceId,
+            producerId: base.producerId,
+          });
+        if (action === "up")
+          expect(
+            commandsNamed("Input.dispatchMouseEvent", page).filter(
+              (c) => c.parameters?.type === "mouseReleased",
+            ),
+          ).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+        reply.resolve({});
+        await controller.close();
+        await ledger.close();
+      }
+    },
+  );
+
+  it.each(
+    ["main", "navigate", "detach", "cleared", "button", "removed", "unknown", "committed"].flatMap(
+      (end) => ["viewer", "agent", "budgeted agent"].map((source) => ({ end, source })),
+    ),
+  )(
+    "unblocks input when the focused frame leaves during keyUp ($end, $source)",
+    async ({ end, source }) => {
+      const controller = createController(
+        undefined,
+        {},
+        validClaims({ editingVersion: 2, clipboard: false }),
+      );
+      const cdp = page.cdpSession;
+      const sessionId = "child-session";
+      const local = end === "main" || end === "removed";
+      const emit = (method: string, params: unknown) =>
+        local
+          ? cdp.emit(method, params)
+          : cdp.emit("Target.receivedMessageFromTarget", {
+              sessionId,
+              message: JSON.stringify({ method, params }),
+            });
+      let world: Record<string, unknown> = {};
+      cdp.responses.set(
+        "Target.sendMessageToTarget",
+        (parameters: Record<string, unknown> | undefined) => {
+          const { id, method, params } = JSON.parse(String(parameters?.message));
+          if (
+            method === "Runtime.addBinding" &&
+            params.executionContextName?.startsWith("opensteer-editing-")
+          )
+            world = params;
+          cdp.emit("Target.receivedMessageFromTarget", {
+            sessionId,
+            message: JSON.stringify({
+              id,
+              result: { frameTree: { frame: { id: "child" } }, identifier: "script" },
+            }),
+          });
+          return {};
+        },
+      );
+      const reply = Promise.withResolvers<unknown>();
+      const nextReply = Promise.withResolvers<unknown>();
+      await controller.start();
+      try {
+        await flushMicrotasks();
+        if (local)
+          world = cdp.sent.find(
+            (entry) =>
+              entry.method === "Runtime.addBinding" &&
+              String(entry.parameters?.executionContextName).startsWith("opensteer-editing-"),
+          )!.parameters!;
+        else cdp.emit("Target.attachedToTarget", { sessionId, targetInfo: { type: "iframe" } });
+        await flushMicrotasks();
+        expect(world.name).toBeDefined();
+        const frameId = end === "main" ? "main" : "child";
+        emit("Runtime.executionContextCreated", {
+          context: {
+            id: 7,
+            uniqueId: randomUUID(),
+            name: world.executionContextName,
+            origin: "https://example.test",
+            auxData: { frameId, isDefault: false },
+          },
+        });
+        if (end !== "unknown")
+          emit("Runtime.bindingCalled", {
+            name: world.name,
+            executionContextId: 7,
+            payload: JSON.stringify(
+              end === "button"
+                ? { fieldId: null, field: null, caret: null, focused: true }
+                : {
+                    fieldId: "password",
+                    field: { kind: "text", multiline: false, sensitive: true },
+                    caret: null,
+                  },
+            ),
+          });
+        await flushMicrotasks();
+        const key = {
+          type: "input.key" as const,
+          surfaceId: activeSurfaceId(),
+          key: "Enter",
+          code: "Enter",
+          modifiers: [],
+          producerId: randomUUID(),
+        };
+        const { agent, channel } = await attachInputAgent(controller, source);
+        const upId = randomUUID();
+        const enter = (action: "up" | "down") =>
+          source === "viewer"
+            ? controller.handle({ ...key, action })
+            : agent(action === "up" ? upId : randomUUID(), {
+                method: "Input.dispatchKeyEvent",
+                sessionId: channel,
+                parameters: {
+                  type: action === "down" ? "keyDown" : "keyUp",
+                  key: "Enter",
+                  code: "Enter",
+                },
+              });
+        await enter("down");
+        const sent: unknown[] = [];
+        cdp.responses.set(
+          "Input.dispatchKeyEvent",
+          (params: Record<string, unknown> | undefined) => {
+            sent.push(params?.key);
+            return params?.key === "Enter" ? reply.promise : nextReply.promise;
+          },
+        );
+        if (end === "cleared") emit("Runtime.executionContextsCleared", {});
+        if (end === "committed") {
+          emit("Runtime.executionContextsCleared", {});
+          emit("Page.frameNavigated", { frame: { id: frameId } });
+        }
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const up = enter("up");
+        const next = () => controller.handle({ ...key, action: "down", key: "x", code: "KeyX" });
+        const queued = end === "main" ? undefined : next();
+        await flushMicrotasks();
+        if (end !== "unknown" && end !== "committed")
+          emit("Page.frameNavigated", { frame: { id: "other", parentId: "child" } });
+        await flushMicrotasks();
+        // The old widget can still receive a key between the first clear and commit.
+        emit("Runtime.executionContextsCleared", {});
+        await flushMicrotasks();
+        expect([...sent]).toEqual(["Enter"]);
+        if (end === "detach") cdp.emit("Target.detachedFromTarget", { sessionId });
+        else if (end === "committed")
+          emit("Runtime.executionContextCreated", {
+            context: {
+              id: 10,
+              name: "",
+              uniqueId: randomUUID(),
+              origin: "https://example.test",
+              auxData: { frameId, isDefault: true, type: "default" },
+            },
+          });
+        else if (end === "removed") emit("Page.frameDetached", { frameId, reason: "remove" });
+        else emit("Page.frameNavigated", { frame: { id: frameId } });
+        await flushMicrotasks();
+        const following = queued ?? next();
+        await flushMicrotasks();
+        expect([...sent]).toEqual(["Enter", "x"]);
+        if (channel) {
+          const replies = () =>
+            sink.messages.filter(
+              (m) => (m.type === "cdp.error" || m.type === "cdp.result") && m.requestId === upId,
+            );
+          expect(replies()).toEqual([]);
+          if (end === "main") {
+            await vi.advanceTimersByTimeAsync(50);
+            reply.resolve({});
+            await flushMicrotasks();
+            expect(replies()).toMatchObject([{ type: "cdp.result", result: {} }]);
+          } else {
+            await vi.advanceTimersByTimeAsync(999);
+            expect(replies()).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            const answer = sink.messages.find(
+              (m) => m.type === "cdp.error" && m.requestId === upId,
+            );
+            if (answer?.type !== "cdp.error") throw new Error("Missing unknown key outcome.");
+            expect(answer.error).toMatchObject({
+              retryable: false,
+              message: "The page went on before the browser confirmed the key.",
+            });
+            expect(answer.error.unsent).toBeUndefined();
+          }
+          // Closing the physical channel waits for all its work, even after a logical detach.
+          const before = cdp.detachCount;
+          const closed = agent(randomUUID(), {
+            method: "Target.detachFromTarget",
+            parameters: { sessionId: channel },
+          }).then(() => agent(randomUUID(), { method: browserHostMethods.closeScriptAttachment }));
+          await flushMicrotasks();
+          expect(cdp.detachCount).toBe(before + 1);
+          await closed;
+        }
+        await up;
+        let finished = false;
+        void following.then(() => {
+          finished = true;
+        });
+        if (end === "detach") reply.reject(new Error("late reply"));
+        else reply.resolve({});
+        await flushMicrotasks();
+        expect(finished).toBe(false);
+        nextReply.resolve({});
+        await following;
+        const clicks: unknown[] = [];
+        cdp.responses.set(
+          "Input.dispatchMouseEvent",
+          (params: Record<string, unknown> | undefined) => {
+            clicks.push(params?.type);
+            return {};
+          },
+        );
+        for (const action of ["down", "up"] as const)
+          await controller.handle({
+            type: "input.pointer",
+            surfaceId: key.surfaceId,
+            producerId: key.producerId,
+            action,
+            button: "left",
+            x: 0.5,
+            y: 0.5,
+            viewportWidth: 1280,
+            viewportHeight: 720,
+          });
+        expect(clicks).toEqual(["mousePressed", "mouseReleased"]);
+        expect(sink.messages.filter((message) => message.type === "browser.error")).toEqual([]);
+        await controller.handle({
+          type: "input.cancel",
+          surfaceId: key.surfaceId,
+          producerId: key.producerId,
+        });
+        expect(sent).toEqual(["Enter", "x", "x"]);
+      } finally {
+        vi.useRealTimers();
+        reply.resolve({});
+        nextReply.resolve({});
+        await controller.close();
+        await ledger.close();
+      }
+    },
+  );
+
   it("brackets a burst of queued keys once and closes it before a click and when the lane drains", async () => {
     const cdp = page.cdpSession;
     const controller = createController(
