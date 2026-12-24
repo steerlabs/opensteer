@@ -1833,10 +1833,12 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     // TaskWork adds a grant check and one batched read in a read transaction to settledWait.
     // Causal chains hold no budget, so nothing locks them: 1 fewer in delegationStatus, 2 in
     // settledWait.
+    // A Run's wait ends when the person writes to that Run, so it reads their last message: 1 more
+    // in settledWait.
     expect(counts).toEqual({
       subagentRead: 24,
       delegationStatus: 72,
-      settledWait: 235,
+      settledWait: 236,
     });
   });
 });
