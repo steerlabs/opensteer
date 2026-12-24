@@ -721,7 +721,6 @@
     "apps/runner/src/runtime/background-work.ts",
     "apps/runner/src/runtime/bounded-inbox.ts",
     "apps/runner/src/runtime/desktop-control.ts",
-    "apps/runner/src/runtime/engine-starts.ts",
     "apps/runner/src/runtime/execution-cgroup.ts",
     "apps/runner/src/runtime/execution-containment.ts",
     "apps/runner/src/runtime/execution-containment.windows.test.ts",
