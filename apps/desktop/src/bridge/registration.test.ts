@@ -1191,18 +1191,21 @@ describe("a Home's own UI", () => {
     }
   });
 
-  it("preserves channel parity outside the local login policy", async () => {
+  it("preserves channel parity outside the login policy and a cloud browser's passkeys", async () => {
+    // A cloud browser's passkeys are the built-in interface's alone: see methods/passkeys.test.ts.
+    const builtInOnly = new Set<string>([
+      desktopBridgeChannels.getComputerUseLockedUse,
+      desktopBridgeChannels.setComputerUseLockedUse,
+      desktopBridgeChannels.passkeyHostedPerform,
+      desktopBridgeChannels.passkeyHostedCancel,
+    ]);
     const answers = async (url: string) => {
       const handlers = registerWith(passwordsPort(), {}, undefined, { homeUi: servedHome() });
       const event = ipcEvent(url);
       const said = new Map<string, unknown>();
       try {
         for (const [name, channel] of Object.entries(desktopBridgeChannels)) {
-          if (
-            channel === desktopBridgeChannels.getComputerUseLockedUse ||
-            channel === desktopBridgeChannels.setComputerUseLockedUse
-          )
-            continue;
+          if (builtInOnly.has(channel)) continue;
           const outcome = await settle(() => handlers.invoke(channel, event, envelope));
           said.set(name, outcome instanceof Error ? outcome.message : outcome);
         }
