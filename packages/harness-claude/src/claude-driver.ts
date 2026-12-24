@@ -249,6 +249,12 @@ const renewingStartupTimeoutMs = 4 * startupTimeoutMs;
 const claudeQueryInitializeTimeoutMs = 5 * 60_000;
 /** Bounded deadline for post-init `setMcpServers()` (90s, matching T3 Code). */
 const claudeSetMcpServersTimeoutMs = 90_000;
+/** How long the Home gets before a second try to reach Opensteer's own tools. */
+const claudeToolsRetryMs = 1_000;
+const toolsMissingNotice =
+  "Opensteer could not give this agent its tools, so it works without them for now: it cannot ask you a question, write to other tasks, or use your browser, computers and plugins through Opensteer. Your next message tries again.";
+const toolsMissingPrompt =
+  "Opensteer's tools could not be reached for this message: do what you can without them, and say what you could not do.";
 /** Bounded child-exit wait before escalating to SIGKILL on teardown (10s). */
 const claudeCloseSigkillTimeoutMs = 10_000;
 /** Bounded stderr EOF flush window for fast-crash diagnostics (250ms). */
@@ -542,6 +548,8 @@ interface LiveQuery {
   readonly readerDone: Deferred<void>;
   closing?: Promise<void>;
   superseded?: boolean;
+  /** Whether this process reached Opensteer's own tools, once it is known. */
+  tools?: "reached" | "missing";
 }
 
 interface QueuedNotice {
@@ -3053,6 +3061,11 @@ class ClaudeHarnessSession implements HarnessSession {
     const live = this.#live;
     // Replacing the process would end the work it still runs.
     if (!live || this.#context.worker || this.#work.active) return;
+    if (live.tools === "missing") {
+      this.#log?.("info", "claude.warm_invalidated", { reason: "tools_missing" });
+      await this.#closeQuery(live);
+      return;
+    }
     const currentRealpath = await realpath(this.#dependencies.executable).catch(() => undefined);
     if (claudeProgramWasReplaced(live.executableRealpath, currentRealpath)) {
       this.#protocolLogger.logMeta("warm_invalidated_binary_replaced", {
@@ -3352,6 +3365,11 @@ class ClaudeHarnessSession implements HarnessSession {
         const initialMessages = await Promise.all(
           active.initialMessages.map((message) => this.#withSkills(message)),
         );
+        const last = initialMessages.pop();
+        if (last)
+          initialMessages.push(
+            live.tools === "missing" ? withLeadingText(last, toolsMissingPrompt) : last,
+          );
         // A process that ended meanwhile takes nothing more; its reader reports why.
         if (this.#live === live) {
           for (const msg of initialMessages) liveInput.push(msg);
@@ -3415,7 +3433,18 @@ class ClaudeHarnessSession implements HarnessSession {
           timedOut: false,
         };
       }
-      const failedServers = Object.keys(mcpOutcome.value?.errors ?? {});
+      const errors = Object.keys(mcpOutcome.value?.errors ?? {});
+      if (!errors.includes("opensteer")) live.tools = "reached";
+      else if (attempt === 0) {
+        // The Home may be starting, or answering all it can: the agent's own tools get a second try.
+        live.superseded = true;
+        await this.#closeQuery(live);
+        await delay(claudeToolsRetryMs, undefined, { signal: active.abortController.signal }).catch(
+          () => undefined,
+        );
+        return { status: "retry", phase: "setMcpServers", timedOut: false };
+      } else this.#tellToolsMissing(active, live);
+      const failedServers = errors.filter((name) => name !== "opensteer");
       if (failedServers.length > 0) {
         active.pendingNotices.push({
           event: "claude.mcp_servers_unavailable",
@@ -5616,12 +5645,29 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#context.onModelChanged?.({ from, to });
   }
 
+  /** Opensteer's own tools did not come up: the person reads it, and the next Run starts afresh. */
+  #tellToolsMissing(active: ActiveTurn, live: LiveQuery): void {
+    live.tools = "missing";
+    active.pendingNotices.push({
+      event: "claude.mcp_servers_unavailable",
+      message: toolsMissingNotice,
+      fields: { servers: "opensteer" },
+    });
+    if (active.sawInit) this.#flushPendingNotices(active);
+  }
+
   /** The person's own servers that cannot be used, each named once per task. */
   #tellServerProblems(
     active: ActiveTurn,
     servers: readonly { readonly name: string; readonly status: string }[],
   ): void {
+    const live = this.#live;
     for (const { name, status } of servers) {
+      // Once reached, a lost connection says itself in the call that needed it.
+      if (name === "opensteer" && live && live.tools === undefined) {
+        if (status === "connected") live.tools = "reached";
+        else if (status === "failed") this.#tellToolsMissing(active, live);
+      }
       // A claude.ai connector nobody connected also reports that it needs a sign-in.
       if (builtInMcpServerNames.has(name) || name.startsWith("claude.ai ")) continue;
       if (status !== "failed" && status !== "needs-auth") continue;
@@ -7119,6 +7165,16 @@ function assertClaudeInputBytes(prompts: readonly string[], maxBytes: number): v
       message: `Claude turn input is ${bytes} bytes, exceeding the configured ${maxBytes}-byte limit`,
     });
   }
+}
+
+/** The message with a block of Opensteer's before it: a command is read only from the last block. */
+function withLeadingText(message: SDKUserMessage, text: string): SDKUserMessage {
+  const { content } = message.message;
+  const own = typeof content === "string" ? [{ text: content, type: "text" as const }] : content;
+  return {
+    ...message,
+    message: { ...message.message, content: [{ text, type: "text" }, ...own] },
+  };
 }
 
 function currentRunContextPrompt(machineAccessNotice: string): string {

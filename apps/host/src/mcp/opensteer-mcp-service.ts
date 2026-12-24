@@ -526,7 +526,7 @@ export class OpensteerMcpService {
         return;
       }
       if (!this.#reserve(authorization)) {
-        sendJsonRpcError(response, 503, "The Host has reached its MCP session limit");
+        refuseWhileFull(response, authorization);
         return;
       }
       // With the reservation, before anything waits: starts at the same moment count each other.
@@ -640,7 +640,7 @@ export class OpensteerMcpService {
       return;
     }
     if (!this.#reserve(input)) {
-      sendJsonRpcError(response, 503, "The Host has reached its MCP session limit");
+      refuseWhileFull(response, input);
       return;
     }
     let session: McpSession | undefined;
@@ -2165,6 +2165,18 @@ function assertRequestOrigin(request: IncomingMessage, allowed: URL): void {
 function singleHeader(value: string | readonly string[] | undefined): string | undefined {
   if (typeof value === "string" || value === undefined) return value;
   return value.length === 1 ? value[0] : undefined;
+}
+
+/**
+ * Every slot is taken and nothing was started. A Run's proxy reads a 503 as a gateway that failed
+ * with the outcome unknown; under 429 the engine is told what happened, in these words.
+ */
+function refuseWhileFull(response: ServerResponse, caller: AgentCaller): void {
+  sendJsonRpcError(
+    response,
+    caller.kind === "connection" ? 503 : 429,
+    `Opensteer is answering ${maximumSessions} calls, as many as it can at once. This one was not started; try it again in a moment.`,
+  );
 }
 
 function sendJsonRpcError(response: ServerResponse, status: number, message: string): void {
