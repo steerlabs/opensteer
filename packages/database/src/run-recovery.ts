@@ -212,7 +212,7 @@ export async function recoverLostRunTransaction(
   const openTools = await transaction
     .selectFrom("toolCalls")
     .select("tool")
-    .select(sql<string | null>`left(arguments::text, 200)`.as("argumentPreview"))
+    .select(sql<string | null>`left(arguments::text, 2000)`.as("argumentPreview"))
     .where("runId", "=", run.id)
     .where("bindingGeneration", "=", lost.bindingGeneration)
     .where(sql<boolean>`status='open'`)
@@ -256,19 +256,18 @@ export async function recoverLostRunTransaction(
         ? "Opensteer restarted while you were working on this, and your turn was cut off."
         : "The computer running this task stopped responding, and your turn was cut off.",
       "",
-      "Your conversation is intact. Continue the task from where you left off.",
-      "Anything below was stopped and did not finish; it may or may not have taken effect. Check before repeating anything with side effects.",
+      "Continue the task from where you left off. Your conversation is kept, but its last steps may be missing from it.",
+      "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
       "",
       ...(run.phase === "background"
         ? ["- Your previous reply was already sent; background work you left running was stopped."]
         : []),
       "- Live browser, computer and phone sessions may have closed; reopen any you need.",
-      ...openTools
-        .slice(0, 10)
-        .map(
-          (call) =>
-            `- Started, completion unknown: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 200)}`,
-        ),
+      ...openTools.slice(0, 10).map(
+        (call) =>
+          // What leaves often stands at the end of a command, so few calls are shown in full.
+          `- Started, completion unknown: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", Math.floor(2_000 / Math.min(openTools.length, 10)))}`,
+      ),
       ...(openTools.length > 10
         ? ["- More tool calls were open; read them with opensteer_task_read view activity."]
         : []),
