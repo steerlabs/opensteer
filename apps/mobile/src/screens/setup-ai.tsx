@@ -1,5 +1,4 @@
 import {
-  cloudAiOffline,
   cloudAiSignIn,
   mutationIdempotencyKey,
   nextAccountName,
@@ -10,7 +9,7 @@ import {
   type HostSnapshot,
   type SetupAiRow,
 } from "@opensteer/client/host";
-import { useHostSelector } from "@opensteer/client/react";
+import { useCloudAiAway, useHostSelector } from "@opensteer/client/react";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, View } from "react-native";
@@ -89,6 +88,7 @@ function SetupAiBody(props: {
     [placements, environments],
   );
   const main = environments.find((environment) => environment.kind === "main") ?? null;
+  const cloudAway = useCloudAiAway(hostClient, main);
   const accountsKnown = useHostSelector(
     hostClient,
     (s) => s.loadedResources.includes("harness") && s.loadedResources.includes("harness-catalog"),
@@ -283,12 +283,17 @@ function SetupAiBody(props: {
               </RowGroup>
             ) : offline ? (
               <View style={styles.status}>
-                {!main?.managedWorkspace ? <ActivityIndicator color={color.muted} /> : null}
+                {cloudAway ? null : <ActivityIndicator color={color.muted} />}
                 <AppText role="secondary" tone="soft">
-                  {main?.managedWorkspace
-                    ? cloudAiOffline
-                    : `Reconnecting to ${main?.name ?? "this computer"}…`}
+                  {cloudAway?.text ?? `Reconnecting to ${main?.name ?? "this computer"}…`}
                 </AppText>
+                {cloudAway?.action ? (
+                  <SecondaryButton
+                    compact
+                    label={cloudAway.action.label}
+                    onPress={cloudAway.action.run}
+                  />
+                ) : null}
               </View>
             ) : (
               <AppText role="secondary" tone="muted">

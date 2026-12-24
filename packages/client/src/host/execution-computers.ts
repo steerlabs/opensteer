@@ -519,15 +519,22 @@ function computerDetail(
     : mark(presence);
 }
 
-/** How the computer of one environment is: a Cloud Computer or a server never sleeps. */
+/**
+ * How the computer of one environment is. A server never sleeps. The computer a Cloud Computer's
+ * agents work on does, and while the Home can wake it, that is what it is doing.
+ */
 export function environmentPresence(
-  environment: Pick<EnvironmentSummary, "managedWorkspace">,
+  environment: Pick<EnvironmentSummary, "managedWorkspace"> & {
+    readonly can?: Pick<EnvironmentSummary["can"], "wakeWorkspace">;
+  },
   machine: Pick<MachineSummary, "kind"> | undefined,
   awake: boolean,
 ): string {
   return computerPresence({
     awake,
     alwaysOn:
-      environment.managedWorkspace === true || (machine !== undefined && isServerMachine(machine)),
+      environment.can?.wakeWorkspace !== true &&
+      (environment.managedWorkspace === true ||
+        (machine !== undefined && isServerMachine(machine))),
   });
 }

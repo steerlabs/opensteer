@@ -15,7 +15,7 @@ import { useHereId } from "../computers/here.js";
  * arrives.
  */
 export function useAgentsRunOn(
-  snapshot: Pick<HostSnapshot, "deploymentId" | "identityConfig" | "machines">,
+  snapshot: Pick<HostSnapshot, "deploymentId" | "environments" | "identityConfig" | "machines">,
   desktopDeployment: DesktopDeploymentSummary | null | undefined,
   connection: ClientConnection | null,
 ): AgentsRunOnView | null {
@@ -27,6 +27,9 @@ export function useAgentsRunOn(
     hereId,
     hostedHere,
     notice,
+    wakeable: snapshot.environments.some(
+      ({ can, connected, kind }) => kind === "main" && !connected && can.wakeWorkspace === true,
+    ),
     home: homeKind({
       exposure: snapshot.identityConfig?.exposure,
       homeKind: resolveHostHomeKind(snapshot.identityConfig),

@@ -151,7 +151,16 @@ function makeHostClient(snapshot: Partial<HostSnapshot>) {
     machines: [],
     ...snapshot,
   } as unknown as HostSnapshot;
+  const connection = {
+    scope: {
+      authorityKey: "home",
+      deploymentId: "dep_mobile_1",
+      loginId: "login",
+      viewerId: "ada",
+    },
+  };
   const client = {
+    connection: { getSnapshot: () => connection, subscribe: () => () => undefined },
     dispatch: vi.fn(async () => ({ install: { status: "installing" }, type: "harness.install" })),
     getSnapshot: () => current,
     finishAiSetup: vi.fn(async () => {
@@ -437,6 +446,34 @@ describe("SetupAiScreen (mobile)", () => {
     expect(container.textContent).toContain("Settings → AI");
     expect(state.goBack).not.toHaveBeenCalled();
     expect(state.beforeRemoveListeners.size).toBe(0);
+  });
+
+  it("says that a sleeping Cloud Computer sleeps, and offers to wake it", async () => {
+    state.hostClient = makeHostClient({
+      environments: [
+        {
+          ...mainEnvironment([]),
+          can: { executeTasks: true, wakeWorkspace: true },
+          connected: false,
+          managedWorkspace: true,
+        },
+      ] as never,
+    });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root?.render(
+        <SetupAiScreen
+          route={
+            { key: "setup", name: "SetupAi", params: { deploymentId: "dep_mobile_1" } } as never
+          }
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Your Cloud Computer is asleep.");
+    expect(container.textContent).not.toContain("offline");
+    expect(button("Wake computer").disabled).toBe(false);
   });
 
   it("waits for the open sign-in step before closing, and stays open in Settings", async () => {

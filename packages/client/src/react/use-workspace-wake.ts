@@ -84,6 +84,8 @@ interface WakeAttempt {
 interface WakeNotice {
   /** The task can be sent now: it is queued there, and that wakes the computer. */
   readonly sends: boolean;
+  /** It sleeps and nobody has asked for it yet. */
+  readonly resting?: true;
   readonly message: string;
   readonly action?: { label: string; run: () => void };
 }
@@ -227,6 +229,7 @@ export function useWorkspaceWake(
   const name = personal ? "Your Cloud Computer" : "Linux";
   return {
     sends,
+    ...(sends && !current ? { resting: true as const } : {}),
     message:
       failure +
       (sends

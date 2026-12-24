@@ -383,13 +383,15 @@ export function agentsRunOn(input: {
    * while the pill says the computer is asleep: the Home's list is only as new as its last answer.
    */
   readonly notice?: ClientIssue | null;
+  /** A Cloud Computer's own computer sleeps, and its Opensteer can wake it. */
+  readonly wakeable?: boolean;
   readonly now?: Date;
 }): AgentsRunOnView | null {
   const machine = input.machines.find(hostsDeployment);
   if (!machine) return null;
   const now = input.now ?? new Date();
   const cloud = input.home.kind === "cloud";
-  const neverSleeps = homeNeverSleeps(input.home);
+  const neverSleeps = homeNeverSleeps(input.home) && input.wakeable !== true;
   const here = !cloud && (input.hostedHere || machine.id === input.hereId);
   const tone = mainMachineTone(machine, now);
   // A Cloud Computer's machine keeps whatever label it enrolled with; it is called what it is,
