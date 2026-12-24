@@ -1132,7 +1132,8 @@ async function readEntry(reader: BlockReader): Promise<TarEntry | null> {
       extended = Pax.parse(body.toString("utf8"));
       continue;
     }
-    const path = decoded.path ?? "";
+    // `Header` puts the short name's folder before an extended path, which already has it.
+    const path = extended?.path ?? decoded.path ?? "";
     if (
       path === "" ||
       path.length > maximumPathLength ||

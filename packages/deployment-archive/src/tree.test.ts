@@ -136,6 +136,27 @@ describe("a single tree", () => {
     expect(await readdir(outside)).toEqual(["private.txt"]);
   });
 
+  it("puts names and paths of any length and script where they were, and nothing anywhere else", async () => {
+    const home = join(root, "home");
+    const paths = [
+      `projects/${"n".repeat(120)}/inside.md`,
+      `projects/${"f".repeat(130)}.md`,
+      `projects/${"deep/".repeat(18)}übung.md`,
+      `projects/${"tief/".repeat(40)}${"ü".repeat(90)}.md`,
+      "short/ü.md",
+    ];
+    for (const path of paths) {
+      await mkdir(join(home, path, ".."), { recursive: true });
+      await writeFile(join(home, path), path);
+    }
+    const staging = join(root, "staging");
+    await unpackTree(Readable.from([await packed(home)]), "agent-home", staging);
+    const every = async (directory: string) =>
+      (await readdir(directory, { recursive: true })).sort();
+    expect(await every(staging)).toEqual(await every(home));
+    for (const path of paths) expect(await readFile(join(staging, path), "utf8")).toBe(path);
+  });
+
   it("carries a link by its own name only, however many point at one folder or at themselves", async () => {
     const home = await sourceHome();
     await symlink(".", join(home, "self"));
