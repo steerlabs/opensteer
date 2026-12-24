@@ -713,7 +713,7 @@ export class RunnerRuntime {
   readonly #backgroundActivityCheckpointMs: number;
   readonly #journalShutdownDrainMs: number;
   readonly #credentialRefreshClock: Pick<Clock, "schedule">;
-  readonly #executionClock: Clock | undefined;
+  readonly #executionClock: Clock;
   readonly #executionNow: () => number;
   readonly #stopGraceMs: number;
   readonly #sharedEngineSettleMs: number;
@@ -973,8 +973,8 @@ export class RunnerRuntime {
   readonly #activityListeners = new Set<() => void>();
 
   constructor(options: RunnerRuntimeOptions) {
-    this.#executionClock = options.executionClock;
-    this.#executionNow = options.executionClock?.now ?? (() => Date.now());
+    this.#executionClock = options.executionClock ?? systemClock;
+    this.#executionNow = this.#executionClock.now;
     this.#stopGraceMs = options.stopTimings?.graceMs ?? executionStopGraceMs;
     this.#sharedEngineSettleMs =
       options.stopTimings?.sharedEngineSettleMs ?? sharedEngineStopSettleMs;
@@ -3858,6 +3858,7 @@ export class RunnerRuntime {
       this.#stopJournalDelivery(active);
       resumed.push({ active, nextOrdinal: result.nextOrdinal });
     }
+    this.#watchLeases();
     // A Run the Host did not answer for is one it does not hold.
     for (const active of [...this.#runs.values(), ...this.#settledRuns.values()]) {
       const runId = active.command.context.runId;
@@ -4100,6 +4101,7 @@ export class RunnerRuntime {
       const active = this.#runs.get(runId) ?? this.#settledRuns.get(runId);
       if (active) this.#grantLease(active, deadline);
     }
+    this.#watchLeases();
   }
 
   /**
@@ -4377,22 +4379,45 @@ export class RunnerRuntime {
     }
   }
 
+  /**
+   * Looks again when the first held Run's lease, or an ended one's journal, runs out. A timer can
+   * stand still while a computer is suspended, and its clock can be set, so a held Run is also
+   * looked at within the margin its lease ends early by: the Runner still stops before the Host
+   * gives the Run up.
+   */
   #watchLeases(): void {
-    if (this.#stopLeaseWatchdog) return;
-    const clock = this.#executionClock;
-    if (!clock) {
-      const timer = setInterval(() => this.#enforceLeases(), 1_000);
-      timer.unref?.();
-      this.#stopLeaseWatchdog = () => clearInterval(timer);
-      return;
+    this.#stopLeaseWatchdog?.();
+    this.#stopLeaseWatchdog = undefined;
+    if (this.#draining) return;
+    const now = this.#executionNow();
+    let next = Infinity;
+    for (const active of this.#runs.values()) {
+      if (!active.abort.signal.aborted)
+        next = Math.min(next, active.leaseDeadline, now + leaseMarginMs(active.leaseMs));
     }
-    let cancel: () => void = () => undefined;
-    const tick = () => {
-      this.#enforceLeases();
-      if (this.#stopLeaseWatchdog) cancel = clock.schedule(tick, 1_000);
-    };
-    this.#stopLeaseWatchdog = () => cancel();
-    cancel = clock.schedule(tick, 1_000);
+    const overBudget = this.#settledJournalBytes() > maxSettledJournalBytes;
+    for (const active of this.#settledRuns.values()) {
+      next = Math.min(
+        next,
+        overBudget
+          ? active.leaseDeadline
+          : Math.max(active.leaseDeadline, active.settledAt + settledJournalRetentionMs),
+      );
+    }
+    if (next === Infinity) return;
+    this.#stopLeaseWatchdog = this.#executionClock.schedule(
+      () => {
+        this.#enforceLeases();
+        this.#watchLeases();
+      },
+      Math.max(1, next - now),
+    );
+  }
+
+  #settledJournalBytes(): number {
+    let bytes = 0;
+    for (const active of this.#settledRuns.values()) bytes += active.journal.events.retainedBytes;
+    return bytes;
   }
 
   /**
@@ -4408,9 +4433,7 @@ export class RunnerRuntime {
       active.interruptionCause = "lease-lost";
       active.abort.abort(new Error("The Run's execution lease ran out without the Host"));
     }
-    let settledBytes = 0;
-    for (const active of this.#settledRuns.values())
-      settledBytes += active.journal.events.retainedBytes;
+    let settledBytes = this.#settledJournalBytes();
     for (const [runId, active] of this.#settledRuns) {
       // A completed Run must still be able to replay its outcome within its lease.
       if (
@@ -4422,10 +4445,6 @@ export class RunnerRuntime {
       settledBytes -= active.journal.events.retainedBytes;
       this.#settledRuns.delete(runId);
       void this.#discardJournal(active);
-    }
-    if (this.#runs.size === 0 && this.#settledRuns.size === 0 && this.#stopLeaseWatchdog) {
-      this.#stopLeaseWatchdog();
-      this.#stopLeaseWatchdog = undefined;
     }
   }
 
@@ -4702,7 +4721,6 @@ export class RunnerRuntime {
       toolNodeIds: new Map(),
     };
     this.#startJournalDelivery(active, this.#connection);
-    this.#watchLeases();
     // The Host dispatches a Run's next attempt only once it has committed the
     // previous one's end, so nothing of that one is still owed.
     const settled = this.#settledRuns.get(command.context.runId);
@@ -4721,6 +4739,7 @@ export class RunnerRuntime {
       });
     }
     this.#runs.set(command.context.runId, active);
+    this.#watchLeases();
     this.#threads.set(command.context.threadId, command.context.runId);
     this.#activityChanged();
     active.task = new Promise<void>((resolvePromise) => {
@@ -6024,6 +6043,7 @@ export class RunnerRuntime {
       } else {
         this.#stopJournalDelivery(active);
       }
+      this.#watchLeases();
     }
   }
 
@@ -7124,7 +7144,11 @@ function scriptExecutorFor(
  * time a renewal takes to arrive, so the Runner always stops first.
  */
 function leaseLeadMs(leaseMs: number): number {
-  return leaseMs - Math.min(5_000, Math.floor(leaseMs / 4));
+  return leaseMs - leaseMarginMs(leaseMs);
+}
+
+function leaseMarginMs(leaseMs: number): number {
+  return Math.min(5_000, Math.floor(leaseMs / 4));
 }
 
 /** Waits for `work`, but no longer than a stopped Run's grace. */
