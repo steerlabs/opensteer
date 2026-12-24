@@ -758,6 +758,57 @@ apply_firewall() { firewall "$1" apply; }
 
 check_firewall() { firewall "$1" check; }
 
+# host_view PID: what Docker does not say of the Host with that PID: every filter rule of its network
+# namespace, and what it answers at /healthz (whether Opensteer moved to another computer). One shell
+# and two iptables, so it can be read often.
+host_view() {
+  nsenter -t "$1" -n bash -c '
+    iptables -w -S && ip6tables -w -S && exec 3<>/dev/tcp/127.0.0.1/4310 &&
+    printf "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1:4310\r\nConnection: close\r\n\r\n" >&3 || exit
+    while IFS= read -r -t 5 line; do :; done <&3
+    printf "%s\n" "$line"' 2>/dev/null
+}
+
+# pod_events: from now on, a line for each container of this Home that stops or whose health changes.
+pod_events() {
+  local project
+  project=$(pod_project) || return
+  exec docker events --since "$EPOCHSECONDS" --format '{{.Action}}' --filter type=container \
+    --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.oneoff=False \
+    --filter event=die --filter event=health_status
+}
+
+# await_maintenance: after a maintenance pass that left the Home as it should be, returns when the
+# next one is due. Descriptor 8 reads pod_events, and was opened before that pass, so nothing falls
+# between the two.
+#   - At once when a container stopped or became unhealthy.
+#   - Within maintenance_tick seconds for what no event says: a firewall rule missing or changed, a
+#     Host that moved, a backup or update result the Host has not been handed.
+#   - After twenty ticks (five minutes) whatever was seen, should an event ever be lost.
+# Fails when Docker's events end, as they do when Docker stops: the unit's timer then tries again.
+maintenance_tick=15
+await_maintenance() {
+  local pid view event status tick result
+  pid=$(cat "$home_dir/host.pid" 2>/dev/null) || pid=''
+  # Read before the rules are checked: what is compared from here on is what passed. A Host that
+  # moved since the pass is no such thing; one already stopped for it has nothing to read, and stays so.
+  view=$(host_view "$pid") && [[ $view != *'"superseded":true'* ]] && check_firewall "$pid" || view=''
+  for ((tick = 0; tick < 20; tick++)); do
+    status=0
+    IFS= read -r -t "$maintenance_tick" -u 8 event || status=$?
+    if ((status == 0)); then
+      [[ $event == 'health_status: healthy' ]] || return 0
+    elif ((status <= 128)); then
+      echo "Docker's events ended." >&2
+      return 1
+    fi
+    [[ $(host_view "$pid") == "$view" ]] || return 0
+    for result in "$home_dir"/last-{backup,update}.json; do
+      if [[ $result -nt "$home_dir/machine-status.last" ]]; then return 0; fi
+    done
+  done
+}
+
 # Whether a saved boot answer may be used again: a JSON object holding what install.sh reads
 # from it next (the release and the credentials). A file that does not parse is not usable.
 usable_boot_answer() {
@@ -1194,7 +1245,7 @@ check_units() {
     OPENSTEER_HOME_UNITS_CHECK="$units" "$release_dir/install-scheduler.sh" "$home_dir" "$unit" || return
   grep -qxF "ExecStart=$command start" "$units/$unit.service" && grep -qxF "ExecStop=$command stop" "$units/$unit.service" &&
     grep -qxF "ExecStart=$command scheduled-update" "$units/$unit-update.service" &&
-    grep -qxF "ExecStart=$command maintain" "$units/$unit-maintain.service" &&
+    grep -qxF "ExecStart=$command scheduled-maintain" "$units/$unit-maintain.service" &&
     grep -qxE 'OnCalendar=.+' "$units/$unit-update.timer" &&
     grep -qxE 'OnUnitInactiveSec=.+' "$units/$unit-maintain.timer" || return
   if [[ ! -f "$home_dir/managed" ]]; then

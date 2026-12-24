@@ -57,12 +57,14 @@ for task in "${tasks[@]}"; do
     backup) calendar=daily ;;
     maintain) calendar='' ;;
   esac
-  subcommand=scheduled-$task
-  if [[ $task == maintain ]]; then subcommand=maintain; fi
   # Backups and maintenance need the Home started; an update does not: a Home that is down can still
   # take the release that fixes it.
   requisite="Requisite=$unit.service"
   if [[ $task == update ]]; then requisite=''; fi
+  # Maintenance keeps running, waiting for what needs it. It ends before the Home stops (PartOf with
+  # After), so a Home a person or Docker's own restart stops is not seen as one that failed.
+  type=oneshot
+  if [[ $task == maintain ]]; then type=exec requisite+=$'\n'"PartOf=$unit.service"; fi
   cat > "$staged/$unit-$task.service" <<UNIT
 [Unit]
 Description=Opensteer Home $task
@@ -70,16 +72,17 @@ $requisite
 After=$unit.service
 
 [Service]
-Type=oneshot
+Type=$type
 Environment=OPENSTEER_HOME_DIR=$home_dir
 $unit_env
-ExecStart=$command $subcommand
+ExecStart=$command scheduled-$task
 UNIT
   timer="OnCalendar=$calendar
 Persistent=true"
   # A fleet on one feed takes a release over a quarter of an hour, not all at :00; each Home keeps
   # its own fixed offset, so it still checks once an hour.
   if [[ $task == update ]]; then timer+=$'\nRandomizedDelaySec=15min\nFixedRandomDelay=true'; fi
+  # Starts maintenance after a boot, and again after a pass that failed or a stop of the Home.
   if [[ $task == maintain ]]; then
     timer='OnBootSec=30s
 OnUnitInactiveSec=15s

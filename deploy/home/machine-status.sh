@@ -66,12 +66,12 @@ machine_status_json() {
 }
 
 # publish_machine_status [SNAPSHOT]: hands the status to the running Host when it changed, or
-# every five minutes so the Host knows it is current. Best effort: a Host that is not running gets
-# it on a later pass.
+# at each pass five minutes later, the longest between two passes, so the Host knows it is current.
+# Best effort: a Host that is not running gets it on a later pass.
 publish_machine_status() {
   local status last="$home_dir/machine-status.last"
   status=$(machine_status_json "$@") || return 0
-  if [[ -f $last && $(cat "$last") == "$status" && -z $(find "$last" -mmin +5 2>/dev/null) ]]; then
+  if [[ -f $last && $(cat "$last") == "$status" && -z $(find "$last" -mmin +4 2>/dev/null) ]]; then
     return 0
   fi
   printf '%s' "$status" | compose exec -T host sh -c '
