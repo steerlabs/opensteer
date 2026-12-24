@@ -28,6 +28,7 @@ async function configurationInputs(root: string, app: string, sources: readonly 
     join(root, "pnpm-workspace.yaml"),
     join(root, "tsconfig.base.json"),
     join(root, "scripts/tsup-node-app.ts"),
+    join(root, "scripts/ascii-output.ts"),
     join(root, "scripts/runner-build-options.ts"),
     join(root, "scripts/embed-source.ts"),
     // Embedded into every Runner bundle as text, so no import lists it.

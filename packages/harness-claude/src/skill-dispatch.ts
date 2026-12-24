@@ -14,10 +14,10 @@ export interface ClaudeSkillTarget {
 // `$name`, as Claude's own terminal and T3 Code write a skill inside a sentence. Amounts of money
 // (`$20k`, `$50-100`) and shell variables glued to other text are not mentions.
 const amount = String.raw`[0-9][0-9_]*(?:[kK]|[mMbBtT]n?|[eE][0-9]+)?`;
-const scriptPunctuation = String.raw`(?=[\u3000-\u303f\uff00-\uffef،؛؟۔])[\p{P}\p{S}]`;
+const scriptPunctuation = String.raw`(?=[\u3000-\u303f\uff00-\uffef\u060c\u061b\u061f\u06d4])[\p{P}\p{S}]`;
 const trailingEnd = String.raw`\s|$|${scriptPunctuation}`;
 const skillMention = new RegExp(
-  String.raw`((?:^|\s|${scriptPunctuation})[*~]*)\p{Sc}(?!${amount}(?:-${amount})?(?![a-zA-Z0-9_-]|:[a-zA-Z0-9_-]))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)(?=${trailingEnd}|[*~.,;:!?…)\]}"'’”»]+(?=${trailingEnd}))`,
+  String.raw`((?:^|\s|${scriptPunctuation})[*~]*)\p{Sc}(?!${amount}(?:-${amount})?(?![a-zA-Z0-9_-]|:[a-zA-Z0-9_-]))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)(?=${trailingEnd}|[*~.,;:!?\u2026)\]}"'\u2019\u201d\u00bb]+(?=${trailingEnd}))`,
   "gu",
 );
 

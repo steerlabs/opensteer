@@ -26,11 +26,12 @@ describe("bundleNodeService", () => {
       "browser-harness",
       fileURLToPath(new URL("../../runner/browser-harness/browser-harness.mjs", import.meta.url)),
     );
+    const bundle = await readFile(script, "utf8");
     // Functions sent into a page run against its own globals; a bundler that
     // renames a same-named local makes them throw there (`document2 is not defined`).
-    expect(
-      (await readFile(script, "utf8")).match(/\b(?:document|window|location)\d+\b/gu),
-    ).toBeNull();
+    expect(bundle.match(/\b(?:document|window|location)\d+\b/gu)).toBeNull();
+    // One other character doubles the memory its source holds (`asciiOutput`).
+    expect(bundle).not.toMatch(/\P{ASCII}/u);
   });
 
   it("bundles the runner with @cursor/sdk external and stages a loadable Cursor SDK runtime", async () => {
