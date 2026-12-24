@@ -14,6 +14,7 @@ import {
   securePrivateDirectory,
 } from "@opensteer/shared/atomicPrivateFile";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
+import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 import { installFailure, invalidPublication } from "./parts/sandbox-part.js";
@@ -83,6 +84,8 @@ export class PluginUpdater {
   readonly #drain: DeadlineDrain;
   readonly #closing = new AbortController();
   readonly #file: string;
+  /** One file holds what every plugin waits for, and two can change at once. */
+  readonly #holding = new MutationQueue();
   #kept: Promise<z.infer<typeof HeldSchema>> | undefined;
   #nextCheck = 0;
 
@@ -311,13 +314,15 @@ export class PluginUpdater {
     return this.#kept;
   }
 
-  async #hold(pluginId: string, hold: z.infer<typeof HeldSchema>[string] | undefined) {
-    const { [pluginId]: earlier, ...held } = await this.#holds();
-    if (!earlier && !hold) return;
-    const next = hold ? { ...held, [pluginId]: hold } : held;
-    this.#kept = Promise.resolve(next);
-    await securePrivateDirectory(this.#options.directory);
-    await replacePrivateFileAtomically(this.#file, JSON.stringify(next));
+  #hold(pluginId: string, hold: z.infer<typeof HeldSchema>[string] | undefined) {
+    return this.#holding.run(async () => {
+      const { [pluginId]: earlier, ...held } = await this.#holds();
+      if (!earlier && !hold) return;
+      const next = hold ? { ...held, [pluginId]: hold } : held;
+      this.#kept = Promise.resolve(next);
+      await securePrivateDirectory(this.#options.directory);
+      await replacePrivateFileAtomically(this.#file, JSON.stringify(next));
+    });
   }
 }
 

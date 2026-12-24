@@ -441,6 +441,30 @@ it("keeps the version whose account would need a new sign-in, until the person u
   expect(await state()).toBe("current");
 });
 
+it("forgets what held each of two plugins that the person updates at once", async (test) => {
+  const { home, publisher, open, wake, state } = await setup(test);
+  for (const id of ["mail", "notes"]) {
+    home.releases.set(id, release(id, "two"));
+    home.plugins.push(installed(id));
+  }
+  const updater = open();
+  publisher.update
+    .mockResolvedValueOnce({ status: "needs-sign-in" })
+    .mockResolvedValueOnce({ status: "needs-sign-in" });
+  await wake(updater);
+  const states = async (from: PluginUpdater) =>
+    await Promise.all(home.plugins.map((plugin) => state(from, plugin)));
+  expect(await states(updater)).toEqual(["sign-in", "sign-in"]);
+  await Promise.all(
+    home.plugins.map(({ id }) =>
+      updater.update({ owner }, { type: "plugins.update", pluginId: id, idempotencyKey: id }),
+    ),
+  );
+  expect(await states(updater)).toEqual(["current", "current"]);
+  // After a restart too.
+  expect(await states(open())).toEqual(["current", "current"]);
+});
+
 it("backs off while the catalog cannot be read, and still installs what the Host carries", async (test) => {
   const { home, publisher, refresh, open, wake } = await setup(test);
   refresh.mockRejectedValue(new Error("offline"));
