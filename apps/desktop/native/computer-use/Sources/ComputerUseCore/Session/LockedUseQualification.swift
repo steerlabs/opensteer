@@ -3,7 +3,11 @@ import LockedUseCore
 import MacOSSigning
 import Security
 
-struct LockedUseQualification: Sendable {
+protocol LockedUseQualifying: Sendable {
+  func isCurrent() -> Bool
+}
+
+struct LockedUseQualification: LockedUseQualifying {
   static let guardianIdentifier = "com.opensteer.computer-use.guardian"
   static let pluginIdentifier = "com.opensteer.computer-use.authorization-plugin"
   static let pluginURL = URL(

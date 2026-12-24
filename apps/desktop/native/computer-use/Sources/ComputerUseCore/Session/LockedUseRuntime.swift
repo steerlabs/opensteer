@@ -78,7 +78,8 @@ protocol LockedUseRuntimeServing: Sendable {
   func secureAfterServiceLoss(
     sessionID: String, expectedConsole: LockedUseConsoleSession
   ) async -> Bool
-  func refresh() async
+  /// The helper's periodic pass. Returns `availability()` as it found it.
+  func refresh() async -> Bool
 }
 
 extension LockedUseRuntimeServing {
@@ -142,12 +143,19 @@ actor LockedUseRuntime {
     case recovering(sessionID: String, console: LockedUseConsoleSession)
   }
 
-  private let qualification: LockedUseQualification
+  /// An answer about the installation, and how many checks had failed when it was given.
+  private struct Check {
+    let passed: Bool
+    let failures: Int
+  }
+
+  private let qualification: any LockedUseQualifying
+  private var failedChecks = 0
   private let console: any LockedUseConsoleObserving
   private let unlockTrigger: any LockedUseUnlockTriggering
   private let requestRecoveryLock: @Sendable () -> Void
   private let coordinator: LockedUseCoordinator
-  private let server: LockedUseAuthorizationServer
+  private let server: any LockedUseAuthorizationArming
   private let initialSnapshot: LockedUseConsoleState
   nonisolated var login: LockedUseConsoleSession? { initialSnapshot.session }
   nonisolated var initialAvailable: Bool {
@@ -180,10 +188,10 @@ actor LockedUseRuntime {
   }
 
   init(
-    qualification: LockedUseQualification,
+    qualification: any LockedUseQualifying,
     console: any LockedUseConsoleObserving,
     coordinator: LockedUseCoordinator,
-    server: LockedUseAuthorizationServer,
+    server: any LockedUseAuthorizationArming,
     unlockTrigger: any LockedUseUnlockTriggering = SystemLockedUseUnlockTrigger(),
     requestRecoveryLock: @escaping @Sendable () -> Void = { LockedUseSystemLock.request() }
   ) {
@@ -218,7 +226,8 @@ actor LockedUseRuntime {
       guard session == login else { throw LockedUseRuntimeError.consoleChanged }
       guard negotiated else { throw LockedUseRuntimeError.negotiationRequired }
       guard let runID, !runID.isEmpty else { throw LockedUseRuntimeError.runRequired }
-      guard qualification.isCurrent() else {
+      let qualified = check()
+      guard qualified.passed else {
         await coordinator.setServiceAvailable(false)
         throw LockedUseRuntimeError.unavailable
       }
@@ -231,6 +240,10 @@ actor LockedUseRuntime {
         await coordinator.setPolicy(.enabled)
         try gate.check()
         await coordinator.setServiceAvailable(true)
+        guard holds(qualified) else {
+          await coordinator.setServiceAvailable(false)
+          throw LockedUseRuntimeError.unavailable
+        }
         try gate.check()
         lease = try await coordinator.beginTurn(
           LockedUseTurn(runID: runID, turnID: sessionID), in: session)
@@ -284,7 +297,7 @@ actor LockedUseRuntime {
   /// needs an exact session/lease match and a live coordinator permit.
   func permits(sessionID: String, lease: LockedUseLease?) async -> Bool {
     if let lease {
-      guard qualification.isCurrent() else {
+      guard check().passed else {
         await coordinator.setServiceAvailable(false)
         return false
       }
@@ -318,7 +331,7 @@ actor LockedUseRuntime {
       active.sessionID == sessionID, active.lease == lease
     else { return }
     let epoch = reservationEpoch
-    server.disarm()
+    server.disarm(nil)
     try await coordinator.endTurn(lease)
     guard epoch == reservationEpoch,
       case .active(let current) = reservation,
@@ -379,23 +392,33 @@ actor LockedUseRuntime {
   /// lock of this console). Reflects qualification, suppression, attempt
   /// budget, relock failure, and console identity so Desktop does not
   /// advertise `"locked-available"` when the helper requires a manual unlock.
-  func availability() async -> Bool {
-    guard qualification.isCurrent(), let login else { return false }
-    let current = await synchronize()
+  func availability() async -> Bool { await availability(check()) }
+
+  private func availability(_ check: Check) async -> Bool {
+    guard check.passed, let login else { return false }
+    let current = await synchronize(check)
     guard current.session == login else { return false }
     let status = await coordinator.status
     guard status.suppression == nil, status.phase != .relockFailed else { return false }
     if status.console != nil, status.remainingAttempts <= 0 { return false }
-    return true
+    return holds(check)
   }
 
   /// Keeps manual-unlock episodes and unexpected relocks current even while
   /// no request is arriving. The coordinator and guardian own the safety
   /// transition; this observer never declares an unlock "by person" while an
   /// automatic lease or attempt is present.
-  func refresh() async {
-    if qualification.isCurrent() {
-      _ = await synchronize()
+  ///
+  /// A check verifies the signatures of two bundles, so one answers the whole pass.
+  func refresh() async -> Bool {
+    let check = self.check()
+    await settle(check)
+    return await availability(check)
+  }
+
+  private func settle(_ check: Check) async {
+    if check.passed {
+      _ = await synchronize(check)
     } else {
       await coordinator.setServiceAvailable(false)
     }
@@ -449,9 +472,26 @@ actor LockedUseRuntime {
     }
   }
 
+  private func check() -> Check {
+    let passed = qualification.isCurrent()
+    if !passed { failedChecks += 1 }
+    return Check(passed: passed, failures: failedChecks)
+  }
+
+  /// Whether a check still counts. Another can have failed since: settling a relock takes seconds.
+  private func holds(_ check: Check) -> Bool {
+    check.passed && check.failures == failedChecks
+  }
+
   private func synchronize() async -> LockedUseConsoleState {
+    await synchronize(check())
+  }
+
+  private func synchronize(_ check: Check) async -> LockedUseConsoleState {
     await coordinator.setPolicy(.enabled)
-    await coordinator.setServiceAvailable(qualification.isCurrent())
+    await coordinator.setServiceAvailable(check.passed)
+    // A check that failed meanwhile may have written before this one did.
+    if check.passed, !holds(check) { await coordinator.setServiceAvailable(false) }
     if !seeded {
       await record(initialSnapshot)
       seeded = true
