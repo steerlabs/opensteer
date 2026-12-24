@@ -16,7 +16,7 @@ import {
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 import { installFailure, invalidPublication } from "./parts/sandbox-part.js";
 import { catalogUnavailable, type CatalogRelease, type PluginCatalog } from "./plugin-catalog.js";
 import type { PluginComputer } from "./plugin-computers.js";

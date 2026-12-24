@@ -1,5 +1,5 @@
 import type { Clock } from "@opensteer/shared/clock";
-import { DeadlineDrain } from "../runtime/deadline-drain.js";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import {
   HarnessIdSchema,
   OpensteerError,

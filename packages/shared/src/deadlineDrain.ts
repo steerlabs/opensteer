@@ -1,4 +1,4 @@
-import { systemClock, type Clock } from "@opensteer/shared/clock";
+import { systemClock, type Clock } from "./clock.js";
 
 const maxTimerMs = 2 ** 31 - 1;
 const firstRetryMs = 5_000;

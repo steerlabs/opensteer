@@ -65,7 +65,7 @@ import {
   type OpensteerStore,
 } from "@opensteer/database";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { DeadlineDrain } from "../runtime/deadline-drain.js";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import { AgentLiveWork, type AgentWorkGeneration } from "./agent-live-work.js";
 import { isSettledScriptDeadline } from "../computer-use/computer-repl/computer-repl-service.js";
 import { ReplFailureSchema, type ReplFailure } from "../computer-use/computer-repl/messages.js";

@@ -51,7 +51,7 @@ import {
   type BackoffNoLaterThan,
   DeadlineDrain,
   retryWithBackoff,
-} from "../runtime/deadline-drain.js";
+} from "@opensteer/shared/deadlineDrain";
 import { appPermissions } from "../plugins/app-permissions.js";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { resolveBridgeCaller } from "./bridge-caller.js";

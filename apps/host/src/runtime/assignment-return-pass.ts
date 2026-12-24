@@ -1,6 +1,6 @@
 import type { AssignmentId } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
-import { retryWithBackoff, type BackoffNoLaterThan } from "./deadline-drain.js";
+import { retryWithBackoff, type BackoffNoLaterThan } from "@opensteer/shared/deadlineDrain";
 
 /**
  * One pass of the delegation return outbox. Armed exactly while a pending

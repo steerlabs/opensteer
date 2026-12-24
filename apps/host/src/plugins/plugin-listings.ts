@@ -9,7 +9,7 @@ import {
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import type { Kysely } from "kysely";
 import { z } from "zod";
-import { DeadlineDrain } from "../runtime/deadline-drain.js";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import { pluginListingSources } from "./engine-storage.js";
 import { pluginOwnerId } from "./engine-protocol.js";
 import { grantHolds, pluginAccountLimits } from "./plugin-authority.js";

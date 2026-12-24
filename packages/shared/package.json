@@ -36,6 +36,7 @@
     "./test-support/clock": "./src/clock.test-support.ts",
     "./test-support/commandShims": "./src/commandShims.test-support.ts",
     "./test-support/integrationRunnerBuild": "./src/integrationRunnerBuild.test-support.ts",
+    "./deadlineDrain": "./src/deadlineDrain.ts",
     "./delay": "./src/delay.ts",
     "./envParsing": "./src/envParsing.ts",
     "./fileDigest": "./src/fileDigest.ts",

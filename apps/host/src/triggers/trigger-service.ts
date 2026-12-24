@@ -23,7 +23,7 @@ import {
 } from "./automation-script-compatibility.js";
 import type { AutomationSecrets } from "./automation-secrets.js";
 import type { Clock } from "@opensteer/shared/clock";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 interface TriggerServiceOptions {
   readonly onChanged?: (triggerId: TriggerId) => void;
   readonly onInterruptFiring?: (firing: RunningFiringRef) => void;

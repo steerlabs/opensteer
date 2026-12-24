@@ -161,7 +161,7 @@ import {
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
 import { DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
-import { DeadlineDrain } from "./deadline-drain.js";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
 import { executionLeaseDrain } from "./execution-leases.js";
 import { initializePersonalState } from "./personal-state.js";

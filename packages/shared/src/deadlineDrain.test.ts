@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DeadlineDrain, retryWithBackoff } from "./deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "./deadlineDrain.js";
 
 describe("DeadlineDrain", () => {
   beforeEach(() => vi.useFakeTimers());

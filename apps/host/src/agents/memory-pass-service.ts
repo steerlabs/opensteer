@@ -25,7 +25,7 @@ import {
 } from "./automatic-models.js";
 import { isDeepStrictEqual } from "node:util";
 import type { Clock } from "@opensteer/shared/clock";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 import { memoryPassScript } from "./memory-pass-script.js";
 import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
 

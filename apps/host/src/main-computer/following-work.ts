@@ -16,7 +16,7 @@ import {
 } from "@opensteer/database";
 import type { PersonalCommitReaction } from "@opensteer/database/personal-mutation";
 import { newTaskSelection } from "../agents/new-task-selection.js";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 interface FollowingWorkOptions {
   readonly store: OpensteerStore;

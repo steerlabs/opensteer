@@ -1,7 +1,7 @@
 import { createId } from "@opensteer/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
-import { DeadlineDrain } from "./deadline-drain.js";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());

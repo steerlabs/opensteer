@@ -1,7 +1,7 @@
 import { OpensteerError } from "@opensteer/core";
 import type { AutomationFailureStore, PendingAutomationFailure } from "@opensteer/database";
 import type { CommandService } from "@opensteer/orchestration";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 type FailureStore = Pick<
   AutomationFailureStore,

@@ -9,7 +9,7 @@ import {
   type LimitRecoveryCandidatesSnapshot,
 } from "@opensteer/database/usage-limit-recovery";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 /** The longest one timer sleeps, so a reset that passed while a laptop slept is noticed soon. */
 const maxSleepMs = 60_000;
