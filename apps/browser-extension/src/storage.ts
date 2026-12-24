@@ -7,9 +7,6 @@ import {
 import { BrowserSourceNameSchema } from "@opensteer/browser-source-wire/frames";
 import { z } from "zod";
 
-/** New sites one connection may receive per rolling day before the person allows more. */
-export const dailyNewSiteBudget = 20;
-export const budgetWindowMs = 24 * 60 * 60 * 1_000;
 const maximumConnections = 16;
 
 const SiteShareSchema = z.object({
@@ -42,8 +39,6 @@ const ConnectionSchema = z.object({
   connectedAt: z.number().int().nonnegative(),
   deploymentName: z.string().trim().min(1).max(120),
   name: BrowserSourceNameSchema,
-  /** When each newly shared site was first shared, for the rolling daily budget. */
-  newShares: z.array(z.number().int().nonnegative()),
   origin: BrowserSourceOriginSchema,
   sharedSites: z.record(BrowserSiteSchema, SiteShareSchema),
   sourceId: BrowserSourceIdSchema,
@@ -119,8 +114,7 @@ export function migrateConnection(raw: unknown): Connection | null {
   return parsed.success ? parsed.data : null;
 }
 
-/** `recovered`: its stops and budget were carried into a reconnection already. */
-type Quarantine = { id: string; raw: unknown; recovered?: true | undefined };
+type Quarantine = { id: string; raw: unknown };
 async function readState(): Promise<{ connections: Connection[]; quarantined: Quarantine[] }> {
   const stored = await chrome.storage.local.get([connectionsKey, "quarantined"]);
   const kept = z
@@ -128,7 +122,6 @@ async function readState(): Promise<{ connections: Connection[]; quarantined: Qu
       z.object({
         id: z.string().min(1).max(64),
         raw: z.unknown(),
-        recovered: z.literal(true).optional(),
       }),
     )
     .safeParse(stored.quarantined ?? []);
@@ -200,43 +193,28 @@ export async function addConnection(
       throw new Error("This connection was removed while reconnecting.");
     const stopped = new Set(connection.stoppedSites);
     const sharedSites = { ...connection.sharedSites };
-    const newShares = [...connection.newShares];
     for (const item of previous) {
       item.stoppedSites.forEach((site) => stopped.add(site));
       Object.assign(sharedSites, item.sharedSites);
-      newShares.push(...item.newShares);
     }
-    // What an unreadable record still tells us only ever restricts: its stops,
-    // and, for this same Deployment, the budget it had spent (all of it when
-    // that can't be read), so reconnecting never quietly grants a fresh day.
-    // A record whose Deployment is unknown lends only its stops (a union, so
-    // repeating it is harmless); one for this Deployment is used up once.
-    const now = Date.now();
-    const recover = (raw: unknown): boolean => {
+    // What an unreadable record still tells us only ever restricts: its stops.
+    const recover = (raw: unknown): void => {
       if (Array.isArray(raw)) {
         raw.forEach(recover);
-        return false;
+        return;
       }
       const value = object(raw);
       const deploymentId =
         value.deploymentId ?? object(object(value.authority).document).deploymentId;
-      if (deploymentId !== undefined && deploymentId !== connection.deploymentId) return false;
+      if (deploymentId !== undefined && deploymentId !== connection.deploymentId) return;
       if (Array.isArray(value.stoppedSites))
         for (const site of value.stoppedSites) {
           const parsed = BrowserSiteSchema.safeParse(site);
           if (parsed.success) stopped.add(parsed.data);
         }
-      if (deploymentId !== connection.deploymentId) return false;
-      const spent = z.array(z.number().int().nonnegative()).safeParse(value.newShares);
-      if (spent.success) newShares.push(...spent.data.filter((at) => now - at < budgetWindowMs));
-      else newShares.push(...Array.from({ length: dailyNewSiteBudget }, () => now));
-      return true;
     };
-    const recovered = new Set<string>();
-    for (const item of quarantined) {
-      if (!item.recovered && recover(item.raw)) recovered.add(item.id);
-    }
-    const next: Connection = { ...connection, sharedSites, newShares, stoppedSites: [...stopped] };
+    for (const item of quarantined) recover(item.raw);
+    const next: Connection = { ...connection, sharedSites, stoppedSites: [...stopped] };
     const connections = [
       ...existing.filter((item) => !sameIdentity(item) && item.sourceId !== connection.sourceId),
       next,
@@ -244,12 +222,9 @@ export async function addConnection(
     if (connections.length > maximumConnections) {
       throw new Error("This Chrome profile is connected to too many Opensteers.");
     }
-    // One write, so a stop or budget is never applied twice or lost in between.
     await chrome.storage.local.set({
       [connectionsKey]: connections.map((item) => ConnectionSchema.parse(item)),
-      quarantined: quarantined.map((item) =>
-        recovered.has(item.id) ? { ...item, recovered: true as const } : item,
-      ),
+      quarantined,
     });
     return next;
   });
@@ -336,8 +311,4 @@ export async function mayConnectByItself(): Promise<boolean> {
       (item) => item.held?.state === "ended" && item.held.endReason !== "upgrade",
     );
   });
-}
-
-export function recentNewShares(connection: Connection, now = Date.now()): number[] {
-  return connection.newShares.filter((at) => now - at < budgetWindowMs && at <= now);
 }

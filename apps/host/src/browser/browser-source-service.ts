@@ -126,6 +126,7 @@ type SourceSocket = {
   readonly origin: string;
   readonly routeGeneration: number | null;
   readonly wire: number;
+  readonly canListSites: boolean;
   readonly connectedAt: number;
   readonly extensionVersion?: string | undefined;
   readonly extensionInstallType?: BrowserExtensionInstallType | undefined;
@@ -738,12 +739,10 @@ export class BrowserSourceService {
     try {
       if (!(await this.#browser.hasProfile(input.ownerId, input.to)))
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
-      let requested: string[] | undefined;
-      const allowed: string[] = [];
-      if (input.sites) {
+      const admitSites = async (rawSites: readonly string[], throwMalformed: boolean) => {
         const seen = new Set<string>();
-        requested = [];
-        for (const raw of input.sites) {
+        const admitted: string[] = [];
+        for (const raw of rawSites) {
           let site: string;
           try {
             site = parseSignInSite(raw);
@@ -753,16 +752,18 @@ export class BrowserSourceService {
               skip(fallback, "unsupported");
               continue;
             }
-            throw error;
+            if (throwMalformed) throw error;
+            continue;
           }
           if (seen.has(site)) continue;
           seen.add(site);
-          requested.push(site);
           if (await this.#refusesSite(site)) skip(site, "not-allowed");
-          else allowed.push(site);
+          else admitted.push(site);
         }
-        if (allowed.length === 0) return { copied: 0, skipped };
-      }
+        return admitted;
+      };
+      const allowed = input.sites ? await admitSites(input.sites, true) : undefined;
+      if (allowed && allowed.length === 0) return { copied: 0, skipped };
       if (input.from.startsWith("bsr_")) {
         const source = await this.#store.get(input.from as BrowserSourceId, input.ownerId);
         if (!source)
@@ -774,13 +775,38 @@ export class BrowserSourceService {
         if (!peer?.ready || peer.ownerId !== input.ownerId || peer.generation !== source.generation)
           throw new OpensteerError({ code: "runner_offline", message: "That Chrome is offline." });
         chromePeer = peer;
-        if (!requested)
-          throw new OpensteerError({
-            code: "conflict",
-            reason: "chrome-update-required",
-            message: "Update the Opensteer Chrome extension or pass sites to copy from Chrome.",
-          });
-        for (const site of allowed) {
+        let chromeSites: string[];
+        if (allowed) {
+          chromeSites = allowed;
+        } else {
+          if (peer.wire < tolerantWire || !peer.canListSites)
+            throw new OpensteerError({
+              code: "conflict",
+              reason: "chrome-update-required",
+              message: "Update the Opensteer Chrome extension or pass sites to copy from Chrome.",
+            });
+          let reply: SourceReply;
+          try {
+            reply = await this.#request(peer, { type: "source.sites", operationId: randomUUID() });
+          } catch (error) {
+            await assertSourceAndAccess();
+            throw error instanceof OpensteerError
+              ? error
+              : new OpensteerError({
+                  code: "runner_offline",
+                  message: "That Chrome went offline.",
+                });
+          }
+          if (reply.type !== "source.sites.result") {
+            await assertSourceAndAccess();
+            throw new OpensteerError({
+              code: "runner_offline",
+              message: "That Chrome went offline.",
+            });
+          }
+          chromeSites = await admitSites(reply.sites, false);
+        }
+        for (const site of chromeSites) {
           if (this.#connections.get(peer.sourceId) !== peer || !peer.ready) break;
           const exported = await this.#exportChromeSite(source, site, peer);
           if (exported.status === "exported") {
@@ -796,7 +822,7 @@ export class BrowserSourceService {
         const read = await this.#browser.readProfileCookies(
           input.ownerId,
           input.from as BrowserProfileId,
-          requested ? allowed : undefined,
+          allowed,
         );
         for (const item of read.skipped) skip(item.site, item.reason);
         for (const entry of read.entries) {
@@ -810,7 +836,7 @@ export class BrowserSourceService {
         for (const address of been ?? []) {
           const site = siteOf(address);
           if (site === null) continue;
-          if (requested ? allowed.includes(site) : !(await this.#refusesSite(site)))
+          if (allowed ? allowed.includes(site) : !(await this.#refusesSite(site)))
             visited.push(address);
         }
       }
@@ -1969,6 +1995,7 @@ export class BrowserSourceService {
       origin: destination.origin,
       routeGeneration: destination.routeGeneration,
       wire: wire.wire,
+      canListSites: "canListSites" in message && message.canListSites === true,
       connectedAt: now,
       extensionVersion,
       extensionInstallType,
@@ -2008,7 +2035,7 @@ export class BrowserSourceService {
 
   async #request(
     peer: SourceSocket,
-    message: Extract<BrowserSourceHostMessage, { operationId: string }>,
+    message: Extract<BrowserSourceHostMessage | BrowserSourceHostFrame, { operationId: string }>,
   ): Promise<SourceReply> {
     if (!(await this.#destinationIsCurrent(peer))) {
       this.#routeChanged(peer.socket);

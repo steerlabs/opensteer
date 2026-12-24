@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { siteCookieReplacementBatch } from "@opensteer/browser-runtime-core";
@@ -633,19 +633,124 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       });
     });
 
+    const hostKey = generateKeyPairSync("ed25519");
     const sources = new BrowserSourceService({
       browser,
       canonicalOrigin: homeOrigin,
       currentRoute: async () => null,
       deploymentId,
       requests: new RequestStore(database),
-      sign: () => "a".repeat(86),
+      sign: (bytes) => sign(null, bytes, hostKey.privateKey).toString("base64url"),
       store: new BrowserSourceStore(database),
     });
+    const sourceServer = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(sourceServer, "listening");
+    const sourceAddr = sourceServer.address();
+    if (!sourceAddr || typeof sourceAddr === "string") throw new Error("No source port");
+    sourceServer.on("connection", (socket, request) => {
+      const query = new URL(request.url ?? "/", "http://127.0.0.1").searchParams;
+      sources.acceptSocket(socket, homeOrigin, "127.0.0.1", query);
+    });
+
+    const pairAndConnectChrome = async (options: {
+      readonly wire: 4 | 5;
+      readonly canListSites?: boolean;
+      readonly listSites?: readonly string[];
+      readonly exportSite: (
+        site: string,
+      ) =>
+        | { readonly status: "exported"; readonly cookies: BrowserCookie[] }
+        | { readonly status: "stopped" | "chrome-blocked" | "no-state" };
+    }) => {
+      const pairing = await sources.createPairing({
+        caller: { sessionId: null, onThisMac: true },
+        ownerId,
+        route: null,
+      });
+      const paired = await sources.pair(
+        {
+          code: pairing.code,
+          name: `Chrome v${options.wire}`,
+          origin: homeOrigin,
+          replaces: null,
+          routeGeneration: null,
+          version: options.wire,
+        },
+        homeOrigin,
+        "127.0.0.1",
+      );
+      const url =
+        options.wire >= 5
+          ? `ws://127.0.0.1:${sourceAddr.port}/?wire=${options.wire}`
+          : `ws://127.0.0.1:${sourceAddr.port}/`;
+      const ws = new WebSocket(url);
+      await once(ws, "open");
+      const ready = Promise.withResolvers<void>();
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as {
+          type: string;
+          operationId?: string;
+          site?: string;
+        };
+        if (msg.type === "source.proof") {
+          ws.send(
+            JSON.stringify({
+              type: "source.hello",
+              sourceId: paired.sourceId,
+              token: paired.token,
+              version: options.wire,
+              ...(options.canListSites ? { canListSites: true } : {}),
+            }),
+          );
+        } else if (msg.type === "source.ready") {
+          ready.resolve();
+        } else if (msg.type === "source.sites" && msg.operationId) {
+          ws.send(
+            JSON.stringify({
+              type: "source.sites.result",
+              operationId: msg.operationId,
+              sites: options.listSites ?? [],
+            }),
+          );
+        } else if (msg.type === "source.export" && msg.operationId && msg.site) {
+          const outcome = options.exportSite(msg.site);
+          ws.send(
+            JSON.stringify({
+              type: "source.export.result",
+              operationId: msg.operationId,
+              result:
+                outcome.status === "exported"
+                  ? { status: "exported", snapshot: { cookies: outcome.cookies, origins: [] } }
+                  : { status: outcome.status },
+            }),
+          );
+        }
+      });
+      ws.send(
+        JSON.stringify({
+          type: "source.challenge",
+          nonce: randomUUID(),
+          origin: homeOrigin,
+          routeGeneration: null,
+          sourceId: paired.sourceId,
+        }),
+      );
+      await ready.promise;
+      return {
+        sourceId: paired.sourceId,
+        close: () =>
+          new Promise<void>((resolve) => {
+            if (ws.readyState === WebSocket.CLOSED) return resolve();
+            ws.once("close", () => resolve());
+            ws.close();
+          }),
+      };
+    };
 
     const cleanup = async () => {
       await sources.close();
       await browser.close();
+      await new Promise<void>((resolve) => sourceServer.close(() => resolve()));
       await new Promise<void>((resolve) => cdpDoor.close(() => resolve()));
     };
 
@@ -683,6 +788,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         cloudFailGetCookies = fail;
       },
       getCloudSetCalls: () => cloudSetCalls,
+      pairAndConnectChrome,
       cleanup,
     };
   }
@@ -1218,6 +1324,13 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
           ownerUserId: f.ownerId,
           subject: autoSubject,
           command: copyCmd,
+        }),
+      ).toMatchObject({ answer: "not_found" });
+      expect(
+        await admitCommand(f.database, {
+          ownerUserId: f.ownerId,
+          subject: everythingSubject,
+          command: chromeCmd,
         }),
       ).toMatchObject({ answer: "not_found" });
     } finally {
@@ -2197,6 +2310,91 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       await expect(attachFail).rejects.toMatchObject({ code: "forbidden" });
       await vi.waitFor(() => expect(wokenSocketC.closed).toBe(true));
     } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("copies all shareable sites from a v5 Chrome extension via source.sites, re-enforces host refusals, skips stopped/blocked sites, and refuses older Chrome without sites", async ({
+    storeFixture,
+  }) => {
+    const f = await setup(storeFixture);
+    const closeChromes: (() => Promise<void>)[] = [];
+    try {
+      const v5 = await f.pairAndConnectChrome({
+        wire: 5,
+        canListSites: true,
+        listSites: [
+          "https://github.com",
+          "https://linear.app",
+          "https://stopped.example",
+          "https://blocked.example",
+          // Even if a misbehaving extension returned Opensteer's own origin or loopback, Host refuses it.
+          homeOrigin,
+          "http://127.0.0.1",
+        ],
+        exportSite: (site) => {
+          if (site === "https://github.com")
+            return { status: "exported", cookies: [cookie("github.com", "gh_sess", "chrome-gh")] };
+          if (site === "https://linear.app")
+            return {
+              status: "exported",
+              cookies: [cookie("linear.app", "lin_sess", "chrome-lin")],
+            };
+          if (site === "https://stopped.example") return { status: "stopped" };
+          if (site === "https://blocked.example") return { status: "chrome-blocked" };
+          return { status: "no-state" };
+        },
+      });
+      closeChromes.push(v5.close);
+
+      const copiedAll = await f.sources.copySignIns({
+        ownerId: f.ownerId,
+        from: v5.sourceId,
+        to: f.cloudProfileId,
+        idempotencyKey: `chrome-all-${randomUUID()}`,
+      });
+      expect(copiedAll).toEqual({
+        copied: 2,
+        skipped: [
+          { site: homeOrigin, reason: "not-allowed" },
+          { site: "http://127.0.0.1", reason: "not-allowed" },
+          { site: "https://stopped.example", reason: "stopped" },
+          { site: "https://blocked.example", reason: "chrome-blocked" },
+        ],
+      });
+      expect(f.cloudJar.find((c) => c.domain.includes("github.com"))?.value).toBe("chrome-gh");
+      expect(f.cloudJar.find((c) => c.domain.includes("linear.app"))?.value).toBe("chrome-lin");
+
+      // An older wire-4 extension cannot list all sites, but explicit `sites` still works.
+      const v4 = await f.pairAndConnectChrome({
+        wire: 4,
+        exportSite: (site) =>
+          site === "https://notion.so"
+            ? { status: "exported", cookies: [cookie("notion.so", "token_v2", "chrome-notion")] }
+            : { status: "no-state" },
+      });
+      closeChromes.push(v4.close);
+
+      await expect(
+        f.sources.copySignIns({
+          ownerId: f.ownerId,
+          from: v4.sourceId,
+          to: f.cloudProfileId,
+          idempotencyKey: `chrome-v4-all-${randomUUID()}`,
+        }),
+      ).rejects.toMatchObject({ code: "conflict", reason: "chrome-update-required" });
+
+      const explicit = await f.sources.copySignIns({
+        ownerId: f.ownerId,
+        from: v4.sourceId,
+        to: f.cloudProfileId,
+        sites: ["https://notion.so"],
+        idempotencyKey: `chrome-v4-one-${randomUUID()}`,
+      });
+      expect(explicit).toEqual({ copied: 1, skipped: [] });
+      expect(f.cloudJar.find((c) => c.domain.includes("notion.so"))?.value).toBe("chrome-notion");
+    } finally {
+      for (const close of closeChromes) await close();
       await f.cleanup();
     }
   });

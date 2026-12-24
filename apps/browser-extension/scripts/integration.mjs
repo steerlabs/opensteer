@@ -20,7 +20,7 @@
  *     loopback, or the site of a connected Opensteer itself.
  *  7. Export drops in-scope cookies: host-only subdomains, partitioned cookies.
  *  8. Stopped sites still export, including when stopped during the cookie read.
- *  9. The daily budget of new sites is ignored, spent by inspect or by a repeat share.
+ *  9. Sharing more than 20 new sites in a day works without an artificial budget cap.
  * 10. Chrome's own site-access setting is ignored.
  * 11. Inspect leaks values; no-state and available are confused.
  * 12. The first share has no notification, or repeats notify again; a share whose
@@ -36,8 +36,8 @@
  *     Opensteer's extension as an "update".
  * 17. Wire-4 pairing fallback changes the body or spends the one-use code.
  * 18. Wire-5 fields or unknown operations cause a disconnect or cookie export.
- * 19. Old storage loses tokens, stops or budget, or unreadable records disappear.
- * 20. Cookies leave before the budget reservation is stored.
+ * 19. Old storage loses tokens or stops, or unreadable records disappear.
+ * 20. Cookies leave before the share record is stored.
  * 21. Replacing unpacked files fails to reload, loses storage or fails to reconnect.
  */
 import assert from "node:assert/strict";
@@ -1002,8 +1002,7 @@ try {
   assert.equal(exportedBeforeReservation, false);
   await worker.evaluate(() => globalThis.__releaseReservation());
   const example = await examplePromise;
-  assert.equal((await connections())[0].newShares.length, 1);
-  passed("cookies cannot leave until the budget reservation storage write completes");
+  passed("cookies cannot leave until the share record storage write completes");
   assert.equal(example.result.status, "exported");
   assert.deepEqual(example.result.snapshot.cookies.map((cookie) => cookie.name).sort(), [
     "parent",
@@ -1080,7 +1079,6 @@ try {
         return original.call(chrome.cookies, details);
       };
     });
-  const sharesBefore = (await connections())[0].newShares.length;
   await hookRead();
   const dropped = host.clients.get(sourceId);
   dropped.send(
@@ -1099,7 +1097,6 @@ try {
   await sleep(500);
   const afterDrop = (await connections())[0];
   assert.equal(afterDrop.sharedSites["https://late.test"], undefined);
-  assert.equal(afterDrop.newShares.length, sharesBefore);
   assert.deepEqual(Object.keys(await worker.evaluate(() => chrome.notifications.getAll())), []);
   passed("a share whose socket was replaced during the read is not recorded or notified");
 
@@ -1133,30 +1130,15 @@ try {
   await popup.getByRole("button", { name: "Share example.com again" }).click();
   await popup.getByRole("button", { name: "Stop sharing example.com" }).waitFor();
 
-  // 11: rolling budget of 20 new sites.
-  const budgetSites = Array.from({ length: 18 }, (_, index) => `https://budget${index + 1}.com`);
+  // 11: bulk copy of >20 new sites works without an artificial daily budget cap.
+  const bulkSites = Array.from({ length: 22 }, (_, index) => `https://bulk${index + 1}.com`);
   await context.addCookies(
-    budgetSites.map((site, index) => ({ name: `b${index}`, value: "x", url: `${site}/` })),
+    bulkSites.map((site, index) => ({ name: `b${index}`, value: "x", url: `${site}/` })),
   );
-  for (const site of budgetSites.slice(0, 17)) {
+  for (const site of bulkSites) {
     assert.equal((await operation(sourceId, "source.export", site)).result.status, "exported");
   }
-  assert.equal((await connections())[0].newShares.length, 20);
-  const overBudget = budgetSites[17];
-  assert.equal((await operation(sourceId, "source.inspect", overBudget)).status, "limit");
-  assert.equal(await exported(sourceId, overBudget), "limit");
-  assert.equal(
-    (await operation(sourceId, "source.export", "https://example.com")).result.status,
-    "exported",
-  );
-  passed("the 21st new site in a day is limited; already shared sites keep working");
-  await openPopup();
-  await popup.getByRole("button", { name: "Allow more today" }).waitFor();
-  await shoot(popup, "popup-budget", "body");
-  await popup.getByRole("button", { name: "Allow more today" }).click();
-  await popup.getByRole("button", { name: "Allow more today" }).waitFor({ state: "detached" });
-  assert.equal((await operation(sourceId, "source.export", overBudget)).result.status, "exported");
-  passed("Allow more today lets new sites share again");
+  passed("more than 20 new sites can be shared in one transfer without a daily limit");
 
   // 12: Chrome's own site access withheld for a site.
   const settings = await context.newPage();
@@ -1444,14 +1426,13 @@ try {
     assert.equal(migrated.schema, 2);
     assert.equal(migrated.token, flat.token);
     assert.deepEqual(migrated.stoppedSites, legacy.stoppedSites);
-    assert.deepEqual(migrated.newShares, legacy.newShares);
     assert.deepEqual((await storage()).quarantined.at(-1).raw, unreadable);
   }
   await openPopup();
   await popup.getByText("A saved connection couldn't be read. Connect again.").first().waitFor();
   assert.equal(await popup.getByRole("button", { name: "Forget", exact: true }).count(), 3);
   passed(
-    "0.1.565 and both pre-542 authority shapes migrate with token, stops and budget; unreadable raw records appear with Forget",
+    "0.1.565 and both pre-542 authority shapes migrate with token and stops; unreadable raw records appear with Forget",
   );
   console.log("  checking on-disk worker replacement");
   const socketBeforeReload = host.clients.get(online.sourceId);
@@ -1566,11 +1547,10 @@ try {
   assert.deepEqual(host.frames[framesBeforeUpgrade].messages, ["source.challenge", "source.check"]);
   assert.equal(host.pairRequests.length, pairsBeforeUpgrade + 1);
   assert.equal(host.pairRequests.at(-1).replaces.sourceId, previous.sourceId);
-  assert.deepEqual(recovered.newShares, previous.newShares);
   assert.deepEqual(recovered.stoppedSites, previous.stoppedSites);
   assert.deepEqual(recovered.sharedSites, previous.sharedSites);
   assert.equal(recovered.held, undefined);
-  passed("an upgrade recovers a saved end automatically and keeps site choices and budget once");
+  passed("an upgrade recovers a saved end automatically and keeps site choices");
 
   const archive = await readFile(
     fileURLToPath(new URL("../../web/public/browser-extension.zip", import.meta.url)),
