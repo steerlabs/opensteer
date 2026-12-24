@@ -26,6 +26,7 @@ import {
 import { AgentConnectionStore, agentWorkBinding } from "../packages/database/src/index.js";
 import { NotificationStore } from "../packages/database/src/notification-store.js";
 import {
+  type AgentGrant,
   AgentOperationIdSchema,
   BrowserSurfaceIdSchema,
   createId,
@@ -35,7 +36,7 @@ import {
   type Request,
 } from "../packages/core/src/index.js";
 import { z } from "zod";
-import { expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   connectCallerMachine,
   createMachineAccessDatabase,
@@ -1022,67 +1023,113 @@ it
   240_000,
 );
 
-it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
-  "reviews approval-required browser actions, rejects a stale tab close, cancels on stop/narrow/expire, and records a lost open reply as unknown",
-  async () => {
-    const fixture = await startAgentPersonFixture();
-    const {
-      site,
-      host,
-      authority,
-      browser,
-      profile,
-      endpoint,
-      connection,
-      connectAgent,
-      refusedOrDisconnected,
-      owner,
-      pending,
-      transcript,
-      setLoseOpenReply,
-    } = fixture;
-    try {
-      const workGrant = {
-        scope: "selected" as const,
-        tasks: false,
-        resources: [{ kind: "browser-profile" as const, profileId: profile.id }],
-      };
-      const supervised = await connection.create({
-        userId: host.ownerId,
-        label: "Approval fixture",
-        clientName: "Approval fixture",
-        resource: endpoint.href,
-        expiresAt: new Date(Date.now() + 60 * 60_000),
-        accessMode: "approval-required",
-        grant: workGrant,
+/** The agent fixture with what the reviewed-action tests share: agents of either access, and the person's yes. */
+async function startReviewFixture() {
+  const fixture = await startAgentPersonFixture();
+  const { host, profile, endpoint, connection, connectAgent, owner, transcript } = fixture;
+  const newAgent = async (
+    label: string,
+    accessMode: "approval-required" | "full-access",
+    grant: AgentGrant,
+  ) => {
+    const entry = await connection.create({
+      userId: host.ownerId,
+      label,
+      clientName: label,
+      resource: endpoint.href,
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      accessMode,
+      grant,
+    });
+    const bearer = connectionCredentialPrefix + randomBytes(32).toString("base64url");
+    expect(await connection.connect(entry.id, { accessHash: credentialHash(bearer) })).toBe(true);
+    return { entry, call: await connectAgent(bearer) };
+  };
+  return {
+    ...fixture,
+    workGrant: {
+      scope: "selected" as const,
+      tasks: false,
+      resources: [{ kind: "browser-profile" as const, profileId: profile.id }],
+    },
+    newAgent,
+    /** An agent that asks first, lent a browser profile the work agent does not have. */
+    newPrivateAgent: async (label: string) => {
+      const other = await host.store.createBrowserProfile({
+        ownerId: host.ownerId,
+        homeRunnerId: fixture.browser.runnerId,
+        idempotencyKey: "private",
+        name: "Private",
       });
-      const reviewedToken = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-      expect(
-        await connection.connect(supervised.id, { accessHash: credentialHash(reviewedToken) }),
-      ).toBe(true);
-      const reviewedCall = await connectAgent(reviewedToken);
+      return newAgent(label, "approval-required", {
+        scope: "selected",
+        tasks: true,
+        resources: [{ kind: "browser-profile", profileId: other.id }],
+      });
+    },
+    allowOnce: (
+      request: { requestId: Request["id"]; expectedRevision: string },
+      idempotencyKey: string,
+    ) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.respond",
+          requestId: request.requestId,
+          expectedRevision: request.expectedRevision,
+          idempotencyKey,
+          response: { kind: "form", answers: { decision: ["allow"] } },
+        },
+        owner,
+      ),
+    expectNoSecrets: () => {
+      const traffic = JSON.stringify(transcript);
+      for (const value of [
+        passwordFixture.username,
+        passwordFixture.password,
+        passwordFixture.code,
+      ])
+        expect(traffic).not.toContain(value);
+    },
+  };
+}
+
+describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
+  "an agent whose actions are reviewed",
+  () => {
+    let fixture: Awaited<ReturnType<typeof startReviewFixture>>;
+    // Starting the Home and its browser takes most of the time on a slow machine: it is the setup,
+    // which has a limit of its own.
+    beforeEach(async ({ onTestFinished }) => {
+      fixture = await startReviewFixture();
+      onTestFinished(() => fixture.dispose());
+    });
+
+    it("shows the person the whole script before an approval-required agent opens a tab, and tells other agents nothing of that tab", async () => {
+      const {
+        site,
+        authority,
+        browser,
+        profile,
+        pending,
+        workGrant,
+        newAgent,
+        newPrivateAgent,
+        allowOnce,
+        expectNoSecrets,
+      } = fixture;
+      const { entry: supervised, call: reviewedCall } = await newAgent(
+        "Approval fixture",
+        "approval-required",
+        workGrant,
+      );
       const openScript = `const page = await newPage(${JSON.stringify(site.origin)}); print(page.tabId);\n/* `;
       const reviewedOpen = {
         profileId: profile.id,
         code: openScript.padEnd(requestOperationCallsMaxLength - 2, "x") + "*/",
         operationKey: "reviewed-open",
       };
-      const allowOnce = (
-        request: { requestId: Request["id"]; expectedRevision: string },
-        idempotencyKey: string,
-      ) =>
-        testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            type: "request.respond",
-            requestId: request.requestId,
-            expectedRevision: request.expectedRevision,
-            idempotencyKey,
-            response: { kind: "form", answers: { decision: ["allow"] } },
-          },
-          owner,
-        );
       const beforeOpen = browser.receivedCommands().length;
       const queuedOpen = await pending(
         "person.question",
@@ -1104,34 +1151,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       expect(realOpen.structuredContent).toMatchObject({ status: "completed" });
       const reviewedTabId = tabOutput.parse(realOpen.content)[0].text;
 
-      const other = await host.store.createBrowserProfile({
-        ownerId: host.ownerId,
-        homeRunnerId: browser.runnerId,
-        idempotencyKey: "private",
-        name: "Private",
-      });
-      const newAgent = async (label: string) => {
-        const grant = {
-          scope: "selected" as const,
-          tasks: true,
-          resources: [{ kind: "browser-profile" as const, profileId: other.id }],
-        };
-        const entry = await connection.create({
-          userId: host.ownerId,
-          label,
-          clientName: label,
-          resource: endpoint.href,
-          expiresAt: new Date(Date.now() + 60 * 60_000),
-          accessMode: "approval-required",
-          grant,
-        });
-        const bearer = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-        expect(await connection.connect(entry.id, { accessHash: credentialHash(bearer) })).toBe(
-          true,
-        );
-        return { entry, call: await connectAgent(bearer) };
-      };
-      const restricted = await newAgent("Other agent");
+      const restricted = await newPrivateAgent("Other agent");
       const authorityCalls = authority.commands.length;
       const requestLogin = (target: string, operationKey: string) =>
         restricted.call("saved_login_request", {
@@ -1145,6 +1165,38 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       expect(unshared.isError).toBe(true);
       expect(unshared.content).toEqual(missing.content);
       expect(authority.commands).toHaveLength(authorityCalls);
+      expectNoSecrets();
+    });
+
+    it("closes only the tab the person approved, never the one reopened in its place", async () => {
+      const {
+        site,
+        host,
+        browser,
+        profile,
+        pending,
+        workGrant,
+        newAgent,
+        allowOnce,
+        expectNoSecrets,
+      } = fixture;
+      const { entry: supervised, call: reviewedCall } = await newAgent(
+        "Approval fixture",
+        "approval-required",
+        workGrant,
+      );
+      const queuedOpen = await pending(
+        "person.question",
+        () =>
+          reviewedCall("browser_use", {
+            profileId: profile.id,
+            code: `const page = await newPage(${JSON.stringify(site.origin)}); print(page.tabId);`,
+            operationKey: "reviewed-open",
+          }),
+        supervised.id,
+      );
+      await allowOnce(queuedOpen, "allow-reviewed-open");
+      const reviewedTabId = tabOutput.parse((await queuedOpen.result).content)[0].text;
 
       const reviewedClose = (operationKey: string) =>
         pending(
@@ -1212,9 +1264,21 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
           }),
         ]),
       );
+      expectNoSecrets();
+    });
 
+    it("cancels an agent's open question when the person stops it, narrows it or its access expires", async () => {
+      const {
+        host,
+        connection,
+        refusedOrDisconnected,
+        owner,
+        pending,
+        newPrivateAgent,
+        expectNoSecrets,
+      } = fixture;
       for (const action of ["stop", "narrow", "expire"] as const) {
-        const agent = await newAgent(action);
+        const agent = await newPrivateAgent(action);
         const open = await pending(
           "person.question",
           () =>
@@ -1283,20 +1347,13 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
           ),
         ).rejects.toThrow();
       }
+      expectNoSecrets();
+    });
 
-      const lostAgent = await connection.create({
-        userId: host.ownerId,
-        label: "Lost reply fixture",
-        clientName: "Lost reply fixture",
-        resource: endpoint.href,
-        expiresAt: new Date(Date.now() + 60 * 60_000),
-        accessMode: "full-access",
-        grant: workGrant,
-      });
-      const lostToken = connectionCredentialPrefix + randomBytes(32).toString("base64url");
-      if (!(await connection.connect(lostAgent.id, { accessHash: credentialHash(lostToken) })))
-        throw new Error("Failed to activate lost-reply connection");
-      const lostCall = await connectAgent(lostToken);
+    it("says a command ran when its answer cannot be carried, and that an open whose reply was lost is unknown", async () => {
+      const { site, host, profile, workGrant, newAgent, setLoseOpenReply, expectNoSecrets } =
+        fixture;
+      const { call: lostCall } = await newAgent("Lost reply fixture", "full-access", workGrant);
 
       // A7: a command the page ran, whose answer arrived but cannot be carried (deeper than an
       // answer may be): nothing is unknown, so the agent is told the command ran and its answer
@@ -1305,10 +1362,10 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       const tooDeep = await lostCall("browser_use", {
         profileId: profile.id,
         code: `const page = await newPage(${JSON.stringify(ranUrl)});
-          await page.cdp("Runtime.evaluate", {
-            expression: "document.title = 'ran'; let o = {}; for (let i = 0; i < 40; i++) o = { o }; o",
-            returnByValue: true,
-          });`,
+        await page.cdp("Runtime.evaluate", {
+          expression: "document.title = 'ran'; let o = {}; for (let i = 0; i < 40; i++) o = { o }; o",
+          returnByValue: true,
+        });`,
         operationKey: "reply-limit-after-effect",
       });
       const uncertain = z
@@ -1328,7 +1385,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       const seen = await lostCall("browser_use", {
         profileId: profile.id,
         code: `const tab = (await pages()).find((entry) => entry.url === ${JSON.stringify(ranUrl)});
-          return tab ? await (await openPage(tab.tabId)).title() : null;`,
+        return tab ? await (await openPage(tab.tabId)).title() : null;`,
         operationKey: "reply-limit-effect-seen",
       });
       expect(JSON.stringify(seen.content)).toContain("ran");
@@ -1353,17 +1410,8 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         .where("id", "=", AgentOperationIdSchema.parse(unknown.operationId))
         .executeTakeFirstOrThrow();
       expect(lostRow.state).toBe("unknown");
-
-      const traffic = JSON.stringify(transcript);
-      for (const value of [
-        passwordFixture.username,
-        passwordFixture.password,
-        passwordFixture.code,
-      ])
-        expect(traffic).not.toContain(value);
-    } finally {
-      await fixture.dispose();
-    }
+      expectNoSecrets();
+    });
   },
 );
 
