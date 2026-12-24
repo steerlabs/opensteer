@@ -125,6 +125,7 @@ async function until(check: () => boolean) {
 async function fixture(
   supported = true,
   kind: {
+    clock?: () => number;
     sharedInput?: boolean;
     phoneOwnerControl?: boolean;
     displayProfile?: boolean;
@@ -296,7 +297,7 @@ async function fixture(
     log: (event, details) => {
       logs.push({ event, details });
     },
-    now: () => now,
+    now: kind.clock ?? (() => now),
     ...(kind.admitInput ? { admitInput: kind.admitInput } : {}),
   });
   const serverViewers: WebSocket[] = [];
@@ -482,9 +483,6 @@ async function fixture(
     },
     failAuthorization: (error: Error) => {
       authorizationFailure = error;
-    },
-    expireSession: () => {
-      live = false;
     },
     revoke: () => {
       authorized = false;
@@ -1755,20 +1753,78 @@ describe("phone display Host sockets", () => {
       expect(await viewer.closed).toBe(1013);
     },
   );
-  it("sweeps a terminated session and stops its timer with no streams left", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  it("stays idle on a static phone and ends immediately on the session notification", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const f = await fixture();
     const sweep = vi.spyOn(f.hub, "sweep");
-    await vi.advanceTimersByTimeAsync(100);
-    expect(sweep).not.toHaveBeenCalled();
     const viewer = await f.viewer();
     await f.phone();
-    f.expireSession();
-    await vi.advanceTimersByTimeAsync(100);
+    await viewer.roundTrip();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sweep).not.toHaveBeenCalled();
+    f.end();
     expect(await viewer.closed).toBe(1000);
+    expect(sweep).not.toHaveBeenCalled();
+  });
+
+  it("checks idle Mac input at five seconds and rearms after a pending check", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = await fixture(true, { mac: true });
+    const sweep = vi.spyOn(f.hub, "sweep");
+    const viewer = await f.macViewer(true);
+    await viewer.roundTrip();
+    const resume = f.pauseAuthorization();
+    f.advance(4999);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(sweep).not.toHaveBeenCalled();
+    f.advance(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(sweep).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(100);
+    f.advance(10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(sweep).toHaveBeenCalledOnce();
+    resume();
+    await vi.advanceTimersByTimeAsync(0);
+    f.advance(5000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sweep).toHaveBeenCalledTimes(2);
+  });
+
+  it("matches 100 ms sweeps through randomized phone detach and rejoin", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const old = await fixture(true, { clock: Date.now });
+    const next = await fixture(true, { clock: Date.now });
+    const manual = old.hub.sweep.bind(old.hub);
+    vi.spyOn(old.hub, "sweep").mockImplementation(() => {});
+    const actions = (f: typeof old) => f.sent.map((m) => m.type);
+    let seed = 49;
+    for (let cycle = 0; cycle < 12; cycle++) {
+      const viewers = await Promise.all([old.viewer(), next.viewer()]);
+      await Promise.all(viewers.map((v) => v.roundTrip()));
+      if (!cycle || actions(old).at(-1) === "host.integrations.display.start")
+        await Promise.all([old.phone(), next.phone()]);
+      await Promise.all(
+        viewers.map(async (v) => {
+          v.socket.close();
+          await v.closed;
+        }),
+      );
+      await until(() =>
+        [old, next].every(
+          (f) =>
+            f.logs.filter((l) => l.event === "computer.display.viewer-removed").length ===
+            cycle + 1,
+        ),
+      );
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      const gap = 4000 + (seed % 2000);
+      for (let ms = 0; ms < gap; ms += 100) {
+        vi.advanceTimersByTime(100);
+        manual();
+        expect(actions(next)).toEqual(actions(old));
+      }
+    }
+    expect(actions(next)).toContain("host.integrations.display.stop");
   });
   it("uses access-ended when the integrations authorization is revoked", async () => {
     const f = await fixture();

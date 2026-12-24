@@ -123,6 +123,8 @@ interface Viewer {
   replayIndex: number | null;
   replayThrough: number | null;
   slowSince: number | null;
+  nextStallAt: number;
+  lastReductionAt: number;
   recoverySample: { readonly bytes: number; readonly sentAt: number } | null;
   deliveryEstimate: { readonly bytesPerMs: number; readonly measuredAt: number } | null;
   removalTrigger?: string;
@@ -166,6 +168,7 @@ interface Stream extends LaneBase {
   readonly displayProfile?: 1;
   maxBitrate: number | null;
   bitrateAt: number;
+  bitrateRetryAt: number;
   firstKey: boolean;
   revision: number;
   demandKey: string;
@@ -279,6 +282,7 @@ export class DisplayStreamHub {
   readonly #unsubscribe: () => void;
   readonly #now: () => number;
   #timer: NodeJS.Timeout | undefined;
+  #timerAt = Infinity;
   #closed = false;
   readonly #inputRevisions = new Map<ComputerTargetId, number>();
   constructor(options: DisplayStreamHubOptions) {
@@ -306,7 +310,14 @@ export class DisplayStreamHub {
         : await this.#options.computerViews.authorizeDisplay(source, actor);
     // Authorization can outlive shutdown; it must not recreate demand afterward.
     if (this.#closed) throw new OpensteerError({ code: "forbidden", message: "Host stopping" });
-    return typeof runnerId === "string" ? { deviceId: DeviceIdSchema.parse(runnerId) } : runnerId;
+    const authorization =
+      typeof runnerId === "string" ? { deviceId: DeviceIdSchema.parse(runnerId) } : runnerId;
+    // A renewed fence changes the target map key without detaching the runner. Check the
+    // old lanes on admission and on the route's existing five-second authorization renewal.
+    for (const lane of this.#lanes())
+      if (lane.deviceId === authorization.deviceId && !this.#current(lane))
+        this.#endUnavailable(lane, "Display fence ended");
+    return authorization;
   }
 
   async attachViewer(
@@ -395,6 +406,7 @@ export class DisplayStreamHub {
         ...(live.displayProfile === 1 ? { displayProfile: 1 as const } : {}),
         maxBitrate: null,
         bitrateAt: -Infinity,
+        bitrateRetryAt: Infinity,
         ...(live.sharedInput === 1 ? { sharedInput: 1 as const } : {}),
         ...(live.editingVersion === 1 ? { editingVersion: 1 as const } : {}),
         ...(live.displayCut === 1 ? { displayCut: 1 as const } : {}),
@@ -433,7 +445,6 @@ export class DisplayStreamHub {
         pending: new Map(),
       };
       this.#streams.set(streamId, stream);
-      this.#startSweeping();
       this.#byTarget.set(key, stream);
       this.#options.onState?.(runnerId, streamId, stream.state);
       start = {
@@ -454,15 +465,16 @@ export class DisplayStreamHub {
       };
     }
     const attached = stream;
-    attached.stopAt = null;
     if (
       this.#streams.get(attached.streamId) !== attached ||
       socket.readyState !== socket.OPEN ||
       !this.#sourceLive(source, actor, runnerId)
     ) {
       socket.close(displayViewerCloseCodes.ended, "Display authority ended");
+      this.#armSweep();
       return detached;
     }
+    attached.stopAt = null;
     const viewer = this.#viewer(source, actor, socket, options, authorized);
     attached.viewers.add(viewer);
     attached.authorities.set(displaySourceKey(source), { source, actor });
@@ -484,11 +496,13 @@ export class DisplayStreamHub {
       if (joining && (attached.state.state === "live" || attached.state.state === "warming"))
         this.#refresh(attached);
     }
+    this.#armSweep();
     const close = (trigger = "detach", code?: number) => {
       if (!attached.viewers.delete(viewer)) return;
       this.#viewerRemoved(attached, viewer, viewer.removalTrigger ?? trigger, code);
       this.#demand(attached);
       if (attached.viewers.size === 0) attached.stopAt = this.#now() + displayDemandGraceMs;
+      this.#armSweep();
     };
     socket.once("close", (code) => close("socket-close", code));
     socket.once("error", () => close("socket-error"));
@@ -585,7 +599,6 @@ export class DisplayStreamHub {
         pending: new Map(),
       };
       this.#controls.set(control.key, control);
-      this.#startSweeping();
     }
     const attached = control;
     this.#follow(attached);
@@ -594,6 +607,7 @@ export class DisplayStreamHub {
     attached.authorities.set(displaySourceKey(source), { source, actor });
     this.#log(attached, "open");
     this.#viewerState(attached, viewer, attached.state);
+    this.#armSweep();
     const close = (trigger = "detach", code?: number) => {
       if (!attached.viewers.delete(viewer)) return;
       this.#viewerRemoved(attached, viewer, viewer.removalTrigger ?? trigger, code);
@@ -607,6 +621,7 @@ export class DisplayStreamHub {
           source: remaining.source,
           actor: remaining.actor,
         });
+      this.#armSweep();
     };
     socket.once("close", (code) => close("socket-close", code));
     socket.once("error", () => close("socket-error"));
@@ -649,6 +664,8 @@ export class DisplayStreamHub {
       replayIndex: null,
       replayThrough: null,
       slowSince: null,
+      nextStallAt: -Infinity,
+      lastReductionAt: -Infinity,
       recoverySample: null,
       deliveryEstimate: null,
     };
@@ -731,10 +748,12 @@ export class DisplayStreamHub {
       stream.nonce !== claims.nonce ||
       !this.#current(stream)
     ) {
+      if (stream && !this.#current(stream)) this.#endUnavailable(stream, "Display fence ended");
       socket.close(4003, "Display stream ended");
       return;
     }
     stream.data = socket;
+    this.#armSweep();
     installWebSocketLiveness(socket);
     socket.on("message", (raw, binary) => {
       if (this.#streams.get(stream.streamId) !== stream) return;
@@ -849,6 +868,8 @@ export class DisplayStreamHub {
         this.#json(socket, { type: "display.ack", sequence: header.sequence });
       } catch {
         this.#end(stream, displayViewerCloseCodes.tryAgain, "Invalid display media", 4002);
+      } finally {
+        this.#armSweep();
       }
     });
     const lost = () => {
@@ -867,7 +888,6 @@ export class DisplayStreamHub {
     }
     if (
       stream.deviceId !== runnerId ||
-      !this.#current(stream) ||
       (stream.route?.relayed &&
         (!("deviceId" in event) ||
           event.deviceId !== stream.route.deviceId ||
@@ -991,6 +1011,7 @@ export class DisplayStreamHub {
       this.#refresh(stream);
     if (event.state === "failed" || event.state === "stopped")
       this.#end(stream, displayViewerCloseCodes.ended, "Display stopped");
+    this.#armSweep();
   }
 
   /** A Mac capture's event reaches the control lane following that capture. */
@@ -998,8 +1019,8 @@ export class DisplayStreamHub {
     let control: MacControl | undefined;
     for (const entry of this.#controls.values())
       if (entry.deviceId === runnerId && entry.capture === event.streamId) control = entry;
-    if (!control || !this.#current(control)) return;
-    if (!sameRunnerAuxiliaryFence(control.fence, event)) {
+    if (!control) return;
+    if (!this.#current(control) || !sameRunnerAuxiliaryFence(control.fence, event)) {
       this.#endUnavailable(control, "Display fence ended");
       return;
     }
@@ -1032,12 +1053,14 @@ export class DisplayStreamHub {
       viewer.socket.close(displayViewerCloseCodes.tryAgain, "Window target changed");
     }
     if (stream.target) {
+      this.#armSweep();
       if (!stream.viewers.size)
         this.#end(stream, displayViewerCloseCodes.tryAgain, "Window target changed");
       return;
     }
     this.#demand(stream);
     if (!stream.viewers.size) stream.stopAt = this.#now() + displayDemandGraceMs;
+    this.#armSweep();
   }
 
   /**
@@ -1118,17 +1141,20 @@ export class DisplayStreamHub {
     if (
       viewer.socket.readyState !== viewer.socket.OPEN ||
       !stream.viewers.has(viewer) ||
-      !this.#viewerLive(stream, viewer) ||
-      !this.#current(stream)
+      !this.#viewerLive(stream, viewer)
     )
       return;
+    if (!this.#current(stream)) return this.#endUnavailable(stream, "Display fence ended");
     if (
       message.type === "display.viewport" ||
       message.type === "display.keyframe" ||
       message.type === "display.ack"
     ) {
       // A Mac window's picture and its decoder feedback travel on the media plane.
-      if (!stream.target) this.#pictureMessage(stream, viewer, message);
+      if (!stream.target) {
+        this.#pictureMessage(stream, viewer, message);
+        this.#armSweep();
+      }
       return;
     }
     if (message.type === "display.control") {
@@ -1388,7 +1414,10 @@ export class DisplayStreamHub {
         viewer.ackDelays.pop();
       viewer.ackDelays.push({ at, delay });
       if (viewer.ackDelays.length > displayGopCacheFrames) viewer.ackDelays.shift();
+      viewer.nextStallAt = -Infinity;
+      const before = viewer.bitrate.cap ?? Infinity;
       viewer.bitrate.ack(at, acknowledgedBytes, delay, viewer.ackDelays[0]!.delay);
+      if ((viewer.bitrate.cap ?? Infinity) < before) viewer.lastReductionAt = at;
       this.#bitrate(stream);
     }
     // Decoder outputs in stream order: acknowledgement returns all earlier credits.
@@ -1421,6 +1450,7 @@ export class DisplayStreamHub {
     viewer.authorized = authorized;
     if (!authorized && stream.holder === viewer) this.#resetInput(stream);
     if (!stream.target) this.#demand(stream);
+    this.#armSweep();
     this.#viewerState(stream, viewer, stream.state);
   }
 
@@ -1593,11 +1623,14 @@ export class DisplayStreamHub {
     );
   }
   #withinCreditAge(viewer: Viewer): boolean {
+    return this.#now() < this.#creditExpiresAt(viewer);
+  }
+  #creditExpiresAt(viewer: Viewer): number {
     const now = this.#now();
     while (viewer.ackDelays[0] && now - viewer.ackDelays[0].at >= 10_000) viewer.ackDelays.shift();
     const oldest = viewer.outstanding.values().next().value;
     const base = viewer.ackDelays[0]?.delay ?? 400;
-    return !oldest || now - oldest.sentAt <= Math.min(1_500, base + 250);
+    return oldest ? Math.floor(oldest.sentAt + Math.min(1_500, base + 250)) + 1 : Infinity;
   }
   #stall(stream: Stream, viewer: Viewer): void {
     const now = this.#now();
@@ -1605,10 +1638,19 @@ export class DisplayStreamHub {
     const queued = oldest
       ? Math.max(0, now - oldest.sentAt - (viewer.ackDelays[0]?.delay ?? 400))
       : 0;
+    const before = viewer.bitrate.cap ?? Infinity;
     viewer.bitrate.stall(now, queued, oldest?.sentAt ?? now);
+    if ((viewer.bitrate.cap ?? Infinity) < before) viewer.lastReductionAt = now;
+    // DisplayViewerBitrate confirms 500 ms of queue and holds cuts for two seconds.
+    // If neither can change the cap, only a newer delivery can confirm the stall.
+    if (oldest && !this.#withinCreditAge(viewer)) {
+      const retryAt = Math.max(now - queued + 500, viewer.lastReductionAt + 2_000);
+      viewer.nextStallAt = retryAt > now ? retryAt : Infinity;
+    }
     this.#bitrate(stream);
   }
   #sendFrame(viewer: Viewer, frame: CachedFrame): void {
+    if (!viewer.outstanding.size) viewer.nextStallAt = -Infinity;
     viewer.outstanding.set(frame.sequence, {
       bytes: frame.bytes.byteLength,
       sentAt: this.#now(),
@@ -1750,9 +1792,65 @@ export class DisplayStreamHub {
         if (error) socket.close(displayViewerCloseCodes.tryAgain, "Display send failed");
       });
   }
-  #startSweeping(): void {
-    if (this.#timer) return;
-    this.#timer = setInterval(() => this.sweep(), 100);
+  #inputCheckAt(stream: Lane, viewer: Viewer): number {
+    return (stream.target?.editingVersion === 1 || stream.phoneOwnerControl === 1) &&
+      viewer.source.kind === "owner-view" &&
+      viewer.sharedInput &&
+      !viewer.checking &&
+      this.#options.computerViews.authorizeInput
+      ? viewer.checkedAt + 5_000
+      : Infinity;
+  }
+
+  // Session/view ends and runner/driver loss are pushed. Every delivery still checks
+  // the live source and fence, and the viewer route independently renews authorization.
+  #armSweep(): void {
+    if (this.#closed) return;
+    let at = Infinity;
+    for (const stream of this.#lanes()) {
+      let waiting = false;
+      for (const viewer of stream.viewers) {
+        // Attach and async authorization completion. Mac controls have no picture deadlines.
+        at = Math.min(at, this.#inputCheckAt(stream, viewer));
+        if (stream.target || viewer.removalTrigger) continue;
+        // Frame admission, replay, key requests and ACKs change credit and progress.
+        if (viewer.slowSince !== null)
+          at = Math.min(at, viewer.slowSince + displaySlowViewerCloseMs);
+        if (!viewer.waiting) continue;
+        waiting = true;
+        if (viewer.displayWindow && viewer.outstanding.size)
+          at = Math.min(at, Math.max(this.#creditExpiresAt(viewer), viewer.nextStallAt));
+      }
+      if (stream.target) continue;
+      // Viewer/data attach, demand changes and detach, bitrate recovery after ACK.
+      at = Math.min(
+        at,
+        stream.data ? Infinity : stream.expiresAt,
+        stream.resumeDeadline ?? Infinity,
+        stream.stopAt ?? Infinity,
+        stream.bitrateRetryAt,
+      );
+      // Media, replay, viewer feedback and phone state can arm or retire a coalesced refresh.
+      if (stream.refreshPendingAt !== null) {
+        if (!waiting && this.#cachedDeltaBytes(stream) <= displayGopRefreshBytes)
+          stream.refreshPendingAt = null;
+        else if (stream.state.state === "live" || stream.state.state === "warming")
+          at = Math.min(at, stream.refreshPendingAt);
+      }
+    }
+    if (at === this.#timerAt) return;
+    clearTimeout(this.#timer);
+    this.#timerAt = at;
+    this.#timer = undefined;
+    if (at === Infinity) return;
+    this.#timer = setTimeout(
+      () => {
+        this.#timer = undefined;
+        this.#timerAt = Infinity;
+        this.sweep();
+      },
+      Math.max(1, Math.ceil(at - this.#now())),
+    );
     this.#timer.unref();
   }
   sweep(): void {
@@ -1766,13 +1864,7 @@ export class DisplayStreamHub {
       for (const viewer of stream.viewers) {
         // Every owner viewer that can type is rechecked, idle or not, so a
         // granted or removed approval reaches it without a reconnect.
-        if (
-          (stream.target?.editingVersion !== 1 && stream.phoneOwnerControl !== 1) ||
-          viewer.source.kind !== "owner-view" ||
-          !viewer.sharedInput ||
-          viewer.checking ||
-          this.#now() - viewer.checkedAt < 5_000
-        )
+        if (this.#now() < this.#inputCheckAt(stream, viewer) || viewer.source.kind !== "owner-view")
           continue;
         viewer.checking = true;
         const inputRevision = this.#inputRevisions.get(stream.deviceId);
@@ -1790,6 +1882,7 @@ export class DisplayStreamHub {
           .finally(() => {
             viewer.checkedAt = this.#now();
             viewer.checking = false;
+            this.#armSweep();
           });
       }
       for (const { source, actor } of stream.authorities.values())
@@ -1840,6 +1933,7 @@ export class DisplayStreamHub {
       )
         stream.refreshPendingAt = null;
     }
+    this.#armSweep();
   }
   #sourceLive(source: DisplayProducerSource, actor: UserId, runnerId: ComputerTargetId): boolean {
     return source.kind === "task-session"
@@ -1857,6 +1951,7 @@ export class DisplayStreamHub {
     return false;
   }
   #updateBitrate(stream: Stream): boolean {
+    stream.bitrateRetryAt = Infinity;
     if (stream.displayProfile !== 1) return false;
     const caps = [...stream.viewers].flatMap((viewer) =>
       viewer.displayWindow && viewer.bitrate.cap !== null ? [viewer.bitrate.cap] : [],
@@ -1864,7 +1959,6 @@ export class DisplayStreamHub {
     const cap = caps.length ? Math.min(...caps) : null;
     if (cap === stream.maxBitrate) return false;
     const decreasing = cap !== null && (stream.maxBitrate === null || cap < stream.maxBitrate);
-    if (!decreasing && this.#now() - stream.bitrateAt < 2_000) return false;
     if (
       !decreasing &&
       cap !== null &&
@@ -1872,6 +1966,10 @@ export class DisplayStreamHub {
       Math.abs(cap - stream.maxBitrate) / stream.maxBitrate < 0.15
     )
       return false;
+    if (!decreasing && this.#now() - stream.bitrateAt < 2_000) {
+      stream.bitrateRetryAt = stream.bitrateAt + 2_000;
+      return false;
+    }
     stream.maxBitrate = cap;
     stream.bitrateAt = this.#now();
     return true;
@@ -1995,6 +2093,7 @@ export class DisplayStreamHub {
       return;
     }
     if (!stream.target) this.#demand(stream);
+    this.#armSweep();
   }
   endSession(sessionId: ComputerUseSessionId): void {
     for (const stream of this.#lanes())
@@ -2100,10 +2199,7 @@ export class DisplayStreamHub {
       this.#streams.delete(stream.streamId);
       if (this.#byTarget.get(stream.key) === stream) this.#byTarget.delete(stream.key);
     }
-    if (!this.#streams.size && !this.#controls.size) {
-      clearInterval(this.#timer);
-      this.#timer = undefined;
-    }
+    this.#armSweep();
     this.#resetInput(stream);
     if (!stream.target) {
       this.#send(stream, {
@@ -2127,6 +2223,7 @@ export class DisplayStreamHub {
     for (const stream of this.#lanes())
       this.#end(stream, displayViewerCloseCodes.hostShutdown, "Host stopping");
     this.#closed = true;
+    clearTimeout(this.#timer);
   }
 }
 
