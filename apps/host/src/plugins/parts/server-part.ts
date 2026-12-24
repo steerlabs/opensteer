@@ -1092,12 +1092,22 @@ export class ServerPart {
           lastError = null;
           this.#notice(row.ownerId, row.pluginId);
         }
+        if (!row.descriptor) return;
+        const connectionId =
+          row.descriptor.kind === "start"
+            ? computer?.connection.connectionId
+            : mcpFence?.runnerConnectionId;
+        // What failed is not tried over and over. But a computer that comes back may have again
+        // what was missing, such as room on its disk: one more try for each connection.
+        const cameBack =
+          pluginId === undefined &&
+          connectionId !== undefined &&
+          !this.#reconciled.get(runnerId)?.has(connectionId);
         if (
           row.computerId !== runnerId ||
           row.retired ||
           row.desiredState !== "running" ||
-          lastError ||
-          !row.descriptor ||
+          (lastError && !cameBack) ||
           // An app opens at its first call.
           row.descriptor.kind === "app" ||
           (row.descriptor.kind === "start"
@@ -1106,10 +1116,6 @@ export class ServerPart {
         )
           return;
         const observed = this.#actual.get(row.installationId);
-        const connectionId =
-          row.descriptor.kind === "start"
-            ? computer?.connection.connectionId
-            : mcpFence?.runnerConnectionId;
         if (
           observed?.state === "running" &&
           observed.generation === row.generation &&
