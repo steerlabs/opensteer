@@ -6523,15 +6523,19 @@ function requiredService<Value>(value: Value | undefined, label: string): Value 
 export { ensureDefaultHarnesses };
 
 /**
- * Apps open on an origin of their own: `*.localhost` beside a loopback Host, or a Remote access
- * route's app hosts; on a networked Home, `<appkey>.<suffix>` when it is told an app host suffix.
- * A networked Home without one has no app address, so its apps report themselves unavailable
- * rather than open on its origin.
+ * Apps open on an origin of their own: `*.localhost` beside a loopback Host, or the app hosts of
+ * the Connect route that reaches a Mac's Home and a Cloud Computer's alike; on a self-hosted
+ * networked Home, `<appkey>.<suffix>` when it is told an app host suffix. Without one it has no
+ * app address, so its apps report themselves unavailable rather than open on its origin.
  */
 export function hostAppRealOrigins(
-  config: Pick<HostConfig, "exposure" | "appHostSuffix">,
+  config: Pick<HostConfig, "exposure" | "appHostSuffix" | "managedHome">,
 ): boolean {
-  return config.exposure === "loopback" || config.appHostSuffix !== undefined;
+  return (
+    config.exposure === "loopback" ||
+    config.managedHome !== undefined ||
+    config.appHostSuffix !== undefined
+  );
 }
 
 /**
