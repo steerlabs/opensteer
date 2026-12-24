@@ -6980,6 +6980,9 @@ function buildClaudeEnvironment(
   // Already implied by the setting above; said outright so that no engine
   // Opensteer starts, on a worker or for a renewal, replaces the shared copy.
   environment.DISABLE_AUTOUPDATER = "1";
+  // The person decides which account their tasks run on. Since 2.1.341 Claude Code can refuse to go
+  // on with a conversation after they signed in as someone else; a task would stop there.
+  environment.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG = "1";
   return environment;
 }
 
