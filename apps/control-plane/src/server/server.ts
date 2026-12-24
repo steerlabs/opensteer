@@ -31,11 +31,13 @@ import {
 } from "@better-auth/oauth-provider";
 import {
   controlPlaneAuthPath,
+  freshAccountSessionMilliseconds,
   signInFailedPath,
   type ControlPlaneAuth,
   type ControlPlaneAuthenticator,
 } from "../auth/auth.js";
 import { parseSignInProvider } from "../auth/sign-in-provider.js";
+import { browserAppScope } from "../cloud-computers/browser-app.js";
 import { brandMark, escapeHtml, frame, type BrowserPageFonts } from "@opensteer/shared/browserPage";
 import { parseForm, requireExactOrigin, secureBrowserResponse } from "../portal/browser-http.js";
 import { ControlPlaneError } from "./errors.js";
@@ -416,8 +418,9 @@ export async function createControlPlaneServer(
     }
     const authorize = url.pathname === `${controlPlaneAuthPath}/oauth2/authorize`;
     const token = url.pathname === `${controlPlaneAuthPath}/oauth2/token`;
+    const recent = authorize ? recentSignInRequest(request, url) : undefined;
     const issue = () =>
-      dependencies.auth.handler(toFetchRequest(request, dependencies.publicOrigin));
+      dependencies.auth.handler(toFetchRequest(request, dependencies.publicOrigin, recent));
     const formClient =
       (authorize || token) && request.method === "POST"
         ? OAuthClientBodySchema.safeParse(
@@ -1006,6 +1009,31 @@ function assertAuthorizeRequestSecurity(request: FastifyRequest, publicOrigin: U
   ) {
     throw new ControlPlaneError("bad_request", "S256 PKCE is required");
   }
+}
+
+/**
+ * An app may open a person's cloud browser only on a sign-in from the last minutes, so a browser
+ * left signed in to the Account days ago is no way to it. Whoever has just signed in notices
+ * nothing. A request without a scope asks for all of its app's.
+ */
+function recentSignInRequest(request: FastifyRequest, url: URL): URL | undefined {
+  const { body } = request;
+  const post = request.method === "POST";
+  const query = url.searchParams.getAll("scope");
+  // Each of them, whichever the sign-in server goes by. A body it cannot read here names none.
+  const form =
+    post && (typeof body === "string" || Buffer.isBuffer(body))
+      ? new URLSearchParams(body.toString()).getAll("scope")
+      : [];
+  const own = (scope: string) => !scope.trim() || scope.split(/\s+/u).includes(browserAppScope);
+  if ((post ? form : query).length > 0 && ![...query, ...form].some(own)) return;
+  if (post) throw new ControlPlaneError("bad_request", "Open this sign-in in a browser");
+  const limit = freshAccountSessionMilliseconds / 1_000;
+  const asked = url.searchParams.get("max_age") ?? "";
+  const shorter = /^(?:0|[1-9]\d*)$/u.test(asked) && Number(asked) <= limit;
+  const recent = new URL(url);
+  recent.searchParams.set("max_age", shorter ? asked : String(limit));
+  return recent;
 }
 
 /**

@@ -125,6 +125,23 @@ const EnvironmentSchema = z.object({
   OPENSTEER_DESKTOP_ACCOUNT_CERTIFICATE_KEY: z.string().optional(),
 });
 
+/**
+ * What only a source build takes from its environment. A packaged app runs its own signed code,
+ * services and data folder, and refuses to start with one of these set rather than carry on
+ * without it.
+ */
+const sourceBuildOverrides = [
+  "OPENSTEER_DESKTOP_ACCOUNT_URL",
+  "OPENSTEER_DESKTOP_BROWSER_ENABLED",
+  "OPENSTEER_DESKTOP_BROWSER_RUNTIME_ID",
+  "OPENSTEER_DESKTOP_DATA_DIR",
+  "OPENSTEER_DESKTOP_HOST_URL",
+  "OPENSTEER_DESKTOP_NATIVE_FS_HELPER",
+  "OPENSTEER_DESKTOP_PERSONAL_RELEASE_DIR",
+  "OPENSTEER_DESKTOP_PORTAL_URL",
+  "OPENSTEER_DESKTOP_RUNNER_WORKER",
+] as const;
+
 export function readDesktopConfiguration(
   options: ReadDesktopConfigurationOptions,
 ): LoadedDesktopConfiguration {
@@ -138,15 +155,13 @@ export function readDesktopConfiguration(
   if (options.packaged && mode !== "production") {
     throw new Error("A packaged desktop app must run in production mode.");
   }
-  if (
-    options.packaged &&
-    (optional(parsed.OPENSTEER_DESKTOP_HOST_URL) ||
-      optional(parsed.OPENSTEER_DESKTOP_ACCOUNT_URL) ||
-      optional(parsed.OPENSTEER_DESKTOP_PORTAL_URL))
-  ) {
-    throw new Error(
-      "A packaged desktop app's signed service origins and capabilities cannot be overridden.",
-    );
+  if (options.packaged) {
+    const override = sourceBuildOverrides.find((name) => optional(parsed[name]));
+    if (override) {
+      throw new Error(
+        `A packaged desktop app's signed code, services and data folder cannot be overridden; unset ${override}.`,
+      );
+    }
   }
   const packagedDesktop = options.packaged
     ? readPackagedDesktopRelease(
@@ -227,9 +242,6 @@ export function readDesktopConfiguration(
         "OPENSTEER_DESKTOP_NATIVE_FS_HELPER is required for an unpackaged Windows Desktop build.",
       );
     }
-  }
-  if (options.packaged && optional(parsed.OPENSTEER_DESKTOP_PERSONAL_RELEASE_DIR)) {
-    throw new Error("Packaged Personal runtime paths cannot be overridden.");
   }
   const personal: DesktopPersonalDeploymentConfiguration = {
     passkeys: PasskeysEnvironmentSchema.parse(environment).OPENSTEER_PASSKEYS,

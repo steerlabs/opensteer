@@ -1,10 +1,10 @@
 /**
- * Launch a packaged Windows or Linux Opensteer from its unpacked directory with isolated data,
+ * Launch a packaged Windows or Linux Opensteer from its unpacked directory in its own data folder,
  * as `scripts/smoke-desktop-release.ts` launches the Mac app: the Personal supervisor must
  * publish a ready Home and the Host must answer its health check. Linux runs it under Xvfb.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -16,10 +16,10 @@ import { windowsSystem32Path } from "@opensteer/shared/windowsSystem";
 const usage = `Usage: pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts --executable PATH [--artifacts-dir DIR]
 
 Launches the packaged Opensteer at PATH (release/win-unpacked/Opensteer.exe or
-release/linux-unpacked/opensteer) with isolated data on an ephemeral CI runner and checks
-that its Home comes up healthy. On Linux, run it under xvfb-run where unprivileged user
-namespaces are allowed, for Chromium's sandbox; on Windows, as a standard user, since
-PostgreSQL will not run with administrative rights.
+release/linux-unpacked/opensteer) in its own data folder on an ephemeral CI runner where
+Opensteer never ran, and checks that its Home comes up healthy. On Linux, run it under
+xvfb-run where unprivileged user namespaces are allowed, for Chromium's sandbox; on Windows,
+as a standard user, since PostgreSQL will not run with administrative rights.
 `;
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
@@ -46,10 +46,18 @@ const started = performance.now();
 const scratch = await realpath(
   await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "opensteer-launch-")),
 );
-const data = path.join(scratch, "userdata");
+// The folder a normal launch uses: a released app takes no other.
+const appData =
+  process.platform === "win32"
+    ? process.env.APPDATA
+    : (process.env.XDG_CONFIG_HOME ?? path.join(homedir(), ".config"));
+if (!appData) throw new Error("APPDATA must name this user's roaming application data folder.");
+const data = path.join(appData, "Opensteer");
+if (existsSync(data)) throw new Error(`${data} exists; the check needs a computer without one.`);
 const artifacts = path.resolve(values["artifacts-dir"] ?? path.join(scratch, "artifacts"));
 await mkdir(artifacts, { recursive: true });
 await mkdir(path.join(scratch, "tmp"), { mode: 0o700 });
+await mkdir(appData, { recursive: true });
 
 let app: ChildProcess | undefined;
 let passed = false;
@@ -66,7 +74,7 @@ try {
     "runner",
     process.platform === "win32" ? "opensteer-native-fs.exe" : "opensteer-native-fs",
   );
-  // Bootstrap the isolated data root through the packaged private-filesystem authority so
+  // Bootstrap the data root through the packaged private-filesystem authority so
   // Windows applies the strict non-inherited ACL Desktop requires on startup.
   const privateFiles = openDesktopPrivateFilesystemSync({ binary: nativeFsHelper, root: data });
   await privateFiles.writeFileExclusive(
@@ -104,7 +112,6 @@ try {
         TMPDIR: temporary,
         TEMP: temporary,
         TMP: temporary,
-        OPENSTEER_DESKTOP_DATA_DIR: data,
       },
       stdio: ["ignore", stdout, stderr],
     });
@@ -144,6 +151,7 @@ try {
   await cp(path.join(data, "logs"), path.join(artifacts, "logs"), { recursive: true }).catch(
     () => undefined,
   );
+  await rm(data, { recursive: true, force: true });
   if (values["artifacts-dir"]) await rm(scratch, { recursive: true, force: true });
 }
 if (passed)

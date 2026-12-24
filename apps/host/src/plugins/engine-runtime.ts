@@ -15,7 +15,7 @@ import {
   pluginScheduleApprovalsPageMax,
   type PluginResourceCategory,
 } from "@opensteer/protocol/plugins";
-import { pluginAskMessage } from "./plugin-decision.js";
+import { pluginAskMessage, scopedAccountLinks } from "./plugin-decision.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
 import {
   engineHomeCall,
@@ -630,6 +630,31 @@ export async function startEngine(
               .pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
             return yield* work;
           });
+        /**
+         * The Home lists a plugin's tools by itself, with accounts it chose a moment ago. A rule
+         * saved since then counts.
+         */
+        const inspect = (input: Parameters<typeof nativeRuntime.inspect>[0]) =>
+          Effect.gen(function* () {
+            const request = yield* CurrentPluginRequest;
+            if (request?.operation === "prepareTools") {
+              const refused = () => new RuntimeProtocolFailed({ reason: "unrecognized" });
+              const userAccounts = userAccountIds(Redacted.value(input.accounts));
+              const { allowed, accountAccess } = yield* callback("authorize", {
+                ...request.context,
+                operation: "background",
+                plugin: input.app,
+                userAccounts,
+              }).pipe(Effect.mapError(refused));
+              const accounts = userAccounts.map((id) => ({ id }));
+              const { chosen } = scopedAccountLinks(
+                { chosen: { cardinality: "many", accounts } },
+                accountAccess?.[input.app],
+              );
+              if (!allowed || chosen?.accounts.length !== accounts.length) return yield* refused();
+            }
+            return yield* nativeRuntime.inspect(input);
+          });
         /** The engine stamps `ctx.opensteer`; the isolate never names who is calling. */
         const withHome = <I extends { readonly app: string; readonly build: string }>(
           input: I,
@@ -642,6 +667,7 @@ export async function startEngine(
           );
         const runtime = runtimeAdapter({
           ...nativeRuntime,
+          inspect,
           call: (input) =>
             Effect.flatMap(withHome(input), (input) =>
               dispatch(input, input.kind !== "query", nativeRuntime.call(input)),
@@ -811,7 +837,13 @@ export async function startEngine(
               return request?.connected || !target
                 ? Effect.succeed(false)
                 : Effect.forkIn(
-                    work.pipe(Effect.provideService(CurrentPluginRequest, undefined)),
+                    work.pipe(
+                      Effect.provideService(
+                        CurrentPluginRequest,
+                        // The Home's own listing stays one when nobody waits for it.
+                        request?.operation === "prepareTools" ? request : undefined,
+                      ),
+                    ),
                     target,
                   ).pipe(Effect.as(true));
             }),
@@ -882,7 +914,11 @@ export async function startEngine(
                 ({ app }) => standing(app, () => new ScheduleAccessRevoked()),
                 { runner: "host", concurrency: 2, pollMilliseconds: 1000 },
                 scheduleDispatch,
-              ).pipe(Effect.provideService(Scope.Scope, backgroundScope));
+              ).pipe(
+                Effect.provideService(Scope.Scope, backgroundScope),
+                // The person's request may resume this. What it does from then on is not theirs.
+                Effect.provideService(CurrentPluginRequest, undefined),
+              );
             }
             return true;
           });
@@ -960,11 +996,34 @@ export async function startEngine(
           ),
         );
       }).pipe(Effect.ignore);
+    /**
+     * Keeps a changed plugin's tools listed. The Home does it by itself, and an agent may have written
+     * this version, so it runs with just the accounts the person lets agents use without asking.
+     */
     const publishTools = (app: AppId) =>
       Effect.gen(function* () {
-        const accounts = yield* accountAdapter.accounts(app);
+        const permission = yield* callback("authorize", {
+          caller: config.owner,
+          mode: "automatic",
+          operation: "background",
+          plugin: app,
+        });
+        if (!permission.allowed) return;
+        const accounts = yield* accountAdapter.accounts(
+          app,
+          undefined,
+          permission.accountAccess?.[app],
+        );
         yield* engine.tools.index({ app, accounts });
-      }).pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
+      }).pipe(
+        Effect.provideService(CurrentPluginRequest, {
+          context: { caller: config.owner, mode: "automatic" },
+          operation: "prepareTools",
+          plugin: app,
+        }),
+        Effect.timeoutOption("5 seconds"),
+        Effect.ignore,
+      );
     const savedAccounts = Effect.gen(function* () {
       const accounts = yield* engine.accounts.list({ owner });
       if (!accounts.length) return [];
@@ -1474,6 +1533,9 @@ export async function startEngine(
             yield* publishTools(app);
             return activated;
           }
+          case "prepareTools":
+            yield* publishTools(AppId.make(operations.prepareTools.input.parse(raw).plugin));
+            return null;
           case "remove":
             return yield* engine.apps.remove({
               app: AppId.make(operations.remove.input.parse(raw).plugin),

@@ -24,7 +24,7 @@ import {
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(
-    "Usage: pnpm exec tsx scripts/smoke-desktop-release.ts --executable PATH [--artifacts-dir DIR] [--install-in-applications]\nLaunches packaged Desktop with isolated data. Only disposable CI runners may install the test copy in /Applications.",
+    "Usage: pnpm exec tsx scripts/smoke-desktop-release.ts --executable PATH [--artifacts-dir DIR] [--install-in-applications]\nLaunches packaged Desktop in its own data folder, on a Mac that has none. Only disposable CI runners may install the test copy in /Applications.",
   );
   process.exit(0);
 }
@@ -50,11 +50,13 @@ const started = performance.now();
 const scratch = await realpath(
   await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "opensteer-launch-")),
 );
-const data = path.join(scratch, "userdata");
+// The folder a normal launch uses: a released app takes no other, so the check asks for a Mac
+// where Opensteer never ran rather than for a way to move it.
+const data = path.join(runnerHome, "Library", "Application Support", "Opensteer");
 const artifacts = path.resolve(values["artifacts-dir"] ?? path.join(scratch, "artifacts"));
 await mkdir(artifacts, { recursive: true });
-await mkdir(data, { mode: 0o700 });
 await mkdir(path.join(scratch, "tmp"), { mode: 0o700 });
+await mkdir(data, { mode: 0o700 });
 const roots = new Set<number>();
 const children = new Set<number>();
 let app: ChildProcess | undefined;
@@ -213,7 +215,6 @@ try {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
         HOME: runnerHome,
         TMPDIR: path.join(scratch, "tmp"),
-        OPENSTEER_DESKTOP_DATA_DIR: data,
       },
       stdio: ["ignore", stdout, stderr],
     });
@@ -291,6 +292,7 @@ try {
   );
   killCaptured();
   if (installed) await command("sudo", ["-n", "rm", "-rf", installed], 10_000);
+  await rm(data, { recursive: true, force: true });
   // Preserve evidence when the caller did not provide an external artifacts directory.
   if (values["artifacts-dir"]) await rm(scratch, { recursive: true, force: true });
   clearTimeout(hardDeadline);
