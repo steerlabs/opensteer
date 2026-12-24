@@ -18,18 +18,34 @@ const continuesBlock = /^(?:[ \t]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/u;
  * a message streams, which is what lets a client redraw only the last of them.
  */
 export function splitMarkdownBlocks(text: string): readonly string[] {
-  if (text.includes("\r") || spansBlocks.test(text)) return [text];
+  if (/\r(?!\n)/u.test(text)) return [text];
+  const checkSyntax = spansBlocks.test(text);
   const blocks: string[] = [];
   let blockStart = 0;
   let lineStart = 0;
   let fence: string | null = null;
   let fenceIndent = 0;
+  let standaloneFence = false;
   let afterBlank = false;
-  for (const line of text.split("\n")) {
+  for (const raw of text.split("\n")) {
+    // Ignore CR in the grammar, but keep the original byte-for-byte slices.
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    // A top-level code fence quotes even reference definitions and raw HTML. An
+    // indented fence might belong to a list, so keep the conservative fallback.
+    if (
+      checkSyntax &&
+      (fence === null || !standaloneFence) &&
+      spansBlocks.test(line) &&
+      !/^ {0,3}<[A-Z]>[ \t]*$/u.test(line)
+    )
+      return [text];
     const opener = fenceLine.exec(line)?.[1];
     if (fence !== null) {
       // A line left of an indented fence may end the item holding it, which isn't tracked.
-      if (/\S/u.test(line.slice(0, fenceIndent))) break;
+      if (/\S/u.test(line.slice(0, fenceIndent))) {
+        if (checkSyntax) return [text];
+        break;
+      }
       const closes =
         opener !== undefined &&
         opener[0] === fence[0] &&
@@ -43,11 +59,20 @@ export function splitMarkdownBlocks(text: string): readonly string[] {
         blocks.push(text.slice(blockStart, lineStart));
         blockStart = lineStart;
       }
+      standaloneFence = (lineStart === 0 || afterBlank) && !line.startsWith(" ");
       afterBlank = false;
       fence = opener ?? null;
-      if (opener !== undefined) fenceIndent = line.indexOf(opener);
+      if (opener !== undefined) {
+        if (
+          checkSyntax &&
+          opener[0] === "`" &&
+          line.slice(line.indexOf(opener) + opener.length).includes("`")
+        )
+          return [text];
+        fenceIndent = line.indexOf(opener);
+      }
     }
-    lineStart += line.length + 1;
+    lineStart += raw.length + 1;
   }
   blocks.push(text.slice(blockStart));
   return blocks;

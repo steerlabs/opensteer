@@ -286,8 +286,8 @@ function OccupantMark({
       type="button"
     >
       <span className="occupant-mark__mark">
-        <TaskMark size={size} mark={mark} />
         {acting || lingering ? <WorkingRing mark={mark} settling={!acting} /> : null}
+        <TaskMark size={size} mark={mark} />
         <TaskBadge state={state} />
       </span>
     </button>

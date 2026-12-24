@@ -70,7 +70,6 @@ export type AdministrationDependencies = Pick<
   readonly integrations: Pick<HostServerDependencies["integrations"], "devices" | "continuations">;
 };
 const coreTypes = [
-  "viewer.timeZone.update",
   "viewer.quietTasks.update",
   "task.group.create",
   "task.group.rename",
@@ -266,10 +265,6 @@ export class AdministrationService {
           fields = {
             preferences: result,
           };
-        if (command.type === "viewer.timeZone.update")
-          fields = {
-            timeZone: result,
-          };
         if (
           command.type === "settings.idleCompaction.set" ||
           command.type === "settings.usageLimitRecovery.set"
@@ -424,9 +419,6 @@ export class AdministrationService {
           type: command.type,
         };
       }
-      case "viewer.timeZone.update":
-        return { timeZone: command.timeZone, type: command.type };
-
       case "execution.preferences.remember": {
         // A preference is a hint the Host re-validates when a Thread actually
         // starts, so the model is deliberately not checked against a catalog

@@ -116,8 +116,8 @@ function TaskSwitcherRow({
       type="button"
     >
       <span aria-hidden className="task-switcher__mark">
-        <TaskMark mark={mark} size={16} />
         {row.tone === "working" ? <WorkingRing mark={mark} /> : null}
+        <TaskMark mark={mark} size={16} />
       </span>
       <span className="picker__label">{row.title}</span>
       {row.tone === "working" ? null : <TaskState state={state} unread={row.unread} />}

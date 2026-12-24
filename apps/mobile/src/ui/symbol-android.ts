@@ -142,6 +142,7 @@ export const androidMaterialSymbol: Readonly<Record<SFSymbolName, AndroidSymbol>
  * `Symbol` draws. iOS hands any SF Symbol to its menu; Android draws these.
  */
 const menuOnlyMaterialSymbol = {
+  "arrow.down.right.and.arrow.up.left": "close_fullscreen",
   "arrow.up.right": "open_in_new",
   "arrow.uturn.backward": "undo",
   "chevron.backward": "chevron_left",

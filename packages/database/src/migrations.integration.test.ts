@@ -1,3 +1,4 @@
+import { expectExactRetainedTotals } from "./personal-state.test-support.js";
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import {
   beforePluginCutover,
@@ -62,6 +63,7 @@ import {
   runStartProofMigrationName,
   waitingCountContractMigrationName,
   onePluginMigrationName,
+  retainedChangeBytesMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -3988,6 +3990,29 @@ it("tells apps of the main computer in the shell's feed, and has each read its s
   await expect(row("anything-else", 3)).rejects.toThrow(/check constraint/u);
   // A lease that ran out before the upgrade is no pause: the Host asks as it starts.
   expect(mainComputerStatus(await readMainComputer(database))?.state).toBe("ok");
+});
+
+it("counts the bytes of the change feed a Home already keeps (0264)", async () => {
+  await startBefore(retainedChangeBytesMigrationName);
+  await seedPersonalFixture(database, "/tmp/opensteer-retained-change-bytes");
+  await sql`insert into client_changes(deployment_id,sequence,ordinal,scope_key,entity_kind,entity_id,operation,payload,created_at)
+    select deployment_id,sequence + n,0,'thread:kept','item','item-' || n,'upsert',
+      jsonb_build_object('text', repeat('é', n * 100000)),now()
+    from client_sync_state cross join generate_series(1, 2) n`.execute(database);
+  await sql`update client_sync_state set sequence = sequence + 2,
+    retained_change_count = (select count(*) from client_changes)`.execute(database);
+  const { epoch } = await database
+    .selectFrom("clientSyncState")
+    .select("epoch")
+    .executeTakeFirstOrThrow();
+
+  await migrateToLatest(database);
+
+  expect((await expectExactRetainedTotals(database)).retainedChangeBytes).toBeGreaterThan(600_000);
+  // Nothing an app holds changed: it resumes from where it was.
+  expect(
+    await database.selectFrom("clientSyncState").select("epoch").executeTakeFirstOrThrow(),
+  ).toEqual({ epoch });
 });
 
 it("lets a task that an unproven start had locked take its next message (0235)", async () => {

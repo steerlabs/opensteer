@@ -872,7 +872,10 @@ export function installEditingObserver(
     if (!remote) return;
     syncSelection();
     if (!hasEditableFocus || !kind || !element || !editable) {
-      const message = JSON.stringify({ fieldId: null, field: null, caret: null });
+      // A button or link can receive a key without being an editing field.
+      const focused =
+        document.hasFocus() && element?.localName !== "iframe" && element?.localName !== "frame";
+      const message = JSON.stringify({ fieldId: null, field: null, caret: null, focused });
       if (last !== message) {
         last = message;
         emit(message);

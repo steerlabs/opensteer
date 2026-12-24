@@ -377,6 +377,8 @@ async function startHome(input: {
     agentsStoppedSince: input.agentsStoppedSince,
     log,
     catalog: {
+      load: async () => ({ deployments: [], revision: 0 }) as never,
+      remove: async () => ({}) as never,
       upsertAndSelect: async (value) => ({
         deployments: [
           DeploymentConnectionSchema.parse({

@@ -24,6 +24,7 @@ import {
   type AgentGrant,
   type ThreadId,
 } from "@opensteer/core";
+import { RunnerRegistry } from "@opensteer/orchestration";
 import { AgentConnectionStore, CommandRequestStore, admitCommand } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
@@ -102,12 +103,7 @@ it("keeps unsupported commands out of discovery and refuses them before parsing"
           },
         });
       }
-      for (const type of [
-        "device.exit.enable",
-        "device.exit.disable",
-        "browser.exit.set",
-        "browser.pool.restart",
-      ]) {
+      for (const type of ["device.exit.enable", "device.exit.disable", "browser.exit.set"]) {
         const lookup = await call(client, "opensteer_commands", { type });
         expect(lookup.structuredContent).toMatchObject({
           error: { code: "access_denied", message: "This Home doesn't offer that command." },
@@ -429,7 +425,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(await search(full, "notifications")).toEqual([]);
     expect(await search(full, "time zone")).toEqual([]);
     expect(await search(full, "plugins")).toHaveLength(15);
-    for (const type of ["viewer.timeZone.update"]) {
+    for (const type of ["thread.visit"]) {
       const lookup = await call(full, "opensteer_commands", { type });
       expect(lookup.structuredContent).toMatchObject({
         error: { code: "access_denied", message: "Only the person can do this, in Opensteer." },
@@ -1224,6 +1220,28 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         .execute(),
     ).toEqual([]);
     const theirs = await task("The person's lineageTask task", "full-access");
+    const recheck = vi
+      .spyOn(RunnerRegistry.prototype, "recheckThreadStop")
+      .mockResolvedValue({ proven: false });
+    try {
+      for (const type of ["thread.stop.recheck", "thread.backgroundWork.stop"]) {
+        const stop = (threadId: ThreadId) =>
+          call(selected.client, "opensteer_command", {
+            command: { type, threadId },
+            onPending: "return",
+          });
+        expect((await stop(lineageTask)).structuredContent).toMatchObject({
+          status: "done",
+          result: type === "thread.stop.recheck" ? { type, proven: false } : { type },
+        });
+        const outside = await stop(theirs);
+        expect(outside.structuredContent).toMatchObject({ error: { code: "not_found" } });
+        expect(outside.content).toEqual((await stop(createId("thread"))).content);
+      }
+      expect(recheck).toHaveBeenCalledTimes(1);
+    } finally {
+      recheck.mockRestore();
+    }
     const elsewhere = await call(
       selected.client,
       "opensteer_command",

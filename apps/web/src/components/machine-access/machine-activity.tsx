@@ -1,3 +1,4 @@
+import { usePageVisible } from "../../ui-utils.js";
 import type { HostClient } from "@opensteer/client/host";
 import type { MachineSummary } from "@opensteer/protocol";
 import { useEffect, useState } from "react";
@@ -29,10 +30,12 @@ export function MachineActivity({
   const [stopping, setStopping] = useState<readonly string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const live = sessions.length > 0;
+  const visible = usePageVisible();
+  const live = visible && sessions.length > 0;
   useEffect(() => setStopping([]), [machineRevision]);
   useEffect(() => {
     if (!live) return;
+    setNow(Date.now());
     const timer = globalThis.setInterval(() => setNow(Date.now()), tickMs);
     return () => globalThis.clearInterval(timer);
   }, [live]);

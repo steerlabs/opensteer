@@ -158,6 +158,7 @@
   padding: var(--space-8) var(--space-10);
   border-bottom: 1px solid var(--line);
   background: var(--ground);
+  --solid: var(--ground);
 }
 
 .browser-toolbar .browser-address {
@@ -1076,6 +1077,7 @@ a.place-row:focus-visible {
     border-top: 1px solid var(--rim-plate);
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     background: var(--ground);
+    --solid: var(--ground);
     box-shadow: var(--edge-plate);
     --ground: var(--surface-elevated);
   }

@@ -395,6 +395,9 @@ describe("where the website takes a signed-in person", () => {
     expect(setup.body).toContain("Setting up your Cloud Computer");
     expect(setup.body).toContain("Next time, portal.test opens it for you.");
     expect(setup.headers.refresh).toBe("5; url=/");
+    // A page still open from before, asking where the agents should run, goes there by itself.
+    const state = await setting.app.inject({ headers: setting.headers, url: "/state" });
+    expect(state.json()).toEqual({ ready: true });
     await setting.app.close();
   });
 

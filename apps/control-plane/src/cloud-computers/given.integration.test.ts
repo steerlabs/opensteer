@@ -1,0 +1,340 @@
+import { randomUUID } from "node:crypto";
+import {
+  accountCloudComputerBillingPortalPath,
+  accountCloudComputerCheckoutPath,
+  accountCloudComputersPath,
+  cloudComputerDeleteConfirmation,
+  accountCloudComputerPath,
+  cloudComputerOfferPath,
+} from "@opensteer/control-plane-protocol";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
+import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
+import { operateCloudComputers } from "./operator-entry.js";
+import { runCloudComputerOperator } from "./operator.js";
+import { CloudComputerStore } from "./store.js";
+import type { WorkspaceProvider } from "./workspace-provider.js";
+
+const day = 24 * 60 * 60_000;
+
+integration("a Cloud Computer an operator gives, with nothing for sale", () => {
+  const f = cloudComputerFixture({ sales: "closed", snapshotCapacity: 2 });
+  const { cloud, database, stripe } = f;
+  type Person = Awaited<ReturnType<typeof f.createAccount>>;
+  const operator = (...args: string[]) =>
+    runCloudComputerOperator(cloud, args) as Promise<{ id: never }>;
+  const listed = async (person: Person) =>
+    (await f.requestAs(person, "GET", accountCloudComputersPath)).json();
+  const pass = async () => {
+    const errors = vi.fn();
+    const onFinding = vi.fn();
+    expect(await cloud.reconcileBilling(errors, { notReadyAfterMs: 30 * day, onFinding })).toBe(
+      true,
+    );
+    expect(errors).not.toHaveBeenCalled();
+    // One place left of two would ring for a shop. Here it means nothing.
+    const found = onFinding.mock.calls.map(([finding]) => finding.event);
+    expect(found).not.toContain("account.pool.low");
+  };
+  beforeEach(() => {
+    for (const call of Object.values(stripe)) call.mockClear();
+  });
+  afterEach(() => {
+    // The whole point: Stripe hears of none of it.
+    for (const [name, call] of Object.entries(stripe)) expect(call, name).not.toHaveBeenCalled();
+  });
+
+  it("is one person's alone, costs nothing, and no billing pass ends it", async () => {
+    const [person, other] = [await f.createAccount(), await f.createAccount()];
+    const { id } = await operator("give", `${person.id}@example.test`);
+    expect(id).toMatch(/^cc_/u);
+    await pass();
+
+    const { computers, offer } = await listed(person);
+    expect(computers).toMatchObject([{ id, given: true, status: "preparing" }]);
+    expect(computers[0]).not.toHaveProperty("canResubscribe");
+    expect(computers[0]).not.toHaveProperty("renewsAt");
+    expect(computers[0].steps.map((step: { id: string }) => step.id)).toEqual([
+      "machine",
+      "opensteer",
+      "claim",
+    ]);
+    expect(offer).toBeNull();
+    const billing = await f.requestAs(person, "POST", accountCloudComputerBillingPortalPath);
+    expect(billing.statusCode).toBe(409);
+    expect(billing.body).toContain("There is nothing to pay.");
+
+    // Nobody else sees or gets anything, invited or not.
+    await operator("invite", other.id);
+    expect(await listed(other)).toMatchObject({ computers: [], offer: null });
+    expect((await f.http({ method: "GET", url: cloudComputerOfferPath })).json()).toEqual({
+      plan: null,
+    });
+    const checkout = await f.requestAs(other, "POST", accountCloudComputerCheckoutPath, {
+      requestId: randomUUID(),
+    });
+    expect(checkout.statusCode).toBe(503);
+
+    f.now = new Date(+f.now + 400 * day);
+    await pass();
+    expect(await cloud.operatorShow(id)).toMatchObject({
+      state: "active",
+      billingStatus: "active",
+    });
+  });
+
+  it("goes to nobody twice, to no stranger, and not beyond the room there is", async () => {
+    const [person, second, third] = [
+      await f.createAccount(),
+      await f.createAccount(),
+      await f.createAccount(),
+    ];
+    await operator("give", person.id);
+    await expect(operator("give", person.id)).rejects.toMatchObject({
+      code: "conflict",
+      message: "This person already has a Cloud Computer",
+    });
+    await expect(operator("give", "nobody@example.test")).rejects.toMatchObject({
+      code: "not_found",
+    });
+    // An Opensteer on the owner's own server never moves, so a computer beside it would be a second.
+    const { host } = await insertMacDeployment(database, third.id);
+    await database
+      .updateTable("deployments")
+      .set({ mainComputerKind: null, mainComputerName: null, mainComputerSeenAt: null })
+      .where("id", "=", host.deploymentId)
+      .execute();
+    await expect(operator("give", third.id)).rejects.toMatchObject({ code: "conflict" });
+    await database.deleteFrom("deployments").where("id", "=", host.deploymentId).execute();
+    await operator("give", second.id);
+    await expect(operator("give", third.id)).rejects.toMatchObject({ code: "unavailable" });
+    expect(await cloud.operatorList()).toHaveLength(2);
+  });
+
+  it("can be ready before its person has ever signed in, for the address named twice", async () => {
+    const email = `ada-${randomUUID()}@example.test`;
+    await expect(operator("give", email)).rejects.toMatchObject({ code: "not_found" });
+    // A slip in either would give it to a stranger.
+    await expect(operator("give", email, email.replace("ada", "adda"))).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    const people = () =>
+      database.selectFrom("users").select(["id", "displayName"]).where("email", "=", email);
+    await expect(people().execute()).resolves.toEqual([]);
+
+    const { id } = await operator("give", ` ${email.toUpperCase()}`, email);
+    const [person] = await people().execute();
+    expect(person!.displayName).toMatch(/^Ada/u);
+    expect(await cloud.listForAccount(person!.id)).toMatchObject([
+      { id, given: true, status: "preparing" },
+    ]);
+    // The same word again, or by the id, finds the same person.
+    for (const words of [[email, email], [email], [person!.id]])
+      await expect(operator("give", ...words)).rejects.toMatchObject({
+        message: "This person already has a Cloud Computer",
+      });
+    await expect(people().execute()).resolves.toHaveLength(1);
+  });
+
+  it("makes nobody an Account while there is no room for their computer", async () => {
+    await operator("give", (await f.createAccount()).id);
+    await operator("give", (await f.createAccount()).id);
+    const email = `late-${randomUUID()}@example.test`;
+    await expect(operator("give", email, email)).rejects.toMatchObject({ code: "unavailable" });
+    await expect(
+      database.selectFrom("users").select("id").where("email", "=", email).execute(),
+    ).resolves.toEqual([]);
+  });
+
+  it("ends by the operator's word, waits 30 days, comes back when given again, or is deleted", async () => {
+    const person = await f.createAccount();
+    const { id } = await operator("give", person.id);
+    expect(await operator("take-back", id)).toEqual({ id, given: false });
+    // The same word again moves no date.
+    const until = new Date(+f.now + 30 * day).toISOString();
+    f.now = new Date(+f.now + 29 * day);
+    expect(await operator("take-back", id)).toEqual({ id, given: false });
+    await pass();
+    expect((await listed(person)).computers).toMatchObject([
+      {
+        id,
+        given: true,
+        status: "suspended",
+        reason: "Opensteer ended this Cloud Computer.",
+        lapseDeletesAt: until,
+      },
+    ]);
+
+    expect(await operator("give", person.id)).toEqual({ id, given: true });
+    const [back] = (await listed(person)).computers;
+    expect(back).toMatchObject({ id, given: true, status: "preparing" });
+    expect(back).not.toHaveProperty("lapseDeletesAt");
+
+    await operator("take-back", id);
+    f.now = new Date(+f.now + 30 * day);
+    await pass();
+    expect(await cloud.operatorShow(id)).toMatchObject({
+      state: "deleted",
+      deletionRequestedAt: f.now,
+    });
+    await expect(operator("give", person.id)).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("is deleted when its owner asks", async () => {
+    const person = await f.createAccount();
+    const { id } = await operator("give", person.id);
+    const deleted = await f.requestAs(person, "DELETE", accountCloudComputerPath(id), {
+      confirmation: cloudComputerDeleteConfirmation(id),
+    });
+    expect(deleted.statusCode, deleted.body).toBe(200);
+    await pass();
+    expect(await cloud.operatorShow(id)).toMatchObject({ state: "deleted" });
+    expect(
+      await database
+        .selectFrom("cloudComputers")
+        .select("billingSettledAt")
+        .where("id", "=", id)
+        .executeTakeFirst(),
+    ).toEqual({ billingSettledAt: f.now });
+  });
+});
+
+integration("given and paid Cloud Computers beside each other", () => {
+  const f = cloudComputerFixture({ snapshotCapacity: 8 });
+  const { cloud, stripe } = f;
+  const operator = (...args: string[]) =>
+    runCloudComputerOperator(cloud, args) as Promise<{ id: never }>;
+
+  it("does not take a paid one back, nor give one to somebody who pays or is about to", async () => {
+    const { id, account } = await f.buy();
+    await expect(operator("take-back", id)).rejects.toMatchObject({ code: "conflict" });
+    await expect(operator("give", account.id)).rejects.toMatchObject({ code: "conflict" });
+    expect(await cloud.operatorShow(id)).toMatchObject({ state: "active" });
+    expect((await cloud.listForAccount(account.id))[0]).not.toHaveProperty("given");
+
+    const buyer = await f.createAccount();
+    const order = f.purchase(buyer.id);
+    const sent = await f.requestAs(buyer, "POST", accountCloudComputerCheckoutPath, {
+      requestId: order.requestId,
+    });
+    expect(sent.statusCode, sent.body).toBe(200);
+    await expect(operator("give", buyer.id)).rejects.toMatchObject({ code: "conflict" });
+    expect((await f.webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+    expect(await cloud.listForAccount(buyer.id)).toMatchObject([{ status: "preparing" }]);
+    expect(stripe.refundCheckout).not.toHaveBeenCalled();
+  });
+
+  it("serves without Stripe's settings only while nobody has paid or is about to", async () => {
+    const without = new CloudComputerStore(f.database, {
+      ...f.cloudOptions,
+      config: { ...f.config, sales: "closed", payments: false },
+    });
+    await operator("give", (await f.createAccount()).id);
+    await expect(without.requirePayments()).resolves.toBeUndefined();
+
+    const buyer = await f.createAccount();
+    const order = f.purchase(buyer.id);
+    await cloud.checkout(buyer.id, order.requestId);
+    const refused = { code: "unavailable", message: expect.stringContaining("STRIPE settings") };
+    await expect(without.requirePayments()).rejects.toMatchObject(refused);
+    expect((await f.webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+    await expect(without.requirePayments()).rejects.toMatchObject(refused);
+    await expect(cloud.requirePayments()).resolves.toBeUndefined();
+    // Deleted and settled with Stripe, it needs nobody any more.
+    const [computer] = await cloud.listForAccount(buyer.id);
+    await cloud.mutate(computer!.id, "delete");
+    await cloud.reconcileBilling(vi.fn());
+    await expect(without.requirePayments()).resolves.toBeUndefined();
+  });
+
+  it("asks Stripe about the paid one only", async () => {
+    const { order } = await f.buy();
+    const person = await f.createAccount();
+    await operator("give", person.id);
+    stripe.subscription.mockClear();
+    const errors = vi.fn();
+    await cloud.reconcileBilling(errors);
+    expect(errors).not.toHaveBeenCalled();
+    expect(new Set(stripe.subscription.mock.calls.map(([asked]) => asked))).toEqual(
+      new Set([order.subscription]),
+    );
+  });
+});
+
+integration("the operator's command as it is shipped", () => {
+  const capacity = vi.fn(async (limit: number) => limit <= 8);
+  const provider: WorkspaceProvider = {
+    checkPersonalLinuxCapacity: capacity,
+    setupPersonalLinux: async () => true,
+    change: async () => {},
+    views: async () => new Map(),
+    wake: async () => {},
+    verifyPermit: async () => true,
+  };
+  const f = cloudComputerFixture({
+    sales: "closed",
+    snapshotCapacity: 2,
+    personalLinux: true,
+    workspaces: provider,
+  });
+  const files = {
+    PROVISIONER_EMAIL: "home@example.iam.gserviceaccount.com",
+    DOMAIN: "home.example.test",
+    REGION: "us-central1-a",
+    SERVER_TYPE: "e2-standard-4",
+    RELEASE_JSON: JSON.stringify(f.config.release),
+    PLAN_NAME: "Cloud Computer",
+    CURRENCY: "usd",
+    PRICE_MINOR: "2900",
+    PERSONAL_LINUX: "true",
+    SNAPSHOT_CAPACITY: "2",
+    SALES: "closed",
+  };
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: "test",
+    OPENSTEER_CONTROL_PLANE_PUBLIC_URL: f.publicOrigin.origin,
+    OPENSTEER_PORTAL_ORIGIN: f.portalOrigin.origin,
+    OPENSTEER_PERSONAL_ACCOUNT_LINK_OPERATION_KEY: Buffer.alloc(32, 3).toString("base64url"),
+    OPENSTEER_GOOGLE_CLIENT_ID: "test-client",
+    OPENSTEER_GOOGLE_CLIENT_SECRET: "test-secret",
+    OPENSTEER_CONNECT_DOMAIN: "connect.example.test",
+    OPENSTEER_CONNECT_CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+    OPENSTEER_CONNECT_CLOUDFLARE_API_TOKEN: "test-token-for-cloudflare",
+    OPENSTEER_CONNECT_CLOUDFLARE_ZONE_ID: "b".repeat(32),
+    OPENSTEER_CONNECT_CLOUDFLARE_WORKERS_ROUTE_BYPASS: "on",
+    OPENSTEER_CONNECT_CREDENTIAL_DERIVATION_SECRET: "d".repeat(32),
+    OPENSTEER_CONTROL_PLANE_DATABASE_URL: process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL,
+    OPENSTEER_CONTROL_PLANE_AUTH_SECRET: "a".repeat(64),
+    OPENSTEER_ADOPTION_OPERATION_KEY: Buffer.alloc(32, 5).toString("base64url"),
+    ...Object.fromEntries(
+      Object.entries(files).map(([key, value]) => ["OPENSTEER_CLOUD_COMPUTER_" + key, value]),
+    ),
+  };
+
+  it("gives a computer with a personal Linux through the provider beside the Account", async () => {
+    const person = await f.createAccount();
+    // Without the provider nobody would build its Linux.
+    await expect(operateCloudComputers(["give", person.id], env)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    const open = vi.fn(async () => provider);
+    const load = vi.fn(async () => ({ apiVersion: 1, open }));
+    const beside = { ...env, OPENSTEER_ACCOUNT_WORKSPACE_API: "1" };
+    const given = await operateCloudComputers(["give", person.id], beside, load);
+    expect(given).toEqual({ id: expect.stringMatching(/^cc_/u), given: true });
+    expect(capacity).toHaveBeenCalledWith(2);
+    expect(await f.cloud.listForAccount(person.id)).toMatchObject([
+      { given: true, personalLinux: true, status: "preparing" },
+    ]);
+    // A provider without room is asked, and heard.
+    capacity.mockResolvedValueOnce(false);
+    const other = await f.createAccount();
+    await expect(operateCloudComputers(["give", other.id], beside, load)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    // No other command loads it.
+    load.mockClear();
+    expect(await operateCloudComputers(["list"], beside, load)).toHaveLength(1);
+    expect(load).not.toHaveBeenCalled();
+  });
+});

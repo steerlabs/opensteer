@@ -801,6 +801,19 @@ stranded_services() {
     awk -v host="container:$1" '$2 ~ /^container:/ && $2 != host { print $1 }' | sort -u
 }
 
+# await_pod: the whole pod healthy within 240 s; fails as soon as a container of it stops. Compose's own
+# --wait goes on waiting for the services beside a Host that died meanwhile.
+await_pod() {
+  local end=$((SECONDS + 240)) snapshot
+  while ((SECONDS < end)); do
+    snapshot=$(pod_snapshot) || return
+    pod_healthy "$snapshot" && return 0
+    [[ $snapshot != *" exited "* && $snapshot != *" dead "* ]] || return 1
+    sleep 1
+  done
+  return 1
+}
+
 # start_pod: PostgreSQL and the Host, the Host's firewall, then every other service. When the Host
 # was created anew (its configuration, limits or image changed, or none ran), each service that
 # joins its network namespace and still joins the old one is created anew in the same start, after
@@ -815,8 +828,8 @@ start_pod() {
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     host=$(host_container) && stranded=$(stranded_services "$host") &&
     { [[ -z $stranded ]] || { mapfile -t joined <<< "$stranded" &&
-      compose up -d --wait --wait-timeout 240 --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
-    compose up -d --wait --wait-timeout 240 --no-recreate --pull never &&
+      compose up -d --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
+    compose up -d --no-recreate --pull never && await_pod &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     check_firewall "$pid" && printf '%s\n' "$pid" > "$home_dir/host.pid"; then
     return 0
@@ -824,6 +837,26 @@ start_pod() {
   compose logs --no-color --tail 20 >&2 || true
   compose down
   return 1
+}
+
+# mend_pod SNAPSHOT HOST_WELL: starts again what died and what stands on it, and leaves the rest running.
+# PostgreSQL outlives its Host. What stopped is started again, not made anew, so its log stays. The
+# services that join the Host's network namespace go with a Host that stopped (its namespace is
+# gone) and are made anew after it. When the mending fails, the whole Home starts from nothing.
+mend_pod() {
+  local service state health database=true host=$2 wanted broken=()
+  wanted=" $(running_services | tr '\n' ' ')"
+  while read -r service state health _; do
+    [[ $state != running || $health != healthy || "$wanted postgres " != *" $service "* ]] || continue
+    case $service in postgres) database=false ;; host) host=false ;; ?*) broken+=("$service") ;; esac
+  done <<< "$1"
+  $database || host=false
+  if ! $host; then mapfile -t broken < <(running_services | grep -vx host); fi
+  if ! { { ((${#broken[@]} == 0)) || compose rm --stop --force "${broken[@]}"; } &&
+    { $host || compose stop host; } && { $database || compose stop postgres; }; }; then
+    compose down
+  fi
+  start_pod
 }
 
 local_discovery() {

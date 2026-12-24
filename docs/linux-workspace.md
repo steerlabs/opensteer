@@ -250,6 +250,11 @@ hold a sleep inhibitor while it works. A request to its port cannot wake
 the computer. Check your choices with `pcc sleep status` and use
 `pcc sleep keep <unit>` to withdraw permission.
 
+A service that sleeps with the computer goes on where it was. Its own timers
+stand still meanwhile, so a ten minute wait inside the program ends later by
+the time slept. Calendar timers of systemd that came due run right after the
+wake, and Opensteer's automations wake the computer on time.
+
 After an idle stop, messages in existing Linux tasks, queued automation
 programs and active watches can wake the connected device. Resuming a
 watch on Linux can start billable compute. Pause the watch to let Linux
@@ -264,9 +269,12 @@ gives it at least two hours between scheduled light passes.
 For a new task, pick your Cloud Computer. On mobile, open the picker in
 **+**. Choosing a computer or opening a draft leaves it asleep.
 
-- Send the task as usual. It waits in the queue, and Opensteer wakes the
-  computer for it. This can incur charges. The task starts once the computer
-  connects, so you can close the app.
+- Write the task as usual. The first letter wakes the computer, so that it is
+  up by the time you send, and so does the first letter of a reply in an
+  existing task. This can incur charges. A task you send sooner waits in the
+  queue and starts once the computer connects, so you can close the app.
+- Opening a file that is on the computer wakes it as well. Reading a task
+  that mentions the file does not.
 - To start the computer without a task, choose **Wake computer**. For an
   optional Linux workspace, choose **Wake Linux**. If the computer is shown
   as offline rather than asleep, wake it before you send.

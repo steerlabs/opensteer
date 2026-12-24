@@ -1,0 +1,45 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+import type { HostClient } from "../host/client.js";
+import { useFollowingWork } from "./use-following-work.js";
+
+it("keeps work counts while refreshing the devices after a computer sleeps", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const work = { tasks: 3, automations: 2, staying: { tasks: 1, automations: 0, folders: [] } };
+  const devices = [{ deviceId: "desk", state: "ready" }];
+  let status = "online";
+  const refresh = Promise.withResolvers<unknown>();
+  const preview = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, data: { ...work, devices } })
+    .mockReturnValue(refresh.promise);
+  const host = {
+    getSnapshot: () => ({
+      workFollowsMainComputerAvailable: true,
+      machines: [{ id: "desk", status }],
+    }),
+    rpc: { "mainComputer.change.preview": preview },
+  } as unknown as HostClient;
+  let shown: ReturnType<typeof useFollowingWork> = null;
+  function Panel() {
+    shown = useFollowingWork(host);
+    return null;
+  }
+  try {
+    await act(async () => root.render(createElement(Panel)));
+    expect(shown).toEqual({ ...work, devices });
+    status = "offline";
+    await act(async () => root.render(createElement(Panel)));
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(shown).toEqual({ ...work, devices: undefined });
+    const asleep = [{ deviceId: "desk", state: "asleep" }];
+    await act(async () => refresh.resolve({ ok: true, data: { ...work, devices: asleep } }));
+    expect(shown).toEqual({ ...work, devices: asleep });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

@@ -1,3 +1,4 @@
+import { useSecondClock } from "../second-clock.js";
 import {
   useCallback,
   useContext,
@@ -356,13 +357,7 @@ function VoiceRecovery({ hostClient }: { hostClient: HostClient }) {
 /** The call's length, owning its own tick so only these digits redraw each second. */
 export function VoiceClock() {
   const since = useVoiceValue(selectSince);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (since === null) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [since]);
+  const now = useSecondClock(since !== null);
   if (since === null) return null;
   return <span className="voice-clock">{callClock(now - since)}</span>;
 }

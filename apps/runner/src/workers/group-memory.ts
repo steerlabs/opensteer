@@ -1,16 +1,30 @@
 // memory.peak also charges clean executable pages and the NFS page cache.
 // Sample the non-reclaimable part instead. Keep both for comparison in logs.
-export function memoryStat(text: string) {
-  const values = new Map(
-    text
-      .trim()
-      .split("\n")
-      .map((line) => {
-        const [key, value] = line.split(" ");
-        return [key, Number(value)] as const;
-      }),
-  );
-  const get = (key: string) => values.get(key) || 0;
+export const memoryStatKeys = [
+  "anon",
+  "shmem",
+  "kernel",
+  "slab_reclaimable",
+  "slab_unreclaimable",
+  "kernel_stack",
+  "pagetables",
+  "file",
+  "inactive_file",
+] as const;
+
+export function memoryStat(input: string | Readonly<Record<string, number>>) {
+  let get: (key: string) => number;
+  if (typeof input === "string") {
+    const values = new Map<string, number>();
+    for (const line of input.trim().split("\n")) {
+      const separator = line.indexOf(" ");
+      if (separator <= 0) continue;
+      values.set(line.slice(0, separator), Number(line.slice(separator + 1)));
+    }
+    get = (key) => values.get(key) || 0;
+  } else {
+    get = (key) => Number(input[key]) || 0;
+  }
   const anon = get("anon");
   const kernel = get("kernel");
   const slab = get("slab_unreclaimable");
@@ -33,13 +47,13 @@ export class GroupMemory {
   exit?: ReturnType<typeof memoryStat>;
   availableBefore?: number;
   availableAfter?: number;
-  sample(text: string, available?: number) {
+  sample(input: string | Readonly<Record<string, number>>, available?: number) {
     if (available && Number.isSafeInteger(available)) {
       this.availableBefore ??= available;
       this.availableAfter = available;
     }
-    if (!text) return;
-    const stat = memoryStat(text);
+    if (typeof input === "string" && !input) return;
+    const stat = memoryStat(input);
     this.exit = stat;
     if (stat.anon > 0 && stat.workingBytes > (this.peak?.workingBytes ?? 0)) this.peak = stat;
   }

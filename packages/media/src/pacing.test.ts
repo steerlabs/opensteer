@@ -37,6 +37,28 @@ function measuredLink(
 }
 
 describe("ViewerStreamPacer", () => {
+  it("schedules aged credit, successive stall cuts and closure only for a broken chain", () => {
+    const link = new MediaLinkEstimator();
+    const pacer = new ViewerStreamPacer(1, link, limits);
+    pacer.admit(frame(1, 1, true), 0, false);
+    expect(pacer.nextSweepAt(0)).toBe(Infinity);
+    pacer.onEpochChanged(2);
+    expect(pacer.nextSweepAt(0)).toBe(651);
+    pacer.sweep(651, false);
+    expect(pacer.nextSweepAt(651)).toBe(1200);
+    let now = 651;
+    for (let i = 0; i < 20 && !pacer.isStuck(now); i++) {
+      const at = pacer.nextSweepAt(now);
+      expect(at).toBeGreaterThan(now);
+      now = at;
+      pacer.sweep(now, false);
+    }
+    expect(now).toBe(651 + limits.stuckMs);
+    expect(pacer.isStuck(now)).toBe(true);
+    pacer.resetInFlight();
+    expect(pacer.nextSweepAt(now)).toBe(Infinity);
+  });
+
   it("admits nothing before the first keyframe", () => {
     const pacer = new ViewerStreamPacer(1, new MediaLinkEstimator(), limits);
     expect(pacer.readyForKey).toBe(true);

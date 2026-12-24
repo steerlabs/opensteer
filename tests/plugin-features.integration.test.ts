@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi, type TestContext } from "vitest";
 import Fastify from "fastify";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
@@ -197,6 +197,24 @@ async function install(name: string, revision = 1, withWebhook = true) {
     account: account.account.id,
     target,
   };
+}
+type Installed = Awaited<ReturnType<typeof install>>;
+/**
+ * A test of one installed plugin. Installing builds the plugin, most of the time on a slow
+ * machine: it is the test's setup, which has a limit of its own.
+ */
+function testInstalled(
+  title: string,
+  plugin: Parameters<typeof install>,
+  run: (fixture: Installed, testContext: TestContext) => Promise<void>,
+) {
+  describe("with its plugin installed", () => {
+    let fixture: Installed;
+    beforeEach(async () => {
+      fixture = await install(...plugin);
+    });
+    test(title, (testContext) => run(fixture, testContext));
+  });
 }
 async function due(plugin: string, name: string) {
   await sql`UPDATE plugin_engine.plugin_engine_schedules SET next_at = (now() AT TIME ZONE 'UTC') WHERE app = ${plugin} AND name = ${name}`.execute(
@@ -642,10 +660,15 @@ test.each(["catalog", "url", "files"] as const)(
       expect(await service.versions({ plugin }, owner)).toHaveLength(2);
     }
   },
+  60_000, // 16 s on GitHub's machines when all is well
 );
 
-test("owner reads and commands match real catalog, accounts, schedule approvals, versions and workflow runs", async () => {
-  const fixture = await install("Owner fixture");
+testInstalled(
+  "owner reads the installed plugin, its accounts and its schedule history",
+  ["Owner fixture"],
+  ownerReads,
+);
+async function ownerReads(fixture: Installed) {
   const detail = await api.detail(personal.userId, fixture.plugin);
   expect(
     (await service.list({}, owner)).find((plugin) => plugin.id === fixture.plugin)?.page,
@@ -845,6 +868,14 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     },
     context,
   );
+}
+
+testInstalled(
+  "starting and stopping workflows notifies every owner subscriber",
+  ["Owner fixture", 1, false],
+  workflowNotices,
+);
+async function workflowNotices(fixture: Installed) {
   const notices: string[][] = [[], []];
   const subscribers = notices.map((seen) => () => {
     seen.push("changed");
@@ -906,6 +937,14 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
   } finally {
     for (const subscriber of subscribers) states.off("ownerChanged", subscriber);
   }
+}
+
+testInstalled(
+  "version activation and access changes reload the plugin page",
+  ["Owner fixture"],
+  versionsAndAccess,
+);
+async function versionsAndAccess(fixture: Installed) {
   const invalidSkills = await service.install(
     {
       kind: "files",
@@ -968,6 +1007,14 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     { pluginIds: [fixture.plugin], viewPluginIds: [fixture.plugin] },
   ]);
   expect((await api.detail(personal.userId, fixture.plugin)).plugin.version).toBe(1);
+}
+
+testInstalled(
+  "the owner manages linked accounts, catalog icons and removal",
+  ["Owner fixture"],
+  accountsIconsAndRemoval,
+);
+async function accountsIconsAndRemoval(fixture: Installed) {
   await api.command(
     {
       type: "plugins.account.unlink",
@@ -1057,7 +1104,7 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     { type: "plugins.account.remove", accountId: fixture.account, idempotencyKey: randomUUID() },
     context,
   );
-});
+}
 
 test("a page uses its isolated gateway authority, calls tools as owner and never reaches a Host route", async (testContext) => {
   const fixture = await install("Page fixture");
@@ -1195,8 +1242,12 @@ test("a page uses its isolated gateway authority, calls tools as owner and never
   );
 });
 
-test("webhook setup preserves signatures and bytes, hides unknown targets, and wakes an idle engine", async (testContext) => {
-  const fixture = await install("Webhook fixture");
+testInstalled(
+  "webhook setup preserves signatures and bytes, hides unknown targets, and wakes an idle engine",
+  ["Webhook fixture"],
+  webhookSetup,
+);
+async function webhookSetup(fixture: Installed, testContext: TestContext) {
   const detail = await vi.waitFor(
     async () => {
       const value = await api.detail(personal.userId, fixture.plugin);
@@ -1371,10 +1422,14 @@ test("webhook setup preserves signatures and bytes, hides unknown targets, and w
     "cannot be received",
   );
   publicOrigin = "https://fixture.invalid";
-});
+}
 
-test("active plugin skills are pinned by digest without waking the engine and fetched by the Runner", async (testContext) => {
-  const fixture = await install("Skills fixture", 1, false);
+testInstalled(
+  "active plugin skills are pinned by digest without waking the engine and fetched by the Runner",
+  ["Skills fixture", 1, false],
+  pinnedSkills,
+);
+async function pinnedSkills(fixture: Installed, testContext: TestContext) {
   await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), { timeout: 10_000 });
   const generation = service.state().generation;
   const versions = (
@@ -1490,10 +1545,14 @@ test("active plugin skills are pinned by digest without waking the engine and fe
       (entry) => entry.pluginId === fixture.plugin,
     ),
   ).toBe(false);
-});
+}
 
-test("a saved schedule wakes a stopped engine and an Off plugin cannot do background work", async () => {
-  const fixture = await install("Wake fixture", 1, false);
+testInstalled(
+  "a saved schedule wakes a stopped engine and an Off plugin cannot do background work",
+  ["Wake fixture", 1, false],
+  savedSchedule,
+);
+async function savedSchedule(fixture: Installed) {
   await api.command(
     {
       type: "plugins.schedule.configure",
@@ -1602,7 +1661,7 @@ test("a saved schedule wakes a stopped engine and an Off plugin cannot do backgr
     },
     context,
   );
-});
+}
 
 test("workflow history pages once on creation order, shows long-lived runs first, and needs no current declarations", async () => {
   const fixture = await install("Workflow history", 1, false);

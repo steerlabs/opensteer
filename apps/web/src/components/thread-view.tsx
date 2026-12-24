@@ -19,7 +19,7 @@ import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
-import { useThreadVisits } from "@opensteer/client/react";
+import { useThreadVisits, useWakeWhileWriting } from "@opensteer/client/react";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
 import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
 import {
@@ -38,8 +38,8 @@ import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { placeContentLabel, taskComputerRemovedSentence, type Request } from "@opensteer/core";
 import {
+  compactConversation,
   conversationMeter,
-  mutationIdempotencyKey,
   type AssignmentEntry,
   type ConversationActivitySelection,
   type EarlierPageState,
@@ -111,7 +111,6 @@ import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
 import { composerDraftKeyFor, composerDrafts, useDraftPick } from "./composer-drafts.js";
 import { ConversationMeter } from "./conversation-meter.js";
-import { sendMessageCommand } from "../host/message-outbox.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
@@ -419,6 +418,7 @@ const ThreadView = memo(function ThreadView({
     reportFailure,
     startingEnvironmentIds,
   } = shell;
+  const wakeWhileWriting = useWakeWhileWriting(hostClient, taskComputer);
   const pickerActions = useModelPickerActions(hostClient, reportFailure);
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
@@ -646,18 +646,12 @@ const ThreadView = memo(function ThreadView({
     moving: execution.selection.harnessInstanceId !== thread.harnessInstanceId,
     placement: placementForSelection(executionPlacements, execution.selection),
   });
-  /** Asks the engine to summarize the conversation, once it is done with any reply. */
-  const compact = () =>
-    outbox
-      ?.enqueue(
-        sendMessageCommand(thread.id, {
-          attachments: [],
-          body: "/compact",
-          delivery: "queue",
-          idempotencyKey: mutationIdempotencyKey("message"),
-        }),
-      )
-      .catch(reportFailure("summarize this conversation"));
+  const compact = () => {
+    if (outbox)
+      void compactConversation(outbox, thread.id).catch(
+        reportFailure("summarize this conversation"),
+      );
+  };
 
   /** Changes the task's own AI at once, where no message carries it: Voice, and a spent account. */
   const applyExecution = async (selection: ExecutionSelection): Promise<void> => {
@@ -2011,6 +2005,7 @@ const ThreadView = memo(function ThreadView({
                     }
                     readOnly={thread.status === "archived"}
                     onStop={stoppable ? stop : undefined}
+                    onWrite={wakeWhileWriting}
                     placeholder={composerPlaceholder}
                     question={dockQuestion}
                     recipient={approvalOpen ? null : recipient}
@@ -2032,9 +2027,7 @@ const ThreadView = memo(function ThreadView({
                     threadId={thread.id}
                     footerExtras={
                       <>
-                        {meter ? (
-                          <ConversationMeter meter={meter} onCompact={() => void compact()} />
-                        ) : null}
+                        {meter ? <ConversationMeter meter={meter} onCompact={compact} /> : null}
                         <ExecutionControls
                           access={{
                             engine: placementForSelection(executionPlacements, execution.selection),

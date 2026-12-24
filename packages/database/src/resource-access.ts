@@ -2771,6 +2771,7 @@ function startsWork(command: Command, reach: CommandReach): boolean {
     case "thread.inputQueue.resume":
     case "trigger.create":
     case "trigger.update":
+    case "trigger.reschedule":
     case "trigger.run":
     // A secret set, removed or proposed restarts an active watch of the automation.
     case "trigger.secrets.set":

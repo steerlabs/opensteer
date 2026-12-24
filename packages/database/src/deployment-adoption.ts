@@ -310,6 +310,14 @@ export async function completeDeploymentAdoption(
         await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
           transaction,
         );
+        // Its address stays the same, but this computer signs it: to the Account that is another
+        // route, which it takes only under a number later than the source's last.
+        await transaction
+          .updateTable("personalRemoteAccess")
+          .set({ generation: sql`generation + 1`, updatedAt: now })
+          .where("singletonKey", "=", "personal")
+          .where("mode", "=", "connect")
+          .execute();
         await transaction
           .updateTable("personalRemoteAccountLink")
           .set({
@@ -342,6 +350,7 @@ const clearedMainComputer = {
   // Left by earlier releases, which kept backups: they were of the source's database.
   pendingBackups: sql<Record<string, unknown>>`'{}'::jsonb`,
   change: null,
+  stayed: null,
   pendingCompletionTransferId: null,
   pendingCompletionToken: null,
   waitingCloudComputerId: null,
@@ -545,6 +554,7 @@ export async function holdAfterRestore(
       restoreId: sql<string>`gen_random_uuid()`,
       pausedAt: now,
       leaseUntil: null,
+      stayed: null,
       updatedAt: now,
     };
     if (main) await tx.updateTable("mainComputer").set(hold).execute();

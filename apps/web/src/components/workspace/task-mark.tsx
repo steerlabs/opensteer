@@ -98,7 +98,8 @@ export function TaskState({
 
 /**
  * Work in progress: one slow arc that traces the mark at work, in the colour
- * its tile wears, and ember on Chat, a neutral tile or on its own. `settling`
+ * its tile wears, and ember on Chat, a neutral tile or on its own. Around a
+ * task's tile it goes just before the tile, which it lies under. `settling`
  * closes it and lets it fade once the work stops.
  */
 export function WorkingRing({

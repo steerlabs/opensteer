@@ -63,7 +63,6 @@ export interface LinuxExecutionCgroupsOptions {
   readonly root: string;
   readonly leafRoot?: string | undefined;
   readonly memoryMaxBytes?: number | undefined;
-  readonly oomGroupOnDedicatedLeaf?: boolean | undefined;
   readonly shell?: string | undefined;
   readonly fs?: ExecutionCgroupFs | undefined;
   readonly killPid?: ((pid: number, signal: NodeJS.Signals) => void) | undefined;
@@ -189,13 +188,37 @@ export function runsMemoryLimitBytes(totalBytes: number): number | undefined {
 }
 
 /**
+ * What `runs/memory.max` is on a computer of `totalBytes` whose Runner may use `memoryBytes`.
+ *
+ * With no swap, Runs that reach a cgroup's limit rarely end: the kernel evicts the programs' own
+ * pages, reads them back from the disk, counts that as progress and lets every Run stand still.
+ * `lru_gen/min_ttl_ms` makes it end a process instead, but the kernel looks at it only while the
+ * whole computer runs short. Where it is on, `runs/` therefore has no limit of its own; the Runner
+ * and the system are safe because every Run starts at `oom_score_adj` 1000.
+ */
+export function runsMemoryMax(
+  memoryBytes: number,
+  totalBytes: number,
+  fs = nodeExecutionCgroupFs,
+): number | "max" | undefined {
+  const limit = runsMemoryLimitBytes(memoryBytes);
+  if (limit === undefined || memoryBytes < totalBytes) return limit;
+  try {
+    const read = (name: string) => Number(fs.readFile(`/sys/kernel/mm/lru_gen/${name}`).trim());
+    return read("enabled") & 1 && read("min_ttl_ms") > 0 ? "max" : limit;
+  } catch {
+    return limit;
+  }
+}
+
+/**
  * Creates a dedicated `runs/` memory domain under the delegated service cgroup,
  * distributes `+memory` to its per-run leaves, and sets `runs/memory.max` while
  * keeping `runner/` outside it and uncapped.
  */
 export function enableRunsMemoryDomain(
   root: string,
-  memoryMaxBytes: number,
+  memoryMax: number | "max",
   fs = nodeExecutionCgroupFs,
 ): string | null {
   try {
@@ -211,7 +234,7 @@ export function enableRunsMemoryDomain(
     }
     const memoryMaxPath = path.posix.join(runsDir, "memory.max");
     if (!fs.exists(memoryMaxPath)) return null;
-    fs.writeFile(memoryMaxPath, `${memoryMaxBytes}\n`);
+    fs.writeFile(memoryMaxPath, `${memoryMax}\n`);
     return runsDir;
   } catch {
     return null;
@@ -303,7 +326,6 @@ export class LinuxExecutionCgroups {
   readonly #root: string;
   readonly #leafRoot: string;
   readonly #memoryMaxBytes: number | undefined;
-  readonly #oomGroupOnDedicatedLeaf: boolean;
   readonly #shell: string;
   readonly #fs: ExecutionCgroupFs;
   readonly #killPid: (pid: number, signal: NodeJS.Signals) => void;
@@ -315,7 +337,6 @@ export class LinuxExecutionCgroups {
     this.#root = options.root;
     this.#leafRoot = options.leafRoot ?? options.root;
     this.#memoryMaxBytes = options.memoryMaxBytes;
-    this.#oomGroupOnDedicatedLeaf = options.oomGroupOnDedicatedLeaf ?? false;
     this.#shell = options.shell ?? "/bin/sh";
     this.#fs = options.fs ?? nodeExecutionCgroupFs;
     this.#killPid = options.killPid ?? ((pid, signal) => process.kill(pid, signal));
@@ -402,16 +423,6 @@ export class LinuxExecutionCgroups {
             this.#fs.writeFile(memoryMaxPath, `${this.#memoryMaxBytes}\n`);
           } catch {
             // Memory controller may not be enabled in subtree_control; keep cgroup isolation.
-          }
-        }
-      }
-      if (this.#oomGroupOnDedicatedLeaf && !executionId.startsWith("engine-")) {
-        const oomGroupPath = path.posix.join(dir, "memory.oom.group");
-        if (this.#fs.exists(oomGroupPath)) {
-          try {
-            this.#fs.writeFile(oomGroupPath, "1\n");
-          } catch {
-            // Keep cgroup isolation if the kernel lacks memory.oom.group.
           }
         }
       }

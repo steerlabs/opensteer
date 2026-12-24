@@ -1,13 +1,14 @@
-import { DeviceIdSchema } from "@opensteer/core";
 import {
+  mainComputerChangeCommand,
   mainComputerChangeConsequences,
   mainComputerChoiceName,
   mainComputerChoices,
+  mainComputerStayedLine,
   mainComputerWords,
   waitingCloudComputer,
   type MainComputerChoice,
 } from "@opensteer/client/computers";
-import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import { useCloudComputer, useFollowingWork } from "@opensteer/client/react";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -47,16 +48,10 @@ export function ChangeMainComputer(props: {
     done: "moved",
     happened: "Opensteer started moving",
     execute: (target: NonNullable<MainComputerChoice["target"]>) =>
-      props.host.dispatch({
-        idempotencyKey: mutationIdempotencyKey("main-computer-change"),
-        type: "mainComputer.change.start",
-        target:
-          target.kind === "device"
-            ? { kind: "device", deviceId: DeviceIdSchema.parse(target.deviceId) }
-            : target,
-      }),
+      props.host.dispatch(mainComputerChangeCommand(target)),
   });
   const choices = mainComputerChoices({
+    devices: work?.devices,
     machines: snapshot.machines,
     mainMachineId: props.mainMachineId,
     onCloudComputer: props.onCloudComputer,
@@ -71,8 +66,14 @@ export function ChangeMainComputer(props: {
       if (outcome.kind === "confirmed") props.onStarted();
     });
   };
+  const stayed = mainComputerStayedLine(snapshot.mainComputer);
   return (
     <View style={styles.sheet}>
+      {stayed ? (
+        <AppText role="secondary" tone="soft">
+          {stayed}
+        </AppText>
+      ) : null}
       <SectionLabel>{mainComputerWords("change.lead")}</SectionLabel>
       <RowGroup>
         {choices.map((candidate) => (

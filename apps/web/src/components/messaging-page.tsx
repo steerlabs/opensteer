@@ -1,3 +1,4 @@
+import { usePageVisible } from "../ui-utils.js";
 import { copyText } from "@opensteer/shared/clipboard";
 import { SurfaceMenu } from "./surface-menu.js";
 import { SectionHeader, SettingsSwitch } from "./settings/primitives.js";
@@ -92,8 +93,10 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
 
   // While a Mac is chosen, what each is missing follows its plugin, its permissions and the Mac.
   const pluginsRevision = usePluginsRevision(hostClient);
+  const visible = usePageVisible();
   const followed = view === "computer-setup" ? pluginsRevision : null;
   useEffect(() => {
+    if (!visible) return;
     let cancelled = false;
     chatHost.rpc["channels.get"]({})
       .then((result) => {
@@ -107,15 +110,15 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
     return () => {
       cancelled = true;
     };
-  }, [chatHost, followed]);
+  }, [chatHost, followed, visible]);
 
   useEffect(() => {
-    if (view !== "overview" && view !== "success") return;
+    if (!visible || (view !== "overview" && view !== "success")) return;
     const timer = window.setInterval(() => {
       void reload().catch(() => setReadFailed(true));
     }, 10_000);
     return () => window.clearInterval(timer);
-  }, [reload, view]);
+  }, [reload, view, visible]);
 
   const provider = dashboard?.providers.find(
     ({ provider }) => provider === (repairing?.provider ?? draft.provider),

@@ -22,6 +22,12 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
     an earlier Home puts away the tabs of every browser but the main one.
   backup-list | backup-add <json-file> | backup-rotate <id> <json-file> | backup-remove <id>
   invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
+  give <account-id-or-email> | give <email> <the same email>
+    Gives that person a Cloud Computer without payment. No Stripe call is ever made for it.
+    To somebody who has never signed in, name their address twice: the computer is made now, and
+    opens for whoever proves at their first sign-in, with Google or Apple, that it is theirs.
+  take-back <computer-id>
+    Ends a given one. It is turned off, kept 30 days, then deleted. Until then, give brings it back.
   lease-show | lease-release <holder>
   checkout-list | billing-reconcile | claim-retry <computer-id>
 
@@ -57,6 +63,8 @@ export async function runCloudComputerOperator(
     result = await store.invitations.invite(subject);
   else if (action === "uninvite" && subject && !args.length)
     result = await store.invitations.uninvite(subject);
+  else if (action === "give" && subject && args.length <= 1)
+    result = await store.give(subject, args[0]);
   else if (action === "backup-list" && !subject) result = await store.listBackupTargets();
   else if (action === "lease-show" && !subject) result = await store.provisionerLease();
   else if (action === "lease-release" && subject && args.length === 0) {
@@ -85,6 +93,7 @@ export async function runCloudComputerOperator(
     if (!subject) throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);
     const id = CloudComputerIdSchema.parse(subject);
     if (action === "show" && args.length === 0) result = await store.operatorShow(id);
+    else if (action === "take-back" && args.length === 0) result = await store.takeBack(id);
     else if (action === "egress-assign" && args.length === 1)
       result = await store.fleetEgress.assign(id, z.uuid().parse(args[0]));
     else if (action === "browser-take-over" && (args.length === 1 || args.length === 2)) {

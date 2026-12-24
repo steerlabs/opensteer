@@ -3391,9 +3391,6 @@ async function executeMockCommand(
         keyId: command.keyId,
         registered: true,
       });
-    // The preview's agents have no clock of the person's to keep.
-    case "viewer.timeZone.update":
-      return rpcSuccess({ timeZone: command.timeZone, type: command.type });
     case "settings.aiSetup.finish":
       client.finishAiSetup();
       return rpcSuccess({ type: command.type });
@@ -3671,16 +3668,6 @@ async function executeMockCommand(
       for (const listener of client.remoteAdministrationListeners) listener();
       return rpcSuccess({ type: command.type, operation: client.remoteAdministration.operation! });
     }
-    // Kept for older apps; a Home refuses it the same way.
-    case "backup.run":
-      return {
-        ok: false as const,
-        error: {
-          code: "conflict" as const,
-          message: "Opensteer no longer backs up to your account. Use Export to download a copy.",
-          retryable: false,
-        },
-      };
     case "mainComputer.restore.resume":
       return rpcNotFound("No restored Home is waiting.");
     case "mainComputer.change.start":
@@ -3962,6 +3949,13 @@ async function executeMockCommand(
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({
           trigger: client.setTriggerStatus(command.triggerId, command.status),
+          type: command.type,
+        }),
+      );
+    case "trigger.reschedule":
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          trigger: client.rescheduleTrigger(command.triggerId, command.nextFireAt),
           type: command.type,
         }),
       );
@@ -11095,6 +11089,28 @@ class MockHostState {
     });
     this.triggersChanged();
     return { revision, trigger };
+  }
+
+  rescheduleTrigger(triggerId: string, nextFireAt: string): Trigger {
+    const record = this.getTrigger(triggerId);
+    const { source } = record.revision;
+    if (
+      record.trigger.status !== "active" ||
+      source.kind !== "schedule" ||
+      source.schedule.kind !== "cron"
+    )
+      throw mockConflict("Only active cron schedule automations can reschedule their next run");
+    const now = this.now();
+    if (Date.parse(nextFireAt) <= now.getTime())
+      throw mockConflict("Next fire time must be in the future");
+    const trigger = TriggerSchema.parse({
+      ...record.trigger,
+      nextFireAt,
+      updatedAt: now.toISOString(),
+    });
+    this.triggers.set(triggerId, { ...record, trigger });
+    this.triggersChanged();
+    return trigger;
   }
 
   setTriggerStatus(triggerId: string, status: Trigger["status"]): Trigger {
