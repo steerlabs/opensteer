@@ -1,4 +1,5 @@
 import {
+  hostedNoRoom,
   hostedRetryMessage,
   type HostedBrowser,
   type HostedFrameHost,
@@ -149,7 +150,9 @@ export function NativeFrame({
               ? "This browser has closed."
               : phase === "signedOut"
                 ? "Sign in to use this browser."
-                : (phase === "offline" && missing) || retryMessage || "Opening your browser…"}
+                : phase === "capacity"
+                  ? hostedNoRoom
+                  : (phase === "offline" && missing) || retryMessage || "Opening your browser…"}
           </AppText>
           {retryMessage ? <Button title="Try again" onPress={() => browser.frame.retry()} /> : null}
         </View>

@@ -2006,6 +2006,82 @@ it("does not keep others waiting for a browser that waits for the person", async
   expect((await next).tabId).toBe(second.id("two"));
 });
 
+it("asks for room as long as somebody looks, every five seconds, and opens by itself", async () => {
+  const { browser, open, mount } = setup();
+  open.mockResolvedValue({ waiting: "full" });
+  const frame = mount();
+  await frame.show();
+  expect(browser.getSnapshot().phase).toBe("capacity");
+  expect(open).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(4_900);
+  expect(open).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(open).toHaveBeenCalledTimes(121);
+  expect(browser.getSnapshot().phase).toBe("capacity");
+  // Nobody looks.
+  browser.visibility(false, false);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(open).toHaveBeenCalledTimes(121);
+  await frame.show();
+  expect(open).toHaveBeenCalledTimes(122);
+  expect(browser.getSnapshot().phase).toBe("capacity");
+  open.mockResolvedValue({ url: door });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await frame.connect();
+  expect(browser.getSnapshot().phase).toBe("live");
+});
+
+it("gives a browser that cannot be reached its ninety seconds, also after there was no room", async () => {
+  const { browser, open, mount } = setup();
+  open.mockResolvedValue({ waiting: "full" });
+  await mount().show();
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  open.mockResolvedValue({ waiting: "opening" });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(browser.getSnapshot().phase).toBe("waiting");
+  await vi.advanceTimersByTimeAsync(89_000);
+  expect(browser.getSnapshot().phase).toBe("waiting");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(browser.getSnapshot().phase).toBe("offline");
+  const asked = open.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(open).toHaveBeenCalledTimes(asked);
+});
+
+it("does not keep others waiting for a browser that has no room", async () => {
+  const { workspace, browser, work, profileId, targetOf, mount, open } = twoClouds();
+  const second = workspace.forTab("hbt::x-work:one").hosted!;
+  open.mockResolvedValueOnce({ waiting: "full" });
+  const first = workspace.forTarget(targetOf(profileId)).openTab(targetOf(profileId));
+  const lost = expect(first).rejects.toThrow(
+    "No room for your browser right now. Try again later.",
+  );
+  await mount(browser).show();
+  // Alone it stays and goes on asking.
+  expect(browser.getSnapshot().phase).toBe("capacity");
+  expect(workspace.launching()).toBe(browser);
+  const next = workspace.forTarget(targetOf(work.profileId)).openTab(targetOf(work.profileId));
+  await lost;
+  expect(workspace.launching()).toBe(second);
+  const frame = mount(second);
+  await frame.connect();
+  frame.receive({ ...two, requestId: "1" });
+  expect((await next).tabId).toBe(second.id("two"));
+});
+
+it("says why to a hidden page's reload that steps aside for want of room", async () => {
+  const { workspace, browser, work, targetOf, mount, open } = twoClouds();
+  open.mockResolvedValueOnce({ waiting: "full" });
+  const lost = expect(browser.reload(browser.id("one"))).rejects.toThrow(
+    "No room for your browser right now. Try again later.",
+  );
+  await mount(browser).show();
+  const next = workspace.forTarget(targetOf(work.profileId)).openTab(targetOf(work.profileId));
+  await lost;
+  workspace.forTab("hbt::x-work:one").hosted!.cancel();
+  await expect(next).rejects.toThrow("unavailable");
+});
+
 it("gives up a hidden page's reload when its browser waits for the person", async () => {
   const { workspace, browser, work, targetOf, mount, open } = twoClouds();
   const second = workspace.forTab("hbt::x-work:one").hosted!;

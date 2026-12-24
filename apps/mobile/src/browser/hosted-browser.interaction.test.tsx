@@ -248,6 +248,30 @@ it("distinguishes an update from an unavailable browser before mounting the nati
   }
 });
 
+it("says that there is no room, with nothing to press", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  native.foreground = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const client = new MockHostClient({ latencyMs: 0 });
+  const place = { profileId: createId("browserProfile"), computerId: createId("runner") };
+  const browser = new HostedBrowser(
+    client,
+    { browserId: "cloud", ...place },
+    { open: vi.fn(async () => ({ waiting: "full" })), hint: vi.fn() },
+  );
+  try {
+    await act(async () => root.render(<NativeFrame browser={browser} focused shown />));
+    expect(container.textContent).toBe(
+      "No room for your browser right now. It opens by itself as soon as there is.",
+    );
+  } finally {
+    act(() => root.unmount());
+    client.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("says that a browser is not there, rather than that it cannot be reached", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   native.foreground = true;

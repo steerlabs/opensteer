@@ -235,9 +235,11 @@ export function createWorkspaceBrowsers(
   const launches = new Map<HostedBrowser, { holds: number; unsubscribe: () => void }>();
   let launching: HostedBrowser | null = null;
   function advance() {
-    // One that needs the person, offline or failed, does not keep the next one waiting.
-    if (launching && launches.size > 1 && hostedRetryMessage(launching.getSnapshot().phase))
-      launching.cancel();
+    // One that needs the person, offline or failed, or has no room does not keep the next waiting.
+    if (launching && launches.size > 1) {
+      const { phase } = launching.getSnapshot();
+      if (phase === "capacity" || hostedRetryMessage(phase)) launching.cancel();
+    }
     const next: HostedBrowser | null = launches.keys().next().value ?? null;
     if (next === launching) return;
     launching = next;

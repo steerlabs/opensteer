@@ -335,6 +335,16 @@ it("says why a cloud browser cannot open, and offers to try again only while tha
   expect(panel()).toBeNull();
 });
 
+it("says that there is no room, with nothing to press", async () => {
+  const { page, open } = await hostedWorkspace();
+  open.mockResolvedValue({ ok: true, data: { waiting: "full" } });
+  await act(async () => receive({ t: "open", reason: "session" }));
+  await settle(50);
+  expect(page.querySelector(".browser-stage .place-state")?.textContent).toBe(
+    "No room for your browser right now. It opens by itself as soon as there is.",
+  );
+});
+
 it("says nothing of the main browser's connection on another browser's page", async () => {
   const { page, browser } = await hostedWorkspace();
   const deviceId = createId("device");
