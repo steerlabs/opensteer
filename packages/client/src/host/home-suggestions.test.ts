@@ -77,7 +77,7 @@ it("shows only the setup starter when offered and filters expiry again at displa
   ]);
   expect(unfinishedHomeSetupStarter).toMatchObject({
     id: homeSetupStarter.id,
-    title: "Finish setting up my Home",
+    title: "Finish setting up Opensteer",
   });
   expect(buildHomeStarters({ setup: "dismissed", items }, { nowMs, maxItems: 1 })).toEqual([
     suggestion,

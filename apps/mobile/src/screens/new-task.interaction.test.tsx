@@ -862,7 +862,7 @@ describe("NewTaskPane Home suggestions", () => {
     expect(document.activeElement).toBe(field);
     expect(starterLabels(container)).toEqual([]);
     await act(async () => field.blur());
-    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up my Home"]);
+    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up Opensteer"]);
     expect(get).toHaveBeenCalledOnce();
   });
 
@@ -906,7 +906,7 @@ describe("NewTaskPane Home suggestions", () => {
   it("offers only setup until Suggestions access is turned off", async () => {
     const { container, host, render } = await loadHome({ setup: "offered", items });
     await render();
-    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up my Home"]);
+    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up Opensteer"]);
 
     await act(async () => {
       await host.dispatch({
@@ -960,7 +960,7 @@ describe("NewTaskPane Home suggestions", () => {
   it("dismisses setup through the plugin without filling the draft", async () => {
     const { container, host, render } = await loadHome({ setup: "offered" });
     await render();
-    await tapStarter(container, "Dismiss Set up my Home");
+    await tapStarter(container, "Dismiss Set up Opensteer");
     expect(container.querySelector('[data-testid="starters"]')).toBeNull();
     expect(container.querySelector("textarea")?.value).toBe("");
     expect(await readHomeSuggestions(host, pluginId)).toEqual({ setup: "dismissed", items: [] });
