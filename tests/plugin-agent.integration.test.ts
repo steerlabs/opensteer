@@ -35,6 +35,7 @@ import {
   setPluginRule,
   PluginStore,
   type PluginExecutionRecord,
+  type PluginRuleEffect,
   TriggerStore,
   AgentConnectionStore,
   recordWorkflowStart,
@@ -821,6 +822,7 @@ const ruleFor = (
   rule: "allow" | "refuse" | "ask",
   tools: ToolScope,
   accountId?: string,
+  pluginChanged?: (effect: PluginRuleEffect) => void,
 ) =>
   setPluginRule(
     database,
@@ -835,7 +837,7 @@ const ruleFor = (
         tools,
       },
     },
-    { ownerUserId: personal.userId },
+    { ownerUserId: personal.userId, pluginChanged },
   );
 
 // Each combination gets fresh runs. Their execution bindings expire after one minute.
@@ -3481,8 +3483,9 @@ test("Stop discards an execution and cancels its Request", async () => {
   ).rejects.toThrow();
 });
 
-async function linkedCalendars(name: string) {
-  const files = pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
+/** `first` runs whenever the plugin's code does, before it says which tools it has. */
+const calendarFiles = (first = "") =>
+  pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
     file.path !== "index.ts"
       ? file
       : {
@@ -3490,16 +3493,19 @@ async function linkedCalendars(name: string) {
           content:
             file.content.slice(0, file.content.indexOf("export default")) +
             `
-    export default defineApp({app:{accounts:{shared:service}},user:{accounts:{service:service.many()}}},async ({app,user})=>({
+    export default defineApp({app:{accounts:{shared:service}},user:{accounts:{service:service.many()}}},async (ctx)=>{const {app,user}=ctx;${first}return{
       tools:router({
         list:query({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
         write:mutation({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
         shared:mutation({input:object({})},async()=>({app:app.accounts.shared.id,user:user.accounts.service.map(a=>a.id)})),
       })
-    }));
+    }});
   `,
         },
   );
+
+async function linkedCalendars(name: string) {
+  const files = calendarFiles();
   const installed = await service.install(
     { kind: "files", files, name, publication: await home.publication(name) },
     ownerContext,
@@ -3580,6 +3586,138 @@ test("a task told Not now during plugin execution is not told to ask again", asy
     error: { code: "access_denied", next: "The person declined. Continue without this access." },
   });
 });
+
+test("a new version's tools are listed with just the accounts agents may use without asking", async ({
+  onTestFinished,
+}) => {
+  const name = "Versions";
+  const { id, slug, work, personalId, link } = await linkedCalendars(name);
+  onTestFinished(async () => {
+    await service.remove({ plugin: id }, ownerContext);
+    discoveryWrites = [];
+  });
+  const third = await link("Third");
+  const all = { kind: "all" } as const;
+  // Some seconds after a change the Home also looks for incoming webhooks, with every account or
+  // not at all. One that is always refused keeps that out of what is counted here.
+  await ruleFor(id, "refuse", all, await link("Refused"));
+  // It tells which accounts it was run with, before anyone calls it.
+  const files = calendarFiles(
+    'await ctx.fetch("https://api.fixture.invalid/discover-with/"+user.accounts.service.map(a=>a.id).sort().join("+"),{method:"POST"});',
+  );
+  const ran = () => [
+    ...new Set(discoveryWrites.map(({ path }) => path.slice("/discover-with/".length))),
+  ];
+  const ranWith = async () => {
+    discoveryWrites = [];
+    const result = await service.install(
+      { kind: "files", files, publication: await home.publication(name, id) },
+      ownerContext,
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "installed" });
+    return ran();
+  };
+  expect(await ranWith()).toEqual([[work, personalId, third].sort().join("+")]);
+
+  await ruleFor(id, "refuse", all, work);
+  await ruleFor(id, "ask", all, personalId);
+  expect(await ranWith()).toEqual([third]);
+  // That is the list a connected agent looks for: it finds the tools, and nothing runs for it.
+  const agent = await connect("full-access", "everything");
+  const finds = async () =>
+    expect(await call(agent, "discover", { id: `tools.${slug}` })).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ id: `tools.${slug}.list` })]),
+    });
+  discoveryWrites = [];
+  await finds();
+  expect(discoveryWrites).toEqual([]);
+
+  // An account allowed again: the tools are listed with it before an agent looks for them.
+  const effects: PluginRuleEffect[] = [];
+  await ruleFor(id, "allow", all, work, (effect) => effects.push(effect));
+  await pluginOwnerApi().ruleChanged(personal.userId, effects[0]!);
+  const allowed = [work, third].sort().join("+");
+  await vi.waitFor(() => expect(ran()).toEqual([allowed]), { timeout: 10_000 });
+  await vi.waitFor(finds, { timeout: 10_000 });
+  expect(ran()).toEqual([allowed]);
+
+  // A rule saved after the Home chose the accounts, and before it runs the plugin with them.
+  for (const [rule, tools] of [
+    ["refuse", all],
+    ["ask", all],
+    ["allow", { kind: "selected", names: [] }],
+  ] satisfies ["allow" | "refuse" | "ask", ToolScope][]) {
+    await ruleFor(id, "allow", all, personalId);
+    const original = authority.authorize.bind(authority);
+    let saved = false;
+    const authorize = vi.spyOn(authority, "authorize").mockImplementation(async (input, signal) => {
+      const answer = await original(input, signal);
+      if (
+        !saved &&
+        input.plugin === id &&
+        input.operation === "background" &&
+        !input.userAccounts
+      ) {
+        saved = true;
+        await ruleFor(id, rule, tools, personalId);
+      }
+      return answer;
+    });
+    discoveryWrites = [];
+    try {
+      await service.prepareTools({ plugin: id }, ownerContext);
+    } finally {
+      authorize.mockRestore();
+    }
+    expect(saved).toBe(true);
+    expect(ran()).toEqual([]);
+  }
+
+  // While the plugin asks first, only the account allowed on its own is left; while it is off, none.
+  await ruleFor(id, "ask", all);
+  expect(await ranWith()).toEqual([work]);
+  await ruleFor(id, "allow", { kind: "selected", names: [] }, work);
+  expect(await ranWith()).toEqual([]);
+  await ruleFor(id, "refuse", all);
+  expect(await ranWith()).toEqual([]);
+}, 60_000);
+
+test("what the Home does by itself follows the rules also after a pause", async ({
+  onTestFinished,
+}) => {
+  const { sql } = await import("kysely");
+  const name = "Paused";
+  const { id, work, link } = await linkedCalendars(name);
+  onTestFinished(async () => {
+    await service.remove({ plugin: id }, ownerContext);
+    discoveryWrites = [];
+  });
+  await ruleFor(id, "refuse", { kind: "all" }, work);
+  // The person's own request resumes the work. What goes on from then is not theirs.
+  await service.agentWork({ stopped: true }, ownerContext);
+  await service.agentWork({ stopped: false }, ownerContext);
+  const files = calendarFiles(
+    'await ctx.fetch("https://api.fixture.invalid/discover-paused/"+user.accounts.service.map(a=>a.id).join("+"),{method:"POST"});',
+  );
+  await service.install(
+    { kind: "files", files, publication: await home.publication(name, id) },
+    ownerContext,
+  );
+  // Linking has the Home look for incoming webhooks, with every account or not at all.
+  await link("Third");
+  await vi.waitFor(
+    async () => {
+      const { rows } = await sql<{ status: string }>`
+        select status from plugin_engine.plugin_engine_webhook_sources where app = ${id}`.execute(
+        database,
+      );
+      expect(rows.map(({ status }) => status)).not.toContain("pending");
+    },
+    { timeout: 15_000 },
+  );
+  expect(discoveryWrites).not.toEqual([]);
+  expect(discoveryWrites.filter(({ path }) => path.includes(work))).toEqual([]);
+}, 60_000);
 
 test("a program runs on the app's own account while several linked accounts ask first", async ({
   onTestFinished,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { HostClient, HostedBrowser } from "@opensteer/client/host";
+import type { HostClient, HostedBrowser, HostedBrowserPasskeyState } from "@opensteer/client/host";
 import { Link } from "react-router";
 import { exitOptions, hostedRetryMessage } from "@opensteer/client/host";
 import {
@@ -16,6 +16,46 @@ import { useBrowserCommandKeys } from "./browser-command-keys.js";
 import { Frame } from "./hosted-frame.js";
 import { Icon } from "../icon.js";
 import { type ReportFailure } from "../use-action.js";
+
+function HostedPasskeyBar({
+  passkey,
+  onContinue,
+}: {
+  readonly passkey: NonNullable<HostedBrowserPasskeyState>;
+  readonly onContinue: () => Promise<void>;
+}) {
+  const [continuing, setContinuing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="browser-passkey-bar" role="status">
+      {passkey.kind === "notice" ? (
+        <span>{passkey.message}</span>
+      ) : (
+        <>
+          <span>
+            <strong>{passkey.rpId}</strong> wants to use a passkey
+            {error ? <small>{error}</small> : null}
+          </span>
+          <button
+            className="btn"
+            type="button"
+            disabled={continuing}
+            onClick={() => {
+              setContinuing(true);
+              setError(null);
+              void onContinue().catch(() => {
+                setError("The passkey request ended. Try again on the page.");
+                setContinuing(false);
+              });
+            }}
+          >
+            Continue
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
 
 export function HostedWatch({
   person,
@@ -279,6 +319,17 @@ export function HostedBrowserView({
           <div className="card__row" role="status">
             {exit.description} <Link to="/settings/sign-ins/browsers">Review connection</Link>
           </div>
+        ) : null}
+        {selected && state.passkey && state.passkey.tabId === id ? (
+          <HostedPasskeyBar
+            key={state.passkey.kind === "offer" ? state.passkey.id : state.passkey.reason}
+            passkey={state.passkey}
+            onContinue={() =>
+              state.passkey?.kind === "offer"
+                ? browser.claimPasskey(state.passkey.tabId, state.passkey.id)
+                : Promise.resolve()
+            }
+          />
         ) : null}
         <div ref={stageRef} className="browser-stage">
           <div hidden={asleep && !opening} style={asleep ? { visibility: "hidden" } : undefined}>

@@ -200,7 +200,7 @@ export class PersonalResources {
         return page(rows, (selected) => {
           const hosted = this.#dependencies.browser.hosted;
           const exit =
-            hosted?.exits?.view && selected.some((s) => s.id === hosted.catalog.runnerId)
+            hosted?.exits?.view && selected.some((s) => hosted.runs(s.id))
               ? hosted.exits.view
               : undefined;
           return {

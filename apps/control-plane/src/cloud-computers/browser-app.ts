@@ -1,0 +1,325 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
+import {
+  nativeOAuthRedirectSchemeOf,
+  NativeOAuthClientIdSchema,
+  NativeOAuthRedirectUriSchema,
+  opensteerAccountNativeOAuthClients,
+} from "@opensteer/core";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { sql, type Kysely } from "kysely";
+import { z } from "zod";
+import type { ControlPlaneAuthenticator } from "../auth/auth.js";
+import { deleteRefreshTokens } from "../auth/refresh-tokens.js";
+import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { deletePendingNativeAuthorizations } from "../database/store.js";
+import { ControlPlaneError } from "../server/errors.js";
+import type { CloudBrowsers } from "./cloud-browser.js";
+
+/**
+ * Native apps of the service's owner, beside Opensteer's own, in which a person uses the browser of
+ * their own Cloud Computer. Which ones there are is a private setting. Without it there is no such
+ * client, no scope and no route.
+ *
+ * The one thing their sign-in is good for. No agent, Home or other app can hold it: a token has it
+ * only when it was issued to one of these apps, and such a token is refused everywhere else
+ * (`ControlPlaneAuthenticator.authenticate`).
+ */
+export const browserAppScope = "browser:open";
+export const browserAppScopes = [browserAppScope, "offline_access"] as const;
+
+const browserAppSchema = z.strictObject({
+  clientId: NativeOAuthClientIdSchema,
+  /** What the person is asked to allow. */
+  name: z.string().trim().min(1).max(80),
+  redirectUri: NativeOAuthRedirectUriSchema,
+  /** Signs everybody out of it, for good. Nothing else does: one left out is only paused. */
+  ended: z.literal(true).optional(),
+});
+export type BrowserApp = z.infer<typeof browserAppSchema>;
+
+/** A redirect scheme belongs to one installed app, so no two clients may share one. */
+export const BrowserAppsSchema = z
+  .array(browserAppSchema)
+  .min(1)
+  .max(8)
+  .refine((apps) => {
+    const scheme = (app: BrowserApp) => nativeOAuthRedirectSchemeOf(app.redirectUri);
+    const ids = opensteerAccountNativeOAuthClients.map((client) => client.clientId);
+    const schemes = opensteerAccountNativeOAuthClients.flatMap((client) =>
+      client.redirectUris.map(nativeOAuthRedirectSchemeOf),
+    );
+    return (
+      new Set([...ids, ...apps.map((app) => app.clientId)]).size === ids.length + apps.length &&
+      new Set([...schemes, ...apps.map(scheme)]).size === new Set(schemes).size + apps.length
+    );
+  }, "Each app needs a client ID and a redirect scheme of its own");
+
+// Not Opensteer's own apps' reference. An Account from before this one retires every client under
+// that reference it does not know, and signs its people out; it leaves these alone.
+const browserAppReference = "browser-app:";
+export const isBrowserAppReference = (referenceId: string | null) =>
+  referenceId?.startsWith(browserAppReference) === true;
+
+/**
+ * Registers the apps the settings name, and ends every sign-in of one they say has ended. One they
+ * leave out keeps its sign-ins, so a slip of the pen, or an instance started with older settings,
+ * signs nobody out. Answers how many of those there are.
+ */
+export async function ensureBrowserApps(
+  database: Kysely<ControlPlaneDatabaseSchema>,
+  issuer: URL,
+  apps: readonly BrowserApp[],
+) {
+  const ids = apps.map((app) => app.clientId);
+  const left = await database.transaction().execute(async (tx) => {
+    await sql`select pg_advisory_xact_lock(hashtextextended('opensteer:browser-app-clients', 0))`.execute(
+      tx,
+    );
+    const known = await tx
+      .selectFrom("oauthClients")
+      .select(["id", "clientId", "referenceId", "disabled", "name", "redirectUris"])
+      .where((eb) =>
+        eb.or([
+          eb("referenceId", "like", `${browserAppReference}%`),
+          eb("clientId", "=", sql<string>`any(${ids}::text[])`),
+        ]),
+      )
+      .orderBy("id")
+      .execute();
+    if (known.some((client) => !isBrowserAppReference(client.referenceId)))
+      throw new ControlPlaneError(
+        "conflict",
+        "A configured browser app's client ID is already owned by another client",
+      );
+    const now = new Date();
+    // A code goes where the app was when it was made, and a consent is to the name the person read,
+    // so neither outlives a change of them. Who is signed in stays so: such a change is no ending.
+    // Whoever fears for the old callback says `ended`, which takes the sign-ins too (below).
+    const changed = apps
+      .filter((app) => {
+        const before = known.find((client) => client.clientId === app.clientId);
+        return (
+          before &&
+          (app.ended ||
+            before.name !== app.name ||
+            JSON.stringify(before.redirectUris) !== JSON.stringify([app.redirectUri]))
+        );
+      })
+      .map((app) => app.clientId);
+    // The codes before the clients, as every writer of both takes them. Nothing else writes these
+    // clients, and the lock above keeps a second start out.
+    for (const clientId of changed) await deletePendingNativeAuthorizations(tx, clientId, now);
+    await tx
+      .selectFrom("oauthClients")
+      .select("id")
+      .where("id", "=", sql<string>`any(${known.map(({ id }) => id)}::text[])`)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    for (const app of apps) {
+      const values = {
+        clientSecret: null,
+        disabled: app.ended === true,
+        skipConsent: false,
+        enableEndSession: false,
+        subjectType: "public",
+        scopes: JSON.stringify(browserAppScopes),
+        userId: null,
+        updatedAt: now,
+        name: app.name,
+        uri: issuer.origin,
+        icon: null,
+        contacts: null,
+        tos: null,
+        policy: null,
+        softwareId: "browser-app",
+        softwareVersion: null,
+        softwareStatement: null,
+        redirectUris: JSON.stringify([app.redirectUri]),
+        postLogoutRedirectUris: null,
+        tokenEndpointAuthMethod: "none",
+        grantTypes: JSON.stringify(["authorization_code", "refresh_token"]),
+        responseTypes: JSON.stringify(["code"]),
+        applicationType: "native",
+        requirePkce: true,
+        referenceId: browserAppReference + app.clientId,
+        metadata: { managedBy: "opensteer-control-plane", kind: "browser-app" },
+      } as const;
+      await tx
+        .insertInto("oauthClients")
+        .values({ id: `oac_${randomUUID()}`, clientId: app.clientId, createdAt: now, ...values })
+        .onConflict((conflict) => conflict.column("clientId").doUpdateSet(values))
+        .execute();
+    }
+    for (const clientId of changed)
+      await tx.deleteFrom("oauthConsents").where("clientId", "=", clientId).execute();
+    for (const { clientId, ended } of apps)
+      if (ended)
+        await tx.deleteFrom("oauthAccessTokens").where("clientId", "=", clientId).execute();
+    return known.filter((client) => !client.disabled && !ids.includes(client.clientId)).length;
+  });
+  // On every start, so one cut short here is finished by the next, whatever the settings say then.
+  const ended = await database
+    .selectFrom("oauthClients")
+    .select("clientId")
+    .where("referenceId", "like", `${browserAppReference}%`)
+    .where("disabled", "=", true)
+    .execute();
+  for (const { clientId } of ended) await deleteRefreshTokens(database, { clientId });
+  return left;
+}
+
+interface AppSignIn {
+  readonly accountId: ControlPlaneAccountId;
+  readonly clientId: string;
+  readonly authorizationCodeId: string;
+  readonly signedInAt: Date;
+}
+/** What backs the app's sign-in at this Opensteer's browser: one row through every renewal. */
+async function grantOf(
+  database: Kysely<ControlPlaneDatabaseSchema>,
+  signIn: AppSignIn,
+  deploymentId: string,
+) {
+  const { accountId, clientId, authorizationCodeId } = signIn;
+  const live = await database
+    .selectFrom("oauthRefreshToken")
+    .select("expiresAt")
+    .where("userId", "=", accountId)
+    .where("clientId", "=", clientId)
+    .where("authorizationCodeId", "=", authorizationCodeId)
+    .where("revoked", "is", null)
+    .orderBy("expiresAt", "desc")
+    .executeTakeFirst();
+  if (!live) return;
+  const grantId =
+    "app_" +
+    createHash("sha256")
+      .update(JSON.stringify([clientId, authorizationCodeId, deploymentId]))
+      .digest("base64url");
+  await database
+    .insertInto("cloudBrowserGrants")
+    .values({
+      grantId,
+      deploymentId,
+      sessionId: null,
+      nativeClientId: clientId,
+      authorizationCodeId,
+    })
+    .onConflict((conflict) => conflict.column("grantId").doNothing())
+    .execute();
+  return { grantId, expiresAt: live.expiresAt };
+}
+
+const signedOut = { signedOut: true } as const;
+const nothing = z.strictObject({});
+
+/** What such an app asks: whether there is a browser, how it goes out, to open it, to sign out. */
+export function registerBrowserAppRoutes(
+  app: FastifyInstance,
+  options: {
+    readonly apps: readonly BrowserApp[];
+    readonly authenticator: Pick<ControlPlaneAuthenticator, "authenticate">;
+    readonly browsers: CloudBrowsers;
+    readonly database: Kysely<ControlPlaneDatabaseSchema>;
+    readonly allow: (accountId: string, request: FastifyRequest) => boolean;
+  },
+) {
+  const { authenticator, browsers, database } = options;
+  const route = (
+    method: "GET" | "POST",
+    path: string,
+    answer: (signIn: AppSignIn, reply: FastifyReply) => Promise<unknown>,
+  ) =>
+    app.route({
+      method,
+      url: `/v1/cloud-browser/${path}`,
+      bodyLimit: 256,
+      handler: async (request, reply) => {
+        void reply.header("cache-control", "no-store");
+        const { authorization } = request.headers;
+        // Only the app's own token. A browser's cookie is never read here.
+        if (!authorization?.startsWith("Bearer ")) return reply.callNotFound();
+        let signIn: AppSignIn;
+        try {
+          const principal = await authenticator.authenticate(new Headers({ authorization }), {
+            scope: browserAppScope,
+            signedInAt: true,
+          });
+          if (!principal.nativeGrant || !principal.signedInAt) return reply.callNotFound();
+          // Paused: this instance's settings do not name it. Its sign-in waits for them.
+          if (!options.apps.some((app) => app.clientId === principal.nativeGrant?.clientId))
+            return reply.callNotFound();
+          signIn = {
+            accountId: principal.accountId,
+            signedInAt: principal.signedInAt,
+            ...principal.nativeGrant,
+          };
+        } catch (error) {
+          if (!(error instanceof ControlPlaneError)) throw error;
+          // Somebody else's token learns nothing, not even that there is such a route.
+          if (error.code === "forbidden") return reply.callNotFound();
+          if (error.code === "unauthorized") return reply.code(401).send(signedOut);
+          throw error;
+        }
+        if (!options.allow(signIn.accountId, request))
+          return reply.code(429).header("retry-after", "60").send();
+        nothing.parse(request.query);
+        if (method === "POST") nothing.parse(request.body);
+        return answer(signIn, reply);
+      },
+    });
+  // Why it cannot open: the computer is gone, or it is there and not to be used now.
+  const refusal = (computer: Awaited<ReturnType<CloudBrowsers["ofAccount"]>>) =>
+    !computer?.current
+      ? ({ closed: true } as const)
+      : !computer.usable
+        ? ({ notEntitled: true } as const)
+        : undefined;
+
+  route("GET", "status", async ({ accountId }, reply) => {
+    const computer = await browsers.ofAccount(accountId);
+    if (!computer) return reply.callNotFound();
+    return {
+      entitled: computer.usable,
+      hasBrowser: computer.opened,
+      closed: !computer.current,
+      label: computer.email,
+    };
+  });
+  route("GET", "exit", async ({ accountId }, reply) => {
+    const computer = await browsers.ofAccount(accountId);
+    if (!computer) return reply.callNotFound();
+    return (
+      refusal(computer) ?? {
+        setting: computer.exitDevice
+          ? { kind: "device", ...computer.exitDevice }
+          : { kind: "proxy", source: "managed" },
+      }
+    );
+  });
+  // This sign-in and no other. The browser pass ends its open pages.
+  route("POST", "end", async ({ authorizationCodeId }) => {
+    await deleteRefreshTokens(database, { authorizationCodeId });
+    return { ended: true };
+  });
+  route("POST", "open", async (signIn, reply) => {
+    const computer = await browsers.ofAccount(signIn.accountId);
+    if (!computer) return reply.callNotFound();
+    const refused = refusal(computer);
+    if (refused) return refused;
+    const grant = await grantOf(database, signIn, computer.deploymentId!);
+    if (!grant) return reply.code(401).send(signedOut);
+    const answer = await browsers.open(computer.deploymentId!, {
+      deviceSessionId: grant.grantId,
+      grantId: grant.grantId,
+      signedInAt: signIn.signedInAt.toISOString(),
+      expiresAt: grant.expiresAt.toISOString(),
+    });
+    if ("signedOut" in answer) return reply.code(401).send(signedOut);
+    // It may have been suspended or deleted while the browser service answered.
+    if ("closed" in answer) return refusal(await browsers.ofAccount(signIn.accountId)) ?? answer;
+    return "waiting" in answer ? { ...answer, retryAfterMs: 1000 } : answer;
+  });
+}
