@@ -60,7 +60,6 @@ import { PersonalRemoteAccountService } from "../account/personal-remote-account
 import { createId, DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
 import { createControlPlaneAuth } from "../auth/auth.js";
 import {
-  billingCheckMs,
   billingLapseKeptMilliseconds,
   CloudComputerStore,
   type CloudComputerFinding,
@@ -93,7 +92,6 @@ integration("Cloud Computer Account service", () => {
     bootable,
     buy,
     checkout,
-    billingMinute,
     checkoutUrl,
     cipher,
     cloud,
@@ -207,9 +205,7 @@ integration("Cloud Computer Account service", () => {
 
     subscriptions.set(order.subscription, stripePeriod(period + 3600));
     const billingErrors = vi.fn();
-    // No event this time: the next check finds it.
-    fixture.now = new Date(+fixture.now + billingCheckMs);
-    await billingMinute(billingErrors);
+    await cloud.reconcileBilling(billingErrors);
     expect(billingErrors).not.toHaveBeenCalled();
     const listed = await requestAs(account, "GET", accountCloudComputersPath);
     expect(listed.json().computers).toMatchObject([
@@ -945,7 +941,6 @@ integration("Cloud Computer Account service", () => {
     await expect(
       billing.reconcileBilling(onError, { onFinding, notReadyAfterMs: 0 }),
     ).resolves.toBe(true);
-    await billing.verifySubscriptions(onError);
     expect(onError).not.toHaveBeenCalled();
     expect(stripe.subscription).toHaveBeenCalled();
     expect(onFinding).toHaveBeenCalledWith(
@@ -1659,7 +1654,7 @@ integration("Cloud Computer Account service", () => {
     const first = (await getDesired(id))!;
     const config = await bootable(first);
     subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
-    await billingMinute(() => {
+    await cloud.reconcileBilling(() => {
       throw new Error("unexpected periodic billing failure");
     });
     expect(await cloud.show(id)).toMatchObject({ status: "suspended" });
@@ -1813,7 +1808,7 @@ integration("Cloud Computer Account service", () => {
       payment: { ...order.session, mode: "subscription", payment_status: "paid" },
     });
     const tick = () =>
-      billingMinute(() => {
+      cloud.reconcileBilling(() => {
         throw new Error("unexpected periodic billing failure");
       });
     await tick();
@@ -1833,7 +1828,6 @@ integration("Cloud Computer Account service", () => {
       ...order.details,
       pause_collection: { behavior: "void" },
     });
-    fixture.now = new Date(+fixture.now + billingCheckMs);
     await tick();
     expect(await cloud.show(computer!.id)).toMatchObject({ status: "suspended" });
     subscriptions.set(order.subscription, order.details);
@@ -1844,7 +1838,7 @@ integration("Cloud Computer Account service", () => {
   it("cancels at once while a completion wins the Stripe expiry race, and refunds that payment", async () => {
     const { id, account, order } = await buy();
     subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
-    await billingMinute(() => {
+    await cloud.reconcileBilling(() => {
       throw new Error("unexpected billing failure");
     });
     const second = purchase(account.id);
@@ -1902,7 +1896,7 @@ integration("Cloud Computer Account service", () => {
   it("expires an open payable Checkout before allowing deletion", async () => {
     const { id, account, order } = await buy();
     subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
-    await billingMinute(() => {
+    await cloud.reconcileBilling(() => {
       throw new Error("unexpected billing failure");
     });
     const next = purchase(account.id);
@@ -3015,13 +3009,13 @@ integration("Cloud Computer Account service", () => {
       };
 
       const first = await beginReadyMove();
-      // The payment fails for good before completion arrives: the move is cancelled so the Mac
+      // Stripe cancels the subscription before completion arrives: the move is cancelled so the Mac
       // unseals, and completion is refused.
       subscriptions.set(bought.stripeSubscriptionId, {
         ...subscriptions.get(bought.stripeSubscriptionId)!,
-        status: "unpaid",
+        status: "canceled",
       });
-      await billingMinute((error) => {
+      await cloud.reconcileBilling((error) => {
         throw error;
       });
       expect(
@@ -3068,7 +3062,7 @@ integration("Cloud Computer Account service", () => {
         ...subscriptions.get(bought.stripeSubscriptionId)!,
         status: "active",
       });
-      await billingMinute((error) => {
+      await cloud.reconcileBilling((error) => {
         throw error;
       });
       await cloud.mutate(bought.id, "reissue");
@@ -3126,7 +3120,7 @@ integration("Cloud Computer Account service", () => {
         ...subscriptions.get(stripeSubscriptionId)!,
         status: "past_due",
       });
-      await billingMinute((error) => {
+      await cloud.reconcileBilling((error) => {
         throw error;
       });
       const expectedDelete = new Date(lapsedAt.getTime() + billingLapseKeptMilliseconds);
@@ -3201,7 +3195,7 @@ integration("Cloud Computer Account service", () => {
       // First lapse: canceled and kept for 10 days.
       const firstLapseAt = fixture.now;
       subscriptions.set(firstSub, { ...subscriptions.get(firstSub)!, status: "canceled" });
-      await billingMinute((error) => {
+      await cloud.reconcileBilling((error) => {
         throw error;
       });
       expect(
@@ -3233,7 +3227,7 @@ integration("Cloud Computer Account service", () => {
       const secondLapseAt = new Date(fixture.now.getTime() + 25 * 24 * 60 * 60 * 1_000);
       fixture.now = secondLapseAt;
       subscriptions.set(secondSub, { ...subscriptions.get(secondSub)!, status: "past_due" });
-      await billingMinute((error) => {
+      await cloud.reconcileBilling((error) => {
         throw error;
       });
       const afterSecondLapse = await database
@@ -3630,7 +3624,7 @@ integration("Cloud Computer Account service", () => {
       const { account, order, id } = await buy();
       await claim(id);
       subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
-      await billingMinute(() => {
+      await cloud.reconcileBilling(() => {
         throw new Error("unexpected periodic billing failure");
       });
       expect(await cloud.show(id)).toMatchObject({ status: "suspended" });

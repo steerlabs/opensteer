@@ -171,7 +171,6 @@ export function cloudComputerTransfers(
                   // The billing pass ends the subscription at Stripe.
                   billingStatus: "canceled" as const,
                   billingLapsedAt: now,
-                  billingCheckAt: now,
                   renewsAt: null,
                   state: "suspended" as const,
                   phase: "provisioning" as const,

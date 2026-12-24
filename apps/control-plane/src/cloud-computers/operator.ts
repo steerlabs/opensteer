@@ -65,9 +65,7 @@ export async function runCloudComputerOperator(
   } else if (action === "checkout-list" && !subject) result = await store.unresolvedCheckouts();
   else if (action === "billing-reconcile" && !subject) {
     const errors: ReturnType<typeof billingErrorDetails>[] = [];
-    const onError = (error: unknown) => void errors.push(billingErrorDetails(error));
-    const ran = await store.reconcileBilling(onError);
-    await store.verifySubscriptions(onError, true);
+    const ran = await store.reconcileBilling((error) => errors.push(billingErrorDetails(error)));
     result = { ran, errors };
   } else if (action === "backup-add" && subject && args.length === 0)
     result = { id: await store.addBackupTarget(JSON.parse(readFileSync(subject, "utf8"))) };

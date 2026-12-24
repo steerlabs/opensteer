@@ -813,35 +813,6 @@ const migrationProvider = {
           `.execute(db);
         },
       },
-      // When Stripe is next asked about each subscription (`billingCheckMs` in the store). An
-      // Account of before asks about every one each minute, so none here waits longer than the
-      // interval for its first, spread over it. A row that Account adds is due at once.
-      "0082_billing_check_due": {
-        up: async (db) => {
-          await sql`
-            set local lock_timeout = '10s';
-            alter table cloud_computers add column billing_check_at timestamptz not null default now();
-            update cloud_computers set billing_check_at = now() + random() * interval '15 minutes'
-              where billing_status = 'active' and tombstoned_at is null and state <> 'deleted'
-                and deletion_requested_at is null;
-            create index cloud_computers_billing_check on cloud_computers(billing_check_at)
-              where tombstoned_at is null and state <> 'deleted' and deletion_requested_at is null
-          `.execute(db);
-        },
-      },
-      // What the browser pass asks every second. An app that renews leaves its earlier tokens
-      // behind, revoked, so the check of its sign-in looks only among the live ones.
-      "0083_browser_pass_indexes": {
-        up: async (db) => {
-          await sql`
-            set local lock_timeout = '10s';
-            create index oauth_refresh_token_live on oauth_refresh_token(user_id)
-              where revoked is null;
-            create index cloud_browser_exit_owed on cloud_browser_exit_devices(browser)
-              where state in ('pending','removing')
-          `.execute(db);
-        },
-      },
     };
   },
 };

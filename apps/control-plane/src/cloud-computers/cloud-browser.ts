@@ -888,8 +888,9 @@ export class CloudBrowsers {
             eb.exists(this.#closing(this.db, now).select("browser")),
             eb.exists(this.#ending(this.db, now).select("s.browser")),
             ...(this.devices?.owed().map((work) => eb.exists(work)) ?? []),
-            // Last, for it asks about every sign-in.
-            eb.exists(this.#over(this.db, now).select("s.browser")),
+            // Last, for it asks about every sign-in. Counted, for PostgreSQL plans `exists` as if
+            // a row were soon found, and there is mostly none: this keeps the plan of `#over`.
+            eb(this.#over(this.db, now).select(eb.fn.countAll().as("over")), ">", 0),
           ])
           .as("owed"),
       )

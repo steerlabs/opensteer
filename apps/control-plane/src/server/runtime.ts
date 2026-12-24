@@ -1,12 +1,11 @@
 import { billingErrorDetails, billingEvent } from "../cloud-computers/billing-error.js";
-import { BillingPasses } from "../cloud-computers/billing-passes.js";
 import { appsDomainTrialWarningMessage } from "@opensteer/control-plane-protocol/app-host-domain";
 import { logAccountEvent } from "./events.js";
 import { sendHeartbeat } from "@opensteer/shared/heartbeat";
 import { AgentDirectoryStore } from "../agent-directory/store.js";
 import { CloudComputerClaims } from "../cloud-computers/claim.js";
 import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
-import { billingPassMs, CloudComputerStore } from "../cloud-computers/store.js";
+import { CloudComputerStore } from "../cloud-computers/store.js";
 import type { WorkspaceProvider } from "../cloud-computers/workspace-provider.js";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { CloudComputerStripe } from "../cloud-computers/stripe.js";
@@ -347,25 +346,35 @@ export async function startControlPlane(
         : undefined;
     notificationDelivery?.start();
 
-    const billing =
-      cloudComputers && cloud
-        ? new BillingPasses({
-            urgent: (onError) =>
-              cloudComputers.reconcileBilling(onError, {
-                notReadyAfterMs: cloud.notReadyAfterMinutes * 60_000,
-                onFinding: ({ event, ...fields }) => logAccountEvent(server.log, event, fields),
-              }),
-            reads: (onError) => cloudComputers.verifySubscriptions(onError),
-            onError: billingError,
-            onClean: () =>
+    let billingPass: Promise<boolean | void> | undefined;
+    runBilling = () => {
+      if (!billingPass && cloudComputers && cloud) {
+        // A heartbeat only after a pass that ran here, start to end, with nothing failing.
+        let failed = false;
+        const passError = (error: unknown) => {
+          failed = true;
+          billingError(error);
+        };
+        billingPass = cloudComputers
+          .reconcileBilling(passError, {
+            notReadyAfterMs: cloud.notReadyAfterMinutes * 60_000,
+            onFinding: ({ event, ...fields }) => logAccountEvent(server.log, event, fields),
+          })
+          .then((ran) => {
+            if (ran && !failed)
               sendHeartbeat(cloud.heartbeatUrl, {
                 onError: (status) =>
                   logAccountEvent(server.log, "account.heartbeat.failed", { status }),
-              }),
+              });
+            return ran;
           })
-        : undefined;
-    runBilling = () => billing?.run();
-    const billingTimer = billing ? setInterval(runBilling, billingPassMs) : undefined;
+          .catch(billingError)
+          .finally(() => {
+            billingPass = undefined;
+          });
+      }
+    };
+    const billingTimer = cloudComputers ? setInterval(runBilling, 60_000) : undefined;
     billingTimer?.unref();
     runBilling();
 
@@ -474,7 +483,7 @@ export async function startControlPlane(
           await cloudComputers?.browsers.shutdown();
           clearInterval(backupTimer);
           clearInterval(transferTimer);
-          await billing?.close();
+          await billingPass;
           await backupPass;
           await transferPass;
           await legacySweepPass;

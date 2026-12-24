@@ -1,226 +1,241 @@
-import { expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
+import { beforeEach, expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { runCloudComputerOperator } from "./operator.js";
-import {
-  billingCheckMs,
-  billingLapseKeptMilliseconds,
-  billingPassMs,
-  CloudComputerStore,
-} from "./store.js";
+import { billingLapseKeptMilliseconds } from "./store.js";
+import type { StripeSubscription } from "./stripe.js";
 
-integration("the billing passes", () => {
-  const f = cloudComputerFixture({ snapshotCapacity: 10 });
-  const { cloud, database, stripe, subscriptions, buy } = f;
-  type Order = Awaited<ReturnType<typeof buy>>["order"];
+integration("the billing pass", () => {
+  const f = cloudComputerFixture({ snapshotCapacity: 20 });
+  const { cloud, database, other, stripe, subscriptions, buy } = f;
+  type Bought = Awaited<ReturnType<typeof buy>>;
   const later = (ms: number) => (f.now = new Date(+f.now + ms));
   const failed = (error: unknown) => {
     throw error;
   };
-  const status = (order: Order, value: "active" | "past_due" | "canceled") =>
-    subscriptions.set(order.subscription, { ...order.details, status: value });
-  const row = (id: Awaited<ReturnType<typeof buy>>["id"]) =>
+  /** What Stripe says from now on. It sends no event. */
+  const says = (order: Bought["order"], status: StripeSubscription["status"]) =>
+    subscriptions.set(order.subscription, { ...order.details, status });
+  const set = (id: Bought["id"], values: Parameters<typeof change>[1]) => change(id, values);
+  const change = (
+    id: Bought["id"],
+    values: Partial<Record<"deletionRequestedAt" | "leftAt", Date>>,
+  ) => database.updateTable("cloudComputers").set(values).where("id", "=", id).execute();
+  const row = (id: Bought["id"]) =>
     database
       .selectFrom("cloudComputers")
       .selectAll()
       .where("id", "=", id)
       .executeTakeFirstOrThrow();
-  const reads = (order: Order) =>
-    stripe.subscription.mock.calls.filter(([id]) => id === order.subscription).length;
+  const answer = async (id: string) => subscriptions.get(id)!;
+  beforeEach(() => {
+    stripe.subscription.mockReset().mockImplementation(answer);
+  });
   /** Stripe answers for this one only once it is let to, with what it knew when asked. */
-  function hold(order: Order) {
+  function hold(order: Bought["order"]) {
     const gate = Promise.withResolvers<void>();
     const asked = Promise.withResolvers<void>();
     stripe.subscription.mockImplementation(async (id) => {
-      const answer = subscriptions.get(id)!;
+      const known = await answer(id);
       if (id === order.subscription) {
         asked.resolve();
         await gate.promise;
       }
-      return answer;
+      return known;
     });
     return { asked: asked.promise, release: () => gate.resolve() };
   }
+  /** Until as many statements of this database wait for a lock. */
+  const waiting = (count: number) =>
+    vi.waitFor(
+      async () => {
+        const { rows } = await sql<{ waiting: string }>`select count(*) as waiting
+          from pg_stat_activity where datname=current_database() and wait_event_type='Lock'`.execute(
+          other,
+        );
+        expect(Number(rows[0]!.waiting)).toBe(count);
+      },
+      { interval: 5, timeout: 5_000 },
+    );
+  /** Holds the pass's lock, as another replica in the middle of its own does. */
+  const elsewhere = (work: () => Promise<void>) =>
+    other.connection().execute(async (connection) => {
+      const key = sql`hashtextextended('cloud-computer-billing-reconcile',0)`;
+      await sql`select pg_advisory_lock(${key})`.execute(connection);
+      try {
+        await work();
+      } finally {
+        await sql`select pg_advisory_unlock(${key})`.execute(connection);
+      }
+    });
+  /** Pays again for a cancelled Cloud Computer, with a subscription in this state. */
+  async function payAgain({ account }: Bought, status: StripeSubscription["status"]) {
+    const order = f.purchase(account.id);
+    says(order, status);
+    await cloud.checkout(account.id, order.requestId);
+    return {
+      order,
+      complete: async () =>
+        expect((await f.webhook("checkout.session.completed", order.session)).statusCode).toBe(200),
+    };
+  }
+  /** Cancelled, and kept for as long as a lapse is. */
+  async function lapsed() {
+    const bought = await buy();
+    says(bought.order, "canceled");
+    await cloud.reconcileBilling(failed);
+    expect(await row(bought.id)).toMatchObject({ billingStatus: "canceled" });
+    return bought;
+  }
 
-  it("finds a change whose event never arrived within the bound, and reads nothing sooner", async () => {
-    const { id, order } = await buy();
-    await f.billingMinute(failed);
+  it("reads every live subscription each pass, so a change without an event lasts one minute", async () => {
+    const [changed, same] = [await buy(), await buy()];
+    await cloud.reconcileBilling(failed);
+    says(changed.order, "past_due");
     stripe.subscription.mockClear();
-    status(order, "past_due");
-    for (let passed = billingPassMs; passed < billingCheckMs; passed += billingPassMs) {
-      later(billingPassMs);
-      await f.billingMinute(failed);
-    }
-    expect(stripe.subscription).not.toHaveBeenCalled();
-    later(billingPassMs);
-    await f.billingMinute(failed);
-    expect(await row(id)).toMatchObject({ billingStatus: "past_due", state: "suspended" });
-    // Not paid for: a person may be waiting, so every pass asks again.
-    stripe.subscription.mockClear();
-    status(order, "active");
-    later(billingPassMs);
-    await f.billingMinute(failed);
-    expect(await row(id)).toMatchObject({ billingStatus: "active", billingLapsedAt: null });
+    later(60_000);
+    await cloud.reconcileBilling(failed);
+    expect(stripe.subscription.mock.calls.map(([id]) => id).toSorted()).toEqual(
+      [changed.order.subscription, same.order.subscription].toSorted(),
+    );
+    expect(await row(changed.id)).toMatchObject({ billingStatus: "past_due", state: "suspended" });
   });
 
-  it("counts an event as the check, and leaves what the read did not change alone", async () => {
-    const { id, order } = await buy();
-    await f.billingMinute(failed);
-    later(billingCheckMs - billingPassMs);
-    await f.webhook("customer.subscription.updated", { id: order.subscription });
-    stripe.subscription.mockClear();
-    later(billingPassMs);
-    await cloud.verifySubscriptions(failed);
-    expect(stripe.subscription).not.toHaveBeenCalled();
-    const before = await row(id);
-    later(billingCheckMs);
-    await cloud.verifySubscriptions(failed);
-    expect(reads(order)).toBe(1);
-    expect(await row(id)).toEqual({ ...before, billingCheckAt: new Date(+f.now + billingCheckMs) });
-  });
-
-  it("reports, deletes and follows an unpaid one while the reads wait for Stripe", async () => {
-    const [slow, gone, lapsed] = [await buy(), await buy(), await buy()];
-    await f.billingMinute(failed);
-    status(lapsed.order, "past_due");
-    await f.webhook("customer.subscription.updated", { id: lapsed.order.subscription });
-    later(billingCheckMs);
-    const held = hold(slow.order);
-    const verifying = cloud.verifySubscriptions(failed);
-    await held.asked;
+  it("does what somebody waits for before it reads the paid ones", async () => {
+    const paid = await buy();
+    const [gone, moved, unpaid, ended] = [await buy(), await buy(), await buy(), await lapsed()];
+    says(unpaid.order, "past_due");
+    await cloud.reconcileBilling(failed);
+    later(billingLapseKeptMilliseconds);
+    await set(gone.id, { deletionRequestedAt: f.now });
+    await set(moved.id, { leftAt: f.now });
     await database
       .updateTable("cloudComputers")
-      .set({ deletionRequestedAt: f.now })
-      .where("id", "=", gone.id)
+      .set({ billingStatus: "canceled", billingLapsedAt: f.now, state: "suspended" })
+      .where("id", "=", moved.id)
       .execute();
-    status(lapsed.order, "active");
-    const onFinding = vi.fn();
-    expect(await cloud.reconcileBilling(failed, { onFinding, notReadyAfterMs: 0 })).toBe(true);
-    expect(onFinding).toHaveBeenCalledWith(
-      expect.objectContaining({ event: "account.cloud_computer.not_ready", computerId: slow.id }),
-    );
-    expect(await row(gone.id)).toMatchObject({
-      state: "deleted",
-      billingSettledAt: expect.any(Date),
-    });
-    expect(await row(lapsed.id)).toMatchObject({ billingStatus: "active" });
-    held.release();
-    await verifying;
-  });
-
-  it("reports its findings before it asks Stripe anything", async () => {
-    const { id } = await buy();
+    // The one unpaid for longest is another's to delete.
+    await database
+      .updateTable("cloudComputers")
+      .set({ billingLapsedAt: f.now })
+      .where("id", "=", unpaid.id)
+      .execute();
     const order: string[] = [];
-    stripe.validateOffer.mockImplementationOnce(async () => void order.push("stripe"));
+    const names = new Map(
+      Object.entries({ paid, gone, moved, unpaid, ended }).map(([name, { order }]) => [
+        order.subscription,
+        name,
+      ]),
+    );
+    stripe.validateOffer.mockImplementationOnce(async () => void order.push("offer"));
+    stripe.subscription.mockImplementation(async (id) => {
+      order.push(names.get(id)!);
+      return answer(id);
+    });
     await cloud.reconcileBilling(failed, {
       notReadyAfterMs: 0,
       onFinding: (finding) => {
-        if ("computerId" in finding && finding.computerId === id) order.push("finding");
+        if ("computerId" in finding && finding.computerId === paid.id) order.push("finding");
       },
     });
-    expect(order).toEqual(["finding", "stripe"]);
+    expect([...new Set(order)].slice(0, 2)).toEqual(["finding", "offer"]);
+    expect(new Set(order)).toEqual(
+      new Set(["finding", "offer", "ended", "gone", "moved", "unpaid", "paid"]),
+    );
+    expect(order.indexOf("paid")).toBe(order.length - 1);
+    expect(await row(gone.id)).toMatchObject({ billingSettledAt: expect.any(Date) });
+    expect(await row(ended.id)).toMatchObject({ state: "deleted" });
+    expect(subscriptions.get(moved.order.subscription)?.status).toBe("canceled");
   });
 
-  it("shares the due reads between two replicas, each read once", async () => {
-    const bought = [];
-    // Each due a second after the one before, so the first is the one both start with.
-    for (let n = 0; n < 5; n++) {
-      bought.push(await buy());
-      await f.billingMinute(failed);
-      later(1000);
-    }
-    later(billingCheckMs);
-    stripe.subscription.mockClear();
-    const held = hold(bought[0]!.order);
-    const first = cloud.verifySubscriptions(failed);
-    await held.asked;
-    // The other replica passes the one being read, and does the rest.
-    await f.createBillingStore().verifySubscriptions(failed);
-    expect(bought.map(({ order }) => reads(order))).toEqual([1, 1, 1, 1, 1]);
-    held.release();
-    await first;
-    expect(bought.map(({ order }) => reads(order))).toEqual([1, 1, 1, 1, 1]);
-    for (const { id } of bought)
-      expect((await row(id)).billingCheckAt).toEqual(new Date(+f.now + billingCheckMs));
-  });
-
-  it("leaves a failed read due for the next pass of any replica, and holds up no other", async () => {
-    const [bad, good] = [await buy(), await buy()];
-    await f.billingMinute(failed);
-    later(billingCheckMs);
-    status(good.order, "past_due");
+  it("goes on past each one Stripe fails for", async () => {
+    const pair = async () => [await buy(), await buy()] as const;
+    const [gone, moved, paid] = [await pair(), await pair(), await pair()];
+    for (const { id } of gone) await set(id, { deletionRequestedAt: f.now });
+    for (const { id } of moved) await set(id, { leftAt: f.now });
+    says(paid[1].order, "past_due");
+    const broken = new Set([gone, moved, paid].map(([first]) => first.order.subscription));
     stripe.subscription.mockImplementation(async (id) => {
-      if (id === bad.order.subscription) throw new Error("Stripe is down");
-      return subscriptions.get(id)!;
+      if (broken.has(id)) throw new Error("Stripe is down");
+      return answer(id);
     });
     const errors = vi.fn();
-    await cloud.verifySubscriptions(errors);
+    await cloud.reconcileBilling(errors);
+    expect(errors).toHaveBeenCalledTimes(3);
+    expect(await row(gone[1].id)).toMatchObject({ billingSettledAt: expect.any(Date) });
+    expect(subscriptions.get(moved[1].order.subscription)?.status).toBe("canceled");
+    expect(await row(paid[1].id)).toMatchObject({ billingStatus: "past_due" });
+  });
+
+  it("waits only so long for a row somebody else keeps, says so, and does the rest", async () => {
+    const [held, free] = [await buy(), await buy()];
+    says(free.order, "past_due");
+    const errors = vi.fn();
+    await other.transaction().execute(async (tx) => {
+      await sql`select from cloud_computers where id=${held.id} for no key update`.execute(tx);
+      expect(await cloud.reconcileBilling(errors)).toBe(true);
+    });
     expect(errors).toHaveBeenCalledOnce();
-    expect(await row(good.id)).toMatchObject({ billingStatus: "past_due" });
-    stripe.subscription.mockImplementation(async (id) => subscriptions.get(id)!);
-    status(bad.order, "past_due");
-    later(billingPassMs);
-    await f.createBillingStore().verifySubscriptions(failed);
-    expect(await row(bad.id)).toMatchObject({ billingStatus: "past_due" });
+    expect(await row(free.id)).toMatchObject({ billingStatus: "past_due" });
+    // Its connection goes back as it came.
+    const { rows } = await sql<{ wait: string }>`select current_setting('lock_timeout') as wait
+      from generate_series(1, 4)`.execute(database);
+    expect(new Set(rows.map(({ wait }) => wait))).toEqual(new Set(["0"]));
   });
 
   it("never lets an answer from before a deletion undo it", async () => {
     const { id, account, order } = await buy();
-    await f.billingMinute(failed);
-    later(billingCheckMs);
     const held = hold(order);
-    const verifying = cloud.verifySubscriptions(failed);
+    const pass = cloud.reconcileBilling(failed);
     await held.asked;
     const deleting = cloud.mutate(id, "delete", account.id);
+    await waiting(1);
     held.release();
-    await Promise.all([verifying, deleting]);
-    await f.billingMinute(failed);
+    await Promise.all([pass, deleting]);
+    await cloud.reconcileBilling(failed);
     expect(await row(id)).toMatchObject({ state: "deleted", billingStatus: "canceled" });
     expect(subscriptions.get(order.subscription)?.status).toBe("canceled");
   });
 
-  it("asks Stripe before a lapse ends in deletion, and deletes nothing while it cannot", async () => {
+  it("changes nothing for the operator while another replica runs the pass", async () => {
     const { id, order } = await buy();
-    status(order, "past_due");
-    await f.billingMinute(failed);
+    await cloud.reconcileBilling(failed);
+    says(order, "canceled");
+    const before = await row(id);
+    stripe.subscription.mockClear();
+    await elsewhere(async () => {
+      expect(await runCloudComputerOperator(cloud, ["billing-reconcile"])).toEqual({
+        ran: false,
+        errors: [],
+      });
+    });
+    expect(stripe.subscription).not.toHaveBeenCalled();
+    expect(await row(id)).toEqual(before);
+    expect(await runCloudComputerOperator(cloud, ["billing-reconcile"])).toMatchObject({
+      ran: true,
+    });
+    expect(await row(id)).toMatchObject({ billingStatus: "canceled" });
+  });
+
+  it("deletes nothing at the end of a lapse while Stripe cannot say, or says it is paid", async () => {
+    const { id, order } = await buy();
+    says(order, "past_due");
+    await cloud.reconcileBilling(failed);
     // Paid again, and the event never came.
-    status(order, "active");
+    says(order, "active");
     later(billingLapseKeptMilliseconds);
     stripe.subscription.mockRejectedValue(new Error("Stripe is down"));
     const errors = vi.fn();
     await cloud.reconcileBilling(errors);
     expect(errors).toHaveBeenCalled();
     expect(await row(id)).toMatchObject({ deletionRequestedAt: null });
-    stripe.subscription.mockImplementation(async (name) => subscriptions.get(name)!);
+    stripe.subscription.mockImplementation(answer);
     await cloud.reconcileBilling(failed);
     expect(await row(id)).toMatchObject({
       deletionRequestedAt: null,
       billingStatus: "active",
       state: "active",
     });
-  });
-
-  it("reads every live subscription when the operator asks, due or not", async () => {
-    const [paid, ended] = [await buy(), await buy()];
-    status(ended.order, "canceled");
-    await f.billingMinute(failed);
-    stripe.subscription.mockClear();
-    await f.billingMinute(failed);
-    expect(stripe.subscription).not.toHaveBeenCalled();
-    status(paid.order, "past_due");
-    expect(await runCloudComputerOperator(cloud, ["billing-reconcile"])).toEqual({
-      ran: true,
-      errors: [],
-    });
-    expect([reads(paid.order), reads(ended.order)]).toEqual([1, 1]);
-    expect(await row(paid.id)).toMatchObject({ billingStatus: "past_due" });
-  });
-
-  it("finds what is due after a restart", async () => {
-    const { id, order } = await buy();
-    await f.billingMinute(failed);
-    status(order, "past_due");
-    later(billingCheckMs);
-    await new CloudComputerStore(database, f.cloudOptions).verifySubscriptions(failed);
-    expect(await row(id)).toMatchObject({ billingStatus: "past_due" });
   });
 });
