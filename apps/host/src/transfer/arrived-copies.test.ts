@@ -24,7 +24,9 @@ it("stops the other copy when one of a Mac's two fails, and says why", async () 
         { name: "agent-home", ...copy },
       ],
     });
-    await expect(receiving).rejects.toMatchObject({ code: expect.stringMatching(/EEXIST|ENOTDIR/u) });
+    await expect(receiving).rejects.toMatchObject({
+      code: expect.stringMatching(/EEXIST|ENOTDIR/u),
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
