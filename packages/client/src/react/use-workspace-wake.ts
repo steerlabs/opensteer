@@ -230,7 +230,7 @@ export function useWorkspaceWake(
     message:
       failure +
       (sends
-        ? `${name} is asleep. It wakes as you write.`
+        ? `${name} is asleep. It wakes as you write, which can incur charges.`
         : `${name} is offline. Waking it can incur charges.`),
     action: { label: current ? "Try again" : personal ? "Wake computer" : "Wake Linux", run: wake },
   };

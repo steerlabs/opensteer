@@ -241,7 +241,7 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   const create = watchStarts();
   const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. It wakes as you write.",
+    "Your Cloud Computer is asleep. It wakes as you write, which can incur charges.",
   );
   // Only looking starts nothing.
   expect(wake).not.toHaveBeenCalled();

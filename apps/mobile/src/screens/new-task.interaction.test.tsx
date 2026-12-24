@@ -1219,7 +1219,9 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
     drafts.readSavedDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId));
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   await vi.waitFor(async () => expect((await saved())?.text).toBe("Run the tests"));
-  expect(container.textContent).toContain("Your Cloud Computer is asleep. It wakes as you write.");
+  expect(container.textContent).toContain(
+    "Your Cloud Computer is asleep. It wakes as you write, which can incur charges.",
+  );
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   expect(harness.composerProps?.blocker).toBeNull();
