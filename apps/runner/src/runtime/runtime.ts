@@ -221,6 +221,7 @@ import {
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { LiveProgressBuffer } from "./live-progress.js";
 import { RunJournal, RunJournalError } from "./run-journal.js";
+import { HeldForReaders } from "./held-for-readers.js";
 import { RunStart } from "./run-start.js";
 
 /** A Run's fresh capability tokens, or null once its grant has ended. */
@@ -386,6 +387,7 @@ interface HarnessAuthenticationEntry {
 interface RunReports {
   readonly events: RunJournal;
   readonly start: RunStart;
+  readonly held: HeldForReaders;
   readonly queue: MutationQueue;
   sessionBound: Extract<RunnerOperationalReport, { readonly type: "runner.session-bound" }> | null;
   /** Pre-start prompt-dispatched signal, cleared once a durable event supersedes it. */
@@ -4045,7 +4047,25 @@ export class RunnerRuntime {
   /** The Runs whose live text somebody reads; null while the Host has not said, for all of them. */
   setLiveReaders(runIds: ReadonlySet<RunId> | null): void {
     this.#liveReaders = runIds;
-    for (const [runId, active] of this.#runs) active.live.setRead(this.#liveRead(runId));
+    for (const [runId, active] of this.#runs) {
+      const read = this.#liveRead(runId);
+      active.live.setRead(read);
+      if (read) void this.#releaseHeld(active);
+    }
+  }
+
+  /** Records what was kept back while nobody read the Run. */
+  async #releaseHeld(active: ActiveRun): Promise<void> {
+    const { journal } = active;
+    try {
+      await journal.queue.run(async () => {
+        if (journal.discarded || journal.terminal) return;
+        for (const event of journal.held.release()) await this.#recordEvent(active, event);
+      });
+    } catch (error) {
+      this.#logJournalError(active, error);
+    }
+    void this.#pumpJournal(active);
   }
 
   #liveRead(runId: RunId): boolean {
@@ -4705,6 +4725,7 @@ export class RunnerRuntime {
         runWorking: null,
         sessionBound: null,
         start: new RunStart(),
+        held: new HeldForReaders(),
         terminal: null,
       },
       leaseCorrelated: false,
@@ -6444,8 +6465,10 @@ export class RunnerRuntime {
       outcome.type === "run.failed" || outcome.type === "run.retry"
         ? this.#runRedactionContext(active)
         : undefined;
-    for (const event of active.journal.start.admit(fittedDurableEvent(outcome, redaction)))
-      await this.#recordEvent(active, event);
+    const { held, start } = active.journal;
+    const read = this.#liveRead(active.command.context.runId);
+    for (const event of start.admit(fittedDurableEvent(outcome, redaction)))
+      for (const recorded of held.admit(event, read)) await this.#recordEvent(active, recorded);
   }
 
   async #recordEvent(active: ActiveRun, event: HarnessDurableEvent): Promise<void> {
