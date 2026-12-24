@@ -1,6 +1,5 @@
-import { outsideName } from "@opensteer/shared/outsideName";
 import { HostedCdp, hostedStandard } from "./hosted-cdp.js";
-import type { HostedBrowser, HostedHome } from "./hosted-home.js";
+import { profileName, type HostedBrowser, type HostedHome } from "./hosted-home.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canMergeWheelDeltas } from "@opensteer/shared/browserTouch";
@@ -1152,8 +1151,6 @@ interface StandardCdpEntry {
 
 /** How long a person's close of a page is remembered as the cause of work on it ending. */
 const personClosedMemoryMs = 10 * 60_000;
-
-const profileName = (asked: string) => outsideName(asked, 120) || "Browser profile";
 
 interface BrowserRequestAnswer {
   readonly requestId: RequestId;
