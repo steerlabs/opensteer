@@ -46,6 +46,12 @@ export function isFreeModel(model: NamedModel): boolean {
 /** What the model menu says of a free model nobody has read about. */
 export const unreadFreeModelLine = "Free, from OpenCode. What you write may be used to improve it.";
 
+/** What a person reads when a free model answers no more. Its maker doesn't say for how long. */
+export const freeModelUsedUp = {
+  title: "The free model is used up for now",
+  signIn: "Sign in to your own AI to go on.",
+} as const;
+
 /** What the model menu says of a free model, and nothing of any other. */
 export function freeModelLine(model: NamedModel): string | null {
   if (!isFreeModel(model)) return null;

@@ -1,8 +1,11 @@
 import {
+  automaticallyRunnable,
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
   classifyChatGptUsageLimit,
+  freeModelUsedUp,
   harnessUsageLimitFailureCode,
+  isFreeModel,
   parseUsageLimitResetAt,
 } from "@opensteer/core";
 import type { RunEntry, ThreadSummary, TranscriptEntry } from "./client.js";
@@ -23,6 +26,8 @@ export interface UsageLimitRecoveryModel {
   /** Whose mark it wears: ChatGPT's for a limit on that plan, whichever engine met it. */
   readonly driverKind: string | null;
   readonly chatGptKind: "workspace" | "personal" | null;
+  /** The free model of a first task is used up, and the person has no AI of their own yet. */
+  readonly needsOwnAi?: boolean;
   readonly title: string;
   /** When it resets or goes on; null when nothing says. */
   readonly timing: string | null;
@@ -111,6 +116,14 @@ export function usageLimitRecoveryModel(input: {
     message: run.error.message,
   });
 
+  const free = isFreeModel(thread.modelSelection);
+  const ownAi = input.placements.some(
+    (option) =>
+      option.environmentId === thread.environmentId &&
+      option.harnessInstanceId !== thread.harnessInstanceId &&
+      automaticallyRunnable(option),
+  );
+
   const resetMs = usageLimitResetMs(thread, entries);
   const resetAt = resetMs === null ? null : new Date(resetMs).toISOString();
   const resetPassed = resetMs !== null && resetMs <= now;
@@ -133,9 +146,13 @@ export function usageLimitRecoveryModel(input: {
     heldCount > 0 ? ` with your ${heldCount} held message${heldCount > 1 ? "s" : ""}` : "";
   return {
     runId,
-    driverKind: chatGptKind === null ? (placement?.driverKind ?? null) : "codex",
+    // A free model wears no mark: the person never chose the engine that brought it.
+    driverKind: free ? null : chatGptKind === null ? (placement?.driverKind ?? null) : "codex",
     chatGptKind,
-    title: `${chatGptKind === null ? (placement?.engineName ?? thread.harnessLabel) : "ChatGPT"} usage limit reached`,
+    needsOwnAi: free && !ownAi,
+    title: free
+      ? freeModelUsedUp.title
+      : `${chatGptKind === null ? (placement?.engineName ?? thread.harnessLabel) : "ChatGPT"} usage limit reached`,
     timing:
       at === null
         ? null
@@ -146,8 +163,11 @@ export function usageLimitRecoveryModel(input: {
             : resetPassed
               ? `Limit reset ${at}`
               : `Resets ${at}`,
-    detail:
-      chatGptKind === "workspace"
+    detail: free
+      ? ownAi
+        ? "Pick your own AI below and send a message to go on."
+        : freeModelUsedUp.signIn
+      : chatGptKind === "workspace"
         ? "You’ve reached your workspace’s limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits."
         : at !== null
           ? null
@@ -172,7 +192,7 @@ export function usageLimitRecoveryModel(input: {
 }
 
 export interface UsageLimitAction {
-  readonly kind: "resume" | "copy-request" | "manage-usage" | "switch-account";
+  readonly kind: "resume" | "sign-in" | "copy-request" | "manage-usage" | "switch-account";
   readonly label: string;
   /** The one step that gets the task going again; the rest stand back. */
   readonly primary: boolean;
@@ -194,6 +214,9 @@ export function usageLimitActions(
     ...(resume === null
       ? []
       : [{ kind: "resume", label: resume, primary: !model.scheduled } as const]),
+    ...(model.needsOwnAi && reader.canRespond
+      ? [{ kind: "sign-in", label: "Sign in to your AI", primary: resume === null } as const]
+      : []),
     ...(model.chatGptKind === "workspace"
       ? [
           {

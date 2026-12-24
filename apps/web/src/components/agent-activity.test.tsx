@@ -263,6 +263,7 @@ describe("AgentTranscript", () => {
     const limit: ActiveUsageLimit = {
       canRespond: true,
       model: { ...limitModel, runId: "run-b" },
+      signIn: () => undefined,
       switchAccount: null,
     };
     for (const value of [null, limit]) {

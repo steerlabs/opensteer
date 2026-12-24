@@ -1263,6 +1263,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         ? {
             canRespond,
             model: limitRecovery,
+            signIn: () => navigation.navigate("SetupAi", { add: true, deploymentId }),
             switchAccount:
               usageAlternative && thread
                 ? {
@@ -1284,10 +1285,12 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : null,
     [
       canRespond,
+      deploymentId,
       endedMessage,
       hostClient,
       limitRecovery,
       mutationGate,
+      navigation,
       thread,
       threadId,
       usageAlternative,

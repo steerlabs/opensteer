@@ -158,6 +158,19 @@ describe("OpenCode protocol", () => {
       providerFailure({ type: "provider.quota", status: 402, message: "Payment required" }, [])
         .details,
     ).toBeUndefined();
+    // OpenCode's own words for a used-up free model sell a subscription nobody here has heard of.
+    expect(
+      providerFailure(
+        {
+          type: "provider.free-limit",
+          message: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go",
+        },
+        [],
+      ),
+    ).toMatchObject({
+      details: { failureCode: harnessUsageLimitFailureCode },
+      message: "The free model is used up for now. Sign in to your own AI to go on.",
+    });
   });
 });
 

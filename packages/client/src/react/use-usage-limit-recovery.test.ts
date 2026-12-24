@@ -63,7 +63,7 @@ describe("useUsageLimitSteps", () => {
       useUsageLimitSteps({
         client: client ? ({ setThreadLimitRecovery } as unknown as HostClient) : null,
         copy,
-        limit: { canRespond: true, model, switchAccount: null, ...limit },
+        limit: { canRespond: true, model, signIn: vi.fn(), switchAccount: null, ...limit },
         open,
         threadId: "thread-1",
       }),

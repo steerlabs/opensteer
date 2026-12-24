@@ -1,4 +1,4 @@
-import { OpensteerError, harnessUsageLimitFailureCode } from "@opensteer/core";
+import { freeModelUsedUp, OpensteerError, harnessUsageLimitFailureCode } from "@opensteer/core";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -158,9 +158,12 @@ export function providerFailure(
   secrets: readonly string[],
 ): OpensteerError {
   const anthropicLimit = parseAnthropicUsageLimit(error?.message);
+  // OpenCode's own words offer its subscription, which nobody here has heard of.
+  const freeLimit = error?.type === "provider.free-limit";
   const limited = Boolean(
     error &&
-    (error.status === 429 ||
+    (freeLimit ||
+      error.status === 429 ||
       error.type === "provider.rate-limit" ||
       (error.type === "provider.quota" && error.status !== 402) ||
       anthropicLimit !== undefined),
@@ -168,7 +171,9 @@ export function providerFailure(
   const resetAt = anthropicLimit?.resetAt ?? parseUsageLimitResetAt(error?.response?.body);
   return new OpensteerError({
     code: "harness_error",
-    message: redactOpencode(error?.message ?? "OpenCode execution failed", secrets),
+    message: freeLimit
+      ? `${freeModelUsedUp.title}. ${freeModelUsedUp.signIn}`
+      : redactOpencode(error?.message ?? "OpenCode execution failed", secrets),
     ...(limited
       ? {
           details: {
