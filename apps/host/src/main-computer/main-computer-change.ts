@@ -560,6 +560,8 @@ export class MainComputerChange {
           return;
         }
         await this.#transition(change, { step: "waiting", fraction: 1 });
+        // From here on the lease's answers say when the other computer took over.
+        void this.#ports.renewLease().catch(() => undefined);
         return;
       }
       case "cancelling":
