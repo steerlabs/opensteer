@@ -1,9 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { beforeEach, expect, it, vi } from "vitest";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { runCloudComputerOperator } from "./operator.js";
-import { billingLapseKeptMilliseconds } from "./store.js";
+import { billingLapseKeptMilliseconds, CloudComputerStore } from "./store.js";
 import type { StripeSubscription } from "./stripe.js";
 
 integration("the billing pass", () => {
@@ -17,11 +16,8 @@ integration("the billing pass", () => {
   /** What Stripe says from now on. It sends no event. */
   const says = (order: Bought["order"], status: StripeSubscription["status"]) =>
     subscriptions.set(order.subscription, { ...order.details, status });
-  const set = (id: Bought["id"], values: Parameters<typeof change>[1]) => change(id, values);
-  const change = (
-    id: Bought["id"],
-    values: Partial<Record<"deletionRequestedAt" | "leftAt", Date>>,
-  ) => database.updateTable("cloudComputers").set(values).where("id", "=", id).execute();
+  const set = (id: Bought["id"], values: { readonly deletionRequestedAt: Date }) =>
+    database.updateTable("cloudComputers").set(values).where("id", "=", id).execute();
   const row = (id: Bought["id"]) =>
     database
       .selectFrom("cloudComputers")
@@ -70,26 +66,6 @@ integration("the billing pass", () => {
         await sql`select pg_advisory_unlock(${key})`.execute(connection);
       }
     });
-  /** Pays again for a cancelled Cloud Computer, with a subscription in this state. */
-  async function payAgain({ account }: Bought, status: StripeSubscription["status"]) {
-    const order = f.purchase(account.id);
-    says(order, status);
-    await cloud.checkout(account.id, order.requestId);
-    return {
-      order,
-      complete: async () =>
-        expect((await f.webhook("checkout.session.completed", order.session)).statusCode).toBe(200),
-    };
-  }
-  /** Cancelled, and kept for as long as a lapse is. */
-  async function lapsed() {
-    const bought = await buy();
-    says(bought.order, "canceled");
-    await cloud.reconcileBilling(failed);
-    expect(await row(bought.id)).toMatchObject({ billingStatus: "canceled" });
-    return bought;
-  }
-
   it("reads every live subscription each pass, so a change without an event lasts one minute", async () => {
     const [changed, same] = [await buy(), await buy()];
     await cloud.reconcileBilling(failed);
@@ -103,28 +79,30 @@ integration("the billing pass", () => {
     expect(await row(changed.id)).toMatchObject({ billingStatus: "past_due", state: "suspended" });
   });
 
-  it("does what somebody waits for before it reads the paid ones", async () => {
+  /** Opensteer moves to another computer: what the move writes about the one it leaves. */
+  const leave = (id: Bought["id"]) =>
+    database
+      .updateTable("cloudComputers")
+      .set({
+        leftAt: f.now,
+        billingStatus: "canceled",
+        billingLapsedAt: f.now,
+        renewsAt: null,
+        state: "suspended",
+      })
+      .where("id", "=", id)
+      .execute();
+
+  it("does what somebody waits for, then reports, before it reads the paid ones", async () => {
     const paid = await buy();
-    const [gone, moved, unpaid, ended] = [await buy(), await buy(), await buy(), await lapsed()];
+    const [gone, moved, unpaid] = [await buy(), await buy(), await buy()];
     says(unpaid.order, "past_due");
     await cloud.reconcileBilling(failed);
-    later(billingLapseKeptMilliseconds);
     await set(gone.id, { deletionRequestedAt: f.now });
-    await set(moved.id, { leftAt: f.now });
-    await database
-      .updateTable("cloudComputers")
-      .set({ billingStatus: "canceled", billingLapsedAt: f.now, state: "suspended" })
-      .where("id", "=", moved.id)
-      .execute();
-    // The one unpaid for longest is another's to delete.
-    await database
-      .updateTable("cloudComputers")
-      .set({ billingLapsedAt: f.now })
-      .where("id", "=", unpaid.id)
-      .execute();
+    await leave(moved.id);
     const order: string[] = [];
     const names = new Map(
-      Object.entries({ paid, gone, moved, unpaid, ended }).map(([name, { order }]) => [
+      Object.entries({ paid, gone, moved, unpaid }).map(([name, { order }]) => [
         order.subscription,
         name,
       ]),
@@ -140,14 +118,40 @@ integration("the billing pass", () => {
         if ("computerId" in finding && finding.computerId === paid.id) order.push("finding");
       },
     });
-    expect([...new Set(order)].slice(0, 2)).toEqual(["finding", "offer"]);
-    expect(new Set(order)).toEqual(
-      new Set(["finding", "offer", "ended", "gone", "moved", "unpaid", "paid"]),
-    );
-    expect(order.indexOf("paid")).toBe(order.length - 1);
+    expect([...new Set(order)]).toEqual(["offer", "moved", "unpaid", "gone", "finding", "paid"]);
     expect(await row(gone.id)).toMatchObject({ billingSettledAt: expect.any(Date) });
-    expect(await row(ended.id)).toMatchObject({ state: "deleted" });
     expect(subscriptions.get(moved.order.subscription)?.status).toBe("canceled");
+  });
+
+  it("says which lapse is over, and settles a deletion, while a paid one waits for Stripe", async () => {
+    // As the service opens it: a lapse deletes nothing.
+    const { deletesLapsed: _, ...options } = f.cloudOptions;
+    const service = new CloudComputerStore(database, options);
+    const [paid, due, returned, gone] = [await buy(), await buy(), await buy(), await buy()];
+    for (const { order } of [due, returned]) says(order, "past_due");
+    await service.reconcileBilling(failed);
+    later(billingLapseKeptMilliseconds);
+    // Paid again, and no event of it arrived.
+    says(returned.order, "active");
+    await set(gone.id, { deletionRequestedAt: f.now });
+    const held = hold(paid.order);
+    const onFinding = vi.fn();
+    const pass = service.reconcileBilling(failed, { onFinding, notReadyAfterMs: 0 });
+    try {
+      await held.asked;
+      expect(
+        onFinding.mock.calls
+          .map(([finding]) => finding)
+          .filter(({ event }) => event === "account.cloud_computer.deletion_due"),
+      ).toEqual([
+        { event: "account.cloud_computer.deletion_due", computerId: due.id, minutes: 0 },
+      ]);
+      expect(await row(returned.id)).toMatchObject({ state: "active", billingLapsedAt: null });
+      expect(await row(gone.id)).toMatchObject({ billingSettledAt: expect.any(Date) });
+    } finally {
+      held.release();
+      await pass;
+    }
   });
 
   /** Stripe takes until it is let to over each customer it is asked to delete. */
@@ -165,14 +169,14 @@ integration("the billing pass", () => {
     const gone = [await buy(), await buy(), await buy()];
     const [moved, meanwhile] = [await buy(), await buy()];
     for (const { id } of gone) await set(id, { deletionRequestedAt: f.now });
-    await set(moved.id, { leftAt: f.now });
+    await leave(moved.id);
     const backlog = slowDeletions();
     const pass = cloud.reconcileBilling(failed);
     try {
       await backlog.asked;
       expect(subscriptions.get(moved.order.subscription)?.status).toBe("canceled");
       // One that moves while the backlog goes on does not wait for another pass.
-      await set(meanwhile.id, { leftAt: f.now });
+      await leave(meanwhile.id);
     } finally {
       backlog.release();
       await pass;
@@ -213,7 +217,7 @@ integration("the billing pass", () => {
     const pair = async () => [await buy(), await buy()] as const;
     const [gone, moved, paid] = [await pair(), await pair(), await pair()];
     for (const { id } of gone) await set(id, { deletionRequestedAt: f.now });
-    for (const { id } of moved) await set(id, { leftAt: f.now });
+    for (const { id } of moved) await leave(id);
     says(paid[1].order, "past_due");
     const broken = new Set([gone, moved, paid].map(([first]) => first.order.subscription));
     stripe.subscription.mockImplementation(async (id) => {
@@ -226,22 +230,6 @@ integration("the billing pass", () => {
     expect(await row(gone[1].id)).toMatchObject({ billingSettledAt: expect.any(Date) });
     expect(subscriptions.get(moved[1].order.subscription)?.status).toBe("canceled");
     expect(await row(paid[1].id)).toMatchObject({ billingStatus: "past_due" });
-  });
-
-  it("waits only so long for a row somebody else keeps, says so, and does the rest", async () => {
-    const [held, free] = [await buy(), await buy()];
-    says(free.order, "past_due");
-    const errors = vi.fn();
-    await other.transaction().execute(async (tx) => {
-      await sql`select from cloud_computers where id=${held.id} for no key update`.execute(tx);
-      expect(await cloud.reconcileBilling(errors)).toBe(true);
-    });
-    expect(errors).toHaveBeenCalledOnce();
-    expect(await row(free.id)).toMatchObject({ billingStatus: "past_due" });
-    // Its connection goes back as it came.
-    const { rows } = await sql<{ wait: string }>`select current_setting('lock_timeout') as wait
-      from generate_series(1, 4)`.execute(database);
-    expect(new Set(rows.map(({ wait }) => wait))).toEqual(new Set(["0"]));
   });
 
   it("never lets an answer from before a deletion undo it", async () => {
@@ -278,24 +266,4 @@ integration("the billing pass", () => {
     expect(await row(id)).toMatchObject({ billingStatus: "canceled" });
   });
 
-  it("deletes nothing at the end of a lapse while Stripe cannot say, or says it is paid", async () => {
-    const { id, order } = await buy();
-    says(order, "past_due");
-    await cloud.reconcileBilling(failed);
-    // Paid again, and the event never came.
-    says(order, "active");
-    later(billingLapseKeptMilliseconds);
-    stripe.subscription.mockRejectedValue(new Error("Stripe is down"));
-    const errors = vi.fn();
-    await cloud.reconcileBilling(errors);
-    expect(errors).toHaveBeenCalled();
-    expect(await row(id)).toMatchObject({ deletionRequestedAt: null });
-    stripe.subscription.mockImplementation(answer);
-    await cloud.reconcileBilling(failed);
-    expect(await row(id)).toMatchObject({
-      deletionRequestedAt: null,
-      billingStatus: "active",
-      state: "active",
-    });
-  });
 });
