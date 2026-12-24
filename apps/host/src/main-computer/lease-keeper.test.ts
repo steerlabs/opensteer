@@ -151,6 +151,15 @@ describe("MainComputerLeaseKeeper", () => {
     await vi.advanceTimersByTimeAsync(clockCheckMs);
     expect(cloud.account.leases).toHaveLength(asked + 2);
     expect(cloud.account.leases.at(-1)).toMatchObject({ workReady: true });
+    // Moving away again takes Agent home along from the Linux computer, which may be asleep.
+    await state.seal({ transferId: "trf_1", at: new Date() });
+    await cloud.keeper.renewNow();
+    expect(cloud.account.leases.at(-1)).toMatchObject({ workReady: true });
+    // A move that has only just arrived is not this Home's to work on before the Account says so.
+    state.row!.sealedAt = null;
+    state.row!.pendingCompletionTransferId = "trf_2";
+    await cloud.keeper.renewNow();
+    expect(cloud.account.leases.at(-1)).not.toHaveProperty("workReady");
     cloud.keeper.close();
   });
 
