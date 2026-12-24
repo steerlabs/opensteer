@@ -66,11 +66,11 @@ import path from "node:path";
 import { syncBrowserExtensionDirectory } from "./browser-extension-directory.js";
 import { logShutdownError, runShutdownStep, type ShutdownLog } from "../app/desktop-shutdown.js";
 import {
-  PersonalRuntimeReleaseError,
   personalRuntimePostgresBinDirectory,
   readPersonalRuntimeRelease,
   type VerifiedPersonalRuntimeRelease,
 } from "../releases/personal-runtime-release.js";
+import { PersonalRuntimeReleaseError } from "../releases/release-artifact.js";
 import type {
   PersonalDeploymentCredentialPort,
   PersonalDeploymentSecrets,
