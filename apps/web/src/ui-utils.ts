@@ -78,8 +78,8 @@ export function useMediaQuery(query: string): boolean {
  * like "in 12 min" or "Today" stays true without a timer per row, and a hidden
  * page does no work.
  */
-export function useMinuteClock(): number {
-  return useSharedMinuteClock(usePageVisible());
+export function useMinuteClock(active = true): number {
+  return useSharedMinuteClock(usePageVisible() && active);
 }
 
 /** Where a task opens, at one message when named. */
