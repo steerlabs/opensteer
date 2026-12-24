@@ -78,7 +78,9 @@ protocol LockedUseRuntimeServing: Sendable {
   func secureAfterServiceLoss(
     sessionID: String, expectedConsole: LockedUseConsoleSession
   ) async -> Bool
-  func refresh() async
+  /// The helper's periodic pass; returns the availability it found. `idle` says that the helper has
+  /// no session, no session opening and no cleanup outstanding.
+  func refresh(idle: Bool) async -> Bool
 }
 
 extension LockedUseRuntimeServing {
@@ -142,12 +144,14 @@ actor LockedUseRuntime {
     case recovering(sessionID: String, console: LockedUseConsoleSession)
   }
 
-  private let qualification: LockedUseQualification
+  private let qualification: any LockedUseQualifying
+  /// What the last full check that passed was made on, as an idle pass found it.
+  private var verifiedFiles: LockedUseBundleFiles?
   private let console: any LockedUseConsoleObserving
   private let unlockTrigger: any LockedUseUnlockTriggering
   private let requestRecoveryLock: @Sendable () -> Void
   private let coordinator: LockedUseCoordinator
-  private let server: LockedUseAuthorizationServer
+  private let server: any LockedUseAuthorizationArming
   private let initialSnapshot: LockedUseConsoleState
   nonisolated var login: LockedUseConsoleSession? { initialSnapshot.session }
   nonisolated var initialAvailable: Bool {
@@ -180,10 +184,10 @@ actor LockedUseRuntime {
   }
 
   init(
-    qualification: LockedUseQualification,
+    qualification: any LockedUseQualifying,
     console: any LockedUseConsoleObserving,
     coordinator: LockedUseCoordinator,
-    server: LockedUseAuthorizationServer,
+    server: any LockedUseAuthorizationArming,
     unlockTrigger: any LockedUseUnlockTriggering = SystemLockedUseUnlockTrigger(),
     requestRecoveryLock: @escaping @Sendable () -> Void = { LockedUseSystemLock.request() }
   ) {
@@ -218,7 +222,7 @@ actor LockedUseRuntime {
       guard session == login else { throw LockedUseRuntimeError.consoleChanged }
       guard negotiated else { throw LockedUseRuntimeError.negotiationRequired }
       guard let runID, !runID.isEmpty else { throw LockedUseRuntimeError.runRequired }
-      guard qualification.isCurrent() else {
+      guard isQualified() else {
         await coordinator.setServiceAvailable(false)
         throw LockedUseRuntimeError.unavailable
       }
@@ -284,7 +288,7 @@ actor LockedUseRuntime {
   /// needs an exact session/lease match and a live coordinator permit.
   func permits(sessionID: String, lease: LockedUseLease?) async -> Bool {
     if let lease {
-      guard qualification.isCurrent() else {
+      guard isQualified() else {
         await coordinator.setServiceAvailable(false)
         return false
       }
@@ -318,7 +322,7 @@ actor LockedUseRuntime {
       active.sessionID == sessionID, active.lease == lease
     else { return }
     let epoch = reservationEpoch
-    server.disarm()
+    server.disarm(nil)
     try await coordinator.endTurn(lease)
     guard epoch == reservationEpoch,
       case .active(let current) = reservation,
@@ -379,9 +383,11 @@ actor LockedUseRuntime {
   /// lock of this console). Reflects qualification, suppression, attempt
   /// budget, relock failure, and console identity so Desktop does not
   /// advertise `"locked-available"` when the helper requires a manual unlock.
-  func availability() async -> Bool {
-    guard qualification.isCurrent(), let login else { return false }
-    let current = await synchronize()
+  func availability() async -> Bool { await availability(qualified: isQualified()) }
+
+  private func availability(qualified: Bool) async -> Bool {
+    guard qualified, let login else { return false }
+    let current = await synchronize(qualified: qualified)
     guard current.session == login else { return false }
     let status = await coordinator.status
     guard status.suppression == nil, status.phase != .relockFailed else { return false }
@@ -393,9 +399,18 @@ actor LockedUseRuntime {
   /// no request is arriving. The coordinator and guardian own the safety
   /// transition; this observer never declares an unlock "by person" while an
   /// automatic lease or attempt is present.
-  func refresh() async {
-    if qualification.isCurrent() {
-      _ = await synchronize()
+  ///
+  /// One check answers the whole pass. It is the full one unless nothing is reserved and the
+  /// helper is idle; `prepareIfLocked` and `permits` always make their own.
+  func refresh(idle: Bool) async -> Bool {
+    let qualified = idle && reservation == nil ? isStillQualified() : isQualified()
+    await settle(qualified: qualified)
+    return await availability(qualified: qualified)
+  }
+
+  private func settle(qualified: Bool) async {
+    if qualified {
+      _ = await synchronize(qualified: qualified)
     } else {
       await coordinator.setServiceAvailable(false)
     }
@@ -449,9 +464,30 @@ actor LockedUseRuntime {
     }
   }
 
+  private func isQualified() -> Bool {
+    let current = qualification.isCurrent()
+    // Whoever found it, a failure ends the idle shortcut until a full check passes again.
+    if !current { verifiedFiles = nil }
+    return current
+  }
+
+  /// Verifying signatures hashes both bundles and asks the system's trust service. An idle pass
+  /// does that only for files it has not verified yet; the authorization rule is read every time.
+  private func isStillQualified() -> Bool {
+    let files = qualification.files()
+    if let files, files == verifiedFiles { return qualification.ruleIsInstalled() }
+    guard isQualified() else { return false }
+    verifiedFiles = files
+    return true
+  }
+
   private func synchronize() async -> LockedUseConsoleState {
+    await synchronize(qualified: isQualified())
+  }
+
+  private func synchronize(qualified: Bool) async -> LockedUseConsoleState {
     await coordinator.setPolicy(.enabled)
-    await coordinator.setServiceAvailable(qualification.isCurrent())
+    await coordinator.setServiceAvailable(qualified)
     if !seeded {
       await record(initialSnapshot)
       seeded = true

@@ -620,6 +620,52 @@ final class LockedUseOpenLifecycleTests: XCTestCase {
   }
 
   @MainActor
+  func testAPassIsIdleOnlyWithNoSessionOpeningOrCleanup() async throws {
+    let lockedUse = BlockingLockedUseRuntime(blockEnd: true)
+    let runtime = HelperRuntime(
+      helperVersion: "test", peerRequirement: .sameUser,
+      permissions: { PermissionsState(accessibility: .granted, screenRecording: .granted) },
+      ownerInputAccess: { (true, true) }, terminate: { XCTFail("Unexpected helper exit") },
+      lockedUse: lockedUse)
+    defer { runtime.stop() }
+    let pair = try SocketPair(id: 419)
+    defer { pair.close() }
+    func pass() async -> Bool? {
+      await runtime.refreshLockedUse()?.value
+      return await lockedUse.idlePasses.last
+    }
+
+    try await greet(runtime, pair: pair)
+    let connected = await pass()
+    XCTAssertEqual(connected, true)
+    runtime.receive(
+      connection: pair.connection,
+      frame: Data(
+        #"{"id":2,"method":"session.open","params":{"allowLockedUse":true,"cleanupVersion":1,"sessionId":"locked-session","threadTitle":null,"runId":"run_00000000-0000-4000-8000-000000000009"}}"#
+          .utf8))
+    await lockedUse.waitUntilPreparing()
+    let opening = await pass()
+    XCTAssertEqual(opening, false)
+    await lockedUse.releasePreparation()
+    _ = try await readFrame(pair.client)
+    let open = await pass()
+    XCTAssertEqual(open, false)
+
+    runtime.connectionClosed(pair.connection)
+    await lockedUse.waitUntilEnding()
+    let cleaning = await pass()
+    XCTAssertEqual(cleaning, false)
+    await lockedUse.releaseEnd()
+    await lockedUse.waitUntilEnded()
+    var settled = await pass()
+    for _ in 0..<200 where settled != true {
+      try await Task.sleep(for: .milliseconds(5))
+      settled = await pass()
+    }
+    XCTAssertEqual(settled, true)
+  }
+
+  @MainActor
   func testHelloAndAvailabilityEventsTrackLockedUseAvailability() async throws {
     let lockedUse = BlockingLockedUseRuntime(initialAvailable: false)
     let runtime = HelperRuntime(
@@ -700,6 +746,7 @@ private actor BlockingLockedUseRuntime: LockedUseRuntimeServing {
   private let blockPermits: Bool
   private var recoverySucceeds: Bool
   private var recoveries = 0
+  private(set) var idlePasses: [Bool] = []
   private var preparing = false
   private var preparations = 0
   private var preparation: CheckedContinuation<Void, Never>?
@@ -748,7 +795,10 @@ private actor BlockingLockedUseRuntime: LockedUseRuntimeServing {
     recoveries += 1
     return recoverySucceeds && expectedConsole == console
   }
-  func refresh() async {}
+  func refresh(idle: Bool) async -> Bool {
+    idlePasses.append(idle)
+    return true
+  }
 
   func end(sessionID: String, lease: LockedUseLease) async throws {
     ending = true
