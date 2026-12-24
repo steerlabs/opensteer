@@ -30,3 +30,24 @@ export {
   restoreDatabase,
   type PostgresConnection,
 } from "./postgres-tools.js";
+export {
+  arrivedCopy,
+  CopyLostError,
+  TreeCopyReceiver,
+  TreeCopySender,
+  treesBytes,
+  type ArrivedCopy,
+  type CopyIdentity,
+  type CopyPosition,
+  type NextPart,
+  type TreeCopyReceiverOptions,
+  type TreeCopySenderOptions,
+} from "./copying.js";
+export {
+  CopyEndedError,
+  CopyNoRoomError,
+  copyAnswerHeader,
+  receiveCopy,
+  type CopyAnswer,
+  type ReceiveCopyOptions,
+} from "./copy-fetch.js";

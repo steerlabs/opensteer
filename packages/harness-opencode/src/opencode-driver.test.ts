@@ -1282,6 +1282,75 @@ describe("OpenCode v2 adapter", () => {
     });
   });
 
+  it.each([
+    { scenario: "model-unreachable", modelId: "hy4-flash-free", refusals: 4, plain: true },
+    // Half an answer is worth OpenCode's own, longer patience.
+    { scenario: "model-lost", modelId: "hy4-flash-free", refusals: 8, plain: true },
+    // A person's own provider keeps its own words: they may name an address only they can mend.
+    { scenario: "model-unreachable", modelId: "union-alpha", refusals: 8, plain: false },
+    { scenario: "model-unreachable", modelId: "gateway/llama-free", refusals: 8, plain: false },
+  ])(
+    "says that a model can't be reached: $scenario, $modelId",
+    async ({ scenario, modelId, refusals, plain }) => {
+      const fx = await setup(scenario);
+      const own = modelId.startsWith("gateway/");
+      const environment = {
+        ...fx.context.environment,
+        XDG_CONFIG_HOME: join(fx.directory, "own-config"),
+        XDG_DATA_HOME: join(fx.directory, "own-data"),
+      };
+      const adapter = own
+        ? await fx.driver.create({
+            config: {},
+            sourceId: "local",
+            instanceId: fx.context.harnessInstanceId,
+          })
+        : fx.adapter;
+      adapters.push(adapter);
+      const session = await adapter.startSession({
+        ...fx.context,
+        ...(own
+          ? {
+              environment,
+              providerState: {
+                ...fx.context.providerState,
+                kind: "ambient",
+                providerHomeDirectory: undefined,
+              },
+            }
+          : {}),
+        modelSelection: ModelSelectionSchema.parse({
+          ...fx.context.modelSelection,
+          modelId: modelId.replace("gateway/", ""),
+          nativeModelId: modelId,
+          ...(own ? { providerId: "gateway" } : {}),
+        }),
+      });
+      const observer = observe(session);
+      await session.execute({ ...fx.turn(), ...(own ? { environment } : {}) });
+      const ended = await observer.wait((event) => terminal.has(event.type));
+      const raw = "ECONNREFUSED: Unable to connect. Is the computer able to access the url?";
+      expect(ended).toMatchObject({
+        type: "run.failed",
+        data: {
+          message: plain
+            ? "The free model can't be reached right now. Try again in a moment, or sign in to your own AI."
+            : raw,
+          retryable: false,
+        },
+      });
+      const said = observer.events.flatMap((event) =>
+        event.type === "run.retry" && event.data.status === "retrying" ? [event.data.message] : [],
+      );
+      expect(new Set(said)).toEqual(
+        new Set([plain ? "The free model can't be reached right now" : raw]),
+      );
+      const refused = (await fx.capture()).filter((row) => row.kind === "refused");
+      expect(refused.length).toBeGreaterThanOrEqual(refusals);
+      expect(refused.length).toBeLessThan(refusals + 3);
+    },
+  );
+
   it("never makes a free model the default that nobody has read about, and says so in the menu", async () => {
     const inspect = async (scenario: string) => {
       const fx = await setup(scenario);

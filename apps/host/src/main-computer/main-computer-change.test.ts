@@ -12,13 +12,14 @@ import type {
   TransferTarget,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { mainComputerStatus } from "@opensteer/database";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AccountRequestError } from "../access/account-directory-client.js";
 import { MainComputerAccountError } from "./main-computer-account-client.js";
 import type { MachineSummary } from "@opensteer/protocol";
 import {
-  requireReadyMoveDevice,
   MainComputerChange,
+  offeredMoveCopies,
+  requireReadyMoveDevice,
   type MainComputerChangePorts,
 } from "./main-computer-change.js";
 import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
@@ -79,6 +80,7 @@ async function harness(
     readonly write?: (signal?: AbortSignal) => Promise<void>;
     readonly state?: MemoryMainComputerState;
     readonly account?: FakeMainComputerAccount;
+    readonly copies?: MainComputerChangePorts["copies"];
   } = {},
 ) {
   let now = Date.parse("2026-12-07T12:00:00.000Z");
@@ -109,8 +111,8 @@ async function harness(
       },
     },
     archive: {
-      write: async ({ transferId, archiveId, dataKey, onProgress, signal }) => {
-        steps.push("write");
+      write: async ({ transferId, archiveId, dataKey, copied, onProgress, signal }) => {
+        steps.push(copied ? "write what is left" : "write");
         writes.push({ transferId, archiveId, dataKey: dataKey.toString("base64") });
         onProgress?.(50);
         await input.write?.(signal);
@@ -132,6 +134,7 @@ async function harness(
         : target;
     },
     estimateBytes: async () => 100,
+    ...(input.copies ? { copies: input.copies } : {}),
     renewLease: async () => {
       renewals += 1;
     },
@@ -153,6 +156,159 @@ async function harness(
     ports,
   };
 }
+
+describe("a move whose files travel first", () => {
+  const cloud = { kind: "cloud-computer", computerId: "cc_1" } as const;
+  /** The copies as the targets' computers bring them on. */
+  const fakeCopies = () => ({
+    asked: true,
+    caughtUp: false,
+    done: null as string | null,
+    sentBytes: 0,
+    completed(seal: string) {
+      return this.done === "always" || this.done === seal;
+    },
+    totalBytes: async () => 1_000,
+    agentHome: async () => "/Users/me/Opensteer",
+  });
+  const recorded = (state: MemoryMainComputerState) =>
+    state.row!.change as { step: string; fraction: number; archiveId: string; dataKey: string };
+
+  it("lets everybody work until little is left, then seals and writes only what is left", async () => {
+    const copies = fakeCopies();
+    copies.done = "always";
+    const { change, state, account, steps } = await harness({ copies });
+    await change.start(cloud);
+    copies.sentBytes = 400;
+    await vi.waitFor(() =>
+      expect(recorded(state)).toMatchObject({ step: "copying", fraction: 0.4 }),
+    );
+    // Offered with what the archive will be sealed with; nothing paused, and the apps say so.
+    expect(account.copies.at(-1)).toMatchObject({
+      archiveId: recorded(state).archiveId,
+      dataKey: recorded(state).dataKey,
+    });
+    expect(steps).toEqual(["unseal:trf_1"]);
+    expect(state.row!.sealedAt).toBeNull();
+    expect(offeredMoveCopies(state.row, "trf_1")).toMatchObject({
+      transferId: "trf_1",
+      seal: null,
+    });
+    expect(offeredMoveCopies(state.row, "trf_2")).toBeNull();
+    const status = mainComputerStatus(await state.read());
+    expect(status).toMatchObject({
+      state: "ok",
+      change: { step: "backing-up", fraction: 0.4, whileWorking: true },
+    });
+
+    copies.caughtUp = true;
+    await change.idle();
+    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write what is left"]);
+    expect(account.transfer?.state).toBe("ready");
+    expect(account.transfers.at(-1)?.archive?.dataKey).toBe(account.copies[0]!.dataKey);
+    expect(offeredMoveCopies(state.row, "trf_1")?.seal).toBe(state.row!.sealedAt!.toISOString());
+  });
+
+  it("tells the Account nothing is ready until the last of the files is in place", async () => {
+    const copies = fakeCopies();
+    copies.caughtUp = true;
+    const { change, state, account } = await harness({ copies });
+    await change.start(cloud);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("backing-up"));
+    expect(account.calls).not.toContain("transfer.archive");
+    copies.done = state.row!.sealedAt!.toISOString();
+    await change.idle();
+    expect(account.transfer?.state).toBe("ready");
+  });
+
+  it("gives everybody their Opensteer back when the last files take too long, and tries again", async () => {
+    const copies = fakeCopies();
+    copies.caughtUp = true;
+    const { change, state, steps, advance } = await harness({ copies });
+    await change.start(cloud);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("backing-up"));
+    copies.caughtUp = false;
+    advance(5 * 60_000 + 1);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    await vi.waitFor(() => expect(state.row!.sealedAt).toBeNull());
+    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write what is left", "unseal:trf_1"]);
+    // The same key all along, so what has arrived stays good.
+    copies.done = "always";
+    copies.caughtUp = true;
+    await change.idle();
+    expect(recorded(state).step).toBe("waiting");
+  });
+
+  it("carries everything after all when a target is gone after a pause that took too long", async () => {
+    const copies = fakeCopies();
+    copies.caughtUp = true;
+    const { change, state, steps, advance } = await harness({ copies });
+    await change.start(cloud);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("backing-up"));
+    Object.assign(copies, { caughtUp: false, asked: false });
+    advance(5 * 60_000 + 1);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    await vi.waitFor(() => {
+      advance(60_000);
+      expect(steps.at(-1)).toMatch(/^write/u);
+    });
+    expect(steps.at(-1)).toBe("write");
+  });
+
+  it("unseals first when it stopped on the way back to work", async () => {
+    const copies = fakeCopies();
+    const first = await harness({ copies });
+    await first.change.start(cloud);
+    await vi.waitFor(() => expect(recorded(first.state).step).toBe("copying"));
+    first.change.close();
+    await first.state.seal({ transferId: "trf_1", at: new Date() });
+    const again = await harness({ copies, state: first.state, account: first.account });
+    await again.change.resume();
+    await vi.waitFor(() => expect(first.state.row!.sealedAt).toBeNull());
+    expect(recorded(first.state).step).toBe("copying");
+    again.change.close();
+  });
+
+  it("carries everything in the archive when the target never asks for a copy", async () => {
+    const copies = { ...fakeCopies(), asked: false };
+    const { change, state, steps, advance } = await harness({ copies });
+    await change.start(cloud);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    advance(15 * 60_000 + 1);
+    await change.idle();
+    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write"]);
+    expect(recorded(state).step).toBe("waiting");
+  });
+
+  it("carries everything in the archive through an Account from before copies, and to a Mac", async () => {
+    const copies = fakeCopies();
+    const old = new FakeMainComputerAccount();
+    old.takesCopies = false;
+    const { change, steps } = await harness({ copies, account: old });
+    await change.start(cloud);
+    await change.idle();
+    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write"]);
+
+    const toMac = await harness({ copies });
+    await toMac.change.start(mac);
+    await toMac.change.idle();
+    expect(toMac.steps).toEqual(["seal:trf_1", "write"]);
+    expect(toMac.account.calls).not.toContain("transfer.copy");
+    expect(offeredMoveCopies(toMac.state.row, "trf_1")).toBeNull();
+  });
+
+  it("stops at once when the person stops it, with nothing to unseal", async () => {
+    const copies = fakeCopies();
+    const { change, state, removed } = await harness({ copies });
+    await change.start(cloud);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    await change.cancel();
+    await change.idle();
+    expect(state.row!.change).toBeNull();
+    expect(state.row!.sealedAt).toBeNull();
+    expect(removed).toEqual(["trf_1"]);
+  });
+});
 
 describe("MainComputerChange", () => {
   it("begins the transfer, seals, writes the quiesced archive here, tells the Account and waits", async () => {

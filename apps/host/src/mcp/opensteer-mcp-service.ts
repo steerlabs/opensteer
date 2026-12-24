@@ -118,7 +118,13 @@ import {
   toolSearchDefinition,
 } from "./tool-exposure.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import type { AgentToolHandlers, RequestDelivery, ToolCall } from "./handlers/types.js";
+import { whileWaiting } from "./request-wait.js";
+import type {
+  AgentToolHandlers,
+  ObserveWaiting,
+  RequestDelivery,
+  ToolCall,
+} from "./handlers/types.js";
 import type { ObserveCommandEffect } from "../commands/dispatch.js";
 
 /**
@@ -174,6 +180,8 @@ function parseToolInput(tool: AgentTool, caller: AgentCaller, value: unknown) {
  * always gets its next call.
  */
 const maximumSessions = 256;
+/** Calls that only wait beside those. One costs about 50 KB, 350 KB where no session is held. */
+const maximumWaiting = 512;
 /** Slots only the person's own Runs and programs may take: connected agents stop short of them. */
 const reservedForRuns = 32;
 /** Concurrent in-flight HTTP requests allowed per connected agent (idle sessions hold zero memory). */
@@ -203,6 +211,8 @@ interface McpCall {
   readonly stop: AbortController;
   operationKey?: string;
   commandEffect?: Parameters<ObserveCommandEffect>;
+  /** It only waits now, for a task or for the person: no work and no database connection. */
+  waiting?: boolean;
   ended?: Promise<AgentAccessChange>;
 }
 
@@ -799,6 +809,7 @@ export class OpensteerMcpService {
                   observeCommandEffect: (...effect: Parameters<ObserveCommandEffect>) => {
                     call.commandEffect = effect;
                   },
+                  waiting: (waiting: boolean) => (call.waiting = waiting),
                 }
               : {}),
             signal:
@@ -1027,7 +1038,12 @@ export class OpensteerMcpService {
                 {
                   toModel: true,
                   operationKey,
-                  ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
+                  ...(call
+                    ? {
+                        keyed: (key: string) => (call.operationKey = key),
+                        waiting: (waiting: boolean) => (call.waiting = waiting),
+                      }
+                    : {}),
                   signal:
                     disconnected instanceof AbortSignal
                       ? AbortSignal.any([extra.signal, disconnected])
@@ -1105,6 +1121,7 @@ export class OpensteerMcpService {
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
       readonly observeCommandEffect?: ObserveCommandEffect;
+      readonly waiting?: ObserveWaiting;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
       /** Refuse a tool that does more than read, as within a surface that only reads. */
@@ -1219,6 +1236,7 @@ export class OpensteerMcpService {
             ...(identity.observeCommandEffect
               ? { observeCommandEffect: identity.observeCommandEffect }
               : {}),
+            ...(identity.waiting ? { waiting: identity.waiting } : {}),
             ...(pluginHome ? { resolveCaller } : {}),
             ...(identity.hold === false ? { hold: false as const } : {}),
             ...(identity.readOnly ? { readOnly: true as const } : {}),
@@ -1261,17 +1279,21 @@ export class OpensteerMcpService {
         };
       }
       if (pluginHold && result.status === "pending" && typeof result.executionId === "string") {
-        const held = await pluginHold.service.hold({
-          caller: pluginHold.caller,
-          record: result,
-          admittedAt,
-          steersAtAdmission: pluginHold.steersAtAdmission,
-          signal,
-          limitMs:
-            (identity.longRequestHold ?? (await this.options.longRequestHold?.(pluginHold.caller)))
-              ? requestHoldLimitMs
-              : shortRequestHoldMs,
-        });
+        const held = await whileWaiting(
+          identity.waiting,
+          pluginHold.service.hold({
+            caller: pluginHold.caller,
+            record: result,
+            admittedAt,
+            steersAtAdmission: pluginHold.steersAtAdmission,
+            signal,
+            limitMs:
+              (identity.longRequestHold ??
+              (await this.options.longRequestHold?.(pluginHold.caller)))
+                ? requestHoldLimitMs
+                : shortRequestHoldMs,
+          }),
+        );
         return present(withoutUnofferedGuidance(held, tools, name));
       }
       if (
@@ -1280,19 +1302,22 @@ export class OpensteerMcpService {
         result.onPending !== "notify" &&
         result.onPending !== "return"
       ) {
-        const held = await hold.service.wait({
-          caller: hold.caller,
-          result,
-          tool: name,
-          tools,
-          admittedAt,
-          steersAtAdmission: hold.steersAtAdmission,
-          signal,
-          limitMs:
-            (identity.longRequestHold ?? (await this.options.longRequestHold?.(hold.caller)))
-              ? requestHoldLimitMs
-              : shortRequestHoldMs,
-        });
+        const held = await whileWaiting(
+          identity.waiting,
+          hold.service.wait({
+            caller: hold.caller,
+            result,
+            tool: name,
+            tools,
+            admittedAt,
+            steersAtAdmission: hold.steersAtAdmission,
+            signal,
+            limitMs:
+              (identity.longRequestHold ?? (await this.options.longRequestHold?.(hold.caller)))
+                ? requestHoldLimitMs
+                : shortRequestHoldMs,
+          }),
+        );
         if (held) return present(withoutUnofferedGuidance(held.record, tools, name));
       }
       if (name === "discover" && "error" in result) {
@@ -1355,6 +1380,7 @@ export class OpensteerMcpService {
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
       readonly observeCommandEffect?: ObserveCommandEffect;
+      readonly waiting?: ObserveWaiting;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
       /** Refuse a tool that does more than read, as within a surface that only reads. */
@@ -1607,6 +1633,7 @@ export class OpensteerMcpService {
         ...(identity.observeCommandEffect
           ? { observeCommandEffect: identity.observeCommandEffect }
           : {}),
+        ...(identity.waiting ? { waiting: identity.waiting } : {}),
         ...(identity.hold === false ? { hold: false as const } : {}),
       };
       // A registry key fixes both schemas and the handler. Parsing above supplies
@@ -1798,7 +1825,8 @@ export class OpensteerMcpService {
   /**
    * One slot for a request that has no held session, taken synchronously, so the bound is atomic.
    * What is being answered or set up counts, on held sessions too; a session held between requests
-   * does not, nor does the stream an engine listens on.
+   * does not, nor does the stream an engine listens on, nor a call that only waits: in a team
+   * whose members wait for each other, the ones they wait for must still get in.
    * Connected agents share every slot but the Runs' reserve, each up to its own bound, and the
    * last `maximumConnectionInFlight` of the shared ones only while holding fewer than
    * `lastSharedSlotsShare`.
@@ -1807,7 +1835,9 @@ export class OpensteerMcpService {
     const reserved = [...this.#reservations.values()].reduce((sum, count) => sum + count, 0);
     const between = (session: McpSession) =>
       !answering(session) && this.#sessions.get(session.transport.sessionId ?? "") === session;
-    const count = [...this.#activeSessions].filter((s) => !between(s)).length + reserved;
+    const busy = [...this.#activeSessions].filter((s) => !between(s));
+    const waiting = Math.min(busy.filter((s) => this.#onlyWaits(s)).length, maximumWaiting);
+    const count = busy.length - waiting + reserved;
     const own =
       [...this.#activeSessions].filter((s) => s.key === caller.key).length +
       (this.#reservations.get(caller.key) ?? 0);
@@ -1838,6 +1868,10 @@ export class OpensteerMcpService {
   #letGo(session: McpSession): void {
     if (this.#sessions.get(session.transport.sessionId ?? "") === session)
       void this.#closeSession(session, "ended");
+  }
+  #onlyWaits(session: McpSession): boolean {
+    const calls = [...session.responses].filter((response) => response.req?.method === "POST");
+    return calls.length > 0 && calls.every((response) => this.#calls.get(response)?.waiting);
   }
   #release(key: string) {
     const reservation = this.#reservations.get(key);

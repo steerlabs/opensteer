@@ -392,16 +392,21 @@ export function cloudComputerFixture(
     };
   }
 
+  let transfers: DeploymentTransferService;
   beforeAll(async () => {
     await migrateControlPlaneToLatest(database);
     const keys = createLocalJWKSet({
       keys: [{ ...(await exportJWK(google.publicKey)), kid: "gke", alg: "RS256" }],
     });
-    const deploymentTransfers = new DeploymentTransferService(database, {
+    transfers = new DeploymentTransferService(database, {
       operationKey: Buffer.alloc(32, 9).toString("base64url"),
       issuer: publicOrigin,
       now: () => now,
-      cloudComputers: cloudComputerTransfers(() => kickBilling(), cipher),
+      cloudComputers: cloudComputerTransfers(
+        () => kickBilling(),
+        cipher,
+        (id) => cloud.prepareCopies(id),
+      ),
       settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
       freshBoot: async (computerId) => {
         await cloud.mutate(computerId as CloudComputerId, "reissue");
@@ -417,7 +422,7 @@ export function cloudComputerFixture(
             now: () => now,
             openTransfer: leaseTransfer,
           }),
-          transfers: deploymentTransfers,
+          transfers,
         },
         cloudComputers: {
           store: cloud,
@@ -725,6 +730,9 @@ export function cloudComputerFixture(
     cloudOptions,
     createBillingStore: () => new CloudComputerStore(other, cloudOptions),
     cloud,
+    get transfers() {
+      return transfers;
+    },
     connectProvider,
     connectLifecycle,
     kickBilling,

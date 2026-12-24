@@ -14,6 +14,11 @@ source "$source_dir/backup.sh"
 action=${1:-}
 shift || true
 
+# What a move brings of this Home's own files before its archive. No part of the Home's volumes: an
+# attempt that fails drops those, never what arrived.
+arrived_dir="$home_dir/boot/arrived"
+receiver="opensteer-home-receive"
+
 case "$action" in
   adopt)
     [[ $# == 5 ]] || fail "Usage: managed-adopt.sh adopt ARCHIVE DATA_KEY_FILE TOKEN_FILE TRANSFER_ID FROM_EPOCH"
@@ -39,6 +44,7 @@ case "$action" in
     install -o 10001 -g 10001 -m 0600 "$token_file" "$stage/completion.token"
 
     write_caddyfile
+    install -d -o 10001 -g 10001 -m 0700 "$arrived_dir"
     compose up -d --wait --wait-timeout 240 --pull never postgres
     status=0
     # The sealed archive goes to the Host's own adopt tool, which places nothing until the whole
@@ -47,14 +53,34 @@ case "$action" in
     compose_adopt=true compose run --rm -T --no-deps \
       -v "$stage/data.key:/run/adopt/data.key:ro" \
       -v "$stage/completion.token:/run/adopt/completion.token:ro" \
+      -v "$arrived_dir:/run/adopt/arrived:ro" \
       host node dist/deployment-transfer.js adopt \
         --input - \
+        --arrived /run/adopt/arrived \
         --data-key-file /run/adopt/data.key \
         --transfer-id "$transfer_id" \
         --completion-token-file /run/adopt/completion.token \
         --from-epoch "$from_epoch" \
       < "$archive_path" || status=$?
     exit "$status"
+    ;;
+
+  receive)
+    # The offer of the files, with their key, on standard input. Runs until everything of the
+    # source is here, which is after its agents stopped.
+    [[ $# == 0 ]] || fail "Usage: managed-adopt.sh receive < OFFER"
+    docker rm -f "$receiver" >/dev/null 2>&1 || true
+    install -d -o 10001 -g 10001 -m 0700 "$arrived_dir"
+    exec 3<&0
+    status=0
+    compose run --rm -T --no-deps --name "$receiver" -v "$arrived_dir:/arrived" \
+      host node dist/deployment-transfer.js receive --into /arrived <&3 || status=$?
+    exit "$status"
+    ;;
+
+  receive-stop)
+    [[ $# == 0 ]] || fail "Usage: managed-adopt.sh receive-stop"
+    docker rm -f "$receiver" >/dev/null 2>&1 || true
     ;;
 
   start)
@@ -147,6 +173,6 @@ case "$action" in
     ;;
 
   *)
-    fail "Usage: managed-adopt.sh {adopt|start|host-status|restored|reset-attempt}"
+    fail "Usage: managed-adopt.sh {receive|receive-stop|adopt|start|host-status|restored|reset-attempt}"
     ;;
 esac

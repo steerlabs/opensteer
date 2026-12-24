@@ -1,4 +1,9 @@
-import { freeModelUsedUp, OpensteerError, harnessUsageLimitFailureCode } from "@opensteer/core";
+import {
+  freeModelUnreachable,
+  freeModelUsedUp,
+  OpensteerError,
+  harnessUsageLimitFailureCode,
+} from "@opensteer/core";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -153,10 +158,29 @@ export function parseUsageLimitResetAt(responseBody: string | undefined): string
   }
 }
 
+/**
+ * Nothing answered at the address of one of OpenCode's free models. OpenCode's words for it are
+ * the network's; with a person's own provider they may name an address only the person can mend.
+ */
+export function freeModelRefused(error: StructuredError | undefined, freeModel: boolean): boolean {
+  return freeModel && error?.type === "provider.transport";
+}
+
+export function freeModelUnreachableFailure(): OpensteerError {
+  return new OpensteerError({
+    code: "harness_error",
+    message: `${freeModelUnreachable.title}. ${freeModelUnreachable.detail}`,
+    // The words already say to try again; the screen would say it a second time.
+    retryable: false,
+  });
+}
+
 export function providerFailure(
   error: StructuredError | undefined,
   secrets: readonly string[],
+  freeModel = false,
 ): OpensteerError {
+  if (freeModelRefused(error, freeModel)) return freeModelUnreachableFailure();
   const anthropicLimit = parseAnthropicUsageLimit(error?.message);
   // OpenCode's own words offer its subscription, which nobody here has heard of.
   const freeLimit = error?.type === "provider.free-limit";

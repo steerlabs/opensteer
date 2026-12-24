@@ -84,6 +84,12 @@ describe("Opensteer moving or paused", () => {
       step: "Packing up · 40%",
       canStop: true,
     });
+    // The files travel first: nothing waits for them.
+    expect(mainComputerHold(status("moving-copying"))).toMatchObject({
+      step: "Copying your files while you work · 40%",
+      canStop: true,
+      held: null,
+    });
     // The other computer copies it from this one, so both stay on until it's done.
     expect(mainComputerHold(status("moving-waiting"))).toMatchObject({
       step: "Waiting for Alex's MacBook Pro · keep both on",

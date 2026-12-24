@@ -3,8 +3,10 @@ import { createReadStream, createWriteStream, constants as fsConstants } from "n
 import { link, lstat, open, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
+import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { parseHostConfig } from "@opensteer/config";
+import { TransferCopyOfferSchema } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
 import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
@@ -15,18 +17,23 @@ import {
   exportDeployment,
   prepareRestoredDeployment,
 } from "./deployment-transfer.js";
+import { receiveHostCopy } from "./arrived-copies.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
   deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>]
+  deployment-transfer receive --into <folder>
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
       (--data-key-file <file> | --unauthenticated-plain-archive)
       [--promote-runner <runnerId>] [--agent-home <dir>] [--credential-key-out <file>]
-      [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
+      [--arrived <folder>] [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
        --from-epoch <n>]
 
 restored readies a database that came back from a backup, before its Host starts; a Cloud
 Computer's takes the epoch and credential its Account gave it. Repeat it until it exits 0.
+receive brings the Home's own files of a move into a folder here while the person still works on the
+old computer. It reads the offer of the move's copies as JSON from stdin, and goes on where it stopped
+when it is run again. adopt then takes them from there: --arrived.
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
 computer, into its empty database and folders, and takes only an archive written after its Home
 was sealed for a move. It takes a sealed archive and the file holding its data key (32 bytes,
@@ -35,7 +42,8 @@ so adopting one takes --unauthenticated-plain-archive. A summary goes to stderr 
 line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").
 Exit 4: the archive did not authenticate under its key, or is not an archive: nothing was placed,
-and a fresh download of it may go through.`;
+and a fresh download of it may go through.
+Exit 5: the old computer no longer offers the copies; what arrived is gone. Exit 6: the disk is full.`;
 
 async function readSecretFile(path: string, name: string): Promise<string> {
   const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag());
@@ -150,6 +158,21 @@ export async function deploymentTransferMain(
     await prepareRestoredDeployment(parseHostConfig(environment), fence);
     return 0;
   }
+  if (command === "receive") {
+    const { into } = parseArgs({
+      args: rest,
+      options: { into: { type: "string" } },
+      strict: true,
+    }).values;
+    if (!into) {
+      process.stderr.write(`${usage}\n`);
+      return 2;
+    }
+    const offer = TransferCopyOfferSchema.parse(JSON.parse(await text(process.stdin)));
+    const stop = new AbortController();
+    process.once("SIGTERM", () => stop.abort(new Error("Stopped")));
+    return receiveHostCopy(into, offer, stop.signal);
+  }
   const { values } = parseArgs({
     args: rest,
     options: {
@@ -163,6 +186,7 @@ export async function deploymentTransferMain(
       "completion-token": { type: "string" },
       "completion-token-file": { type: "string" },
       "from-epoch": { type: "string" },
+      arrived: { type: "string" },
       "data-key-file": { type: "string" },
       "unauthenticated-plain-archive": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
@@ -242,6 +266,7 @@ export async function deploymentTransferMain(
           ? { promoteRunnerId: RunnerIdSchema.parse(values["promote-runner"]) }
           : {}),
         ...(values["agent-home"] ? { agentHome: values["agent-home"] } : {}),
+        ...(values.arrived ? { arrived: values.arrived } : {}),
         ...(values["credential-key-out"] ? { credentialKeyOut: values["credential-key-out"] } : {}),
         ...(completion ? { completion } : {}),
       },

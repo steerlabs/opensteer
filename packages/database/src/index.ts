@@ -53,6 +53,7 @@ export {
   withDatabaseOperationSignal,
   withoutDatabaseOperationSignal,
 } from "./operation-budget.js";
+export { personFirst } from "./person-first.js";
 
 export * from "./resource-access.js";
 export * from "./run-personal-context.js";
@@ -83,7 +84,11 @@ export * from "./agent-work-store.js";
 export * from "./thread-caller.js";
 
 export { readTaskWork, readAgentTaskWork } from "./task-work.js";
-export { lastPersonMessageInRun, readThreadWaitSnapshot } from "./thread-wait.js";
+export {
+  lastPersonMessageInRun,
+  readThreadWaitSnapshot,
+  threadWaitStillQuiet,
+} from "./thread-wait.js";
 export { runLiveAssignment } from "./work-predicates.js";
 export {
   readAssignmentResult,

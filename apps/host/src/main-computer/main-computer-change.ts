@@ -15,11 +15,13 @@ import {
   mainComputerStanding,
   mainComputerStatus,
   type MainComputerChangeStep,
+  type MainComputerRow,
 } from "@opensteer/database";
 import type { Command } from "@opensteer/protocol/command-table";
 import { mainComputerDevices, type MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { MachineSummary } from "@opensteer/protocol";
 import { AccountRequestError } from "../access/account-directory-client.js";
+import type { MoveCopies, MoveCopyOffer } from "./move-copies.js";
 import { AccountRetry } from "../access/account-retry.js";
 import {
   accountUnavailable,
@@ -47,7 +49,7 @@ export interface MainComputerChangePorts {
   >;
   readonly account: Pick<
     MainComputerAccount,
-    "beginTransfer" | "attachTransferArchive" | "cancelTransfer"
+    "beginTransfer" | "offerTransferCopy" | "attachTransferArchive" | "cancelTransfer"
   >;
   readonly seal: Pick<MainComputerSeal, "seal" | "unseal">;
   /** The move's sealed archive, in its private file on this computer (`transfer-archive.ts`). */
@@ -56,11 +58,18 @@ export interface MainComputerChangePorts {
       readonly transferId: string;
       readonly archiveId: string;
       readonly dataKey: Buffer;
+      /** The copies brought the files: the archive carries what is left. */
+      readonly copied?: boolean;
       readonly onProgress?: (bytes: number) => void;
       readonly signal?: AbortSignal;
     }): Promise<TransferArchiveWritten>;
     remove(transferId: string): Promise<void>;
   };
+  /** The files that travel before the Home seals (`move-copies.ts`); absent, all go in the archive. */
+  readonly copies?: Pick<
+    MoveCopies,
+    "agentHome" | "asked" | "caughtUp" | "completed" | "sentBytes" | "totalBytes"
+  >;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
   /**
@@ -86,13 +95,15 @@ interface StoredChange {
   /** When the Account's transfer id was recorded: a lease asked for before it cannot end it. */
   readonly transferRecordedAt: string | null;
   /**
-   * Made once the Home is sealed and kept until the move ends, so writing the archive again after
-   * a restart makes the same one: the archive's id, the key it is sealed with (base64) and the
-   * token the other computer downloads it with.
+   * Made before anything travels and kept until the move ends, so writing the archive again after
+   * a restart makes the same one: the archive's id, the key it and its copies are sealed with
+   * (base64) and the token the other computer downloads them with.
    */
   readonly archiveId?: string;
   readonly dataKey?: string;
   readonly downloadToken?: string;
+  /** Whether the files travelled as copies while everybody worked; each pause decides anew. */
+  readonly copied?: boolean;
   /** How many times writing the archive began; it ends the move once it has failed too often. */
   readonly writeAttempts?: number;
   /** The written archive, as the Account is told of it. */
@@ -106,7 +117,54 @@ interface StoredChange {
   readonly failure?: "disk-full" | "write-failed" | "archive-refused";
 }
 
+/** The seal a copy ends under: only once nothing here is under way any more. */
+function moveSeal(row: MainComputerRow | undefined): string | null {
+  const step = (row?.change as StoredChange | null | undefined)?.step;
+  return row?.sealedAt && (step === "backing-up" || step === "attaching" || step === "waiting")
+    ? row.sealedAt.toISOString()
+    : null;
+}
+
+/**
+ * What `registerMoveCopies` serves for `transferId`, read from the main computer's row: only the
+ * move under way here, from its offer until it ends, never once Opensteer moved.
+ */
+export function offeredMoveCopies(
+  row: MainComputerRow | undefined,
+  transferId: string,
+): MoveCopyOffer | null {
+  if (!row || row.supersededEpoch !== null) return null;
+  const change = row.change as StoredChange | null;
+  if (
+    change?.transferId !== transferId ||
+    change.target.kind !== "cloud-computer" ||
+    change.step === "beginning" ||
+    change.step === "cancelling" ||
+    !change.archiveId ||
+    !change.dataKey ||
+    !change.downloadToken
+  )
+    return null;
+  return {
+    transferId,
+    archiveId: change.archiveId,
+    dataKey: change.dataKey,
+    downloadToken: change.downloadToken,
+    seal: moveSeal(row),
+  };
+}
+
 const progressEveryMs = 1_000;
+/**
+ * How long each of the target's computers has to ask for its first part. One is only made once the
+ * copies are offered; nobody waits for it, so there is plenty.
+ */
+const firstPartsAskedMs = 15 * 60_000;
+/**
+ * How long agents may stay paused for the last of the copies. Then they go on, the copying too, and
+ * the pause is tried again.
+ */
+const lastCopiesMs = 5 * 60_000;
 /**
  * How often writing the archive may fail for a reason that may pass before the move ends: never
  * sealed for good.
@@ -196,7 +254,8 @@ function couldNotStopTheMove(cause?: unknown): OpensteerError {
 /**
  * Moving Opensteer to another main computer, on the computer it moves from. Each step is recorded
  * before the next begins, and a restart resumes from the recorded step: begin the transfer at the
- * Account, seal, write one quiesced archive to a private file here, tell the Account it is ready
+ * Account; to a Cloud Computer, let it copy the files while everybody works; seal; write one quiesced
+ * archive to a private file here, tell the Account it is ready
  * (with the key and the download token the other computer needs), then wait for the other
  * computer to download and adopt it (its adoption arrives as `superseded` through the lease). An
  * archive that cannot be written, or that the Account refuses for good, ends the move as a cancel
@@ -485,11 +544,35 @@ export class MainComputerChange {
           });
           throw error;
         }
+        const copies = this.#ports.copies && change.target.kind === "cloud-computer";
         await this.#transition(change, {
-          step: "sealing",
+          step: copies ? "copying" : "sealing",
           transferId: begun.transferId,
           transferRecordedAt: new Date(this.#now()).toISOString(),
+          ...(copies ? newTransferArchiveSecrets() : {}),
         });
+        return;
+      }
+      case "copying": {
+        // A pause that took too long, cut off on the way back to work.
+        await this.#ports.seal.unseal(change.transferId!);
+        const { archiveId, dataKey, downloadToken } = change;
+        try {
+          await this.#ports.account.offerTransferCopy(change.transferId!, {
+            archiveId: archiveId!,
+            dataKey: dataKey!,
+            downloadToken: downloadToken!,
+            agentHome: await this.#ports.copies!.agentHome(),
+          });
+        } catch (error) {
+          if (accountUnavailable(error)) throw error;
+          // An Account from before copies, or the transfer is over: the lease's answer says which.
+          await this.#ports.renewLease().catch(() => undefined);
+          await this.#transition(change, { step: "sealing", copied: false });
+          return;
+        }
+        const copied = await this.#untilCopied(change, signal);
+        await this.#transition(change, { step: "sealing", fraction: 0, copied });
         return;
       }
       case "sealing":
@@ -514,11 +597,18 @@ export class MainComputerChange {
         let reportedAt = 0;
         const key = Buffer.from(dataKey, "base64");
         let written: TransferArchiveWritten;
+        const writing = new AbortController();
+        const stopWriting = () => writing.abort(signal.reason);
+        signal.addEventListener("abort", stopWriting, { once: true });
+        // The last of the copies and the database travel side by side.
+        const copied = change.copied ? this.#untilCompleted(writing.signal) : Promise.resolve(true);
+        copied.catch(() => undefined);
         try {
           written = await this.#ports.archive.write({
             transferId: change.transferId!,
             archiveId,
             dataKey: key,
+            ...(change.copied ? { copied: true } : {}),
             onProgress: (bytes) => {
               if (!estimate || estimate <= 0) return;
               const fraction = Math.min(bytes / estimate, 0.99);
@@ -528,9 +618,15 @@ export class MainComputerChange {
               reportedAt = now;
               void this.#transition(change, { fraction }).catch(() => undefined);
             },
-            signal,
+            signal: writing.signal,
           });
+          if (!(await copied)) {
+            // Written down first: a restart in between unseals, and never writes unsealed.
+            await this.#transition(change, { step: "copying", fraction: 0, writeAttempts: 0 });
+            return;
+          }
         } catch (error) {
+          writing.abort(error);
           if (signal.aborted) throw error;
           const failure =
             writeFailureLasts(error) ??
@@ -540,6 +636,7 @@ export class MainComputerChange {
           await this.#endAfterFailure(change, failure);
           return;
         } finally {
+          signal.removeEventListener("abort", stopWriting);
           key.fill(0);
         }
         signal.throwIfAborted();
@@ -588,6 +685,40 @@ export class MainComputerChange {
         return;
       case "waiting":
         return;
+    }
+  }
+
+  /**
+   * Waits until the target's computers have all but a little of the files, however long that takes.
+   * False when one of them never asks: this target takes everything in the archive.
+   */
+  async #untilCopied(change: StoredChange, signal: AbortSignal): Promise<boolean> {
+    const copies = this.#ports.copies!;
+    const since = this.#now();
+    const total = await copies.totalBytes().catch(() => null);
+    let reported = change.fraction;
+    for (;;) {
+      signal.throwIfAborted();
+      if (copies.caughtUp) return true;
+      if (!copies.asked && this.#now() - since > firstPartsAskedMs) return false;
+      const fraction = total ? Math.min(copies.sentBytes / total, 0.99) : 0;
+      if (Math.abs(fraction - reported) >= 0.01) {
+        reported = fraction;
+        await this.#transition(change, { fraction });
+      }
+      await this.#pause(progressEveryMs);
+    }
+  }
+
+  /** Whether the target's computers hold everything under this seal before agents waited too long. */
+  async #untilCompleted(signal: AbortSignal): Promise<boolean> {
+    const since = this.#now();
+    for (;;) {
+      signal.throwIfAborted();
+      const seal = moveSeal(await this.#ports.state.read());
+      if (seal !== null && this.#ports.copies?.completed(seal)) return true;
+      if (this.#now() - since > lastCopiesMs) return false;
+      await this.#sleep(250);
     }
   }
 

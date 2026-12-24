@@ -52,6 +52,12 @@ export const freeModelUsedUp = {
   signIn: "Sign in to your own AI to go on.",
 } as const;
 
+/** What a person reads while nothing answers at a free model's address, and when Opensteer gives up. */
+export const freeModelUnreachable = {
+  title: "The free model can't be reached right now",
+  detail: "Try again in a moment, or sign in to your own AI.",
+} as const;
+
 /** What the model menu says of a free model, and nothing of any other. */
 export function freeModelLine(model: NamedModel): string | null {
   if (!isFreeModel(model)) return null;

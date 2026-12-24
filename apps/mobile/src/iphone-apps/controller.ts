@@ -332,9 +332,8 @@ export class IphoneAppsController {
       }));
     } catch (error) {
       if (!current()) return superseded;
-      return failed(
-        bridgeErrorCode(error) === "enrolled-elsewhere" ? "enrolled-elsewhere" : "failed",
-      );
+      const code = bridgeErrorCode(error);
+      return failed(code === "enrolled-elsewhere" || code === "webview-outdated" ? code : "failed");
     }
     let resumed = this.#bridge.getSnapshot().enrollment;
     for (let attempt = 1; ; attempt += 1) {
@@ -752,6 +751,7 @@ export type IphoneAddFailure =
   | { readonly kind: "profile-mismatch" }
   | { readonly kind: "remote-access-off" }
   | { readonly kind: "too-long" }
+  | { readonly kind: "webview-outdated" }
   /** The Host refused; `reason` is its safe code, said by the presenter. */
   | { readonly kind: "host-refused"; readonly reason: string };
 

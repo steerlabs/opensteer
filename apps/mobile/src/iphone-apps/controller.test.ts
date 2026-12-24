@@ -199,6 +199,20 @@ describe("adding this iPhone", () => {
     expect(fake.device.calls.filter((call) => call !== "getSnapshot")).toEqual([]);
   });
 
+  it("asks for a newer web view at once, and mints nothing for a phone that could not connect", async () => {
+    const { controller, fake } = open();
+    fake.device.outdateWebView();
+    const host = fakeHost();
+    const outcome = await controller.add({ deploymentId, hostClient: host.client, name: "Pixel" });
+    expect(outcome).toEqual({ failure: { kind: "webview-outdated" }, kind: "failed" });
+    if (outcome.kind !== "failed") throw new Error("Expected a failure");
+    expect(addIphoneFailureText(outcome.failure, "Opensteer", "phone")).toBe(
+      "Update Android System WebView and Chrome in the Play Store, then try again.",
+    );
+    expect(host.commands).toEqual([]);
+    expect(fake.device.calls).toEqual(["prepare"]);
+  });
+
   it("J5: retries a lost mint answer once with the same key, then enrolls the Host's target", async () => {
     const { controller, fake } = open({ autoConnect: true });
     let lost = true;

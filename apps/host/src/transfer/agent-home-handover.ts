@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, open, readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { OpensteerError, type RunnerId } from "@opensteer/core";
-import { packTree } from "@opensteer/deployment-archive";
+import { ArchiveIdSchema, packTree } from "@opensteer/deployment-archive";
+import { syncDirectory } from "@opensteer/shared/privateFiles";
 import type { DatabaseSchema } from "@opensteer/database";
 import {
   agentHomePackPartBytes,
@@ -17,6 +18,7 @@ import {
   type RunnerHomeFileResult,
 } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
+import { z } from "zod";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 
 /**
@@ -25,6 +27,41 @@ import { archivedTreeDeletions } from "./archived-tree-deletions.js";
  */
 export function agentHomeHandoverDirectory(dataDirectory: string): string {
   return join(resolve(dataDirectory), "agent-home-handover");
+}
+
+/** Says that a move's Agent home went straight to that computer, and by which archive's copy. */
+function agentHomeArrivalFile(dataDirectory: string): string {
+  return join(resolve(dataDirectory), "agent-home-arrival.json");
+}
+
+const ArrivalSchema = z.strictObject({ archiveId: ArchiveIdSchema });
+
+export async function recordAgentHomeArrival(
+  dataDirectory: string,
+  archiveId: string,
+): Promise<void> {
+  const file = agentHomeArrivalFile(dataDirectory);
+  const next = `${file}.next`;
+  await rm(next, { force: true });
+  const handle = await open(next, "wx", 0o600);
+  try {
+    await handle.writeFile(JSON.stringify(ArrivalSchema.parse({ archiveId })));
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(next, file);
+  await syncDirectory(resolve(dataDirectory));
+}
+
+async function agentHomeArrival(dataDirectory: string): Promise<string | null> {
+  const text = await readFile(agentHomeArrivalFile(dataDirectory), "utf8").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+  return text === null ? null : ArrivalSchema.parse(JSON.parse(text)).archiveId;
 }
 
 /** One handover per adoption of this Opensteer: each adoption takes the next epoch. */
@@ -64,7 +101,12 @@ export type AgentHomeHandoverState =
   /** Agent home is the bound computer's: nothing waits here. */
   | { readonly kind: "none" }
   /** Opensteer moved here and its Agent home waits for the main computer. */
-  | { readonly kind: "pending"; readonly seedId: AgentHomeSeedId }
+  | {
+      readonly kind: "pending";
+      readonly seedId: AgentHomeSeedId;
+      /** It is on that computer already, brought by this archive's copy; else it waits here. */
+      readonly arrivedBy: string | null;
+    }
   /** Opensteer moved here without keeping its Agent home for the main computer. */
   | { readonly kind: "missing" };
 
@@ -105,13 +147,18 @@ export class AgentHomeHandover {
 
   async state(): Promise<AgentHomeHandoverState> {
     if (!(await agentHomeHandoverPending(this.#database))) return { kind: "none" };
-    if (!(await isDirectory(this.directory))) return { kind: "missing" };
+    const arrivedBy = await agentHomeArrival(this.#dataDirectory);
+    if (arrivedBy === null && !(await isDirectory(this.directory))) return { kind: "missing" };
     const deployment = await this.#database
       .selectFrom("deployments")
       .select(["id", "epoch"])
       .where("singletonKey", "=", "primary")
       .executeTakeFirstOrThrow();
-    return { kind: "pending", seedId: agentHomeSeedId(deployment.id, deployment.epoch) };
+    return {
+      kind: "pending",
+      seedId: agentHomeSeedId(deployment.id, deployment.epoch),
+      arrivedBy,
+    };
   }
 
   /**
@@ -128,7 +175,11 @@ export class AgentHomeHandover {
       token: Buffer.from(token, "utf8"),
       expiresAt: this.#now() + offerLifetimeMs,
     };
-    return { seedId: state.seedId, token };
+    return {
+      seedId: state.seedId,
+      token,
+      ...(state.arrivedBy === null ? {} : { arrivedBy: state.arrivedBy }),
+    };
   }
 
   /** The waiting copy as one tree, for the holder of the current offer. */
@@ -144,7 +195,7 @@ export class AgentHomeHandover {
     )
       throw new OpensteerError({ code: "forbidden", message: "This handover is not available." });
     const state = await this.state();
-    if (state.kind !== "pending" || state.seedId !== seedId)
+    if (state.kind !== "pending" || state.seedId !== seedId || state.arrivedBy !== null)
       throw new OpensteerError({
         code: "conflict",
         message: "Agent home was already handed over.",
@@ -178,6 +229,7 @@ export class AgentHomeHandover {
     this.#offer = undefined;
     if ((await this.state()).kind !== "none") return;
     await archivedTreeDeletions.delete(() => rm(this.directory, { recursive: true, force: true }));
+    await rm(agentHomeArrivalFile(this.#dataDirectory), { force: true });
   }
 }
 

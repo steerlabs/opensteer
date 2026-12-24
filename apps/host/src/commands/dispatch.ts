@@ -19,6 +19,7 @@ import {
   commandSubject,
   connectionAdmissionSubject,
   OpensteerStore,
+  personFirst,
   TriggerStore,
   type AuthoritySubject,
   type CommandAdmission,
@@ -360,7 +361,11 @@ export async function dispatchCommand(
       }
       return runHandler();
     };
-    const output = await (door.sealedHome ? door.sealedHome(command, apply) : apply());
+    // Its writes go first until it answers: the person waits for that, also where it takes minutes
+    // (a copy of sign-ins), and such a command writes little.
+    const output = await personFirst(true, () =>
+      door.sealedHome ? door.sealedHome(command, apply) : apply(),
+    );
     // Only a successful personal write can satisfy a proposal completed on its own screen.
     // It is a receipt of what already happened: if it cannot be written, the person's command
     // still answers what it did (so they never do it twice), and the asks stay pending, to be
