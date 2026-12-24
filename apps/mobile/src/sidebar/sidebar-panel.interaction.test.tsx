@@ -180,6 +180,10 @@ vi.mock(
 vi.mock("../ui/sheet.js", () => ({
   Sheet: ({ children }: { children: ReactNode }) => <section>{children}</section>,
 }));
+vi.mock(
+  "../../modules/context-menu/index.js",
+  () => import("../../test-support/context-menu-mock.js"),
+);
 vi.mock("@expo/ui/community/menu", () => ({
   MenuView: (props: {
     children?: ReactNode;

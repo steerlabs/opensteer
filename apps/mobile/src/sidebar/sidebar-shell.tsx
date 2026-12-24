@@ -17,11 +17,13 @@ import {
 } from "../top-level.js";
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import {
@@ -139,6 +141,21 @@ export function SidebarShell(props: ShellProps): ReactNode {
       </SidebarFrame>
     </ReservedRegionsProvider>
   );
+}
+
+/**
+ * The panel in the drawer. Closed, it marks the place in front only once the switch there is
+ * drawn: nobody sees it, and marking a place draws the whole of its list again, which the commit
+ * that answers a press on the dock would otherwise wait for. Open, it marks it at once.
+ */
+function DrawerPanel(props: ComponentProps<typeof SidebarPanel>): ReactNode {
+  const { destination, selectedThreadId, viewedThreadId } = props;
+  const marks = useMemo(
+    () => ({ destination, selectedThreadId, viewedThreadId }),
+    [destination, selectedThreadId, viewedThreadId],
+  );
+  const settled = useDeferredValue(marks);
+  return <SidebarPanel {...props} {...(props.visible ? marks : settled)} />;
 }
 
 function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode {
@@ -469,7 +486,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     (progress: SharedValue<number>) =>
       docked ? null : (
         <PaneClearance clearance={drawerClearance} key={deploymentId}>
-          <SidebarPanel
+          <DrawerPanel
             actions={actions}
             deploymentId={deploymentId}
             destination={destination}

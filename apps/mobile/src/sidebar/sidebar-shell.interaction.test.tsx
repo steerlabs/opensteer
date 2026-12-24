@@ -528,6 +528,20 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.dispatch).toHaveBeenLastCalledWith({ type: "POP_TO_TOP" });
   });
 
+  // Marking a place draws the panel's whole list again, which a press on the dock waited for with
+  // the drawer closed and nobody looking at it.
+  it("marks a new place after the switch is drawn while closed, and with it while open", async () => {
+    const { render } = await mount([home]);
+    const marksOf = async (routes: readonly Route[]) => {
+      const before = harness.panels.length;
+      await render(routes);
+      return harness.panels.slice(before).map(({ destination }) => destination);
+    };
+    expect(await marksOf([onTabs])).toEqual([null, "Tabs"]);
+    act(() => harness.drawer.onShown?.(true));
+    expect((await marksOf([home]))[0]).toBeNull();
+  });
+
   it("marks nothing on Home, Tabs on Tabs and the tabs over it, and the Home's row on its page", async () => {
     const { render } = await mount([home, threadA]);
     // A task is marked by its own row.

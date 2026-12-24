@@ -79,6 +79,7 @@ import { pressedScale, usePressScale } from "../ui/press-scale.js";
 import { useBottomBar } from "../shell/bottom-bar.js";
 import { useTabDockScroll } from "../shell/tab-dock-room.js";
 import type { ReadCard, ZoomOrigin } from "../shell/tab-zoom.js";
+import { AfterFirstFrame } from "../ui/first-frame.js";
 import { duration, enter, exit } from "../ui/motion.js";
 import { useContentInsets } from "../ui/pane.js";
 import { physicalPadding } from "../ui/physical-edges.js";
@@ -111,7 +112,7 @@ import {
   type GridCell,
   type GridRow,
 } from "./tab-grid.js";
-import { PreviewVisit, tabCard, TabFace, TabName } from "./tab-face.js";
+import { PreviewVisits, tabCard, TabFace, TabName } from "./tab-face.js";
 import {
   TabHeading,
   tabFilterHeading,
@@ -239,6 +240,11 @@ export interface TabListProps {
  * Close is on the picture's corner. Everything else a tab or group can do is in the menu holding
  * its card opens: touch has no drag, so Move is there (then tap where it goes), with group,
  * ungroup and close.
+ *
+ * Coming to it answers the press first. Its title and bar are the whole of its first frame, and
+ * the cards in view follow in the next (`AfterFirstFrame`): a card is most of what a grid costs
+ * to build, and from a conversation the grid is built on every visit. Coming back to one already
+ * built redraws no card but the pictures in view, after the switch has been drawn.
  */
 export function TabList(props: TabListProps): ReactNode {
   const publish = useWorkspaceItems();
@@ -405,12 +411,7 @@ export function TabList(props: TabListProps): ReactNode {
         : { height: nextHeight, width: nextWidth },
     );
   }, []);
-  // Change the stamp on the way out so the next visit starts with one read, not two.
   const shown = props.shown ?? true;
-  const visit = useRef(0);
-  useEffect(() => {
-    if (!shown) visit.current++;
-  }, [shown]);
   const signInSet = useMemo(() => new Set(signIns.split("\n")), [signIns]);
 
   const cells = useMemo(
@@ -959,6 +960,45 @@ export function TabList(props: TabListProps): ReactNode {
       (props.empty ?? null)
     );
 
+  // One element, so what changes around the grid (a switch, a toast, a name) redraws no row of it.
+  const grid = useMemo(
+    () => (
+      <FlatList
+        contentContainerStyle={listContentStyle}
+        data={rows}
+        getItemLayout={getItemLayout}
+        initialNumToRender={pageRows}
+        initialScrollIndex={initialRow}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        keyExtractor={rowKey}
+        ListEmptyComponent={empty ?? undefined}
+        maxToRenderPerBatch={rowsPerBatch}
+        onLayout={measure}
+        onScrollBeginDrag={() => {
+          touched.current = true;
+        }}
+        onViewableItemsChanged={reportTabs}
+        ref={list}
+        renderItem={renderItem}
+        showsVerticalScrollIndicator={false}
+        testID="tabs-grid"
+        windowSize={3}
+      />
+    ),
+    [
+      empty,
+      getItemLayout,
+      initialRow,
+      listContentStyle,
+      measure,
+      pageRows,
+      renderItem,
+      reportTabs,
+      rows,
+    ],
+  );
+
   const exitGroup = useCallback(() => setOpenGroupId(null), []);
   const heading = useMemo(
     () =>
@@ -1150,30 +1190,9 @@ export function TabList(props: TabListProps): ReactNode {
           title
         )}
         <Animated.View style={[styles.flex, arrive]}>
-          <PreviewVisit value={shown ? visit.current : null}>
-            <FlatList
-              contentContainerStyle={listContentStyle}
-              data={rows}
-              getItemLayout={getItemLayout}
-              initialNumToRender={pageRows}
-              initialScrollIndex={initialRow}
-              keyboardDismissMode="on-drag"
-              keyboardShouldPersistTaps="handled"
-              keyExtractor={rowKey}
-              ListEmptyComponent={empty ?? undefined}
-              maxToRenderPerBatch={pageRows}
-              onLayout={measure}
-              onScrollBeginDrag={() => {
-                touched.current = true;
-              }}
-              onViewableItemsChanged={reportTabs}
-              ref={list}
-              renderItem={renderItem}
-              showsVerticalScrollIndicator={false}
-              testID="tabs-grid"
-              windowSize={3}
-            />
-          </PreviewVisit>
+          <AfterFirstFrame>
+            <PreviewVisits shown={shown}>{grid}</PreviewVisits>
+          </AfterFirstFrame>
           <EdgeFade edge="bottom" height={bottomPadding} />
         </Animated.View>
       </View>
@@ -1240,6 +1259,11 @@ const rowKey = (row: GridRow) => row.key;
 
 /** The room the grid keeps over its first row. */
 const gridTop = space[8];
+/**
+ * Rows out of view built at a time. Those in view are always drawn whole; the rest fill in small
+ * steps, so a press or a scroll never waits for a screenful of cards nobody is looking at.
+ */
+const rowsPerBatch = 2;
 
 /** The sets that each narrow the list, joined; null while none does. */
 function intersect(sets: readonly (ReadonlySet<string> | null)[]): ReadonlySet<string> | null {
@@ -1419,7 +1443,13 @@ const GroupCard = memo(function GroupCard(props: {
   return (
     <View style={{ width: size.width }}>
       {/* Always the same tree, so a move being placed rebuilds no card's native menu. */}
-      <HoldMenu disabled={off} items={items} menuRef={held.menuRef} title={group.name}>
+      <HoldMenu
+        disabled={off}
+        items={items}
+        menuRef={held.menuRef}
+        previewRadius={radius.lg}
+        title={group.name}
+      >
         {picture}
       </HoldMenu>
       <View style={styles.caption}>
@@ -1671,7 +1701,13 @@ const TabCard = memo(function TabCard(
   return (
     <View style={{ width: size.width }}>
       {/* Always the same tree, so a move being placed rebuilds no card's native menu. */}
-      <HoldMenu disabled={off} items={items} menuRef={held.menuRef} title={title}>
+      <HoldMenu
+        disabled={off}
+        items={items}
+        menuRef={held.menuRef}
+        previewRadius={radius.lg}
+        title={title}
+      >
         {card}
       </HoldMenu>
       <View style={styles.caption}>

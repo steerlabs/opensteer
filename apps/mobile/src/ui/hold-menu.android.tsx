@@ -19,6 +19,8 @@ export function HoldMenu(props: {
   readonly disabled?: boolean;
   readonly items: readonly HoldMenuItem[];
   readonly menuRef: Ref<MenuComponentRef>;
+  /** iOS's, where what is held lifts out of the screen. */
+  readonly previewRadius?: number;
   /** What the menu is about, said over its choices. */
   readonly title: string;
 }): ReactNode {

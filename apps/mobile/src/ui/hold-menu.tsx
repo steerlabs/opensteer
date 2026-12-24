@@ -1,12 +1,19 @@
-import { MenuView, type MenuAction, type MenuComponentRef } from "@expo/ui/community/menu";
-import type { ReactNode, Ref } from "react";
+import type { MenuComponentRef } from "@expo/ui/community/menu";
+import { useCallback, useMemo, type ReactNode, type Ref } from "react";
+import type { NativeSyntheticEvent } from "react-native";
+import { ContextMenu, type ContextMenuAction } from "../../modules/context-menu/index.js";
+import { radius } from "../theme.js";
 import { runHoldMenuChoice, type HoldMenuItem } from "./hold-menu-choices.js";
 
 export { holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu-choices.js";
 
 /**
- * The iOS context menu handles the long press and lifts its trigger into a preview.
- * SwiftUI sizes the trigger to its content, so the child supplies its own dimensions.
+ * iOS's own menu for what is held, which the system lifts and draws on the main thread.
+ *
+ * It is UIKit's interaction on a plain view, as a conversation's bubbles have, and not a SwiftUI
+ * menu: a list has one of these for every card, and a SwiftUI host for each costs the main thread
+ * some ten times as much to build, all of it as the list is switched to. Android's opens its menu
+ * only when held, for the same reason (`hold-menu.android.tsx`).
  */
 export function HoldMenu(props: {
   readonly children: ReactNode;
@@ -16,40 +23,45 @@ export function HoldMenu(props: {
    */
   readonly disabled?: boolean;
   readonly items: readonly HoldMenuItem[];
+  /** Android's, which a press opens itself; here the system owns the hold. */
   readonly menuRef: Ref<MenuComponentRef>;
+  /** The corner of what is held, which it keeps as it lifts. */
+  readonly previewRadius?: number;
   /** What the menu is about, said over its choices where the platform has a place for it. */
   readonly title: string;
 }): ReactNode {
+  const { items } = props;
   const disabled = props.disabled === true;
+  const actions = useMemo(() => items.map((item) => action(item, disabled)), [disabled, items]);
+  const onAction = useCallback(
+    (event: NativeSyntheticEvent<{ readonly id: string }>) => {
+      if (!disabled) runHoldMenuChoice(items, event.nativeEvent.id);
+    },
+    [disabled, items],
+  );
   return (
-    <MenuView
-      actions={props.items.map((item) => action(item, disabled))}
-      colorScheme="dark"
-      onPressAction={({ nativeEvent }) => {
-        if (!disabled) runHoldMenuChoice(props.items, nativeEvent.event);
-      }}
-      ref={props.menuRef}
-      shouldOpenOnLongPress
-      title={props.title}
+    <ContextMenu
+      actions={actions}
+      menuTitle={props.title}
+      onAction={onAction}
+      previewRadius={props.previewRadius ?? radius.md}
     >
       {props.children}
-    </MenuView>
+    </ContextMenu>
   );
 }
 
-function action(item: HoldMenuItem, disabled: boolean): MenuAction {
-  const attributes = {
+function action(item: HoldMenuItem, disabled: boolean): ContextMenuAction {
+  return {
+    group: 0,
+    id: item.id,
+    systemImage: item.icon ?? "",
+    title: item.label,
     ...(item.destructive === true ? { destructive: true } : {}),
     ...(disabled ? { disabled: true } : {}),
-  };
-  return {
-    id: item.id,
-    title: item.label,
-    ...(item.icon === undefined ? {} : { image: item.icon }),
-    ...(Object.keys(attributes).length === 0 ? {} : { attributes }),
-    ...(item.selected === undefined ? {} : { state: item.selected ? "on" : "off" }),
+    ...(item.selected === true ? { selected: true } : {}),
     ...(item.choices === undefined
       ? {}
-      : { subactions: item.choices.map((choice) => action(choice, disabled)) }),
+      : { choices: item.choices.map((choice) => action(choice, disabled)) }),
   };
 }

@@ -147,6 +147,22 @@ vi.mock("react-native", () => ({
     );
   },
 }));
+vi.mock(
+  "../../modules/context-menu/index.js",
+  () => import("../../test-support/context-menu-mock.js"),
+);
+// Metro picks a platform's own file; here the test's platform does.
+vi.mock("../ui/platform-menu.android.js", () => import("@expo/ui/community/menu"));
+vi.mock("../ui/hold-menu.js", async (load) => {
+  const ios = await load<typeof import("../ui/hold-menu.js")>();
+  const android = await import("../ui/hold-menu.android.js");
+  const { Platform } = await import("react-native");
+  return {
+    ...ios,
+    HoldMenu: (props: Parameters<typeof ios.HoldMenu>[0]) =>
+      Platform.OS === "android" ? <android.HoldMenu {...props} /> : <ios.HoldMenu {...props} />,
+  };
+});
 vi.mock("@expo/ui/community/menu", () => ({
   MenuView: (props: {
     actions: readonly { id: string; title: string; attributes?: { destructive?: boolean } }[];

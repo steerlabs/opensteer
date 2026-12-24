@@ -13,6 +13,9 @@ public final class ContextMenuModule: Module {
       Prop("actions") { (view: ContextMenuView, actions: [ContextMenuAction]) in
         view.actions = actions
       }
+      Prop("menuTitle") { (view: ContextMenuView, title: String?) in
+        view.menuTitle = title ?? ""
+      }
       Prop("previewRadius") { (view: ContextMenuView, radius: Double) in
         view.previewRadius = CGFloat(radius)
       }
@@ -26,15 +29,23 @@ public final class ContextMenuModule: Module {
 struct ContextMenuAction: Record {
   @Field var id: String = ""
   @Field var title: String = ""
-  /// An SF Symbol's name.
+  /// An SF Symbol's name; empty for none.
   @Field var systemImage: String = ""
   /// Actions sharing a group stand together between the menu's dividers.
   @Field var group: Int = 0
+  @Field var destructive: Bool = false
+  /// Drawn dimmed, and does nothing.
+  @Field var disabled: Bool = false
+  /// Drawn with a checkmark: the choice in force.
+  @Field var selected: Bool = false
+  /// A submenu's own actions, which it opens onto; one with none is an action itself.
+  @Field var choices: [ContextMenuAction] = []
 }
 
 final class ContextMenuView: ExpoView, UIContextMenuInteractionDelegate {
   let onAction = EventDispatcher()
   var actions: [ContextMenuAction] = []
+  var menuTitle = ""
   var previewRadius: CGFloat = 0
   var previewBottomEndRadius: CGFloat?
 
@@ -82,16 +93,32 @@ final class ContextMenuView: ExpoView, UIContextMenuInteractionDelegate {
   }
 
   private func menu() -> UIMenu {
+    UIMenu(title: menuTitle, children: sections(actions))
+  }
+
+  private func sections(_ actions: [ContextMenuAction]) -> [UIMenuElement] {
     let groups = Dictionary(grouping: actions, by: \.group).sorted { $0.key < $1.key }
-    return UIMenu(children: groups.map { _, members in
-      UIMenu(options: .displayInline, children: members.map { action in
-        UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) {
-          [weak self] _ in
-          self?.chosen = action.id
-          if self?.dismissing == true { self?.fire() }
-        }
-      })
-    })
+    return groups.map { _, members in
+      UIMenu(options: .displayInline, children: members.map { element($0) })
+    }
+  }
+
+  private func element(_ action: ContextMenuAction) -> UIMenuElement {
+    let image = action.systemImage.isEmpty ? nil : UIImage(systemName: action.systemImage)
+    if !action.choices.isEmpty {
+      return UIMenu(title: action.title, image: image, children: sections(action.choices))
+    }
+    var attributes: UIMenuElement.Attributes = []
+    if action.destructive { attributes.insert(.destructive) }
+    if action.disabled { attributes.insert(.disabled) }
+    let id = action.id
+    return UIAction(
+      title: action.title, image: image, attributes: attributes,
+      state: action.selected ? .on : .off
+    ) { [weak self] _ in
+      self?.chosen = id
+      if self?.dismissing == true { self?.fire() }
+    }
   }
 
   /// Lifted, the list holds still: the finger that held the view no longer scrolls it.
