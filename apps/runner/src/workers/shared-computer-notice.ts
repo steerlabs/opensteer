@@ -10,8 +10,8 @@ export function sharedComputerNotice(workers: boolean): string {
   return [
     'Other tasks run on this computer at the same time. `flock -o /tmp/heavy <command>` starts a heavy command (a test suite, a large typecheck or build) once no other task\'s heavy command runs. Side by side they miss test time limits or run out of memory ("Killed", exit code 137).',
     "What a command leaves running with `nohup` or `tmux` can end minutes after your reply. `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --unit=<name> <command>` goes on until it is done, and an enabled service in ~/.config/systemd/user also starts again after a restart.",
-    "The computer sleeps when nothing runs on it. cron and timers do not wake it, an automation does (opensteer:automations).",
-    "The person cannot open localhost here. A dev server reaches their computer and phone as a plugin page: a `start` server with `page` and `sourceOnTarget` (opensteer:plugins). A terminal for them is the same with `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`, an editor with `code-server`. Keep `-O`: without it any website open in a browser here can type into the terminal.",
+    "The computer sleeps when none of your programs and no container runs on it. cron and timers do not wake it, an automation does (opensteer:automations).",
+    "Neither the person nor the Opensteer browser can open this computer's localhost. A dev server reaches the person's computer and phone as a plugin page: a `start` server on this computer with `page` and `sourceOnTarget` (opensteer:plugins). A terminal on this computer is the same with `ttyd -W -O -i 127.0.0.1 -p $PORT tmux new -A -s main`, an editor with `code-server`. Keep `-O`: without it any website open in a browser here can type into the terminal.",
     "`docker` needs `sudo`. With no disk space left no new task can start: see `df -h /` before many gigabytes.",
     workers &&
       "`pcc run -- <command>` runs a command on a temporary computer of its own, with this computer's files.",
