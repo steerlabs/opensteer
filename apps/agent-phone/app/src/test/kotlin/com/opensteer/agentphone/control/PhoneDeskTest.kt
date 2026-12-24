@@ -3,6 +3,7 @@ package com.opensteer.agentphone.control
 import android.text.InputType
 import com.opensteer.agentphone.wire.ActParams
 import com.opensteer.agentphone.wire.AndroidPhoneWire
+import com.opensteer.agentphone.wire.ComputerUseErrorCode
 import com.opensteer.agentphone.wire.ComputerUseOutcome
 import com.opensteer.agentphone.wire.DisplayState
 import com.opensteer.agentphone.wire.Foreground
@@ -1212,6 +1213,18 @@ class PhoneDeskTest {
         desk.windowsChanged()
         assertEquals(null, desk.displayProtection())
         assertTrue(changes.none { it })
+    }
+
+    /** Another package's event can lift protection while Opensteer stays in front, and no stream may be there to look again. */
+    @Test fun wakeLooksAtTheAppInFrontBeforeItsHelperHidesIt() {
+        val id = observe().observation().string("observationId")
+        desk.windowChanged(false)
+        device.ownApp = true
+        assertEquals(null, desk.displayProtection())
+        actValue(id, PhoneAction.Wake)
+        assertEquals("opensteer-app", desk.displayProtection())
+        device.helper = true
+        assertEquals(ComputerUseErrorCode.APP_NOT_ALLOWED, desk.gate(touch = true)?.code)
     }
 
     /** Missing roots and transparent helpers cannot lift protection over Opensteer's underlying UI. */

@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  * Real accessibility/runtime with a loopback WebSocket peer, on a dedicated unpaired emulator.
  * Failures: data socket never opens, person input bypasses gates or invalidates observations,
  * contacts overlap, reset replays queued work, drag loses its hold, off/on reuses pixels, own-app protection fails to lift,
- * socket failure ends the runtime. Reflection keeps test admission out of the shipping interface.
+ * socket failure ends the runtime, the window check outlives its stream. Reflection keeps test admission out of the shipping interface.
  */
 internal class DisplayRuntimeAcceptance(private val instrumentation: Instrumentation) {
     private val context = instrumentation.targetContext
@@ -101,8 +101,14 @@ internal class DisplayRuntimeAcceptance(private val instrumentation: Instrumenta
         }
         fun state(name: String) = states.lastOrNull { it.fields["state"] == jsonOf(name) }
         fun generation(): Long = requireNotNull(state("live")).number("generation").toLong()
+        val monitor = field<android.os.Handler>(display, "monitorHandler").looper
+        fun watchingWindows() = !buildString { monitor.dump({ append(it) }, "") }.contains("Total messages: 0")
+        until("no window check while nothing streams") { !watchingWindows() }
+        // Protection left over from a missed event: the stream looks for itself before it shows anything.
+        desk.windowChanged(true)
         send(DisplayMessage.Start(fence, stream, "t".repeat(64), 1280, 30, 0, listOf(DisplaySource.Task(session)), editingVersion = 1, displayCut = 1, sharedInput = 1))
         until("live media") { state("live") != null }
+        until("window check while streaming") { watchingWindows() }
         val ownerId = "cvw_88888888-8888-4888-8888-888888888888"
         fun owner(operation: String, generation: Long = 1, leaseMs: Long = 180000, accepted: Boolean = true) {
             val result = CompletableFuture<ComputerUseOutcome>()
@@ -428,6 +434,7 @@ internal class DisplayRuntimeAcceptance(private val instrumentation: Instrumenta
         owner("close", generation = 3)
         send(DisplayMessage.Stop(fence, stream))
         until("last demand stops projection") { states.lastOrNull { it.fields["type"] == jsonOf("runner.integrations.display.state") }?.fields?.get("state") == jsonOf("stopped") }
+        until("window check ends with the stream") { !watchingWindows() }
         val json = "{\"passed\":true,\"mode\":\"runtime\",\"powerGeneration\":$firstGeneration,\"liftGeneration\":$liftedGeneration,\"encoderRecoveryGeneration\":$recoveredGeneration,\"repeatedEncoderFailure\":true,\"heldContactRefusal\":true,\"resetPreservesObservation\":true,\"dataFailureIsolated\":true,\"nativeOwnerExpiry\":true,\"pausePreservesOwner\":true}"
         File(directory, "runtime-states.json").writeText(JsonText.stringifyFrame(JsonArray(states.toList())))
         File(directory, "runtime.json").writeText(json)

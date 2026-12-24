@@ -58,6 +58,8 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         val input = PersonInputLane.Stream()
         @Volatile var inputAvailable = false
         @Volatile var protected = true
+        /** Whether the window in front was read since this stream asked; until then nothing is captured. */
+        var windowsRead = false
     }
     // Owner lane only: a tap's focus must arrive before the following text can use it.
     private var ownerFocusEditor: android.view.accessibility.AccessibilityNodeInfo? = null
@@ -95,13 +97,20 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         context.registerReceiver(receiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
         })
-        monitorHandler.post(object : Runnable {
-            override fun run() {
-                runCatching { desk.windowsChanged() }
-                handler.post { runCatching { reconcile(); pump() }.onFailure { current?.let(::encoderError) } }
-                monitorHandler.postDelayed(this, 1000)
-            }
-        })
+        monitorHandler.post { runCatching { desk.windowsChanged() } }
+    }
+    /**
+     * Finds a window change Android reported late, wrongly or not at all, so a stream never shows
+     * Opensteer's own screens. Only a stream publishes the screen, so this runs from its start to its end.
+     */
+    private fun watchWindows(active: Active) {
+        if (current !== active) return
+        runCatching { desk.windowsChanged() }
+        handler.post {
+            active.windowsRead = true
+            runCatching { reconcile(); pump() }.onFailure { current?.let(::encoderError) }
+        }
+        monitorHandler.postDelayed({ watchWindows(active) }, 1000)
     }
     fun handle(message: DisplayMessage, hostUrl: String, operations: PhoneOperations, send: (JsonObject) -> Unit) {
         handler.post {
@@ -179,6 +188,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         state(active, "starting")
         reconcileSources(active)
         if (!ProjectionRequest.permitted(context)) { stop(active, "failed", "permission-required"); return }
+        monitorHandler.post { watchWindows(active) }
         val url = hostUrl.toHttpUrl().newBuilder().encodedPath("/internal/v1/computer-use/display").query(null).fragment(null).build()
         active.socket = client.newWebSocket(Request.Builder().url(url).header("Authorization", "Bearer ${request.dataTicket}").build(),
             object : WebSocketListener() {
@@ -307,7 +317,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
             state(active, if (protection == "screen-off") "screen-off" else "protected", protection?.takeUnless { it == "screen-off" })
             return
         }
-        if (!active.open) return
+        if (!active.open || !active.windowsRead) return
         if (active.capture == null) { acquire(active); return }
         if (active.protected || active.rotation != display.rotation || active.sourceWidth != display.width || active.sourceHeight != display.height) reset(active)
     }

@@ -95,7 +95,7 @@ class PhoneDesk(
             !paused && (power || (display.interactive && !display.locked)) && (!touch || !ownWindow)
     }
 
-    /** Refresh on window/power events and a slow safety poll; pointer admission never fetches the tree. */
+    /** Refresh on window/power events, and each second of a stream; pointer admission never fetches the tree. */
     fun displayChanged(display: DisplayState) {
         val before = ownerDisplay
         ownerDisplay = display
@@ -555,6 +555,8 @@ class PhoneDesk(
         }
         is PhoneAction.Scroll -> scroll(action, snapshot, session, budget)
         PhoneAction.Wake -> {
+            // While the helper is up the app behind it cannot be read, so a touch then goes by this look.
+            windowsChanged()
             when (device.wake(budget) { admit(budget, session, Device.WAKE_MS, "wake", touch = false) }) {
                 Effect.DONE -> Unit
                 Effect.FAILED -> refuse(ComputerUseErrorCode.FAILED, "The screen did not turn on.")
