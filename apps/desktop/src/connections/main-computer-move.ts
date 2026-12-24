@@ -373,6 +373,8 @@ export class MainComputerMove {
   #loaded = false;
   #problem: MoveProblem | null = null;
   #notice: MoveNotice | null = null;
+  /** This Mac's own copy that was set aside when Opensteer moved away. */
+  #leftHostInstanceId: string | null = null;
   /** A Start new the Account wanted a recent sign-in for, kept for the account that chose it. */
   #afterSignIn: {
     readonly deploymentId: string;
@@ -468,10 +470,21 @@ export class MainComputerMove {
     this.#emit();
   }
 
-  /** Opensteer moved to another computer and this Mac's own copy was set aside. */
-  movedAway(computerName: string | null): void {
-    this.#notice = { kind: "moved-away", computerName };
+  /** Opensteer moved to another computer and this Mac's own copy, `hostInstanceId`, was set aside. */
+  movedAway(hostInstanceId: string): void {
+    this.#leftHostInstanceId = hostInstanceId;
+    this.#notice = {
+      kind: "moved-away",
+      computerName: this.#movedTo(this.#listed?.listed ?? null),
+    };
     this.#emit();
+  }
+
+  /** The computer Opensteer runs on now; null while the list was read before it moved there. */
+  #movedTo(listed: ListedOpensteer | null): string | null {
+    return listed && listed.activeHostInstanceId !== this.#leftHostInstanceId
+      ? (listed.mainComputer?.name ?? null)
+      : null;
   }
 
   /** At launch: carries on with a move the app quit during. */
@@ -487,6 +500,15 @@ export class MainComputerMove {
   observe(listed: ListedOpensteer | null): void {
     const account = this.#ports.account.identity();
     this.#listed = account ? { account, listed } : null;
+    const computerName = this.#movedTo(listed);
+    if (
+      this.#notice?.kind === "moved-away" &&
+      computerName !== null &&
+      computerName !== this.#notice.computerName
+    ) {
+      this.#notice = { kind: "moved-away", computerName };
+      this.#emit();
+    }
     void this.nudge();
   }
 

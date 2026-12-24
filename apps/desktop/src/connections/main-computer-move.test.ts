@@ -995,6 +995,39 @@ describe("a move that can't finish by itself", () => {
   });
 });
 
+describe("Opensteer moved away from here", () => {
+  it("names the computer it runs on now, never this Mac from a list read before the move", () => {
+    const { move, state, listed } = world();
+    const here = state.activeHostInstanceId;
+    move.observe(listed());
+    move.movedAway(here);
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
+    // Still the old list: read again, it says nothing new.
+    move.observe(listed());
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
+
+    const changed = vi.fn();
+    move.subscribe(changed);
+    state.activeHostInstanceId = "hin_cloud";
+    move.observe({
+      ...listed(),
+      mainComputer: {
+        kind: "cloud-computer",
+        name: "Cloud Computer",
+        lastSeenAt: "2026-12-01T10:05:00.000Z",
+      },
+    });
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
+    expect(changed).toHaveBeenCalled();
+    // A list that can't be read any more takes nothing back.
+    move.observe(null);
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
+    move.dismissNotice();
+    move.observe(listed());
+    expect(move.notice()).toBeNull();
+  });
+});
+
 describe("Start new here", () => {
   it("is offered once the main computer hasn't renewed its lease, and never during a Change", () => {
     const { move, state, changeHere, listed } = world();
