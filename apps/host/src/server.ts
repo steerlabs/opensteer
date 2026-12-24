@@ -4465,11 +4465,25 @@ export function attachRunnerSocket(
       if (socket.readyState === socket.OPEN) socket.close(1009, "runner input queue exceeded");
     }
   });
+  type Message = Parameters<RunnerRegistry["handle"]>[1];
+  let pendingSleep: Message | undefined;
+  let closing = false;
   const disconnected = (restarting = false) => {
+    if (closing) return;
+    closing = true;
     releaseChallenge();
     clearTimeout(challengeTimeout);
     inbox.close();
-    runners.disconnect(peer, restarting);
+    const finish = () => {
+      // A heartbeat can still be writing. handle checks the fence and marks
+      // sleep before its first await, so disconnect never waits on storage.
+      if (pendingSleep) void runners.handle(peer, pendingSleep).catch(fail);
+      runners.disconnect(peer, restarting);
+    };
+    // Once registered the reader only enqueues frames. Drain already received
+    // frames, never authentication or work running in the lanes.
+    if (runner) void reading.then(finish);
+    else finish();
   };
   socket.once("close", (code) => disconnected(code === runnerRestartingCloseCode));
   socket.once("error", () => disconnected());
@@ -4501,8 +4515,15 @@ export function attachRunnerSocket(
   const runs = budget(4_096, 8 * maxWebSocketFrameBytes);
   const controls = budget(512, 2 * maxWebSocketFrameBytes);
   const receipts = budget(256, maxWebSocketFrameBytes);
+  // A sign of life names every Run the Runner holds, so the newest says all of it: one that still
+  // waits for its turn gives way. Each start sends one, and a lease must never outwait them.
+  let heartbeat: { newest: Message } | undefined;
   const enqueue = (key: string, bytes: number, work: () => Promise<void>) => {
-    const capacity = key.startsWith("receipt:") ? receipts : key === "connection" ? controls : runs;
+    const capacity = key.startsWith("receipt:")
+      ? receipts
+      : key === "connection" || key === "liveness"
+        ? controls
+        : runs;
     if (capacity.items === 0 || bytes > capacity.bytes) {
       inbox.close();
       if (socket.readyState === socket.OPEN) socket.close(1009, "runner input queue exceeded");
@@ -4521,7 +4542,7 @@ export function attachRunnerSocket(
     lanes.set(key, next);
     return true;
   };
-  void (async () => {
+  const reading = (async () => {
     await peer.send(challenge);
     for await (const item of inbox) {
       if (item.isBinary) throw badMessage("Runner messages must be JSON text");
@@ -4584,12 +4605,23 @@ export function attachRunnerSocket(
       if (message.type === "runner.authenticate" || message.type === "runner.enroll") {
         throw badMessage("Runner repeated its identity proof");
       }
+      if (message.type === "runner.heartbeat" && heartbeat) {
+        heartbeat.newest = message;
+        continue;
+      }
+      // A sleep notice ends the preceding batch. A wake heartbeat belongs after it.
+      const batch = message.type === "runner.heartbeat" ? { newest: message } : undefined;
+      if (batch || message.type === "runner.power.sleeping") heartbeat = batch;
       if (
-        !enqueue(runnerMessageLane(message), item.frame.byteLength, () =>
-          runners.handle(peer, message),
-        )
+        !enqueue(runnerMessageLane(message), item.frame.byteLength, async () => {
+          if (closing && (batch || message.type === "runner.power.sleeping")) return;
+          if (batch && heartbeat === batch) heartbeat = undefined;
+          if (message === pendingSleep) pendingSleep = undefined;
+          await runners.handle(peer, batch?.newest ?? message);
+        })
       )
         return;
+      if (message.type === "runner.power.sleeping") pendingSleep = message;
     }
   })().catch(fail);
 }
@@ -4719,6 +4751,11 @@ async function refuseRunnerAdmission(
 
 function runnerMessageLane(message: Parameters<RunnerRegistry["handle"]>[1]): string {
   switch (message.type) {
+    // What a Runner says about itself never stands behind its work: the reports and events beside
+    // it wait for the database, and a lease must not run out meanwhile.
+    case "runner.heartbeat":
+    case "runner.power.sleeping":
+      return "liveness";
     case "runner.event":
       return `run:${message.event.runId}`;
     case "runner.live":
