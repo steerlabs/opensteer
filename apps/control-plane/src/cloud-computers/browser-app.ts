@@ -14,7 +14,12 @@ import { deleteRefreshTokens } from "../auth/refresh-tokens.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { deletePendingNativeAuthorizations } from "../database/store.js";
 import { ControlPlaneError } from "../server/errors.js";
-import type { CloudBrowsers } from "./cloud-browser.js";
+import {
+  makeBrowserInput,
+  nameBrowserInput,
+  type CloudBrowsers,
+  type ListedBrowser,
+} from "./cloud-browser.js";
 
 /**
  * Native apps of the service's owner, beside Opensteer's own, in which a person uses the browser of
@@ -214,8 +219,11 @@ async function grantOf(
 
 const signedOut = { signedOut: true } as const;
 const nothing = z.strictObject({});
+const browserId = z.string().min(1).max(255);
+const oneOf = z.strictObject({ browserId: browserId.optional() });
 
-/** What such an app asks: whether there is a browser, how it goes out, to open it, to sign out. */
+/** What such an app asks: which browsers there are, to make and to name one, whether one can be
+ * opened, how it goes out, to open it, to sign out. Without an ID it means the main one. */
 export function registerBrowserAppRoutes(
   app: FastifyInstance,
   options: {
@@ -227,15 +235,16 @@ export function registerBrowserAppRoutes(
   },
 ) {
   const { authenticator, browsers, database } = options;
-  const route = (
+  const route = <Input>(
     method: "GET" | "POST",
     path: string,
-    answer: (signIn: AppSignIn, reply: FastifyReply) => Promise<unknown>,
+    input: z.ZodType<Input>,
+    answer: (signIn: AppSignIn, reply: FastifyReply, input: Input) => Promise<unknown>,
   ) =>
     app.route({
       method,
       url: `/v1/cloud-browser/${path}`,
-      bodyLimit: 256,
+      bodyLimit: 1024,
       handler: async (request, reply) => {
         void reply.header("cache-control", "no-store");
         const { authorization } = request.headers;
@@ -265,9 +274,8 @@ export function registerBrowserAppRoutes(
         }
         if (!options.allow(signIn.accountId, request))
           return reply.code(429).header("retry-after", "60").send();
-        nothing.parse(request.query);
-        if (method === "POST") nothing.parse(request.body);
-        return answer(signIn, reply);
+        if (method === "POST") nothing.parse(request.query);
+        return answer(signIn, reply, input.parse(method === "GET" ? request.query : request.body));
       },
     });
   // Why it cannot open: the computer is gone, or it is there and not to be used now.
@@ -278,8 +286,45 @@ export function registerBrowserAppRoutes(
         ? ({ notEntitled: true } as const)
         : undefined;
 
-  route("GET", "status", async ({ accountId }, reply) => {
+  type Computer = NonNullable<Awaited<ReturnType<CloudBrowsers["ofAccount"]>>>;
+  const shown = ({ erased, ...browser }: ListedBrowser, usable: boolean) => ({
+    ...browser,
+    state: erased ? "erased" : usable ? "ready" : "unavailable",
+  });
+  /** Changes a list: refused as opening is, and answered as the list says it. */
+  const change = async (
+    computer: Computer | undefined,
+    reply: FastifyReply,
+    act: (
+      deploymentId: string,
+    ) => Promise<{ browser: ListedBrowser } | { closed: true } | { noRoom: true; limit: number }>,
+  ) => {
+    if (!computer) return reply.callNotFound();
+    const refused = refusal(computer);
+    if (refused) return refused;
+    const answer = await act(computer.deploymentId!);
+    return "browser" in answer ? { browser: shown(answer.browser, true) } : answer;
+  };
+  route("GET", "browsers", nothing, async ({ accountId }, reply) => {
     const computer = await browsers.ofAccount(accountId);
+    if (!computer) return reply.callNotFound();
+    if (!computer.current || !computer.deploymentId) return { browsers: [], limit: 1, room: 0 };
+    const [list, room] = await Promise.all([
+      browsers.list(computer.deploymentId),
+      browsers.room(computer.deploymentId),
+    ]);
+    return { browsers: list.map((browser) => shown(browser, computer.usable)), ...room };
+  });
+  route("POST", "browsers", makeBrowserInput, async ({ accountId }, reply, input) =>
+    change(await browsers.ofAccount(accountId), reply, (id) => browsers.make(id, input)),
+  );
+  route("POST", "browsers/name", nameBrowserInput, async ({ accountId }, reply, input) =>
+    change(await browsers.ofAccount(accountId, input.browserId), reply, (id) =>
+      browsers.rename(id, input),
+    ),
+  );
+  route("GET", "status", oneOf, async ({ accountId }, reply, { browserId }) => {
+    const computer = await browsers.ofAccount(accountId, browserId);
     if (!computer) return reply.callNotFound();
     return {
       entitled: computer.usable,
@@ -288,8 +333,8 @@ export function registerBrowserAppRoutes(
       label: computer.email,
     };
   });
-  route("GET", "exit", async ({ accountId }, reply) => {
-    const computer = await browsers.ofAccount(accountId);
+  route("GET", "exit", oneOf, async ({ accountId }, reply, { browserId }) => {
+    const computer = await browsers.ofAccount(accountId, browserId);
     if (!computer) return reply.callNotFound();
     return (
       refusal(computer) ?? {
@@ -300,26 +345,31 @@ export function registerBrowserAppRoutes(
     );
   });
   // This sign-in and no other. The browser pass ends its open pages.
-  route("POST", "end", async ({ authorizationCodeId }) => {
+  route("POST", "end", nothing, async ({ authorizationCodeId }) => {
     await deleteRefreshTokens(database, { authorizationCodeId });
     return { ended: true };
   });
-  route("POST", "open", async (signIn, reply) => {
-    const computer = await browsers.ofAccount(signIn.accountId);
+  route("POST", "open", oneOf, async (signIn, reply, { browserId }) => {
+    const computer = await browsers.ofAccount(signIn.accountId, browserId);
     if (!computer) return reply.callNotFound();
     const refused = refusal(computer);
     if (refused) return refused;
     const grant = await grantOf(database, signIn, computer.deploymentId!);
     if (!grant) return reply.code(401).send(signedOut);
-    const answer = await browsers.open(computer.deploymentId!, {
-      deviceSessionId: grant.grantId,
-      grantId: grant.grantId,
-      signedInAt: signIn.signedInAt.toISOString(),
-      expiresAt: grant.expiresAt.toISOString(),
-    });
+    const answer = await browsers.open(
+      computer.deploymentId!,
+      {
+        deviceSessionId: grant.grantId,
+        grantId: grant.grantId,
+        signedInAt: signIn.signedInAt.toISOString(),
+        expiresAt: grant.expiresAt.toISOString(),
+      },
+      browserId,
+    );
     if ("signedOut" in answer) return reply.code(401).send(signedOut);
     // It may have been suspended or deleted while the browser service answered.
-    if ("closed" in answer) return refusal(await browsers.ofAccount(signIn.accountId)) ?? answer;
+    if ("closed" in answer)
+      return refusal(await browsers.ofAccount(signIn.accountId, browserId)) ?? answer;
     return "waiting" in answer ? { ...answer, retryAfterMs: 1000 } : answer;
   });
 }

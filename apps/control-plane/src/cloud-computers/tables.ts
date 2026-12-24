@@ -57,6 +57,8 @@ export interface CloudComputerTable {
   hostKeyFingerprint: string | null;
   lastError: CloudComputerReport["lastError"];
   operatorSuspension: string | null;
+  /** How many cloud browsers the computer may have, its main one included. */
+  browserLimit: Generated<number>;
   ownerSuspended: Generated<boolean>;
   stripeCheckoutId: string;
   stripeCustomerId: string;
@@ -191,6 +193,11 @@ export interface CloudBrowserTable {
   deploymentId: string;
   /** The one a Home means when it names none. */
   main: Generated<boolean>;
+  /** The person's word for its profile. The Home and their own apps keep it here. */
+  name: Generated<string | null>;
+  /** What whoever asked for a further browser called the request: a repeat makes nothing twice. */
+  requestKey: Generated<string | null>;
+  createdAt: Generated<Date>;
   state: "first" | "open" | "closing" | "closed";
   endpointId: Generated<string | null>;
   country: Generated<string | null>;

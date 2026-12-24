@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { createId } from "@opensteer/core";
+import { beforeEach, expect, it, vi } from "vitest";
 import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
 import {
   allocationKey,
@@ -11,10 +12,7 @@ import {
 } from "./cloud-browser.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { runCloudComputerOperator } from "./operator.js";
-import { resetManagedCloudTables } from "./reset.test-support.js";
 
-// No Account makes a second browser yet. This one gets its index as the release that does will have
-// it, so everything the Account does with one browser is shown to do with two.
 integration("Several cloud browsers of one computer", () => {
   const controller = vi.fn(async (call: ControllerRequest): Promise<unknown> => {
     if (call.path === "/exit") return { exit: call.body.exit, applies: "next-start", version: 1 };
@@ -35,17 +33,6 @@ integration("Several cloud browsers of one computer", () => {
   const { cloud, database: db } = f;
   const { browsers } = cloud;
 
-  beforeAll(async () => {
-    await sql`drop index cloud_browser_current;
-      create unique index cloud_browser_main on cloud_computer_browsers(computer_id)
-        where main and state in ('first','open')`.execute(db);
-  });
-  afterAll(async () => {
-    await resetManagedCloudTables(db);
-    await sql`drop index cloud_browser_main;
-      create unique index cloud_browser_current on cloud_computer_browsers(computer_id)
-        where state in ('first','open')`.execute(db);
-  });
   beforeEach(() => {
     controller.mockClear();
   });
@@ -72,7 +59,7 @@ integration("Several cloud browsers of one computer", () => {
       requiresCleartextAuth: false,
     });
     const main = (await browsers.placement(deploymentId))!.browserId;
-    const second = randomUUID();
+    const second = "x-" + randomUUID();
     const add = () =>
       db
         .insertInto("cloudComputerBrowsers")
@@ -123,6 +110,7 @@ integration("Several cloud browsers of one computer", () => {
     expect(await h.ask("placement", {}, lists)).toEqual({
       ...before,
       browsers: [{ browserId: h.main, main: true }],
+      room: 0,
     });
     await h.add();
     expect(await h.ask("placement")).toEqual(before);
@@ -133,6 +121,7 @@ integration("Several cloud browsers of one computer", () => {
         { browserId: h.main, main: true },
         { browserId: h.second, main: false },
       ],
+      room: 0,
     });
     // The same Opensteer coming back finds both, and gets no third.
     await h.issue();
@@ -231,6 +220,183 @@ integration("Several cloud browsers of one computer", () => {
     await pass();
     expect(new Set(asked("/close"))).toEqual(new Set([h.main, h.second]));
     expect((await gone()).tombstonedAt).not.toBeNull();
+  });
+
+  const rowsOf = (computer: string) =>
+    db
+      .selectFrom("cloudComputerBrowsers")
+      .select(["browser", "main", "state", "name"])
+      .where("computerId", "=", computer as never)
+      .orderBy("createdAt")
+      .execute();
+  const limit = (id: string, n: number | string) =>
+    runCloudComputerOperator(cloud, ["browser-limit", id, String(n)]);
+  const key = () => randomUUID();
+
+  it("makes as many as the limit says, once for each key, and opens each under its own name", async () => {
+    const h = await home();
+    const make = (body: object) => h.ask("make", body);
+    // Everybody's limit is one.
+    expect(await make({ key: key(), name: "Work" })).toEqual({ noRoom: true, limit: 1 });
+    for (const bad of [0, 9, "two"]) await expect(limit(h.id, bad)).rejects.toThrow();
+    expect(await limit(h.id, 3)).toEqual({ limit: 3 });
+    const asking = { key: key(), name: "  Work  " };
+    // The same request, many times and at once.
+    const answers = await Promise.all(Array.from({ length: 6 }, () => make(asking)));
+    const { browser } = answers[0]!;
+    expect(browser).toEqual({
+      browserId: expect.stringMatching(/^x-[0-9a-f-]{36}$/u),
+      main: false,
+      name: "Work",
+    });
+    for (const answer of answers) expect(answer).toEqual({ browser });
+    // Two different ones at once, with room for one.
+    const both = await Promise.all([
+      make({ key: key(), name: "Shop" }),
+      make({ key: key(), name: "Shop" }),
+    ]);
+    expect(both.filter((answer) => "browser" in answer)).toHaveLength(1);
+    expect(both).toContainEqual({ noRoom: true, limit: 3 });
+    expect(await rowsOf(h.id)).toHaveLength(3);
+    // A repeat is no new one, also when there is no room any more.
+    expect(await make(asking)).toEqual({ browser });
+    expect(await h.ask("placement", {}, lists)).toMatchObject({
+      browsers: [{ browserId: h.main }, { name: "Work" }, { name: "Shop" }],
+      room: 0,
+    });
+    // Nothing is made at the browser service before somebody opens it.
+    expect(controller).not.toHaveBeenCalled();
+    expect(await h.ask("open", { ...person(), browserId: browser.browserId })).toEqual(
+      url(browser.browserId),
+    );
+    expect(asked("/first")).toEqual([browser.browserId]);
+    // Lowering the limit erases none, and lets nobody make one.
+    await limit(h.id, 1);
+    expect(await h.ask("placement", {}, lists)).toMatchObject({
+      browsers: [{}, {}, {}],
+      room: 0,
+    });
+    expect(await make({ key: key(), name: "More" })).toEqual({ noRoom: true, limit: 1 });
+    // What makes no sense is refused, and so is a Cloud Computer that cannot be used.
+    for (const bad of [
+      { key: "short", name: "Work" },
+      { key: key(), name: " " },
+      { key: key(), name: "two\nlines" },
+      { key: key(), name: "x".repeat(121) },
+      { name: "Work" },
+    ])
+      expect(await make(bad)).toHaveProperty("error");
+    await limit(h.id, 8);
+    await db
+      .updateTable("cloudComputers")
+      .set({ billingStatus: "past_due" })
+      .where("id", "=", h.id)
+      .execute();
+    expect(await make({ key: key(), name: "Late" })).toEqual({ closed: true });
+  });
+
+  it("lets no further browser be without the mark, and no main one with it", async () => {
+    const h = await home();
+    const put = (browser: string, main: boolean) =>
+      db
+        .insertInto("cloudComputerBrowsers")
+        .values({
+          browser,
+          allocation: randomUUID(),
+          computerId: h.id,
+          deploymentId: h.deploymentId,
+          state: "closed",
+          main,
+          closedAt: f.now,
+          closeMs: 0,
+        })
+        .execute();
+    // Apps up to 0.2.97 would take its pages for the main browser's.
+    await expect(put(randomUUID(), false)).rejects.toThrow("cloud_browser_mark");
+    await expect(put("x-" + randomUUID(), true)).rejects.toThrow("cloud_browser_mark");
+  });
+
+  it("names one of the Home’s own, and nobody else’s", async () => {
+    const [h, other] = [await home(), await home()];
+    await h.add();
+    await other.add();
+    const name = (browserId: string, name: string) => h.ask("name", { browserId, name });
+    expect(await name(h.main, "Personal")).toEqual({
+      browser: { browserId: h.main, main: true, name: "Personal" },
+    });
+    expect(await name(h.second, "Work")).toEqual({
+      browser: { browserId: h.second, main: false, name: "Work" },
+    });
+    expect(await h.ask("placement", {}, lists)).toMatchObject({
+      browsers: [{ name: "Personal" }, { name: "Work" }],
+    });
+    for (const browserId of [other.main, other.second, "x-" + randomUUID()])
+      expect(await name(browserId, "Mine")).toEqual({ closed: true });
+    expect((await rowsOf(other.id)).map((row) => row.name)).toEqual([null, null]);
+  });
+
+  it("erases a further browser at its Home’s word, and says when nothing of it is left", async () => {
+    const [h, other] = [await home(), await home()];
+    await other.add();
+    await limit(h.id, 2);
+    const asking = { key: key(), name: "Work" };
+    const { browser } = await h.ask("make", asking);
+    const { browserId } = browser;
+    const who = person();
+    for (const id of [h.main, browserId])
+      expect(await h.ask("open", { ...who, browserId: id })).toEqual(url(id));
+    const erase = (id: string) => h.ask("erase", { browserId: id });
+    // Never the main one, and nobody else's.
+    expect(await erase(h.main)).toHaveProperty("error");
+    expect(await erase(other.second)).toEqual({ closed: true });
+    expect((await rowsOf(other.id)).map((row) => row.state)).toEqual(["first", "first"]);
+
+    expect(await erase(browserId)).toEqual({ erasing: true });
+    expect(await h.ask("open", { ...who, browserId })).toEqual({ closed: true });
+    expect(await h.ask("agent", { browserId })).toEqual({ closed: true });
+    expect(await h.ask("name", { browserId, name: "Again" })).toEqual({ closed: true });
+    // The browser service has not done it yet.
+    controller.mockImplementationOnce(async () => ({ waiting: "closing" }));
+    await pass();
+    expect(await erase(browserId)).toEqual({ erasing: true });
+    await pass();
+    expect(new Set(asked("/close"))).toEqual(new Set([browserId]));
+    expect(await erase(browserId)).toEqual({ erased: true });
+    // It stays on the list as erased, takes no room, and its key makes no new one.
+    const erased = { browserId, main: false, name: "Work", erased: true };
+    expect(await h.ask("placement", {}, lists)).toMatchObject({
+      browsers: [{ browserId: h.main, main: true }, erased],
+      room: 1,
+    });
+    expect(await h.ask("make", asking)).toEqual({ browser: erased });
+    expect(await h.ask("open", { ...who, browserId: h.main })).toEqual(url(h.main));
+    // One that nobody ever opened has nothing to erase.
+    const unopened = (await h.ask("make", { key: key(), name: "Shop" })).browser.browserId;
+    controller.mockClear();
+    expect(await erase(unopened)).toEqual({ erased: true });
+    await pass();
+    expect(asked("/close")).toEqual([]);
+  });
+
+  it("gives a person’s computer to the main browser only", async () => {
+    const h = await home();
+    await h.add();
+    const device = { deviceId: createId("device"), expectedRevision: 0 };
+    const publicKey = Buffer.alloc(32, 1).toString("base64");
+    const enable = (browserId: string) => h.ask("device", { browserId, ...device, publicKey });
+    expect(await enable(h.second)).toMatchObject({
+      error: { message: "Only the main browser can use a computer’s connection" },
+    });
+    expect(JSON.stringify(await enable(h.main))).not.toContain("Only the main browser");
+    const set = (browserId: string) =>
+      h.ask("exit/set", {
+        browserId,
+        expectedVersion: 0,
+        setting: { kind: "device", deviceId: device.deviceId, revision: 1 },
+      });
+    expect(await set(h.second)).toMatchObject({
+      error: { message: "Only the main browser can use a computer’s connection" },
+    });
   });
 
   it("takes a browser over in place of the main one and leaves the other alone", async () => {

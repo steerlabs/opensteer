@@ -165,14 +165,15 @@ integration("The service owner's native browser apps", () => {
     );
   async function ask(
     method: "GET" | "POST",
-    path: "status" | "exit" | "open" | "end",
+    path: string,
     headers: Record<string, string>,
+    payload: object = {},
   ) {
     const response = await f.http({
       method,
       url: `/v1/cloud-browser/${path}`,
       headers,
-      ...(method === "POST" ? { payload: {} } : {}),
+      ...(method === "POST" ? { payload } : {}),
     });
     return [response.statusCode, response.body ? response.json() : undefined];
   }
@@ -501,6 +502,117 @@ integration("The service owner's native browser apps", () => {
         .where("revoked", "is", null)
         .execute(),
     ).toEqual([]);
+  });
+
+  it("lists, makes, names and opens the person’s own browsers, each by its ID", async () => {
+    const { id, account } = await owner();
+    const { access_token } = await signIn(account);
+    const app = bearer(access_token);
+    const list = async () => (await ask("GET", "browsers", app))[1];
+    const make = (body: object) => ask("POST", "browsers", app, body);
+    const [main] = await cloud.browsers.list(deploymentId);
+    const mail = { browserId: main!.browserId, main: true, state: "ready" };
+    expect(await list()).toEqual({ browsers: [mail], limit: 1, room: 0 });
+    const asking = { key: randomUUID(), name: "Work" };
+    expect(await make(asking)).toEqual([200, { noRoom: true, limit: 1 }]);
+    await cloud.browsers.setLimit(id, 2);
+    const [status, { browser }] = await make(asking);
+    expect([status, browser]).toEqual([
+      200,
+      { browserId: expect.stringMatching(/^x-/u), main: false, name: "Work", state: "ready" },
+    ]);
+    const { browserId } = browser;
+    // A lost answer: the same key again.
+    expect(await make(asking)).toEqual([200, { browser }]);
+    const rename = (body: object) => ask("POST", "browsers/name", app, body);
+    const office = { ...browser, name: "Office" };
+    expect(await rename({ browserId, name: "Office" })).toEqual([200, { browser: office }]);
+    expect(await rename({ browserId: mail.browserId, name: "Mail" })).toEqual([
+      200,
+      { browser: { ...mail, name: "Mail" } },
+    ]);
+    expect(await list()).toEqual({
+      browsers: [{ ...mail, name: "Mail" }, office],
+      limit: 2,
+      room: 0,
+    });
+    for (const bad of [{ name: "Work" }, { key: randomUUID() }, { ...asking, more: 1 }])
+      expect((await make(bad))[0]).toBe(400);
+
+    // Each by its ID, the main one without.
+    controller.mockClear();
+    const one = "?browserId=" + browserId;
+    expect(await ask("POST", "open", app, { browserId })).toEqual([200, { url: page }]);
+    expect(controllerBodies["/first"].parse(calls("/first")[0]!.body).browser).toBe(browserId);
+    expect(await ask("GET", "status" + one, app)).toMatchObject([200, { hasBrowser: true }]);
+    expect(await ask("GET", "status", app)).toMatchObject([200, { hasBrowser: false }]);
+    expect(await ask("GET", "exit" + one, app)).toEqual([
+      200,
+      { setting: { kind: "proxy", source: "managed" } },
+    ]);
+    // Somebody else's, or none at all, is closed, and never another one.
+    const stranger = await f.buy();
+    const theirs = "x-" + randomUUID();
+    await db
+      .insertInto("cloudComputerBrowsers")
+      .values({
+        browser: theirs,
+        allocation: randomUUID(),
+        computerId: stranger.id,
+        deploymentId,
+        state: "open",
+        main: false,
+      })
+      .execute();
+    controller.mockClear();
+    for (const wrong of [theirs, "x-" + randomUUID()]) {
+      expect(await ask("POST", "open", app, { browserId: wrong })).toEqual([200, { closed: true }]);
+      expect(await ask("GET", "exit?browserId=" + wrong, app)).toEqual([200, { closed: true }]);
+      expect(await ask("GET", "status?browserId=" + wrong, app)).toMatchObject([
+        200,
+        { closed: true, entitled: false, hasBrowser: false },
+      ]);
+      expect(await rename({ browserId: wrong, name: "Mine" })).toEqual([200, { closed: true }]);
+    }
+    expect(controller).not.toHaveBeenCalled();
+    // There is no way to erase one from here.
+    for (const path of ["browsers/erase", "erase"])
+      expect((await ask("POST", path, app, { browserId }))[0]).toBe(404);
+
+    // It is erased in Opensteer: the app hears so.
+    await cloud.browsers.erase(deploymentId, browserId);
+    expect(await list()).toMatchObject({ browsers: [{}, { browserId, state: "erased" }], room: 1 });
+    expect(await ask("POST", "open", app, { browserId })).toEqual([200, { closed: true }]);
+    expect(await ask("POST", "open", app)).toEqual([200, { url: page }]);
+    // A payment hold: they are there, and cannot be opened or made.
+    await db
+      .updateTable("cloudComputers")
+      .set({ billingStatus: "past_due" })
+      .where("id", "=", id)
+      .execute();
+    expect(await list()).toMatchObject({
+      browsers: [{ state: "unavailable" }, { state: "erased" }],
+      room: 0,
+    });
+    expect(await make({ key: randomUUID(), name: "Late" })).toEqual([200, { notEntitled: true }]);
+  });
+
+  it("ends the sign-in in every one of the person’s browsers", async () => {
+    const { id, account } = await owner();
+    await cloud.browsers.setLimit(id, 2);
+    const { access_token } = await signIn(account);
+    const app = bearer(access_token);
+    const [, { browser }] = await ask("POST", "browsers", app, {
+      key: randomUUID(),
+      name: "Work",
+    });
+    await ask("POST", "open", app);
+    await ask("POST", "open", app, { browserId: browser.browserId });
+    expect(await ask("POST", "end", app)).toEqual([200, { ended: true }]);
+    await pass();
+    expect(
+      new Set(calls("/end").map((call) => "browser" in call.body && call.body.browser)),
+    ).toEqual(new Set((await cloud.browsers.list(deploymentId)).map((one) => one.browserId)));
   });
 
   it("says why there is no browser to open", async () => {
