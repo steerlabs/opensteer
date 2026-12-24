@@ -5742,12 +5742,6 @@ export class RunnerRuntime {
       try {
         active.abort.signal.removeEventListener("abort", abortPreparation);
         prepAbort.abort();
-        // A Run without personal context had no Agent home: nothing of it is scanned after.
-        if (workspace && this.#skillObserver && active.folders?.agentHome) {
-          await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
-            () => undefined,
-          );
-        }
         if (active.folders?.agentHome) {
           this.#readAgentHomeSettingsInBackground(active.folders.agentHome);
         }
@@ -5804,6 +5798,13 @@ export class RunnerRuntime {
       } finally {
         // Even a failed local teardown must return the slot and stop renewal.
         workerEnd = await worker?.finish(terminal?.type === "run.failed");
+      }
+      // A slow inventory scan must not spend the stop grace of a shared session
+      // that already confirmed the interrupt. Decide reuse and containment first.
+      if (workspace && this.#skillObserver && active.folders?.agentHome) {
+        await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
+          () => undefined,
+        );
       }
       if (workerEnd?.unproven) {
         termination = "unknown";

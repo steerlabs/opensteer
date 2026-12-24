@@ -4638,8 +4638,15 @@ describe("RunnerRuntime", () => {
       await reconcile(registry, command);
       await runtime.handleCommand(command, { send: async (report) => void messages.push(report) });
       await waitUntil(() => hasEvent(messages, "run.started"));
+      // Observe only the post-Run scan. It must see the session already parked,
+      // even if scanning the home would take longer than the stop grace.
+      let parkedAtScan: readonly string[] | undefined;
+      runtime.observeAgentHomeSkills(async () => {
+        parkedAtScan = runtime.parkedEngineScopes();
+      });
       expect(runtime.stopRunLocally(command.context.runId)).toBe(true);
       await waitUntil(() => runtime.activeRunIds().length === 0);
+      expect(parkedAtScan).toContainEqual(expect.stringMatching(/^warm-/u));
       expect(runtime.parkedEngineScopes()).toContainEqual(expect.stringMatching(/^warm-/u));
       expect(driver.context?.signal.aborted).toBe(false);
     } finally {
