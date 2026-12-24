@@ -3,6 +3,38 @@ import { expect } from "vitest";
 import { describeStore, testModelSelection } from "./store.integration.test-support.js";
 
 describeStore("a browser session's catalog cut", (test) => {
+  // The suite's lock checker refuses rows that are locked in no fixed order.
+  test("ends with every agent's attachment, in one order", async ({ storeFixture }) => {
+    const { startRunFixture, store, database } = storeFixture;
+    const f = await startRunFixture("session-attachments");
+    const sessionId = `bsn_${crypto.randomUUID()}` as never;
+    await store.createBrowserSession({
+      id: sessionId,
+      ownerId: f.userId,
+      placementKey: "hosted:one",
+      runnerId: f.runnerId,
+      origin: "agent",
+      profileId: null,
+      runtimeId: "r",
+    });
+    for (const agent of ["c", "a", "b"])
+      expect(
+        await store.attachBrowserSession({
+          agentBindingId: `trigger:occurrence:request:${agent}`,
+          ownerId: f.userId,
+          sessionId,
+        }),
+      ).toBe(true);
+    await store.failActiveBrowserSessions("hosted:one");
+    expect(
+      await database
+        .selectFrom("browserSessionAttachments")
+        .select("agentBindingId")
+        .where("sessionId", "=", sessionId)
+        .execute(),
+    ).toEqual([]);
+  });
+
   test("refuses a Run whose thread is not admitted or whose assignment has a cancelled ancestor, and only for its owner", async ({
     storeFixture,
   }) => {

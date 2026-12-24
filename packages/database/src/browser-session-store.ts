@@ -2333,6 +2333,15 @@ export async function failActiveBrowserSessions(
     if (failed.length > 0) {
       const failedIds = failed.map((session) => session.id);
       await transaction
+        .selectFrom("browserSessionAttachments")
+        .select(["agentBindingId", "sessionId"])
+        .where("sessionId", "in", failedIds)
+        .orderBy("sessionId", "asc")
+        .orderBy("agentBindingId", "asc")
+        // FOR UPDATE: These attachments are deleted below; lock their keys in order.
+        .forUpdate()
+        .execute(databaseOperationOptions());
+      await transaction
         .deleteFrom("browserSessionAttachments")
         .where("sessionId", "in", failedIds)
         .execute(databaseOperationOptions());
