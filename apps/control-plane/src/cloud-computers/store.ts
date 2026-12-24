@@ -802,7 +802,8 @@ export class CloudComputerStore {
             stripePriceId: attempt.stripePriceId,
             billingCurrency: attempt.currency,
             billingStatus: billing,
-            billingLapsedAt: billing === "active" ? null : (existing.billingLapsedAt ?? now),
+            // The lapse of the subscription it replaces ended with this payment.
+            billingLapsedAt: billing === "active" ? null : now,
             renewsAt: subscriptionRenewal(subscription, billing),
             ...transition(existing, desiredState(existing, billing), now, this.#stableMs),
             updatedAt: now,
@@ -986,8 +987,10 @@ export class CloudComputerStore {
   /**
    * Brings a Cloud Computer's billing up to date with Stripe. A row whose deletion is requested
    * has its subscription cancelled whatever else is open: a checkout keeps its own path.
+   * Answers what Stripe says of the subscription now, or nothing when it is no Cloud Computer's
+   * any more: then nobody asked.
    */
-  async #refreshSubscription(tx: TransactionDb, id: string) {
+  async #refreshSubscription(tx: TransactionDb, id: string): Promise<BillingStatus | undefined> {
     const candidate = await tx
       .selectFrom("cloudComputers")
       .select(["id", "adoptDeploymentId"])
@@ -1010,7 +1013,7 @@ export class CloudComputerStore {
     // Nobody pays for a computer Opensteer left. The row says so already.
     if (row.leftAt && !row.deletionRequestedAt) {
       if (billing !== "canceled") await this.#options.stripe.cancel(id);
-      return;
+      return "canceled";
     }
     if (row.deletionRequestedAt) {
       if (row.adoptDeploymentId && row.adoptDeploymentId !== adoptingDeploymentId)
@@ -1033,7 +1036,7 @@ export class CloudComputerStore {
           updatedAt: now,
         })
         .executeTakeFirst();
-      return;
+      return "canceled";
     }
     const status =
       billing === "active" && !matchesPrice(subscription, row.stripePriceId, row.billingCurrency)
@@ -1058,7 +1061,7 @@ export class CloudComputerStore {
       renewsAt?.getTime() === row.renewsAt?.getTime() &&
       billingLapsedAt?.getTime() === row.billingLapsedAt?.getTime()
     )
-      return;
+      return billing;
     await tx
       .updateTable("cloudComputers")
       .where("id", "=", row.id)
@@ -1070,6 +1073,7 @@ export class CloudComputerStore {
         updatedAt: now,
       })
       .executeTakeFirst();
+    return billing;
   }
 
   /**
@@ -1269,7 +1273,9 @@ export class CloudComputerStore {
       });
     const refresh = (subscriptionId: string) =>
       db.transaction().execute((tx) => this.#refreshSubscription(tx, subscriptionId));
-    // Lapsed for longer than kept: let the Opensteer go, then delete.
+    // Lapsed for longer than kept: let the Opensteer go, then delete. This erases what the person
+    // has, so only once Stripe says of this very subscription that it is not paid: they may have
+    // paid with the event lost, or replaced it since it was listed.
     const lapsed = await db
       .selectFrom("cloudComputers")
       .select(["id", "stripeSubscriptionId"])
@@ -1285,8 +1291,9 @@ export class CloudComputerStore {
       .execute();
     for (const row of lapsed)
       await run(async () => {
-        await refresh(row.stripeSubscriptionId);
-        await this.#endLapse(db, CloudComputerIdSchema.parse(row.id));
+        const said = await refresh(row.stripeSubscriptionId);
+        if (said && said !== "active")
+          await this.#endLapse(db, CloudComputerIdSchema.parse(row.id), row.stripeSubscriptionId);
       });
     // Deleted, not yet settled with Stripe.
     const deleted = await db
@@ -1389,9 +1396,9 @@ export class CloudComputerStore {
    * Deletes a Cloud Computer whose billing lapsed longer than it is kept. The account's Opensteer
    * it ran is let go first, not deleted with it: it stays listed, its Host credential replaced so
    * the computer can no longer act for it, and its lease runs out, so the owner can start a new one
-   * with "Start new".
+   * with "Start new". Only while it still has the subscription Stripe called unpaid.
    */
-  async #endLapse(db: Database, id: CloudComputerId) {
+  async #endLapse(db: Database, id: CloudComputerId, unpaidSubscriptionId: string) {
     await db.transaction().execute(async (tx) => {
       const candidate = await tx
         .selectFrom("cloudComputers")
@@ -1414,13 +1421,21 @@ export class CloudComputerStore {
           .executeTakeFirst();
       }
       const row = await lockedComputer(tx, id);
+      // An Account of before left a subscription the lapse of the one it replaced.
+      const bought = await tx
+        .selectFrom("cloudComputerCheckouts")
+        .select("paidAt")
+        .where("stripeSessionId", "=", row.stripeCheckoutId)
+        .executeTakeFirst();
+      const lapsedAt = Math.max(+(row.billingLapsedAt ?? 0), +(bought?.paidAt ?? 0));
       const now = this.#now();
       if (
         row.deletionRequestedAt ||
         row.tombstonedAt ||
+        row.stripeSubscriptionId !== unpaidSubscriptionId ||
         row.billingStatus === "active" ||
         !row.billingLapsedAt ||
-        row.billingLapsedAt.getTime() + billingLapseKeptMilliseconds > now.getTime() ||
+        lapsedAt + billingLapseKeptMilliseconds > now.getTime() ||
         provenDeployment(row) !== deploymentId
       )
         return;

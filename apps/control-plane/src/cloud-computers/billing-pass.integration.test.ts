@@ -238,4 +238,101 @@ integration("the billing pass", () => {
       state: "active",
     });
   });
+
+  it("deletes nothing Stripe still charges for, though at another price", async () => {
+    const { id, order } = await buy();
+    subscriptions.set(order.subscription, {
+      ...order.details,
+      items: {
+        has_more: false,
+        data: [{ quantity: 1, price: { id: "price_other", currency: "usd" } }],
+      },
+    });
+    await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({ billingStatus: "inactive", state: "suspended" });
+    later(billingLapseKeptMilliseconds);
+    await cloud.reconcileBilling(failed);
+    expect(await row(id)).toMatchObject({ deletionRequestedAt: null });
+  });
+
+  it("gives a subscription that replaced a lapsed one a lapse of its own", async () => {
+    const bought = await lapsed();
+    later(billingLapseKeptMilliseconds - 60_000);
+    // Paid for, and not active yet.
+    const again = await payAgain(bought, "paused");
+    await again.complete();
+    later(60_000);
+    await cloud.reconcileBilling(failed);
+    expect(await row(bought.id)).toMatchObject({
+      stripeSubscriptionId: again.order.subscription,
+      deletionRequestedAt: null,
+      billingLapsedAt: new Date(+f.now - 60_000),
+    });
+    expect(subscriptions.get(again.order.subscription)?.status).toBe("paused");
+    later(billingLapseKeptMilliseconds - 60_000);
+    await cloud.reconcileBilling(failed);
+    expect(await row(bought.id)).toMatchObject({ state: "deleted" });
+  });
+
+  it("does not end the lapse of a subscription replaced after the pass listed it", async () => {
+    const [first, second] = [await lapsed(), await lapsed()].toSorted((a, b) =>
+      a.id < b.id ? -1 : 1,
+    ) as [Bought, Bought];
+    later(billingLapseKeptMilliseconds);
+    const again = await payAgain(second, "paused");
+    const held = hold(first.order);
+    const pass = cloud.reconcileBilling(failed);
+    // Both are listed; the first one's answer is waited for.
+    await held.asked;
+    await again.complete();
+    held.release();
+    await pass;
+    expect(await row(first.id)).toMatchObject({ state: "deleted" });
+    expect(await row(second.id)).toMatchObject({
+      stripeSubscriptionId: again.order.subscription,
+      deletionRequestedAt: null,
+    });
+    expect(subscriptions.get(again.order.subscription)?.status).toBe("paused");
+  });
+
+  it("deletes only the subscription Stripe confirmed, not one that took its place since", async () => {
+    const bought = await lapsed();
+    later(billingLapseKeptMilliseconds);
+    const taken = "sub_" + randomUUID().replaceAll("-", "");
+    subscriptions.set(taken, { ...bought.order.details, id: taken, status: "paused" });
+    const held = hold(bought.order);
+    const pass = cloud.reconcileBilling(failed);
+    await held.asked;
+    // Next in line for the row, with the old lapse, as an Account of before writes it.
+    const replacing = database
+      .updateTable("cloudComputers")
+      .set({ stripeSubscriptionId: taken, billingStatus: "inactive" })
+      .where("id", "=", bought.id)
+      .execute();
+    await waiting(1);
+    held.release();
+    await Promise.all([pass, replacing]);
+    expect(await row(bought.id)).toMatchObject({
+      stripeSubscriptionId: taken,
+      deletionRequestedAt: null,
+    });
+  });
+
+  it("counts a lapse an earlier Account handed on from the payment that replaced it", async () => {
+    const bought = await lapsed();
+    const { billingLapsedAt } = await row(bought.id);
+    later(billingLapseKeptMilliseconds - 60_000);
+    await (await payAgain(bought, "paused")).complete();
+    await database
+      .updateTable("cloudComputers")
+      .set({ billingLapsedAt })
+      .where("id", "=", bought.id)
+      .execute();
+    later(60_000);
+    await cloud.reconcileBilling(failed);
+    expect(await row(bought.id)).toMatchObject({ deletionRequestedAt: null });
+    later(billingLapseKeptMilliseconds - 60_000);
+    await cloud.reconcileBilling(failed);
+    expect(await row(bought.id)).toMatchObject({ state: "deleted" });
+  });
 });
