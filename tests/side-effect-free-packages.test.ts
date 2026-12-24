@@ -8,11 +8,17 @@ import { describe, expect, it } from "vitest";
 /**
  * A package marked `"sideEffects": false` lets every bundler drop the modules of it whose exports
  * go unused, so a service does not build thousands of schemas it never reads. A module that is
- * there for what it does as it loads would be dropped as well, without a word. These packages
- * therefore have none, and nobody imports one of their modules for that.
+ * there for what it does as it loads would be dropped as well, without a word.
+ *
+ * This finds the plain ways to write one: an import that takes nothing, a statement that runs, a
+ * class's static block. It does not follow what an initializer calls (`const x = register()`),
+ * which takes a judgement of its own.
  */
 const root = fileURLToPath(new URL("../", import.meta.url));
-const marked = globSync("packages/*/package.json", { cwd: root }).flatMap((file) => {
+const marked = globSync("packages/**/package.json", {
+  cwd: root,
+  exclude: (name) => /(?:^|\/)(?:node_modules|dist)$/u.test(name),
+}).flatMap((file) => {
   const manifest = JSON.parse(readFileSync(path.join(root, file), "utf8")) as {
     readonly name: string;
     readonly sideEffects?: unknown;
@@ -31,15 +37,22 @@ function parse(file: string, text: string): ts.SourceFile {
   return ts.createSourceFile(file, text, ts.ScriptTarget.ESNext);
 }
 
-/** What a file imports without taking anything from it. */
+/** What a file imports without taking anything from it: `import "x"` and `import {} from "x"`. */
 function importedForEffect(file: string, text: string): readonly string[] {
-  return parse(file, text).statements.flatMap((statement) =>
-    ts.isImportDeclaration(statement) &&
-    !statement.importClause &&
-    ts.isStringLiteral(statement.moduleSpecifier)
-      ? [statement.moduleSpecifier.text]
-      : [],
-  );
+  return parse(file, text).statements.flatMap((statement) => {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
+      return [];
+    const { importClause } = statement;
+    const bindings = importClause?.namedBindings;
+    const takesNothing =
+      !importClause ||
+      (!importClause.isTypeOnly &&
+        !importClause.name &&
+        bindings !== undefined &&
+        ts.isNamedImports(bindings) &&
+        bindings.elements.length === 0);
+    return takesNothing ? [statement.moduleSpecifier.text] : [];
+  });
 }
 
 /** The marked package a specifier leads into, if any. */
@@ -47,12 +60,23 @@ function markedPackage(file: string, specifier: string): string | undefined {
   const target = path.posix.join(path.posix.dirname(file), specifier);
   return marked.find(({ directory, name }) =>
     specifier.startsWith(".")
-      ? target.startsWith(`${directory}/`)
+      ? target.startsWith(`${directory}/src/`)
       : specifier === name || specifier.startsWith(`${name}/`),
   )?.name;
 }
 
-/** Statements that only say what a module holds. Any other one does something as it loads. */
+/** Modules with statements that run and may still be dropped. */
+const known = new Set([
+  // Each is the entry of a build of its own, and a bundler keeps an entry whole.
+  "packages/plugin-engine/apps/src/browser/account-notice.ts",
+  "packages/plugin-engine/apps/src/browser/app-failure.ts",
+  "packages/plugin-engine/apps/src/browser/app-watch.ts",
+  // They finish what the module itself declares, which stays or goes with it.
+  "packages/plugin-engine/apps/src/implementation/inflate.ts",
+  "packages/plugin-engine/catalog/src/contracts/catalog.ts",
+]);
+
+/** Statements that say what a module holds. Any other one runs as the module loads. */
 const declares = new Set([
   ts.SyntaxKind.ClassDeclaration,
   ts.SyntaxKind.EnumDeclaration,
@@ -66,13 +90,19 @@ const declares = new Set([
   ts.SyntaxKind.VariableStatement,
 ]);
 
-function doneOnLoad(file: string, text: string): readonly string[] {
+function runsOnLoad(file: string, text: string): readonly string[] {
   const source = parse(file, text);
   return source.statements
-    .filter(({ kind }) => !declares.has(kind))
-    .map((statement) => {
-      const { line } = source.getLineAndCharacterOfPosition(statement.getStart(source));
-      return `${file}:${line + 1} ${statement.getText(source).split("\n")[0]}`;
+    .flatMap((statement): readonly ts.Node[] =>
+      ts.isClassDeclaration(statement)
+        ? statement.members.filter(ts.isClassStaticBlockDeclaration)
+        : declares.has(statement.kind)
+          ? []
+          : [statement],
+    )
+    .map((node) => {
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+      return `${file}:${line + 1} ${node.getText(source).split("\n")[0]}`;
     });
 }
 
@@ -88,13 +118,13 @@ describe("side-effect-free packages", () => {
     );
   });
 
-  it("have no module that anybody imports for its effect", () => {
+  it("are never imported without taking anything", () => {
     // Parsing every file of the repository would take a minute; few import this way at all.
     const candidates = git(
       "grep",
       "--untracked",
       "-lzE",
-      "^[[:space:]]*import[[:space:]]*[\"']",
+      "^[[:space:]]*import[[:space:]]*([{][[:space:]]*[}][[:space:]]*from[[:space:]]*)?[\"']",
       "--",
       ...code,
     );
@@ -107,7 +137,7 @@ describe("side-effect-free packages", () => {
     expect(found).toEqual([]);
   });
 
-  it("have no module that does something as it loads", () => {
+  it("hold no statement that runs as they load, and no static block", () => {
     const modules = git(
       "ls-files",
       "-z",
@@ -116,21 +146,38 @@ describe("side-effect-free packages", () => {
       "--exclude-standard",
       "--",
       ...marked.flatMap(({ directory }) => code.map((pattern) => `${directory}/src/${pattern}`)),
-    ).filter((file) => !/\.test\.|test-support|\/test-fixtures\//u.test(file));
+    ).filter((file) => !known.has(file) && !/\.test\.|test-support|\/test-fixtures\//u.test(file));
     expect(modules.length).toBeGreaterThan(200);
     const found = modules.flatMap((file) =>
-      doneOnLoad(file, readFileSync(path.join(root, file), "utf8")),
+      runsOnLoad(file, readFileSync(path.join(root, file), "utf8")),
     );
     expect(found).toEqual([]);
   });
 
   it("would be told apart from ones that are not", () => {
-    const text = `import "./register.js";\nimport { used } from "./used.js";\nglobalThis.x = used;\nexport const y = 1;`;
     const file = "packages/protocol/src/example.ts";
-    expect(importedForEffect(file, text)).toEqual(["./register.js"]);
+    const text = [
+      'import "./register.js";',
+      'import {} from "./empty.js";',
+      'import type {} from "./types.js";',
+      'import { used } from "./used.js";',
+      "globalThis.x = used;",
+      "register(used);",
+      "export class Known {",
+      "  static { register(Known); }",
+      "}",
+      "if (used) register();",
+      "export const y = 1;",
+    ].join("\n");
+    expect(importedForEffect(file, text)).toEqual(["./register.js", "./empty.js"]);
     expect(markedPackage(file, "./register.js")).toBe("@opensteer/protocol");
     expect(markedPackage("apps/host/src/main.ts", "@opensteer/core/ids")).toBe("@opensteer/core");
     expect(markedPackage("apps/host/src/main.ts", "./protocol.js")).toBeUndefined();
-    expect(doneOnLoad(file, text)).toEqual([`${file}:3 globalThis.x = used;`]);
+    expect(runsOnLoad(file, text)).toEqual([
+      `${file}:5 globalThis.x = used;`,
+      `${file}:6 register(used);`,
+      `${file}:8 static { register(Known); }`,
+      `${file}:10 if (used) register();`,
+    ]);
   });
 });
