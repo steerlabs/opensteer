@@ -25,10 +25,12 @@ import { recordPersonWaited } from "./run-visibility.js";
 import { publishThreadSummary } from "./thread-status.js";
 import { pauseTriggerInTransaction } from "./trigger-store.js";
 import { standingAutomations } from "./standing-automation.js";
+import { recordAutomationFailure } from "./automation-failure-store.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
 import {
   OpensteerError,
+  classifyHomeAuthFailure,
   createId,
   harnessSessionBrokenFailureCode,
   harnessUsageLimitFailureCode,
@@ -40,6 +42,7 @@ import {
   type RunInterruptedCause,
   type RunAttemptId,
   type RunFailure,
+  type MessageId,
 } from "@opensteer/core";
 import type { Kysely, Transaction } from "kysely";
 import { ensureQueuedRun } from "./thread-inbox.js";
@@ -51,7 +54,7 @@ import {
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { runAnswers, runReply, undeliveredRunAnswers } from "./run-reply.js";
-import type { CommandRow, DatabaseSchema, RunRow } from "./schema.js";
+import type { CommandRow, DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
 import { settleAssignmentAfterRun, threadOrAssignmentHasPendingWork } from "./assignment-store.js";
 import { endLiveExecutionNodes } from "./execution-nodes.js";
 import { endOpenAttempts } from "./run-attempts.js";
@@ -992,10 +995,53 @@ async function finalizeRunOutcome(
         transition: "usage-limit",
       });
     await publishTranscriptRun(transaction, mutation, run.id, finalizedRun);
+    if (input.status === "failed" && !run.maintenance && !run.assignmentId)
+      await reportFailedWake(transaction, thread, run, normalizedFailure);
   }
   // Nodes and attempts rank last; the Run's lock already orders these writes.
   // When `!offline`, `settleFinishChildren` already locked every open attempt in ID order.
   await endOpenAttempts(transaction, run.id, input.status, { locked: !offline });
+}
+
+/**
+ * An automation's own task is off the task list and alerts nobody, and its script succeeded once it
+ * woke the agent. So a wake that fails is reported as a failing script is: to the task above, and
+ * once until a wake works again. Not reported are a usage limit with a known reset, which ends by
+ * itself, and a lost AI sign-in, which the person is asked for and the task above may lack too.
+ */
+async function reportFailedWake(
+  transaction: Transaction<DatabaseSchema>,
+  thread: Pick<ThreadRow, "id" | "parentThreadId">,
+  run: { readonly seedInputId: MessageId },
+  failure: RunFailure | null,
+): Promise<void> {
+  if (
+    thread.parentThreadId === null ||
+    (failure?.code === harnessUsageLimitFailureCode && failure.usageLimitResetAt) ||
+    (failure && classifyHomeAuthFailure(failure.code, failure.message))
+  )
+    return;
+  const [automation] = await standingAutomations(transaction, thread.id);
+  if (!automation) return;
+  // The notice itself says whether this streak was told: a failure that was not reported, or not
+  // for the task above, silences nothing that comes after it.
+  const { rows } = await sql<{ personAsked: boolean; told: boolean }>`select
+    exists (select 1 from messages seed
+      where seed.id = ${run.seedInputId} and seed.author->>'kind' = 'human') as "personAsked",
+    exists (select 1 from automation_failure_notices notice
+      join triggers on triggers.id = notice.trigger_id
+      where triggers.anchor_thread_id = ${thread.id} and notice.reason = 'started-failing'
+        and notice.occurrence_id is null and notice.activation_id is null
+        and notice.created_at > coalesce((select max(worked.created_at) from runs worked
+          where worked.thread_id = ${thread.id} and worked.status = 'completed'
+            and worked.maintenance is null), '-infinity')) as told`.execute(transaction);
+  // The person hears of the work they asked for themselves.
+  if (rows[0]!.personAsked || rows[0]!.told) return;
+  await recordAutomationFailure(transaction, {
+    detail: `The agent it woke could not finish. ${failureSummary(failure ?? undefined)}`,
+    reason: "started-failing",
+    triggerId: automation.id,
+  });
 }
 
 /** One sentence a person can act on, never a stack trace. */

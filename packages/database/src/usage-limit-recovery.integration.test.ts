@@ -29,6 +29,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { threadPathLinks } from "./store-primitives.js";
+import { AutomationFailureStore } from "./automation-failure-store.js";
 import { stopTask, taskStopScope } from "./task-stop.js";
 import { TriggerStore } from "./trigger-store.js";
 import {
@@ -493,6 +494,72 @@ describeStore("setting a task to go on after its limit", (it) => {
     const next = await passed.send("Go on");
     await passed.fail(next.run.id, { failure: { usageLimitResetAt: iso(Date.now() + hour) } });
     expect((await passed.read()).limitRecovery).toBeNull();
+  });
+});
+
+describeStore("a wake that fails in an automation's own task", (it) => {
+  it("tells the task above once, until a wake works again", async ({ storeFixture }) => {
+    const area = await limitedTask(storeFixture, "failing-area", true);
+    const notices = new AutomationFailureStore(area.database);
+    /** A Run its automation woke, ended with `failure`, or well without one. */
+    const wake = async (failure?: Partial<RunFailure>, author: "human" | "trigger" = "trigger") => {
+      const { run, message } = await area.send("Look at the mail");
+      if (author === "trigger")
+        await sql`update messages set author = ${JSON.stringify({
+          kind: "trigger",
+          displayName: "Customer mail",
+          occurrenceId: createId("triggerOccurrence"),
+          source: "schedule",
+          triggerId: area.monitor!.id,
+        })}::jsonb where id = ${message.id}`.execute(area.database);
+      if (failure) await area.fail(run.id, { failure });
+      else
+        await commitPersonalMutation(area.database, (tx) =>
+          finalizeRunTransaction(tx, {
+            runId: run.id,
+            status: "completed",
+            source: "runner",
+            links: threadPathLinks,
+            queuedInputCancellation: "seed-input",
+            completedAt: new Date(),
+          }),
+        );
+      const due = await notices.listDue();
+      for (const { id } of due) await notices.settle({ id, reason: null });
+      return due;
+    };
+    const crash = {
+      code: "execution_out_of_memory",
+      message: "This Run ran out of memory and was stopped.",
+    };
+    expect(await wake(crash)).toEqual([
+      expect.objectContaining({
+        anchorThreadId: area.thread.id,
+        destinationThreadId: area.parentThreadId,
+        detail: expect.stringContaining("ran out of memory"),
+        reason: "started-failing",
+        triggerId: area.monitor!.id,
+      }),
+    ]);
+    // Every half hour the same news would be noise.
+    expect(await wake(crash)).toEqual([]);
+    expect(await wake()).toEqual([]);
+    expect(await wake(crash)).toHaveLength(1);
+    expect(await wake()).toEqual([]);
+    // A limit with a known reset ends by itself, and the person already hears of their own Runs.
+    expect(await wake({ usageLimitResetAt: iso(Date.now() + hour) })).toEqual([]);
+    expect(await wake()).toEqual([]);
+    expect(await wake(crash, "human")).toEqual([]);
+    // Neither of those told anyone, so the crash that follows them still does.
+    expect(await wake(crash)).toHaveLength(1);
+    expect(await wake(crash)).toEqual([]);
+    expect(await wake()).toEqual([]);
+    expect(await wake({ usageLimitResetAt: iso(Date.now() + hour) })).toEqual([]);
+    expect(await wake(crash)).toHaveLength(1);
+    expect(await wake()).toEqual([]);
+    // The person is asked to sign in, and the task above may be on the same account.
+    expect(await wake({ code: "harness_error", message: "Account is not logged in" })).toEqual([]);
+    expect(await wake(crash)).toHaveLength(1);
   });
 });
 

@@ -1,11 +1,12 @@
 import {
+  classifyHomeAuthFailure,
   createId,
   DeviceIdSchema,
   harnessUsageLimitFailureCode,
   type RunnerId,
 } from "@opensteer/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { classifyHomeAuthFailure, DeviceAskReconciler } from "./device-ask-reconciler.js";
+import { DeviceAskReconciler } from "./device-ask-reconciler.js";
 
 type ReconcilerOptions = ConstructorParameters<typeof DeviceAskReconciler>[0];
 
