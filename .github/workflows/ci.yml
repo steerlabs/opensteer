@@ -582,8 +582,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-${{ runner.os }}-${{ runner.arch }}-temurin-21-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/*.gradle') }}
-          # Unrelated workspace lockfile edits can reuse downloaded plugins for this toolchain.
+          key: gradle-android-${{ runner.os }}-${{ runner.arch }}-temurin-21-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'apps/mobile/package.json', 'apps/mobile/modules/**/android/*.gradle') }}
+          # Not named by the lockfile: an entry is 2.7 GB of the 10 GB a repository has, and one for
+          # each of its edits pushed the others out. An older entry lacks only what changed.
           restore-keys: gradle-android-${{ runner.os }}-${{ runner.arch }}-temurin-21-
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
