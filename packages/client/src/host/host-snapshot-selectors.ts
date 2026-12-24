@@ -31,6 +31,8 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.machines === next.machines &&
       previous.deviceConnectedNotices === next.deviceConnectedNotices &&
       previous.removedDevices === next.removedDevices &&
+      // A move or a pause of the main computer is published on its own, and Home tells it.
+      previous.mainComputer === next.mainComputer &&
       previous.machineRevision === next.machineRevision &&
       previous.ownerProfile === next.ownerProfile &&
       previous.session === next.session &&
