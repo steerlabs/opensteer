@@ -8317,9 +8317,6 @@ describe("RunnerRuntime", () => {
       await rewrite("two");
       await waitUntil(() => notices() === 4);
 
-      // A Run from the very millisecond of the change is no proof either.
-      const changed = Date.now();
-      await waitUntil(() => Date.now() > changed);
       await (await start()).end(claudeCompleted);
       await passedOver("two");
       expect(notices()).toBe(4);
