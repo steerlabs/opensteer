@@ -320,7 +320,9 @@ export class MainComputerLeaseKeeper {
   async #workReady(): Promise<true | undefined> {
     if (this.#options.kind !== "cloud-computer") return undefined;
     const row = await this.#options.state.read();
-    return row?.restoreId || row?.sealedAt || row?.pendingCompletionTransferId ? undefined : true;
+    // Moving away from here holds the work in this Home itself. Its Linux computer is still let in
+    // and woken: Agent home is there, and goes along.
+    return row?.restoreId || row?.pendingCompletionTransferId ? undefined : true;
   }
 
   /** Asks after `delay`, or as the lease runs out if that is sooner. */
