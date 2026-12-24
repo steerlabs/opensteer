@@ -11,6 +11,7 @@ import { toolCallId, transcriptIdentity } from "@opensteer/database";
 import type { PersonalLiveUpdate, RealtimeHub } from "@opensteer/orchestration";
 import type { RunnerToHostMessage } from "@opensteer/protocol";
 import type { PersonalScope, ScopedClientMessage } from "@opensteer/protocol/personal-sync";
+import { CoalescedWake } from "@opensteer/shared/coalescedWake";
 
 import { markdownBoundary, scanMarkdown } from "./markdown-live-boundary.js";
 
@@ -167,7 +168,10 @@ export class PersonalLiveText {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #timerAt = Infinity;
   readonly #request: (runId: RunId) => void;
-  readonly #readTail: (threadId: ThreadId) => void;
+  readonly #readTail: (threadId: ThreadId) => Promise<string | undefined>;
+  readonly #onError: (error: unknown) => void;
+  /** Tail reads under way; a commit during one asks for one more. */
+  readonly #tailReads = new Map<ThreadId, CoalescedWake>();
   readonly #repairs = new Set<RunId>();
   /** Where the next durable card of each tracked thread goes, so provisional cards draw last. */
   readonly #tails = new Map<ThreadId, string>();
@@ -175,22 +179,46 @@ export class PersonalLiveText {
   constructor(
     hub: Pick<RealtimeHub, "publishLive">,
     request: (runId: RunId) => void,
-    readTail: (threadId: ThreadId) => void = () => undefined,
+    /** The thread's last allocated transcript position; undefined when it cannot be read. */
+    readTail: (threadId: ThreadId) => Promise<string | undefined> = async () => undefined,
+    onError: (error: unknown) => void = () => undefined,
   ) {
     this.#hub = hub;
     this.#request = request;
     this.#readTail = readTail;
+    this.#onError = onError;
   }
 
-  /** Threads with a provisional card on screen, whose tail must follow durable commits. */
-  provisionalThreads(): ReadonlySet<ThreadId> {
-    const threads = new Set<ThreadId>();
-    for (const [runId, streams] of this.#runs) {
-      const threadId = this.#bindings.get(runId)?.threadId;
-      if (threadId && [...streams.values()].some((stream) => provisional(stream)))
-        threads.add(threadId);
+  /** A durable card may have been placed: a provisional one on screen moves past it. */
+  committed(changedScopes: ReadonlySet<string>) {
+    for (const scope of changedScopes) {
+      if (!scope.startsWith("thread:")) continue;
+      const threadId = scope.slice("thread:".length) as ThreadId;
+      if (this.#hasProvisional(threadId)) this.#followTail(threadId);
     }
-    return threads;
+  }
+
+  #hasProvisional(threadId: ThreadId) {
+    for (const runId of this.#threadBindings.get(threadId) ?? [])
+      for (const stream of this.#runs.get(runId)?.values() ?? [])
+        if (provisional(stream)) return true;
+    return false;
+  }
+
+  #followTail(threadId: ThreadId) {
+    let reads = this.#tailReads.get(threadId);
+    if (!reads) {
+      reads = new CoalescedWake({
+        run: async () => {
+          const position = await this.#readTail(threadId);
+          if (position !== undefined) this.observeTail(threadId, position);
+        },
+        onError: this.#onError,
+        onSettled: () => this.#tailReads.delete(threadId),
+      });
+      this.#tailReads.set(threadId, reads);
+    }
+    reads.wake();
   }
 
   /**
@@ -200,14 +228,15 @@ export class PersonalLiveText {
    */
   observeTail(threadId: ThreadId, lastPosition: string) {
     const runIds = this.#threadBindings.get(threadId);
-    if (!runIds || runIds.size === 0) return;
+    if (!runIds) return;
     const next = (BigInt(lastPosition) + 1n).toString();
     const known = this.#tails.get(threadId);
     if (known !== undefined && BigInt(next) <= BigInt(known)) return;
     this.#tails.set(threadId, next);
     const now = Date.now();
-    for (const [runId, streams] of this.#runs) {
-      if (!runIds.has(runId)) continue;
+    for (const runId of runIds) {
+      const streams = this.#runs.get(runId);
+      if (!streams) continue;
       for (const [itemId, stream] of streams) {
         const item = stream.frame.item;
         if (!provisional(stream) || !item) continue;
@@ -250,6 +279,7 @@ export class PersonalLiveText {
           oldestBinding.threadId !== binding.threadId,
         );
     }
+    this.#followTail(binding.threadId);
   }
 
   placeNode(
@@ -476,7 +506,7 @@ export class PersonalLiveText {
       }
       if (this.#runs.get(runId) !== streams) continue;
       if (held) {
-        this.#readTail(threadId);
+        this.#followTail(threadId);
         continue;
       }
       if (paragraph) this.#flushParagraph(stream, now, !continuing);

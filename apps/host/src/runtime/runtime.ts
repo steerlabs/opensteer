@@ -867,18 +867,17 @@ export async function createHostRuntime(
     // A committed plugin change may leave a shared app's links behind its active version.
     let followSharedApps: () => void = () => undefined;
     const resourceRevisions = new ResourceRevisions((kinds) => realtime.resourcesChanged(kinds));
-    const readLiveTail = (threadId: import("@opensteer/core").ThreadId) =>
-      void database
-        .selectFrom("threads")
-        .select("nextTranscriptPosition")
-        .where("id", "=", threadId)
-        .executeTakeFirst()
-        .then((row) => row && liveText.observeTail(threadId, row.nextTranscriptPosition))
-        .catch(reportMutationFailure);
     const liveText = new PersonalLiveText(
       realtime,
       (runId) => runnerRegistry?.requestLiveProgress(runId),
-      readLiveTail,
+      (threadId) =>
+        database
+          .selectFrom("threads")
+          .select("nextTranscriptPosition")
+          .where("id", "=", threadId)
+          .executeTakeFirst()
+          .then((row) => row?.nextTranscriptPosition),
+      (error) => reportMutationFailure(error),
     );
     const trackLiveRun = async (runId: RunId, bindingGeneration: number) => {
       if (liveText.knows(runId, bindingGeneration)) return;
@@ -894,7 +893,6 @@ export async function createHostRuntime(
         .executeTakeFirst();
       if (!current) return;
       liveText.track(runId, { ...current, bindingGeneration });
-      readLiveTail(current.threadId);
       const nodes = await database
         .selectFrom("executionNodes")
         .select(["id as nodeId", "parentNodeId"])
@@ -954,9 +952,7 @@ export async function createHostRuntime(
           void commandRequestsForTools?.actions.observeAccounts().catch(reportMutationFailure);
         realtime.wake(notice.head, notice.changedScopes);
         refreshReturnHints(notice.resourceKinds);
-        // A durable card can pass an on-screen provisional one: move that card to the new tail.
-        for (const threadId of liveText.provisionalThreads())
-          if (notice.changedScopes.has(`thread:${threadId}`)) readLiveTail(threadId);
+        liveText.committed(notice.changedScopes);
         resourceRevisions.committed(notice.resourceKinds, notice.head);
         // Settings and other store writes can change the inventory without a named plugin notice.
         if (notice.resourceKinds.has("plugin")) {

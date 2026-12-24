@@ -7,8 +7,7 @@ import {
   type RunnerToHostMessage,
 } from "@opensteer/protocol";
 import { ScopedHostMessageSchema, type ScopedHostMessage } from "@opensteer/protocol/personal-sync";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PersonalLiveText } from "./personal-live-text.js";
 
 let fixture: Awaited<ReturnType<typeof liveFixture>>;
@@ -200,6 +199,92 @@ it("continues a moved card from the text its move sent", async () => {
   expect(f.live.read(f.scope)).toMatchObject([{ update: { text: "Steps\n- one" } }]);
 });
 
+describe("following a thread's tail", () => {
+  /** Tail reads answered by hand, so a commit can land while one is under way. */
+  function tailReads() {
+    const reads: { threadId: string; answer: (position: string) => Promise<void> }[] = [];
+    const readTail = (threadId: string) => {
+      const { promise, resolve } = Promise.withResolvers<string>();
+      reads.push({
+        threadId,
+        answer: async (position) => {
+          resolve(position);
+          await vi.advanceTimersByTimeAsync(0);
+        },
+      });
+      return promise;
+    };
+    return { reads, readTail };
+  }
+
+  it("reads it only for a commit to a thread with a card on screen", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    const other = f.run(undefined, createId("thread"));
+    other.track();
+    expect(reads.map(({ threadId }) => threadId)).toEqual([f.threadId, other.threadId]);
+    await reads[0]!.answer("2");
+    await reads[1]!.answer("2");
+    const inFirst = new Set(["shell", `thread:${f.threadId}`]);
+    const elsewhere = new Set(["shell", `thread:${other.threadId}`, "requests"]);
+    // Nothing on screen: durable commits cost no read.
+    for (let commit = 0; commit < 100; commit++) f.live.committed(inFirst);
+    expect(reads).toHaveLength(2);
+    f.append("Reply");
+    for (let commit = 0; commit < 100; commit++) f.live.committed(elsewhere);
+    expect(reads).toHaveLength(2);
+    f.live.committed(inFirst);
+    expect(reads).toHaveLength(3);
+    await reads[2]!.answer("7");
+    expect(f.published.at(-1)).toMatchObject({ item: { position: "8" } });
+  });
+
+  it("reads once more for the commits made during a read, however many", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    // Held until the first read answers, and every append of the held card shares it.
+    for (let i = 0; i < 20; i++) f.append("a");
+    const changed = new Set([`thread:${f.threadId}`]);
+    for (let commit = 0; commit < 20; commit++) f.live.committed(changed);
+    expect(reads).toHaveLength(1);
+    expect(f.published).toEqual([]);
+    await reads[0]!.answer("2");
+    expect(f.published).toMatchObject([{ item: { position: "3" } }]);
+    expect(reads).toHaveLength(2);
+    await reads[1]!.answer("4");
+    expect(f.published.at(-1)).toMatchObject({ item: { position: "5" } });
+    expect(reads).toHaveLength(2);
+  });
+
+  it("moves the cards of every Run in the thread", async () => {
+    const f = recorded();
+    const second = f.run();
+    second.track();
+    f.live.observeTail(f.threadId, "1");
+    f.append("First");
+    second.append("Second");
+    f.live.observeTail(f.threadId, "4");
+    expect(f.published.map(({ runId, item }) => [runId, item?.position])).toEqual([
+      [f.runId, "5"],
+      [second.runId, "5"],
+    ]);
+  });
+
+  it("asks again after a read failed", async () => {
+    const readTail = vi
+      .fn<(threadId: string) => Promise<string | undefined>>()
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValue("2");
+    const onError = vi.fn();
+    const f = recorded({ readTail, onError });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onError).toHaveBeenCalledOnce();
+    f.append("Reply");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.published).toMatchObject([{ item: { position: "3" }, update: { text: "Reply" } }]);
+  });
+});
+
 it("replaces worker placement on the existing run card without creating transcript rows", async () => {
   for (const text of ["checking", "worker", "local"]) {
     fixture.accept({ stream: "placement", op: "replace", text, length: text.length });
@@ -325,20 +410,28 @@ it("indexes bindings by thread for observeTail, read, re-tracking, and finish ac
 });
 
 /** What the Host itself publishes, before a socket coalesces it. */
-function recorded(options: { readTail?: ConstructorParameters<typeof PersonalLiveText>[2] } = {}) {
+function recorded(
+  options: {
+    readTail?: ConstructorParameters<typeof PersonalLiveText>[2];
+    onError?: (error: unknown) => void;
+  } = {},
+) {
   const published: PersonalLiveUpdate[] = [];
   const live = new PersonalLiveText(
     { publishLive: (_scope, update) => void published.push(update) },
     () => {},
     options.readTail,
+    options.onError,
   );
-  const threadId = createId("thread");
-  const run = (assistantMessageId = createId("message")) => {
+  const mainThreadId = createId("thread");
+  const run = (assistantMessageId = createId("message"), threadId = mainThreadId) => {
     const runId = createId("run");
     const attemptId = createId("runAttempt");
     let at = 0;
     return {
       runId,
+      threadId,
+      scope: { kind: "thread", threadId } as const,
       track: () => live.track(runId, { attemptId, bindingGeneration: 1, threadId }),
       append(text: string) {
         live.accept(
@@ -368,7 +461,7 @@ function recorded(options: { readTail?: ConstructorParameters<typeof PersonalLiv
   };
   const first = run();
   first.track();
-  return { live, threadId, scope: { kind: "thread", threadId } as const, published, run, ...first };
+  return { live, published, run, ...first };
 }
 
 async function liveFixture(options: { readonly tail?: string | null } = {}) {
