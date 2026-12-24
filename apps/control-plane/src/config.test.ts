@@ -177,14 +177,16 @@ it("loads optional managed Home settings from the Account runtime directory", ()
     expect(stripeless()).toMatchObject({ sales: "closed", stripePriceId: "unset" });
     expect(stripeless()?.stripeWebhookSecret).toMatch(/^whsec_[0-9a-f]{64}$/u);
     expect(stripeless()?.stripeWebhookSecret).not.toBe(stripeless()?.stripeWebhookSecret);
-    for (const sales of ["invited", "open"])
+    expect(stripeless()?.payments).toBe(false);
+    // All of them or none: with a key the others must be there, for sale or not.
+    for (const sales of ["invited", "open", "closed"])
       expect(() =>
         loadCloudComputerConfig({
           ...files,
-          OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY: undefined,
+          OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID: undefined,
           OPENSTEER_CLOUD_COMPUTER_SALES: sales,
         }),
-      ).toThrow(/OPENSTEER_CLOUD_COMPUTER_STRIPE_SECRET_KEY/u);
+      ).toThrow(/OPENSTEER_CLOUD_COMPUTER_STRIPE_PRICE_ID/u);
     expect(config.cloudComputers?.appsDomain).toBeUndefined();
     expect(config.cloudComputers?.appsDomainTrial).toBe(false);
     // M1: non-public-suffix apps domain is refused without OPENSTEER_CLOUD_COMPUTER_APPS_DOMAIN_TRIAL=1.

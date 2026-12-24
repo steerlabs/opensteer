@@ -73,10 +73,12 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
   const sales = has("SALES")
     ? read("SALES", z.enum(["invited", "open", "closed"]))
     : ("invited" as const);
-  // While nothing is for sale, Stripe's settings may be left out. The webhook then expects a
-  // secret nobody knows, so it refuses every event.
+  // While nothing is for sale, Stripe's settings may be left out, all of them together. The
+  // webhook then expects a secret nobody knows, so it refuses every event. The store refuses to
+  // start so where somebody has paid (`requirePayments`).
+  const payments = sales !== "closed" || has("STRIPE_SECRET_KEY");
   const stripe = (key: string, schema: z.ZodType<string>, unset: string) =>
-    sales === "closed" && !has(key) ? unset : read(key, schema);
+    payments ? read(key, schema) : unset;
   const region = read("REGION", CloudComputerLocationSchema);
   const domain = read("DOMAIN", CloudComputerHostnameSchema.max(214));
   const appsDomain = has("APPS_DOMAIN")
@@ -152,6 +154,8 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       ),
     },
     sales,
+    /** Whether Stripe is set up. */
+    payments,
     /**
      * A person who paid and has no ready Cloud Computer this many minutes after its readiness
      * began is a page. At least 15, and keep it above the provisioner's own readiness deadline

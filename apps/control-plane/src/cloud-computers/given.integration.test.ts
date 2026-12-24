@@ -10,7 +10,10 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
+import { operateCloudComputers } from "./operator-entry.js";
 import { runCloudComputerOperator } from "./operator.js";
+import { CloudComputerStore } from "./store.js";
+import type { WorkspaceProvider } from "./workspace-provider.js";
 
 const day = 24 * 60 * 60_000;
 
@@ -186,6 +189,29 @@ integration("given and paid Cloud Computers beside each other", () => {
     expect(stripe.refundCheckout).not.toHaveBeenCalled();
   });
 
+  it("serves without Stripe's settings only while nobody has paid or is about to", async () => {
+    const without = new CloudComputerStore(f.database, {
+      ...f.cloudOptions,
+      config: { ...f.config, sales: "closed", payments: false },
+    });
+    await operator("give", (await f.createAccount()).id);
+    await expect(without.requirePayments()).resolves.toBeUndefined();
+
+    const buyer = await f.createAccount();
+    const order = f.purchase(buyer.id);
+    await cloud.checkout(buyer.id, order.requestId);
+    const refused = { code: "unavailable", message: expect.stringContaining("STRIPE settings") };
+    await expect(without.requirePayments()).rejects.toMatchObject(refused);
+    expect((await f.webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
+    await expect(without.requirePayments()).rejects.toMatchObject(refused);
+    await expect(cloud.requirePayments()).resolves.toBeUndefined();
+    // Deleted and settled with Stripe, it needs nobody any more.
+    const [computer] = await cloud.listForAccount(buyer.id);
+    await cloud.mutate(computer!.id, "delete");
+    await cloud.reconcileBilling(vi.fn());
+    await expect(without.requirePayments()).resolves.toBeUndefined();
+  });
+
   it("asks Stripe about the paid one only", async () => {
     const { order } = await f.buy();
     const person = await f.createAccount();
@@ -197,5 +223,83 @@ integration("given and paid Cloud Computers beside each other", () => {
     expect(new Set(stripe.subscription.mock.calls.map(([asked]) => asked))).toEqual(
       new Set([order.subscription]),
     );
+  });
+});
+
+integration("the operator's command as it is shipped", () => {
+  const capacity = vi.fn(async (limit: number) => limit <= 8);
+  const provider: WorkspaceProvider = {
+    checkPersonalLinuxCapacity: capacity,
+    setupPersonalLinux: async () => true,
+    change: async () => {},
+    views: async () => new Map(),
+    wake: async () => {},
+    verifyPermit: async () => true,
+  };
+  const f = cloudComputerFixture({
+    sales: "closed",
+    snapshotCapacity: 2,
+    personalLinux: true,
+    workspaces: provider,
+  });
+  const files = {
+    PROVISIONER_EMAIL: "home@example.iam.gserviceaccount.com",
+    DOMAIN: "home.example.test",
+    REGION: "us-central1-a",
+    SERVER_TYPE: "e2-standard-4",
+    RELEASE_JSON: JSON.stringify(f.config.release),
+    PLAN_NAME: "Cloud Computer",
+    CURRENCY: "usd",
+    PRICE_MINOR: "2900",
+    PERSONAL_LINUX: "true",
+    SNAPSHOT_CAPACITY: "2",
+    SALES: "closed",
+  };
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: "test",
+    OPENSTEER_CONTROL_PLANE_PUBLIC_URL: f.publicOrigin.origin,
+    OPENSTEER_PORTAL_ORIGIN: f.portalOrigin.origin,
+    OPENSTEER_PERSONAL_ACCOUNT_LINK_OPERATION_KEY: Buffer.alloc(32, 3).toString("base64url"),
+    OPENSTEER_GOOGLE_CLIENT_ID: "test-client",
+    OPENSTEER_GOOGLE_CLIENT_SECRET: "test-secret",
+    OPENSTEER_CONNECT_DOMAIN: "connect.example.test",
+    OPENSTEER_CONNECT_CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+    OPENSTEER_CONNECT_CLOUDFLARE_API_TOKEN: "test-token-for-cloudflare",
+    OPENSTEER_CONNECT_CLOUDFLARE_ZONE_ID: "b".repeat(32),
+    OPENSTEER_CONNECT_CLOUDFLARE_WORKERS_ROUTE_BYPASS: "on",
+    OPENSTEER_CONNECT_CREDENTIAL_DERIVATION_SECRET: "d".repeat(32),
+    OPENSTEER_CONTROL_PLANE_DATABASE_URL: process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL,
+    OPENSTEER_CONTROL_PLANE_AUTH_SECRET: "a".repeat(64),
+    OPENSTEER_ADOPTION_OPERATION_KEY: Buffer.alloc(32, 5).toString("base64url"),
+    ...Object.fromEntries(
+      Object.entries(files).map(([key, value]) => ["OPENSTEER_CLOUD_COMPUTER_" + key, value]),
+    ),
+  };
+
+  it("gives a computer with a personal Linux through the provider beside the Account", async () => {
+    const person = await f.createAccount();
+    // Without the provider nobody would build its Linux.
+    await expect(operateCloudComputers(["give", person.id], env)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    const open = vi.fn(async () => provider);
+    const load = vi.fn(async () => ({ apiVersion: 1, open }));
+    const beside = { ...env, OPENSTEER_ACCOUNT_WORKSPACE_API: "1" };
+    const given = await operateCloudComputers(["give", person.id], beside, load);
+    expect(given).toEqual({ id: expect.stringMatching(/^cc_/u), given: true });
+    expect(capacity).toHaveBeenCalledWith(2);
+    expect(await f.cloud.listForAccount(person.id)).toMatchObject([
+      { given: true, personalLinux: true, status: "preparing" },
+    ]);
+    // A provider without room is asked, and heard.
+    capacity.mockResolvedValueOnce(false);
+    const other = await f.createAccount();
+    await expect(operateCloudComputers(["give", other.id], beside, load)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    // No other command loads it.
+    load.mockClear();
+    expect(await operateCloudComputers(["list"], beside, load)).toHaveLength(1);
+    expect(load).not.toHaveBeenCalled();
   });
 });

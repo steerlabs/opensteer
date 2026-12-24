@@ -263,6 +263,27 @@ export class CloudComputerStore {
     return true;
   }
 
+  /**
+   * Refuses to serve without Stripe's settings while Stripe is still needed: for a computer that
+   * was paid for and isn't settled, or a checkout that is open or waits to be fulfilled.
+   */
+  async requirePayments(): Promise<void> {
+    if (this.#options.config.payments) return;
+    const computers = await this.#db
+      .selectFrom("cloudComputers")
+      .select("stripeSubscriptionId")
+      .where("billingSettledAt", "is", null)
+      .execute();
+    const { rows } = await sql`select 1 from cloud_computer_checkouts where status = 'open'
+      union all select 1 from cloud_computer_stripe_events where deferred_checkout is not null
+      limit 1`.execute(this.#db);
+    if (rows.length || computers.some((row) => !isGiven(row.stripeSubscriptionId)))
+      throw new ControlPlaneError(
+        "unavailable",
+        "Somebody has paid for a Cloud Computer, or is about to. Set the Cloud Computer STRIPE settings.",
+      );
+  }
+
   async checkOffer(): Promise<void> {
     // Nothing is for sale: there is nothing to confirm with Stripe, and nobody can check out.
     if (this.#options.config.sales === "closed") return;
