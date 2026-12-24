@@ -1,5 +1,8 @@
 import { activeGrant } from "./cloud-browser-grant.js";
-import { BrowserExitAction } from "@opensteer/control-plane-protocol/browser-exit";
+import {
+  BrowserExitAction,
+  furtherBrowserMark,
+} from "@opensteer/control-plane-protocol/browser-exit";
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
 import { fleetExit, sameExit } from "./applied-exit.js";
 import { DeviceExits } from "./device-exit.js";
@@ -17,6 +20,30 @@ export const browserExit = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("device"), deviceId: z.string() }),
 ]);
 export type BrowserExit = z.infer<typeof browserExit>;
+
+/** What a person may call a browser's profile. */
+const browserName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/^\P{Cc}*$/u);
+export const makeBrowserInput = z.strictObject({
+  key: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/u),
+  name: browserName,
+});
+export const nameBrowserInput = z.strictObject({
+  browserId: z.string().min(1).max(255),
+  name: browserName,
+});
+/** One of a computer's browsers, as its Home and the person's own apps are told of it. */
+export interface ListedBrowser {
+  readonly browserId: string;
+  readonly main: boolean;
+  readonly name?: string;
+  /** The person deleted it. It never opens again. */
+  readonly erased?: true;
+}
 
 const login = z
   .strictObject({ proxy: z.string(), username: z.string(), password: z.string() })
@@ -167,6 +194,18 @@ export async function issueCloudBrowser(tx: Tx, computerId: CloudComputerId, dep
     .execute();
 }
 
+const listed = (row: {
+  browser: string;
+  main: boolean;
+  name: string | null;
+  state: string;
+}): ListedBrowser => ({
+  browserId: row.browser,
+  main: row.main,
+  ...(row.name === null ? {} : { name: row.name }),
+  ...(row.state === "first" || row.state === "open" ? {} : { erased: true }),
+});
+
 export async function browserErased(tx: Tx, computerId: CloudComputerId) {
   return !(await tx
     .selectFrom("cloudComputerBrowsers")
@@ -199,6 +238,15 @@ export class CloudBrowsers {
   async exit(deploymentId: string, input: unknown) {
     if (!this.devices) throw new ControlPlaneError("unavailable", "Exit unavailable");
     const action = BrowserExitAction.parse(input);
+    // The browser service lets a person's computer carry one browser: the main one.
+    if (
+      action.browserId.startsWith(furtherBrowserMark) &&
+      (action.type === "device" || (action.type === "exit/set" && action.setting.kind === "device"))
+    )
+      throw new ControlPlaneError(
+        "conflict",
+        "Only the main browser can use a computer’s connection",
+      );
     const devices = this.devices;
     return this.#operations.exit((operation) =>
       devices.command(operation, action, (db) =>
@@ -362,26 +410,140 @@ export class CloudBrowsers {
     const [main] = await this.list(deploymentId);
     return main?.main ? { browserId: main.browserId } : null;
   }
-  /** Every browser of the Home, the main one first. For a Home that keeps a list. */
-  async list(deploymentId: string) {
-    return this.options.controller ? this.#placed(deploymentId) : [];
-  }
-  #placed(deploymentId: string) {
-    return this.db
-      .selectFrom("cloudComputerBrowsers as b")
-      .innerJoin("cloudComputers as c", "c.id", "b.computerId")
-      .select(["b.browser as browserId", "b.main"])
-      .where("b.deploymentId", "=", deploymentId)
-      .whereRef("c.deploymentId", "=", "b.deploymentId")
-      .where("c.bootstrapReceiptAt", "is not", null)
-      .where("b.state", "in", ["first", "open"])
+  /** Every browser of the Home, the main one first, then as they were made. The further ones stay
+   * on it when they are erased: that they are is the Account's word, and nobody else has it. */
+  async list(deploymentId: string): Promise<ListedBrowser[]> {
+    if (!this.options.controller) return [];
+    const rows = await this.#kept(this.db, deploymentId)
+      .select(["b.browser", "b.main", "b.name", "b.state"])
+      .where((eb) => eb.or([eb("b.state", "in", ["first", "open"]), eb("b.main", "=", false)]))
       .orderBy("b.main", "desc")
+      .orderBy("b.createdAt")
       .orderBy("b.browser")
       .execute();
+    return rows.map(listed);
+  }
+  /** How many browsers the Home's computer may have, and how many more can be made now. */
+  async room(deploymentId: string) {
+    const computer = await this.#current(this.db, deploymentId)
+      .select(["c.id", "c.browserLimit as limit"])
+      .executeTakeFirst();
+    if (!computer) return { limit: 1, room: 0 };
+    const { id, limit } = computer;
+    return { limit, room: Math.max(0, limit - (await this.#used(this.db, id))) };
+  }
+  async #used(db: Db, computerId: CloudComputerId) {
+    const rows = await db
+      .selectFrom("cloudComputerBrowsers")
+      .select("browser")
+      .where("computerId", "=", computerId)
+      .where("state", "in", ["first", "open"])
+      .execute();
+    return rows.length;
+  }
+  /** The operator's word on how many browsers a computer may have. It erases none. */
+  async setLimit(computerId: CloudComputerId, browserLimit: number) {
+    const row = await this.db
+      .updateTable("cloudComputers")
+      .set({ browserLimit })
+      .where("id", "=", computerId)
+      .where("deletionRequestedAt", "is", null)
+      .returning("browserLimit as limit")
+      .executeTakeFirst();
+    if (!row) throw new ControlPlaneError("not_found", "Cloud Computer not found");
+    return row;
+  }
+  /** Makes a further browser, once for each key. Its disk is made when it is opened first. */
+  async make(deploymentId: string, input: z.infer<typeof makeBrowserInput>) {
+    const { key, name } = input;
+    return this.db.transaction().execute(async (tx) => {
+      // The computer's row holds two requests apart.
+      const held = await this.#current(tx, deploymentId)
+        .select(["c.id", "c.browserLimit as limit"])
+        .forNoKeyUpdate("c")
+        .executeTakeFirst();
+      if (!held) return closed;
+      const known = await tx
+        .selectFrom("cloudComputerBrowsers")
+        .select(["browser", "main", "name", "state"])
+        .where("computerId", "=", held.id)
+        .where("deploymentId", "=", deploymentId)
+        .where("requestKey", "=", key)
+        .executeTakeFirst();
+      if (known) return { browser: listed(known) };
+      const { limit } = held;
+      if ((await this.#used(tx, held.id)) >= limit) return { noRoom: true as const, limit };
+      const made = await tx
+        .insertInto("cloudComputerBrowsers")
+        .values({
+          browser: furtherBrowserMark + randomUUID(),
+          allocation: randomUUID(),
+          computerId: held.id,
+          deploymentId,
+          state: "first",
+          main: false,
+          name,
+          requestKey: key,
+        })
+        .returning(["browser", "main", "name", "state"])
+        .executeTakeFirstOrThrow();
+      return { browser: listed(made) };
+    });
+  }
+  /** Gives one of the Home's browsers the person's name for it. */
+  async rename(deploymentId: string, input: z.infer<typeof nameBrowserInput>) {
+    const row = await this.db
+      .updateTable("cloudComputerBrowsers")
+      .set({ name: input.name })
+      .where("browser", "=", input.browserId)
+      .where("state", "in", ["first", "open"])
+      .where("browser", "in", this.#kept(this.db, deploymentId).select("b.browser"))
+      .returning(["browser", "main", "name", "state"])
+      .executeTakeFirst();
+    return row ? { browser: listed(row) } : closed;
+  }
+  /**
+   * Erases a further browser with everything in it, and says whether nothing of it is left. Never
+   * the main one, which goes with its computer. It closes like the browser of a deleted computer.
+   */
+  async erase(deploymentId: string, browserId: string) {
+    return this.db.transaction().execute(async (tx) => {
+      const now = this.options.now();
+      await tx
+        .updateTable("cloudComputerBrowsers")
+        .set({
+          state: sql`case when start_attempted then 'closing' else 'closed' end`,
+          closeDueAt: sql`case when start_attempted then ${now}::timestamptz end`,
+          closedAt: sql`case when start_attempted then null else ${now}::timestamptz end`,
+          closeMs: sql`case when start_attempted then null else 0 end`,
+        })
+        .where("browser", "=", browserId)
+        .where("main", "=", false)
+        .where("state", "in", ["first", "open"])
+        .where("browser", "in", this.#kept(tx, deploymentId).select("b.browser"))
+        .execute();
+      const row = await this.#kept(tx, deploymentId)
+        .select(["b.main", "b.state"])
+        .where("b.browser", "=", browserId)
+        .executeTakeFirst();
+      if (!row) return closed;
+      if (row.main)
+        throw new ControlPlaneError("conflict", "The main browser goes with its Cloud Computer");
+      return row.state === "closed" ? { erased: true as const } : { erasing: true as const };
+    });
+  }
+  /** The browsers of the Home's computer, also while that is suspended. */
+  #kept(db: Db, deploymentId: string) {
+    return db
+      .selectFrom("cloudComputerBrowsers as b")
+      .innerJoin("cloudComputers as c", "c.id", "b.computerId")
+      .where("b.deploymentId", "=", deploymentId)
+      .whereRef("c.deploymentId", "=", "b.deploymentId")
+      .where("c.bootstrapReceiptAt", "is not", null);
   }
   /** For an app of the person's own, which comes without their Home: the computer they have now,
-   * or the last one they had, and whether its browser can be opened. */
-  async ofAccount(accountId: ControlPlaneAccountId) {
+   * or the last one they had, and whether its browser of this ID, or its main one, can be opened. */
+  async ofAccount(accountId: ControlPlaneAccountId, browserId?: string) {
     const row = await this.db
       .selectFrom("cloudComputers as c")
       .innerJoin("users as u", "u.id", "c.accountId")
@@ -389,7 +551,11 @@ export class CloudBrowsers {
         join
           .onRef("b.computerId", "=", "c.id")
           .onRef("b.deploymentId", "=", "c.deploymentId")
-          .on("b.main", "=", true)
+          .on((on) =>
+            browserId === undefined
+              ? on.eb("b.main", "=", true)
+              : on.eb("b.browser", "=", browserId),
+          )
           .on("b.state", "in", ["first", "open"]),
       )
       .where("c.accountId", "=", accountId)
@@ -404,12 +570,15 @@ export class CloudBrowsers {
     const { email, deploymentId, current, state, exitDeviceId, exitRevision } = row;
     const usable =
       current && deploymentId
-        ? await this.#current(this.db, deploymentId).select("b.browser").executeTakeFirst()
+        ? await this.#current(this.db, deploymentId, browserId)
+            .select("b.browser")
+            .executeTakeFirst()
         : undefined;
     return {
       email,
       deploymentId,
-      current,
+      // One that was asked for and is not there is closed, whatever else the computer has.
+      current: current && (browserId === undefined || state !== null),
       usable: !!usable,
       opened: current && state === "open",
       exitDevice:
@@ -421,7 +590,12 @@ export class CloudBrowsers {
   /** Ends a sign-in, or the agents', in every browser of the Home. */
   async end(deploymentId: string, id: string | null) {
     // One statement each: it locks its browser, and never holds two.
-    for (const { browserId } of await this.#placed(deploymentId)) await this.#end(browserId, id);
+    const browsers = await this.#kept(this.db, deploymentId)
+      .select("b.browser")
+      .where("b.state", "in", ["first", "open"])
+      .orderBy("b.browser")
+      .execute();
+    for (const { browser } of browsers) await this.#end(browser, id);
   }
   async #end(browser: string, id: string | null) {
     const who = id === null ? "agent" : this.options.who(id);

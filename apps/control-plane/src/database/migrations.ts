@@ -781,13 +781,35 @@ const migrationProvider = {
       },
       // Which browser a Home means when it names none. `cloud_browser_current` still allows a
       // computer no second one, and an Account of before leans on that index and opens whichever it
-      // finds. It may go only when no such Account can answer any more, and then an index on the
-      // main browser takes its place.
+      // finds. It may go only when no such Account can answer any more (0081).
       "0080_main_cloud_browser": {
         up: async (db) => {
           await sql`
             set local lock_timeout = '10s';
             alter table cloud_computer_browsers add column main boolean not null default true
+          `.execute(db);
+        },
+      },
+      // The step 0080 waited for: a computer may have further browsers, as many as its limit says,
+      // and everybody's limit stays one. No Account of before 0080 may still answer when this runs.
+      // The IDs of further browsers begin with "x-" (`furtherBrowserMark`), a main one's never does.
+      "0081_several_cloud_browsers": {
+        up: async (db) => {
+          await sql`
+            set local lock_timeout = '10s';
+            alter table cloud_computers
+              add column browser_limit integer not null default 1 check (browser_limit between 1 and 8);
+            alter table cloud_computer_browsers
+              add column name text,
+              add column request_key text,
+              add column created_at timestamptz not null default now(),
+              add constraint cloud_browser_mark check (main = (browser not like 'x-%'));
+            create unique index cloud_browser_main on cloud_computer_browsers(computer_id)
+              where main and state in ('first','open');
+            create unique index cloud_browser_request
+              on cloud_computer_browsers(computer_id, deployment_id, request_key)
+              where request_key is not null;
+            drop index cloud_browser_current
           `.execute(db);
         },
       },

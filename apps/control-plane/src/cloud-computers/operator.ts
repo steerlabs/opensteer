@@ -1,6 +1,7 @@
 import { readFleetRegistration } from "./fleet-egress.js";
 import { readFileSync } from "node:fs";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
+import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import { z } from "zod";
 import { ControlPlaneError } from "../server/errors.js";
 import { billingErrorDetails } from "./billing-error.js";
@@ -15,6 +16,10 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
   egress-assign <computer-id> <exit-id>
     Changing the browser's proxy restarts it on the next open. Unsaved page changes can be lost.
   browser-take-over <computer-id> <browser-id> [key]
+  browser-limit <computer-id> <1-8>
+    How many cloud browsers the computer may have, each a profile of its own. Lowering it erases
+    nothing: it only stops new ones. Raise it only where the Home keeps a list of them (${homeKeepsBrowsersHeader}):
+    an earlier Home puts away the tabs of every browser but the main one.
   backup-list | backup-add <json-file> | backup-rotate <id> <json-file> | backup-remove <id>
   invitations | invite <account-id-or-email> | uninvite <account-id-or-email>
   lease-show | lease-release <holder>
@@ -85,6 +90,11 @@ export async function runCloudComputerOperator(
     else if (action === "browser-take-over" && (args.length === 1 || args.length === 2)) {
       const [browser, key] = args;
       result = await store.browsers.takeOver(id, z.uuid().parse(browser).toLowerCase(), key);
+    } else if (action === "browser-limit" && args.length === 1) {
+      result = await store.browsers.setLimit(
+        id,
+        z.coerce.number().int().min(1).max(8).parse(args[0]),
+      );
     } else if (action === "claim-retry" && args.length === 0) {
       await store.retryClaim(id);
       result = { queued: true };
