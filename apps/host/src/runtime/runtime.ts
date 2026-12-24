@@ -234,6 +234,7 @@ import {
 } from "@opensteer/core";
 import {
   acquireDeploymentAuthorityLease,
+  buildMessageSearchIndex,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   readMainComputer,
@@ -6288,6 +6289,11 @@ export async function createHostRuntime(
     automationFailures.start();
     quietTasks.start();
     homeProblems.start();
+    // A Home that moved here opened without it (`adoptDeployment`).
+    const messageSearch = buildMessageSearchIndex(database);
+    void messageSearch.done.catch((error: unknown) =>
+      app.log.warn({ err: error }, "Building the index for searching messages failed"),
+    );
     let closed = false;
     let closingStep: string | undefined;
     if (hostAuthorityPublisher && !leaseKeeper?.superseded) {
@@ -6456,6 +6462,7 @@ export async function createHostRuntime(
         await step("temporary computers", () => temporaryComputers.close());
         await step("execution lease loop", () => executionLeases.close());
         await step("problem reports", () => homeProblems.close());
+        await step("message search", () => messageSearch.stop());
         await step("idle compaction", async () => {
           await idleCompactionService?.close();
         });

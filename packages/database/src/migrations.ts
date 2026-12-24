@@ -1,3 +1,4 @@
+import { messageSearchIndexDefinition, messageSearchIndexName } from "./message-search-index.js";
 import { applyUiSelection, uiSelectionMigrationName } from "./ui-selection-migration.js";
 export { uiSelectionMigrationName } from "./ui-selection-migration.js";
 import {
@@ -2000,9 +2001,7 @@ export function migrationProvider(options?: {
                       add column rewind_ordinal integer not null default 0,
                       add column marked_unread_at timestamptz, add column snoozed_until timestamptz;
                     create index threads_due_reminders on threads(snoozed_until) where snoozed_until is not null;
-                    create index messages_conversation_search on messages using gin (
-                      jsonb_to_tsvector('simple', jsonb_path_query_array(content, '$[*] ? (@.type == "text").text'), '["string"]')
-                    ) where published and kind <> 'continuation'
+                    create index ${sql.raw(messageSearchIndexName)} ${sql.raw(messageSearchIndexDefinition)}
                   `.execute(database);
                 },
               },

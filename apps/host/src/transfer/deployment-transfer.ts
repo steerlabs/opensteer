@@ -53,6 +53,7 @@ import {
   type RestoreFence,
   settleRestoredWork,
   withDatabaseTransaction,
+  messageSearchIndexName,
   migrateToLatest,
   OpensteerStore,
   type DatabaseSchema,
@@ -568,10 +569,19 @@ export async function adoptDeployment(
       verifiedTrees.set(root, await verifyTargetTree(target, manifest.archiveId, placed, staging));
     }
     const keyAlreadyPlaced = await verifyTargetKey(keyPath, placed, keyFileDigest(credentialKey));
+    const compressions = await sql<{ lz4: boolean }>`
+      select 'lz4' = any(enumvals) as lz4 from pg_settings where name = 'default_toast_compression'
+    `.execute(database);
     await restoreDatabase({
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
       dump: join(work, "database.dump"),
+      // The Host builds it once it runs. A migration still to come may expect it.
+      withoutIndexes:
+        manifest.database.latestMigration === [...known].sort().at(-1)
+          ? [messageSearchIndexName]
+          : [],
+      lz4: compressions.rows[0]?.lz4 === true,
     });
     await rm(join(work, "database.dump"));
     for (const root of archiveTreeRoots) {
@@ -814,6 +824,7 @@ async function clearPrivateStaging(work: string, treeStaging: readonly string[])
     await rm(staging, { recursive: true, force: true });
   }
   await rm(join(work, "database.dump"), { force: true });
+  await rm(join(work, "database.dump.list"), { force: true });
   await rm(join(work, `${journalName}.next`), { force: true });
 }
 

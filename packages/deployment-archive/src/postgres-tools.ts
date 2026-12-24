@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createWriteStream } from "node:fs";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { Readable } from "node:stream";
 
 /** Where a tool connects: never a URL with its password on a command line. */
 export interface PostgresConnection {
@@ -56,7 +56,7 @@ function run(
   tool: "pg_dump" | "pg_restore",
   args: readonly string[],
   connection: PostgresConnection,
-  io: { readonly input?: Readable; readonly outputPath?: string },
+  io: { readonly outputPath?: string; readonly settings?: string },
 ): Promise<void> {
   // The password reaches the tool by environment only; nothing else of ours goes with it.
   const environment: NodeJS.ProcessEnv = {
@@ -65,10 +65,11 @@ function run(
     ...(process.env.LANG ? { LANG: process.env.LANG } : {}),
     ...(connection.password !== undefined ? { PGPASSWORD: connection.password } : {}),
     PGCONNECT_TIMEOUT: "15",
+    ...(io.settings ? { PGOPTIONS: io.settings } : {}),
   };
   const child = spawn(join(binDirectory, tool), args, {
     env: environment,
-    stdio: [io.input ? "pipe" : "ignore", io.outputPath ? "pipe" : "ignore", "pipe"],
+    stdio: ["ignore", io.outputPath ? "pipe" : "ignore", "pipe"],
   });
   let stderr = "";
   child.stderr!.setEncoding("utf8");
@@ -80,7 +81,6 @@ function run(
     child.once("close", (code) => resolve(code));
   });
   const transfers: Promise<void>[] = [];
-  if (io.input) transfers.push(pipeline(io.input, child.stdin!));
   if (io.outputPath)
     transfers.push(pipeline(child.stdout!, createWriteStream(io.outputPath, { flags: "wx" })));
   return Promise.all([exited, ...transfers]).then(
@@ -114,6 +114,9 @@ export function dumpDatabase(input: {
       ...connectionArguments(input.connection),
       `--dbname=${input.connection.database}`,
       "--format=custom",
+      // A move waits for this: twice as fast as the usual level and hardly larger. Only zlib is in
+      // every PostgreSQL that writes or reads a dump; the Mac app's is built without the others.
+      "--compress=gzip:1",
       "--no-owner",
       "--no-privileges",
     ],
@@ -124,25 +127,54 @@ export function dumpDatabase(input: {
 
 /**
  * Restores a custom-format dump into an empty database in one transaction, stopping at the first
- * error: a restore that fails leaves the database as empty as it found it.
+ * error: a restore that fails leaves the database as empty as it found it. Its settings are its own
+ * connection's, so the server is as it was afterwards.
  */
-export function restoreDatabase(input: {
+export async function restoreDatabase(input: {
   readonly binDirectory: string;
   readonly connection: PostgresConnection;
-  readonly dump: Readable | string;
+  /** The dump's file, in a private folder. */
+  readonly dump: string;
+  /** Indexes of the public schema to leave for later, by name. */
+  readonly withoutIndexes?: readonly string[];
+  /** This server can compress large values with LZ4, which restores them twice as fast. */
+  readonly lz4?: boolean;
 }): Promise<void> {
-  return run(
-    input.binDirectory,
-    "pg_restore",
-    [
-      ...connectionArguments(input.connection),
-      `--dbname=${input.connection.database}`,
-      "--exit-on-error",
-      "--single-transaction",
-      "--no-owner",
-      "--no-privileges",
-    ],
-    input.connection,
-    { input: typeof input.dump === "string" ? createReadStream(input.dump) : input.dump },
-  );
+  const settings = [
+    "-c synchronous_commit=off",
+    ...(input.lz4 ? ["-c default_toast_compression=lz4"] : []),
+  ].join(" ");
+  const list = `${input.dump}.list`;
+  try {
+    if (input.withoutIndexes?.length) {
+      await rm(list, { force: true });
+      await run(input.binDirectory, "pg_restore", ["--list", input.dump], input.connection, {
+        outputPath: list,
+      });
+      const entries = (await readFile(list, "utf8")).split("\n");
+      const left = input.withoutIndexes.map((name) => ` INDEX public ${name} `);
+      await writeFile(
+        list,
+        entries.filter((entry) => !left.some((index) => entry.includes(index))).join("\n"),
+      );
+    }
+    await run(
+      input.binDirectory,
+      "pg_restore",
+      [
+        ...connectionArguments(input.connection),
+        `--dbname=${input.connection.database}`,
+        "--exit-on-error",
+        "--single-transaction",
+        "--no-owner",
+        "--no-privileges",
+        ...(input.withoutIndexes?.length ? [`--use-list=${list}`] : []),
+        input.dump,
+      ],
+      input.connection,
+      { settings },
+    );
+  } finally {
+    await rm(list, { force: true });
+  }
 }

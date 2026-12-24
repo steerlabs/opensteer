@@ -26,10 +26,12 @@ import type { HostConfig } from "@opensteer/config";
 import {
   acquireDeploymentAuthorityLease,
   beginDeploymentAdoption,
+  buildMessageSearchIndex,
   databaseIsEmpty,
   deploymentAdoptionUnfinished,
   deploymentPredecessorPublicOrigins,
   deploymentPredecessorVerificationKeys,
+  messageSearchIndexName,
   DeploymentAdoptionUnfinishedError,
   ensureDeployment,
   ensureMainComputerRow,
@@ -176,7 +178,10 @@ it(
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-transfer-")));
     try {
       const bin = await postgresTools(scratch);
-      const { run, occurrence, source, credentialKey, hostKeys } = await seedSource(bin, "change");
+      const { fixture, run, occurrence, source, credentialKey, hostKeys } = await seedSource(
+        bin,
+        "change",
+      );
       const interfaceFile = "a".repeat(64);
       await mkdir(join(source.config.dataDirectory, "ui-builds"));
       await writeFile(
@@ -255,6 +260,22 @@ it(
           deploymentShape: destination.config.deploymentShape,
         }),
       ).resolves.toMatchObject({ id: run.deploymentId });
+
+      // Every index is there but the one that takes longest: a running Home builds it.
+      const indexes = (database: Kysely<DatabaseSchema>) =>
+        sql<{ definition: string }>`
+          select indexdef as definition from pg_indexes where schemaname = 'public' order by 1
+        `
+          .execute(database)
+          .then(({ rows }) => rows.map((row) => row.definition));
+      const before = await indexes(fixture.store.database);
+      const search = before.filter((definition) => definition.includes(messageSearchIndexName));
+      expect(search).toHaveLength(1);
+      expect(await indexes(target.database)).toEqual(
+        before.filter((definition) => definition !== search[0]),
+      );
+      await buildMessageSearchIndex(target.database).done;
+      expect(await indexes(target.database)).toEqual(before);
 
       // Credentials signed by the Host it moved from keep verifying; its private key never moved.
       expect(await deploymentPredecessorVerificationKeys(target.database)).toEqual([
