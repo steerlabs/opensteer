@@ -141,11 +141,7 @@ import {
   openapiNotices,
   openapiNoticesFile,
 } from "./openapi-import.js";
-import {
-  defaultUrlPolicy,
-  httpsOnlyUrlPolicy,
-  parseDestination,
-} from "@opensteer/plugin-engine-utils/url-policy";
+import { defaultUrlPolicy, parseDestination } from "@opensteer/plugin-engine-utils/url-policy";
 import { skills, SkillsInput } from "@opensteer/plugin-engine-mcp";
 import {
   engineAccounts,
@@ -158,8 +154,6 @@ import {
   migrateEngineProduct,
   renewConsents,
 } from "./engine-accounts.js";
-import { pluginIconReader, readPluginIcons } from "./plugin-icon-reader.js";
-import { pluginIconSources } from "./plugin-icons.js";
 import { enginePages } from "./engine-pages.js";
 import {
   operations,
@@ -974,11 +968,6 @@ export async function startEngine(
           () => scheduler?.wakeWebhookSources ?? Effect.void,
         );
         yield* Effect.forkScoped(deliverEvents(engine));
-        const readIcon = yield* pluginIconReader({
-          catalog: egress,
-          // A plugin names its own icon, so the Host reads it only from a public HTTPS address.
-          plugin: { policy: httpsOnlyUrlPolicy, client: yield* safeHttpClient(httpsOnlyUrlPolicy) },
-        });
         const pages = enginePages(engine, local.runtime, blobs, database, accountAdapter);
         return {
           configureOAuth,
@@ -991,13 +980,12 @@ export async function startEngine(
           scheduleWork,
           wakeWebhookSources,
           egress,
-          readIcon,
           pages,
           blobs,
         };
       }),
     );
-    const { engine, owner, accountAdapter, readIcon, blobs } = composed;
+    const { engine, owner, accountAdapter, blobs } = composed;
     const startupMs = performance.now() - started;
     /**
      * The version whose source a plugin shows and exports by default: the active one, else the
@@ -1152,18 +1140,6 @@ export async function startEngine(
         switch (operation) {
           case "health":
             return { pid: process.pid, rss: process.memoryUsage().rss, startupMs };
-          case "icons": {
-            const { refs, catalog } = operations.icons.input.parse(raw);
-            const installed = yield* engine.apps.list({ owner });
-            const sources = pluginIconSources(
-              refs,
-              installed.map((app) => app.requirements.icons),
-              "plugin",
-            );
-            for (const [ref, src] of Object.entries(catalog ?? {}))
-              sources.set(ref, { src, origin: "catalog" });
-            return { icons: yield* readPluginIcons(readIcon, sources) };
-          }
           case "list": {
             const permission = yield* callback("authorize", { ...context, operation: "list" });
             return (yield* engine.apps.list({ owner }))

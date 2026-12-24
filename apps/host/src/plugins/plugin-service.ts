@@ -22,8 +22,11 @@ import {
   engineActiveVersions,
   engineDemand,
   engineInventoryEmpty,
+  enginePluginIcons,
   type EngineInventory,
 } from "./engine-storage.js";
+import { pluginIconSources } from "./plugin-icons.js";
+import type { homePluginIcons } from "./plugin-icon-reader.js";
 import {
   engineProcessGroupGone,
   engineProcessMachineId,
@@ -251,6 +254,7 @@ export class PluginService {
   #wakeTimer: ReturnType<typeof setTimeout> | undefined;
   #idleStop: { child: ChildProcess; dueInMs: number | null } | undefined;
   #stopping: Promise<void> | undefined;
+  #readIcons: Promise<ReturnType<typeof homePluginIcons>> | undefined;
   #streams = 0;
   #activity = 0;
   #lastActivity = Date.now();
@@ -1239,7 +1243,30 @@ export class PluginService {
     return this.#executionChildren.has(id) || this.#devices.owns(id);
   }
   readonly health = this.#method("health");
-  readonly icons = this.#method("icons");
+  /**
+   * Images for refs the owner's plugins declare, and for the catalog's, whose addresses come by
+   * ref; a ref with none is left out. The Home reads them itself: showing a list of plugins starts
+   * no engine.
+   */
+  async icons({
+    refs,
+    catalog,
+  }: {
+    refs: readonly string[];
+    catalog?: Readonly<Record<string, string>>;
+  }): Promise<{ icons: { ref: string; image: string }[] }> {
+    const sources = pluginIconSources(
+      refs,
+      await enginePluginIcons(this.#options.databaseUrl, this.#options.owner),
+      "plugin",
+    );
+    for (const [ref, src] of Object.entries(catalog ?? {}))
+      sources.set(ref, { src, origin: "catalog" });
+    this.#readIcons ??= import("./plugin-icon-reader.js").then((reader) =>
+      reader.homePluginIcons(),
+    );
+    return { icons: await (await this.#readIcons)(sources) };
+  }
   readonly list = this.#method("list", "apps");
   readonly installed = this.#method("installed", "apps");
   /** An inventory may use account status from a running engine without waking it. */
