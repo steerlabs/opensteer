@@ -785,12 +785,9 @@ describeStore("Several cloud browsers of one Home", (it) => {
     try {
       home.room = 5;
       const made = new Map<string, string>();
-      const erased: string[] = [];
       home.refresh = async () => {
         for (const [browserId, name] of made.entries())
-          if (!home.ofBrowser(browserId) && !erased.includes(browserId))
-            home.keep((await f.make(browserId, name))!);
-        erased.push(...(await store.listHostedBrowserErasures(ownerId)));
+          if (!home.ofBrowser(browserId)) home.keep((await f.make(browserId, name))!);
       };
       const keys = new Map<string, string>();
       let onMake = async () => {};
@@ -867,8 +864,32 @@ describeStore("Several cloud browsers of one Home", (it) => {
       expect(made.size).toBe(2);
       expect(await profiles()).toEqual([...before, "Client", "Store"].sort());
 
-      // The request ends meanwhile: nobody asked for the browser any more, and it goes.
+      // The answer to making is lost, the list brings the browser, and the person opens a page in
+      // it. They answer again, and the request ends in between: their profile stays whole.
       const third = await ask("third");
+      onMake = async () => {
+        onMake = async () => {};
+        throw new Error("The answer was lost");
+      };
+      await expect(answer(third, await revision(third), "Bank")).rejects.toMatchObject({
+        reason: "outcome-unknown",
+      });
+      await expect.poll(profiles).toContain("Bank");
+      const { catalog } = home.ofBrowser("x-made-2")!;
+      await catalog.hint({
+        browserId: "x-made-2",
+        tabs: [page("account")],
+        closed: [],
+        visits: [],
+      });
+      const tabs = () =>
+        f.database
+          .selectFrom("personalTabs")
+          .select(["id", "url"])
+          .where("profileId", "=", catalog.profileId)
+          .execute();
+      const open = await tabs();
+      expect(open).toHaveLength(1);
       onMake = async () => {
         onMake = async () => {};
         await f.database
@@ -877,12 +898,13 @@ describeStore("Several cloud browsers of one Home", (it) => {
           .where("id", "=", third)
           .execute();
       };
-      await expect(answer(third, await revision(third), "Gone")).rejects.toMatchObject({
+      await expect(answer(third, await revision(third), "Bank")).rejects.toMatchObject({
         code: "conflict",
       });
       expect(made.size).toBe(3);
-      expect(await profiles()).toEqual([...before, "Client", "Store"].sort());
-      expect(await store.listHostedBrowserErasures(ownerId)).toEqual(["x-made-2"]);
+      expect(await profiles()).toEqual([...before, "Client", "Store", "Bank"].sort());
+      expect(await tabs()).toEqual(open);
+      expect(await store.listHostedBrowserErasures(ownerId)).toEqual([]);
     } finally {
       await f.close();
     }

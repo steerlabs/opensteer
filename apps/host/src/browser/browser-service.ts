@@ -1138,6 +1138,8 @@ interface StandardCdpEntry {
 /** How long a person's close of a page is remembered as the cause of work on it ending. */
 const personClosedMemoryMs = 10 * 60_000;
 
+const profileName = (asked: string) => outsideName(asked, 120) || "Browser profile";
+
 interface BrowserRequestAnswer {
   readonly requestId: RequestId;
   readonly expectedRevision: string;
@@ -1639,7 +1641,7 @@ export class BrowserService {
   /** A profile on the Cloud Computer is a browser of its own, which the Account makes. */
   async #makeCloudProfile(request: string, name: string): Promise<BrowserProfile> {
     const key = createHash("sha256").update(request).digest("base64url");
-    const { catalog } = await this.hosted!.make(key, outsideName(name, 120) || "Browser profile");
+    const { catalog } = await this.hosted!.make(key, profileName(name));
     const profile = await this.#repository.getBrowserProfile(catalog.profileId, catalog.ownerId);
     if (!profile)
       throw new OpensteerError({ code: "not_found", message: "This profile was deleted." });
@@ -7951,48 +7953,31 @@ export class BrowserService {
         message: "Browser Request is no longer pending or cannot use this response",
       });
     }
-    let made: BrowserProfile | undefined;
-    const response = await this.#profileRequestResponse(input.response, pending, async (name) => {
-      // Nothing is made for an answer that the Request does not take.
+    const response = await this.#profileRequestResponse(input.response, pending, async (asked) => {
+      // Nothing is made for an answer that the Request does not take. Should it end or change while
+      // one is made, the profile stays: the next answer finds it by its key, and the person has it
+      // in their list. Nothing of theirs is erased by itself.
       const revision = (await requests.revision(pending.id)) ?? "";
       assertRequestRevision({ revision }, input.expectedRevision);
-      made = await this.#makeCloudProfile(pending.id, name);
-      // Made for an earlier answer that was lost, under the name given then.
-      if (made.name !== outsideName(name, 120))
-        made = await this.renameProfile({ ownerId, profileId: made.id, name });
+      const made = await this.#makeCloudProfile(pending.id, asked);
+      // One made for an earlier answer has the name given then.
+      const name = profileName(asked);
+      if (made.name !== name) await this.renameProfile({ ownerId, profileId: made.id, name });
       return made.id;
     });
-    const resolved = await requests
-      .resolveBrowserRequest({
-        requestId: input.requestId,
-        expectedRevision: input.expectedRevision,
-        resolvedBy: input.resolvedBy,
-        ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
-        response,
-      })
-      .catch(async (error: unknown) => {
-        if (made) await this.#putAwayUnanswered(pending, made.id, error);
-        throw error;
-      });
+    const resolved = await requests.resolveBrowserRequest({
+      requestId: input.requestId,
+      expectedRevision: input.expectedRevision,
+      resolvedBy: input.resolvedBy,
+      ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
+      response,
+    });
     if (resolved.request.status === "fulfilled" && resolved.profile)
       this.#onProfilesChanged(input.resolvedBy);
     return {
       profile: resolved.profile ? publicProfile(resolved.profile) : null,
       request: resolved.request,
     };
-  }
-
-  /**
-   * The Request did not take the profile that was made for it. One that can be answered again finds
-   * it by its key. Otherwise nobody asked for it.
-   */
-  async #putAwayUnanswered(asked: Request, profileId: BrowserProfileId, error: unknown) {
-    const request = await this.#repository.requests.get(asked.id).catch(() => null);
-    const again =
-      request?.status === "pending" &&
-      (!(error instanceof OpensteerError) || error.reason === "request-changed");
-    if (!request || request.status === "fulfilled" || again) return;
-    await this.deleteProfile({ ownerId: asked.requestedBy, profileId }).catch(this.#onError);
   }
 
   async #profileRequestResponse(
