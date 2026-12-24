@@ -1,7 +1,11 @@
 import { createId, harnessUsageLimitFailureCode } from "@opensteer/core";
-import type { HarnessEvent, HarnessRunInput } from "@opensteer/harness";
+import type { HarnessEvent, HarnessRunInput, HarnessSessionContext } from "@opensteer/harness";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  materializeOpencodeSkills,
   mergeOpencodeRunConfiguration,
   opencodeAccessModeConfiguration,
   opencodeChildPermissionRules,
@@ -156,6 +160,30 @@ describe("OpenCode protocol", () => {
     ).toBeUndefined();
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps a skill in a folder of its own name, by which OpenCode loads it",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-opencode-skills-"));
+    try {
+      const path = join(root, "plugins");
+      await mkdir(path);
+      await writeFile(
+        join(path, "SKILL.md"),
+        "---\nname: plugins\ndescription: Plugins\n---\nBody\n",
+      );
+      const directory = await materializeOpencodeSkills({
+        skills: {
+          skills: [{ fullName: "opensteer:plugins", localName: "plugins", path, plugin: null }],
+        },
+        threadStateDirectory: root,
+      } as unknown as HarnessSessionContext);
+      expect(await readdir(directory)).toEqual(["opensteer:plugins"]);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  },
+);
 
 describe("OpenCode access modes", () => {
   it.each([
