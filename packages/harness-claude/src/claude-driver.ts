@@ -383,7 +383,7 @@ export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
   backgroundTasks?(toolUseId?: string): Promise<boolean>;
   mcpServerStatus?(): Promise<{ readonly name: string; readonly status: string }[]>;
   setModel?(model: string): Promise<void>;
-  setPermissionMode?(mode: PermissionMode): Promise<void>;
+  setPermissionMode?(mode: PermissionMode): Promise<unknown>;
   applyFlagSettings?(settings: {
     effortLevel?: NonNullable<Options["effort"]>;
     fastMode?: boolean | null;
@@ -4081,7 +4081,12 @@ class ClaudeHarnessSession implements HarnessSession {
       // is active, `mcpServers` is registered post-init via `setMcpServers()`.
       ...(config.omitMcpServers
         ? {}
-        : { mcpServers: config.mcpServers ?? this.#buildMcpServers(abortController) }),
+        : {
+            mcpServers: config.mcpServers ?? this.#buildMcpServers(abortController),
+            // `privateMcpConfig` moves them off the command line, and Claude Code before 2.1.326
+            // takes them no other way.
+            mcpServersDelivery: "argv" as const,
+          }),
       // A catalog folds a foreign endpoint's spelling onto the canonical pair
       // and keeps the original as `nativeModelId`; that original is the only
       // string such an account answers to. Claude Code's own catalog sets none.
