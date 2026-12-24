@@ -473,7 +473,10 @@ function acceptSocket(origin, client) {
           Object.keys(message)
             .filter(
               (key) =>
-                key !== "extensionVersion" && key !== "installType" && key !== "canConnectAgain",
+                key !== "extensionVersion" &&
+                key !== "installType" &&
+                key !== "canConnectAgain" &&
+                key !== "canListSites",
             )
             .sort(),
           ["sourceId", "token", "type", "version"],
