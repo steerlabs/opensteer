@@ -71,6 +71,7 @@ import {
 } from "@opensteer/database";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
+import { isBrowserNotOpened } from "../browser/browser-not-opened.js";
 import { keptPins, pinnedTabRefusal } from "./pinned-tabs.js";
 import type {
   PluginTabPort,
@@ -153,11 +154,13 @@ function owner(actor: TabActor): UserId {
 function notFound(): never {
   throw hiddenTarget("Tab not found.", "not_found");
 }
-function conflict(): never {
-  throw new OpensteerError({
+const changed = () =>
+  new OpensteerError({
     code: "conflict",
     message: "The tab changed while opening its viewer.",
   });
+function conflict(): never {
+  throw changed();
 }
 function operationKey(actor: TabActor, key: string): string {
   return createHash("sha256")
@@ -1353,6 +1356,7 @@ export class TabService implements TabServicePort {
     ids: readonly TabId[],
     uncertain: Map<TabId, OperationOutcomeUnknown>,
     expectedGeneration?: number,
+    unopened?: Map<TabId, OpensteerError>,
   ) {
     const confirmed = new Set<TabId>();
     const { database } = this.options.store;
@@ -1377,6 +1381,7 @@ export class TabService implements TabServicePort {
         if (expectedGeneration !== undefined) throw error;
         // Finish the other closes and commit only confirmed pages before reporting uncertainty.
         if (error instanceof OperationOutcomeUnknown) uncertain.set(id, error);
+        if (isBrowserNotOpened(error)) unopened?.set(id, error);
       }
     }
     return confirmed;
@@ -1393,7 +1398,14 @@ export class TabService implements TabServicePort {
       permitted = new Set<TabId>(),
       cleanup: { row: TabRecord; closePage: boolean }[] = [];
     const uncertain = new Map<TabId, OperationOutcomeUnknown>();
-    const confirmed = await this.#confirmedCloses(actor, tabIds, uncertain, expectedGeneration);
+    const unopened = new Map<TabId, OpensteerError>();
+    const confirmed = await this.#confirmedCloses(
+      actor,
+      tabIds,
+      uncertain,
+      expectedGeneration,
+      unopened,
+    );
     const result = await this.options.store.close(
       ownerId,
       tabIds,
@@ -1419,7 +1431,7 @@ export class TabService implements TabServicePort {
               (actor.kind !== "person" || row.pageBinding)
             ) {
               if (kept.has(tabId)) throw pinnedTabRefusal("close");
-              conflict();
+              throw unopened.get(tabId) ?? changed();
             }
             if (expectedGeneration !== undefined && row.generation !== expectedGeneration)
               conflict();

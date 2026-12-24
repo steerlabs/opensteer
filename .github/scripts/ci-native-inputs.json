@@ -366,6 +366,7 @@
     "apps/host/src/browser/agent-request-results.ts",
     "apps/host/src/browser/browser-exit.ts",
     "apps/host/src/browser/browser-local-profiles.ts",
+    "apps/host/src/browser/browser-not-opened.ts",
     "apps/host/src/browser/browser-presence.ts",
     "apps/host/src/browser/browser-runtime-compatibility.ts",
     "apps/host/src/browser/browser-service.ts",

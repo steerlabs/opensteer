@@ -5697,18 +5697,20 @@ export class BrowserService {
           initialPageOperationKey: idempotencyKey,
           outcome: { kind: "pending" },
         };
-        await this.#repository.bindBrowserTabOpen({
-          binding,
-          identityKey: null,
-          runnerId: record.runnerId,
-          closing: this.#closing.signal,
-        });
         const cdp = new HostedCdp({
           ...this.#hostedOptions(agent, record, facts),
           openedBy: tabOpenedBy(agent.owner),
           onEvent: () => {},
         });
         try {
+          // Before the open is written down, so one that never began can be tried again.
+          await cdp.open();
+          await this.#repository.bindBrowserTabOpen({
+            binding,
+            identityKey: null,
+            runnerId: record.runnerId,
+            closing: this.#closing.signal,
+          });
           id = catalog.id(await cdp.create(url));
         } finally {
           cdp.close();
