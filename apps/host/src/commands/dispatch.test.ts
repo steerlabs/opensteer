@@ -661,7 +661,7 @@ describe("dispatchCommand", () => {
         expect(JSON.parse(left as string)).toMatchObject({
           code: "forbidden",
           reason:
-            type === "backup.run" || type === "connection.authorize"
+            type === "connection.authorize"
               ? "person-only"
               : type === "harness.rename"
                 ? "selected-grant"

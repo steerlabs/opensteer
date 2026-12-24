@@ -2703,14 +2703,19 @@ export class TriggerStore {
         }
         // T10 / AA8: One firing at a time. When a schedule comes due while a firing is running,
         // enqueue ONE waiting pending firing (if none is waiting yet) and emit a one-time overrun
-        // notice; further due times collapse into that single waiting firing.
+        // notice; further due times collapse into that single waiting firing. A firing still running
+        // a few seconds into the next minute is no news, and each notice wakes the task above and
+        // through its reply the person, so only one that has gone on for long is told.
         const runningOccurrence = await transaction
           .selectFrom("triggerOccurrences")
-          .select("id")
+          .select(["id", "startedAt"])
           .where("triggerId", "=", trigger.id)
           .where("status", "=", "running")
           .executeTakeFirst();
-        const notifyOverrun = runningOccurrence !== undefined && trigger.overrunNotifiedAt === null;
+        const notifyOverrun =
+          runningOccurrence?.startedAt != null &&
+          now.getTime() - runningOccurrence.startedAt.getTime() > scheduleRanLateAfterMs &&
+          trigger.overrunNotifiedAt === null;
         // An idle light pass has no work to send to the computer. Keep
         // overruns, nightly work and manual runs on their normal paths.
         if (

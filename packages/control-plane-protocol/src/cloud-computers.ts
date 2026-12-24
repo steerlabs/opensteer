@@ -609,6 +609,8 @@ export type LinuxWorkspace = z.infer<typeof LinuxWorkspaceSchema>;
 
 const cloudComputerViewFields = {
   canResubscribe: z.literal(true).optional(),
+  /** An operator gave it: there is nothing to pay. */
+  given: z.literal(true).optional(),
   personalLinux: z.literal(true).optional(),
   id: CloudComputerIdSchema,
   egress: z.enum(["pending", "assigned", "unavailable"]),

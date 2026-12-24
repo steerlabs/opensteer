@@ -6,6 +6,7 @@ import type {
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
   OpensteerError,
+  raisedBeforeEffect,
   opensteerMovedReason,
   type DeploymentId,
   type HostInstanceId,
@@ -16,7 +17,8 @@ import {
   type MainComputerChangeStep,
 } from "@opensteer/database";
 import type { Command } from "@opensteer/protocol/command-table";
-import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import { mainComputerDevices, type MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import type { MachineSummary } from "@opensteer/protocol";
 import { AccountRequestError } from "../access/account-directory-client.js";
 import { AccountRetry } from "../access/account-retry.js";
 import {
@@ -148,6 +150,23 @@ function accountRefusedArchive(cause: unknown) {
     retryable: false,
     cause,
   });
+}
+
+/** Recheck the preview before starting a move. The store still verifies ownership. */
+export function requireReadyMoveDevice(
+  machines: readonly MachineSummary[],
+  deviceId: string,
+): void {
+  const state = mainComputerDevices(machines).find((device) => device.deviceId === deviceId)?.state;
+  if (state === "ready") return;
+  if (!state) throw raisedBeforeEffect(refused("Choose another computer in Devices."));
+  const reasons = {
+    asleep: ["device-asleep", "Wake this computer and try again."],
+    away: ["device-offline", "Open Opensteer on this computer and try again."],
+    update: ["device-needs-update", "Update Opensteer on this computer and try again."],
+  } as const;
+  const [reason, message] = reasons[state];
+  throw raisedBeforeEffect(new OpensteerError({ code: "conflict", reason, message }));
 }
 
 function refused(message: string, retryable = false): OpensteerError {
@@ -560,6 +579,8 @@ export class MainComputerChange {
           return;
         }
         await this.#transition(change, { step: "waiting", fraction: 1 });
+        // From here on the lease's answers say when the other computer took over.
+        void this.#ports.renewLease().catch(() => undefined);
         return;
       }
       case "cancelling":

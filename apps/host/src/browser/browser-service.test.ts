@@ -1,3 +1,4 @@
+import { checkAttachment } from "./attachment-contract.test-support.js";
 import { MediaHub } from "../media/media-hub.js";
 import { mediaRouter } from "../media/media-service.js";
 import { TabStills } from "./tab-stills.js";
@@ -3607,6 +3608,7 @@ describe("BrowserService", () => {
   async function actorAdmissionFixture(
     options: {
       readonly holdAnswers?: boolean;
+      readonly holdCreates?: boolean;
       readonly onError?: (error: unknown) => void;
       readonly activityClock?: Clock;
     } = {},
@@ -3661,6 +3663,15 @@ describe("BrowserService", () => {
         typeof command.parameters?.targetId === "string"
           ? command.parameters.targetId
           : null;
+      if (options.holdCreates) {
+        if (command.method === "Target.getTargets")
+          runtime.sendServer({
+            type: "cdp.result",
+            requestId: parsed.data.requestId,
+            result: { targetInfos: [{ type: "page", targetId: "page-1" }] },
+          });
+        return;
+      }
       if (!options.holdAnswers)
         runtime.sendServer({
           type: "cdp.result",
@@ -4132,6 +4143,32 @@ describe("BrowserService", () => {
       });
     }
   });
+
+  it.each(["disconnect", "close then disconnect", "close then answer"])(
+    "keeps the attachment contract on a Runner at %s",
+    async (end) => {
+      const f = await actorAdmissionFixture({ holdCreates: true });
+      vi.useRealTimers();
+      try {
+        await checkAttachment(
+          f.cdp,
+          "page-1",
+          () => f.forwarded.length - 1,
+          () => {
+            if (end !== "disconnect") f.cdp.close();
+            if (end === "close then answer") {
+              f.answer(f.forwarded[1]!.requestId, { targetId: "new-page" });
+              return "answered";
+            }
+            f.runtime.disconnect();
+            return "unknown";
+          },
+        );
+      } finally {
+        await f.service.close();
+      }
+    },
+  );
 
   it("answers a command already handed to the browser after its Run ends", async () => {
     // Admission fences end at the hand-off; what the browser already has, it answers.
@@ -6780,6 +6817,7 @@ async function startFakeRuntime(
     readonly scriptAttachments?: boolean;
   } = {},
 ): Promise<{
+  disconnect(): void;
   connectionCount(): number;
   lastClaims(): ReturnType<typeof BrowserAttachTicketClaimsSchema.parse> | undefined;
   nextCommand(): Promise<Record<string, unknown>>;
@@ -7024,6 +7062,9 @@ async function startFakeRuntime(
       }),
   );
   return {
+    disconnect: () => {
+      for (const socket of sockets) socket.terminate();
+    },
     connectionCount: () => connections,
     lastClaims: () => latestClaims,
     receivedCommands: () => receivedCommands,

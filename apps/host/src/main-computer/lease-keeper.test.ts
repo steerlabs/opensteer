@@ -151,6 +151,15 @@ describe("MainComputerLeaseKeeper", () => {
     await vi.advanceTimersByTimeAsync(clockCheckMs);
     expect(cloud.account.leases).toHaveLength(asked + 2);
     expect(cloud.account.leases.at(-1)).toMatchObject({ workReady: true });
+    // Moving away again takes Agent home along from the Linux computer, which may be asleep.
+    await state.seal({ transferId: "trf_1", at: new Date() });
+    await cloud.keeper.renewNow();
+    expect(cloud.account.leases.at(-1)).toMatchObject({ workReady: true });
+    // A move that has only just arrived is not this Home's to work on before the Account says so.
+    state.row!.sealedAt = null;
+    state.row!.pendingCompletionTransferId = "trf_2";
+    await cloud.keeper.renewNow();
+    expect(cloud.account.leases.at(-1)).not.toHaveProperty("workReady");
     cloud.keeper.close();
   });
 
@@ -191,6 +200,26 @@ describe("MainComputerLeaseKeeper", () => {
     // Renewed under the generation the Account issued for this start.
     expect(account.leases.map((request) => request.leaseGeneration)).toEqual([undefined, 1]);
     expect(account.leases[1]?.leaseStart).toBeUndefined();
+    lease.close();
+  });
+
+  it("learns within seconds that the other computer took over, and asks ever less while it doesn't", async () => {
+    const { state, account, clock, events, keeper: lease } = keeper();
+    await lease.start();
+    await state.writeChange({ step: "waiting", startedAt: new Date(clock.wall()).toISOString() });
+    await lease.renewNow();
+    await pass(clock, 60_000);
+    expect(account.leases.length).toBeGreaterThan(8);
+    // The other computer sleeps: a day of waiting asks no more often than any other day.
+    await pass(clock, 60 * 60_000);
+    const asked = account.leases.length;
+    await pass(clock, 10 * hostLeaseRenewIntervalMilliseconds);
+    expect(account.leases.length - asked).toBe(10);
+    await state.writeChange({ step: "waiting", startedAt: new Date(clock.wall()).toISOString() });
+    await lease.renewNow();
+    account.supersededAt = 2;
+    await pass(clock, 6_000);
+    expect(events.at(-1)).toBe("superseded:2:2");
     lease.close();
   });
 

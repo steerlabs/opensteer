@@ -63,6 +63,7 @@ import {
   taskQuestionNoticeSource,
   taskQuestionNoticeIsPending,
 } from "./task-question-notices.js";
+import { automationNoticeIsNews } from "./automation-failure-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { z } from "zod";
 import { isPlaceContentPart, taskOrderKeyAt } from "@opensteer/core";
@@ -4638,8 +4639,10 @@ export async function ensureQueuedRun(
     if (!candidate || candidate.leaseBlocked) return { command: null, run: null };
     if (
       candidate.authoritySource?.kind === "platform" &&
-      candidate.authoritySource.cause === taskQuestionCause &&
-      !(await taskQuestionNoticeIsPending(transaction, candidate.messageId))
+      ((candidate.authoritySource.cause === taskQuestionCause &&
+        !(await taskQuestionNoticeIsPending(transaction, candidate.messageId))) ||
+        (typeof candidate.authoritySource.noticeId === "string" &&
+          !(await automationNoticeIsNews(transaction, candidate.authoritySource.noticeId))))
     ) {
       const cancelled = await transaction
         .updateTable("threadInputs")

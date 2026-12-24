@@ -87,7 +87,9 @@ export function chromeCookiesAgentResult(result: ChromeCookiesResult, request: R
             ? "Chrome wasn't connected, so the person chose another way to sign in. They did not decline. saved_login_request can also sign in."
             : result.status === "unavailable" && result.reason === "chrome-signed-out"
               ? "No cookies were copied. No paired Chrome profile is signed in to this site."
-              : "No cookies were copied.";
+              : result.status === "unavailable" && result.reason === "runtime-outdated"
+                ? "No cookies were copied. This browser can't take a sign-in yet."
+                : "No cookies were copied.";
   return {
     ...(request
       ? requestResult(request, next, "replayed" in result && result.replayed === true)

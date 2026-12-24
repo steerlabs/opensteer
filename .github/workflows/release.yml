@@ -165,10 +165,12 @@ jobs:
             apps/desktop/native/passkeys-win/go.sum
             apps/desktop/iphone-bridge/third_party/go-ios/go.sum
             apps/desktop/personal-runtime-launcher/go.mod
-      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1
-        with:
-          distribution: temurin
-          java-version: "17"
+      # The machine's own Java 17. setup-java looked one up at adoptium.net and failed with it.
+      - name: Use the machine's Java
+        run: |
+          "$JAVA_HOME_17_arm64/bin/java" -version
+          echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_arm64/bin" >> "$GITHUB_PATH"
       - uses: android-actions/setup-android@035682743ab223ec9c6169af09811dff8247e520
       - run: |
           test "$(uname -m)" = arm64

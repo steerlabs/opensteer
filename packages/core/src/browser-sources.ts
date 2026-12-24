@@ -1,21 +1,5 @@
 import { z } from "zod";
 
-/** A scope names one website, never a path, wildcard, or URL containing credentials. */
-export const BrowserSourceSiteSchema = z
-  .url()
-  .max(2_048)
-  .refine((value) => {
-    const url = new URL(value);
-    return (
-      (url.protocol === "https:" || url.protocol === "http:") &&
-      !url.username &&
-      !url.password &&
-      !url.hostname.includes("*") &&
-      url.origin !== "null"
-    );
-  }, "Choose an HTTP or HTTPS website without credentials.")
-  .transform((value) => new URL(value).origin);
-
 /**
  * A schemeful site such as `https://github.com`: the scope of one browser
  * sign-in. Registrable-domain normalization needs the public suffix list, so

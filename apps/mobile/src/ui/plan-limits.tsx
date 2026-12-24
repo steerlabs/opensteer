@@ -4,7 +4,7 @@ import { StyleSheet, View } from "react-native";
 import { color, radius, space } from "../theme.js";
 import { AppText } from "./primitives.js";
 
-export const fillColor: Readonly<Record<FillTone, string>> = {
+const fillColor: Readonly<Record<FillTone, string>> = {
   low: color.amber,
   ok: color.emberDim,
   out: color.red,

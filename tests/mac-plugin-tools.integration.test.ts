@@ -385,58 +385,71 @@ integration("a Mac's plugins as tools", () => {
     expect(mac.openedApps).toEqual([plugin.bundleId, plugin.bundleId]);
   });
 
-  it.each(["plugin_call", "plugin_execute"] as const)(
-    "carries a connected agent's %s over an update of the app, and refuses it in words where the tool changed",
-    async (how) => {
-      const { host, mac, reminders } = await start();
-      const agent = await connectAgent(host, { scope: "everything" });
-      closers.unshift(() => agent.close());
-      const { items } = (await agent.call("discover", {})).structuredContent as {
-        items: { id: string; name: string }[];
-      };
-      const namespace = items.find(({ name }) => name === "Reminders")!.id;
-      mac.script.call = ({ name }) => ({ did: name });
-      let build = 1;
-      /** The Mac takes another version over once the agent's work was admitted, before it is done. */
-      const during = async (tools: LocalMcpTool[], name: string) => {
-        const run = AgentWorkService.prototype.run;
-        const updated = vi
-          .spyOn(AgentWorkService.prototype, "run")
-          .mockImplementationOnce(async function (this: AgentWorkService, operation) {
-            build += 1;
-            await mac.install({
-              name: "Reminders",
-              tools,
-              pluginId: reminders.pluginId,
-              build,
-            });
-            await mac.takeOver(reminders.pluginId);
-            return (await run.call(this, operation)) as never;
+  /** A connected agent whose work the Mac updates the app under, between its admission and its call. */
+  async function agentDuringUpdates(how: "plugin_call" | "plugin_execute") {
+    const { host, mac, reminders } = await start();
+    const agent = await connectAgent(host, { scope: "everything" });
+    closers.unshift(() => agent.close());
+    const { items } = (await agent.call("discover", {})).structuredContent as {
+      items: { id: string; name: string }[];
+    };
+    const namespace = items.find(({ name }) => name === "Reminders")!.id;
+    mac.script.call = ({ name }) => ({ did: name });
+    let build = 1;
+    /** The Mac takes another version over once the agent's work was admitted, before it is done. */
+    const during = async (tools: LocalMcpTool[], name: string) => {
+      const run = AgentWorkService.prototype.run;
+      const updated = vi
+        .spyOn(AgentWorkService.prototype, "run")
+        .mockImplementationOnce(async function (this: AgentWorkService, operation) {
+          build += 1;
+          await mac.install({
+            name: "Reminders",
+            tools,
+            pluginId: reminders.pluginId,
+            build,
           });
-        const path = `${namespace}.${name}`;
-        const before = mac.calls.length;
-        try {
-          const reply = await agent.call(
-            how,
-            how === "plugin_call"
-              ? { calls: { path, input: {} } }
-              : { namespace, code: `return await ${path}({});` },
-          );
-          expect(updated).toHaveBeenCalled();
-          const sent = mac.calls.slice(before).map((call) => call.name);
-          return { sent, told: JSON.stringify(reply) };
-        } finally {
-          updated.mockRestore();
-        }
-      };
-      // A read and a change of tools that are as they were, beside one that is new.
-      const more = [...reminderTools, tool("find_reminders", true)];
+          await mac.takeOver(reminders.pluginId);
+          return (await run.call(this, operation)) as never;
+        });
+      const path = `${namespace}.${name}`;
+      const before = mac.calls.length;
+      try {
+        const reply = await agent.call(
+          how,
+          how === "plugin_call"
+            ? { calls: { path, input: {} } }
+            : { namespace, code: `return await ${path}({});` },
+        );
+        expect(updated).toHaveBeenCalled();
+        const sent = mac.calls.slice(before).map((call) => call.name);
+        return { sent, told: JSON.stringify(reply) };
+      } finally {
+        updated.mockRestore();
+      }
+    };
+    // A read and a change of tools that are as they were, beside one that is new.
+    const more = [...reminderTools, tool("find_reminders", true)];
+    return { agent, mac, namespace, during, more };
+  }
+
+  it.each(["plugin_call", "plugin_execute"] as const)(
+    "carries a connected agent's %s over an update of the app that left its tool as it was",
+    async (how) => {
+      const { during, more } = await agentDuringUpdates(how);
       for (const name of ["list_reminders", "create_reminder"]) {
         const { sent, told } = await during(more, name);
         expect(sent, told).toEqual([name]);
         expect(told).toContain(name);
         expect(told).not.toContain("is unavailable");
       }
+    },
+  );
+
+  it.each(["plugin_call", "plugin_execute"] as const)(
+    "refuses a connected agent's %s in words where an update of the app changed its tool",
+    async (how) => {
+      const { agent, mac, namespace, during, more } = await agentDuringUpdates(how);
       const changed = more.map((entry) => ({ ...entry, description: `${entry.description} New.` }));
       const { sent, told } = await during(changed, "create_reminder");
       expect(sent).toEqual([]);

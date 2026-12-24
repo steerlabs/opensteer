@@ -11,6 +11,7 @@ import {
 } from "@opensteer/core";
 import type { BackgroundWorkItem } from "@opensteer/protocol";
 import { sql, type Kysely, type RawBuilder, type Transaction } from "kysely";
+import { administrationCommand, type CommandIdentity } from "./administration-command.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -99,16 +100,22 @@ export async function stopBackgroundWorkInTransaction(
   });
 }
 
-/** The person ends what one of their tasks left running. */
+/** End what a task left running. Recheck the agent and record the result with the stop. */
 export function stopBackgroundWork(
   database: Kysely<DatabaseSchema>,
-  input: { readonly requestedBy: UserId; readonly threadId: ThreadId },
+  input: {
+    readonly requestedBy: UserId;
+    readonly threadId: ThreadId;
+    readonly identity?: CommandIdentity | undefined;
+  },
 ): Promise<void> {
-  return commitPersonalMutation(database, async (transaction) => {
-    await requirePersonalOwner(transaction, input.requestedBy);
-    await lockThreadRow(transaction, input.threadId);
-    await stopBackgroundWorkInTransaction(transaction, [input.threadId]);
-  });
+  return commitPersonalMutation(database, (transaction) =>
+    administrationCommand(transaction, input.identity, async () => {
+      await requirePersonalOwner(transaction, input.requestedBy);
+      await lockThreadRow(transaction, input.threadId);
+      await stopBackgroundWorkInTransaction(transaction, [input.threadId]);
+    }),
+  );
 }
 
 interface TaskReport {

@@ -1,3 +1,4 @@
+import { checkAttachment } from "./attachment-contract.test-support.js";
 import { once } from "node:events";
 import { createId } from "@opensteer/core";
 import { AgentConnectionStore, TriggerStore } from "@opensteer/database";
@@ -12,7 +13,7 @@ import { HostedCatalog, hostedProfileName } from "./hosted-catalog.js";
 import { HostedAccount, HostedHome } from "./hosted-home.js";
 
 /** A Home with two cloud browsers, "Personal" (the main one) and "Work", each with a page open. */
-async function twoBrowsers(storeFixture: StoreFixture, key: string) {
+async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?: () => void) {
   const run = await storeFixture.startRunFixture(key);
   const { store, database } = storeFixture;
   const { userId: ownerId, runnerId, environmentId, threadId } = run;
@@ -66,6 +67,7 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string) {
       const { id, method, params } = JSON.parse(data.toString());
       const answer = (result: unknown) => socket.send(JSON.stringify({ id, result }));
       if (method === "Target.createTarget") {
+        if (holdCreate) return holdCreate();
         pages.push(target("made"));
         return answer({ targetId: "T-made" });
       }
@@ -109,6 +111,9 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string) {
       authority,
       owner: { kind: "task" as const, threadId },
     },
+    disconnect: () => {
+      for (const socket of door.clients) socket.terminate();
+    },
     close: async () => {
       for (const socket of door.clients) socket.terminate();
       door.close();
@@ -121,6 +126,29 @@ const titles = (answer: unknown) =>
   (answer as { targetInfos: { targetId: string }[] }).targetInfos.map((t) => t.targetId);
 
 describeStore("Several cloud browsers of one Home", (it) => {
+  for (const end of ["disconnect", "close"])
+    it("keeps the attachment contract in the cloud at " + end, async ({ storeFixture }) => {
+      const writes = vi.fn();
+      const f = await twoBrowsers(storeFixture, "cloud-attachment", writes);
+      try {
+        const { sessionId } = f.work;
+        await f.browser.openAgentSession({ ...f.authority, sessionId });
+        const relay = await f.browser.attachCdpForAgent({ ...f.authority, sessionId }, () => {});
+        await checkAttachment(
+          relay,
+          "T-desk",
+          () => writes.mock.calls.length,
+          () => {
+            if (end === "close") relay.close();
+            else f.disconnect();
+            return "unknown";
+          },
+        );
+      } finally {
+        await f.close();
+      }
+    });
+
   it("gives work the browser of its profile, and never another", async ({ storeFixture }) => {
     const f = await twoBrowsers(storeFixture, "two-cloud-browsers");
     const { browser, authority } = f;

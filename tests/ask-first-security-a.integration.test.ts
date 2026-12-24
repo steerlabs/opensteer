@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentGrantSchema, hiddenTargetMessage } from "../packages/core/src/index.js";
 import { AgentConnectionStore, admitExecution } from "../packages/database/src/index.js";
@@ -164,7 +165,7 @@ let database: Awaited<ReturnType<typeof createMachineAccessDatabase>>;
     });
 
     it("runs nothing with an account that is refused while the tools are being listed with it", async () => {
-      const { home, pluginId, registry, rule, service, work } = env;
+      const { home, host, pluginId, registry, rule, service, work } = env;
       const owner = { caller: "personal", mode: "automatic" as const };
       const active = async () =>
         (await service.list({}, owner)).find(({ id }) => id === pluginId)!.activeVersion!;
@@ -181,9 +182,22 @@ let database: Awaited<ReturnType<typeof createMachineAccessDatabase>>;
       );
       if (installed.status !== "installed") throw new Error("install failed");
       const version = installed.version.id;
+      // Installing queues every linked account's webhook source for background reconciliation.
+      // Let that pass settle while `work` is refused so it cannot legitimately run during the
+      // brief allow window below.
+      await waitForValue(async () => {
+        const { rows } = await sql<{ pending: string }>`
+          SELECT count(*)::text AS pending
+          FROM plugin_engine.plugin_engine_webhook_sources
+          WHERE app = ${pluginId} AND (status = 'pending' OR lease IS NOT NULL)
+        `.execute(host.store.database);
+        return rows[0]?.pending === "0" ? true : undefined;
+      }, 15_000);
+      expect(registry.requests.filter((request) => request.includes(`/race/${work}`))).toEqual([]);
       // The Home has read that the account is allowed, and the person refuses it before the run.
       const authorize = PluginAuthority.prototype.authorize;
       let refused = false;
+      let rechecked = false;
       vi.spyOn(PluginAuthority.prototype, "authorize").mockImplementation(async function (
         this: PluginAuthority,
         input,
@@ -192,14 +206,13 @@ let database: Awaited<ReturnType<typeof createMachineAccessDatabase>>;
       ) {
         const answer = await authorize.call(this, input, signal, handoff);
         const allowed = answer.accountAccess?.[pluginId]?.some((row) => row.accountId === work);
-        if (
-          input.operation === "prepareTools" &&
-          input.version === version &&
-          allowed &&
-          !refused
-        ) {
-          refused = true;
-          await rule(pluginId, work, "refuse");
+        if (input.operation === "prepareTools" && input.version === version) {
+          if (allowed && !refused) {
+            refused = true;
+            await rule(pluginId, work, "refuse");
+          } else if (refused && !allowed) {
+            rechecked = true;
+          }
         }
         return answer;
       });
@@ -207,6 +220,7 @@ let database: Awaited<ReturnType<typeof createMachineAccessDatabase>>;
         await rule(pluginId, work, "allow");
         await service.prepareTools({ plugin: pluginId, accounts: [[work]] }, owner);
         expect(refused).toBe(true);
+        expect(rechecked).toBe(true);
         expect(registry.requests.filter((request) => request.includes(`/race/${work}`))).toEqual(
           [],
         );

@@ -1550,7 +1550,7 @@ export async function commitRunnerEvent(
         verifiedContainment: input.verifiedContainment,
       },
     );
-  const accept = () => commitPersonalMutation(database, runAccept);
+  const accept = () => commitPersonalMutation(database, runAccept, undefined, "run-report");
   try {
     let result = await accept();
     if ("finishing" in result) {

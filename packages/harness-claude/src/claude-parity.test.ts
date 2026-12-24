@@ -38,11 +38,7 @@ import {
   type ClaudeHarnessDependencies,
   type ClaudeQueryHandle,
 } from "./claude-driver.js";
-import {
-  claudeHistoryEndsOnFailedRequest,
-  claudeResumeSessionAt,
-  claudeTranscriptHasUnseenMessages,
-} from "./claude-resume.js";
+import { claudeResumeSessionAt, claudeTranscriptHasUnseenMessages } from "./claude-resume.js";
 import { TESTED_CLAUDE_CODE_VERSION } from "./config.js";
 
 const tempDirs: string[] = [];
@@ -695,7 +691,7 @@ describe("Claude harness T3 parity overhaul", () => {
     });
   });
 
-  describe("4. Resume rewind, interrupted turn flag, binary realpath & transcript invalidation", () => {
+  describe("4. Resume rewind, cut turns, binary realpath & transcript invalidation", () => {
     it.each([
       ["run-recovery", true],
       [usageLimitContinuationCause, true],
@@ -703,7 +699,7 @@ describe("Claude harness T3 parity overhaul", () => {
       // A person's own message after Stop is a new message, whatever the history ends on.
       [null, false],
     ])(
-      "goes on with an interrupted turn only for a continuation (%s)",
+      "goes back before an interruption only for a continuation (%s)",
       async (cause, continues) => {
         const reference = randomUUID();
         const seenOptions: Options[] = [];
@@ -762,7 +758,6 @@ describe("Claude harness T3 parity overhaul", () => {
         ];
 
         expect(claudeResumeSessionAt(history)).toBe("a1");
-        expect(claudeHistoryEndsOnFailedRequest(history)).toBe(false);
 
         const sdk: ClaudeAgentSdk = {
           getSessionMessages: async () => history,
@@ -788,63 +783,53 @@ describe("Claude harness T3 parity overhaul", () => {
 
         expect(seenOptions[0]?.resume).toBe(reference);
         expect(seenOptions[0]?.resumeSessionAt).toBe(continues ? "a1" : undefined);
-        expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN).toBe(
-          continues ? "1" : undefined,
-        );
-        expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_REASON).toBe(
-          continues ? "user_resume" : undefined,
-        );
       },
     );
 
-    it("does not set CLAUDE_CODE_RESUME_INTERRUPTED_TURN when history ends on a <synthetic> failed request", async () => {
-      const reference = randomUUID();
-      const seenOptions: Options[] = [];
-      const history: SessionMessage[] = [
-        {
-          type: "user",
-          uuid: "u1",
-          session_id: reference,
-          parent_tool_use_id: null,
-          parent_agent_id: null,
-          message: { role: "user", content: "Hello" },
-        },
-        {
-          type: "assistant",
-          uuid: "a-failed",
-          session_id: reference,
-          parent_tool_use_id: null,
-          parent_agent_id: null,
-          message: {
-            role: "assistant",
-            model: "<synthetic>",
-            content: [{ type: "text", text: "API Error: 500" }],
-          },
-        },
-      ];
-      expect(claudeHistoryEndsOnFailedRequest(history)).toBe(true);
+    it.each(["run-recovery", usageLimitContinuationCause])(
+      "takes the first step after a cut turn on Opensteer's own note (%s)",
+      async (cause) => {
+        const reference = randomUUID();
+        const firstSteps: string[] = [];
+        const sdk: ClaudeAgentSdk = {
+          getSessionMessages: async () => [
+            {
+              type: "user",
+              uuid: "u1",
+              session_id: reference,
+              parent_tool_use_id: null,
+              parent_agent_id: null,
+              message: { role: "user", content: "Answer the mail" },
+            },
+          ],
+          // As Claude Code 2.1.295 does: told to go on with a cut turn, it starts before it reads
+          // what it is sent, and a command that was running when it was killed is not in its history.
+          query: ({ options, prompt }) =>
+            generatedHandle(async function* () {
+              yield initFrame(reference);
+              if (options.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN) {
+                firstSteps.push("Continue from where you left off.");
+              } else {
+                const input = (prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+                firstSteps.push(JSON.stringify((await input.next()).value?.message.content));
+              }
+              yield successFrame(reference, "Looked first.");
+            }),
+        };
+        const { adapter, session } = await openHarness(sdk, { resumeReference: reference });
+        const observer = observe(session.events);
+        await runTurn(session, "Started, completion unknown: mail.send", {
+          author: { cause, kind: "platform" },
+          kind: "continuation",
+        });
+        await session.stop();
+        await observer.done;
+        await adapter.close();
 
-      const sdk: ClaudeAgentSdk = {
-        getSessionMessages: async () => history,
-        query: ({ options }) => {
-          seenOptions.push(options);
-          return scriptedHandle([initFrame(reference), successFrame(reference, "Ok.")]);
-        },
-      };
-
-      const { adapter, session } = await openHarness(sdk, { resumeReference: reference });
-      const observer = observe(session.events);
-      await runTurn(session, "Go on", {
-        author: { cause: "run-recovery", kind: "platform" },
-        kind: "continuation",
-      });
-      await session.stop();
-      await observer.done;
-      await adapter.close();
-
-      expect(seenOptions[0]?.resumeSessionAt).toBeUndefined();
-      expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN).toBeUndefined();
-    });
+        expect(firstSteps).toHaveLength(1);
+        expect(firstSteps[0]).toContain("Started, completion unknown: mail.send");
+      },
+    );
 
     it("invalidates a warm session when the executable symlink realpath changes on disk", async () => {
       const binDir = await makeTempDir("claude-bin-");
