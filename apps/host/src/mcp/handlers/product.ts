@@ -488,9 +488,7 @@ export class ProductToolHandlers {
       ...(above?.threadIds.length
         ? { aboveThreadIds: above.threadIds.slice(0, taskLineageMaxDepth) }
         : {}),
-      ...(above?.runIds.length
-        ? { aboveRunIds: above.runIds.slice(0, taskLineageMaxDepth) }
-        : {}),
+      ...(above?.runIds.length ? { aboveRunIds: above.runIds.slice(0, taskLineageMaxDepth) } : {}),
       target,
     });
     return {

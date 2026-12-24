@@ -1,6 +1,7 @@
 import { sql, type Kysely } from "kysely";
 
-export const causalChainsWithoutBudgetsMigrationName = "0260_causal_chains_without_budgets_contract";
+export const causalChainsWithoutBudgetsMigrationName =
+  "0260_causal_chains_without_budgets_contract";
 
 /**
  * There is no limit on how many Runs or delegations one piece of work may start, so a causal chain

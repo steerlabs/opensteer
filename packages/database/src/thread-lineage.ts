@@ -1,9 +1,4 @@
-import {
-  OpensteerError,
-  taskLineageMaxDepth,
-  type RunId,
-  type ThreadId,
-} from "@opensteer/core";
+import { OpensteerError, taskLineageMaxDepth, type RunId, type ThreadId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { runLiveAssignment } from "./work-predicates.js";
 import type { DatabaseSchema } from "./schema.js";
