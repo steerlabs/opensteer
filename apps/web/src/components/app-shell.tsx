@@ -1,7 +1,7 @@
 import { DesktopWebLinkDeliverySchema } from "@opensteer/protocol/desktop";
 import { VoiceAsk } from "./voice-ask.js";
 import { VoiceIsland } from "./voice.js";
-import { WorkspaceVoice } from "./workspace/voice-navigation.js";
+import { WorkspaceScreen } from "./workspace/workspace-screen.js";
 import {
   startAccountSignIn,
   type AccountSignInFlow,
@@ -1314,7 +1314,7 @@ function WorkspaceInteractions({
 }) {
   return (
     <PointProvider>
-      <WorkspaceVoice hostClient={hostClient}>{children}</WorkspaceVoice>
+      <WorkspaceScreen hostClient={hostClient}>{children}</WorkspaceScreen>
     </PointProvider>
   );
 }

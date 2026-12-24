@@ -43,6 +43,7 @@ const directToolHandlers: Readonly<Record<string, string>> = {
   plugin_resume: "apps/host/src/mcp/handlers/plugins.ts",
   ask_person: "apps/host/src/mcp/handlers/agent-person.ts",
   saved_login_request: "apps/host/src/mcp/handlers/agent-person.ts",
+  show_to_person: "apps/host/src/mcp/handlers/screens.ts",
   card_request: "apps/host/src/mcp/handlers/agent-person.ts",
 };
 

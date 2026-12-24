@@ -1,5 +1,10 @@
 import type { AuthSessionId, ThreadId, UserId } from "@opensteer/core";
-import type { HostToClientMessage, WorkspaceRequest, WorkspaceResult } from "@opensteer/protocol";
+import type {
+  HostToClientMessage,
+  Screen,
+  WorkspaceRequest,
+  WorkspaceResult,
+} from "@opensteer/protocol";
 import type { PersonalScope } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type {
@@ -27,11 +32,23 @@ interface Connection {
   readonly accountGrantId?: string;
   readonly sink: RealtimeSink;
   readonly sync: PersonalSyncSocket;
-  legacyVoiceRun?: string;
-  workspace?: {
-    sessionId: string;
-    pending: Map<string, (result: WorkspaceResult) => void>;
+  /** What this socket's app answers for (`client.workspace`); none until it says, and once it can't. */
+  answers?: {
+    /** The live call it holds, if any. */
+    readonly callId: string | null;
+    /** Its window. Null for an app from before screens, which answers only for its call. */
+    readonly screen: Screen | null;
+    /** When the window last came to the front, counted across the Home's sockets. */
+    readonly front: number;
   };
+  readonly asked: Map<string, (result: WorkspaceResult) => void>;
+}
+
+/** One open app window an agent can read and show things on, by the socket it answers on. */
+export interface OpenScreen extends Partial<Omit<Screen, "focused">> {
+  readonly screenId: string;
+  /** The person is in a call with Opensteer there. */
+  readonly call: boolean;
 }
 
 export class RealtimeHub {
@@ -52,6 +69,7 @@ export class RealtimeHub {
     ReturnType<PersonalSyncSocket["suspendAuthority"]>[]
   >();
   #head = "0";
+  #fronts = 0;
 
   observe(listener: (notice: HostToClientMessage) => void, userId?: UserId): () => void {
     const observer = { listener, ...(userId ? { userId } : {}) };
@@ -75,14 +93,14 @@ export class RealtimeHub {
     return () => this.#sessionClosedObservers.delete(listener);
   }
 
-  registerConnection(connection: Connection): () => void {
+  registerConnection(input: Omit<Connection, "answers" | "asked">): () => void {
+    const connection: Connection = { ...input, asked: new Map() };
     this.#connections.add(connection);
     for (const [scope, pending] of this.#suspended)
       pending.push(connection.sync.suspendAuthority(scope));
     connection.sync.wake(this.#head);
     return () => {
-      this.#releaseWorkspace(connection);
-      this.#connections.delete(connection);
+      this.#release(connection);
     };
   }
 
@@ -180,17 +198,21 @@ export class RealtimeHub {
   }
 
   #closeConnection(connection: Connection, reason: string) {
-    this.#releaseWorkspace(connection);
-    this.#connections.delete(connection);
+    this.#release(connection);
     connection.sink.close(4003, reason);
     connection.sync.close(reason);
   }
 
   closeAll(reason = "Personal Host closed"): void {
     for (const connection of this.#connections) {
-      this.#releaseWorkspace(connection);
+      this.#release(connection);
       connection.sync.close(reason);
     }
+  }
+
+  #release(connection: Connection) {
+    this.#connections.delete(connection);
+    for (const finish of connection.asked.values()) finish({ status: "sent-unconfirmed" });
   }
 
   connectedUserIds(): readonly UserId[] {
@@ -218,102 +240,101 @@ export class RealtimeHub {
     }
   }
 
-  /** Old apps understand only host.show. Keep delivery within the call's sign-in. */
-  legacyVoice(userId: UserId, sessionId: AuthSessionId, runId: string) {
-    for (const connection of this.#connections)
-      if (connection.userId === userId && connection.sessionId === sessionId)
-        connection.legacyVoiceRun = runId;
-  }
-
-  #releaseWorkspace(connection: Connection) {
-    const workspace = connection.workspace;
-    delete connection.workspace;
-    if (workspace)
-      for (const finish of workspace.pending.values()) finish({ status: "sent-unconfirmed" });
-  }
-
-  /** A reconnect takes over only its own session. No request is replayed. */
-  bindWorkspace(sink: RealtimeSink, sessionId: string | null) {
+  /** What this socket answers for from now on, whole. A reconnect takes its own call over. */
+  setAnswers(sink: RealtimeSink, callId: string | null, screen: Screen | null) {
     const connection = [...this.#connections].find((item) => item.sink === sink);
     if (!connection || connection.sync.notificationsOnly) return;
-    this.#releaseWorkspace(connection);
-    if (!sessionId) return;
-    for (const other of this.#connections)
-      if (other.userId === connection.userId && other.workspace?.sessionId === sessionId)
-        this.#releaseWorkspace(other);
-    connection.workspace = { sessionId, pending: new Map() };
+    if (callId)
+      for (const other of this.#connections)
+        if (
+          other !== connection &&
+          other.userId === connection.userId &&
+          other.answers?.callId === callId
+        )
+          other.answers = { ...other.answers, callId: null };
+    const before = connection.answers;
+    connection.answers = {
+      callId,
+      screen,
+      front: screen?.focused && !before?.screen?.focused ? ++this.#fronts : (before?.front ?? 0),
+    };
   }
 
-  workspaceResult(sink: RealtimeSink, id: string, result: WorkspaceResult) {
+  answered(sink: RealtimeSink, id: string, result: WorkspaceResult) {
     for (const connection of this.#connections)
-      if (connection.sink === sink) connection.workspace?.pending.get(id)?.(result);
+      if (connection.sink === sink) connection.asked.get(id)?.(result);
   }
 
-  /** Only the socket bound to this Run's private session can receive or answer. */
-  async workspace(
+  /**
+   * The person's open screens, the one they are most likely on first: in view before hidden, then
+   * the one they are in a call on, then the one they came to last. `callId` narrows to the app
+   * holding that call, which may be one from before screens.
+   */
+  screens(userId: UserId, callId?: string): OpenScreen[] {
+    return [...this.#connections]
+      .flatMap(({ answers, sink, sync, userId: owner }) =>
+        answers &&
+        owner === userId &&
+        sync.attached &&
+        (callId === undefined ? answers.screen : answers.callId === callId)
+          ? [{ ...answers, screenId: sink.id }]
+          : [],
+      )
+      .sort(
+        (a, b) =>
+          Number(b.screen?.foreground ?? false) - Number(a.screen?.foreground ?? false) ||
+          Number(b.callId !== null) - Number(a.callId !== null) ||
+          b.front - a.front,
+      )
+      .map(({ screen, screenId, callId }) => {
+        const { focused: _said, ...shown } = screen ?? {};
+        return { screenId, ...shown, call: callId !== null };
+      });
+  }
+
+  /** Tells the apps from before screens, which say nothing back. How many were told. */
+  async tellOldApps(
     userId: UserId,
-    sessionId: string,
+    message: Extract<HostToClientMessage, { type: "host.show" }>,
+  ): Promise<number> {
+    const encoded = encodeOnce(message);
+    const told = [...this.#connections]
+      .filter(
+        ({ answers, sync, userId: owner }) =>
+          owner === userId && sync.attached && !sync.notificationsOnly && !answers?.screen,
+      )
+      .map(({ sink }) => sink.send(message, encoded));
+    return (await Promise.allSettled(told)).filter(({ status }) => status === "fulfilled").length;
+  }
+
+  /** Reads one screen, or takes it to a target, and answers with what the app says is there now. */
+  async askScreen(
+    userId: UserId,
+    screenId: string,
     input: Omit<WorkspaceRequest, "id" | "type">,
     signal?: AbortSignal,
-  ): Promise<WorkspaceResult | undefined> {
+  ): Promise<WorkspaceResult> {
     const connection = [...this.#connections].find(
       (item) =>
-        item.userId === userId &&
-        item.workspace?.sessionId === sessionId &&
-        item.sync.attached &&
-        !item.sync.notificationsOnly,
+        item.sink.id === screenId && item.userId === userId && item.sync.attached && item.answers,
     );
-    if (!connection?.workspace) {
-      const { target, runId, threadId } = input;
-      if (!target || !("tabId" in target || "taskId" in target)) return undefined;
-      const clients = [...this.#connections].filter(
-        (entry) =>
-          entry.userId === userId &&
-          entry.legacyVoiceRun === runId &&
-          entry.sync.attached &&
-          !entry.sync.notificationsOnly,
-      );
-      if (!clients.length) return undefined;
-      const message = { type: "host.show" as const, runId, threadId, target };
-      const encoded = encodeOnce(message);
-      await Promise.allSettled(clients.map(({ sink }) => sink.send(message, encoded)));
-      return { status: "sent-unconfirmed" };
-    }
-    const { pending } = connection.workspace;
-    if (pending.size >= 8) return { status: "busy" };
-    if (signal?.aborted) return { status: "unavailable" };
+    if (!connection || signal?.aborted) return { status: "unavailable" };
+    const { asked, sink } = connection;
+    if (asked.size >= 8) return { status: "busy" };
     const id = globalThis.crypto.randomUUID();
     return new Promise((resolve) => {
       const unknown = () => finish({ status: "sent-unconfirmed" });
       const timer = setTimeout(unknown, 4_000);
       const finish = (result: WorkspaceResult) => {
-        if (!pending.delete(id)) return;
+        if (!asked.delete(id)) return;
         clearTimeout(timer);
         signal?.removeEventListener("abort", unknown);
         resolve(result);
       };
-      pending.set(id, finish);
+      asked.set(id, finish);
       signal?.addEventListener("abort", unknown, { once: true });
-      void connection.sink.send({ type: "host.workspace", id, ...input }).catch(unknown);
+      void sink.send({ type: "host.workspace", id, ...input }).catch(unknown);
     });
-  }
-
-  async showToPerson(
-    userId: UserId,
-    message: Extract<HostToClientMessage, { type: "host.show" }>,
-  ): Promise<number> {
-    const encoded = encodeOnce(message);
-    const deliveries = [...this.#connections]
-      .filter(
-        (entry) => entry.userId === userId && entry.sync.attached && !entry.sync.notificationsOnly,
-      )
-      .map(({ sink }) =>
-        sink.send(message, encoded).then(
-          () => true,
-          () => false,
-        ),
-      );
-    return (await Promise.all(deliveries)).filter(Boolean).length;
   }
 
   publishLive(

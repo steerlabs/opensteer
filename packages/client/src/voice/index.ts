@@ -37,4 +37,3 @@ export type {
 } from "./codex-provider.js";
 export type { VoiceTimers } from "./timers.js";
 export type { VoiceView } from "@opensteer/protocol/voice";
-export type { WorkspaceView, WorkspaceNavigation } from "./workspace.js";

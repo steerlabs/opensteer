@@ -1648,6 +1648,7 @@ const ThreadView = memo(function ThreadView({
               ]
                 .filter(Boolean)
                 .join(" ")}
+              data-task-id={thread.id}
               ref={threadRef}
             >
               {phoneStage ? (

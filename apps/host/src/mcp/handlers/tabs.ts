@@ -20,7 +20,7 @@ export type AgentTabCommand = Exclude<
   { readonly type: "tab.activate" | "tab.registerLocal" | "tab.syncLocal" }
 >;
 
-function actor(caller: AgentCaller): TabActor {
+export function tabActor(caller: AgentCaller): TabActor {
   if (caller.kind === "run") return { kind: "run", claims: caller.claims };
   if (caller.kind === "connection") return { kind: "connection", caller };
   return {
@@ -30,7 +30,7 @@ function actor(caller: AgentCaller): TabActor {
   };
 }
 /** A connected agent's direct work acting on tabs: its own, stopped with it. */
-function agentActor(context: DirectOperationContext): TabActor {
+export function agentActor(context: DirectOperationContext): TabActor {
   return {
     kind: "browser-binding",
     authority: { agentBindingId: context.bindingId, ownerId: context.ownerUserId },
@@ -106,12 +106,12 @@ export class TabToolHandlers {
     discoveryTab,
   }: ToolCall<"tab_list">) {
     const { taskId: _task, reason, operationKey: _key, operationId: _id, ...filters } = input;
-    const list = async (tabActor: TabActor) => {
+    const list = async (reader: TabActor) => {
       const visible = await this.#visible(caller);
-      const result = await this.#tabs.list(tabActor, filters, visible, discoveryTab);
+      const result = await this.#tabs.list(reader, filters, visible, discoveryTab);
       return { ...result, tabs: result.tabs.map((tab) => tabForCaller(visible, tab)) };
     };
-    if (caller.kind !== "connection") return list(actor(caller));
+    if (caller.kind !== "connection") return list(tabActor(caller));
     return direct(
       await requireDirectWork(this.#work).run({
         ownerUserId: caller.userId,
@@ -136,22 +136,22 @@ export class TabToolHandlers {
    * admitted (a connected agent's open work acts as itself), as `tab_list` reads it.
    */
   async command(caller: AgentCaller, subject: AuthoritySubject, command: AgentTabCommand) {
-    let tabActor = actor(caller);
+    let subjectActor = tabActor(caller);
     const work = subject.kind === "binding" ? parseAgentWorkBinding(subject.bindingId) : null;
     if (subject.kind === "binding" && work)
-      tabActor = {
+      subjectActor = {
         kind: "browser-binding",
         authority: { agentBindingId: subject.bindingId, ownerId: caller.userId },
         owner: { kind: "agent", connectionId: work.connectionId },
       };
-    const result = await this.#tabs.executeCommand(tabActor, command);
+    const result = await this.#tabs.executeCommand(subjectActor, command);
     return result.type === "tab.open"
       ? { ...result, tab: tabForCaller(await this.#visible(caller), result.tab) }
       : result;
   }
   async tab_close({ caller, input, operationKey }: ToolCall<"tab_close">) {
     const result = await this.#tabs.close(
-      actor(caller),
+      tabActor(caller),
       input.tabIds,
       operationId(caller, operationKey, "tab_close"),
     );
@@ -169,14 +169,14 @@ export class TabToolHandlers {
   }
   async tab_organize({ caller, input, operationKey }: ToolCall<"tab_organize">) {
     return this.#tabs.organize(
-      actor(caller),
+      tabActor(caller),
       input,
       operationId(caller, operationKey, "tab_organize"),
     );
   }
   async tab_group_update({ caller, input, operationKey }: ToolCall<"tab_group_update">) {
     return this.#tabs.updateGroup(
-      actor(caller),
+      tabActor(caller),
       input,
       operationId(caller, operationKey, "tab_group_update"),
     );

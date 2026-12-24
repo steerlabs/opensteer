@@ -1,12 +1,12 @@
 import { createContext, useContext, useId, useLayoutEffect } from "react";
-import type { WorkspaceView } from "@opensteer/client/voice";
+import type { ScreenView } from "@opensteer/client/screen";
 
 /**
  * A page can describe the object and ordered references it actually displays. Its optional
  * actions are local navigation only (e.g. reveal a panel). Changes to data always go through
  * agent tools, and approving, submitting and calling a plugin as the person stay with the person.
  */
-export interface PageView extends Pick<WorkspaceView, "focusedId" | "visibleIds"> {
+export interface PageView extends Pick<ScreenView, "focusedId" | "visibleIds"> {
   readonly screen: string;
   /** Change this when the meaning of an action changes while keeping its name. Local only. */
   readonly viewKey?: string;

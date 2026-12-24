@@ -55,7 +55,7 @@ const flying = () => document.querySelector(".voice-glide .acur");
 
 it("flies to a row the person can see, after the show has already happened", async () => {
   const navigate = vi.fn();
-  cursor.show(thread, true, navigate);
+  cursor.show(thread, navigate);
   expect(navigate).toHaveBeenCalledTimes(1);
   expect(flying()).toBeNull();
   await runFrames();
@@ -68,7 +68,7 @@ it("finds a search result even while the same task stays mounted beneath it", as
   lists.setAttribute("inert", "");
   lists.append(row.cloneNode(true));
   row.before(lists);
-  cursor.show(thread, true, vi.fn());
+  cursor.show(thread, vi.fn());
   await runFrames();
   expect(flying()).not.toBeNull();
 });
@@ -95,15 +95,7 @@ it.each<[string, () => void]>([
 ])("still opens the show, with no cursor, when %s", async (_, arrange) => {
   arrange();
   const navigate = vi.fn();
-  cursor.show(thread, true, navigate);
-  await runFrames();
-  expect(navigate).toHaveBeenCalledTimes(1);
-  expect(flying()).toBeNull();
-});
-
-it("leaves a show that isn't the call's alone", async () => {
-  const navigate = vi.fn();
-  cursor.show(thread, false, navigate);
+  cursor.show(thread, navigate);
   await runFrames();
   expect(navigate).toHaveBeenCalledTimes(1);
   expect(flying()).toBeNull();
@@ -114,7 +106,7 @@ it("never reaches for a browser tab across a desktop's native page", async () =>
   try {
     const navigate = vi.fn();
     const target = { kind: "place", destination: { kind: "tab", tabId: "page" } } as VoiceTarget;
-    cursor.show(target, true, navigate);
+    cursor.show(target, navigate);
     await runFrames();
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(flying()).toBeNull();
@@ -125,12 +117,12 @@ it("never reaches for a browser tab across a desktop's native page", async () =>
 
 it("keeps opening shows when one arrives mid-glide, and gives up on one it can't follow", async () => {
   const navigate = vi.fn();
-  cursor.show(thread, true, navigate);
+  cursor.show(thread, navigate);
   await runFrames();
   expect(flying()).not.toBeNull();
 
   row.remove();
-  cursor.show(thread, true, navigate);
+  cursor.show(thread, navigate);
   expect(navigate).toHaveBeenCalledTimes(2);
   await runFrames();
   expect(document.querySelector(".voice-island")?.hasAttribute("data-away")).toBe(false);
@@ -141,10 +133,10 @@ it("lets a newer glide finish when the one it replaced lands on its way out", as
   const place = vi.spyOn(CursorMotion.prototype, "place");
   const leave = vi.spyOn(CursorMotion.prototype, "leave");
   try {
-    cursor.show(thread, true, () => undefined);
+    cursor.show(thread, () => undefined);
     await runFrames();
     const landed = place.mock.calls.at(-1)?.[2]?.landed;
-    cursor.show(thread, true, () => undefined);
+    cursor.show(thread, () => undefined);
     // The old glide's own frame was queued first, so it lands before the new one starts.
     landed?.();
     await runFrames();
@@ -157,15 +149,15 @@ it("lets a newer glide finish when the one it replaced lands on its way out", as
 
 it("lets a new glide take off while the last one is fading", async () => {
   const leave = vi.spyOn(CursorMotion.prototype, "leave");
-  cursor.show(thread, true, () => undefined);
+  cursor.show(thread, () => undefined);
   await runFrames();
   // A show it can't follow fades the cursor; the next one takes off during that fade.
   row.remove();
-  cursor.show(thread, true, () => undefined);
+  cursor.show(thread, () => undefined);
   await runFrames();
   const faded = leave.mock.calls.at(-1)?.[1];
   document.body.prepend(row);
-  cursor.show(thread, true, () => undefined);
+  cursor.show(thread, () => undefined);
   await act(async () => {
     for (const frame of frames.splice(0)) frame(0);
     faded?.();
@@ -175,14 +167,14 @@ it("lets a new glide take off while the last one is fading", async () => {
 
 it("clears the cursor when a fade ends with no new glide", async () => {
   const leave = vi.spyOn(CursorMotion.prototype, "leave");
-  cursor.show(thread, true, () => undefined);
+  cursor.show(thread, () => undefined);
   await runFrames();
   row.remove();
-  cursor.show(thread, true, () => undefined);
+  cursor.show(thread, () => undefined);
   await runFrames();
   const faded = leave.mock.calls.at(-1)?.[1];
   // Another show it can't follow changes nothing: the first fade still ends the layer.
-  cursor.show(thread, true, () => undefined);
+  cursor.show(thread, () => undefined);
   await runFrames();
   await act(async () => faded?.());
   expect(flying()).toBeNull();

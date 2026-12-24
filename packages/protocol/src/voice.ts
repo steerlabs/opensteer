@@ -73,7 +73,7 @@ export const VoiceStartInputSchema = z.strictObject({
 });
 export const VoiceStartResultSchema = z.object({
   answer: VoiceSdpSchema,
-  /** The Voice Thread and this call's Run: `host.show` from this Run is meant for this device. */
+  /** The Voice Thread and this call's Run. */
   threadId: ThreadIdSchema,
   runId: RunIdSchema,
 });
