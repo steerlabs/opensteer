@@ -60,10 +60,10 @@ export async function acquireDeploymentAuthorityLease(
   const end = (error?: unknown) => {
     if (state !== "held") return;
     state = "lost";
-    hub?.close();
     resolveLost(
       error instanceof Error ? error : new Error("The Deployment authority session ended"),
     );
+    hub?.close();
   };
   const ended = () => end();
   session.on("error", end);
@@ -120,7 +120,13 @@ export async function acquireDeploymentAuthorityLease(
       channels.clear();
       listening.clear();
       onLost.clear();
-      for (const listener of lostListeners) listener();
+      for (const listener of lostListeners) {
+        try {
+          listener();
+        } catch {
+          // One subscriber's failure must not hide lease loss or skip other listeners.
+        }
+      }
     },
   };
   authorityHubs.set(database, hub);
@@ -181,8 +187,11 @@ export function subscribeDatabaseChannel(
   const handleHubLost = () => {
     attachedHub = undefined;
     if (closed) return;
-    callbacks.onDisconnected?.();
-    scheduleReconnect();
+    try {
+      callbacks.onDisconnected?.();
+    } finally {
+      scheduleReconnect();
+    }
   };
 
   const detachFromHub = () => {
