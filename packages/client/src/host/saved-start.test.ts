@@ -1073,20 +1073,23 @@ const immediate = { savedStart: "immediate", cacheDeploymentId: deploymentId } a
 test.each([
   ["a browser's cookie goes by itself", undefined, true],
   ["a phone waits for its verified header", () => null, false],
-] as const)("after a saved start, a tab's picture: %s", async (_name, authorizationHeader, shown) => {
-  const { cache } = await savedCache();
-  const { client } = warmClient(cache, () => {}, {
-    ...immediate,
-    ...(authorizationHeader ? { authorizationHeader } : {}),
-  });
-  try {
-    await vi.waitFor(() => expect(client.getSnapshot().deploymentId).toBe(deploymentId));
-    const picture = client.tabPreviewSource(createId("tab"), { ref: "r", width: 10, height: 10 });
-    expect(picture !== null).toBe(shown);
-  } finally {
-    client.dispose();
-  }
-});
+] as const)(
+  "after a saved start, a tab's picture: %s",
+  async (_name, authorizationHeader, shown) => {
+    const { cache } = await savedCache();
+    const { client } = warmClient(cache, () => {}, {
+      ...immediate,
+      ...(authorizationHeader ? { authorizationHeader } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(client.getSnapshot().deploymentId).toBe(deploymentId));
+      const picture = client.tabPreviewSource(createId("tab"), { ref: "r", width: 10, height: 10 });
+      expect(picture !== null).toBe(shown);
+    } finally {
+      client.dispose();
+    }
+  },
+);
 
 test("a login-bound start shows the shell and observed details without opening a socket or reading the Host", async () => {
   const { cache } = await savedCache();
