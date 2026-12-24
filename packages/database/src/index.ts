@@ -249,6 +249,7 @@ export type {
   PluginKvEntry,
 } from "./plugin-hosting-store.js";
 export * from "./main-computer-store.js";
+export { readTaskUsage, type TaskUsageRow, type UsageTotals } from "./task-usage.js";
 
 export type { DefaultPluginDocuments } from "./one-plugin-migration.js";
 

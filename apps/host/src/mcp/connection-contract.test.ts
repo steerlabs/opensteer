@@ -241,6 +241,7 @@ describe("the connection's actual MCP listing", () => {
                 "settings",
                 "engines",
                 "problems",
+                "usage",
                 "ui",
                 "sessions",
                 "browser-sources",

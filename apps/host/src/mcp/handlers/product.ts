@@ -139,6 +139,7 @@ import {
   callerThread,
   taskTargetId,
   type AgentCaller,
+  callerTaskList,
 } from "../agent-caller.js";
 import type { ToolCall } from "./types.js";
 import {
@@ -639,8 +640,8 @@ export class ProductToolHandlers {
         throw hiddenTarget("Parent task is unavailable");
     }
     const connectionAuthority = connectionAuthorityForLineage(caller);
-    const plugin =
-      caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
+    const list = callerTaskList(caller);
+    const plugin = list.listedOnly === true;
     const folder = input.folder ? normalizeThreadFolder(input.folder) : undefined;
     const page = await this.#store.agentThreadPageForOwner({
       ...(parentThreadId ? { parentThreadId } : {}),
@@ -652,7 +653,6 @@ export class ProductToolHandlers {
       ...(input.query ? { query: input.query } : {}),
       ...(folder ? { folder } : {}),
       ...(input.groupId ? { groupId: input.groupId } : {}),
-      ...(plugin && !parentThreadId ? { listedOnly: true } : {}),
       ...(input.changedSince ? { changedSince: new Date(input.changedSince) } : {}),
       ...(input.done === undefined ? {} : { done: input.done }),
       ...(input.hasPendingRequests === undefined
@@ -661,7 +661,9 @@ export class ProductToolHandlers {
       ...(connectionAuthority ? { connectionAuthority } : {}),
       ...(caller.kind === "connection" && !plugin ? { omitPendingRequests: true } : {}),
       scope,
-      reader: callerReader(caller),
+      ...list,
+      // Under a task it can read, a plugin lists what is nested there.
+      ...(parentThreadId ? { listedOnly: false } : {}),
       scopeId: caller.kind === "connection" ? caller.key : callerThread(caller).id,
     });
     const work = page.threads.length
