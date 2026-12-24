@@ -18,7 +18,7 @@ import {
   reachableRequestPage,
 } from "../request-result.js";
 import { continuationRequired } from "../request-hold.js";
-import { readUntilSettled } from "../request-wait.js";
+import { readUntilSettled, whileWaiting } from "../request-wait.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import {
   savedLoginAgentResult,
@@ -2512,21 +2512,22 @@ export class ProductToolHandlers {
       });
       const finishWait =
         caller.kind === "run" ? this.#questionNotices?.wait(caller.thread.id, threadId) : undefined;
-      const result = await wait
-        .wait({
+      const result = await whileWaiting(
+        call.waiting,
+        wait.wait({
           timeoutMs: input.timeoutMs,
           ...(call.signal ? { signal: call.signal } : {}),
-        })
-        .then(
-          (result) => {
-            finishWait?.(result.pendingRequest?.id);
-            return result;
-          },
-          (error: unknown) => {
-            finishWait?.();
-            throw error;
-          },
-        );
+        }),
+      ).then(
+        (result) => {
+          finishWait?.(result.pendingRequest?.id);
+          return result;
+        },
+        (error: unknown) => {
+          finishWait?.();
+          throw error;
+        },
+      );
       await call.checkLive?.();
       const target = await this.#store.readTask(callerReader(caller), threadId, caller.userId);
       if (!target) throw hiddenTarget("task is unavailable");

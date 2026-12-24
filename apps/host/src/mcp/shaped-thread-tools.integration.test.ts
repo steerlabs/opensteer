@@ -1467,13 +1467,16 @@ describeStore("shaped agent task tools", (it) => {
     storeFixture,
   }) => {
     const s = await waitingTask(storeFixture, "wait-own-thread");
+    const waiting: boolean[] = [];
     const pending = s.product.opensteer_task_wait({
       caller: s.caller,
       input: opensteer_task_wait.input.parse({ taskId: s.task.threadId, timeoutMs: 2_000 }),
       operationKey: randomUUID(),
       checkLive: s.checkLive,
+      waiting: (is) => waiting.push(is),
     });
     await s.afterRead(pending);
+    expect(waiting).toEqual([true]);
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     await s.wake();
@@ -1481,6 +1484,7 @@ describeStore("shaped agent task tools", (it) => {
       status: "settled",
       task: { result: "42", status: "completed" },
     });
+    expect(waiting).toEqual([true, false]);
     expect(await s.returns()).toEqual([]);
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
   });
