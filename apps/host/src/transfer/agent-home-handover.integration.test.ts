@@ -114,6 +114,7 @@ function managedLinuxConfig(
   port: number,
   environmentId: string,
   bin: string,
+  agentHome = join(directory, "linux", "workspace"),
 ): HostConfig {
   return parseHostConfig({
     OPENSTEER_MODE: "development",
@@ -126,7 +127,7 @@ function managedLinuxConfig(
     OPENSTEER_CANONICAL_ORIGIN: home,
     OPENSTEER_HOSTING_ENVIRONMENT_ID: environmentId,
     // The path the Linux computer keeps Agent home at; never a folder of the Host's own.
-    OPENSTEER_AGENT_HOME: join(directory, "linux", "workspace"),
+    OPENSTEER_AGENT_HOME: agentHome,
     OPENSTEER_NATIVE_FS_HELPER: resolve("apps/runner/native-fs-helper/opensteer-native-fs"),
     OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN: setupCode,
     OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
@@ -154,7 +155,7 @@ async function emptyDatabase(url: string) {
   }
 }
 
-it("moves Agent home from a Mac to personal Linux and back through two sealed archives", async () => {
+it("moves Agent home from a Mac to personal Linux, back, and there again", async () => {
   const original = await cloneTestDatabase("host");
   const database = await cloneTestDatabase("host");
   let destination: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
@@ -615,7 +616,11 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
     });
     const token = await localToken(back.host, local);
     const mac = createId("runner");
-    await startRunner(token, { config: local, data: join(root, "mac-runner"), id: mac });
+    const macRunner = await startRunner(token, {
+      config: local,
+      data: join(root, "mac-runner"),
+      id: mac,
+    });
     await vi.waitFor(
       async () => {
         const settings = await back.host.store.database
@@ -638,6 +643,72 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       "remember the Mac\n",
     );
     expect(wake).toHaveBeenCalledTimes(2);
+
+    // There again. The Linux computer slept meanwhile and still has everything of its first stay.
+    // The Home beside it is a new one, which drew another place for its main computer.
+    await writeFile(join(localHome, "AGENTS.md"), "edited on the Mac again\n");
+    const toCloudAgain = await seal(local, 3);
+    await macRunner.stop();
+    await back.close();
+    const again = managedLinuxConfig(
+      database.url,
+      join(root, "again"),
+      port,
+      createId("environment"),
+      bin,
+      linuxHome,
+    );
+    expect((await toCloudAgain(again)).adoption).toMatchObject({
+      formerMainRunnerIds: [mac],
+      promotedRunnerId: runnerId,
+    });
+    const returned = await startHost(again);
+    await vi.waitFor(() => expect(completed).toEqual(["cloud-computer", "mac", "cloud-computer"]), {
+      timeout: 10_000,
+    });
+    const renewed = await returned.host.app.inject({
+      method: "POST",
+      url: managedWorkspaceEnrollmentPath,
+      headers: { host: "cc-home.example.test", "x-forwarded-proto": "https" },
+      payload: permit,
+    });
+    expect(renewed.statusCode, renewed.body).toBe(200);
+    // The same computer in the same place, so its folder and its sign-ins are still its own.
+    const grant = renewed.json<{ token: string; runnerId?: string; mainEnvironment: string }>();
+    expect(grant).toMatchObject({ runnerId, mainEnvironment: environmentId });
+    await startRunner(grant.token);
+    await vi.waitFor(
+      async () => {
+        const settings = await returned.host.store.database
+          .selectFrom("personalSettings")
+          .select(["agentHomeRebind", "agentHomeComputerId"])
+          .executeTakeFirstOrThrow();
+        expect(settings).toEqual({ agentHomeRebind: false, agentHomeComputerId: runnerId });
+        expect((await returned.host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(
+          3,
+        );
+      },
+      { timeout: 20_000, interval: 50 },
+    );
+    expect(await readFile(join(linuxHome, "AGENTS.md"), "utf8")).toBe("edited on the Mac again\n");
+    const beside = await readdir(join(linuxHome, ".."));
+    const aside = beside.find((name) => name.includes(".before-ahs_"))!;
+    expect(await readFile(join(linuxHome, "..", aside, "AGENTS.md"), "utf8")).toBe(
+      "stale after the move\n",
+    );
+    // No second computer stands for the one that came back.
+    const computers = await returned.host.store.database
+      .selectFrom("runners")
+      .select(["id", "kind"])
+      .where("revokedAt", "is", null)
+      .where("kind", "!=", "managed")
+      .orderBy("kind", "desc")
+      .orderBy("id")
+      .execute();
+    expect(computers).toEqual([
+      { id: runnerId, kind: "main" },
+      ...[originalId, mac].sort().map((id) => ({ id, kind: "local" })),
+    ]);
   } finally {
     for (const runner of runners) await runner.stop().catch(() => undefined);
     for (const owned of hosts) await owned.close().catch(() => undefined);

@@ -408,7 +408,13 @@ export async function materializeOpencodeSkills(context: HarnessSessionContext):
   await mkdir(directory, { mode: 0o700, recursive: true });
   assertUniqueSkillNames(context.skills?.skills ?? []);
   for (const skill of context.skills?.skills ?? []) {
-    const target = join(directory, encodeURIComponent(skill.fullName));
+    // OpenCode loads a skill by its folder's name, so that has to be the skill's own
+    // (`opensteer:plugins`). Windows allows no colon in one.
+    const folder = encodeURIComponent(skill.fullName);
+    const target = join(
+      directory,
+      process.platform === "win32" ? folder : folder.replaceAll("%3A", ":"),
+    );
     await mkdir(target, { mode: 0o700 });
     for (const entry of await readdir(skill.path)) {
       if (entry === "SKILL.md") {

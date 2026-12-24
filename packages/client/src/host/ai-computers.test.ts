@@ -120,6 +120,10 @@ describe("which computer Settings → AI opens on", () => {
       "MacBook Pro 2",
     ]);
     expect(shown.accountsDetail).toBe("Main computer · Not responding");
+    // One its Opensteer can wake only sleeps.
+    const can = { executeTasks: true, wakeWorkspace: true } as const;
+    const asleep = read([second, { ...cloud, environment: { managedWorkspace: true, can } }]);
+    expect(asleep.accountsDetail).toBe("Main computer · Asleep");
   });
 
   it("is the one asked for while it exists, and the main one once it is gone", () => {

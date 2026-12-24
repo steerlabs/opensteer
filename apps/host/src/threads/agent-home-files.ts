@@ -8,6 +8,8 @@ import {
   homeFilesExportMaxBytes,
   homeFilesMaxBytes,
   uiBuildMaximumBytes,
+  type FilePieceReceipt,
+  type FilePutInput,
   type FileSearchResult,
   type FolderDirectoryPage,
   type HomeFileRootKind,
@@ -70,6 +72,8 @@ function mapHomeFileError(result: RunnerHomeFileResult, maxBytes?: number): Open
       return new OpensteerError({ code: "conflict", reason: "revision-mismatch", message });
     case "conflict":
       return new OpensteerError({ code: "conflict", message });
+    case "disk_full":
+      return new OpensteerError({ code: "conflict", reason: "disk-full", message });
     default:
       return new OpensteerError({ code: "folder_unavailable", message });
   }
@@ -183,6 +187,50 @@ export class AgentHomeFiles {
     );
     if (!result.ok || result.data?.kind !== "search") throw mapHomeFileError(result);
     return { entries: result.data.entries, incomplete: result.data.incomplete };
+  }
+
+  /** One piece of a file for the task folder `place` names, or a look at how much is there. */
+  async put(
+    place: { readonly computerId: RunnerId; readonly root?: TaskFileRoot },
+    { uploadId, name, sizeBytes, offset }: Omit<FilePutInput, "place">,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<FilePieceReceipt> {
+    signal = AbortSignal.any([signal, this.#lifetime.signal]);
+    signal.throwIfAborted();
+    const { relay, requestHomeFile } = this.options.transport;
+    const transfer = bytes.byteLength > 0 ? relay.open(bytes.byteLength) : null;
+    const onAbort = () => transfer?.close(asError(signal.reason));
+    signal.addEventListener("abort", onAbort, { once: true });
+    // A computer that has the piece already never fetches it, so nothing waits for this.
+    if (transfer)
+      void relay
+        .upload(transfer.upload.id, transfer.upload.token, {
+          name,
+          sizeBytes: bytes.byteLength,
+          stream: Readable.from([bytes]),
+        })
+        .catch(() => undefined);
+    try {
+      const result = await requestHomeFile(
+        place.computerId,
+        {
+          name,
+          offset,
+          sizeBytes,
+          uploadId,
+          ...(place.root ? { root: place.root } : {}),
+          ...(transfer ? { transfer: transfer.download } : {}),
+          type: "host.home-files.put",
+        },
+        signal,
+      );
+      if (!result.ok || result.data?.kind !== "put") throw mapHomeFileError(result);
+      return { path: result.data.path, received: result.data.received };
+    } finally {
+      transfer?.close();
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 
   async preview(key: string, signal = AbortSignal.timeout(15000)) {

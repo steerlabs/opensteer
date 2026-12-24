@@ -13,7 +13,17 @@ import {
   type ArtifactContentPart,
   type Attachment,
 } from "@opensteer/core";
-import { mutationIdempotencyKey, stageAttachment, type HostClient } from "@opensteer/client/host";
+import {
+  bringFile,
+  broughtFileId,
+  fileMention,
+  FileNotTaken,
+  fileNotTakenText,
+  mutationIdempotencyKey,
+  stageAttachment,
+  type FileSearchPlace,
+  type HostClient,
+} from "@opensteer/client/host";
 import { formatBytes } from "../../app-model.js";
 import { composerDrafts, type DraftFile } from "../composer-drafts.js";
 import { isInlineImageType } from "@opensteer/client/composer-shelf";
@@ -27,6 +37,11 @@ export interface AttachmentTarget {
   readonly scope: string;
   readonly deploymentId: string;
   /**
+   * The folder the task works in, or would once started. A file too large to attach goes there
+   * instead, and the message names it. Without one such a file is refused.
+   */
+  readonly place?: FileSearchPlace;
+  /**
    * What the files go out with. A message's are saved with its composer draft; an answer's, or
    * an edit's of a waiting message, belong to no draft and are kept for this window only.
    */
@@ -39,7 +54,11 @@ export interface StagedAttachment {
   readonly slot: string | null;
   readonly localId: string;
   readonly mediaType: string;
+  /** How the message names a large file once it is in the task's folder; null until then. */
+  readonly mention: string | null;
   readonly name: string;
+  /** How much of a large file is there, from 0 to 1. */
+  readonly progress: number | null;
   /** What the message carries once the Host holds every byte; null until then. */
   readonly part: ArtifactContentPart | null;
   readonly previewUrl: string | null;
@@ -88,6 +107,8 @@ interface StagedRecord {
   previewUrl: string | null;
   reservationKey: string;
   sizeBytes: number;
+  /** Too large to attach: it goes to the task's folder in pieces. */
+  readonly large: boolean;
   /** The person's own bytes; null for a file handed back from a message, which has none here. */
   source: Blob | null;
 }
@@ -119,6 +140,7 @@ class StagedFiles {
   readonly #scope: string;
   readonly #deploymentId: string;
   readonly #holder: "answer" | "edit" | "message";
+  #place: FileSearchPlace | null;
   #draftEditId: string | undefined;
   #state: State = noState;
   #unchecked: string[] = [];
@@ -134,6 +156,7 @@ class StagedFiles {
     this.#scope = target.scope;
     this.#deploymentId = target.deploymentId;
     this.#holder = target.holder ?? "message";
+    this.#place = target.place ?? null;
     if (this.#holder !== "message") return;
     const draft = composerDrafts.read(target.scope);
     this.#draftEditId = draft?.editId;
@@ -156,22 +179,26 @@ class StagedFiles {
       part,
       prepared: true,
       previewUrl: null,
+      large: file.mention !== undefined,
       reservationKey: mutationIdempotencyKey("attachment"),
       sizeBytes: file.sizeBytes,
       source: null,
     });
     if (part) this.#unchecked.push(localId);
+    const mention = file.mention ?? null;
     return {
-      error: part ? null : addAgain,
+      error: part || mention ? null : addAgain,
       localId,
       mediaType: file.mediaType,
+      mention,
       name: file.name,
       part: null,
       previewUrl: null,
+      progress: null,
       retryable: false,
       sizeBytes: file.sizeBytes,
       slot: null,
-      status: part ? "checking" : "failed",
+      status: part ? "checking" : mention ? "ready" : "failed",
     };
   }
 
@@ -229,6 +256,19 @@ class StagedFiles {
 
   readonly snapshot = (): State => this.#state;
 
+  /** A task not started yet may move to another folder or computer: its large files go there. */
+  moveTo(place: FileSearchPlace | null): void {
+    if (JSON.stringify(place) === JSON.stringify(this.#place)) return;
+    this.#place = place;
+    for (const item of this.#state.items) {
+      const record = this.#records.get(item.localId);
+      if (!record?.large) continue;
+      this.#patch(item.localId, { mention: null, progress: null });
+      if (record.source) this.#upload(item.localId);
+      else this.#patch(item.localId, { error: addAgain, retryable: false, status: "failed" });
+    }
+  }
+
   /** Starts the checks a saved draft's files are waiting on. */
   begin(): void {
     const waiting = this.#unchecked;
@@ -277,6 +317,7 @@ class StagedFiles {
   #saveFiles(): void {
     const files = this.#state.items.map((item) => ({
       mediaType: item.mediaType,
+      ...(item.mention ? { mention: item.mention } : {}),
       name: item.name,
       part: item.part ?? this.#records.get(item.localId)?.part ?? null,
       sizeBytes: item.sizeBytes,
@@ -334,7 +375,7 @@ class StagedFiles {
       throw new UploadPreparationError(
         `${record.name} is larger than ${formatBytes(attachmentMaxBytes)}.`,
       );
-    const total = [...this.#records.values()].reduce((sum, each) => sum + each.sizeBytes, 0);
+    const total = attachedBytes(this.#records.values());
     if (total > attachmentMessageMaxBytes)
       throw new UploadPreparationError(
         `${record.name} would take this ${this.#holder} past ${formatBytes(attachmentMessageMaxBytes)}.`,
@@ -357,6 +398,10 @@ class StagedFiles {
     record.controller = controller;
     const deploymentId = this.#deploymentId;
     this.#patch(localId, { error: null, part: null, retryable: false, status: "uploading" });
+    if (record.large) {
+      void this.#bring(localId, record, source as File, controller, revision);
+      return;
+    }
     void this.#prepare(localId, record, source, controller.signal)
       .then(() =>
         stageAttachment(this.client, {
@@ -396,6 +441,42 @@ class StagedFiles {
           });
         },
       );
+  }
+
+  /** Takes a file too large to attach to the task's folder, going on where an earlier try ended. */
+  async #bring(
+    localId: string,
+    record: StagedRecord,
+    file: File,
+    { signal }: AbortController,
+    revision: number,
+  ): Promise<void> {
+    try {
+      if (!this.#place) throw new FileNotTaken("unavailable");
+      const place = this.#place;
+      const path = await bringFile(this.client, {
+        file,
+        name: record.name,
+        onProgress: (progress) => this.#patch(localId, { progress }),
+        place,
+        signal,
+        uploadId: broughtFileId(JSON.stringify([this.#scope, place]), file),
+      });
+      if (signal.aborted) return;
+      record.controller = null;
+      const mention = fileMention({ kind: "file", path });
+      this.#patch(localId, { mention, progress: null, status: "ready" });
+    } catch (error) {
+      if (signal.aborted) return;
+      record.controller = null;
+      if (this.#interrupted(localId, record, revision, classifyClientFailure(error))) return;
+      this.#patch(localId, {
+        error: error instanceof FileNotTaken ? fileNotTakenText[error.status] : uploadFailure(),
+        progress: null,
+        retryable: true,
+        status: "failed",
+      });
+    }
   }
 
   #check(localId: string): void {
@@ -446,10 +527,11 @@ class StagedFiles {
     // The records mirror what the tray holds, and are current between two adds in one event.
     const held = [...this.#records.values()];
     let count = held.length;
-    let total = held.reduce((sum, record) => sum + record.sizeBytes, 0);
+    let total = attachedBytes(held);
     const refused: string[] = [];
     const added: StagedAttachment[] = [];
     for (const file of files) {
+      const large = file.size > attachmentMaxBytes;
       const name = AttachmentNameSchema.safeParse(file.name || defaultName(file.type));
       const label = name.success ? name.data : file.name || "A pasted file";
       if (!name.success) {
@@ -459,9 +541,9 @@ class StagedFiles {
           `${this.#holder === "answer" ? "An answer" : "A message"} holds at most ${attachmentMessageMaxCount} files.`,
         );
         break;
-      } else if (file.size > attachmentMaxBytes) {
+      } else if (large && !this.#place) {
         refused.push(`${label} is larger than ${formatBytes(attachmentMaxBytes)}.`);
-      } else if (total + file.size > attachmentMessageMaxBytes) {
+      } else if (!large && total + file.size > attachmentMessageMaxBytes) {
         refused.push(
           `${label} would take this ${this.#holder} past ${formatBytes(attachmentMessageMaxBytes)}.`,
         );
@@ -472,6 +554,7 @@ class StagedFiles {
           controller: null,
           expiresAt: null,
           interruptedAt: null,
+          large,
           mediaType: mediaType.success ? mediaType.data : fallbackMediaType,
           name: name.data,
           part: null,
@@ -488,16 +571,18 @@ class StagedFiles {
           error: null,
           localId,
           mediaType: record.mediaType,
+          mention: null,
           name: record.name,
           part: null,
           previewUrl: record.previewUrl,
+          progress: null,
           retryable: false,
           sizeBytes: record.sizeBytes,
           slot: slot ?? null,
           status: "uploading",
         });
         count += 1;
-        total += file.size;
+        if (!large) total += file.size;
       }
     }
     this.#set({
@@ -659,6 +744,11 @@ export function useStagedAttachments(target: AttachmentTarget | null): StagedAtt
   useEffect(() => {
     session?.begin();
   }, [session]);
+  const place = target?.place ?? null;
+  const placeKey = JSON.stringify(place);
+  useEffect(() => {
+    session?.moveTo(JSON.parse(placeKey) as FileSearchPlace | null);
+  }, [placeKey, session]);
   return useMemo(
     () =>
       session
@@ -700,6 +790,13 @@ function forget(record: StagedRecord): void {
   record.controller = null;
   if (record.previewUrl) URL.revokeObjectURL(record.previewUrl);
   record.previewUrl = null;
+}
+
+/** What a message's own limit counts: a large file is not in the message. */
+function attachedBytes(records: Iterable<StagedRecord>): number {
+  let total = 0;
+  for (const record of records) if (!record.large) total += record.sizeBytes;
+  return total;
 }
 
 function defaultName(mediaType: string): string {

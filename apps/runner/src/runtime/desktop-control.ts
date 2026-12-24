@@ -26,6 +26,9 @@ export type DesktopRunnerReady = z.infer<typeof DesktopRunnerReadySchema>;
 
 // Covers the desktop’s final activity read and its 30-second shutdown deadline.
 const holdMs = 40_000;
+// The clock this counts on stands still while the computer sleeps. A hypervisor can take over a
+// minute to freeze it, and a computer that never slept has to work again.
+const sleepMs = 180_000;
 
 export async function startDesktopRunnerControl(
   idle: () => boolean,
@@ -33,9 +36,19 @@ export async function startDesktopRunnerControl(
   allowIdleCheck = false,
   cgroupIdle?: () => boolean,
   onlyLooked?: () => boolean,
+  /** Leaves the Home for a sleep of the whole computer, with this Runner in its memory, and returns. */
+  power?: { readonly sleep: () => Promise<void>; readonly wake: () => void },
 ) {
   const token = randomUUID();
   let until = 0;
+  let sleeping: NodeJS.Timeout | undefined;
+  const release = () => {
+    until = 0;
+    if (!sleeping) return;
+    clearTimeout(sleeping);
+    sleeping = undefined;
+    power?.wake();
+  };
   const held = () => performance.now() < until;
   const idleHeaders = () => ({
     ...(cgroupIdle?.() === true ? { [runnerCgroupIdleHeader]: "1" } : {}),
@@ -57,8 +70,23 @@ export async function startDesktopRunnerControl(
       return;
     }
     if (request.url === "/release") {
-      until = 0;
+      release();
       response.writeHead(204).end();
+      return;
+    }
+    // Only under a hold: nothing runs here, and nothing new is taken until the wake.
+    if (power && request.url === "/sleep" && held()) {
+      until = performance.now() + sleepMs;
+      clearTimeout(sleeping);
+      sleeping = setTimeout(release, sleepMs);
+      sleeping.unref();
+      void power.sleep().then(
+        () => response.writeHead(204).end(),
+        () => {
+          release();
+          response.writeHead(409).end();
+        },
+      );
       return;
     }
     if (request.url !== "/hold" || held() || !idle()) {
@@ -77,6 +105,7 @@ export async function startDesktopRunnerControl(
     ready: { port: address.port, token, earlierBootsContained },
     held,
     close: () => {
+      clearTimeout(sleeping);
       server.close();
       server.closeAllConnections();
     },

@@ -24,9 +24,15 @@ export function rememberOpener(
 export function openerOf(hostClient: HostClient, tab: TabId): TabId | null {
   const held = opened.get(hostClient);
   const { tabs } = hostClient.getSnapshot();
+  // A tab opened again from one it opened makes a circle, which ends at the first tab met twice.
+  const passed = new Set<TabId>();
   let opener = held?.get(tab)?.opener;
-  while (opener !== undefined && tabs.get(opener) === undefined) opener = held?.get(opener)?.opener;
-  return opener ?? null;
+  while (opener !== undefined && !passed.has(opener)) {
+    if (tabs.get(opener) !== undefined) return opener;
+    passed.add(opener);
+    opener = held?.get(opener)?.opener;
+  }
+  return null;
 }
 
 /** Whether a page opened this tab by itself, and is still there. */

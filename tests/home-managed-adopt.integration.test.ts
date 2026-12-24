@@ -43,13 +43,11 @@ import {
 import { privateMachineHostConfig } from "../apps/host/src/runtime/private-machine-host.test-support.js";
 import { ensureArchivedHostTrees } from "../apps/host/src/transfer/archived-trees.js";
 import { exportDeployment } from "../apps/host/src/transfer/deployment-transfer.js";
+import { postgresTools } from "../apps/host/src/transfer/postgres-tools.test-support.js";
 
 const root = resolve(import.meta.dirname, "..");
 const adoptScript = join(root, "deploy/home/managed-adopt.py");
 const transferCli = join(root, "apps/host/dist/deployment-transfer.js");
-
-const postgresImage =
-  "postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58";
 
 const activeServers: https.Server[] = [];
 const activeApps: FastifyInstance[] = [];
@@ -64,29 +62,6 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
-
-async function postgresTools(directory: string): Promise<string> {
-  const configured = process.env.OPENSTEER_TEST_POSTGRES_BIN_DIR;
-  if (configured) return configured;
-  const bin = join(directory, "postgres-bin");
-  await mkdir(bin);
-  const [network, rewrite] =
-    process.platform === "linux"
-      ? ["--network host", ""]
-      : [
-          "",
-          'for a; do shift; case "$a" in --host=127.0.0.1|--host=localhost) a=--host=host.docker.internal;; esac; set -- "$@" "$a"; done\n',
-        ];
-  for (const tool of ["pg_dump", "pg_restore"]) {
-    const path = join(bin, tool);
-    await writeFile(
-      path,
-      `#!/bin/sh\n${rewrite}exec docker run --rm -i -e PGPASSWORD -e PGCONNECT_TIMEOUT ${network} ${postgresImage} ${tool} "$@"\n`,
-    );
-    await chmod(path, 0o700);
-  }
-  return bin;
-}
 
 async function emptyDatabase(): Promise<{ url: string; database: Kysely<DatabaseSchema> }> {
   const clone = await cloneTestDatabase("host");

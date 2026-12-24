@@ -54,6 +54,8 @@ import {
 import {} from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
+  FilePutAnswerSchema,
+  FilePutInputSchema,
   FileSearchAnswerSchema,
   FileSearchInputSchema,
   TranscriptFileOpenInputSchema,
@@ -206,6 +208,7 @@ import { AssetUrlsInputSchema, AssetUrlsSchema } from "./assets.js";
 import { AttachmentContentSchema, AttachmentReferenceInputSchema } from "./attachments.js";
 import { IdentityConfigViewSchema, OwnerProfileViewSchema } from "./bootstrap.js";
 import {
+  BrowserSignInCopyResultSchema,
   BrowserSignInDecisionSchema,
   BrowserSignInOutcomeSchema,
   BrowserSourceInspectionSchema,
@@ -1516,6 +1519,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     surfaceId: BrowserSurfaceIdSchema.optional(),
     url: z.string().min(1).max(2_048),
   }),
+  z
+    .strictObject({
+      from: z.union([BrowserProfileIdSchema, BrowserSourceIdSchema]),
+      idempotencyKey: idempotencyKeySchema,
+      sites: z.array(z.string().min(1).max(2_048)).min(1).max(500).optional(),
+      to: BrowserProfileIdSchema,
+      type: z.literal("browser.sign-in.copy"),
+    })
+    .refine((command) => command.from !== command.to, {
+      message: "Choose two different browsers.",
+      path: ["to"],
+    }),
   z.strictObject({
     decision: BrowserSignInDecisionSchema,
     idempotencyKey: idempotencyKeySchema,
@@ -1969,6 +1984,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("browser.source.revoke") }),
   z.object({ type: z.literal("browser.site.remove") }),
   z.object({ type: z.literal("browser.session.sign-in"), outcome: BrowserSignInOutcomeSchema }),
+  BrowserSignInCopyResultSchema,
   /** `outcome` is null after a decline. A pending Request stays pending on any problem. */
   z.object({
     type: z.literal("browser.sign-in.respond"),
@@ -2464,6 +2480,8 @@ const hostApiGroup4 = defineRpc({
             messageId: MessageIdSchema,
             title: z.string(),
             excerpt: z.string(),
+            /** The task's name holds the words; this is its newest message. */
+            byTitle: z.literal(true).optional(),
           }),
         )
         .max(40),
@@ -2504,6 +2522,10 @@ const hostApiGroup4 = defineRpc({
   "asset.urls": declaration("POST", AssetUrlsInputSchema, AssetUrlsSchema),
   "file.open": declaration("POST", TranscriptFileOpenInputSchema, TranscriptFileOpenSchema),
   "file.search": declaration("POST", FileSearchInputSchema, FileSearchAnswerSchema),
+  "file.put": {
+    ...declaration("POST", FilePutInputSchema, FilePutAnswerSchema),
+    binaryRequest: true,
+  },
   "file.content": declaration(
     "GET",
     TranscriptFileContentInputSchema,
@@ -2822,6 +2844,7 @@ export const hostFeatureCapabilities: Readonly<
 > = {
   "rpc automaticModels.get": "automatic-models-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
+  "command browser.sign-in.copy": "browser-sign-in-copy-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",
   "command browser.exit.set": "hosted-browser-exit-v1",
@@ -2861,6 +2884,7 @@ export const hostFeatureCapabilities: Readonly<
   "rpc thread.backgroundWork.get": "message-execution-v1",
   "rpc tasks.search": "message-execution-v1",
   "rpc file.search": "message-execution-v1",
+  "rpc file.put": "file-pieces-v1",
   "command harness.extraModels.set": "message-execution-v1",
 };
 

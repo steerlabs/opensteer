@@ -39,7 +39,12 @@ import {
   mockInputQueue,
 } from "./mock-scoped-personal.js";
 import type { ThreadViewSource, ThreadViewState } from "../host/scoped-thread-reader.js";
-import { FileSearchInputSchema, type FoundFile, type PluginChange } from "@opensteer/protocol";
+import {
+  FilePutInputSchema,
+  FileSearchInputSchema,
+  type FoundFile,
+  type PluginChange,
+} from "@opensteer/protocol";
 import type { FileSearchPlace } from "../host/client.js";
 import { nameConnectionFromHost } from "../host/host-connection.js";
 import { disposeMessageOutbox } from "../host/message-outbox.js";
@@ -102,7 +107,7 @@ import type { IdReference } from "../references/links.js";
 import { parseReferenceHref, type ReferenceId } from "@opensteer/core";
 import { AssetUrlStore } from "../host/asset-urls.js";
 import { ReferenceStore } from "../references/store.js";
-import { TranscriptFileController } from "../host/transcript-files.js";
+import { sleepingFileComputer, TranscriptFileController } from "../host/transcript-files.js";
 import { openWaitingMessageEditor } from "../host/waiting-message-editor.js";
 import { hostsDeployment } from "../computers/computers.js";
 import { isPhoneMachine } from "../computers/devices-screen.js";
@@ -790,6 +795,8 @@ const mockClaudeCommands = [
   { kind: "skill", name: "pdf", description: "Read, fill in, merge and create PDF files" },
 ];
 /** The one folder every task of this mock works in. */
+/** How much of each file brought in pieces is there, by its upload. */
+const mockBroughtFiles = new Map<string, number>();
 const mockFolder: readonly FoundFile[] = [
   { kind: "directory", path: "docs" },
   { kind: "directory", path: "src" },
@@ -2365,6 +2372,15 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         return rpcSuccess({ status: "unavailable" as const });
       }
     },
+    "file.put": async ({ name, offset, sizeBytes, uploadId }, { binaryBody }) => {
+      const there = mockBroughtFiles.get(uploadId) ?? 0;
+      let bytes = 0;
+      for await (const chunk of binaryBody ?? []) bytes += chunk.byteLength;
+      const received = offset === there ? there + bytes : there;
+      mockBroughtFiles.set(uploadId, received);
+      const path = received === sizeBytes ? `Uploads/${name}` : null;
+      return rpcSuccess({ status: "ok" as const, path, received });
+    },
     "file.search": async ({ place, query }) => {
       const { environments, threads } = client.getSnapshot();
       const environmentId =
@@ -3255,7 +3271,7 @@ async function executeMockCommand(
         ...(command.title ? {} : { generateTitle: true }),
         title: command.title ?? provisionalThreadTitle(body || (file?.name ?? "")),
       });
-      if (command.execution) client.rememberTaskChoice(selection, accessMode);
+      if (command.execution) client.rememberTaskChoice(selection, accessMode, false);
       const { running: _running, ...result } = await client.sendMessage({
         body,
         clientSendKey: command.idempotencyKey,
@@ -3477,7 +3493,7 @@ async function executeMockCommand(
             ...(command.defaultModel === undefined ? {} : { defaultModel: command.defaultModel }),
             ...(command.favorite ? { favorite: command.favorite } : {}),
             ...(command.hiddenModel ? { hiddenModel: command.hiddenModel } : {}),
-            ...(command.selection ? { selection: command.selection } : {}),
+            ...(command.selection ? { picked: true, selection: command.selection } : {}),
           }),
           type: command.type,
         }),
@@ -3906,6 +3922,15 @@ async function executeMockCommand(
       });
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({ type: command.type, profile }),
+      );
+    }
+    case "browser.sign-in.copy": {
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          copied: 0,
+          skipped: [],
+          type: command.type,
+        }),
       );
     }
     case "computer.view.close":
@@ -4615,6 +4640,7 @@ export class MockHostClient implements HostClient {
     );
     this.transcriptFiles = new TranscriptFileController({
       images: { store: this.assetUrls, deploymentId: () => this.#state.getSnapshot().deploymentId },
+      sleepingComputer: (threadId) => sleepingFileComputer(this.#state.getSnapshot(), threadId),
       rpc: {
         openFile: async (input, signal) =>
           unwrapRpcResult(await this.rpc["file.open"](input, signal ? { signal } : undefined)),
@@ -5895,6 +5921,12 @@ export class MockHostClient implements HostClient {
       await this.rpc["thread.backgroundWork.get"]({ threadId }, { signal }),
     );
     return new Map(output.map(({ id, text }) => [id, text]));
+  }
+
+  async putFile(...[piece, body, signal]: Parameters<HostClient["putFile"]>) {
+    return unwrapRpcResult(
+      await this.rpc["file.put"](FilePutInputSchema.parse(piece), { body, signal }),
+    );
   }
 
   async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {
@@ -13840,6 +13872,7 @@ class MockHostState {
   rememberTaskChoice(
     task: Pick<ThreadSummary, "environmentId" | "harnessInstanceId" | "modelSelection">,
     accessMode?: ThreadAccessMode,
+    picked = true,
   ): void {
     const { environments, executionPreferences, harnesses } = this.snapshot;
     const placement = placementForSelection(threadPlacementOptions(environments, harnesses), task);
@@ -13847,6 +13880,7 @@ class MockHostState {
     const forced = placement !== null && engineAccessMode(preferred, placement) !== preferred;
     this.rememberExecution({
       ...(accessMode && !forced ? { accessMode } : {}),
+      picked,
       selection: ExecutionSelectionSchema.parse({
         environmentId: task.environmentId,
         harnessInstanceId: task.harnessInstanceId,
@@ -16984,6 +17018,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     tabReopenAvailable: true,
     tabPinsAvailable: true,
     browserProfileManageAvailable: true,
+    browserSignInCopyAvailable: true,
     searchSuggestionsAvailable: true,
     ownerViewWindowsAvailable: true,
     voiceAvailable: true,

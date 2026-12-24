@@ -64,7 +64,7 @@ import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
 import { ReferenceStore } from "../references/store.js";
-import { TranscriptFileController } from "./transcript-files.js";
+import { sleepingFileComputer, TranscriptFileController } from "./transcript-files.js";
 import { AssetUrlStore, type AssetRoute } from "./asset-urls.js";
 import {
   isSettledInputMutationError,
@@ -144,6 +144,7 @@ import {
   type BrowserTabStillResult,
   type HostApiCommand,
   type HostApiCommandInput,
+  FilePutInputSchema,
   FileSearchInputSchema,
   fileSearchQueryMax,
   type HostApiCommandOutput,
@@ -1168,6 +1169,7 @@ export class HttpHostClient {
     );
     this.transcriptFiles = new TranscriptFileController({
       images: { store: this.assetUrls, deploymentId: () => this.#snapshot.deploymentId },
+      sleepingComputer: (threadId) => sleepingFileComputer(this.#snapshot, threadId),
       rpc: {
         openFile: async (input, signal) =>
           unwrapRpcResult(await this.rpc["file.open"](input, signal ? { signal } : undefined)),
@@ -4356,6 +4358,13 @@ export class HttpHostClient {
     return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
   }
 
+  async putFile(...[piece, body, signal]: Parameters<HostClient["putFile"]>) {
+    const result = await this.rpc["file.put"](FilePutInputSchema.parse(piece), { body, signal });
+    if (!result.ok && result.error.reason === "unsupported")
+      return { status: "update-required" as const };
+    return unwrapRpcResult(result);
+  }
+
   async continueOnMainComputer(threadId: string): Promise<void> {
     await this.dispatch({
       idempotencyKey: mutationIdempotencyKey("thread-continue-on-main"),
@@ -6507,6 +6516,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       tabPinsAvailable: available.has("tab-pins-v1"),
       tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
+      browserSignInCopyAvailable: available.has("browser-sign-in-copy-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
       voiceAvailable: available.has("voice-run-v1"),
       ownerViewWindowsAvailable: available.has("ownerViewWindows"),

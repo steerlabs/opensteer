@@ -3,6 +3,7 @@ import "fake-indexeddb/auto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { attachmentMaxBytes } from "@opensteer/core";
 import { HostTransportError } from "@opensteer/client/connections";
 import { HostClientRequestError, stageAttachment, type HostClient } from "@opensteer/client/host";
 import { composerDrafts } from "../composer-drafts.js";
@@ -47,8 +48,19 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function Tray({ client }: { readonly client: HostClient }) {
-  files = useStagedAttachments({ client, scope, deploymentId: "deployment" });
+function Tray({
+  client,
+  place,
+}: {
+  readonly client: HostClient;
+  readonly place?: { readonly environmentId: string; readonly folder?: string };
+}) {
+  files = useStagedAttachments({
+    client,
+    scope,
+    deploymentId: "deployment",
+    ...(place ? { place } : {}),
+  });
   return null;
 }
 
@@ -234,3 +246,81 @@ it.each(["upload", "saved check"] as const)(
     expect(files.items[0]).toMatchObject({ status: "ready" });
   },
 );
+
+describe("a file too large to attach", () => {
+  const large = () => {
+    const file = new File(["x"], "film.mov", { lastModified: 1, type: "video/quicktime" });
+    Object.defineProperty(file, "size", { value: attachmentMaxBytes + 1 });
+    return file;
+  };
+  const show = async (client: HostClient, place?: { environmentId: string; folder?: string }) => {
+    root ??= createRoot(document.createElement("div"));
+    await act(async () => root!.render(<Tray client={client} {...(place ? { place } : {})} />));
+  };
+
+  it("goes to the task's folder in pieces, goes on after a break and is named in the message", async () => {
+    const connection = fakeConnection();
+    const there = new Map<string, number>();
+    const pieces: [string, number][] = [];
+    let asleep = 1;
+    let lost = 1;
+    const putFile = vi.fn<HostClient["putFile"]>(async ({ offset, sizeBytes, uploadId }) => {
+      pieces.push([uploadId, offset]);
+      // The first question's answer is lost while the computer wakes: it is asked again.
+      if (asleep-- > 0) throw new HostTransportError("timed-out");
+      if (offset > 0 && lost-- > 0) throw new HostTransportError("unreachable");
+      // The test's file has no bytes of its own: a piece is as long as it may be.
+      const end = offset === 0 && !there.has(uploadId) ? 0 : offset + 8 * 1_024 * 1_024;
+      there.set(uploadId, Math.max(there.get(uploadId) ?? 0, Math.min(sizeBytes, end)));
+      const received = there.get(uploadId)!;
+      return { status: "ok", path: received === sizeBytes ? "Uploads/film.mov" : null, received };
+    });
+    const client = { connection, putFile } as unknown as HostClient;
+    await show(client, { environmentId: "env_1" });
+    await act(async () => files.add([large()]));
+    await act(async () => {
+      await vi.waitFor(() => expect(files.items[0]?.status).toBe("ready"), { timeout: 5_000 });
+    });
+    expect(files.items[0]).toMatchObject({
+      mention: "[film.mov](./Uploads/film.mov)",
+      part: null,
+      status: "ready",
+    });
+    // The second piece was lost and went again; nothing went twice that had arrived.
+    const piece = 8 * 1_024 * 1_024;
+    expect(pieces.map(([, offset]) => offset)).toEqual([
+      0,
+      0,
+      0,
+      piece,
+      piece,
+      2 * piece,
+      3 * piece,
+    ]);
+    const [first] = pieces;
+    // Another folder, before the task is started: the file goes there too, as another upload.
+    await show(client, { environmentId: "env_1", folder: "project" });
+    await act(async () => {
+      await vi.waitFor(() => expect(pieces.at(-1)![0]).not.toBe(first![0]));
+    });
+  });
+
+  it("is refused where there is no folder for it, and says why the computer did not take it", async () => {
+    const connection = fakeConnection();
+    const putFile = vi.fn<HostClient["putFile"]>(async () => ({ status: "disk-full" }));
+    const client = { connection, putFile } as unknown as HostClient;
+    await show(client);
+    await act(async () => files.add([large()]));
+    expect(files.items).toHaveLength(0);
+    expect(files.notice).toContain("is larger than");
+    await show(client, { environmentId: "env_1" });
+    await act(async () => files.add([large()]));
+    await act(async () => {
+      await vi.waitFor(() => expect(files.items[0]?.status).toBe("failed"));
+    });
+    expect(files.items[0]).toMatchObject({
+      error: expect.stringContaining("no room"),
+      retryable: true,
+    });
+  });
+});

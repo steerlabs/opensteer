@@ -1,7 +1,9 @@
 import type { EnvironmentSummary } from "./client.js";
 import {
+  catalogDefaultModel,
   catalogDefaultModelSelection,
   findModel,
+  isPersonsChoice,
   resolveExecutionSelection,
 } from "@opensteer/core";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
@@ -410,8 +412,11 @@ export function routeOnAccount(
     wanted ? findModel(placement.models, wanted) : undefined;
   const model =
     offered(current?.modelSelection) ??
-    offered(history.find((entry) => samePlacement(placement, entry))?.modelSelection) ??
-    placement.models.find((candidate) => candidate.isDefault) ??
+    offered(
+      history.find((entry) => samePlacement(placement, entry) && isPersonsChoice(entry))
+        ?.modelSelection,
+    ) ??
+    catalogDefaultModel({ status: "ready", models: placement.models }) ??
     placement.models[0];
   return model ? { model, placement } : null;
 }

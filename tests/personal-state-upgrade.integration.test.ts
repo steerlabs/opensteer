@@ -451,6 +451,7 @@ test("carries a person's work from a database the released Home last migrated th
       hostedNameMigrationName,
       onePluginMigrationName,
       mainComputerStayedMigrationName,
+      "0264_history_indexes",
       retainedChangeBytesMigrationName,
       hostedBrowserLogoutNotifyMigrationName,
     ]);

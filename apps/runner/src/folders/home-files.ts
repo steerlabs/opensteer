@@ -6,6 +6,7 @@ import { basename, isAbsolute, join, normalize, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url";
 import {
   decodeHomeFileExportBundle,
+  filePieceMaxBytes,
   homeFilesExportManifestMaxBytes,
   homeFilesExportMaxBytes,
   homeFilesMaxBytes,
@@ -39,8 +40,11 @@ import {
   resolveTaskFolder,
 } from "./agent-home.js";
 import { AgentHomeHandoverError, AgentHomePacker } from "./agent-home-handover.js";
+import { BroughtFiles, diskFull } from "./brought-files.js";
 import { FileSearch } from "./file-search.js";
 
+/** Where a file a person brings to a task goes, in the folder the task works in. */
+const broughtFolder = "Uploads";
 const outputImageFilenamePattern = /^[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp|avif|svg)$/u;
 
 export class HomeFilesError extends Error {
@@ -232,6 +236,7 @@ export class HomeFilesHandler {
   readonly #transfers: HomeFilesTransferClient | undefined;
   readonly #packer: AgentHomePacker;
   readonly #search = new FileSearch();
+  readonly #brought: BroughtFiles;
   #agentHomePath: string | undefined;
 
   constructor(options: {
@@ -256,6 +261,7 @@ export class HomeFilesHandler {
       timeoutMilliseconds: 60_000,
     });
     this.#packer = new AgentHomePacker({ dataDirectory: options.dataDirectory });
+    this.#brought = new BroughtFiles(join(options.dataDirectory, "brought-files"));
   }
 
   /** Ends a copy of Agent home still being read, with the connection that asked for it. */
@@ -296,6 +302,8 @@ export class HomeFilesHandler {
           return await this.#download(request, signal);
         case "host.home-files.write":
           return await this.#write(request, signal);
+        case "host.home-files.put":
+          return await this.#put(request, signal);
         case "host.home-files.instructions":
           return await this.#instructions(signal);
         case "host.home-files.interface":
@@ -624,8 +632,8 @@ export class HomeFilesHandler {
         root,
         expectedRootIdentity,
         pathSegmentsBase64: request.pathSegmentsBase64,
-        offset: 0,
-        length: 0,
+        offset: request.range?.offset ?? 0,
+        length: request.range?.length ?? 0,
         ...(request.expectedFileRevision
           ? { expectedFileRevision: request.expectedFileRevision }
           : {}),
@@ -660,6 +668,47 @@ export class HomeFilesHandler {
       };
     } finally {
       download.stream.destroy();
+    }
+  }
+
+  async #put(
+    request: Extract<HomeFileOperationRequest, { readonly type: "host.home-files.put" }>,
+    signal: AbortSignal,
+  ): Promise<Extract<RunnerHomeFileData, { readonly kind: "put" }>> {
+    const { transfer } = request;
+    const transfers = this.#transfers;
+    if (transfer && !transfers)
+      throw new HomeFilesError("unavailable", "File transfer transport is unavailable");
+    const { root, expectedRootIdentity } = await this.#pinRoot(
+      request.root ?? "agent-home",
+      signal,
+    );
+    try {
+      const { received, name } = await this.#brought.put({
+        folder: async () => {
+          const folder = { root, path: broughtFolder, expectedRootIdentity };
+          await this.#helper.createDirectory(folder, signal).catch((error: unknown) => {
+            if (!(error instanceof NativeFsHelperError && error.code === "already-exists"))
+              throw error;
+          });
+          // Pinned and never through a link, whoever made it.
+          await this.#helper.directoryIdentity({ root, path: broughtFolder }, signal);
+          return join(root, broughtFolder);
+        },
+        name: attachmentFileName(request.name),
+        offset: request.offset,
+        read: transfer
+          ? () => transfers!.download(transfer, filePieceMaxBytes, signal, request)
+          : null,
+        sizeBytes: request.sizeBytes,
+        uploadId: request.uploadId,
+      });
+      return { kind: "put", path: name === null ? null : `${broughtFolder}/${name}`, received };
+    } catch (error) {
+      if (diskFull(error))
+        throw new HomeFilesError("disk_full", "There is no room for this file on this computer.");
+      if (error instanceof RangeError) throw new HomeFilesError("bad_request", error.message);
+      throw error;
     }
   }
 

@@ -187,6 +187,7 @@ async function codexRun(input: {
   readonly plannedTools?: string[];
   /** A local MCP server of the person's that takes a while to start. */
   readonly ownServer?: true;
+  readonly readsSkill?: true;
 }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-codex-own-")));
   cleanups.push(() => rm(root, { force: true, maxRetries: 20, recursive: true, retryDelay: 100 }));
@@ -199,7 +200,15 @@ async function codexRun(input: {
   const ownServer = join(root, "own-server.mjs");
   await mkdir(join(codexHome, "rules"), { recursive: true });
   await mkdir(join(project, ".codex", "rules"), { recursive: true });
-  const api = await startStubApi("touch ran.txt");
+  const skill = join(root, "opensteer-skills", "plugins");
+  await mkdir(skill, { recursive: true });
+  await writeFile(
+    join(skill, "SKILL.md"),
+    "---\nname: plugins\ndescription: A skill Opensteer selected.\n---\nSKILL-BODY-MARKER\n",
+  );
+  const api = await startStubApi(
+    input.readsSkill ? `cat '${join(skill, "SKILL.md")}'` : "touch ran.txt",
+  );
   await writeFile(
     join(codexHome, "auth.json"),
     JSON.stringify({ OPENAI_API_KEY: "sk-local-stub", auth_mode: "apikey" }),
@@ -351,7 +360,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           store: { directory: codexHome, id: "own-configuration" },
         },
     signal: AbortSignal.timeout(180_000),
-    skills: { skills: [] },
+    skills: {
+      skills: [
+        { fullName: "opensteer:plugins", localName: "plugins", path: skill, plugin: "opensteer" },
+      ],
+    },
     threadId: createId("thread"),
     threadStateDirectory,
     workspacePath: project,
@@ -418,6 +431,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     notifyRan,
     ownServerStarts: (await readFile(ownServerStarts, "utf8")).split("\n").length - 1,
     requests: api.requests,
+    skill,
     startFailure,
     state: await readdir(state),
   };
@@ -472,6 +486,14 @@ it("starts the person's own local server once for a conversation", async () => {
   expect(run.requests.length).toBeGreaterThan(0);
   expect(run.ownServerStarts).toBe(1);
 }, 240_000);
+it("tells Codex of Opensteer's skills by name and file, and Codex reads one", async () => {
+  const run = await codexRun({ accessMode: "full-access", readsSkill: true });
+  expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
+  expect(run.requests[0]).toContain("opensteer:plugins");
+  expect(run.requests[0]).toContain(join(run.skill, "SKILL.md"));
+  expect(run.requests[0]).not.toContain("SKILL-BODY-MARKER");
+  expect(run.requests.at(-1)).toContain("SKILL-BODY-MARKER");
+}, 180_000);
 
 it("holds Supervised through Codex's own approvals when no rule of the person's allows the command", async () => {
   const run = await codexRun({ accessMode: "approval-required", rules: false });

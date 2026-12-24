@@ -1,8 +1,16 @@
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { isDeepStrictEqual } from "node:util";
-import { accessDeviceId, setAccessRule, type DeviceAccessEffects } from "@opensteer/database";
+import {
+  accessDeviceId,
+  assertCommandAdmitted,
+  assertHomeMayStartWork,
+  setAccessRule,
+  type DeviceAccessEffects,
+} from "@opensteer/database";
 import { accessView } from "./access/access-view.js";
 import type { AccessCommand } from "./commands/registry.js";
+import { commandAttempts } from "./commands/command-effect.js";
+import { assertCallerStanding } from "./commands/dispatch.js";
 import { TabIdSchema } from "@opensteer/core";
 import {
   browserExitCapability,
@@ -231,6 +239,7 @@ import {
   RunnerAuxiliaryModuleSchema,
   RunnerModuleNameSchema,
   RunnerToHostMessageSchema,
+  reportsWithOthers,
   RunnerWireProofSchema,
   ShellModuleToHostMessageSchema,
   agentPhoneOutdatedReason,
@@ -1120,6 +1129,7 @@ export async function createHostServer(
     },
     service: dependencies.browserSources,
     passwords: dependencies.passwordSignIns,
+    database: dependencies.store.database,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
     authority: dependencies.discovery,
     personal: dependencies.personalRemoteAccess !== undefined,
@@ -3632,6 +3642,7 @@ export async function createHostServer(
         ? (command, apply) => dependencies.sealedHome!.run(command, apply)
         : undefined,
       accessCommand,
+      commandAttempts(dependencies.store.database),
     ),
     ...(dependencies.connections
       ? createConnectionRpcHandlers(
@@ -3725,7 +3736,7 @@ export async function createHostServer(
       : {}),
   });
   // The agents' command door runs the person's own code for these, as the owner (no session).
-  dependencies.ownerCommands?.(async (userId, command) => {
+  dependencies.ownerCommands?.(async (userId, command, _idempotencyKey, authority) => {
     const owner = { userId, sessionId: null };
     const output = await (async (): Promise<HostApiCommandOutput> => {
       switch (command.kind) {
@@ -3747,7 +3758,25 @@ export async function createHostServer(
           return result as HostApiCommandOutput;
         }
         case "browser-source":
-          return ownerBrowserSourceCommand(browserSourceRpcOptions, userId, command.command);
+          return ownerBrowserSourceCommand(
+            browserSourceRpcOptions,
+            userId,
+            command.command,
+            authority
+              ? {
+                  callerKey: authority.caller.key,
+                  readmit: async () => {
+                    await assertHomeMayStartWork(dependencies.store.database);
+                    await assertCallerStanding(dependencies.store.database, authority.caller);
+                    await assertCommandAdmitted(dependencies.store.database, {
+                      ownerUserId: userId,
+                      subject: authority.subject,
+                      command: command.command,
+                    });
+                  },
+                }
+              : undefined,
+          );
         case "plugin-oauth":
           return ownerPluginOAuthCommand(dependencies.pluginOAuth, userId, command.command);
       }
@@ -4298,6 +4327,7 @@ export function advertisedCapabilities(
     "restore-resume-v1",
     "message-execution-v1",
     "automation-reschedule-v1",
+    "file-pieces-v1",
     "work-follows-main-computer-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
@@ -4309,6 +4339,7 @@ export function advertisedCapabilities(
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-control-retarget-v1",
     "browser-search-suggestions-v1",
+    "browser-sign-in-copy-v1",
     ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
     "tab-reopen-v1",
@@ -4523,6 +4554,9 @@ export function attachRunnerSocket(
   // A sign of life names every Run the Runner holds, so the newest says all of it: one that still
   // waits for its turn gives way. Each start sends one, and a lease must never outwait them.
   let heartbeat: { newest: Message } | undefined;
+  // While one report of a Run is written, the next ones arrive. They wait as one and are written in
+  // one commit. Any other message of that Run closes the group, so each keeps its place.
+  const reports = new Map<string, Extract<Message, { type: "runner.event" }>[]>();
   const enqueue = (key: string, bytes: number, work: () => Promise<void>) => {
     const capacity = key.startsWith("receipt:")
       ? receipts
@@ -4617,8 +4651,29 @@ export function attachRunnerSocket(
       // A sleep notice ends the preceding batch. A wake heartbeat belongs after it.
       const batch = message.type === "runner.heartbeat" ? { newest: message } : undefined;
       if (batch || message.type === "runner.power.sleeping") heartbeat = batch;
+      const lane = runnerMessageLane(message);
+      const open = reports.get(lane);
+      if (message.type === "runner.event" && reportsWithOthers(message.event.type)) {
+        if (open && open.length < maxReportsInOneCommit) {
+          open.push(message);
+          // Its place in the line goes with the group; only its size still counts until then.
+          if (!enqueue(lane, item.frame.byteLength, async () => undefined)) return;
+          continue;
+        }
+        const group = [message];
+        reports.set(lane, group);
+        if (
+          !enqueue(lane, item.frame.byteLength, async () => {
+            if (reports.get(lane) === group) reports.delete(lane);
+            await runners.handleReports(peer, group);
+          })
+        )
+          return;
+        continue;
+      }
+      if (open) reports.delete(lane);
       if (
-        !enqueue(runnerMessageLane(message), item.frame.byteLength, async () => {
+        !enqueue(lane, item.frame.byteLength, async () => {
           if (closing && (batch || message.type === "runner.power.sleeping")) return;
           if (batch && heartbeat === batch) heartbeat = undefined;
           if (message === pendingSleep) pendingSleep = undefined;
@@ -4630,6 +4685,9 @@ export function attachRunnerSocket(
     }
   })().catch(fail);
 }
+
+/** Bounds how long one commit holds back every other write. */
+const maxReportsInOneCommit = 16;
 
 // This only identifies a refused phone proof; it never admits a partial descriptor.
 const androidPhoneProofSchema = z.object({

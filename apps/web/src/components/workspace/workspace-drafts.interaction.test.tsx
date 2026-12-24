@@ -523,7 +523,10 @@ describe("the draft's places", () => {
         (chip) => chip.textContent,
       ),
     ).toEqual([place.title, other.title]);
-    expect(rejected.isConnected).toBe(false);
+    // The words are in the draft before the message leaves.
+    await until("The message taken back never left", () =>
+      expect(rejected.isConnected).toBe(false),
+    );
     expect(document.body.textContent).not.toContain(message);
     expect(document.querySelector(".shelf-piece--refused, .context-refusal")).toBeNull();
     expect(document.body.textContent).not.toContain("Send without it");

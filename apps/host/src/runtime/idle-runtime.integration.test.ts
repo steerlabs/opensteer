@@ -142,11 +142,14 @@ integration("An idle personal Host", () => {
       cleanupCompletedAt: expect.any(Date),
     });
     await vi.advanceTimersByTimeAsync(expiresAt.getTime() - Date.now() + 1);
-    await vi.waitFor(async () =>
-      expect(await readCleanup()).toMatchObject({
-        cleanupReason: "expired",
-        cleanupCompletedAt: expect.any(Date),
-      }),
+    // Up to 2 s on a busy machine; the default gives up after one.
+    await vi.waitFor(
+      async () =>
+        expect(await readCleanup()).toMatchObject({
+          cleanupReason: "expired",
+          cleanupCompletedAt: expect.any(Date),
+        }),
+      { timeout: 10_000 },
     );
   });
 });

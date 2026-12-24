@@ -330,6 +330,8 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       ...(browser.localProfileStorage ? { localProfileStorage: browser.localProfileStorage } : {}),
       runtimeId: browser.runtimeId,
       stateImport: browser.stateImport === true,
+      stateExport: browser.stateExport === true,
+      siteStorage: browser.siteStorage === true,
       fileStaging: browser.fileStaging === true,
       cardFill: browser.cardFill === 1,
       personFill: browser.personFill,

@@ -134,6 +134,7 @@ export class UiBuildService {
   readonly #appAddresses: boolean;
   readonly #release: UiRelease;
   readonly #rebuild: Rebuild | undefined;
+  readonly #restorePending: () => boolean;
   readonly #stop = new AbortController();
   #running: Promise<void> | undefined;
   #again = false;
@@ -153,9 +154,12 @@ export class UiBuildService {
     /** The shipped release unless a test names another. */
     release?: UiRelease;
     rebuild?: Rebuild;
+    /** Whether a restored Home waits for its owner's Resume. Nothing is rebuilt until then. */
+    restorePending?: () => boolean;
   }) {
     this.#database = options.database;
     this.#rebuild = options.rebuild;
+    this.#restorePending = options.restorePending ?? (() => false);
     this.#directory = join(options.dataDirectory, "ui-builds");
     this.#arriving = join(options.dataDirectory, "ui-builds-arriving");
     this.#files = options.files;
@@ -571,7 +575,7 @@ export class UiBuildService {
 
   /** Coalesce settings changes. A pending row survives a Home restart or a dropped Runner. */
   wake() {
-    if (!this.#rebuild || this.#stop.signal.aborted) return;
+    if (!this.#rebuild || this.#restorePending() || this.#stop.signal.aborted) return;
     this.#again = true;
     if (!this.#running)
       this.#running = (async () => {

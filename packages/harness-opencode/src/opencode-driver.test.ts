@@ -1282,6 +1282,32 @@ describe("OpenCode v2 adapter", () => {
     });
   });
 
+  it("never makes a free model the default that nobody has read about, and says so in the menu", async () => {
+    const inspect = async (scenario: string) => {
+      const fx = await setup(scenario);
+      const inspected = await fx.driver.inspect({
+        sourceId: "opencode",
+        config: {},
+        providerState: fx.context.providerState,
+        environment: fx.context.environment,
+        signal: fx.context.signal,
+        workingDirectory: fx.context.workspacePath,
+      });
+      if (inspected.status !== "ready") throw new Error("Expected ready");
+      return inspected.models;
+    };
+    // OpenCode's own default, at no price, under a name that doesn't say so.
+    expect(await inspect("unread-free")).toEqual([
+      expect.objectContaining({
+        description: "Free, from OpenCode. What you write may be used to improve it.",
+        isDefault: false,
+        modelId: "union-alpha",
+      }),
+      expect.objectContaining({ isDefault: true, modelId: "hy4-flash-free" }),
+    ]);
+    expect((await inspect("unread-free-only")).map(({ isDefault }) => isDefault)).toEqual([false]);
+  });
+
   it("normalizes catalogs exceeding 8,192 models gracefully to partial instead of failing", async () => {
     const fx = await setup("many-models");
     const inspected = await fx.driver.inspect({

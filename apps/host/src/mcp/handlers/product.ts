@@ -59,7 +59,7 @@ import { assertTaskFolderAccess, ThreadService } from "../../threads/thread-serv
 import { ThreadWaitService } from "../../threads/thread-wait.js";
 import { questionFields } from "./agent-person.js";
 import type { TaskQuestionNotices } from "../../threads/task-question-notices.js";
-import { readThreadWaitSnapshot } from "@opensteer/database";
+import { lastPersonMessageInRun, readThreadWaitSnapshot } from "@opensteer/database";
 import {
   admitExecution,
   admitExecutionComputer,
@@ -84,6 +84,7 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
   catalogDefaultModelSelection,
+  chosenOn,
   isPlaceContentPart,
   zeroSequence,
   taskLineageMaxDepth,
@@ -2232,7 +2233,7 @@ export class ProductToolHandlers {
       if (assignment) throw conflict("task already has an open delegation");
     }
     const preferences = await this.#store.getExecutionPreferences(caller.userId);
-    const preferred = preferences.history.find((entry) => entry.environmentId === environmentId);
+    const preferred = chosenOn(preferences.history, environmentId);
     const named = existing?.harnessInstanceId ?? input.aiAccountId ?? preferred?.harnessInstanceId;
     const automatic = named
       ? null
@@ -2406,6 +2407,16 @@ export class ProductToolHandlers {
     },
   ) {
     const { caller, input } = call;
+    const lastSaid =
+      caller.kind === "run"
+        ? () =>
+            lastPersonMessageInRun(this.#store.database, {
+              threadId: caller.thread.id,
+              runId: caller.claims.runId,
+            })
+        : undefined;
+    // Before every other read: a message that arrives during those ends the wait as well.
+    const heard = await lastSaid?.();
     // A caller waiting on the conversation of a task it assigned is waiting on that task: the
     // result it is handed must not also return to it by itself.
     const own = input.taskId ? await this.#assignedTask(caller, input.taskId) : undefined;
@@ -2487,9 +2498,11 @@ export class ProductToolHandlers {
                     .where("bridgeAccountId", "is", null)
                     .executeTakeFirst()
                 : undefined;
+            const said = await lastSaid?.();
             await call.checkLive?.();
             return {
               ...snapshot,
+              personSpoke: said !== heard,
               ...(task ? { settled: task.status !== "open", messages: [] } : {}),
               ...(connection ? { authorityExpiresAt: connection.expiresAt.getTime() } : {}),
               connected: this.#takesWork(thread.environmentId),
@@ -2573,25 +2586,31 @@ export class ProductToolHandlers {
           ? {
               next: "A Request is pending in Opensteer. Read it with opensteer_request_read using pendingRequest.id.",
             }
-          : result.status === "timed_out"
+          : result.personSpoke && result.status === "running"
             ? {
-                next: [
-                  "The wait timed out. It did not stop the work.",
-                  ...(this.#isEnvironmentConnected(target.environmentId)
-                    ? []
-                    : ["The computer was asleep. It was asked to wake and is not connected yet."]),
-                  ...(waitId && caller.kind === "run"
-                    ? [
-                        "With nothing else to do, end your reply: the result comes back to you by itself.",
-                      ]
-                    : []),
-                  // By name: after a delegation that waited, "again" could start the work twice.
-                  `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
-                ].join(" "),
+                next: "The person wrote to this task. You read it next. The work you waited for goes on, and its result reaches you by itself.",
               }
-            : assignment && task
-              ? { next: "The delegated reply, when collected here, is in task.result." }
-              : {}),
+            : result.status === "timed_out"
+              ? {
+                  next: [
+                    "The wait timed out. It did not stop the work.",
+                    ...(this.#isEnvironmentConnected(target.environmentId)
+                      ? []
+                      : [
+                          "The computer was asleep. It was asked to wake and is not connected yet.",
+                        ]),
+                    ...(waitId && caller.kind === "run"
+                      ? [
+                          "With nothing else to do, end your reply: the result comes back to you by itself.",
+                        ]
+                      : []),
+                    // By name: after a delegation that waited, "again" could start the work twice.
+                    `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
+                  ].join(" "),
+                }
+              : assignment && task
+                ? { next: "The delegated reply, when collected here, is in task.result." }
+                : {}),
         hasMore: result.hasMore === true || items.length < result.messages.length,
       };
     } finally {

@@ -185,32 +185,33 @@ function uncachedInputSchema(tool: AnyAgentToolSpec): Record<string, unknown> {
   return schema;
 }
 
-it("hashes exactly the revision the uncached derivation hashed, for every tool set a Run can get", () => {
-  const capabilityKeys = ["tabs", "pages", "computerUse", "apps"] as const;
-  const grants: (AgentGrant | undefined)[] = [
-    undefined,
-    { scope: "everything" },
-    { scope: "selected", tasks: true, resources: [] },
-    {
-      scope: "selected",
-      tasks: false,
-      resources: [
-        { kind: "browser-profile", profileId: createId("browserProfile") as BrowserProfileId },
-      ],
-    },
-  ];
-  const seen = new Set<string>();
-  let compared = 0;
-  // The uncached derivation is deterministic per tool; derive each once so the matrix stays fast.
-  const derived = new Map<object, Record<string, unknown>>();
-  const expectedSchema = (tool: AnyAgentToolSpec) => {
-    const source = tool.advertisedInputSchema ?? tool.input;
-    let schema = derived.get(source);
-    if (!schema) derived.set(source, (schema = uncachedInputSchema(tool)));
-    return schema;
-  };
-  for (let bits = 0; bits < 16; bits++)
-    for (const purpose of TaskPurposeSchema.options)
+it.each(TaskPurposeSchema.options)(
+  "hashes exactly the revision the uncached derivation hashed, for every tool set a Run can get (%s)",
+  (purpose) => {
+    const capabilityKeys = ["tabs", "pages", "computerUse", "apps"] as const;
+    const grants: (AgentGrant | undefined)[] = [
+      undefined,
+      { scope: "everything" },
+      { scope: "selected", tasks: true, resources: [] },
+      {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "browser-profile", profileId: createId("browserProfile") as BrowserProfileId },
+        ],
+      },
+    ];
+    const seen = new Set<string>();
+    let compared = 0;
+    // The uncached derivation is deterministic per tool; derive each once so the matrix stays fast.
+    const derived = new Map<object, Record<string, unknown>>();
+    const expectedSchema = (tool: AnyAgentToolSpec) => {
+      const source = tool.advertisedInputSchema ?? tool.input;
+      let schema = derived.get(source);
+      if (!schema) derived.set(source, (schema = uncachedInputSchema(tool)));
+      return schema;
+    };
+    for (let bits = 0; bits < 16; bits++)
       for (const accessMode of ThreadAccessModeSchema.options)
         for (const personalContext of [true, false])
           for (const grant of grants)
@@ -255,10 +256,11 @@ it("hashes exactly the revision the uncached derivation hashed, for every tool s
               seen.add(runTools.map(({ name }) => name).join(","));
               compared++;
             }
-  // Filtered subsets, not one inventory: the matrix reaches many distinct tool sets.
-  expect(compared).toBe(16 * 3 * 4 * 2 * 4 * 2);
-  expect(seen.size).toBeGreaterThan(20);
-});
+    // Filtered subsets, not one inventory: the matrix reaches many distinct tool sets.
+    expect(compared).toBe(16 * 4 * 2 * 4 * 2);
+    expect(seen.size).toBeGreaterThan(20);
+  },
+);
 
 it("gives every caller its own copy of the schema and keeps the shared one unwritable", () => {
   for (const tool of agentTools) {

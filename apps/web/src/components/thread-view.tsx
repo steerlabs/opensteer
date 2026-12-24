@@ -396,6 +396,7 @@ const ThreadView = memo(function ThreadView({
   const voiceThread = voiceHistory !== null;
   const readOnlyVoice = voiceThread && voiceHistory !== "current";
   const { dock: workspaceDock, nav, phone, selection, work } = useWorkspace();
+  const navigate = useNavigate();
   // A subagent opened from this conversation: in its column, or beside it when it stands alone and wide.
   const [searchParams] = useSearchParams();
   const openedNode = searchParams.get("subagent");
@@ -1328,6 +1329,7 @@ const ThreadView = memo(function ThreadView({
         ? {
             canRespond,
             model: limitRecovery,
+            signIn: () => void navigate("/settings/ai"),
             switchAccount: usageAlternative && {
               disabled: usageAlternativeBlocked,
               run: () =>
@@ -1342,6 +1344,7 @@ const ThreadView = memo(function ThreadView({
       canRespond,
       endedOriginMessage,
       limitRecovery,
+      navigate,
       thread.modelSelection,
       usageAlternative,
       usageAlternativeBlocked,

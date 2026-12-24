@@ -692,6 +692,89 @@ describe("Claude harness T3 parity overhaul", () => {
     });
   });
 
+  describe("Opensteer's own tools", () => {
+    const refusing = (refusals: number) => {
+      const received: SDKUserMessage[] = [];
+      let processes = 0;
+      const sdk: ClaudeAgentSdk = {
+        twoPhaseMcpRegistration: true,
+        query: ({ options, prompt }) => {
+          const id = providerSessionIdOf(options);
+          const refused = processes++ < refusals;
+          return generatedHandle(
+            async function* () {
+              for await (const message of prompt as AsyncIterable<SDKUserMessage>) {
+                received.push(message);
+                yield initFrame(id, {
+                  mcp_servers: [
+                    {
+                      name: "opensteer",
+                      source: "dynamic",
+                      status: refused ? "failed" : "connected",
+                    },
+                  ],
+                });
+                yield successFrame(id, "Done.");
+              }
+            },
+            {
+              initializationResult: async () => ({}),
+              setMcpServers: async (servers) => ({
+                added: Object.keys(servers),
+                errors: refused ? { opensteer: "HTTP 503" } : {},
+                removed: [],
+              }),
+            },
+          );
+        },
+      };
+      return { sdk, received, processes: () => processes };
+    };
+    const notices = (observer: ReturnType<typeof observe>) =>
+      observer.events.flatMap((event) =>
+        event.type === "assistant.message" && event.data.phase === "commentary"
+          ? event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+          : [],
+      );
+
+    it("tries once more, and says nothing when that reaches them", async () => {
+      const claude = refusing(1);
+      const { adapter, session } = await openHarness(claude.sdk);
+      const observer = observe(session.events);
+      await runTurn(session, "Ask me something");
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+      expect(claude.processes()).toBe(2);
+      expect(claude.received).toHaveLength(1);
+      expect(JSON.stringify(claude.received)).not.toContain("could not be reached");
+      expect(notices(observer)).toEqual([]);
+    });
+
+    it("tells the person and the agent once they stay away, and the next message starts afresh", async () => {
+      const claude = refusing(2);
+      const { adapter, session } = await openHarness(claude.sdk);
+      const observer = observe(session.events);
+      await runTurn(session, "Ask me something");
+      expect(notices(observer)).toEqual([
+        expect.stringContaining("Opensteer could not give this agent its tools"),
+      ]);
+      const [own, ...rest] = claude.received[0]!.message.content as { readonly text: string }[];
+      expect(own!.text).toContain("could not be reached for this message");
+      expect(JSON.stringify(rest)).toContain("Ask me something");
+      await runTurn(session, "And now?");
+      expect(claude.processes()).toBe(3);
+      expect(JSON.stringify(claude.received[1])).not.toContain(
+        "could not be reached for this message",
+      );
+      expect(notices(observer)).toHaveLength(1);
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+      expect(observer.events.some((event) => event.type === "run.failed")).toBe(false);
+    });
+  });
+
   describe("4. Resume rewind, cut turns, binary realpath & transcript invalidation", () => {
     it.each([
       ["run-recovery", true],

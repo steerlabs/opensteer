@@ -1,5 +1,6 @@
 import { type BrowserCookie, browserCookieToCdp } from "@opensteer/browser-profile/cookies";
 import { LocalProfileStore, type CdpSession } from "@opensteer/browser-runtime-core";
+import { runSiteStorageScenario } from "@opensteer/browser-runtime-core/test-support/site-storage";
 import { runStateImportScenario } from "@opensteer/browser-runtime-core/test-support/state-import";
 import { LocalProfileBindingSchema, createBrowserSessionId } from "@opensteer/protocol";
 import { app } from "electron";
@@ -269,6 +270,18 @@ async function main() {
       );
     } finally {
       importer.close();
+    }
+    const storageRoot = path.join(root, "storage");
+    const carrier = new ElectronBrowserLauncher({
+      downloads: smokeDesktopDownloads(),
+      localProfileRoot: storageRoot,
+      pagePolicyPreloadPath: path.join(import.meta.dirname, "browser-page-preload.cjs"),
+    });
+    try {
+      const options = { launcher: carrier, nativeRoot: storageRoot };
+      process.stdout.write(JSON.stringify(await runSiteStorageScenario(options)) + "\n");
+    } finally {
+      carrier.close();
     }
   } catch (error) {
     failed = true;

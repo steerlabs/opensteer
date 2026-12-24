@@ -48,6 +48,18 @@ describe("automatic CLI updates", () => {
     await updates.setEnabled(false);
     expect(await updates.inspect(current, true)).toEqual({ enabled: false, due: false });
   });
+  it("is on from the beginning where the computer says so, until the person turns it off for good", async () => {
+    updates = new AutomaticEngineUpdates(directory, true);
+    expect(await updates.inspect(current)).toEqual({ enabled: true, due: false });
+    expect(updates.current).toBe(true);
+    await updates.setEnabled(false);
+    updates = new AutomaticEngineUpdates(directory, true);
+    expect(await updates.inspect(current)).toEqual({ enabled: false, due: false });
+    // What the person chose can't be read any more: never decide for them.
+    await writeFile(join(directory, "engine-updates.json"), "{ not json");
+    updates = new AutomaticEngineUpdates(directory, true);
+    expect((await updates.inspect(current)).enabled).toBe(false);
+  });
   it("starts each engine's wait again when the preference changes, but not when it is resent", async () => {
     await updates.setEnabled(true);
     await updates.inspect(current);

@@ -123,6 +123,30 @@ interface ProcessInventory {
 /** Every process of the Runner's user, with the marker each carries. */
 type ProcessLister = (variable: string) => Promise<readonly ListedProcess[] | ProcessInventory>;
 
+/**
+ * Lets everybody who asks while a listing is read share the next one: executions that end together
+ * cost one, not one each. A listing reads every process of the computer on the Runner's one thread,
+ * and with some hundred agents that thread did little else while many of them ended.
+ *
+ * Each answer still comes from a listing that began after its question, so no proof that an
+ * execution is gone rests on an older look.
+ */
+function sharedLister(list: ProcessLister): ProcessLister {
+  let last: Promise<unknown> = Promise.resolve();
+  let next: ReturnType<ProcessLister> | undefined;
+  return (variable) => {
+    if (next) return next;
+    const listing = last.then(() => {
+      // It begins now: whoever asks from here on gets the one after it.
+      next = undefined;
+      return list(variable);
+    });
+    next = listing;
+    last = listing.catch(() => undefined);
+    return listing;
+  };
+}
+
 type ProcessProbe = (pid: number) => "alive" | "gone" | "unknown";
 
 function normalizeInventory(result: readonly ListedProcess[] | ProcessInventory): {
@@ -331,7 +355,8 @@ export class ExecutionContainment {
       .digest("base64url")
       .slice(0, 16);
     const platform = options.platform ?? process.platform;
-    this.#list = options.listProcesses ?? processListerFor(platform);
+    const list = options.listProcesses ?? processListerFor(platform);
+    this.#list = list && sharedLister(list);
     this.#probeAlive =
       options.probeAlive ??
       (options.listProcesses === undefined && (platform === "linux" || platform === "darwin")

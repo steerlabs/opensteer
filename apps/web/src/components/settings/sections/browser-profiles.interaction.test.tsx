@@ -2,7 +2,11 @@
 
 import { createId, RunnerIdSchema } from "@opensteer/core";
 
-import type { HostSnapshot } from "@opensteer/client/host";
+import {
+  browserProfileSettingsRows,
+  browserSignInCopyDefaults,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -157,6 +161,262 @@ describe("Settings → Browser profiles", () => {
   it("opens the name field when sent here to add a profile", async () => {
     const { page } = await mount({ path: "/settings/browser-profiles?new" });
     expect(page.querySelector('input[aria-label="New profile name"]')).not.toBeNull();
+  });
+
+  it("pre-fills Mac → Cloud when there is one local and one cloud profile, copies with one button, and shows the honest note", async () => {
+    const cloudRunnerId = RunnerIdSchema.parse("rnr_77777777-7777-4777-8777-777777777777");
+    const macRunnerId = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
+    const { dispatch, page } = await mount({
+      profiles: [
+        { homeRunnerId: macRunnerId, id: "bpr_mac", name: "Mac" },
+        { homeRunnerId: cloudRunnerId, id: "bpr_cloud", name: "Cloud" },
+      ],
+      placements: [
+        {
+          kind: "runner",
+          runnerId: cloudRunnerId,
+          label: "Cloud",
+          runtimeId: null,
+          available: true,
+          environmentIds: [],
+          hosted: { browserId: "main", computerId: cloudRunnerId, profileId: "bpr_cloud" },
+        },
+      ],
+    });
+    dispatch.mockResolvedValueOnce({
+      type: "browser.sign-in.copy",
+      copied: 4,
+      skipped: [{ site: "https://127.0.0.1", reason: "not-allowed" }],
+    } as never);
+
+    await click(button(page, "Manage Cloud"));
+    await click(menuItem("Copy sign-ins…"));
+
+    const fromSelect = page.querySelector<HTMLSelectElement>(
+      'select[aria-label="Copy sign-ins from"]',
+    )!;
+    const toSelect = page.querySelector<HTMLSelectElement>(
+      'select[aria-label="Copy sign-ins to"]',
+    )!;
+    expect(fromSelect.value).toBe("bpr_mac");
+    expect(toSelect.value).toBe("bpr_cloud");
+    // No per-site picker or checkboxes.
+    expect(page.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+
+    await click(button(page, "Copy"));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "browser.sign-in.copy",
+        from: "bpr_mac",
+        to: "bpr_cloud",
+      }),
+    );
+    expect("sites" in (dispatch.mock.calls[0]![0] as Record<string, unknown>)).toBe(false);
+    expect(page.textContent).toContain("Copied sign-ins for 4 sites (1 skipped).");
+    expect(page.textContent).toContain("Skipped 127.0.0.1.");
+    expect(page.textContent).toContain("Some sites may ask you to sign in again.");
+  });
+
+  it("shows storage details (unknown, open in target, may-ask-again, and copied=0 with storage), renames Cancel to Close while copying, refuses missing receipts, and never silently redirects selections", async () => {
+    const cloudRunnerId = RunnerIdSchema.parse("rnr_77777777-7777-4777-8777-777777777777");
+    const macRunnerId = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
+    const otherRunnerId = RunnerIdSchema.parse("rnr_88888888-8888-4888-8888-888888888888");
+    const { dispatch, page, setProfiles, snapshot } = await mount({
+      profiles: [
+        { homeRunnerId: macRunnerId, id: "bpr_mac", name: "Mac" },
+        { homeRunnerId: cloudRunnerId, id: "bpr_cloud", name: "Cloud" },
+        { homeRunnerId: otherRunnerId, id: "bpr_studio", name: "Studio" },
+      ],
+      placements: [
+        {
+          kind: "runner",
+          runnerId: cloudRunnerId,
+          label: "Cloud",
+          runtimeId: null,
+          available: true,
+          environmentIds: [],
+          hosted: { browserId: "main", computerId: cloudRunnerId, profileId: "bpr_cloud" },
+        },
+      ],
+    });
+
+    // When this computer (Desk Mac) has one local profile and there is one cloud profile,
+    // the local → cloud shortcut applies when opening Mac or Cloud, never a third profile (Studio).
+    const sortedRows = browserProfileSettingsRows(snapshot, "restart-device");
+    expect(browserSignInCopyDefaults(sortedRows, snapshot, "restart-device", "bpr_cloud")).toEqual({
+      from: "bpr_mac",
+      to: "bpr_cloud",
+    });
+    expect(browserSignInCopyDefaults(sortedRows, snapshot, "restart-device", "bpr_mac")).toEqual({
+      from: "bpr_mac",
+      to: "bpr_cloud",
+    });
+    expect(browserSignInCopyDefaults(sortedRows, snapshot, "restart-device", "bpr_studio")).toEqual(
+      { from: "bpr_studio", to: "bpr_cloud" },
+    );
+
+    // Opening on a third profile (Studio) prefers Studio as From.
+    await click(button(page, "Manage Studio"));
+    await click(menuItem("Copy sign-ins…"));
+    const studioFrom = page.querySelector<HTMLSelectElement>(
+      'select[aria-label="Copy sign-ins from"]',
+    )!;
+    expect(studioFrom.value).toBe("bpr_studio");
+    await click(button(page, "Cancel"));
+
+    // Select Mac → Cloud; pending state labels the secondary button "Close".
+    const deferred = Promise.withResolvers<unknown>();
+    dispatch.mockReturnValueOnce(deferred.promise as never);
+    await click(button(page, "Manage Cloud"));
+    await click(menuItem("Copy sign-ins…"));
+    const cloudFrom = page.querySelector<HTMLSelectElement>(
+      'select[aria-label="Copy sign-ins from"]',
+    )!;
+    const cloudTo = page.querySelector<HTMLSelectElement>('select[aria-label="Copy sign-ins to"]')!;
+    await act(async () => {
+      cloudFrom.value = "bpr_mac";
+      cloudFrom.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      cloudTo.value = "bpr_cloud";
+      cloudTo.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(button(page, "Copy"));
+    expect(button(page, "Close")).not.toBeNull();
+
+    // Resolve with rich storage issues (unknown, open singular, may-ask-again >3 sites).
+    await act(async () => {
+      deferred.resolve({
+        type: "browser.sign-in.copy",
+        copied: 5,
+        skipped: [],
+        storage: [
+          { site: "https://x.com", reason: "unknown" },
+          { site: "https://mail.google.com", reason: "open" },
+          { site: "https://a.com", reason: "may-ask-again" },
+          { site: "https://b.com", reason: "may-ask-again" },
+          { site: "https://c.com", reason: "may-ask-again" },
+          { site: "https://d.com", reason: "may-ask-again" },
+        ],
+      });
+      await Promise.resolve();
+    });
+    expect(page.textContent).toContain("Copied sign-ins for 5 sites.");
+    expect(page.textContent).toContain(
+      "We can’t tell whether everything came over for x.com. Check it before you copy it again.",
+    );
+    expect(page.textContent).toContain(
+      "Already open in Cloud: mail.google.com. If it asks you to sign in, close its tab and copy again.",
+    );
+    expect(page.textContent).toContain(
+      "a.com, b.com, c.com and 1 more may ask you to sign in again.",
+    );
+    expect(page.textContent).not.toContain("Some sites may ask you to sign in again.");
+
+    // copied === 0 with storage never says "No sign-ins to copy" — surfaces honest summary + note.
+    dispatch.mockResolvedValueOnce({
+      type: "browser.sign-in.copy",
+      copied: 0,
+      skipped: [],
+      storage: [{ site: "https://history-only.test", reason: "unknown" }],
+    } as never);
+    await click(button(page, "Copy"));
+    expect(page.textContent).toContain("Some site data may not have come over.");
+    expect(page.textContent).not.toContain("No sign-ins to copy.");
+    expect(page.textContent).not.toContain("No sign-ins were copied");
+    expect(page.textContent).toContain(
+      "We can’t tell whether everything came over for history-only.test. Check it before you copy it again.",
+    );
+
+    // copied === 0 with open storage + skipped sites keeps "(1 skipped)" on the storage summary.
+    dispatch.mockResolvedValueOnce({
+      type: "browser.sign-in.copy",
+      copied: 0,
+      skipped: [{ site: "https://127.0.0.1", reason: "not-allowed" }],
+      storage: [
+        { site: "https://one.test", reason: "open" },
+        { site: "https://two.test", reason: "open" },
+      ],
+    } as never);
+    await click(button(page, "Copy"));
+    expect(page.textContent).toContain("Some site data may not have come over (1 skipped).");
+    expect(page.textContent).toContain(
+      "Already open in Cloud: one.test and two.test. If they ask you to sign in, close their tabs and copy again.",
+    );
+    expect(page.textContent).toContain("Skipped 127.0.0.1.");
+
+    // Absent/mismatched command receipt surfaces an error instead of a fake success message.
+    dispatch.mockResolvedValueOnce(undefined as never);
+    await click(button(page, "Copy"));
+    expect(page.textContent).toContain("Couldn’t confirm the sign-ins were copied.");
+    expect(page.textContent).not.toContain("Sign-ins copied.");
+
+    // Explicit target choice is not silently redirected if that profile disappears from the snapshot.
+    const toSelect = page.querySelector<HTMLSelectElement>(
+      'select[aria-label="Copy sign-ins to"]',
+    )!;
+    await act(async () => {
+      toSelect.value = "bpr_studio";
+      toSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await setProfiles(snapshot.browserProfiles.filter((p) => p.id !== "bpr_studio"));
+    const copyButton = page.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(copyButton.disabled).toBe(true);
+  });
+
+  it("lists connected Chromes in From, copies into the target profile, and hides Copy sign-ins… when unsupported", async () => {
+    const chromeId = createId("browserSource");
+    const offlineChromeId = createId("browserSource");
+    const { dispatch, page } = await mount({
+      chromeSources: [
+        { id: chromeId, name: "Personal Chrome", connected: true },
+        { id: offlineChromeId, name: "Laptop Chrome", connected: false },
+      ],
+    });
+    dispatch.mockResolvedValueOnce({
+      type: "browser.sign-in.copy",
+      copied: 1,
+      skipped: [],
+    } as never);
+
+    await click(button(page, "Manage Work"));
+    await click(menuItem("Copy sign-ins…"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const fromSelect = page.querySelector<HTMLSelectElement>(
+      'select[aria-label="Copy sign-ins from"]',
+    )!;
+    const toSelect = page.querySelector<HTMLSelectElement>(
+      'select[aria-label="Copy sign-ins to"]',
+    )!;
+    const offlineOption = [...fromSelect.options].find((opt) => opt.value === offlineChromeId);
+    expect(offlineOption?.disabled).toBe(true);
+
+    await act(async () => {
+      fromSelect.value = chromeId;
+      fromSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      toSelect.value = "bpr_work";
+      toSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(button(page, "Copy"));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "browser.sign-in.copy",
+        from: chromeId,
+        to: "bpr_work",
+      }),
+    );
+    expect(page.textContent).toContain("Copied sign-ins for 1 site.");
+    expect(page.textContent).toContain("Some sites may ask you to sign in again.");
+
+    // A Host without browser-sign-in-copy-v1 omits "Copy sign-ins…" from the menu.
+    const { page: older } = await mount({ canCopy: false });
+    await click(button(older, "Manage Work"));
+    expect(menuItems()).toEqual(["Rename", "Delete profile"]);
   });
 });
 
@@ -366,12 +626,19 @@ it("distinguishes the next selection from the current route during hand-back", a
 async function mount(
   input: {
     readonly manageable?: boolean;
+    readonly canCopy?: boolean;
     readonly path?: string;
     readonly deletions?: HostSnapshot["browserProfileDeletions"];
     readonly browserExit?: HostSnapshot["browserExit"];
     readonly placements?: HostSnapshot["browserPlacements"];
     readonly homes?: HostSnapshot["browserProfileHomes"];
+    readonly profiles?: HostSnapshot["browserProfiles"];
     readonly engineSignIns?: HostSnapshot["engineSignInProfiles"];
+    readonly chromeSources?: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly connected: boolean;
+    }[];
     readonly unreadable?: boolean;
     /** Whether a complete inventory of the profiles was read before the failure. */
     readonly held?: boolean;
@@ -392,10 +659,36 @@ async function mount(
   }
   // Each command's effect on the snapshot is the client's, covered with its patches.
   const dispatch = vi.spyOn(hostClient, "dispatch").mockResolvedValue(undefined as never);
+  const origRpc = hostClient.rpc;
+  Object.defineProperty(hostClient, "rpc", {
+    configurable: true,
+    value: new Proxy(origRpc, {
+      get(target, prop, receiver) {
+        if (prop === "browser.sources.get") {
+          return async () => ({
+            ok: true as const,
+            data: {
+              extensionDirectory: "/tmp/ext",
+              sites: [],
+              sources: (input.chromeSources ?? []).map((source) => ({
+                connected: source.connected,
+                createdAt: "2026-12-24T00:00:00.000Z",
+                id: source.id as never,
+                lastSeenAt: null,
+                name: source.name,
+              })),
+            },
+          });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }),
+  });
   const base = hostClient.getSnapshot();
   const snapshot = {
     ...base,
     browserProfileManageAvailable: input.manageable ?? true,
+    browserSignInCopyAvailable: input.canCopy ?? input.manageable ?? true,
     browserProfileDeletions: input.deletions,
     engineSignInProfiles: input.engineSignIns,
     browserExit: input.browserExit,
@@ -417,7 +710,7 @@ async function mount(
         status: "online",
       },
     ],
-    browserProfiles: [
+    browserProfiles: input.profiles ?? [
       { homeRunnerId: null, id: "bpr_work", name: "Work" },
       { homeRunnerId: null, id: "bpr_shopping", name: "Shopping" },
     ],
@@ -451,10 +744,15 @@ async function mount(
       snapshot.browserProfileDeletions = deletions;
       await act(async () => paint());
     },
+    async setProfiles(profiles: HostSnapshot["browserProfiles"]) {
+      snapshot.browserProfiles = profiles;
+      await act(async () => paint());
+    },
     dispatch,
     hostClient,
     page: container,
     retry,
+    snapshot,
   };
 }
 

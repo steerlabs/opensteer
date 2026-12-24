@@ -170,6 +170,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "browser.source.rename": "Rename a paired Chrome",
   "browser.source.revoke": "Unpair a Chrome",
   "browser.session.sign-in": "Copy a Chrome sign-in into a browser",
+  "browser.sign-in.copy": "Copy sign-ins between browsers",
   "browser.sign-in.respond": "Answer a Chrome sign-in Request",
   "browser.password-sign-in.respond": "Answer a saved login or card Request",
   "device.exit.enable": "Add a computer for Cloud Browser traffic",
@@ -569,6 +570,10 @@ export function commandGives(
         : "This version can read the app's secrets and change its live data. Existing links will serve it.";
     case "browser.session.sign-in":
       return "Your Chrome sign-in for this site would be copied into a browser your agents use.";
+    case "browser.sign-in.copy":
+      return shape.class === "approve"
+        ? "Your Chrome sign-ins would be copied into a browser your agents use."
+        : null;
     case "plugins.account.link":
       return "This plugin could act with that account.";
     case "harness.create":

@@ -52,6 +52,8 @@ const FileSchema = z.object({
   part: ContentPartSchema.refine(
     (part: ContentPart): part is ArtifactContentPart => part.type === "artifact",
   ).nullable(),
+  /** How the message names a file too large to attach, once it is in the task's folder. */
+  mention: z.string().optional(),
   sizeBytes: z.number(),
 });
 

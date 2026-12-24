@@ -3806,6 +3806,96 @@ describe("SessionCdpRouter: Chrome extension boundaries (2a and 2b)", () => {
     await router.close();
   });
 
+  it("tells a connection a page's contexts only after the page answered what was asked before", async () => {
+    const backend = new FakeBackend();
+    backend.dedicatedContext = true;
+    backend.targetInfos = [{ targetId: "seed", type: "page" }];
+    const frameTree = Promise.withResolvers<void>();
+    // As Chromium: a page answers one session's commands one after the other, each in its own turn.
+    backend.prepareChannel = (channel) => {
+      const send = channel.send.bind(channel);
+      let before: Promise<unknown> = Promise.resolve();
+      channel.send = (method, parameters) =>
+        (before = before.then(async () => {
+          if (method === "Page.getFrameTree") await frameTree.promise;
+          await new Promise((resolve) => setImmediate(resolve));
+          return send(method, parameters);
+        }));
+    };
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    const client = router.openStandardClient("a", {
+      wholeContext: false,
+      connection: true,
+      lineage: { attachmentId: "first", seedTargetId: "seed" },
+    });
+    const heard: string[] = [];
+    client.onEvent(({ method }) => {
+      if (method.startsWith("Runtime.")) heard.push(method);
+    });
+    const { sessionId } = (await client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed", flatten: true },
+    })) as { sessionId: string };
+    // The router's own look at the page's contexts is done before the agent asks for anything.
+    await client.send({ method: "Page.enable", sessionId });
+    const asked = ["Page.getFrameTree", "Runtime.enable"].map((method) =>
+      client.send({ method, sessionId }).then(() => heard.push(method)),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(heard).toEqual([]);
+    frameTree.resolve();
+    await Promise.all(asked);
+    expect(heard).toEqual([
+      "Page.getFrameTree",
+      "Runtime.executionContextCreated",
+      "Runtime.enable",
+    ]);
+    await router.close();
+  });
+
+  it("keeps a page's contexts off when they are turned off before the page answered turning them on", async () => {
+    const backend = new FakeBackend();
+    backend.dedicatedContext = true;
+    backend.targetInfos = [{ targetId: "seed", type: "page" }];
+    const answer = Promise.withResolvers<void>();
+    let held = false;
+    backend.prepareChannel = (channel) => {
+      const send = channel.send.bind(channel);
+      channel.send = async (method, parameters) => {
+        if (held && method === "Runtime.enable") await answer.promise;
+        return send(method, parameters);
+      };
+    };
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "seed", async () => true, "/files/a");
+    const client = router.openStandardClient("a", {
+      wholeContext: false,
+      connection: true,
+      lineage: { attachmentId: "first", seedTargetId: "seed" },
+    });
+    const heard: string[] = [];
+    client.onEvent(({ method }) => {
+      if (method.startsWith("Runtime.")) heard.push(method);
+    });
+    const { sessionId } = (await client.send({
+      method: "Target.attachToTarget",
+      parameters: { targetId: "seed", flatten: true },
+    })) as { sessionId: string };
+    await client.send({ method: "Page.enable", sessionId });
+    held = true;
+    const enabled = client.send({ method: "Runtime.enable", sessionId });
+    await new Promise((resolve) => setImmediate(resolve));
+    await client.send({ method: "Runtime.disable", sessionId });
+    answer.resolve();
+    await enabled;
+    expect(heard).toEqual([]);
+    held = false;
+    await client.send({ method: "Runtime.enable", sessionId });
+    expect(heard).toEqual(["Runtime.executionContextCreated"]);
+    await router.close();
+  });
+
   it("ends a connection channel immediately if its main frame or child frame navigates to chrome-extension: (M1b)", async () => {
     const backend = new FakeBackend();
     backend.extensions = true;

@@ -247,42 +247,6 @@ function fix(connection: ConnectionView): HTMLElement | null {
   }
 }
 
-function budgetNotice(connection: ConnectionView): HTMLElement | null {
-  const { budget } = connection;
-  if (budget.used < budget.limit) return null;
-  let until: string | null = null;
-  if (budget.nextAt) {
-    const at = new Date(budget.nextAt);
-    const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    until = at.toDateString() === new Date().toDateString() ? time : `tomorrow at ${time}`;
-  }
-  return h(
-    "div.notice.notice--warn",
-    {},
-    icon("alert-circle"),
-    h(
-      "div.notice__body",
-      {},
-      h(
-        "p",
-        {},
-        h("strong", {}, `${budget.limit} new sites shared today.`),
-        ` ${connection.deploymentName} can't use another new site${until ? ` until ${until}` : ""} unless you allow more.`,
-      ),
-      h(
-        "div.notice__actions",
-        {},
-        button(
-          "btn.btn--small",
-          "Allow more today",
-          () => void act({ sourceId: connection.sourceId, type: "ui.budget.reset" }),
-          { "data-key": `budget:${connection.sourceId}` },
-        ),
-      ),
-    ),
-  );
-}
-
 function siteRow(connection: ConnectionView, site: ConnectionView["sites"][number]): HTMLElement {
   let host: string;
   try {
@@ -395,7 +359,6 @@ function deployment(connection: ConnectionView): HTMLElement {
       statusLabel(connection.state),
     ),
     fix(connection),
-    budgetNotice(connection),
     h(
       "div.sites",
       {},

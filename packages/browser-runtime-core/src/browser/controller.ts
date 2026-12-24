@@ -20,7 +20,12 @@ import {
   type StandardCdpAttachment,
   type CdpChannel,
 } from "@opensteer/browser-core";
-import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
+import {
+  browserCookiesFromCdp,
+  cookiesBySite,
+  type BrowserCookie,
+} from "@opensteer/browser-profile/cookies";
+import { maxBrowserSourceCookies } from "@opensteer/browser-profile/source-state";
 import type { InitialNavigation, InitialPageReady } from "@opensteer/protocol";
 import {
   BrowserCdpResultSchema,
@@ -108,6 +113,7 @@ import { readPictureGeometry, resolvePicturePoint } from "./pointer.js";
 import { TabStream, type TabStreamDiagnostic, type TabStreamSink } from "../stream/tab-stream.js";
 import type { ScriptTarget } from "./script-targets.js";
 import { stageFileMethod, type SessionFiles } from "./session-files.js";
+import type { SiteStorage } from "./site-storage.js";
 import type {
   BrowserTargetActivity,
   BrowserTargetResize,
@@ -149,6 +155,9 @@ interface BrowserControllerOptions {
     cookies: readonly BrowserCookie[],
     deadline: AbortSignal,
   ) => Promise<void>;
+  /** Reads raw CDP cookies from the host browser without modifying or closing anything. */
+  readCookies?: (deadline: AbortSignal) => Promise<readonly unknown[]>;
+  siteStorage?: SiteStorage | undefined;
   /** The saved-password sign-ins of the host this session runs inside. */
   signIns: HostSignIns;
   sink: BrowserControllerSink;
@@ -704,6 +713,9 @@ export class BrowserController {
   private unsubscribeAgentCommand: (() => void) | null = null;
   private readonly platform: NodeJS.Platform;
   private readonly replaceSiteCookies: BrowserControllerOptions["replaceSiteCookies"];
+  private readonly readCookies: BrowserControllerOptions["readCookies"];
+  private readonly siteStorage: BrowserControllerOptions["siteStorage"];
+  private carriesStorage = false;
   private readonly signIns: HostSignIns;
   private readonly gestures = new Map<BrowserSurfaceId, PointerGesture>();
   private readonly keys = new Map<
@@ -802,6 +814,8 @@ export class BrowserController {
     this.ledger = options.ledger;
     this.platform = options.platform ?? process.platform;
     this.replaceSiteCookies = options.replaceSiteCookies;
+    this.readCookies = options.readCookies;
+    this.siteStorage = options.siteStorage;
     this.signIns = options.signIns;
     this.maxPendingCommands = options.maxPendingCommands ?? 128;
     this.maxPendingMessageBytes = options.maxPendingMessageBytes ?? 2 * 1_024 * 1_024;
@@ -1181,6 +1195,7 @@ export class BrowserController {
       opening.abort(new BrowserRuntimeError("conflict", "The browser session closed."));
     this.openOperations.clear();
     this.#passkeys?.disconnect(this.claims.sessionId);
+    if (this.carriesStorage) void this.siteStorage?.close();
     this.closePromise ??= this.closeOnce();
     return this.closePromise;
   }
@@ -2329,6 +2344,14 @@ export class BrowserController {
       await this.importSiteState(message);
       return;
     }
+    if (message.type === "state.export") {
+      await this.exportSiteState(message);
+      return;
+    }
+    if (message.type === "state.storage") {
+      await this.carrySiteStorage(message);
+      return;
+    }
     if (
       message.type === "signin.probe" ||
       message.type === "login.authorize" ||
@@ -2846,37 +2869,32 @@ export class BrowserController {
    * Answers every outcome with `state.import.result` so the Host can settle the
    * operation it named; a bare `browser.error` would carry no `operationId`.
    */
+  private async runStateOperation<T>(
+    msg: string,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (this.claims.access !== "read-write")
+      throw new BrowserRuntimeError(
+        "forbidden",
+        "Browser state transfer requires read-write access.",
+        { unsent: true },
+      );
+    const deadline = new AbortController();
+    return withTimeout(run(deadline.signal), browserStateImportRuntimeTimeoutMs, {
+      timeoutError: () => {
+        deadline.abort();
+        return new BrowserRuntimeError("conflict", msg, { retryable: true });
+      },
+    });
+  }
+
   private async importSiteState(
     message: Extract<BrowserClientMessage, { type: "state.import" }>,
   ): Promise<void> {
     let error: BrowserRuntimeError | null = null;
     try {
-      // Writing sign-in state changes who the browser is signed in as, for
-      // every session on this host, so a view-only attachment cannot ask.
-      if (this.claims.access !== "read-write") {
-        throw new BrowserRuntimeError(
-          "forbidden",
-          "Importing browser state requires read-write access.",
-        );
-      }
-      // Answer before the Host's own deadline, and stop the write if it has not
-      // started, so a sign-in the Host reports as failed never lands later.
-      const deadline = new AbortController();
-      await withTimeout(
-        this.replaceSiteCookies(message.site, message.cookies, deadline.signal),
-        browserStateImportRuntimeTimeoutMs,
-        {
-          timeoutError: () => {
-            deadline.abort();
-            return new BrowserRuntimeError(
-              "conflict",
-              "The browser did not apply the sign-in in time.",
-              {
-                retryable: true,
-              },
-            );
-          },
-        },
+      await this.runStateOperation("The browser did not apply the sign-in in time.", (signal) =>
+        this.replaceSiteCookies(message.site, message.cookies, signal),
       );
     } catch (caught) {
       error = normalizeControllerError(caught);
@@ -2886,6 +2904,116 @@ export class BrowserController {
       operationId: message.operationId,
       type: "state.import.result",
     });
+  }
+
+  private async exportSiteState(
+    message: Extract<BrowserClientMessage, { type: "state.export" }>,
+  ): Promise<void> {
+    let error: BrowserRuntimeError | null = null;
+    let cookies: BrowserCookie[] | undefined;
+    let nextAfterSite: string | undefined;
+    let skipped: { readonly site: string; readonly reason: "too-large" }[] | undefined;
+    try {
+      if (!this.readCookies)
+        throw new BrowserRuntimeError("conflict", "This browser runtime cannot export cookies.", {
+          reason: "runtime-outdated",
+          unsent: true,
+        });
+      const raw = await this.runStateOperation(
+        "The browser did not export cookies in time.",
+        this.readCookies,
+      );
+      const exported = browserCookiesFromCdp(raw);
+      // Keep every `state.export.result` frame well below the 1 MiB Host-Runtime text frame limit.
+      const chunkMaxBytes = 512 * 1_024;
+      const chunkMaxCookies = 2_000;
+      const maxSiteBytes = 960 * 1_024;
+      const grouped = cookiesBySite(exported, message.sites);
+      const remaining = message.afterSite
+        ? grouped.filter(([site]) => site > message.afterSite!)
+        : grouped;
+      const chunkCookies: BrowserCookie[] = [];
+      const chunkSkipped: { readonly site: string; readonly reason: "too-large" }[] = [];
+      let chunkBytes = 0;
+      let lastProcessedSite: string | undefined;
+      let hasMore = false;
+      for (let i = 0; i < remaining.length; i++) {
+        const [site, siteCookies] = remaining[i]!;
+        if (siteCookies.length === 0) {
+          lastProcessedSite = site;
+          continue;
+        }
+        const siteBytes = Buffer.byteLength(JSON.stringify(siteCookies));
+        if (siteCookies.length > maxBrowserSourceCookies || siteBytes > maxSiteBytes) {
+          const entry = { site, reason: "too-large" as const };
+          const entryBytes = Buffer.byteLength(JSON.stringify(entry)) + 1;
+          if (
+            (chunkCookies.length > 0 || chunkSkipped.length > 0) &&
+            (chunkSkipped.length >= 2_000 || chunkBytes + entryBytes > chunkMaxBytes)
+          ) {
+            hasMore = true;
+            break;
+          }
+          chunkSkipped.push(entry);
+          chunkBytes += entryBytes;
+          lastProcessedSite = site;
+          continue;
+        }
+        if (
+          (chunkCookies.length > 0 || chunkSkipped.length > 0) &&
+          (chunkCookies.length + siteCookies.length > chunkMaxCookies ||
+            chunkBytes + siteBytes > chunkMaxBytes)
+        ) {
+          hasMore = true;
+          break;
+        }
+        chunkCookies.push(...siteCookies);
+        chunkBytes += siteBytes;
+        lastProcessedSite = site;
+        if (chunkBytes >= chunkMaxBytes && i + 1 < remaining.length) {
+          hasMore = true;
+          break;
+        }
+      }
+      cookies = chunkCookies;
+      if (chunkSkipped.length > 0) skipped = chunkSkipped;
+      if (hasMore && lastProcessedSite) nextAfterSite = lastProcessedSite;
+    } catch (caught) {
+      error = normalizeControllerError(caught);
+    }
+    await this.send({
+      ...(cookies ? { cookies } : {}),
+      ...(nextAfterSite ? { nextAfterSite } : {}),
+      ...(skipped ? { skipped } : {}),
+      error: error?.toProtocolError() ?? null,
+      operationId: message.operationId,
+      type: "state.export.result",
+    });
+  }
+
+  private async carrySiteStorage({
+    offset,
+    operationId,
+    origin,
+    write,
+  }: Extract<BrowserClientMessage, { type: "state.storage" }>): Promise<void> {
+    const answer = { error: null, operationId, type: "state.storage.result" } as const;
+    try {
+      if (this.claims.access !== "read-write" || !this.siteStorage)
+        throw new BrowserRuntimeError("forbidden", "This browser does not carry site storage.");
+      this.carriesStorage = origin !== null;
+      if (origin === null) {
+        await this.siteStorage.close();
+        await this.send(answer);
+      } else if (write)
+        await this.send({
+          ...answer,
+          written: await this.siteStorage.write(origin, { ...write, offset }),
+        });
+      else await this.send({ ...answer, read: await this.siteStorage.read(origin, offset) });
+    } catch (caught) {
+      await this.send({ ...answer, error: normalizeControllerError(caught).toProtocolError() });
+    }
   }
 
   private recordPasskeyInput(message: BrowserClientMessage, surfaceId: BrowserSurfaceId): void {

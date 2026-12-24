@@ -36,7 +36,7 @@ const exists = (path: string) =>
  */
 async function piRun(input: {
   readonly accessMode: ThreadAccessMode;
-  readonly commands: readonly string[];
+  readonly commands: (skill: string) => readonly string[];
   readonly decisions: readonly ("allow-once" | "reject")[];
 }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-pi-own-")));
@@ -60,6 +60,13 @@ async function piRun(input: {
   await mkdir(agentDirectory, { recursive: true });
   await mkdir(join(project, ".pi"), { recursive: true });
   await mkdir(state, { recursive: true });
+  const skill = join(root, "opensteer-skills", "plugins");
+  await mkdir(skill, { recursive: true });
+  await writeFile(
+    join(skill, "SKILL.md"),
+    "---\nname: plugins\ndescription: A skill Opensteer selected.\n---\nSKILL-BODY-MARKER\n",
+  );
+  const commands = input.commands(join(skill, "SKILL.md"));
   let body = "";
   const server = createServer((request, response) => {
     let text = "";
@@ -72,7 +79,7 @@ async function piRun(input: {
       }
       body += text;
       const step = text.split('"role":"tool"').length - 1;
-      const nextCommand = input.commands[step];
+      const nextCommand = commands[step];
       response.writeHead(200, { "content-type": "text/event-stream" });
       const chunk = (delta: unknown, finish: string | null) =>
         response.write(
@@ -209,7 +216,11 @@ async function piRun(input: {
       store: { directory: agentDirectory, id: "own-configuration" },
     },
     signal: AbortSignal.timeout(120_000),
-    skills: { skills: [] },
+    skills: {
+      skills: [
+        { fullName: "opensteer:plugins", localName: "plugins", path: skill, plugin: "opensteer" },
+      ],
+    },
     threadId,
     threadStateDirectory,
     workspacePath: project,
@@ -288,17 +299,20 @@ async function piRun(input: {
 it("runs Pi on the person's own configuration, adding Opensteer's gate and instructions", async () => {
   const run = await piRun({
     accessMode: "approval-required",
-    commands: ["touch blocked.txt", "touch ran.txt"],
-    decisions: ["reject", "allow-once"],
+    commands: (skill) => ["touch blocked.txt", "touch ran.txt", `cat '${skill}'`],
+    decisions: ["reject", "allow-once", "allow-once"],
   });
   expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
-  // Supervised holds through the driver's extension: both bash commands ask;
+  // Supervised holds through the driver's extension: every bash command asks;
   // rejecting the first stops it and allowing the second lets it run.
-  expect(run.requests).toHaveLength(2);
+  expect(run.requests).toHaveLength(3);
   expect(run.requests[0]).toContain("blocked.txt");
   expect(run.requests[1]).toContain("ran.txt");
   expect(run.blockedRan).toBe(false);
   expect(run.commandRan).toBe(true);
+  // Pi is told of Opensteer's skills by name and file, and reads one.
+  expect(run.body).toContain("opensteer:plugins");
+  expect(run.body).toContain("SKILL-BODY-MARKER");
   // The person's settings and MCP servers, and the project's they trusted, load;
   // the trusted project's shell prefix takes the place of theirs, as in Pi.
   expect(run.projectPrefixRan).toBe(true);

@@ -1,4 +1,4 @@
-import { createId, surrogateSafeCut } from "@opensteer/core";
+import { createId, surrogateSafeCut, type RunId, type ThreadId } from "@opensteer/core";
 import { transcriptIdentity } from "@opensteer/database";
 import { PersonalSyncSocket, type PersonalLiveUpdate } from "@opensteer/orchestration";
 import {
@@ -614,6 +614,66 @@ it("indexes bindings by thread for observeTail, read, re-tracking, and finish ac
   expect(fixture.live.read(fixture.scope)).toEqual([]);
 });
 
+it("keeps nothing of a Run nobody reads, and draws it whole at the task's end for its next reader", async () => {
+  const told: number[] = [];
+  const readTail = vi.fn(async () => undefined);
+  let kept: RunId | undefined;
+  const read = await liveFixture({
+    readTail,
+    // One Runner that keeps back what nobody reads.
+    tellRunners: (runIds) => {
+      told.push(runIds.size);
+      return new Set(kept && !runIds.has(kept) ? [kept] : []);
+    },
+  });
+  kept = read.runId;
+  try {
+    read.live.followReaders();
+    read.append("First words.\n\n");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read.frames()).toHaveLength(1);
+    expect(told.at(-1)).toBe(1);
+
+    read.socket.unsubscribe({ subscriptionId: "detail:0", generation: 1 });
+    read.live.followReaders();
+    expect(told.at(-1)).toBe(0);
+    // What was still under way when the reader left stands nowhere.
+    read.append("Unread.\n\n");
+    expect(read.live.read(read.scope)).toEqual([]);
+    // The task's transcript grows meanwhile, and with nobody reading, nobody asks how far.
+    read.live.committed(new Set([`thread:${read.threadId}`]));
+    expect(readTail).toHaveBeenCalledTimes(1);
+
+    read.socket.subscribe({
+      type: "client.subscribe",
+      subscriptionId: "detail:0",
+      generation: 2,
+      scope: read.scope,
+    });
+    read.live.followReaders();
+    await vi.advanceTimersByTimeAsync(0);
+    const whole = "First words.\n\nUnread.\n\nMore.\n\n";
+    read.accept({ op: "replace", stream: "assistant", text: whole, length: whole.length });
+    // The card waits until the end of the transcript is known.
+    expect(readTail).toHaveBeenCalledTimes(2);
+    expect(read.frames()).toHaveLength(1);
+    read.live.observeTail(read.threadId, "9");
+    // A reader whose own subscription is ready only now asks for what stands there.
+    expect(read.live.read(read.scope).map(({ update }) => update)).toMatchObject([
+      { offset: 0, text: whole },
+    ]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(read.frames()).toHaveLength(2);
+    expect(read.frames()[1]).toMatchObject({
+      item: { position: "10" },
+      update: { operation: "replace", offset: 0, text: whole, incomplete: false },
+    });
+  } finally {
+    read.live.close();
+    read.socket.close("test complete");
+  }
+});
+
 /** A fixed sequence of numbers below a bound (mulberry32), so a failure repeats. */
 function sequence(seed: number) {
   return (below: number) => {
@@ -633,7 +693,7 @@ function recorded(
 ) {
   const published: PersonalLiveUpdate[] = [];
   const live = new PersonalLiveText(
-    { publishLive: (_scope, update) => void published.push(update) },
+    { publishLive: (_scope, update) => void published.push(update), watchedScopes: () => [] },
     () => {},
     options.readTail,
     options.onError,
@@ -695,7 +755,13 @@ function recorded(
   return { live, published, run, ...first };
 }
 
-async function liveFixture(options: { readonly tail?: string | null } = {}) {
+async function liveFixture(
+  options: {
+    readonly tail?: string | null;
+    readonly readTail?: (threadId: ThreadId) => Promise<string | undefined>;
+    readonly tellRunners?: (read: ReadonlySet<RunId>) => ReadonlySet<RunId>;
+  } = {},
+) {
   const runId = createId("run");
   const threadId = createId("thread");
   const attemptId = createId("runAttempt");
@@ -768,7 +834,16 @@ async function liveFixture(options: { readonly tail?: string | null } = {}) {
     },
     close() {},
   });
-  const live = new PersonalLiveText({ publishLive: socket.offerLive.bind(socket) }, () => {});
+  const live = new PersonalLiveText(
+    {
+      publishLive: socket.offerLive.bind(socket),
+      watchedScopes: () => socket.watchedScopes(),
+    },
+    () => {},
+    options.readTail,
+    undefined,
+    options.tellRunners,
+  );
   live.track(runId, { attemptId, bindingGeneration: 1, threadId });
   // The runtime reads the tail when it tracks a Run.
   if (options.tail !== null) live.observeTail(threadId, options.tail ?? "2");

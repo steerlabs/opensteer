@@ -11,7 +11,9 @@ import {
   type HostApiHandlers,
   type HostApiServerContext,
 } from "@opensteer/protocol";
+import type { DatabaseSchema } from "@opensteer/database";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Kysely } from "kysely";
 import {
   browserSourceInvitationSigningBytes,
   encodeBrowserSourceInvitation,
@@ -21,6 +23,7 @@ import {
 } from "@opensteer/deployment-authority";
 import type { BrowserSourceService } from "../browser/browser-source-service.js";
 import type { PasswordSignInService } from "../browser/password-sign-in-service.js";
+import type { CommandProposal } from "../commands/actor.js";
 import { exchangeRouteOrigin } from "../access/session-exchange-routes.js";
 import { anonymousClientAddress } from "../identity/anonymous-client-address.js";
 import { hostInternalRoutePaths } from "./internal-routes.js";
@@ -29,6 +32,8 @@ export interface BrowserSourceRpcOptions {
   readonly service: BrowserSourceService;
   /** The person's answers to saved-login and card Requests. */
   readonly passwords: Pick<PasswordSignInService, "get" | "respond">;
+  /** Used to re-admit an approved agent Request right before a sign-in copy writes. */
+  readonly database?: Kysely<DatabaseSchema> | undefined;
   readonly revalidateSession: (context: HostApiServerContext) => Promise<void>;
   readonly canonicalOrigin: string;
   readonly authority: HostDiscoveryEnvelope;
@@ -77,6 +82,7 @@ export type BrowserSourceCommand = Extract<
       | `browser.source.${string}`
       | "browser.site.remove"
       | "browser.session.sign-in"
+      | "browser.sign-in.copy"
       | "browser.sign-in.respond"
       | "browser.password-sign-in.respond";
   }
@@ -87,23 +93,42 @@ export function isBrowserSourceCommand(command: HostApiCommand): command is Brow
     command.type.startsWith("browser.source.") ||
     command.type === "browser.site.remove" ||
     command.type === "browser.session.sign-in" ||
+    command.type === "browser.sign-in.copy" ||
     command.type === "browser.sign-in.respond" ||
     command.type === "browser.password-sign-in.respond"
   );
 }
 
-/** A paired Chrome's name or its removal, as the owner: the person, or an agent the door admitted. */
+/** A paired Chrome's name, its removal, or a browser sign-in copy, for the person or an admitted agent. */
 export async function ownerBrowserSourceCommand(
   options: Pick<BrowserSourceRpcOptions, "service">,
   ownerId: UserId,
   command: Extract<
     BrowserSourceCommand,
-    { type: "browser.source.rename" | "browser.source.revoke" }
+    { type: "browser.source.rename" | "browser.source.revoke" | "browser.sign-in.copy" }
   >,
+  copy?: {
+    readonly callerKey?: string | undefined;
+    readonly readmit?: (() => Promise<void>) | undefined;
+  },
 ): Promise<HostApiCommandOutput> {
   if (command.type === "browser.source.rename")
     await options.service.renameSource({ ownerId, sourceId: command.sourceId, name: command.name });
-  else await options.service.revokeSource({ ownerId, sourceId: command.sourceId });
+  else if (command.type === "browser.source.revoke")
+    await options.service.revokeSource({ ownerId, sourceId: command.sourceId });
+  else
+    return {
+      type: command.type,
+      ...(await options.service.copySignIns({
+        ...(copy?.callerKey ? { callerKey: copy.callerKey } : {}),
+        from: command.from,
+        idempotencyKey: command.idempotencyKey,
+        ownerId,
+        ...(copy?.readmit ? { readmit: copy.readmit } : {}),
+        ...(command.sites ? { sites: command.sites } : {}),
+        to: command.to,
+      })),
+    };
   return { type: command.type };
 }
 
@@ -111,6 +136,7 @@ export async function handleBrowserSourceCommand(
   options: BrowserSourceRpcOptions,
   command: BrowserSourceCommand,
   context: HostApiServerContext,
+  proposal?: CommandProposal,
 ): Promise<HostApiCommandOutput> {
   const ownerId = requireOwner(context);
   switch (command.type) {
@@ -122,6 +148,13 @@ export async function handleBrowserSourceCommand(
     case "browser.source.rename":
     case "browser.source.revoke":
       return ownerBrowserSourceCommand(options, ownerId, command);
+    case "browser.sign-in.copy":
+      return ownerBrowserSourceCommand(options, ownerId, command, {
+        callerKey: proposal ? `request:${proposal.requestId}` : "person",
+        ...(proposal?.readmit && options.database
+          ? { readmit: () => proposal.readmit!(options.database!) }
+          : {}),
+      });
     case "browser.site.remove":
       await options.service.removeSite({
         ownerId,

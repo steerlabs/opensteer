@@ -19,6 +19,7 @@ import {
   pageUnnameableReason,
   pageWithTarget,
   siteCookieReplacementBatch,
+  SiteStorage,
   type BrowserContext,
   type BrowserLaunchRequest,
   type BrowserLauncher,
@@ -1095,6 +1096,8 @@ class PlaywrightLaunchedBrowser implements LaunchedBrowser {
     privatePageTargetId?: string,
   ) {
     this.persistencePage = privatePage;
+    if (privatePage && browserContextId === undefined)
+      this.siteStorage = this.openSiteStorage(privatePage);
     this.owner = owner;
     this.browserCdp = browserCdp;
     this.browserContextId = browserContextId;
@@ -1202,6 +1205,42 @@ class PlaywrightLaunchedBrowser implements LaunchedBrowser {
         await channel.detach();
       }
     }
+  }
+
+  async readCookies(deadline: AbortSignal): Promise<readonly unknown[]> {
+    deadline.throwIfAborted();
+    const { cookies } = await this.browserCdp.send(
+      "Storage.getCookies",
+      this.browserContextId ? { browserContextId: this.browserContextId } : {},
+    );
+    return cookies;
+  }
+
+  /** Lends the profile's private page: hidden already, and there as long as the browser is. */
+  readonly siteStorage: SiteStorage | undefined;
+  private openSiteStorage(page: Page): SiteStorage {
+    return new SiteStorage({
+      openStoragePage: async () => {
+        // Right after launch the look for the tab helper may still use this page.
+        await this.contextHandle.sleepReady();
+        const session = await this.playwrightContext.newCDPSession(page);
+        const cdp = untypedCdp(session);
+        return {
+          send: (method, parameters) => cdp.send(method, parameters),
+          on: (method, listener) =>
+            cdp.on(method, (parameters) => listener(parameters as Record<string, unknown>)),
+          close: async () => {
+            await cdp.send("Page.navigate", { url: "about:blank" });
+            await session.detach();
+          },
+        };
+      },
+      openAddresses: () =>
+        this.playwrightContext
+          .pages()
+          .filter((other) => other !== page)
+          .map((other) => other.url()),
+    });
   }
 
   close(): Promise<void> {

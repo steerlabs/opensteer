@@ -91,6 +91,7 @@ function mediaInput(item: StagedAttachment, sending: boolean): ShelfMediaInput<S
     name: item.name,
     preview: item.previewUrl,
     retryable: item.retryable,
+    progress: item.progress,
     sizeBytes: item.sizeBytes,
     source: item,
     transfer: sending ? "sending" : transfers[item.status],

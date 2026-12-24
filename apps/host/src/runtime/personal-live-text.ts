@@ -161,7 +161,7 @@ export class PersonalLiveText {
   readonly #threadBindings = new Map<ThreadId, Set<RunId>>();
   readonly #runs = new Map<RunId, Map<string, Stream>>();
   #bytes = 0;
-  readonly #hub: Pick<RealtimeHub, "publishLive">;
+  readonly #hub: Pick<RealtimeHub, "publishLive" | "watchedScopes">;
   readonly #pending = new Set<Stream>();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #timerAt = Infinity;
@@ -176,18 +176,42 @@ export class PersonalLiveText {
    * Known only until the thread's next commit.
    */
   readonly #tails = new Map<ThreadId, string>();
+  readonly #tellRunners: ((read: ReadonlySet<RunId>) => ReadonlySet<RunId>) | undefined;
+  /** Runs nobody reads, whose Runner keeps their text: none of it is here. */
+  #unread: ReadonlySet<RunId> = new Set();
 
+  /**
+   * `tellRunners` says which Runs somebody reads, and returns those whose Runner keeps their text
+   * until somebody does. Without it every Runner sends all of it.
+   */
   constructor(
-    hub: Pick<RealtimeHub, "publishLive">,
+    hub: Pick<RealtimeHub, "publishLive" | "watchedScopes">,
     request: (runId: RunId) => void,
     /** The thread's last allocated transcript position; undefined when it cannot be read. */
     readTail: (threadId: ThreadId) => Promise<string | undefined> = async () => undefined,
     onError: (error: unknown) => void = () => undefined,
+    tellRunners?: (read: ReadonlySet<RunId>) => ReadonlySet<RunId>,
   ) {
     this.#hub = hub;
     this.#request = request;
     this.#readTail = readTail;
     this.#onError = onError;
+    this.#tellRunners = tellRunners;
+  }
+
+  /**
+   * Somebody opened or closed a task, a Run began, or a Runner connected. A Run's text is dropped
+   * here once nobody reads it, for it would stand still; its next reader gets it whole from the
+   * Runner, at the place the task's transcript has reached by then.
+   */
+  followReaders() {
+    if (!this.#tellRunners) return;
+    const read = new Set<RunId>();
+    for (const { threadId } of this.#hub.watchedScopes())
+      for (const runId of this.#threadBindings.get(threadId) ?? []) read.add(runId);
+    const unread = this.#tellRunners(read);
+    for (const runId of unread) if (!this.#unread.has(runId)) this.#dropRun(runId);
+    this.#unread = unread;
   }
 
   /** A durable card may have been placed: a provisional one on screen moves past it. */
@@ -277,6 +301,7 @@ export class PersonalLiveText {
     }
     this.#bindings.set(runId, { ...binding, nodes: new Map() });
     this.#linkBinding(runId, binding.threadId);
+    this.followReaders();
     const oldest = this.#bindings.keys().next().value;
     if (this.#bindings.size > maxBindings && oldest) {
       const oldestBinding = this.#bindings.get(oldest);
@@ -332,6 +357,7 @@ export class PersonalLiveText {
     const binding = this.#bindings.get(runId);
     if (
       !binding ||
+      this.#unread.has(runId) ||
       binding.bindingGeneration !== live.bindingGeneration ||
       binding.threadId !== threadId
     )

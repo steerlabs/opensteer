@@ -59,6 +59,7 @@ export class LiveProgressBuffer {
   #pendingBytes = 0;
   #inFlightBytes = 0;
   #closed = false;
+  #read = true;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: LiveProgressBufferOptions) {
@@ -78,7 +79,8 @@ export class LiveProgressBuffer {
       ...(key.nodeId === undefined ? {} : { nodeId: key.nodeId }),
       length: 0,
       pending: "",
-      resync: false,
+      // Unread text is not sent piece by piece: a reader gets the stream whole.
+      resync: !this.#read,
       tail: "",
     };
     this.#streams.set(id, stream);
@@ -142,7 +144,7 @@ export class LiveProgressBuffer {
       clearTimeout(this.#timer);
       this.#timer = undefined;
     }
-    if (!this.#hasUnsent()) return nothingToFlush;
+    if (!this.#read || !this.#hasUnsent()) return nothingToFlush;
     if (this.#inFlightBytes >= this.#options.maxInFlightBytes) {
       // The connection is behind. Queueing more text would only grow memory;
       // each stream with unsent text is replaced whole once it catches up.
@@ -189,6 +191,16 @@ export class LiveProgressBuffer {
     void this.flush();
   }
 
+  /**
+   * Whether somebody reads this text. Until then it is kept here and none is sent; a new reader
+   * gets every open stream whole.
+   */
+  setRead(read: boolean): void {
+    if (this.#read === read) return;
+    this.#read = read;
+    this.resynchronize();
+  }
+
   /** Stops accepting text and forgets what was not sent. */
   close(): void {
     this.#closed = true;
@@ -199,7 +211,7 @@ export class LiveProgressBuffer {
   }
 
   #schedule(): void {
-    if (this.#closed || this.#timer) return;
+    if (this.#closed || !this.#read || this.#timer) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       void this.flush();

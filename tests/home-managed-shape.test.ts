@@ -20,7 +20,10 @@ it("packs the managed override and leaves the default recipe independent", () =>
 });
 
 /** The compose files `common.sh` names for a Home directory holding these markers. */
-function composeFiles(markers: readonly string[]): string[] {
+function composeFiles(
+  markers: readonly string[],
+  { bbr = false, command = "config" }: { bbr?: boolean; command?: string } = {},
+): string[] {
   const directory = mkdtempSync(join(tmpdir(), "opensteer-home-shape-"));
   try {
     writeFileSync(join(directory, "config.env"), "COMPOSE_PROJECT_NAME='shape'\n");
@@ -33,7 +36,7 @@ function composeFiles(markers: readonly string[]): string[] {
       [
         "-c",
         // compose() runs `env -i ... docker compose <args>`: print the args instead.
-        `source "$1"; machine_size() { echo 4096 2; }; env() { printf '%s\\n' "$@"; }; compose config`,
+        `source "$1"; machine_size() { echo 4096 2; }; kernel_has_bbr() { ${bbr}; }; env() { printf '%s\\n' "$@"; }; compose ${command}`,
         "shape",
         join(home, "common.sh"),
       ],
@@ -65,17 +68,30 @@ it("uses managed limits without running a browser and keeps self-hosted egress o
   expect(composeFiles(["secrets/egress_url"])).toEqual([...selfHosted, "compose.egress.yaml"]);
 });
 
+it("asks for BBR where a container is made and the kernel has it, and starts without it elsewhere", () => {
+  const files = (options: { bbr: boolean; command: string }) => composeFiles([], options);
+  for (const command of ["up", "create", "run"])
+    expect(files({ bbr: true, command })).toContain("compose.bbr.yaml");
+  expect(files({ bbr: false, command: "up" })).not.toContain("compose.bbr.yaml");
+  expect(files({ bbr: true, command: "logs" })).not.toContain("compose.bbr.yaml");
+});
+
 /** `home_limits` from `common.sh`: a Cloud Computer's limits for a machine of this size. */
-function homeLimits(memoryMib: number, cpus: number): Record<string, string> {
+function homeLimits(
+  memoryMib: number,
+  cpus: number,
+  runs: "here" | "elsewhere" = "here",
+): Record<string, string> {
   const printed = execFileSync(
     "bash",
     [
       "-c",
-      'source "$1"; home_limits "$2" "$3"',
+      'source "$1"; home_limits "$2" "$3" "$4"',
       "limits",
       join(home, "common.sh"),
       `${memoryMib}`,
       `${cpus}`,
+      runs,
     ],
     { encoding: "utf8", env: { ...process.env, OPENSTEER_HOME_DIR: tmpdir() } },
   );
@@ -134,6 +150,8 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
           "OPENSTEER_HOME_HEAP_RUNNER",
           "OPENSTEER_HOME_HEAP_CHANNEL",
           "OPENSTEER_HOME_PG_SHARED_BUFFERS",
+          "OPENSTEER_HOME_PG_MAINTENANCE_MEMORY",
+          "OPENSTEER_HOME_PG_MAINTENANCE_HELPERS",
         )
         .sort(),
     );
@@ -165,7 +183,7 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
   // here, so nothing is kept for one. Room for one Run at its peak; a second starts too.
   expect(homeLimits(soldMachine.memTotalMib, 2)).toEqual({
     OPENSTEER_HOME_LIMIT_POSTGRES_CPUS: "2",
-    OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY: "256m",
+    OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY: "392m",
     OPENSTEER_HOME_LIMIT_HOST_CPUS: "2",
     OPENSTEER_HOME_LIMIT_HOST_MEMORY: "1536m",
     OPENSTEER_HOME_LIMIT_GATEWAY_CPUS: "1",
@@ -178,7 +196,9 @@ it("sizes a Cloud Computer's Home from its machine: every ordinary peak fits bes
     OPENSTEER_HOME_HEAP_PLUGIN_ENGINE: "711",
     OPENSTEER_HOME_HEAP_RUNNER: "768",
     OPENSTEER_HOME_HEAP_CHANNEL: "192",
-    OPENSTEER_HOME_PG_SHARED_BUFFERS: "64MB",
+    OPENSTEER_HOME_PG_SHARED_BUFFERS: "98MB",
+    OPENSTEER_HOME_PG_MAINTENANCE_MEMORY: "64MB",
+    OPENSTEER_HOME_PG_MAINTENANCE_HELPERS: "0",
   });
   expect(homeLimits(16384, 4).OPENSTEER_HOME_LIMIT_RUNNER_MEMORY).toBe("13646m");
   expect(homeLimits(8192, 2).OPENSTEER_HOME_LIMIT_RUNNER_MEMORY).toBe("6478m");
@@ -208,7 +228,7 @@ it("gives each Home service an old space of three quarters of its room, and the 
     // with the engine's workerd and young generations beside them; the engine goes first if not.
     expect(heap("HOST") + heap("PLUGIN_ENGINE")).toBeLessThan(limit("HOST"));
     // PostgreSQL's shared buffers: a quarter of its ceiling.
-    expect(limits.OPENSTEER_HOME_PG_SHARED_BUFFERS).toBe(`${limit("POSTGRES") / 4}MB`);
+    expect(limits.OPENSTEER_HOME_PG_SHARED_BUFFERS).toBe(`${Math.floor(limit("POSTGRES") / 4)}MB`);
   }
 });
 
@@ -238,6 +258,10 @@ it("hands each Home service and the plugin engine their old space, and PostgreSQ
     "max_connections=24",
     "-c",
     "shared_buffers=${OPENSTEER_HOME_PG_SHARED_BUFFERS:-128MB}",
+    "-c",
+    "maintenance_work_mem=${OPENSTEER_HOME_PG_MAINTENANCE_MEMORY:-64MB}",
+    "-c",
+    "max_parallel_maintenance_workers=${OPENSTEER_HOME_PG_MAINTENANCE_HELPERS:-2}",
     "-c",
     "wal_level=minimal",
     "-c",
@@ -274,6 +298,44 @@ it("gives a 4 GiB machine's Host room for the plugin engine a connected agent's 
     // A Run and the plugin engine at their peaks together still leave the kernel its 768 MiB.
     expect(768 + ordinary + runAllowance).toBeLessThanOrEqual(memory);
   }
+});
+
+it("gives PostgreSQL what the machine has where no Run is on it, and more than its measured peak everywhere", () => {
+  // The most 100 to 300 agents were measured to take with 64 MB of shared buffers (2026-12-24):
+  // 240 MiB, of which 176 beside the buffers. Building the search index of 120,000 messages takes
+  // its whole maintenance memory beside that.
+  const backends = 176;
+  for (const [memory, runs] of [
+    [soldMachine.memTotalMib, "here"],
+    [soldMachine.memTotalMib, "elsewhere"],
+    [7000, "here"],
+    [7000, "elsewhere"],
+    [16384, "elsewhere"],
+  ] as const) {
+    const limits = homeLimits(memory, 2, runs);
+    const limit = mebibytes(limits.OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY!);
+    const setting = (name: string) => Number(/^(\d+)MB$/u.exec(limits[name]!)?.[1]);
+    const buffers = setting("OPENSTEER_HOME_PG_SHARED_BUFFERS");
+    const maintenance = setting("OPENSTEER_HOME_PG_MAINTENANCE_MEMORY");
+    // An index is built by one process: two helpers would take the maintenance memory twice more.
+    expect(limits.OPENSTEER_HOME_PG_MAINTENANCE_HELPERS).toBe("0");
+    expect(maintenance).toBeGreaterThanOrEqual(64);
+    expect(backends + buffers + maintenance, `${memory} ${runs}`).toBeLessThanOrEqual(limit * 0.9);
+  }
+  // Without Runs on the machine, all it has while the others are at their ordinary peaks.
+  const alone = homeLimits(soldMachine.memTotalMib, 2, "elsewhere");
+  expect(mebibytes(alone.OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY!)).toBe(
+    soldMachine.memTotalMib -
+      kept(soldMachine.memTotalMib) -
+      peak.host -
+      peak.plugin -
+      peak.channel -
+      peak.gateway,
+  );
+  expect(composeEnvironment(["managed", "personal-linux"])).toContain(
+    "OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY=2068m",
+  );
+  expect(composeEnvironment(["managed"])).toContain("OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY=416m");
 });
 
 /**

@@ -1,4 +1,5 @@
 import {
+  AttachmentNameSchema,
   EnvironmentIdSchema,
   ThreadFolderSchema,
   ToolOutputImageMediaTypeSchema,
@@ -21,6 +22,28 @@ import { RunnerConnectionFenceSchema } from "./runner-identity.js";
 export const interfaceUpdateTimeoutMs = 15 * 60_000;
 export const interfaceUpdateCapability = "interface-update-v1" as const;
 export const agentHomeFilesCapability = "agent-home-files-v1" as const;
+/** A file of any size crosses in pieces: `host.home-files.put`, and `range` of a download. */
+export const filePiecesCapability = "file-pieces-v1" as const;
+export const filePieceMaxBytes = 8 * 1_024 * 1_024;
+export const FileRangeSchema = z.strictObject({
+  length: z.number().int().min(1).max(filePieceMaxBytes),
+  offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+export type FileRange = z.infer<typeof FileRangeSchema>;
+/** One piece of a file a person brings to a task's folder; `offset` is where it belongs. */
+export const filePieceShape = {
+  name: AttachmentNameSchema,
+  offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  sizeBytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  uploadId: z.uuid(),
+};
+export const FilePieceReceiptSchema = z.object({
+  /** How much of the file is there: where to go on. */
+  received: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  /** From the task's folder, with `/` on every platform, once the whole file is in it. */
+  path: z.string().min(1).max(4_096).nullable(),
+});
+export type FilePieceReceipt = z.infer<typeof FilePieceReceiptSchema>;
 export const homeFilesMaxBytes = 32 * 1_024 * 1_024;
 export const homeFilesExportMaxBytes = 24 * 1_024 * 1_024;
 export const homeFilesExportMaxFiles = 10_000;
@@ -86,6 +109,7 @@ export const HomeFileErrorCodeSchema = z.enum([
   "bad_request",
   "file_too_large",
   "revision_mismatch",
+  "disk_full",
   "unavailable",
 ]);
 export type HomeFileErrorCode = z.infer<typeof HomeFileErrorCodeSchema>;
@@ -192,6 +216,8 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     root: HomeFileRootKindSchema.optional(),
     transfer: RunFileTransferSchema,
     purpose: z.enum(["app-html", "ui-build"]).optional(),
+    /** Only this part of the file; `metadata` still tells its whole size. */
+    range: FileRangeSchema.optional(),
     type: z.literal("host.home-files.download"),
   }),
   z.strictObject({
@@ -200,6 +226,15 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     maxBytes: z.number().int().min(1).max(homeFilesExportMaxBytes),
     transfer: RunFileTransferSchema,
     type: z.literal("host.home-files.write"),
+  }),
+  /** Takes one piece of a file into a task's folder; without `transfer` it only asks. */
+  z.strictObject({
+    ...base,
+    ...filePieceShape,
+    /** Agent home without one. */
+    root: TaskFileRootSchema.optional(),
+    transfer: RunFileTransferSchema.optional(),
+    type: z.literal("host.home-files.put"),
   }),
   /**
    * Agent home's AGENTS.md, read by the Agent home computer's Runner with the same read a Run there
@@ -268,6 +303,7 @@ export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
     rootScope: LocalFileRevisionSchema,
   }),
   z.strictObject({ ...FileSearchResultSchema.shape, kind: z.literal("search") }),
+  z.strictObject({ ...FilePieceReceiptSchema.shape, kind: z.literal("put") }),
   z.strictObject({
     kind: z.literal("download"),
     length: z.number().int().nonnegative().max(uiBuildMaximumBytes),

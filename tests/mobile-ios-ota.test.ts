@@ -51,6 +51,12 @@ function createTestCertPair(
 
 function validCompleteSources() {
   return [
+    {
+      type: "dir",
+      filePath: "modules/bounded-commits/ios",
+      reasons: ["expoAutolinkingIos"],
+      hash: "1",
+    },
     { type: "dir", filePath: "modules/dictation/ios", reasons: ["expoAutolinkingIos"], hash: "1" },
     {
       type: "dir",

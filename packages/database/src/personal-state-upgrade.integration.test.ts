@@ -280,6 +280,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0261_hosted_browser_name",
         onePluginMigrationName,
         "0263_main_computer_stayed",
+        "0264_history_indexes",
         retainedChangeBytesMigrationName,
         hostedBrowserLogoutNotifyMigrationName,
       ]);

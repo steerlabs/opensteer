@@ -64,6 +64,10 @@ vi.mock("expo-haptics", () => ({
   impactAsync: async () => undefined,
   selectionAsync: async () => undefined,
 }));
+vi.mock(
+  "../../modules/context-menu/index.js",
+  () => import("../../test-support/context-menu-mock.js"),
+);
 vi.mock("@expo/ui/community/menu", () => ({
   MenuView: ({ children }: { children?: ReactNode }) => children,
 }));
@@ -339,6 +343,7 @@ async function draw(
           scroll={{ offset: 0 }}
           selectedThreadId={null}
           shelves={{ list: null }}
+          viewed={{ current: null }}
           viewedThreadId={null}
           visible
           width={stage.width}

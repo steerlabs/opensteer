@@ -26,6 +26,7 @@ import {
   interfaceUpdateCapability,
   interfaceUpdateTimeoutMs,
   taskFilesCapability,
+  filePiecesCapability,
   fileSearchCapability,
   hostPluginsSyncMaxVersionsPerChunk,
   pluginServersCapability,
@@ -56,6 +57,7 @@ import {
   CorrelationIdSchema,
   messagePhaseCapability,
   runRetryCapability,
+  liveReadersCapability,
   runWorkingCapability,
   runPlacementCapability,
   RunnerCommandSchema,
@@ -271,6 +273,11 @@ export interface RunnerRegistryHooks {
   /** Persist the Runner receipt before any causally later event is admitted. */
   onCommandAccepted?(identity: RunnerIdentity, receipt: RunnerCommandAccepted): Promise<void>;
   onEvent(identity: RunnerIdentity, event: PendingAgentEvent): Promise<number>;
+  /**
+   * Reports of one Run that waited together (`reportsWithOthers`), recorded all or none. After a
+   * failure each is handed to `onEvent` alone.
+   */
+  onEvents?(identity: RunnerIdentity, events: readonly PendingAgentEvent[]): Promise<number>;
   /**
    * The Host refused a durable event as invalid for its Run, not because the
    * store was unavailable. The hook settles the Run as its owner sees fit; the
@@ -524,6 +531,8 @@ interface OwnedRunBinding {
 }
 interface RunnerConnection {
   agentHomeReady: boolean;
+  /** The Runs this Runner was last told somebody reads. */
+  liveReaders?: string;
   /**
    * Whether this connection's Runner has said which Runs it holds and the Host
    * has answered. Nothing is dispatched to it before: a Run sent earlier could
@@ -660,6 +669,7 @@ interface RunnerConnection {
    * `maximumConcurrentCatalogRequests` and late replies are dropped cleanly.
    */
   readonly abandonedCatalogs: Map<string, () => void>;
+  readonly sleptInMemory: boolean;
   readonly catalogCache: Map<
     string,
     {
@@ -728,10 +738,32 @@ interface RunnerSleep {
   readonly wakeable: boolean;
   /** What it said of its tasks and engines when it was last connected. */
   readonly agents: RunnerDescriptor["modules"]["agents"];
+  /** What this Runner process had confirmed. It holds if the same one comes back. */
+  readonly confirmed?: {
+    readonly bootId: RunnerIdentity["bootId"];
+    readonly catalogs: RunnerConnection["catalogCache"];
+  };
 }
 /** Of the computers that report sleep, the Linux ones are Cloud Computers, which their Home wakes. */
 function homeWakes(platform: string | null): boolean {
   return platform === "linux";
+}
+/**
+ * The ready engines of a Runner that slept in its computer's memory. Nothing there changed or grew
+ * older meanwhile, so its next task does not wait for them to be read again.
+ */
+function catalogsAfterSleep(
+  catalogs: RunnerConnection["catalogCache"],
+  sleptMs: number,
+): RunnerConnection["catalogCache"] {
+  return new Map(
+    [...catalogs].flatMap(([id, cached]) =>
+      cached.catalog.status === "ready"
+        ? // Every answer on the new connection is newer than this one.
+          [[id, { ...cached, expiresAt: cached.expiresAt + sleptMs, revision: 0 }]]
+        : [],
+    ),
+  );
 }
 function sleepExpired(sleep: RunnerSleep, now: number): boolean {
   return !sleep.wakeable && now - sleep.since >= runnerMaxAsleepDurationMs;
@@ -763,6 +795,8 @@ interface AuxiliaryStream {
   leaseTimer: NodeJS.Timeout | undefined;
 }
 export class RunnerRegistry {
+  /** The Runs whose live text somebody reads now. */
+  #liveReaders: ReadonlySet<RunId> = new Set();
   readonly #hooks: RunnerRegistryHooks;
   readonly #commandAckTimeoutMs: number;
   readonly #connectionLeaseMs: number;
@@ -889,6 +923,8 @@ export class RunnerRegistry {
     const settled = deferred<void>();
     const now = this.#now();
     const previouslyStopped = this.#agentsStopped.has(identity.runnerId);
+    const sleep = this.#asleep.get(identity.runnerId);
+    const confirmed = sleep?.confirmed;
     const connection: RunnerConnection = {
       attached: false,
       auxiliaryStreams: new Map(),
@@ -906,7 +942,11 @@ export class RunnerRegistry {
       catalogSlotsActive: 0,
       catalogSlotQueue: [],
       abandonedCatalogs: new Map(),
-      catalogCache: new Map(),
+      sleptInMemory: confirmed?.bootId === identity.bootId,
+      catalogCache:
+        sleep && confirmed?.bootId === identity.bootId
+          ? catalogsAfterSleep(confirmed.catalogs, now - sleep.since)
+          : new Map(),
       preparingHarnesses: new Set(),
       catalogGenerations: new Map(),
       catalogRequestRevision: 0,
@@ -1808,6 +1848,11 @@ export class RunnerRegistry {
     return this.#cachedCatalog(connection, harness);
   }
 
+  /** This Runner slept in its computer's memory and is the same process it was before. */
+  sleptInMemory(runnerId: RunnerId): boolean {
+    return this.#byRunner.get(runnerId)?.sleptInMemory === true;
+  }
+
   /** Convergence and dispatch share the deadline of the last actual Runner answer. */
   harnessCatalogRetryAt(
     environmentId: EnvironmentId,
@@ -2642,7 +2687,9 @@ export class RunnerRegistry {
     if (
       (task && !connection.identity.capabilities.includes(taskFilesCapability)) ||
       (request.type === "host.home-files.search" &&
-        !connection.identity.capabilities.includes(fileSearchCapability))
+        !connection.identity.capabilities.includes(fileSearchCapability)) ||
+      ((request.type === "host.home-files.put" || ("range" in request && request.range)) &&
+        !connection.identity.capabilities.includes(filePiecesCapability))
     )
       throw new OpensteerError({
         code: "conflict",
@@ -2743,6 +2790,35 @@ export class RunnerRegistry {
     } finally {
       connection.pendingBackgroundText.delete(request.attemptId);
     }
+  }
+
+  /**
+   * Says which Runs' live text somebody reads, to each Runner that can keep the rest back, and
+   * returns the Runs that are kept back.
+   */
+  setLiveReaders(read: ReadonlySet<RunId>): ReadonlySet<RunId> {
+    this.#liveReaders = read;
+    const unread = new Set<RunId>();
+    for (const connection of this.#byPeer.values())
+      if (this.#sayLiveReaders(connection))
+        for (const runId of connection.ownedRunBindings.keys())
+          if (!read.has(runId)) unread.add(runId);
+    return unread;
+  }
+
+  /** False for a Runner that knows no readers: it sends the live text of every Run. */
+  #sayLiveReaders(connection: RunnerConnection): boolean {
+    const { attached, identity, ownedRunBindings, peer } = connection;
+    if (!attached || !identity.capabilities.includes(liveReadersCapability)) return false;
+    const runIds = [...this.#liveReaders].filter((runId) => ownedRunBindings.has(runId)).sort();
+    const said = runIds.join(" ");
+    if (connection.liveReaders !== said) {
+      connection.liveReaders = said;
+      void peer
+        .send({ ...identity.fence, runIds: runIds.slice(0, 1_000), type: "host.live.readers" })
+        .catch(() => undefined);
+    }
+    return true;
   }
 
   requestLiveProgress(runId: RunId): void {
@@ -3072,6 +3148,8 @@ export class RunnerRegistry {
         environmentId: command.context.environmentId,
         threadId: command.context.threadId,
       });
+      // Before the Run's own frame: a task that is open already is read from the first word.
+      this.#sayLiveReaders(connection);
     }
     if (completion && occurrenceId) {
       connection.pendingTriggerPrograms.set(occurrenceId, completion);
@@ -3572,53 +3650,9 @@ export class RunnerRegistry {
           }
         }
         break;
-      case "runner.event": {
-        if (!connection.identity.environmentIds.includes(message.event.environmentId)) {
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Runner emitted an event for another environment",
-          });
-        }
-        const { event } = message;
-        // The Runner sends acceptance before its effects, but receipts and events use
-        // independent lanes. A completion must not cancel the answer that enabled it.
-        // Never wait for a future receipt or for a different Run's transaction.
-        const binding = connection.ownedRunBindings.get(event.runId);
-        if (binding?.bindingGeneration === event.bindingGeneration && binding.accepting?.size) {
-          await Promise.all(binding.accepting);
-          // A lost connection replays its unacknowledged events on attach.
-          if (connection.ownedRunBindings.get(event.runId) !== binding) break;
-        }
-        const terminal =
-          event.type === "run.completed" ||
-          event.type === "run.failed" ||
-          event.type === "run.interrupted";
-        if (!terminal && connection.revokedRunIds.has(event.runId)) break;
-        let throughOrdinal: number;
-        try {
-          throughOrdinal = await this.#runHook(() =>
-            this.#hooks.onEvent(connection.identity, event),
-          );
-        } catch (error) {
-          // Only a refusal of this event isolates to its Run. Anything else —
-          // the store unreachable, a commit whose outcome is unknown — says
-          // nothing about the event, and is answered by the connection.
-          if (!isRunnerEventRefusal(error)) throw error;
-          await this.#refuseEvent(connection, event, error);
-          break;
-        }
-
-        this.#acknowledge(
-          connection,
-          event.runId,
-          {
-            ordinal: throughOrdinal,
-          },
-          terminal,
-        );
-        if (terminal) this.#releaseRunBinding(connection, event.runId, event.bindingGeneration);
+      case "runner.event":
+        await this.#handleEvents(connection, [message.event]);
         break;
-      }
       case "runner.live": {
         const { progress } = message;
         // Progress is forwarded only for a Run the Host dispatched on this
@@ -3998,6 +4032,80 @@ export class RunnerRegistry {
       type: "host.runs.revoked",
     });
   }
+  /** Reports of one Run that waited together (`reportsWithOthers`), handled as one. */
+  async handleReports(
+    peer: RunnerPeer,
+    messages: readonly Extract<RunnerOperationalMessage, { readonly type: "runner.event" }>[],
+  ): Promise<void> {
+    this.#assertOpen();
+    const connection = this.#byPeer.get(peer.id);
+    if (!connection)
+      throw new OpensteerError({ code: "forbidden", message: "Runner is not registered" });
+    for (const message of messages) this.#assertFence(connection, connectionFenceOf(message));
+    connection.lastSeenAt = this.#now();
+    await this.#handleEvents(
+      connection,
+      messages.map(({ event }) => event),
+    );
+  }
+
+  async #handleEvents(
+    connection: RunnerConnection,
+    events: readonly PendingAgentEvent[],
+  ): Promise<void> {
+    for (const event of events) {
+      if (!connection.identity.environmentIds.includes(event.environmentId)) {
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Runner emitted an event for another environment",
+        });
+      }
+      // The Runner sends acceptance before its effects, but receipts and events use
+      // independent lanes. A completion must not cancel the answer that enabled it.
+      // Never wait for a future receipt or for a different Run's transaction.
+      const binding = connection.ownedRunBindings.get(event.runId);
+      if (binding?.bindingGeneration === event.bindingGeneration && binding.accepting?.size) {
+        await Promise.all(binding.accepting);
+        // A lost connection replays its unacknowledged events on attach.
+        if (connection.ownedRunBindings.get(event.runId) !== binding) return;
+      }
+    }
+    const event = events.at(-1);
+    if (!event) return;
+    if (events.length > 1 && !this.#hooks.onEvents) {
+      for (const one of events) await this.#handleEvents(connection, [one]);
+      return;
+    }
+    const terminal =
+      event.type === "run.completed" ||
+      event.type === "run.failed" ||
+      event.type === "run.interrupted";
+    if (!terminal && connection.revokedRunIds.has(event.runId)) return;
+    let throughOrdinal: number;
+    try {
+      throughOrdinal = await this.#runHook(() =>
+        events.length > 1 && this.#hooks.onEvents
+          ? this.#hooks.onEvents(connection.identity, events)
+          : this.#hooks.onEvent(connection.identity, event),
+      );
+    } catch (error) {
+      // Nothing of a group was recorded, or all of it was and only the answer is lost: alone, each
+      // is recorded, found already recorded, or refused for what it says itself.
+      if (events.length > 1) {
+        for (const one of events) await this.#handleEvents(connection, [one]);
+        return;
+      }
+      // Only a refusal of this event isolates to its Run. Anything else —
+      // the store unreachable, a commit whose outcome is unknown — says
+      // nothing about the event, and is answered by the connection.
+      if (!isRunnerEventRefusal(error)) throw error;
+      await this.#refuseEvent(connection, event, error);
+      return;
+    }
+    this.#acknowledge(connection, event.runId, { ordinal: throughOrdinal }, terminal);
+    if (terminal) this.#releaseRunBinding(connection, event.runId, event.bindingGeneration);
+  }
+
   async #refuseEvent(
     connection: RunnerConnection,
     event: RefusedRunnerReport,
@@ -4251,6 +4359,10 @@ export class RunnerRegistry {
           since: connection.sleepAnnouncedAtMs,
           wakeable: homeWakes(connection.identity.device?.platform ?? null),
           agents: connection.identity.modules.agents,
+          confirmed: {
+            bootId: connection.identity.bootId,
+            catalogs: connection.catalogCache,
+          },
         });
         if (this.#hooks.onSleepRecorded) {
           const asleepDate = new Date(connection.sleepAnnouncedAtMs);

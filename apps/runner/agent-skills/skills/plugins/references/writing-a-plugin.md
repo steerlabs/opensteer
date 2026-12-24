@@ -87,7 +87,7 @@ tool returning `{ tree }` and call `changed()` when its answer changes.
 
 - Listen on `127.0.0.1` at the `PORT` environment variable and serve the page at `/` (`page: true`). If another program holds the port at a start, the Home moves the server to a free one: read `localUrl` from `opensteer_plugin_list` rather than remembering a port.
 - `start` runs in the computer's shell: `/bin/sh -c` on macOS and Linux, `cmd.exe /d /s /c` on Windows (join with `&&`; set a variable with `set "NAME=value" && next`). Use portable commands such as `node`, `python3` or `npm start`.
-- Behind the Home, use relative URLs or the base path from `x-forwarded-prefix` (Vite `base: './'`).
+- The page is served at the root of an address of its own, so a dev server works with live reload. Undo a project's subfolder (Vite `--base /`); Next.js needs `allowedDevOrigins: ['127.0.0.1']`.
 - `mcpPath` names an MCP endpoint on the same server; its tools join the plugin's namespace.
 - `prepare` is an install or build command the target runs before start, for a snapshot placed on a computer other than the Home's (Agent home's dependencies stay behind).
 - Publishing starts the server and verifies its port. It keeps running across Runs, restarts and reconnects until `opensteer_plugin_stop`; `opensteer_plugin_start` runs it again. Opening its page does not start it. Only a 16 KiB log tail is kept; redirect output in `start` for persistent logs.

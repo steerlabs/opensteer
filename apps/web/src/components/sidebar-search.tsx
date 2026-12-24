@@ -65,7 +65,14 @@ interface Found<T> {
   readonly fields: readonly SearchField[];
 }
 
-type Result = LocalResult | (TaskMessageMatch & { kind: "message"; key: string });
+type Hit<Kind> = TaskMessageMatch & { readonly kind: Kind; readonly key: string };
+type Result = LocalResult | Hit<"earlier"> | Hit<"message">;
+const groupTitles = {
+  earlier: "Earlier tasks",
+  message: "Messages",
+  tab: "Tabs",
+  task: "Tasks",
+} as const satisfies Record<Result["kind"], string>;
 type LocalResult =
   | {
       readonly kind: "task";
@@ -158,10 +165,17 @@ export function SidebarSearch({
   const matches = useTaskSearch(hostClient, showing ? query : "");
   const groups = useMemo(() => {
     const groups: Result[][] = index ? rankedGroups(index, words) : [];
-    if (matches.length)
-      groups.push(matches.map((hit) => ({ ...hit, kind: "message", key: hit.messageId })));
+    const loaded = new Set(tasks.map(({ threadId }) => threadId));
+    // The list's own tasks are found above, as a person types; these are the ones it has not loaded.
+    const earlier = matches.filter((hit) => hit.byTitle && !loaded.has(hit.threadId));
+    const said = matches.filter((hit) => !hit.byTitle);
+    for (const [kind, hits] of [
+      ["earlier", earlier],
+      ["message", said],
+    ] as const)
+      if (hits.length) groups.push(hits.map((hit) => ({ ...hit, kind, key: hit.messageId })));
     return groups;
-  }, [matches, index, words]);
+  }, [matches, index, words, tasks]);
   const results = groups.flat();
   const at = results.findIndex((result) => result.key === selection.key);
   const selected = at >= 0 ? at : Math.min(selection.index, results.length - 1);
@@ -205,6 +219,7 @@ export function SidebarSearch({
   const choose = (result: Result, keyboard: boolean) => {
     close();
     if (result.kind === "task") onOpenTask(result.row.threadId);
+    else if (result.kind === "earlier") onOpenTask(result.threadId);
     else if (result.kind === "message") onOpenTask(result.threadId, result.messageId);
     else onOpenPlace(result.place);
     // The keyboard goes on from the row chosen, in the list it now shows; a Done task has none.
@@ -305,9 +320,7 @@ export function SidebarSearch({
                         role="group"
                       >
                         <div className="side-head" id={`sidebar-results-${kind}`}>
-                          <span className="side-head__title">
-                            {kind === "task" ? "Tasks" : kind === "message" ? "Messages" : "Tabs"}
-                          </span>
+                          <span className="side-head__title">{groupTitles[kind]}</span>
                         </div>
                         {group.map((result, place) => {
                           const position = offset + place;
@@ -317,7 +330,7 @@ export function SidebarSearch({
                             onChoose: () => choose(result, false),
                             onPoint: () => select(position, result.key),
                           };
-                          if (result.kind === "message")
+                          if (result.kind === "message" || result.kind === "earlier")
                             return (
                               <div
                                 key={result.key}
@@ -469,7 +482,7 @@ function resultId(position: number): string {
 
 /** The chosen task's or tab's own row in the list, or its folded group's header. */
 function rowInList(result: Result): HTMLElement | null {
-  if (result.kind === "message") return null;
+  if (result.kind === "message" || result.kind === "earlier") return null;
   const lists = document.querySelector(".sidebar__lists");
   if (!lists) return null;
   if (result.kind === "task") {

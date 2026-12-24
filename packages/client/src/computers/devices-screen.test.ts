@@ -685,6 +685,10 @@ describe("where the agents run", () => {
     );
     expect(away).toMatchObject({ status: "Not responding", tone: "offline" });
     expect(away?.status).not.toMatch(/asleep/iu);
+    // Its own computer sleeps while its Opensteer stays on, and can wake it.
+    expect(where({ status: "offline" }, { home: cloud, wakeable: true })?.status).toMatch(
+      /^Asleep/u,
+    );
   });
 
   it("says what the pill says the moment the computer stops answering, before the list catches up", () => {

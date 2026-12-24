@@ -40,6 +40,7 @@ import { deviceConnectedNoticeLifetimeMs } from "./device-inventory-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import type { PersonalCommitReaction } from "./personal-mutation.js";
 import { requestFromRow } from "./request-persistence.js";
+import { outstandingDelegation } from "./work-predicates.js";
 
 /** Process-local decided alert; only sealed text crosses the Account boundary. */
 export interface NotificationPublication {
@@ -605,7 +606,11 @@ async function replyCandidates(
   }
   const recipient = await personAnswered(transaction, change, addressed);
   // Work the Home started on its own finishes quietly unless it explicitly addressed the person.
-  if (!recipient || (recipient.homeStarted && addressed === undefined)) return [];
+  if (
+    !recipient ||
+    ((recipient.homeStarted || recipient.betweenResults) && addressed === undefined)
+  )
+    return [];
   const reply = await transaction
     .selectFrom("messages")
     .leftJoin("threadVisits", (join) =>
@@ -719,6 +724,8 @@ async function personAnswered(
   readonly connectionId: string | null;
   /** The Home started this Run's work on its own, and the person neither wrote in it nor waited. */
   readonly homeStarted: boolean;
+  /** A helper's result started this Run and others still work: the person hears of it at the end. */
+  readonly betweenResults: boolean;
 } | null> {
   if (!change.runId) return null;
   const run = await transaction
@@ -751,6 +758,13 @@ async function personAnswered(
       and seed.authority_source->>'sourceRunId' is null
       and seed.authority_source->>'noticeId' is null)`.as("homeStartedSeed"),
     )
+    .select(
+      sql<boolean>`(exists (select 1 from thread_inputs seed where
+      seed.message_id = runs.seed_input_id
+      and seed.authority_source->>'cause' = 'assignment-result')
+      and exists (select 1 from delegations where delegations.parent_thread_id = runs.thread_id
+      and ${outstandingDelegation()}))`.as("betweenResults"),
+    )
     .where("runs.id", "=", change.runId)
     .where("runs.maintenance", "is", null)
     .where("threads.removedAt", "is", null)
@@ -775,6 +789,7 @@ async function personAnswered(
     revision: run.revision,
     connectionId: run.lineageConnectionId,
     homeStarted: run.homeStartedSeed && !run.personWaited && !run.personInput,
+    betweenResults: run.betweenResults && !run.personWaited && !run.personInput,
   };
 }
 

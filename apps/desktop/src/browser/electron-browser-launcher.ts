@@ -25,6 +25,7 @@ import {
   normalizeElectronCursor,
   screenshotImageLimit,
   siteCookieReplacementBatch,
+  SiteStorage,
   viewportCapturePlan,
   viewportImageScript,
   type BrowserContext,
@@ -1046,6 +1047,14 @@ class ElectronLaunchedBrowser implements LaunchedBrowser {
     return this.context.replaceSiteCookies(site, cookies, deadline);
   }
 
+  readCookies(deadline: AbortSignal): Promise<readonly unknown[]> {
+    return this.context.readCookies(deadline);
+  }
+
+  get siteStorage(): SiteStorage | undefined {
+    return this.#localProfile && this.context.siteStorage;
+  }
+
   onClose(listener: () => void): void {
     this.#events.on("close", listener);
   }
@@ -1365,6 +1374,52 @@ class ElectronBrowserContext implements BrowserContext {
       }, deadline);
     } else await replace();
   }
+
+  readCookies(deadline: AbortSignal): Promise<readonly unknown[]> {
+    return this.#withCookieTarget(deadline, async (command) => {
+      const live = asRecord(await command("Network.getAllCookies")).cookies;
+      return Array.isArray(live) ? live : [];
+    });
+  }
+
+  readonly siteStorage = new SiteStorage({
+    openStoragePage: async () => {
+      await this.#localProfile?.ready();
+      this.#assertOpen();
+      const view = this.#createHelper({ webPreferences: this.#securePreferences() });
+      this.#storageViews.add(view);
+      const contents = view.webContents;
+      const close = async () => {
+        this.#profileSession.flushStorageData();
+        this.#storageViews.delete(view);
+        if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
+      };
+      const inspector = contents.debugger;
+      try {
+        // A view that never loaded has no page process, and Page.enable would wait for ever.
+        await contents.loadURL("about:blank");
+        inspector.attach("1.3");
+      } catch (error) {
+        await close();
+        throw error;
+      }
+      return {
+        send: (method, parameters) => inspector.sendCommand(method, parameters),
+        on: (method, listener) =>
+          inspector.on("message", (_event, name, parameters) => {
+            if (name === method) listener(parameters);
+          }),
+        close,
+      };
+    },
+    openAddresses: () => {
+      const ours = new Set([...this.#storageViews].map((view) => view.webContents));
+      return webContents
+        .getAllWebContents()
+        .filter((contents) => contents.session === this.#profileSession && !ours.has(contents))
+        .map((contents) => contents.getURL());
+    },
+  });
 
   close(): Promise<void> {
     this.#closePromise ??= this.#close().catch((error: unknown) => {
@@ -4873,12 +4928,21 @@ class ElectronDebuggerHub {
    * Reports the contexts that exist to a channel that enables Runtime, then each change.
    * Waits for `#runtimeAttachment` BEFORE entering `#serializeOwnership` (P1) so a held Chromium
    * `Runtime.enable` never blocks `release()` or other channels' domain/screencast work.
+   *
+   * An agent's client relies on a page answering in the order it asked, and may listen for contexts
+   * only once it has an earlier answer. What the hub knows already is therefore told only after the
+   * page answered a question that changes nothing.
    */
   #subscribe(channel: ElectronCdpChannel): Promise<Record<string, never>> {
-    if (this.#domainOwners.get("Runtime")?.has(channel)) return Promise.resolve({});
+    const answered =
+      channel.role === "agent" && this.#runtimeAttachment
+        ? this.#command("Runtime.getIsolateId")
+        : null;
+    if (this.#domainOwners.get("Runtime")?.has(channel))
+      return Promise.resolve(answered).then(() => ({}));
     const epoch = channel.runtimeEpoch;
     const subscription = (async (): Promise<Record<string, never>> => {
-      const attachment = this.#runtimeAttachment ?? this.#enableRuntime();
+      const attachment = answered ?? this.#runtimeAttachment ?? this.#enableRuntime();
       await Promise.race([attachment, channel.released]);
       if (this.#closed || !this.#channels.has(channel)) throw new Error("CDP channel is closed.");
       return this.#serializeOwnership(async () => {

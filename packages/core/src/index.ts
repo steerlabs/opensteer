@@ -50,6 +50,7 @@ export * from "./agent-operation-endings.js";
 export * from "./background-models.js";
 
 export * from "./model-selection.js";
+export * from "./free-models.js";
 export * from "./model-candidates.js";
 export * from "./task-selection.js";
 export * from "./personal.js";

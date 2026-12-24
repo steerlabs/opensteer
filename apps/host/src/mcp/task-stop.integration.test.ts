@@ -204,6 +204,35 @@ integration("Task Stop", () => {
     });
   });
 
+  it("tells an agent that hands more work to a helper the person stopped what lets it go on", async () => {
+    const f = await fixture.startRunFixture("root");
+    const child = await delegate(f, f.run, "child");
+    await commands.stopTask({
+      type: "thread.stop",
+      threadId: child.thread.id,
+      idempotencyKey: "stop-helper",
+      requestedBy: f.userId,
+      subject: { kind: "person" },
+      authoritySource: { kind: "user-session", userId: f.userId },
+    });
+    const goOn = () =>
+      commands.delegateThread({
+        ...delegateInput(f, runOrigin(f.run), "go-on"),
+        threadId: child.thread.id,
+      });
+    await expect(goOn()).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("opensteer_task_resume"),
+    });
+    expect(await paused(child.thread.id)).toBe(true);
+    await fixture.store.resumeThreadInputQueue({
+      threadId: child.thread.id,
+      idempotencyKey: "release-helper",
+      requestedBy: f.userId,
+    });
+    expect((await goOn()).thread.id).toBe(child.thread.id);
+  });
+
   it("reaches a top-level worker handed out from Voice and leaves the conversation queue open", async () => {
     const f = await fixture.startRunFixture("voice-origin");
     await fixture.database
