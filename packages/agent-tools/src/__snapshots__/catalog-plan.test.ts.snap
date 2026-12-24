@@ -3217,7 +3217,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Wait for a delegation to settle or raise a pending Request. Reading a settled result suppresses automatic return; timeout stops nothing.",
+    "description": "Wait for a delegation to settle or raise a pending Request. Without a wait, its result returns by itself once you end your reply. Reading a settled result suppresses automatic return; timeout stops nothing.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4176,7 +4176,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. A timeout leaves the work running. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
+    "description": "Wait until a task's Run settles or releases completion, a Request is pending, or the timeout passes. Work you delegated returns by itself once you end your reply. A timeout leaves the work running. You cannot wait on this task or a task you work for. When hasMore is true, wait again after the last message.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

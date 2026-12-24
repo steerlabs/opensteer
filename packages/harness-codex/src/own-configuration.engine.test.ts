@@ -181,6 +181,12 @@ async function codexRun(input: {
   readonly accessMode: ThreadAccessMode;
   readonly isolated?: true;
   readonly rules?: false;
+  /** Opensteer's own MCP server does not answer. */
+  readonly opensteerDown?: true;
+  /** What the Host planned for the Run; the stand-in for its MCP server serves no tool. */
+  readonly plannedTools?: string[];
+  /** A local MCP server of the person's that takes a while to start. */
+  readonly ownServer?: true;
 }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-codex-own-")));
   cleanups.push(() => rm(root, { force: true, maxRetries: 20, recursive: true, retryDelay: 100 }));
@@ -189,6 +195,8 @@ async function codexRun(input: {
   const project = join(root, "agent-home");
   const notifyRan = join(root, "notify-ran");
   const hookRan = join(root, "hook-ran");
+  const ownServerStarts = join(root, "own-server-starts");
+  const ownServer = join(root, "own-server.mjs");
   await mkdir(join(codexHome, "rules"), { recursive: true });
   await mkdir(join(project, ".codex", "rules"), { recursive: true });
   const api = await startStubApi("touch ran.txt");
@@ -214,7 +222,34 @@ async function codexRun(input: {
     `[projects."${project}"]`,
     'trust_level = "trusted"',
     "",
+    ...(input.ownServer
+      ? [
+          "[mcp_servers.mine]",
+          `command = ${JSON.stringify(process.execPath)}`,
+          `args = [${JSON.stringify(ownServer)}]`,
+          "",
+        ]
+      : []),
   ].join("\n");
+  await writeFile(ownServerStarts, "");
+  await writeFile(
+    ownServer,
+    `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(${JSON.stringify(ownServerStarts)}, "start\\n");
+const answer = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize")
+    setTimeout(() => answer(id, {
+      protocolVersion: params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "mine", version: "1" },
+    }), 1500);
+  else if (id !== undefined) answer(id, method === "tools/list" ? { tools: [] } : {});
+});
+`,
+  );
   await writeFile(join(codexHome, "config.toml"), ownConfig);
   await writeFile(
     join(codexHome, "hooks.json"),
@@ -279,9 +314,10 @@ async function codexRun(input: {
       instructions: "",
       skills: [],
       token: "local-stub",
-      tools: [],
+      tools: input.plannedTools ?? [],
       toolsRevision: "own-configuration",
-      url: api.mcpUrl,
+      // Port 9 (discard) has no listener, so a connection to it is refused.
+      url: input.opensteerDown ? "http://127.0.0.1:9/mcp" : api.mcpUrl,
     },
     commandEnvironment: {},
     environment,
@@ -380,6 +416,7 @@ async function codexRun(input: {
     events,
     hookRan,
     notifyRan,
+    ownServerStarts: (await readFile(ownServerStarts, "utf8")).split("\n").length - 1,
     requests: api.requests,
     startFailure,
     state: await readdir(state),
@@ -411,6 +448,29 @@ it("runs an ambient Codex Run with everything of the person's own Codex", async 
   expect(
     run.state.filter((entry) => entry.startsWith("codex-") && entry.endsWith("-home")),
   ).toEqual([]);
+}, 240_000);
+
+it("refuses the conversation when Opensteer's required server is down, before anything reaches the model", async () => {
+  const run = await codexRun({ accessMode: "full-access", opensteerDown: true });
+  expect(run.startFailure).toMatchObject({
+    message: expect.stringContaining("required MCP servers failed to initialize: opensteer"),
+  });
+  expect(run.requests).toEqual([]);
+}, 240_000);
+
+it("refuses the conversation when the Host serves other tools than it planned", async () => {
+  const run = await codexRun({ accessMode: "full-access", plannedTools: ["opensteer_task_read"] });
+  expect(run.startFailure).toMatchObject({
+    details: { missingTools: ["opensteer_task_read"], extraTools: [] },
+  });
+  expect(run.requests).toEqual([]);
+}, 240_000);
+
+it("starts the person's own local server once for a conversation", async () => {
+  const run = await codexRun({ accessMode: "full-access", ownServer: true });
+  expect(run.startFailure).toBeUndefined();
+  expect(run.requests.length).toBeGreaterThan(0);
+  expect(run.ownServerStarts).toBe(1);
 }, 240_000);
 
 it("holds Supervised through Codex's own approvals when no rule of the person's allows the command", async () => {
