@@ -2310,16 +2310,18 @@ public final class HelperRuntime {
     }
   }
 
-  private func refreshLockedUse() {
-    guard let lockedUse, !lockedUseRefreshInFlight else { return }
+  @discardableResult
+  func refreshLockedUse() -> Task<Void, Never>? {
+    guard let lockedUse, !lockedUseRefreshInFlight else { return nil }
     lockedUseRefreshInFlight = true
+    let idle =
+      registry.sessions.isEmpty && pendingSessionOpens.isEmpty && lockedSessionCleanups.isEmpty
     let leases = registry.sessions.values.compactMap { session in
       session.lockedUseLease.map { (session.sessionId, $0) }
     }
     let failedCleanups = lockedSessionCleanups.values.filter { $0.outcome == .relockFailed }
-    Task { [weak self] in
-      await lockedUse.refresh()
-      let available = await lockedUse.availability()
+    return Task { [weak self] in
+      let available = await lockedUse.refresh(idle: idle)
       var ended: [(sessionID: String, lease: LockedUseLease)] = []
       for (sessionID, lease) in leases {
         if !(await lockedUse.permits(sessionID: sessionID, lease: lease)) {

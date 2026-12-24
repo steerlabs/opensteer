@@ -1,9 +1,12 @@
 package phone
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"reflect"
 	"testing"
 	"testing/synctest"
@@ -446,5 +449,131 @@ func TestObservationGeometryIsTheSameWithoutItsScreenshot(t *testing.T) {
 				t.Fatal("the screen's state depends on whether its picture was asked for")
 			}
 		})
+	}
+}
+
+// The picture is encoded only when it is delivered. Targets, geometry and what OCR reads stay the same.
+func TestObservationWithoutScreenshotEncodesNothing(t *testing.T) {
+	const width, height = 886, 1920
+	pixels := make([]byte, width*height*4)
+	for i := range pixels {
+		pixels[i] = byte(i * 7)
+		if i%4 == 3 {
+			pixels[i] = 255
+		}
+	}
+	observed := map[bool]*Observation{}
+	for _, include := range []bool{true, false} {
+		s, b, p, media := captureFixture(t)
+		b.state.viewport = AXFrame{Width: 393, Height: 852}
+		b.ax = AXSnapshot{viewportFrames: true, Nodes: []AXNode{{NodeID: "n1", Label: "fixture", Source: "ax", nativeFrame: &AXFrame{X: 10, Y: 20, Width: 30, Height: 15}}}}
+		media.wait = func(context.Context, time.Time) (*MediaFrame, bool) {
+			return &MediaFrame{DisplayID: 2, Width: width, Height: height, CapturedAt: time.Now(), RGBA: bytes.Clone(pixels)}, true
+		}
+		s.visionOCR = func(_ context.Context, frame MediaFrame) ([]OCRBox, error) {
+			if !bytes.Equal(frame.RGBA, pixels) || frame.Width != width || frame.Height != height {
+				t.Fatal("OCR did not read the captured pixels")
+			}
+			return []OCRBox{{Text: "visible", X: 500, Y: 900, Width: 200, Height: 60, Confidence: 1}}, nil
+		}
+		capture, err := s.capture(t.Context(), p.NativeEpoch, b.state, include, okay)
+		if err != nil || (capture.jpeg != nil) != include {
+			t.Fatalf("screenshot %t: encoded %d bytes, %v", include, len(capture.jpeg), err)
+		}
+		got, err := s.observe(t.Context(), &wire.ObserveParams{ScreenRef: p.ScreenRef, IncludeScreenshot: &include}, okay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		observed[include] = got.(*Observation)
+		for i := range observed[include].Nodes {
+			if observed[include].Nodes[i].Source == "ocr" {
+				observed[include].Nodes[i].NodeID = "ocr" // minted at random
+			}
+		}
+	}
+	with, without := observed[true], observed[false]
+	if with.Screenshot == nil || without.Screenshot != nil {
+		t.Fatal("the screenshot did not follow the request")
+	}
+	if with.Screenshot.Width != with.Geometry.Width || with.Screenshot.Height != with.Geometry.Height {
+		t.Fatal("geometry disagrees with the picture")
+	}
+	if !reflect.DeepEqual(with.Geometry, without.Geometry) || !reflect.DeepEqual(with.Coverage, without.Coverage) {
+		t.Fatalf("geometry differs: %+v %+v", with.Geometry, without.Geometry)
+	}
+	if len(with.Nodes) != 2 || !reflect.DeepEqual(with.Nodes, without.Nodes) {
+		t.Fatalf("targets differ: %+v %+v", with.Nodes, without.Nodes)
+	}
+}
+
+func TestObservationWithoutScreenshotRefusesABrokenFrame(t *testing.T) {
+	s, _, p, media := captureFixture(t)
+	media.wait = func(context.Context, time.Time) (*MediaFrame, bool) {
+		frame := captureFixtureFrame()
+		frame.RGBA = frame.RGBA[:4]
+		return frame, true
+	}
+	include := false
+	_, err := s.observe(t.Context(), &wire.ObserveParams{ScreenRef: p.ScreenRef, IncludeScreenshot: &include}, okay)
+	failure(t, err, wire.NativeServiceFailed, "not-started")
+}
+
+// A screen of per-pixel noise does not fit at the first size, so its picture is delivered smaller.
+// An observation without the picture keeps the first size; the same target is still the same place.
+func TestTargetsLandOnTheSamePointWhenThePictureShrinks(t *testing.T) {
+	const side = 1072
+	noise := rand.New(rand.NewPCG(1, 2))
+	pixels := bytes.Repeat([]byte{255}, side*side*4)
+	for i := 0; i < len(pixels); i += 4 {
+		v := byte(255 * noise.IntN(2))
+		pixels[i], pixels[i+1], pixels[i+2] = v, v, v
+	}
+	for _, rotation := range []int{0, 270} {
+		points := map[bool][]wire.Point{}
+		sizes := map[bool]Geometry{}
+		for _, include := range []bool{true, false} {
+			s, b, p, media := captureFixture(t)
+			b.state.Rotation = &rotation
+			b.state.viewport = AXFrame{Width: 400, Height: 400}
+			b.ax = AXSnapshot{viewportFrames: true, Nodes: []AXNode{
+				{NodeID: "n1", Label: "corner", Source: "ax", nativeFrame: &AXFrame{X: 0, Y: 0, Width: 8, Height: 6}},
+				{NodeID: "n2", Label: "far corner", Source: "ax", nativeFrame: &AXFrame{X: 391, Y: 393, Width: 9, Height: 7}},
+			}}
+			media.wait = func(context.Context, time.Time) (*MediaFrame, bool) {
+				return &MediaFrame{DisplayID: 2, Rotation: rotation, Width: side, Height: side, CapturedAt: time.Now(), RGBA: bytes.Clone(pixels)}, true
+			}
+			s.visionOCR = func(context.Context, MediaFrame) ([]OCRBox, error) {
+				return []OCRBox{{Text: "read", X: 501, Y: 703, Width: 97, Height: 31, Confidence: 1}}, nil
+			}
+			got, err := s.observe(t.Context(), &wire.ObserveParams{ScreenRef: p.ScreenRef, IncludeScreenshot: &include}, okay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := got.(*Observation)
+			sizes[include] = o.Geometry
+			if len(o.Nodes) != 3 {
+				t.Fatalf("rotation %d: %d targets", rotation, len(o.Nodes))
+			}
+			for _, node := range o.Nodes {
+				point, err := targetPoint(o, &wire.Target{NodeID: node.NodeID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				points[include] = append(points[include], point)
+			}
+		}
+		if sizes[true].Width != side*3/4 || sizes[false].Width != side {
+			t.Fatalf("the picture did not shrink: %+v %+v", sizes[true], sizes[false])
+		}
+		for i, with := range points[true] {
+			without, same := points[false][i], 1e-9
+			if i == 2 {
+				// OCR boxes are scaled by width and points by width-1, so sizes differ within half a pixel.
+				same = 0.5 / (side - 1)
+			}
+			if math.Abs(with.X-without.X) > same || math.Abs(with.Y-without.Y) > same {
+				t.Errorf("rotation %d target %d: %+v with the picture, %+v without", rotation, i, with, without)
+			}
+		}
 	}
 }
