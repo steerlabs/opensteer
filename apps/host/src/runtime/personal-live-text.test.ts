@@ -1,4 +1,5 @@
 import { createId, surrogateSafeCut } from "@opensteer/core";
+import { transcriptIdentity } from "@opensteer/database";
 import { PersonalSyncSocket, type PersonalLiveUpdate } from "@opensteer/orchestration";
 import {
   RunnerBootIdSchema,
@@ -204,13 +205,21 @@ it("continues a moved card from the text its move sent", async () => {
 describe("following a thread's tail", () => {
   /** Tail reads answered by hand, so a commit can land while one is under way. */
   function tailReads() {
-    const reads: { threadId: string; answer: (position: string) => Promise<void> }[] = [];
+    const reads: {
+      threadId: string;
+      answer: (position: string) => Promise<void>;
+      fail: () => Promise<void>;
+    }[] = [];
     const readTail = (threadId: string) => {
-      const { promise, resolve } = Promise.withResolvers<string>();
+      const { promise, resolve, reject } = Promise.withResolvers<string>();
       reads.push({
         threadId,
         answer: async (position) => {
           resolve(position);
+          await vi.advanceTimersByTimeAsync(0);
+        },
+        fail: async () => {
+          reject(new Error("connection lost"));
           await vi.advanceTimersByTimeAsync(0);
         },
       });
@@ -252,9 +261,129 @@ describe("following a thread's tail", () => {
     // A tool step commits while the Run's first read is under way, with no card on screen.
     f.live.committed(new Set([`thread:${f.threadId}`]));
     await reads[0]!.answer("2");
-    await reads[1]!.answer("3");
     f.append("Reply.\n\n");
+    expect(f.published).toEqual([]);
+    expect(reads).toHaveLength(2);
+    // Even when the next read fails, the text that follows asks again.
+    await reads[1]!.fail();
+    f.append("More.\n\n");
+    await reads[2]!.answer("3");
     expect(f.published).toMatchObject([{ item: { position: "4" } }]);
+  });
+
+  it("forgets the tail when the read after a commit fails, for a new card and one on screen", async () => {
+    for (const closed of [true, false]) {
+      const { reads, readTail } = tailReads();
+      const f = recorded({ readTail });
+      await reads[0]!.answer("2");
+      f.append("First.\n\n");
+      expect(f.published.at(-1)).toMatchObject({ item: { position: "3" } });
+      f.live.committed(new Set([`thread:${f.threadId}`]));
+      const next = closed ? f.run() : f;
+      if (closed) {
+        next.track();
+        f.finish("2");
+      }
+      await reads[1]!.fail();
+      next.append("Second.\n\n");
+      await reads[2]!.answer("3");
+      expect(f.published.at(-1)).toMatchObject({ runId: next.runId, item: { position: "4" } });
+    }
+  });
+
+  it("shares one read between the appends that wait for it", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    for (let i = 0; i < 20; i++) f.append("a");
+    await reads[0]!.answer("2");
+    expect(f.published).toMatchObject([
+      { item: { position: "3" }, update: { text: "a".repeat(20) } },
+    ]);
+    expect(reads).toHaveLength(1);
+  });
+
+  it("reads nothing and sends nothing after it closed", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    f.append("Reply");
+    f.live.committed(new Set([`thread:${f.threadId}`]));
+    f.live.close();
+    await reads[0]!.answer("2");
+    expect(reads).toHaveLength(1);
+    expect(f.published).toEqual([]);
+  });
+
+  it("ends every card after the last durable one, however commits, reads and failures mix", async () => {
+    const random = sequence(11);
+    let tail = 0;
+    const under: { at: number; settle: (failed: boolean) => void }[] = [];
+    const count = { reads: 0, commits: 0, failures: 0, checked: 0, closes: 0 };
+    const f = recorded({
+      readTail: () => {
+        count.reads++;
+        const { promise, resolve, reject } = Promise.withResolvers<string>();
+        // It answers with what it found when it began, however late.
+        const at = tail;
+        under.push({
+          at,
+          settle: (failed) => (failed ? reject(new Error("lost")) : resolve(String(at))),
+        });
+        return promise;
+      },
+    });
+    const lengths = new Map<string, number>();
+    const closed = new Set<string>();
+    let blocks = 0;
+    let readFailed = false;
+    let seen = 0;
+    for (let step = 0; step < 4_000; step++) {
+      const kind = random(100);
+      const open = [...lengths.keys()];
+      if (kind < 30) {
+        tail++;
+        count.commits++;
+        f.live.committed(new Set([`thread:${f.threadId}`]));
+      } else if (kind < 65 || open.length === 0) {
+        const blockId =
+          open.length < 3 && random(3) === 0 ? `block-${blocks++}` : open[random(open.length)];
+        if (blockId === undefined) continue;
+        const at = lengths.get(blockId) ?? 0;
+        const text = ["word ", "Paragraph.\n\n", "- item\n"][random(3)]!;
+        // A long card would leave the others no room in one read of the thread.
+        if (at > 2_000) continue;
+        f.accept({ stream: "reasoning", blockId, op: "append", at, text });
+        lengths.set(blockId, at + text.length);
+        // Text that follows a failed read finds every card in place, or asks again.
+        readFailed = false;
+      } else if (kind < 92) {
+        const read = under.shift();
+        if (!read) continue;
+        readFailed = random(6) === 0;
+        if (readFailed) count.failures++;
+        read.settle(readFailed);
+      } else {
+        const blockId = open[random(open.length)]!;
+        lengths.delete(blockId);
+        count.closes++;
+        const itemId = f.reasoningId(blockId);
+        f.closeItem(itemId);
+        closed.add(itemId);
+        seen = f.published.length;
+      }
+      await vi.advanceTimersByTimeAsync(random(3) === 0 ? random(500) : 0);
+      for (const { itemId, update } of f.published.slice(seen))
+        expect(update.operation === "close" || !closed.has(itemId)).toBe(true);
+      seen = f.published.length;
+      if (under.length > 0 || readFailed) continue;
+      for (const { item } of f.live.read(f.scope)) {
+        count.checked++;
+        expect(Number(item!.position)).toBeGreaterThan(tail);
+      }
+    }
+    expect(count.checked).toBeGreaterThan(200);
+    expect(count.closes).toBeGreaterThan(100);
+    // Only a commit or a failed read makes the tail unknown again.
+    expect(count.reads).toBeLessThanOrEqual(1 + count.commits + count.failures);
   });
 
   it("reads once more for the commits made during a read, however many", async () => {
@@ -394,14 +523,7 @@ it("keeps the window that encoding the whole text would keep, over long mixed te
     "🙂".repeat(700),
     "x".repeat(13_000),
   ];
-  // A fixed sequence (mulberry32), so a failure repeats.
-  let seed = 7;
-  const random = (below: number) => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) % below;
-  };
+  const random = sequence(7);
   let text = "";
   let totalLength = 0;
   const seen = { full: 0, escaped: 0, resets: 0 };
@@ -492,6 +614,16 @@ it("indexes bindings by thread for observeTail, read, re-tracking, and finish ac
   expect(fixture.live.read(fixture.scope)).toEqual([]);
 });
 
+/** A fixed sequence of numbers below a bound (mulberry32), so a failure repeats. */
+function sequence(seed: number) {
+  return (below: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % below;
+  };
+}
+
 /** What the Host itself publishes, before a socket coalesces it. */
 function recorded(
   options: {
@@ -527,6 +659,19 @@ function recorded(
       scope: { kind: "thread", threadId } as const,
       track: () => live.track(runId, { attemptId, bindingGeneration: 1, threadId }),
       accept,
+      reasoningId: (blockId: string) =>
+        transcriptIdentity("reasoning", runId, attemptId, 1, null, blockId),
+      closeItem: (itemId: string) =>
+        live.closeItem({
+          type: "liveClosed",
+          itemId,
+          runId,
+          threadId,
+          attemptId,
+          bindingGeneration: 1,
+          nodeId: null,
+          afterSequence: "2",
+        }),
       append(text: string) {
         accept({ stream: "assistant", op: "append", at, text });
         at += text.length;

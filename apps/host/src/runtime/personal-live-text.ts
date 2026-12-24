@@ -11,7 +11,6 @@ import { toolCallId, transcriptIdentity } from "@opensteer/database";
 import type { PersonalLiveUpdate, RealtimeHub } from "@opensteer/orchestration";
 import type { RunnerToHostMessage } from "@opensteer/protocol";
 import type { PersonalScope, ScopedClientMessage } from "@opensteer/protocol/personal-sync";
-import { CoalescedWake } from "@opensteer/shared/coalescedWake";
 
 import { markdownBoundary, scanMarkdown } from "./markdown-live-boundary.js";
 
@@ -169,10 +168,13 @@ export class PersonalLiveText {
   readonly #request: (runId: RunId) => void;
   readonly #readTail: (threadId: ThreadId) => Promise<string | undefined>;
   readonly #onError: (error: unknown) => void;
-  /** Tail reads under way; a commit during one asks for one more. */
-  readonly #tailReads = new Map<ThreadId, CoalescedWake>();
+  /** Tail reads under way. `stale`: a commit landed since, so what it finds is not kept. */
+  readonly #tailReads = new Map<ThreadId, { stale: boolean }>();
   readonly #repairs = new Set<RunId>();
-  /** Where the next durable card of each tracked thread goes, so provisional cards draw last. */
+  /**
+   * Where the next durable card of each tracked thread goes, so provisional cards draw last.
+   * Known only until the thread's next commit.
+   */
   readonly #tails = new Map<ThreadId, string>();
 
   constructor(
@@ -188,17 +190,15 @@ export class PersonalLiveText {
     this.#onError = onError;
   }
 
-  /**
-   * A durable card may have been placed. A provisional one on screen moves past it; with none, the
-   * known tail is stale, and the next card reads its own place. A read under way may be too.
-   */
+  /** A durable card may have been placed: a provisional one on screen moves past it. */
   committed(changedScopes: ReadonlySet<string>) {
     for (const scope of changedScopes) {
       if (!scope.startsWith("thread:")) continue;
       const threadId = scope.slice("thread:".length) as ThreadId;
-      if (this.#hasProvisional(threadId) || this.#tailReads.has(threadId))
-        this.#followTail(threadId);
-      else this.#tails.delete(threadId);
+      this.#tails.delete(threadId);
+      const read = this.#tailReads.get(threadId);
+      if (read) read.stale = true;
+      else if (this.#hasProvisional(threadId)) this.#followTail(threadId);
     }
   }
 
@@ -209,20 +209,26 @@ export class PersonalLiveText {
     return false;
   }
 
+  /** Reads the tail unless it is known or being read. After a failure, the next text asks again. */
   #followTail(threadId: ThreadId) {
-    let reads = this.#tailReads.get(threadId);
-    if (!reads) {
-      reads = new CoalescedWake({
-        run: async () => {
-          const position = await this.#readTail(threadId);
-          if (position !== undefined) this.observeTail(threadId, position);
-        },
-        onError: this.#onError,
-        onSettled: () => this.#tailReads.delete(threadId),
-      });
-      this.#tailReads.set(threadId, reads);
-    }
-    reads.wake();
+    if (this.#tails.has(threadId) || this.#tailReads.has(threadId)) return;
+    const read = { stale: false };
+    this.#tailReads.set(threadId, read);
+    const ended = (position?: string) => {
+      if (this.#tailReads.get(threadId) !== read) return;
+      this.#tailReads.delete(threadId);
+      // Even a stale position shows a waiting card, so commits in a row never hold it back.
+      if (position !== undefined) this.observeTail(threadId, position);
+      if (!read.stale) return;
+      this.#tails.delete(threadId);
+      if (this.#hasProvisional(threadId)) this.#followTail(threadId);
+    };
+    this.#readTail(threadId)
+      .then(ended, (error: unknown) => {
+        ended();
+        this.#onError(error);
+      })
+      .catch(this.#onError);
   }
 
   /**
@@ -499,10 +505,8 @@ export class PersonalLiveText {
         this.#dropRun(oldest);
       }
       if (this.#runs.get(runId) !== streams) continue;
-      if (held) {
-        this.#followTail(threadId);
-        continue;
-      }
+      if (preview) this.#followTail(threadId);
+      if (held) continue;
       if (paragraph) this.#flushParagraph(stream, now, !continuing);
       else {
         this.#hub.publishLive(scope, frame);
@@ -694,6 +698,7 @@ export class PersonalLiveText {
 
   close() {
     this.#tails.clear();
+    this.#tailReads.clear();
     this.#clearTimer();
     this.#pending.clear();
     this.#runs.clear();
