@@ -2808,6 +2808,8 @@ export type CommandRow = Omit<Selectable<CommandTable>, "frameSentAt">;
 /** A command awaiting dispatch, with the AI account of the Run it names. */
 export type PendingCommandRow = CommandRow & {
   readonly runHarnessInstanceId: HarnessInstanceId | null;
+  /** A person sent the message its Run answers. */
+  readonly runPersonWaited: boolean | null;
 };
 
 export interface PersonalSettingsTable {

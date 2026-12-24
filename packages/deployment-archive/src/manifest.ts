@@ -82,6 +82,15 @@ export const archiveTreeRoots = [
 ] as const;
 export type ArchiveTreeRoot = (typeof archiveTreeRoots)[number];
 
+/** The copies a move makes of an Opensteer's trees: each goes to the computer that keeps it. */
+export const archiveCopies = ["host", "agent-home"] as const;
+export type ArchiveCopy = (typeof archiveCopies)[number];
+/** The trees each copy brings. */
+export const archiveCopyRoots: Readonly<Record<ArchiveCopy, readonly ArchiveTreeRoot[]>> = {
+  host: archiveTreeRoots.filter((root) => root !== "agent-home"),
+  "agent-home": ["agent-home"],
+};
+
 export const ArchiveManifestSchema = z.strictObject({
   format: z.literal(1),
   deploymentId: DeploymentIdSchema,
@@ -105,6 +114,11 @@ export const ArchiveManifestSchema = z.strictObject({
     .array(z.enum(archiveTreeRoots))
     .max(archiveTreeRoots.length)
     .refine((trees) => new Set(trees).size === trees.length, "A tree is listed twice"),
+  /**
+   * Copies brought all of this Home's files before the archive (`archiveCopies`), each complete under
+   * the seal it was written under. The archive then carries no tree.
+   */
+  copied: z.literal(true).optional(),
   database: z.strictObject({
     postgresMajor: z.number().int().min(9).max(1_000),
     latestMigration: z

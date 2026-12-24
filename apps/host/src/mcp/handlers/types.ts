@@ -6,6 +6,8 @@ import type { ObserveCommandEffect } from "../../commands/dispatch.js";
 
 type ToolByName = { [T in AgentTool as T["name"]]: T };
 export type ToolInput<Name extends AgentTool["name"]> = z.output<ToolByName[Name]["input"]>;
+/** Told when a call only waits, for a task or for the person, and when it works again. */
+export type ObserveWaiting = (waiting: boolean) => void;
 export interface RequestDelivery {
   claim?: () => Promise<boolean>;
 }
@@ -15,6 +17,7 @@ export type ToolCall<Name extends AgentTool["name"]> = {
   readonly operationKey: string;
   readonly signal?: AbortSignal;
   readonly observeCommandEffect?: ObserveCommandEffect;
+  readonly waiting?: ObserveWaiting;
   /**
    * `false`: a call that needs the person's answer returns `pending` at once instead of waiting
    * for it. Only a plugin's sandbox code asks this; its invocation has its own deadline.

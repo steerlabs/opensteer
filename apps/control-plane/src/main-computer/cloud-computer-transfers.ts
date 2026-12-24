@@ -1,5 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
-import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
+import {
+  CloudComputerIdSchema,
+  type CloudComputerId,
+  type ControlPlaneAccountId,
+} from "@opensteer/control-plane-protocol";
 import type { DeploymentId } from "@opensteer/core";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { Transaction } from "kysely";
@@ -58,6 +62,7 @@ function matchesAdoptingTarget(
 export function cloudComputerTransfers(
   afterFlip: () => void,
   cipher: CloudComputerSecretCipher,
+  prepareCopies: (computerId: CloudComputerId) => Promise<boolean> = async () => false,
 ): TransferCloudComputers {
   return {
     async isAdoptingTarget(
@@ -211,5 +216,6 @@ export function cloudComputerTransfers(
     },
 
     afterFlip,
+    prepareCopies: (computerId) => prepareCopies(CloudComputerIdSchema.parse(computerId)),
   };
 }

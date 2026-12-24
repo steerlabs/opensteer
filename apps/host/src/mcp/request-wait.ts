@@ -1,4 +1,5 @@
 import { delay } from "@opensteer/shared/delay";
+import type { ObserveWaiting } from "./handlers/types.js";
 
 /** A commit whose reply was lost tells nobody, so whoever waits reads again at least this often. */
 const recheckMs = 15_000;
@@ -68,5 +69,18 @@ export async function readUntilSettled<T>(options: {
     }
   } finally {
     changes.close();
+  }
+}
+
+/** Runs a wait and tells its call's session that it only waits meanwhile. */
+export async function whileWaiting<T>(
+  observe: ObserveWaiting | undefined,
+  wait: Promise<T>,
+): Promise<T> {
+  observe?.(true);
+  try {
+    return await wait;
+  } finally {
+    observe?.(false);
   }
 }

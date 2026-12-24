@@ -25,6 +25,18 @@ export interface ThreadWaitSnapshot {
   /** The person wrote to the waiting Run, which reads it only once its open calls have ended. */
   readonly personSpoke?: boolean;
 }
+/** What a snapshot ends its wait with; null while there is nothing to tell. */
+export function threadWaitEnding(
+  value: ThreadWaitSnapshot,
+): "settled" | "offline" | "running" | null {
+  const runStatus = value.run?.status;
+  const holdsCompletion =
+    value.runHoldsCompletion ?? nonTerminalRunStatuses.some((status) => status === runStatus);
+  if (value.settled ?? !holdsCompletion) return "settled";
+  if (!value.connected) return "offline";
+  return value.pendingRequest || value.messages.length || value.personSpoke ? "running" : null;
+}
+
 export class ThreadWaitService {
   readonly options: {
     readonly subscribe: (wake: () => void) => () => void;
@@ -111,15 +123,9 @@ export class ThreadWaitService {
               Math.max(1, value.authorityExpiresAt - Date.now()),
             );
           reading = false;
-          const runStatus = value.run?.status;
-          const holdsCompletion =
-            value.runHoldsCompletion ??
-            nonTerminalRunStatuses.some((status) => status === runStatus);
+          const ending = threadWaitEnding(value);
           if (dirty) read();
-          else if (value.settled ?? !holdsCompletion) finish("settled");
-          else if (!value.connected) finish("offline");
-          else if (value.pendingRequest || value.messages.length || value.personSpoke)
-            finish("running");
+          else if (ending) finish(ending);
         }, fail);
       };
       // Subscribe before reading: an event during the read marks a second read,

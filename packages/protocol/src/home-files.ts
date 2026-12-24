@@ -141,6 +141,14 @@ export type AgentHomeSeedId = z.infer<typeof AgentHomeSeedIdSchema>;
 export const AgentHomeHandoverOfferSchema = z.strictObject({
   seedId: AgentHomeSeedIdSchema,
   token: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  /**
+   * The archive whose move already brought Agent home to that computer (`receive-agent-home`):
+   * there is nothing to fetch, only to put in place.
+   */
+  arrivedBy: z
+    .string()
+    .regex(/^arc_[0-9a-f-]{36}$/u)
+    .optional(),
 });
 export type AgentHomeHandoverOffer = z.infer<typeof AgentHomeHandoverOfferSchema>;
 export const agentHomeHandoverRoute = "/v1/runner/agent-home-handover/:seedId";

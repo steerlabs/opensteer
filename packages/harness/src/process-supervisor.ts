@@ -80,6 +80,15 @@ export interface KilledSupervisedProcess {
 const killed: KilledSupervisedProcess[] = [];
 const killedKept = 64;
 
+/**
+ * Marks, in its environment, a process started only to ask an engine for its models, sign-ins or
+ * version. Nothing of the person's runs in one, so it does not keep their computer awake.
+ */
+export const engineQuestion = { OPENSTEER_ENGINE_QUESTION: "1" } as const;
+export function isEngineQuestion({ environment }: Pick<RunningSupervisedProcess, "environment">) {
+  return environment.OPENSTEER_ENGINE_QUESTION === engineQuestion.OPENSTEER_ENGINE_QUESTION;
+}
+
 /** The latest supervised processes a SIGKILL nobody stopping them sent ended, oldest first (at most 64). */
 export function killedSupervisedProcesses(): readonly KilledSupervisedProcess[] {
   return killed;

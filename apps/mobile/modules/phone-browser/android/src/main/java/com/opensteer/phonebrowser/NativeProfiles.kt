@@ -193,6 +193,7 @@ private class WebViewFolder(private val profile: Profile) : ProfileFolder {
 }
 
 internal object BrowserStartup {
+  const val outdated = "unsupported-webview"
   var providerVersion: String? = null
   var reason: String? = "not-initialized"
   var profiles: NativeProfiles? = null
@@ -205,7 +206,7 @@ internal object BrowserStartup {
       providerVersion = provider?.versionName
       if (Build.VERSION.SDK_INT < 26 || (providerVersion?.substringBefore('.')?.toIntOrNull() ?: 0) < 133 ||
         !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) || !WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
-        reason = "unsupported-webview"
+        reason = outdated
         return
       }
       profiles = NativeProfiles(context)

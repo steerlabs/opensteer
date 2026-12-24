@@ -13,7 +13,7 @@ import { settingsGroups, settingsItems, type SettingsSection } from "./copy.js";
 import { useAccessRead } from "../access/editor.js";
 import { searchSettings } from "./settings-search.js";
 import { cloudComputerAccountFor } from "./sections/cloud-computer.js";
-import { workerAccessView } from "@opensteer/client/computers";
+import { workersView } from "@opensteer/client/computers";
 import { linuxWorkspaceTools } from "./sections/linux-workspace.js";
 
 const icons: Record<SettingsSection, IconName> = {
@@ -79,7 +79,7 @@ function SearchResults({ query }: { query: string }) {
       personalLinux: personalLinux && !!workspace && workspace.state !== "available",
       linuxSsh: !!connection,
       linuxSshWake: showSshWake,
-      linuxWorkers: Boolean(workspace && workerAccessView(workspace)),
+      linuxWorkers: Boolean(workspace && workersView(workspace)),
     },
     access.data,
   );

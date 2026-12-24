@@ -14,7 +14,8 @@
     "./main-computer": "./src/main-computer.ts",
     "./main-computer-completion": "./src/main-computer-completion.ts",
     "./oauth-broker": "./src/oauth-broker.ts",
-    "./telemetry": "./src/telemetry.ts"
+    "./telemetry": "./src/telemetry.ts",
+    "./transfer-copy-secrets": "./src/transfer-copy-secrets.ts"
   },
   "scripts": {
     "clean": "node ../../scripts/clean.mjs dist *.tsbuildinfo",

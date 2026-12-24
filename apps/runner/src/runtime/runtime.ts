@@ -45,6 +45,7 @@ import { randomUUID } from "node:crypto";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
 import {
+  pccRunTakesFolder,
   sharedComputerEnvironment,
   sharedComputerNotice,
 } from "../workers/shared-computer-notice.js";
@@ -1176,6 +1177,12 @@ export class RunnerRuntime {
       this.#runs.size === 0 &&
       (this.#lastRunAt === undefined || performance.now() - this.#lastRunAt >= 5 * 60_000)
     );
+  }
+
+  /** How long no Run has been here. */
+  runsQuietMs(): number {
+    if (this.#runs.size > 0) return 0;
+    return this.#lastRunAt === undefined ? Infinity : performance.now() - this.#lastRunAt;
   }
 
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
@@ -5612,7 +5619,10 @@ export class RunnerRuntime {
           // Codex reads only in this mode, and elsewhere each command waits for the person.
           this.#workers &&
             context.accessMode !== "approval-required" &&
-            sharedComputerNotice(!worker && this.#workers.enabled()),
+            sharedComputerNotice(
+              !worker && this.#workers.enabled(),
+              !worker && pccRunTakesFolder(),
+            ),
           pluginNotice,
         ]
           .filter(Boolean)

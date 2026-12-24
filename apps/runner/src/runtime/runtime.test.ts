@@ -6625,14 +6625,18 @@ describe("RunnerRuntime", () => {
         expect(f.runtime.onlyLooked()).toBe(false);
         await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
         expect(f.runtime.onlyLooked()).toBe(true);
+        expect(f.runtime.runsQuietMs()).toBe(Infinity);
         await f.runtime.handleCommand(execute, f.sink);
         expect(f.runtime.onlyLooked()).toBe(false);
+        expect(f.runtime.runsQuietMs()).toBe(0);
         await f.runtime.handleCommand(stopOf(execute), f.sink);
         await waitUntil(() => f.runtime.activeRunIds().length === 0);
         // The person may still be reading what it did.
         expect(f.runtime.onlyLooked()).toBe(false);
         const ended = performance.now();
+        expect(f.runtime.runsQuietMs()).toBeLessThan(30_000);
         now.mockReturnValue(ended + 5 * 60_000);
+        expect(f.runtime.runsQuietMs()).toBeGreaterThanOrEqual(5 * 60_000);
         expect(f.runtime.onlyLooked()).toBe(false);
         await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
         expect(f.runtime.onlyLooked()).toBe(true);

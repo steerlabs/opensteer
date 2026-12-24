@@ -8,9 +8,12 @@ import {
   ArchiveManifestSummarySchema,
   HostTransferArchiveRequestSchema,
   HostTransferBeginRequestSchema,
+  HostTransferCopyRequestSchema,
   TransferTargetSchema,
   transferArchiveDownloadPath,
+  transferCopyDownloadPath,
   type HostTransferBeginRequest,
+  type TransferCopyName,
   type TransferState,
   type TransferView,
 } from "@opensteer/control-plane-protocol/main-computer";
@@ -21,6 +24,7 @@ import {
   HostTransferCompleteRequestSchema,
   HostTransferCompleteResponseSchema,
   TransferClaimSchema,
+  TransferCopyOfferSchema,
   mainComputerTransferProofSigningBytes,
   type AccountTransferClaimRequest,
   type CloudComputerTransferStatusRequest,
@@ -28,7 +32,9 @@ import {
   type HostTransferCompleteRequest,
   type HostTransferCompleteResponse,
   type TransferClaim,
+  type TransferCopyOffer,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
+import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { ConnectOperationId } from "@opensteer/control-plane-protocol";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
@@ -54,6 +60,11 @@ import { flippedLease, presentedHostCredentialHash, type LeaseTransferLookup } f
 export const transferClaimMilliseconds = 30 * 60 * 1_000;
 /** A `ready` transfer nobody completed in this long is cancelled. */
 export const readyTransferMilliseconds = 24 * 60 * 60 * 1_000;
+/**
+ * A transfer still `preparing` after this long is cancelled: a large Agent home on a slow line may
+ * take days, and the Linux computer it goes to runs all the while.
+ */
+export const preparingTransferMilliseconds = 7 * 24 * 60 * 60 * 1_000;
 /** The longest a completion proof may be valid for, and the clock skew it tolerates. */
 const proofWindowMilliseconds = 5 * 60 * 1_000;
 const proofSkewMilliseconds = 60 * 1_000;
@@ -101,6 +112,11 @@ export interface TransferCloudComputers {
   ): Promise<boolean>;
   /** Called after a flip committed, so billing and deletion pick up what changed. */
   afterFlip(): void;
+  /**
+   * Makes the computer that keeps Agent home there, before the Opensteer is. False when that
+   * computer cannot bring a copy over by itself: then no copy is offered to it.
+   */
+  prepareCopies?(computerId: string): Promise<boolean>;
 }
 
 export interface DeploymentTransferServiceOptions {
@@ -181,10 +197,13 @@ const refusal = (
 ) => new ControlPlaneError("conflict", message, { reason });
 const transferNotFound = () => new ControlPlaneError("not_found", "Transfer not found");
 
-/** The key and download token a ready transfer's source sealed its archive with. */
+/** What a transfer's source seals its copies and its archive with, and serves them for. */
 interface ArchiveSecrets {
   readonly dataKey: string;
   readonly downloadToken: string;
+  /** Names the copies; only a transfer whose source offered them has it. */
+  readonly archiveId?: string;
+  readonly agentHome?: string;
 }
 
 /**
@@ -295,6 +314,89 @@ export class DeploymentTransferService {
   }
 
   /**
+   * The main computer serves the files of this change while it goes on working: the Account hands
+   * the Cloud Computer it moves to what brings them over. Nothing is claimed by that, and the change
+   * stays `preparing`.
+   */
+  async offerCopy(authorization: string | undefined, transferId: string, input: unknown) {
+    const credentialHash = presentedHostCredentialHash(authorization);
+    const copy = HostTransferCopyRequestSchema.parse(input);
+    const target = await this.#database.transaction().execute(async (tx) => {
+      const current = await lockCurrentMainComputer(tx, credentialHash, {}, "update");
+      const transfer = await lockTransfer(tx, transferId, current.deploymentId);
+      if (transfer.kind !== "change" || transfer.fromEpoch !== current.epoch)
+        throw transferNotFound();
+      const target = TransferTargetSchema.nullable().parse(transfer.target);
+      if (target?.kind !== "cloud-computer") throw transferNotFound();
+      if (transfer.state !== "preparing")
+        throw refusal("This move is no longer being prepared", "main-computer-transfer-not-ready");
+      if (transfer.sealedArchive && this.#openArchive(transfer).dataKey !== copy.dataKey)
+        throw refusal("This move already has a copy", "main-computer-transfer-not-ready");
+      await tx
+        .updateTable("deploymentTransfers")
+        .set({ sealedArchive: this.#sealArchive(transfer, copy) })
+        .where("id", "=", transferId)
+        .execute();
+      return target;
+    });
+    // Its own transaction, as every other notification that makes that computer.
+    if (!(await this.#cloudComputers?.prepareCopies?.(target.computerId))) {
+      await this.#database
+        .updateTable("deploymentTransfers")
+        .set({ sealedArchive: null })
+        .where("id", "=", transferId)
+        .where("state", "=", "preparing")
+        .execute();
+      throw transferNotFound();
+    }
+    return { transferId, state: "preparing" as const };
+  }
+
+  /** The copies on offer to a Cloud Computer waiting to adopt, for one of its machines. */
+  async copyOffer(
+    computerId: string,
+    names: readonly TransferCopyName[],
+  ): Promise<TransferCopyOffer | null> {
+    const offered = await this.#database.transaction().execute(async (tx) => {
+      const transfer = await tx
+        .selectFrom("deploymentTransfers")
+        .innerJoin(
+          "cloudComputers",
+          "cloudComputers.adoptDeploymentId",
+          "deploymentTransfers.deploymentId",
+        )
+        .select(transferColumns.map((column) => `deploymentTransfers.${column}` as const))
+        .where("cloudComputers.id", "=", computerId as never)
+        .where("cloudComputers.state", "=", "active")
+        .where("cloudComputers.tombstonedAt", "is", null)
+        .where("cloudComputers.deletionRequestedAt", "is", null)
+        .where("deploymentTransfers.state", "=", "preparing")
+        .where("deploymentTransfers.sealedArchive", "is not", null)
+        .executeTakeFirst();
+      if (!transfer) return null;
+      const target = TransferTargetSchema.nullable().parse(transfer.target);
+      if (target?.kind !== "cloud-computer" || target.computerId !== computerId) return null;
+      const origin = await connectOrigin(tx, transfer.deploymentId);
+      return origin ? { transfer: transfer as TransferRow, origin } : null;
+    });
+    if (!offered) return null;
+    const { transfer, origin } = offered;
+    const { archiveId, agentHome, ...secrets } = this.#openArchive(transfer);
+    if (!archiveId) return null;
+    return TransferCopyOfferSchema.parse({
+      transferId: transfer.id,
+      deploymentId: transfer.deploymentId,
+      archiveId,
+      ...(agentHome && names.includes("agent-home") ? { from: agentHome } : {}),
+      copies: names.map((name) => ({
+        name,
+        url: new URL(transferCopyDownloadPath(transfer.id, name), origin).toString(),
+        ...transferCopySecrets(secrets, name),
+      })),
+    });
+  }
+
+  /**
    * The main computer wrote the quiesced archive for this change on its own disk and serves it:
    * the Account keeps the key and download token, sealed, to hand to the target that claims it.
    */
@@ -318,20 +420,15 @@ export class DeploymentTransferService {
           "bad_request",
           "A move needs an archive written while this computer was sealed for it",
         );
-      const secrets: ArchiveSecrets = {
-        dataKey: archive.dataKey,
-        downloadToken: archive.downloadToken,
-      };
+      // What its copies were sealed with, if it offered any.
+      if (transfer.sealedArchive && this.#openArchive(transfer).dataKey !== archive.dataKey)
+        throw refusal("This move has another key", "main-computer-transfer-not-ready");
       await tx
         .updateTable("deploymentTransfers")
         .set({
           state: "ready",
           readyAt: this.#now(),
-          sealedArchive: this.#cipher.seal(
-            archiveContext(transferId),
-            transfer.fromEpoch,
-            JSON.stringify(secrets),
-          ),
+          sealedArchive: this.#sealArchive(transfer, archive),
           archiveSizeBytes: archive.sizeBytes,
           archiveManifest: JSON.stringify(archive.manifest),
         })
@@ -774,18 +871,28 @@ export class DeploymentTransferService {
     return answer;
   }
 
-  /** Cancels ready transfers nobody completed in a day. */
+  /** Cancels transfers nobody finished in their time. */
   async sweep(): Promise<void> {
     const now = this.#now();
     const stale = await this.#database
       .selectFrom("deploymentTransfers")
-      .select(["id", "deploymentId"])
-      .where("state", "=", "ready")
-      .where("readyAt", "<", new Date(now.getTime() - readyTransferMilliseconds))
+      .select(["id", "deploymentId", "state"])
+      .where((where) =>
+        where.or([
+          where.and([
+            where("state", "=", "ready"),
+            where("readyAt", "<", new Date(now.getTime() - readyTransferMilliseconds)),
+          ]),
+          where.and([
+            where("state", "=", "preparing"),
+            where("createdAt", "<", new Date(now.getTime() - preparingTransferMilliseconds)),
+          ]),
+        ]),
+      )
       .orderBy("id")
       .limit(100)
       .execute();
-    for (const { id, deploymentId } of stale)
+    for (const { id, deploymentId, state } of stale)
       await this.#database.transaction().execute(async (tx) => {
         await tx
           .selectFrom("deployments")
@@ -794,7 +901,7 @@ export class DeploymentTransferService {
           .forNoKeyUpdate()
           .executeTakeFirst();
         const transfer = await lockTransfer(tx, id, deploymentId);
-        if (transfer.state === "ready") await this.#cancel(tx, transfer);
+        if (transfer.state === state) await this.#cancel(tx, transfer);
       });
   }
 
@@ -882,6 +989,15 @@ export class DeploymentTransferService {
       completionToken: claimed.completionToken,
       claimExpiresAt: claimed.claimExpiresAt.toISOString(),
     });
+  }
+
+  #sealArchive(transfer: TransferRow, secrets: ArchiveSecrets): string {
+    const { dataKey, downloadToken, archiveId, agentHome } = secrets;
+    return this.#cipher.seal(
+      archiveContext(transfer.id),
+      transfer.fromEpoch,
+      JSON.stringify({ dataKey, downloadToken, archiveId, agentHome }),
+    );
   }
 
   #openArchive(transfer: TransferRow): ArchiveSecrets {

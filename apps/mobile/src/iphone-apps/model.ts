@@ -36,6 +36,8 @@ export function addIphoneFailureText(
         done: "added",
         reason: failure.reason,
       }).title;
+    case "webview-outdated":
+      return "Update Android System WebView and Chrome in the Play Store, then try again.";
     case "failed":
       return `This ${noun} wasn't added. Try again.`;
   }

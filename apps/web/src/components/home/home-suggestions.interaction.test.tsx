@@ -79,7 +79,7 @@ async function upsertSuggestions(...items: HomeSuggestion[]) {
   expect(pluginDataVersion(client.getSnapshot(), pluginId)).toBeGreaterThan(version);
 }
 
-it("shows only Set up my Home while setup is offered, and hides it when plugin access is off", async () => {
+it("shows only Set up Opensteer while setup is offered, and hides it when plugin access is off", async () => {
   await mount("/", { mock: { suggestions: { setup: "offered", items: [plan, review] } } });
   await expectSuggestions(homeSetupStarter.title);
   expect(element(".hero__suggestion--featured").textContent).toContain(homeSetupStarter.title);
@@ -136,7 +136,7 @@ it("dismisses Home setup before the server responds and persists the dismissal",
   });
   Object.defineProperty(client.rpc, "plugins.call", { configurable: true, value: call });
 
-  const dismiss = element<HTMLButtonElement>('button[aria-label="Dismiss Set up my Home"]');
+  const dismiss = element<HTMLButtonElement>('button[aria-label="Dismiss Set up Opensteer"]');
   expect(dismiss.parentElement?.querySelector(".hero__suggestion")).toBe(dismiss.previousSibling);
   await act(async () => dismiss.focus());
   await click(dismiss);

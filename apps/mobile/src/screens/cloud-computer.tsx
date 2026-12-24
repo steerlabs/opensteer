@@ -6,14 +6,12 @@ import {
   cloudWords,
   type CloudComputerDetail,
   type CloudComputerScreen as CloudScreen,
-  type WorkerSelection,
 } from "@opensteer/client/computers";
 import {
   useCloudComputerSettings,
   useCloudComputerDirectory,
   useCloudComputerStore,
 } from "@opensteer/client/react";
-import type { LinuxWorkspace } from "@opensteer/control-plane-protocol";
 import type { DesktopCloudComputerActInput } from "@opensteer/protocol/desktop";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -24,25 +22,10 @@ import { useCopy } from "../ui/copy-mark.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
-import {
-  linuxWorkspaceSection,
-  sameWorkerAccess,
-  activeWorkersSection,
-  workerLimitsSection,
-} from "./linux-workspace.js";
+import { linuxWorkspaceSection, sameWorkerAccess } from "./linux-workspace.js";
 import { addressDetail } from "../ui/sentence-parts.js";
 
 type WorkspaceAction = Extract<DesktopCloudComputerActInput, { action: "workspace" }>;
-type WorkerSheet =
-  | { readonly id: CloudComputerDetail["id"]; readonly kind: "workers" }
-  | {
-      readonly id: CloudComputerDetail["id"];
-      readonly kind: "limits";
-      readonly personalLinux: boolean;
-      readonly workspace: LinuxWorkspace;
-      readonly selection: WorkerSelection;
-    };
-
 /**
  * Opensteer Cloud Computer on the phone. Checkout and billing happen on the Opensteer
  * website, never from inside this app: it shows the website's address to open in a browser,
@@ -73,7 +56,6 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
   const [workspaceAction, setWorkspaceAction] = useState(false);
   const [opening, setOpening] = useState(false);
   const cancelOpen = useRef<(() => void) | null>(null);
-  const [editing, setEditing] = useState<WorkerSheet | null>(null);
   const refresh = cloud.refresh;
   const computer = cloud.screen.kind === "computer" ? cloud.screen.computer : null;
   const workspace = computer?.workspace;
@@ -90,14 +72,13 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
     computer: CloudComputerDetail;
     listedId: string | null;
     pending: boolean;
-    editing: WorkerSheet | null;
   } | null>(null);
   useLayoutEffect(() => {
-    latest.current = computer ? { computer, listedId, pending: !!cloud.pending, editing } : null;
+    latest.current = computer ? { computer, listedId, pending: !!cloud.pending } : null;
     return () => {
       latest.current = null;
     };
-  }, [computer, listedId, cloud.pending, editing]);
+  }, [computer, listedId, cloud.pending]);
   // Coming back to the app, from the website or anywhere else, reads the status again.
   useEffect(() => {
     if (!refresh) return;
@@ -171,22 +152,11 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
     const change = input.request.change;
     const { kind } = change;
     if (
-      kind === "stop-worker" &&
-      (editing?.kind !== "workers" ||
-        current.editing !== editing ||
-        AppState.currentState !== "active")
-    )
-      return;
-    if (
       !workspace ||
       !linux ||
       linux.revision !== input.request.revision ||
       linux.state !== workspace.state ||
-      (kind === "allow-workers" &&
-        (AppState.currentState !== "active" ||
-          (linux.workerAccess?.limit &&
-            linux.workerAccess.expiresAt &&
-            Date.parse(linux.workerAccess.expiresAt) <= Date.now()))) ||
+      (kind === "allow-workers" && AppState.currentState !== "active") ||
       (kind === "ssh-wake" &&
         (AppState.currentState !== "active" ||
           !linux.sshWake ||
@@ -202,13 +172,9 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
       (kind === "stop" &&
         (linux.autoWake !== workspace.autoWake ||
           (current.computer.personalLinux && AppState.currentState !== "active"))) ||
-      ((kind === "allow-workers" || kind === "stop-workers" || kind === "stop-worker") &&
+      ((kind === "allow-workers" || kind === "stop-workers") &&
         (current.computer.personalLinux !== computer?.personalLinux ||
-          !sameWorkerAccess(
-            workspace,
-            linux,
-            kind === "stop-worker" ? change.workerId : undefined,
-          )))
+          !sameWorkerAccess(workspace, linux)))
     ) {
       Alert.alert(
         current.computer.personalLinux ? "Computer changed" : "Linux changed",
@@ -216,7 +182,6 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
       );
       return;
     }
-    if (kind === "stop-worker") setEditing(null);
     act(input);
   };
   const sections = cloudComputerSections({
@@ -225,20 +190,6 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
     actionFailure: cloud.actionFailure,
     workspaceAction,
     onWorkspace,
-    onEditWorkers: (selection) => {
-      if (computer && workspace?.workerAccess && !cloud.pending)
-        setEditing({
-          id: computer.id,
-          kind: "limits",
-          personalLinux: !!computer.personalLinux,
-          workspace,
-          selection,
-        });
-    },
-    onReviewWorkers: () => {
-      if (computer && workspace?.workerAccess && !cloud.pending && navigation.isFocused())
-        setEditing({ id: computer.id, kind: "workers" });
-    },
     portalOrigin: client.portalOrigin,
     copied,
     onCopy: (text) => void copy(text),
@@ -277,60 +228,9 @@ function ComputerForOwner({ state }: { readonly state: ReturnType<typeof useMobi
   });
   const confirming = deleting && deleting.id === computer?.id ? deleting : null;
   const remove = confirming ? cloudComputerDeleteInput(confirming.id, typed) : null;
-  const access = editing?.kind === "limits" ? editing.workspace.workerAccess : undefined;
   return (
     <>
       <NativeSettingsPage sections={sections} />
-      {editing?.kind === "workers" && editing.id === computer?.id && workspace ? (
-        <NativeSettingsPage
-          sheet={{
-            title: "Active workers",
-            onClose: () => setEditing(null),
-          }}
-          sections={[
-            activeWorkersSection(workspace, !!cloud.pending, (request) =>
-              onWorkspace({ action: "workspace", id: editing.id, request }),
-            ),
-          ]}
-        />
-      ) : null}
-      {editing?.kind === "limits" && access && editing.id === computer?.id ? (
-        <NativeSettingsPage
-          sheet={{
-            title: access.limit ? "Change worker limits" : "Allow workers",
-            onClose: () => setEditing(null),
-          }}
-          sections={[
-            workerLimitsSection(
-              workspace &&
-                editing.personalLinux === !!computer.personalLinux &&
-                sameWorkerAccess(editing.workspace, workspace)
-                ? workspace
-                : undefined,
-              editing.selection,
-              !!cloud.pending,
-              (selection) =>
-                setEditing((draft) => (draft === editing ? { ...editing, selection } : draft)),
-              () => {
-                if (latest.current?.editing !== editing || latest.current.pending) return;
-                setEditing(null);
-                onWorkspace({
-                  action: "workspace",
-                  id: editing.id,
-                  request: {
-                    revision: editing.workspace.revision,
-                    change: {
-                      kind: "allow-workers",
-                      accessRevision: access.revision,
-                      ...editing.selection,
-                    },
-                  },
-                });
-              },
-            ),
-          ]}
-        />
-      ) : null}
       {confirming === null ? null : (
         <NativeSettingsPage
           sheet={{ title: cloudWords("cloud.delete.title"), onClose: () => setDeleting(null) }}
@@ -474,8 +374,6 @@ export function cloudComputerSections(props: {
   readonly actionFailure: string | null;
   readonly workspaceAction: boolean;
   readonly onWorkspace: (input: WorkspaceAction) => void;
-  readonly onEditWorkers: (selection: WorkerSelection) => void;
-  readonly onReviewWorkers: () => void;
   readonly portalOrigin: string | null;
   readonly copied: boolean;
   readonly onCopy: (text: string) => void;
@@ -754,8 +652,6 @@ export function cloudComputerSections(props: {
         computer.workspace,
         busy,
         (request) => props.onWorkspace({ action: "workspace", id: computer.id, request }),
-        props.onEditWorkers,
-        props.onReviewWorkers,
         personalLinux,
       ),
       ...(workspaceFailure
