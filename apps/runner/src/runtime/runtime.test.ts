@@ -91,7 +91,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { z } from "zod";
 import WebSocket from "ws";
 import { delay } from "@opensteer/shared/delay";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { thoughtHoldMs } from "./held-for-readers.js";
 import { getCurrentTest } from "vitest/suite";
 import {
@@ -461,6 +461,89 @@ describe("RunnerRuntime", () => {
     } finally {
       await runtime.close();
     }
+  });
+
+  /** A Run of an engine that would be kept warm, whose processes are listed only while `answers`. */
+  async function listedRun(answers: () => boolean) {
+    const registry = new HarnessRegistry();
+    const driver = new FakeHarnessDriver("listed-run", () =>
+      Object.assign(new FakeHarnessSession(), { releaseForReuse: async () => true }),
+    );
+    driver.capabilities = { ...driver.capabilities, warmReuse: true };
+    registry.registerDriver(driver);
+    const environmentId = createId("environment");
+    const command = executeCommand(environmentId, driver.kind);
+    const containment = new ExecutionContainment({
+      bootId: "listed-run",
+      dataDirectory: testPrivateStateRoot,
+      listAnswerMs: 20,
+      listProcesses: () => (answers() ? Promise.resolve([]) : new Promise(() => undefined)),
+      terminationGraceMs: 20,
+    });
+    const runtime = configuredRuntime({
+      containment,
+      environmentId,
+      registry,
+      stopTimings: { graceMs: 20, uncontainedRetryMs: 30 },
+    });
+    onTestFinished(async () => void (await runtime.close()));
+    const ends: string[] = [];
+    const sink: RunnerMessageSink = {
+      async send(report) {
+        if (
+          report.type === "runner.event" &&
+          ["run.completed", "run.failed", "run.interrupted"].includes(report.event.type)
+        )
+          ends.push(report.event.type);
+      },
+    };
+    await reconcile(registry, command);
+    await runtime.attach(
+      { ...testConnectionFence, type: "host.executions.attached", leaseMs: 60_000, results: [] },
+      sink,
+    );
+    await expect(runtime.handleCommand(command, sink)).resolves.toMatchObject({
+      status: "accepted",
+    });
+    const next = () =>
+      runtime.handleCommand(
+        RunnerCommandSchema.parse({
+          ...command,
+          commandId: createId("command"),
+          context: { ...command.context, runId: createId("run") },
+        }),
+        sink,
+      );
+    return { ends, next };
+  }
+
+  it("ends a Run as it ended when one look at its processes gets no answer", async () => {
+    let looks = 0;
+    const { ends, next } = await listedRun(() => (looks += 1) > 1);
+    await vi.waitFor(() => expect(ends).toEqual(["run.completed"]), { timeout: 5_000 });
+    await vi.waitFor(async () => expect(await next()).toMatchObject({ status: "accepted" }));
+  });
+
+  it("holds the next Run while no look gets an answer, and confirms the end when one does", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    let answers = false;
+    const { ends, next } = await listedRun(() => answers);
+    const passUntilEnds = async (count: number) => {
+      while (ends.length < count) await vi.advanceTimersByTimeAsync(100);
+    };
+    await passUntilEnds(1);
+    expect(ends).toEqual(["run.failed"]);
+    expect(await next()).toMatchObject({
+      error: { reason: "previous-stop-unconfirmed", retryable: true },
+      status: "rejected",
+    });
+    answers = true;
+    await passUntilEnds(2);
+    expect(ends).toEqual(["run.failed", "run.interrupted"]);
+    expect(await next()).toMatchObject({ status: "accepted" });
   });
 
   it.each(["timeout", "shutdown"] as const)("reaps background processes on %s", async (mode) => {
@@ -11772,6 +11855,7 @@ function configuredRuntime(
     readonly networkSecrets?: readonly string[];
     readonly privateStateDirectory?: string;
     readonly registry: HarnessRegistry;
+    readonly stopTimings?: ConstructorParameters<typeof RunnerRuntime>[0]["stopTimings"];
     readonly workspacePrepare?: ConstructorParameters<
       typeof RunnerRuntime
     >[0]["agentHome"]["prepare"];
@@ -11796,6 +11880,7 @@ function configuredRuntime(
       ...(input.logger ? { logger: input.logger } : {}),
       ...(input.machineAccess ? { machineAccess: input.machineAccess } : {}),
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
+      ...(input.stopTimings ? { stopTimings: input.stopTimings } : {}),
       ...(input.engineKilled ? { engineKilled: input.engineKilled } : {}),
       ...(input.enginesStartingAtOnce
         ? { enginesStartingAtOnce: input.enginesStartingAtOnce }
