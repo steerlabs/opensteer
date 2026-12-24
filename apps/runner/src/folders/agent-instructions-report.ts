@@ -63,6 +63,9 @@ export function watchAgentHomeInstructions(
       pollingSymlink = true;
       polledPresent = isPresent;
       watchFile(path, { persistent: false, interval: 500 }, onSymlinkStat);
+      // The poll compares with its own first look, taken a moment after the read above. What
+      // changed in between is no change to it, so read once more now that it has begun.
+      schedule();
     }
   };
 
