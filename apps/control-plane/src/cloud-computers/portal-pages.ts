@@ -290,9 +290,11 @@ export function cloudComputerLandingBody(input: {
     : `${
         computer.canResubscribe
           ? `<a class="btn btn--primary btn--block" href="${cloudComputerCheckoutPortalPath}">${escapeHtml(cloudWords("cloud.plan.restart"))}</a>`
-          : computer.status === "suspended"
-            ? `<form method="post" action="${cloudComputerActionPortalPath("resume")}">${hidden}<button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.resume"))}</button></form>`
-            : `<details class="confirm"><summary class="btn btn--block">${escapeHtml(cloudWords("cloud.suspend"))}</summary>
+          : computer.given && computer.lapseDeletesAt
+            ? "" // Only the operator brings back what they gave.
+            : computer.status === "suspended"
+              ? `<form method="post" action="${cloudComputerActionPortalPath("resume")}">${hidden}<button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.resume"))}</button></form>`
+              : `<details class="confirm"><summary class="btn btn--block">${escapeHtml(cloudWords("cloud.suspend"))}</summary>
         <p class="lead"><strong>${escapeHtml(cloudWords("cloud.suspend.title"))}</strong> ${escapeHtml(cloudWords(personal ? "cloud.personal.suspendConfirm" : "cloud.suspend.body"))}</p>
         <form method="post" action="${cloudComputerActionPortalPath("suspend")}">${hidden}<button class="btn btn--block" type="submit">${escapeHtml(cloudWords("cloud.suspend"))}</button></form></details>`
       }
@@ -309,8 +311,12 @@ export function cloudComputerLandingBody(input: {
     ${deletionNotes(computer.deletion)}
     ${computer.status === "ready" && computer.workspace ? linuxWorkspace(computer.id, computer.workspace, personal) : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
     <h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2>
-    <p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}${computer.renewsAt ? `<br>${escapeHtml(cloudWords("cloud.renews", { date: day(computer.renewsAt) }))}` : ""}</p>
-    <a class="btn btn--block" href="${cloudComputerBillingPortalPath}">${escapeHtml(cloudWords("cloud.web.manageBilling"))}</a>
+    ${
+      computer.given
+        ? note(cloudWords("cloud.given"))
+        : `<p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}${computer.renewsAt ? `<br>${escapeHtml(cloudWords("cloud.renews", { date: day(computer.renewsAt) }))}` : ""}</p>
+    <a class="btn btn--block" href="${cloudComputerBillingPortalPath}">${escapeHtml(cloudWords("cloud.web.manageBilling"))}</a>`
+    }
     <div class="stack">${power}</div>`,
   });
 }

@@ -1,5 +1,6 @@
 import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
 import { FleetEgress } from "./fleet-egress.js";
+import { givenBilling, givenSubscription, isGiven } from "./given.js";
 import { CloudComputerInvitations } from "./invitations.js";
 import { provenDeployment } from "./proven-opensteer.js";
 import type { WorkspaceProvider } from "./workspace-provider.js";
@@ -263,6 +264,8 @@ export class CloudComputerStore {
   }
 
   async checkOffer(): Promise<void> {
+    // Nothing is for sale: there is nothing to confirm with Stripe, and nobody can check out.
+    if (this.#options.config.sales === "closed") return;
     try {
       // Snapshot-backed Homes never issue a repository encryption key.
       if (this.#options.config.snapshotCapacity === undefined) this.#vault();
@@ -583,6 +586,8 @@ export class CloudComputerStore {
       .orderBy("createdAt", "desc")
       .executeTakeFirst();
     if (!billing) throw missing();
+    if (isGiven(billing.stripeCustomerId))
+      throw new ControlPlaneError("conflict", cloudWords("cloud.given"));
     const { config, returnUrl, stripe } = this.#options;
     await stripe.validatePortal(config.stripePortalConfigurationId);
     return stripe.portal(billing.stripeCustomerId, returnUrl, config.stripePortalConfigurationId);
@@ -970,7 +975,99 @@ export class CloudComputerStore {
       .executeTakeFirst();
   }
 
-  async #storedSubscription(row: Computer) {
+  /**
+   * Gives a person a Cloud Computer without payment, under the same limits as a sale: one
+   * Opensteer for each person, room in the pool, a controller that will build it. One that was
+   * given before and has ended comes back with its browser and files, as a renewal's does.
+   */
+  async give(person: string) {
+    const { config } = this.#options;
+    if (config.snapshotCapacity === undefined)
+      throw new ControlPlaneError("conflict", "Set the snapshot capacity before giving a computer");
+    const accountId = await this.invitations.account(person);
+    const canPlace = await this.#canPlacePersonalComputer();
+    return this.#db.transaction().execute(async (tx) => {
+      const now = this.#now();
+      await lockAccountDeploymentCapacity(tx, accountId);
+      await lockSnapshotCapacity(tx);
+      if (!(await lockOwner(tx, accountId, now))) throw missing();
+      const existing = await tx
+        .selectFrom("cloudComputers")
+        .selectAll()
+        .where("accountId", "=", accountId)
+        .where("tombstonedAt", "is", null)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (
+        existing &&
+        (existing.billingStatus !== "canceled" ||
+          existing.deletionRequestedAt ||
+          !isGiven(existing.stripeSubscriptionId))
+      )
+        throw new ControlPlaneError("conflict", "This person already has a Cloud Computer");
+      if (!existing && (!canPlace || (await freeComputerSlots(tx, config.snapshotCapacity!)) === 0))
+        throw noComputerCapacity();
+      // An open checkout holds the one place a person has, so this refuses beside it.
+      const adopts = await requireOpensteerSlotForCloudComputer(
+        tx,
+        accountId,
+        randomUUID(),
+        existing,
+        now,
+      );
+      const billing = { ...givenBilling(), billingCurrency: config.plan.currency };
+      if (!existing) {
+        const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
+        await this.#createComputer(tx, {
+          ...billing,
+          id,
+          accountId,
+          personalLinux: config.personalLinux === true,
+          timeZone: null,
+          diskSnapshots: true,
+          adoptDeploymentId: adopts ?? null,
+          billing: "active",
+        });
+        return { id, given: true };
+      }
+      await tx
+        .updateTable("cloudComputers")
+        .where("id", "=", existing.id)
+        .set({
+          ...billing,
+          ...(existing.leftAt ? { ...this.#nextGeneration(existing, now), leftAt: null } : {}),
+          ...(adopts && !existing.adoptDeploymentId ? { adoptDeploymentId: adopts } : {}),
+          billingStatus: "active",
+          billingLapsedAt: null,
+          ...transition(existing, desiredState(existing, "active"), now, this.#stableMs),
+          updatedAt: now,
+        })
+        .execute();
+      return { id: existing.id, given: true };
+    });
+  }
+
+  /** Ends a given Cloud Computer. It is kept as long as one whose payment lapsed, then deleted. */
+  async takeBack(id: CloudComputerId) {
+    return this.#db.transaction().execute(async (tx) => {
+      const row = await tx
+        .selectFrom("cloudComputers")
+        .select("stripeSubscriptionId")
+        .where("id", "=", id)
+        .executeTakeFirst();
+      if (!row) throw missing();
+      if (!isGiven(row.stripeSubscriptionId))
+        throw new ControlPlaneError(
+          "conflict",
+          "This Cloud Computer was not given: it is paid for",
+        );
+      await this.#refreshSubscription(tx, row.stripeSubscriptionId, true);
+      return { id, given: false };
+    });
+  }
+
+  async #storedSubscription(row: Computer, ended = false) {
+    if (isGiven(row.stripeSubscriptionId)) return givenSubscription(row, ended);
     const subscription = await this.#options.stripe.subscription(row.stripeSubscriptionId);
     if (
       subscription.id !== row.stripeSubscriptionId ||
@@ -985,7 +1082,7 @@ export class CloudComputerStore {
    * Brings a Cloud Computer's billing up to date with Stripe. A row whose deletion is requested
    * has its subscription cancelled whatever else is open: a checkout keeps its own path.
    */
-  async #refreshSubscription(tx: TransactionDb, id: string) {
+  async #refreshSubscription(tx: TransactionDb, id: string, ended = false) {
     const candidate = await tx
       .selectFrom("cloudComputers")
       .select(["id", "adoptDeploymentId"])
@@ -1003,7 +1100,7 @@ export class CloudComputerStore {
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!row || row.tombstonedAt) return;
-    const subscription = await this.#storedSubscription(row);
+    const subscription = await this.#storedSubscription(row, ended);
     const billing = billingStatus(subscription);
     // Nobody pays for a computer Opensteer left. The row says so already.
     if (row.leftAt && !row.deletionRequestedAt) {
@@ -1216,6 +1313,8 @@ export class CloudComputerStore {
           minutes: minutesSince(reported),
         });
     }
+    // Room is counted for the next buyer. With nothing for sale there is none.
+    if (this.#options.config.sales === "closed") return findings;
     const capacity = this.#options.config.snapshotCapacity;
     const backup =
       capacity === undefined
@@ -1334,13 +1433,15 @@ export class CloudComputerStore {
         if ((await read())?.state !== "deleted")
           throw new ControlPlaneError("unavailable", "The subscription is not cancelled yet");
       }
-      const { stripe } = this.#options;
-      const subscription = await stripe.subscription(row.stripeSubscriptionId);
-      if (subscription.id !== row.stripeSubscriptionId)
-        throw new ControlPlaneError("unavailable", "Stripe returned another subscription");
-      if (billingStatus(subscription) !== "canceled") await stripe.cancel(subscription.id);
-      step = "customer";
-      await stripe.deleteIdleCustomer(subscription.customer);
+      if (!isGiven(row.stripeSubscriptionId)) {
+        const { stripe } = this.#options;
+        const subscription = await stripe.subscription(row.stripeSubscriptionId);
+        if (subscription.id !== row.stripeSubscriptionId)
+          throw new ControlPlaneError("unavailable", "Stripe returned another subscription");
+        if (billingStatus(subscription) !== "canceled") await stripe.cancel(subscription.id);
+        step = "customer";
+        await stripe.deleteIdleCustomer(subscription.customer);
+      }
       step = "record";
       const settled = await db
         .updateTable("cloudComputers")
@@ -4221,7 +4322,9 @@ function preparationSteps(row: Computer): CloudComputerPreparationStep[] {
     row.providerServerId !== null || row.providerServerRef !== null || row.phase === "ready";
   const opensteerReady = row.phase === "ready";
   return [
-    { id: "payment", state: "done" },
+    ...(isGiven(row.stripeSubscriptionId)
+      ? []
+      : [{ id: "payment" as const, state: "done" as const }]),
     { id: "machine", state: machineSeen ? "done" : "current" },
     { id: "opensteer", state: opensteerReady ? "done" : machineSeen ? "current" : "pending" },
     {
@@ -4242,10 +4345,13 @@ function view(
   const config = options.config;
   const region = cloudComputerRegion(row.region, config);
   const deletion = deletionView(row);
+  const given = isGiven(row.stripeSubscriptionId);
   const base = {
     id: row.id,
+    ...(given ? { given: true as const } : {}),
     ...(row.personalLinux ? { personalLinux: true as const } : {}),
-    ...(row.billingStatus === "canceled" &&
+    ...(!given &&
+    row.billingStatus === "canceled" &&
     !row.deletionRequestedAt &&
     !row.tombstonedAt &&
     row.state !== "deleted"
@@ -4305,9 +4411,11 @@ function view(
       status: "suspended",
       reason: row.leftAt
         ? cloudWords("cloud.left.reason")
-        : row.billingStatus === "canceled"
-          ? "Your subscription ended."
-          : "Your subscription needs attention.",
+        : given
+          ? cloudWords("cloud.given.ended")
+          : row.billingStatus === "canceled"
+            ? "Your subscription ended."
+            : "Your subscription needs attention.",
       reasonCode: "cloud-computer-billing-problem",
     };
   }
