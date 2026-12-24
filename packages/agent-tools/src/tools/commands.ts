@@ -198,7 +198,7 @@ const stateAreaWords: Readonly<Record<StateArea, string>> = {
   activity: "activity: agent actions.",
   problems: "problems: what is going wrong with this Home.",
   usage:
-    "usage: tokens each task and model used in the last day and week, with dollars only where the engine states them.",
+    "usage: tokens each task used in the last day and week, helpers included, under the model it ran with; dollars only where the engine states them.",
 };
 const stateLead = "See what is set up in Opensteer now, limited to what you may see.";
 

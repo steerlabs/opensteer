@@ -23,6 +23,10 @@ export interface TaskUsageRow {
   readonly title: string;
   /** The task it is nested under, so the helpers and areas of one task can be added up. */
   readonly parentTaskId: ThreadId | null;
+  /**
+   * The model the task ran with. An engine states one sum for a turn, so what its own helpers used on
+   * another model counts here too.
+   */
   readonly modelId: string;
   readonly lastDay: UsageTotals;
   readonly lastWeek: UsageTotals;
