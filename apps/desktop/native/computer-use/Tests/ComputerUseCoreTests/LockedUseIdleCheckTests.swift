@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 
@@ -5,25 +6,46 @@ import XCTest
 @testable import LockedUseCore
 
 final class LockedUseIdleCheckTests: XCTestCase {
-  func testAnIdleHourVerifiesSignaturesOnceAndReadsTheRuleOnEveryPass() async throws {
+  func testAnIdleHourVerifiesSignaturesFourTimesAndReadsTheRuleOnEveryPass() async throws {
     let fixture = try Fixture()
     for _ in 0..<720 {
-      let available = await fixture.runtime.refresh(idle: true)
-      XCTAssertTrue(available)
+      try await fixture.assertAvailable(true)
+      fixture.clock.advance(by: .seconds(5))
     }
-    XCTAssertEqual(fixture.qualification.fullChecks, 1)
-    XCTAssertEqual(fixture.qualification.ruleReads, 719)
+    XCTAssertEqual(fixture.qualification.fullChecks, 4)
+    XCTAssertEqual(fixture.qualification.ruleReads, 716)
+  }
+
+  func testTrustThatEndsWithNoFileChangedIsNoticedWithinTheRecheckInterval() async throws {
+    let fixture = try Fixture()
+    try await fixture.assertAvailable(true)
+    fixture.qualification.signed = false
+    fixture.clock.advance(by: LockedUseRuntime.recheckInterval - .seconds(1))
+    try await fixture.assertAvailable(true)
+    fixture.clock.advance(by: .seconds(1))
+    try await fixture.assertAvailable(false)
+  }
+
+  func testEveryLockIsVerifiedInFullOnce() async throws {
+    let fixture = try Fixture()
+    try await fixture.assertAvailable(true)
+    for lock in 1...3 {
+      fixture.console.set(.locked(fixture.session))
+      for _ in 0..<5 { try await fixture.assertAvailable(true) }
+      XCTAssertEqual(fixture.qualification.fullChecks, 1 + lock)
+      fixture.console.set(.unlocked(fixture.session))
+      for _ in 0..<5 { try await fixture.assertAvailable(true) }
+      XCTAssertEqual(fixture.qualification.fullChecks, 1 + lock)
+    }
+    fixture.console.set(.locked(fixture.session))
+    fixture.qualification.signed = false
+    try await fixture.assertAvailable(false)
   }
 
   func testAChangedOrMissingBundleTurnsAvailabilityOffInTheNextPass() async throws {
     let fixture = try Fixture()
     try await fixture.assertAvailable(true)
-    // The same size, with the modification time put back.
-    let plugin = fixture.bundle.appendingPathComponent("Contents/MacOS/plugin")
-    let before = try FileManager.default.attributesOfItem(atPath: plugin.path)
-    try Data("BAD!".utf8).write(to: plugin)
-    try FileManager.default.setAttributes(
-      [.modificationDate: try XCTUnwrap(before[.modificationDate])], ofItemAtPath: plugin.path)
+    try fixture.rewriteUnnoticeably()
     fixture.qualification.signed = false
     try await fixture.assertAvailable(false)
     let checks = fixture.qualification.fullChecks
@@ -36,6 +58,46 @@ final class LockedUseIdleCheckTests: XCTestCase {
     try FileManager.default.removeItem(at: fixture.bundle)
     fixture.qualification.signed = false
     try await fixture.assertAvailable(false)
+  }
+
+  func testARewriteThatRestoresTheModificationTimeStillDiffers() throws {
+    let fixture = try Fixture()
+    let before = try XCTUnwrap(LockedUseBundleFiles(bundles: [fixture.bundle]))
+    let (old, new) = try fixture.rewriteUnnoticeably()
+    XCTAssertEqual(new.st_mtimespec.tv_sec, old.st_mtimespec.tv_sec)
+    XCTAssertEqual(new.st_mtimespec.tv_nsec, old.st_mtimespec.tv_nsec)
+    XCTAssertEqual(new.st_ino, old.st_ino)
+    XCTAssertEqual(new.st_size, old.st_size)
+    XCTAssertNotEqual(LockedUseBundleFiles(bundles: [fixture.bundle]), before)
+  }
+
+  func testAFileThatChangesDuringTheFullCheckIsVerifiedAgain() async throws {
+    let fixture = try Fixture()
+    fixture.qualification.duringCheck = { _ = try? fixture.rewriteUnnoticeably() }
+    try await fixture.assertAvailable(true)
+    fixture.qualification.duringCheck = {}
+    fixture.qualification.signed = false
+    try await fixture.assertAvailable(false)
+  }
+
+  func testBothSignedBundlesAreCompared() throws {
+    let guardian = URL(fileURLWithPath: "/Helper.app/Contents/Helpers/Guardian.app")
+    XCTAssertEqual(
+      LockedUseQualification.bundles(
+        guardianExecutable: guardian.appendingPathComponent("Contents/MacOS/Guardian")
+      ).map(\.path),
+      [guardian.path, LockedUseQualification.pluginURL.path])
+
+    let first = try Fixture()
+    let second = try Fixture()
+    let bundles = [first.bundle, second.bundle]
+    for fixture in [first, second] {
+      let before = try XCTUnwrap(LockedUseBundleFiles(bundles: bundles))
+      try fixture.rewriteUnnoticeably()
+      XCTAssertNotEqual(LockedUseBundleFiles(bundles: bundles), before)
+    }
+    try FileManager.default.removeItem(at: second.bundle)
+    XCTAssertNil(LockedUseBundleFiles(bundles: bundles))
   }
 
   func testARemovedAuthorizationRuleTurnsAvailabilityOffInTheNextPass() async throws {
@@ -55,7 +117,7 @@ final class LockedUseIdleCheckTests: XCTestCase {
     fixture.qualification.signed = false
     fixture.console.set(.locked(fixture.session))
     do {
-      _ = try await fixture.open()
+      _ = try await fixture.openLease()
       XCTFail("Opened without a valid signature")
     } catch LockedUseRuntimeError.unavailable {}
     XCTAssertTrue(fixture.arming.armed.isEmpty)
@@ -66,7 +128,7 @@ final class LockedUseIdleCheckTests: XCTestCase {
     let fixture = try Fixture()
     try await fixture.assertAvailable(true)
     fixture.console.set(.locked(fixture.session))
-    let opened = try await fixture.open()
+    let opened = try await fixture.openLease()
     let lease = try XCTUnwrap(opened)
     var checks = fixture.qualification.fullChecks
     XCTAssertGreaterThan(checks, 1)
@@ -83,6 +145,32 @@ final class LockedUseIdleCheckTests: XCTestCase {
     fixture.qualification.signed = false
     let permitted = await fixture.runtime.permits(sessionID: "session", lease: lease)
     XCTAssertFalse(permitted)
+  }
+
+  /// A pass can wait many seconds for a relock. What it checked before that is no answer after it.
+  func testAPassNeverRestoresTheServiceAfterACheckFailedMeanwhile() async throws {
+    let fixture = try Fixture()
+    try await fixture.assertAvailable(true)
+    fixture.console.set(.locked(fixture.session))
+    let opened = try await fixture.openLease()
+    let lease = try XCTUnwrap(opened)
+    await fixture.guardian.fail(times: 1)
+    do {
+      try await fixture.runtime.end(sessionID: "session", lease: lease)
+      XCTFail("The relock did not fail")
+    } catch {}
+
+    await fixture.guardian.block()
+    async let pass = fixture.runtime.refresh(idle: false)
+    await fixture.guardian.waitUntilBlocked()
+    fixture.qualification.signed = false
+    let permitted = await fixture.runtime.permits(sessionID: "session", lease: lease)
+    XCTAssertFalse(permitted)
+    await fixture.guardian.unblock()
+    let available = await pass
+    XCTAssertFalse(available)
+    let status = await fixture.coordinator.status
+    XCTAssertFalse(status.serviceAvailable)
   }
 
   func testAPassWithASessionVerifiesInFullOnce() async throws {
@@ -137,6 +225,9 @@ private struct Fixture {
   let qualification: FakeQualification
   let console: FakeConsole
   let arming: FakeArming
+  let coordinator: LockedUseCoordinator
+  let guardian = TestGuardian()
+  let clock = TestClock()
   let runtime: LockedUseRuntime
 
   init() throws {
@@ -147,14 +238,29 @@ private struct Fixture {
     try Data("good".utf8).write(to: executables.appendingPathComponent("plugin"))
     qualification = FakeQualification(bundle: bundle, root: root)
     console = FakeConsole(.unlocked(session))
-    let coordinator = LockedUseCoordinator(guardian: IdleGuardian())
+    coordinator = LockedUseCoordinator(guardian: guardian)
     arming = FakeArming(coordinator: coordinator, console: console)
     runtime = LockedUseRuntime(
       qualification: qualification, console: console, coordinator: coordinator, server: arming,
-      unlockTrigger: FakeTrigger(), requestRecoveryLock: {})
+      unlockTrigger: FakeTrigger(), requestRecoveryLock: {}, now: { [clock] in clock.now })
   }
 
-  func open() async throws -> LockedUseLease? {
+  /// Other content of the same size in the same file, with the modification time put back.
+  @discardableResult
+  func rewriteUnnoticeably() throws -> (before: stat, after: stat) {
+    let path = bundle.appendingPathComponent("Contents/MacOS/plugin").path
+    var before = stat()
+    var after = stat()
+    let file = open(path, O_WRONLY)
+    defer { Darwin.close(file) }
+    guard file >= 0, fstat(file, &before) == 0, pwrite(file, "BAD!", 4, 0) == 4,
+      utimensat(AT_FDCWD, path, [before.st_atimespec, before.st_mtimespec], 0) == 0,
+      stat(path, &after) == 0
+    else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    return (before, after)
+  }
+
+  func openLease() async throws -> LockedUseLease? {
     try await runtime.prepareIfLocked(
       runID: "run", sessionID: "session", negotiated: true, gate: LockedUsePreparationGate())
   }
@@ -174,6 +280,7 @@ private final class FakeQualification: LockedUseQualifying, @unchecked Sendable 
     var rule = true
     var fullChecks = 0
     var ruleReads = 0
+    var duringCheck: @Sendable () -> Void = {}
   }
   private let state = Locked(State())
   private let bundle: URL
@@ -186,6 +293,10 @@ private final class FakeQualification: LockedUseQualifying, @unchecked Sendable 
     get { state.current.rule }
     set { state.withLock { $0.rule = newValue } }
   }
+  var duringCheck: @Sendable () -> Void {
+    get { state.current.duringCheck }
+    set { state.withLock { $0.duringCheck = newValue } }
+  }
   var fullChecks: Int { state.current.fullChecks }
   var ruleReads: Int { state.current.ruleReads }
 
@@ -196,7 +307,8 @@ private final class FakeQualification: LockedUseQualifying, @unchecked Sendable 
   deinit { try? FileManager.default.removeItem(at: root) }
 
   func isCurrent() -> Bool {
-    state.withLock {
+    duringCheck()
+    return state.withLock {
       $0.fullChecks += 1
       return $0.signed && $0.rule
     }
@@ -208,6 +320,12 @@ private final class FakeQualification: LockedUseQualifying, @unchecked Sendable 
       return $0.rule
     }
   }
+}
+
+private final class TestClock: Sendable {
+  private let instant = Locked(ContinuousClock.now)
+  var now: ContinuousClock.Instant { instant.current }
+  func advance(by duration: Duration) { instant.withLock { $0 += duration } }
 }
 
 private final class FakeConsole: LockedUseConsoleObserving {
@@ -255,10 +373,30 @@ private struct FakeTrigger: LockedUseUnlockTriggering {
   }
 }
 
-private actor IdleGuardian: LockedUseGuardian {
+private actor TestGuardian: LockedUseGuardian {
+  private enum Failure: Error { case relock }
+  private var failures = 0
+  private var blocks = false
+  private var blocked: CheckedContinuation<Void, Never>?
+
+  func fail(times: Int) { failures = times }
+  func block() { blocks = true }
+  func waitUntilBlocked() async { while blocked == nil { await Task.yield() } }
+  func unblock() {
+    blocks = false
+    blocked?.resume()
+    blocked = nil
+  }
+
   func start(
     _: LockedUseLease,
     onInterruption _: @escaping @Sendable (LockedUseGuardianInterruption) async -> Void
   ) async throws {}
-  func relockAndRelease(_: LockedUseLease) async throws {}
+  func relockAndRelease(_: LockedUseLease) async throws {
+    if blocks { await withCheckedContinuation { blocked = $0 } }
+    if failures > 0 {
+      failures -= 1
+      throw Failure.relock
+    }
+  }
 }

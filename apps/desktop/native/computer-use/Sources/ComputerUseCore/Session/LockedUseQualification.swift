@@ -13,11 +13,12 @@ protocol LockedUseQualifying: Sendable {
 
 /// Identity, size and times of every file in the signed bundles.
 ///
-/// Any write, replacement or removal changes it: a writer can set a file's modification time back,
-/// but not its status change time. It is no substitute for a signature, so it only lets an idle
-/// helper keep advertising what it last verified. That gives nothing to someone who can write these
-/// files. The plug-in's belong to root, who can edit the authorization rule itself. The guardian's
-/// belong to the user, and a changed guardian fails the full check that precedes every lease.
+/// A writer can set a file's modification time back, but not its status change time. A write through
+/// a memory map shows only once it is flushed, and a symbolic link is compared, not what it names.
+/// This is no substitute for a signature: it lets an idle helper keep advertising what it last
+/// verified, for a while. That gives nothing to someone who can write these files. The plug-in's
+/// belong to root, who can edit the authorization rule itself. The guardian's belong to the user,
+/// and a changed guardian fails the full check that precedes every lease.
 struct LockedUseBundleFiles: Equatable, Sendable {
   private struct File: Equatable {
     let path: String
@@ -104,10 +105,15 @@ struct LockedUseQualification: LockedUseQualifying {
   }
 
   func files() -> LockedUseBundleFiles? {
+    LockedUseBundleFiles(bundles: Self.bundles(guardianExecutable: guardianExecutable))
+  }
+
+  /// Every bundle whose signature `isCurrent` verifies.
+  static func bundles(guardianExecutable: URL) -> [URL] {
     // Contents/MacOS/<executable>, inside the guardian's own bundle.
     let guardian = guardianExecutable.deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent()
-    return LockedUseBundleFiles(bundles: [guardian, Self.pluginURL])
+    return [guardian, pluginURL]
   }
 
   private static func validates(_ url: URL, requirement text: String) -> Bool {
