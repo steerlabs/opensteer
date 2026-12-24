@@ -84,7 +84,60 @@ async function countedHelper(root: string, before = "") {
   return { binary, starts };
 }
 
+// The native helper's tests hold it to the same values, recorded from a released Runner: a cursor or
+// revision that names a root must outlive an update, and a rollback.
+it("names a root and its folder as it always has", async () => {
+  const rows = JSON.parse(
+    await readFile(
+      new URL("../../native-fs-helper/testdata/root-scopes.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    readonly name: string;
+    readonly root: string;
+    readonly identity: Parameters<typeof homeFileRootScope>[1];
+    readonly scope: string;
+  }[];
+  expect(rows.length).toBeGreaterThan(0);
+  for (const { name, root, identity, scope } of rows)
+    expect([name, homeFileRootScope(root, identity)]).toEqual([name, scope]);
+});
+
 describe("HomeFilesHandler", () => {
+  it.skipIf(process.platform === "win32")(
+    "agrees with the helper on the scope of a folder with any name",
+    async () => {
+      const home = join(
+        await realpath(await mkdtemp(join(tmpdir(), "runner-home-files-name-"))),
+        'a "b" \\c\\u2028 \u0001\n<d>&e\u2028f \u{1F680} Schl\u00fcssel',
+      );
+      await mkdir(home);
+      const handler = new HomeFilesHandler({
+        agentHomePath: home,
+        dataDirectory: home,
+        helperBinary,
+      });
+      const signal = AbortSignal.timeout(15_000);
+      const list = {
+        ...fence,
+        type: "host.home-files.list" as const,
+        requestId: randomUUID(),
+        limit: 5,
+        offset: 0,
+        pathSegmentsBase64: [],
+      };
+      try {
+        const first = await handler.handle(list, signal);
+        if (first.kind !== "list") throw new Error("expected list");
+        await expect(
+          handler.handle({ ...list, expectedRootScope: first.rootScope }, signal),
+        ).resolves.toMatchObject({ rootScope: first.rootScope });
+      } finally {
+        await rm(join(home, ".."), { force: true, recursive: true });
+      }
+    },
+  );
+
   it("starts the helper once for each file operation", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "runner-home-files-starts-")));
     const home = join(root, "home");

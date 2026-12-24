@@ -362,12 +362,23 @@ func filesRootIdentity(root *filesystemRoot, input request) (directoryIdentityRe
 	return actual, nil
 }
 
-// rootScope is the digest that names a root and the folder found there to a caller holding neither;
-// the Runner's homeFileRootScope computes the same.
+// rootScope names a root and the folder found there to a caller holding neither: the SHA-256 of
+// JSON.stringify([root, identity]), as in the Runner's homeFileRootScope. Hosts keep it in cursors
+// and revisions, so it must stay as it is. The root came as JSON and so is valid UTF-8: one with
+// other bytes in its name came with U+FFFD for them, and no folder opened under that name.
 func rootScope(root string, identity directoryIdentityResult) string {
-	digest := sha256.Sum256([]byte(strings.Join([]string{root, identity.Kind, identity.VolumeID, identity.FileID}, "\x00")))
+	var encoded strings.Builder
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode([]any{root, identity})
+	plain := lineSeparators.Replace(strings.TrimSuffix(encoded.String(), "\n"))
+	digest := sha256.Sum256([]byte(plain))
 	return base64.RawURLEncoding.EncodeToString(digest[:])
 }
+
+// Go escapes these two and JavaScript does not. An escaped backslash is matched first, as itself, so
+// that what follows it is never taken for an escape.
+var lineSeparators = strings.NewReplacer(`\\`, `\\`, `\u2028`, "\u2028", `\u2029`, "\u2029")
 
 // assertExpectedFilesRoot refuses to change a folder the caller has not named.
 func assertExpectedFilesRoot(root *filesystemRoot, input request) error {

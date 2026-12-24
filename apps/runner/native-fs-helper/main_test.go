@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -238,6 +239,28 @@ func TestFilesOperationsUseIdentityBoundOpaqueSegmentsAndRevisions(t *testing.T)
 	})
 	if !hasHelperCode(err, "root-replaced") {
 		t.Fatalf("wrong root identity was accepted: %v", err)
+	}
+}
+
+// The Runner's tests hold homeFileRootScope to the same values, recorded from a released Runner.
+func TestRootScopeMatchesTheRecordedValues(t *testing.T) {
+	recorded, err := os.ReadFile(filepath.Join("testdata", "root-scopes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Identity directoryIdentityResult
+		Name     string
+		Root     string
+		Scope    string
+	}
+	if err := json.Unmarshal(recorded, &rows); err != nil || len(rows) == 0 {
+		t.Fatalf("no recorded values: %v", err)
+	}
+	for _, row := range rows {
+		if actual := rootScope(row.Root, row.Identity); actual != row.Scope {
+			t.Errorf("%s: %s, recorded %s", row.Name, actual, row.Scope)
+		}
 	}
 }
 

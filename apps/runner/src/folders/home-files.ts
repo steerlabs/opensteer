@@ -60,10 +60,13 @@ export type HomeFileOperationRequest = Exclude<
   { readonly type: "host.home-files.cancel" }
 >;
 
-/** Names a root and the folder found there to the Host; the native helper computes the same. */
+/**
+ * Names a root and the folder found there to the Host, which keeps it in cursors and revisions: it
+ * must stay as it is. The native helper computes the same.
+ */
 export function homeFileRootScope(root: string, identity: NativeDirectoryIdentity): string {
   return createHash("sha256")
-    .update([root, identity.kind, identity.volumeId, identity.fileId].join("\0"))
+    .update(JSON.stringify([root, identity]))
     .digest("base64url");
 }
 
