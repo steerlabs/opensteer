@@ -1,4 +1,4 @@
-import { nextExecution } from "./thread-inbox.js";
+import { nextExecution, queuedExecutions } from "./thread-inbox.js";
 import {
   SequenceSchema,
   contentSaysSomething,
@@ -105,6 +105,8 @@ export async function publishThreadSummaryValues(
     ])
     .select(threadRunQueued.as("runQueued"))
     .select(threadProviderRetry.as("retry"))
+    // Schemas before 0250 have no queued execution choice.
+    .select((schema === "current" ? queuedExecutions : sql<null>`null`).as("queuedExecutions"))
     .where("threads.id", "in", [...work.keys()])
     .orderBy("threads.id")
     .execute();
@@ -119,8 +121,8 @@ export async function publishThreadSummaryValues(
     const view = taskView(row, work.get(threadId));
     const thread = threads.get(threadId);
     if (thread) {
-      // Done cancels queued inputs. Schemas before 0250 have no queued execution choice.
-      const next = schema === "current" && !row.doneAt ? await nextExecution(tx, row) : null;
+      // Done cancels queued inputs.
+      const next = row.doneAt ? null : nextExecution(row, row.queuedExecutions);
       const origin = row.originConnectionId;
       if (origin !== null && !origins.has(origin))
         origins.set(origin, await endedOriginForThread(tx, row.createdBy, origin));

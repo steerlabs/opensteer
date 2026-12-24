@@ -34,6 +34,8 @@ export interface UseComposerDictationInput {
   readonly inputRef: RefObject<ComposerEditorHandle | null>;
   /** Used only when no draft store backs the composer (isolated unit tests). */
   readonly onCommitFallback?: ((next: string) => void) | undefined;
+  /** The person begins to speak. */
+  readonly onStart?: (() => void) | undefined;
   readonly text: string;
   readonly userId: string;
 }
@@ -169,6 +171,7 @@ export function useComposerDictation(input: UseComposerDictationInput): Composer
   const dictationSave = useRef<Promise<boolean> | null>(null);
   const start = (): void => {
     if (voiceOn) return;
+    input.onStart?.();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const target = drafts?.captureEdit(deploymentId, userId, draftKey) ?? null;
     dictationSave.current = null;

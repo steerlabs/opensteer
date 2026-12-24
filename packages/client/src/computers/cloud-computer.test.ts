@@ -157,7 +157,7 @@ describe("Cloud Computer screen", () => {
     await schedule.fire();
     await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("preparing"));
     expect(store.getSnapshot().screen).toMatchObject({
-      computer: { status: { label: "Setting up" }, browserIp: { label: "Being set up" } },
+      computer: { status: { label: "Setting up" }, browserIp: { label: "Not set up yet" } },
     });
     for (let i = 0; i < 3; i++) await schedule.fire();
     await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("computer"));

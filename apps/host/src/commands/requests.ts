@@ -1471,7 +1471,12 @@ export class CommandRequestService {
     owner: UserId,
     database: Kysely<DatabaseSchema> = this.#database,
   ): Promise<CommandScriptPlace | null> {
-    if (!["trigger.create", "trigger.update", "trigger.run"].includes(command.type)) return null;
+    if (
+      !["trigger.create", "trigger.update", "trigger.reschedule", "trigger.run"].includes(
+        command.type,
+      )
+    )
+      return null;
     const input = command as unknown as {
       readonly triggerId?: string;
       readonly input?: { readonly anchorThreadId?: string };

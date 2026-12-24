@@ -1,7 +1,7 @@
-// A REPL worker entry four times slower than this machine: its CPU counts four
-// times (see `slowThisThread`). For services that start their own worker and
-// take only its entry, as the browser REPL does (its workerData says "browser").
+// A REPL worker entry on a slow machine, for services that start their own worker and take only
+// its entry (the browser REPL's workerData says "browser"). `slowWorker` says how slow.
 import { slowThisThread } from "./computer-repl-worker.test-support.js";
 
-slowThisThread({ cpuScale: 4 });
+const [cpuScale, clockScale] = process.env.OPENSTEER_TEST_SLOW_WORKER!.split(",").map(Number);
+slowThisThread(cpuScale!, clockScale!);
 await import("./computer-repl-worker.js");

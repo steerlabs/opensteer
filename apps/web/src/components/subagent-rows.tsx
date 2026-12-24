@@ -38,6 +38,7 @@ import {
 import { useOptionalShell, useShell } from "./app-shell.js";
 import { Elapsed } from "./trace.js";
 import { Icon } from "./icon.js";
+import { LiveShade } from "./live-shade.js";
 import { EngineMark } from "./model-picker.js";
 import { LifecycleNews, ObservedWorker, TaskMenu } from "./task-line.js";
 import { AreaLink } from "./workspace/area-link.js";
@@ -222,6 +223,7 @@ export function AgentPhrases({
             key={phrase.tone === "live" ? phrase.text : undefined}
           >
             {phrase.text}
+            {phrase.tone === "live" ? <LiveShade /> : null}
           </span>
         </span>
       ))}

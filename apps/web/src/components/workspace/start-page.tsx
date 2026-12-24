@@ -1157,10 +1157,10 @@ function StartTile({
             </span>
           ) : occupant ? (
             <span className="start-tile__task">
-              <TaskMark mark={threadMark(occupant.owner.threadId, snapshot)} size={16} />
               {occupant.acting ? (
                 <WorkingRing mark={threadMark(occupant.owner.threadId, snapshot)} />
               ) : null}
+              <TaskMark mark={threadMark(occupant.owner.threadId, snapshot)} size={16} />
             </span>
           ) : null}
           {item.tabs > 1 ? <span className="start-tile__count">{item.tabs}</span> : null}

@@ -27,6 +27,7 @@ import { AgentConnectionStore } from "./agent-connection-store.js";
 import { openAgentWork } from "./agent-work-store.js";
 import { PluginStore, type PluginParts } from "./plugin-store.js";
 import { PluginServerStore } from "./plugin-server-store.js";
+import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { savePluginRule } from "./plugin-agent-store.test-support.js";
 import { publishTestPlugin, seedRetainedPackage } from "./plugin-publication.test-support.js";
@@ -171,10 +172,28 @@ const refusalAfter = {
 } as const;
 
 describeStore("one admission for Home commands", (it) => {
+  function agentConnections(database: StoreFixture["database"], userId: UserId) {
+    const connections = new AgentConnectionStore(database);
+    const connect = async (grant: AgentGrant, accessMode: ThreadAccessMode = "full-access") => {
+      const connection = await connections.create({
+        userId,
+        label: "Agent",
+        clientName: "Agent",
+        accessMode,
+        resource: "http://localhost/mcp",
+        expiresAt: new Date(Date.now() + 60_000),
+        grant,
+      });
+      await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
+      return connection;
+    };
+    return { connections, connect };
+  }
+
   async function setup(storeFixture: StoreFixture) {
     const f = await storeFixture.startRunFixture(`command-${randomUUID().slice(0, 8)}`);
     const { database } = storeFixture;
-    const connections = new AgentConnectionStore(database);
+    const { connections, connect } = agentConnections(database, f.userId);
     const setMode = async (mode: ThreadAccessMode) => {
       await database
         .updateTable("threads")
@@ -186,19 +205,6 @@ describeStore("one admission for Home commands", (it) => {
         .set({ accessMode: mode })
         .where("id", "=", f.run.id)
         .execute();
-    };
-    const connect = async (grant: AgentGrant, accessMode: ThreadAccessMode = "full-access") => {
-      const connection = await connections.create({
-        userId: f.userId,
-        label: "Agent",
-        clientName: "Agent",
-        accessMode,
-        resource: "http://localhost/mcp",
-        expiresAt: new Date(Date.now() + 60_000),
-        grant,
-      });
-      await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-      return connection;
     };
     const workFor = (connectionId: string | null) =>
       database.updateTable("runs").set({ connectionId }).where("id", "=", f.run.id).execute();
@@ -1410,12 +1416,14 @@ describeStore("one admission for Home commands", (it) => {
   it("refuses a reserved publish when its maker disconnects before commit", async ({
     storeFixture,
   }) => {
-    const { f, database, connections, connect } = await setup(storeFixture);
+    // Publication needs only the owner and connections. No Run uses an on-disk home.
+    const { database } = storeFixture;
+    const { userId: ownerId } = await seedPersonalFixture(database, "/fixture/home");
+    const { connections, connect } = agentConnections(database, ownerId);
     // Leave the higher ID connected, so locking the disconnected maker last is observable.
     const first = await connect({ scope: "everything" });
     const second = await connect({ scope: "everything" });
     const maker = first.id < second.id ? first : second;
-    const ownerId = f.userId;
     const name = "Calendar";
     const pages = { sha256: "a".repeat(64), sizeBytes: 10 };
     const { pluginId } = await publishTestPlugin(database, {

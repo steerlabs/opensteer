@@ -94,7 +94,9 @@ test.skipIf(!enabled)(
             select head.deployment_id, head.sequence + s, 'node:write-performance', o, 'item', 'fill-'||s||'-'||o, 'remove', '{}', now()
             from head, generate_series(1,32) s, generate_series(0,127) o`.execute(fixture.database);
           await sql`update client_sync_state set pruned_through_sequence = sequence,
-            sequence = sequence + 32, retained_change_count = 4096`.execute(fixture.database);
+            sequence = sequence + 32, retained_change_count = 4096, retained_change_bytes = 4096 * 2`.execute(
+            fixture.database,
+          );
 
           const results = [];
           for (let repetition = 0; repetition < 3; repetition++) {
@@ -194,10 +196,10 @@ test.skipIf(!enabled)(
             out,
             JSON.stringify({ roundTrips, runnerStatementsPerSecond, results }, null, 2) + "\n",
           );
-          // Each includes one amortized feed prune; see the design's write-path budget.
-          expect(roundTrips["runner assistant text"]).toBeLessThanOrEqual(16);
-          expect(roundTrips["runner tool start"]).toBeLessThanOrEqual(15);
-          expect(roundTrips["runner tool completion"]).toBeLessThanOrEqual(15);
+          // The first commit into the full feed also frees a chunk of it, and no later one does.
+          expect(byName.get("runner assistant text")).toEqual([15, 14, 14]);
+          expect(byName.get("runner tool start")).toEqual([13, 13, 13]);
+          expect(byName.get("runner tool completion")).toEqual([13, 13, 13]);
         } finally {
           await fixture.close();
         }

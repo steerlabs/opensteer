@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useScreenShowing } from "../thread/screen-showing.js";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
   agentText,
@@ -78,8 +79,14 @@ function Messaging({
   const dashboard = useClientRead(resource);
   // While a code is shown, read again every ten seconds, as the web does, so the account shows
   // once it is linked; until the code expires.
+  const showing = useScreenShowing();
+  const wasShowing = useRef(showing);
   useEffect(() => {
-    if (shownCode === null) return;
+    const resumed = showing && !wasShowing.current;
+    wasShowing.current = showing;
+    if (!showing || shownCode === null) return;
+    // A code can be redeemed while away, even if it has expired by the time we return.
+    if (resumed) void resource.refresh();
     const left = Date.parse(shownCode.expiresAt) - Date.now();
     if (!(left > 0)) return;
     const timer = setInterval(() => void resource.refresh(), 10_000);
@@ -88,7 +95,7 @@ function Messaging({
       clearInterval(timer);
       clearTimeout(expiry);
     };
-  }, [resource, shownCode]);
+  }, [resource, showing, shownCode]);
   const [actedOn, setActedOn] = useState<string | null>(null);
   const [note, setNote] = useState<{ readonly section: string; readonly text: string } | null>(
     null,

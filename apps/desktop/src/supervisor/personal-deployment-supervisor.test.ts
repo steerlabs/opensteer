@@ -18,10 +18,8 @@ import { EventEmitter } from "node:events";
 import { createServer } from "node:net";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import {
-  PersonalRuntimeReleaseError,
-  type VerifiedPersonalRuntimeRelease,
-} from "../releases/personal-runtime-release.js";
+import { type VerifiedPersonalRuntimeRelease } from "../releases/personal-runtime-release.js";
+import { PersonalRuntimeReleaseError } from "../releases/release-artifact.js";
 import type { PersonalDeploymentSecrets } from "../secrets/personal-deployment-credentials.js";
 import type {
   PersonalDeploymentFilesystemPort,
@@ -4094,7 +4092,22 @@ function supervisorFixture(
     ),
   };
   const catalog = {
-    upsertAndSelect: vi.fn(async (_connection: DeploymentConnection) => ({}) as never),
+    entries: [] as DeploymentConnection[],
+    revision: 7,
+    load: vi.fn(
+      async () => ({ deployments: catalog.entries, revision: catalog.revision }) as never,
+    ),
+    remove: vi.fn(async (deploymentId: string, revision?: number) => {
+      if (revision === catalog.revision)
+        catalog.entries = catalog.entries.filter(
+          ({ authority }) => authority.document.deploymentId !== deploymentId,
+        );
+      return {} as never;
+    }),
+    upsertAndSelect: vi.fn(async (connection: DeploymentConnection) => {
+      catalog.entries = [connection];
+      return {} as never;
+    }),
   };
   let currentCredentialKey = "k".repeat(43);
   const credentials = {
@@ -5285,8 +5298,22 @@ describe("this Mac's own Opensteer moving", () => {
       deploymentId: existing.deploymentId,
       hostInstanceId: existing.hostInstanceId,
     });
+    // The person chooses another Opensteer between the look and the removal, which then does nothing.
+    fixture.catalog.remove.mockImplementationOnce(async () => {
+      fixture.catalog.revision = 8;
+      return {} as never;
+    });
     await fixture.supervisor.retireMoved(home);
+    // Its loopback entry goes before anything reads where this Opensteer is now.
+    expect(fixture.catalog.remove.mock.calls).toEqual([
+      [existing.deploymentId, 7],
+      [existing.deploymentId, 8],
+    ]);
+    expect(fixture.catalog.entries).toEqual([]);
     expect(shelf.setAsideMoved).toHaveBeenCalledWith(home);
+    expect(fixture.catalog.remove.mock.invocationCallOrder[0]).toBeLessThan(
+      shelf.setAsideMoved.mock.invocationCallOrder[0]!,
+    );
     expect(fixture.supervisor.status).toMatchObject({ deploymentId: null, state: "stopped" });
     expect(fixture.lifecycle).toContain("host.stop");
   });

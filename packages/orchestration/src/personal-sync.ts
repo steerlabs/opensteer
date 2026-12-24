@@ -53,7 +53,12 @@ interface PersonalSyncPort {
     atLeast: string,
     acceptDeferredWork?: boolean,
   ): Promise<ScopeCut>;
-  send(encoded: string, dispatchGuard: () => boolean, signal: AbortSignal): Promise<boolean>;
+  send(
+    encoded: string,
+    dispatchGuard: () => boolean,
+    signal: AbortSignal,
+    type: PersonalOutgoingFrame["type"],
+  ): Promise<boolean>;
   /** Current revisions, from memory; a detail read checks access. */
   resourceRevisions?(kinds: readonly PersonalResourceKind[]): PersonalResourceRevisions;
   readLive?(scope: DetailScope, request?: LiveResync): readonly PersonalLiveUpdate[];
@@ -805,6 +810,7 @@ export class PersonalSyncSocket {
           return true;
         },
         signal,
+        frame.type,
       );
       if (!sent && guard()) this.close("Personal sync transport did not dispatch a frame");
       return sent && this.#matches(current);

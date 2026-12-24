@@ -39,6 +39,7 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "trigger.create": "The automation was created. Its status is the automation's lifecycle.",
   "trigger.update": "The automation was updated. Its status is the automation's lifecycle.",
   "trigger.status.set": "The automation status was changed to the requested value.",
+  "trigger.reschedule": "The next firing was saved. The automation keeps its current status.",
   "trigger.run": "The occurrence was accepted. It has its own execution outcome.",
 };
 
@@ -64,7 +65,8 @@ it("requires an explicit receipt rule for command outputs that carry a status or
       typeof type === "string" &&
       Object.hasOwn(commandTable, type) &&
       (hasOutcomeProperty(z.toJSONSchema(variant, { io: "input", unrepresentable: "any" })) ||
-        type === "plugins.server.install")
+        type === "plugins.server.install" ||
+        type === "thread.stop.recheck")
     )
       commands.add(type);
   }
@@ -306,9 +308,11 @@ describe("the one way a command acts (G4)", () => {
     expect(settle).not.toHaveBeenCalled();
   });
 
-  it("replays the recorded installation version without consulting the current placement", async () => {
+  it.each([
+    { type: "plugins.server.install", version: 2 },
+    { type: "thread.stop.recheck", proven: false },
+  ])("replays $type without consulting the current state", async (result) => {
     const act = vi.fn();
-    const result = { type: "plugins.server.install", version: 2 };
     const receipt = { status: "done", result } as const;
     expect(
       await runCommandEffect({

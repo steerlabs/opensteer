@@ -14,6 +14,7 @@ import {
   ModelSelectionSchema,
   ThreadAccessModeSchema,
   createId,
+  type MessageId,
   type RunnerId,
   type ThreadId,
   type TriggerId,
@@ -1659,6 +1660,124 @@ integration.sequential("automation failure notices", () => {
         }),
       }),
     ]);
+  });
+
+  it("withdraws a notice that waited behind a busy task until the automation worked again", async ({
+    storeFixture,
+  }) => {
+    const {
+      createFixture,
+      createCronTrigger,
+      failManual,
+      fireManual,
+      complete,
+      notices,
+      store,
+      database,
+      appendCompletedReply,
+    } = storeFixture;
+    const fixture = await createFixture("stale");
+    const say = (words: string) =>
+      store.enqueueThreadInput({
+        content: [{ text: words, type: "text" }],
+        idempotencyKey: `say:${words}`,
+        policy: "queue",
+        requestedBy: fixture.userId,
+        source: { kind: "human" },
+        threadId: fixture.threadId,
+      });
+    const tell = async () => {
+      const [notice] = await notices.listDue();
+      const delivered = await store.enqueueThreadInput({
+        content: [{ text: `The automation "${notice!.triggerName}" has news.`, type: "text" }],
+        idempotencyKey: `automation-failure:${notice!.id}`,
+        policy: "queue",
+        requestedBy: notice!.createdBy,
+        source: { kind: "automation", noticeId: notice!.id, triggerId: notice!.triggerId },
+        threadId: notice!.destinationThreadId,
+      });
+      await notices.settle({ id: notice!.id, reason: null });
+      expect(delivered.disposition).toBe("pending");
+      return delivered.message.id;
+    };
+    const input = (messageId: MessageId) =>
+      database
+        .selectFrom("threadInputs")
+        .select(["state", "cancelReason"])
+        .where("messageId", "=", messageId)
+        .executeTakeFirstOrThrow();
+
+    const broken = (await createCronTrigger(fixture, "still-broken")).trigger.id;
+    const mended = (await createCronTrigger(fixture, "mended")).trigger.id;
+    const woken = (await createCronTrigger(fixture, "failed-wake")).trigger.id;
+    const working = () =>
+      database
+        .selectFrom("runs")
+        .select(["id", "seedInputId"])
+        .where("threadId", "=", fixture.threadId)
+        .where("status", "=", "queued")
+        .executeTakeFirstOrThrow();
+    /** Ends the Run at work; the next words make the task take up what waits. */
+    const finish = async () => {
+      const run = await working();
+      await database
+        .updateTable("threadInputs")
+        .set({ deliveredAt: new Date(), runId: run.id, state: "delivered" })
+        .where("messageId", "=", run.seedInputId)
+        .execute();
+      await appendCompletedReply(fixture, run.id, "Done.");
+      await say(`After ${run.id}`);
+    };
+
+    await say("Work on this");
+    await failManual(fixture, mended, "mended");
+    const mendedNotice = await tell();
+    await failManual(fixture, broken, "still-broken");
+    const brokenNotice = await tell();
+    // The agent an automation woke failed: its script worked, so the automation has no mark of it.
+    await commitPersonalMutation(database, (transaction) =>
+      recordAutomationFailure(transaction, {
+        detail: "The agent it woke could not finish.",
+        reason: "started-failing",
+        triggerId: woken,
+      }),
+    );
+    const wokenNotice = await tell();
+    // A watch that crashed again and again, and one that has kept running since.
+    const watchNotice = async (name: string, stillCrashing: boolean) => {
+      const watch = (await createCronTrigger(fixture, name)).trigger.id;
+      await commitPersonalMutation(database, async (transaction) => {
+        await recordAutomationFailure(transaction, {
+          detail: "The watch exited repeatedly.",
+          reason: "watch-crash-loop",
+          triggerId: watch,
+        });
+        await transaction
+          .updateTable("triggers")
+          .set({ watchCrashNotifiedAt: stillCrashing ? new Date() : null })
+          .where("id", "=", watch)
+          .execute();
+      });
+      return tell();
+    };
+    const steadyWatch = await watchNotice("steady-watch", false);
+    const crashingWatch = await watchNotice("crashing-watch", true);
+    await complete(fixture, await fireManual(fixture, mended), "succeeded", "works-again");
+    await complete(fixture, await fireManual(fixture, broken), "succeeded", "works-for-once");
+    await failManual(fixture, broken, "broken-again");
+    const brokenAgain = await tell();
+
+    const withdrawn = { cancelReason: "withdrawn", state: "cancelled" };
+    await finish();
+    expect(await input(mendedNotice)).toEqual(withdrawn);
+    // Its trouble came back, and the later notice tells of that.
+    expect(await input(brokenNotice)).toEqual(withdrawn);
+    expect((await working()).seedInputId).toBe(wokenNotice);
+    await finish();
+    expect(await input(steadyWatch)).toEqual(withdrawn);
+    expect((await working()).seedInputId).toBe(crashingWatch);
+    await finish();
+    expect((await working()).seedInputId).toBe(brokenAgain);
   });
 
   /** A reminder: one scheduled run a minute from now. */

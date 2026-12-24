@@ -459,6 +459,47 @@ describe("DesktopHostTransport", () => {
     transport.dispose();
   });
 
+  it("tells main that a window asked Opensteer to move, and prepares no enrollment for it", async () => {
+    const selected = deployment("Home", "https://home.connect.opensteer.test");
+    const id = selected.authority.document.deploymentId;
+    const observeCommand = vi.fn(async () => undefined);
+    const withPreparedEnrollment = vi.fn();
+    const started = {
+      type: "mainComputer.change.start",
+      mainComputer: {
+        state: "ok",
+        lastBackupAt: null,
+        backingUp: false,
+        change: { step: "preparing" },
+        target: { kind: "mac", name: "Studio Mac" },
+      },
+    };
+    const transport = desktopHostTransport({
+      catalog: catalogStore([selected], id),
+      observeCommand,
+      withPreparedEnrollment,
+      network: {
+        openWebSocket: () => socket(),
+        request: async () => Response.json({ ok: true, data: started }),
+      },
+    });
+    const command = {
+      type: "mainComputer.change.start",
+      target: { kind: "device", deviceId: createId("runner") },
+      idempotencyKey: "move-here",
+    };
+    await expect(
+      send(transport, id, "/v1/rpc/commands.dispatch", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(command),
+      }),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(observeCommand).toHaveBeenCalledExactlyOnceWith(id, command, started);
+    expect(withPreparedEnrollment).not.toHaveBeenCalled();
+    transport.dispose();
+  });
+
   it("refuses a request whose session changed while main was still finding its Deployment", async () => {
     const selected = deployment("Home", "https://home.connect.opensteer.test", "personal");
     const id = selected.authority.document.deploymentId;

@@ -133,6 +133,8 @@ async function run(): Promise<void> {
   const supervisor = new PersonalDeploymentSupervisor({
     log,
     catalog: {
+      load: async () => ({ deployments: [], revision: 0 }) as never,
+      remove: async () => ({}) as never,
       upsertAndSelect: async (value) => {
         if (trial.startsWith("restore-")) {
           // Open at deployment selection, before the supervisor waits for placement.

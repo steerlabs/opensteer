@@ -1,3 +1,4 @@
+import { useScreenVisible } from "./screen-visible.js";
 import { useEffect, useState } from "react";
 import type { AgentConnectionAttempt } from "@opensteer/protocol";
 import type { HostClient } from "../host/client.js";
@@ -21,8 +22,9 @@ export function useConnectionAttempts(
     readonly list: readonly AgentConnectionAttempt[];
   } | null>(null);
   const key = since.toISOString();
+  const visible = useScreenVisible(enabled && client !== null);
   useEffect(() => {
-    if (!client || !enabled) return;
+    if (!client || !enabled || !visible) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
@@ -42,6 +44,6 @@ export function useConnectionAttempts(
     };
     // `since` is read through `key`: one poll per moment Connect opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, enabled, key]);
+  }, [client, enabled, key, visible]);
   return attempts?.key === key ? attempts.list : null;
 }

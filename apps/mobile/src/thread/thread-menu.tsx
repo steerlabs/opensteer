@@ -16,6 +16,7 @@ import { TaskIconPicker } from "../ui/mark-picker.js";
 import { Symbol } from "../ui/symbol.js";
 import { NativeMenu, type NativeMenuOption } from "./composer-menu.js";
 import { conversationActions } from "./conversation-actions.js";
+import { useConversationRoom } from "./conversation-room.js";
 import { RenameTaskDialog } from "./rename-task-dialog.js";
 import { useAssignmentStop, useLifecycleNews } from "./task-line.js";
 import type { TaskHeading } from "./task-status.js";
@@ -93,6 +94,7 @@ function Menu(
   const hasAutomations = useHostSelector(hostClient, (snapshot) =>
     (snapshot.threadAutomations[threadId] ?? []).some(({ ended }) => !ended),
   );
+  const room = useConversationRoom(hostClient, threadId);
   const requesterThreadId = task?.requesterThreadId ?? null;
   const taskActions: readonly NativeMenuOption[] = [
     ...(doneThread === null
@@ -197,6 +199,7 @@ function Menu(
           voice ? [] : taskActions,
           [
             ...conversationActions({ deploymentId, onFind: props.onFind, threadId }),
+            ...(voice ? [] : room),
             ...(hasAutomations && !voice
               ? [
                   {

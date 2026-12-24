@@ -3,13 +3,13 @@
  *   gh run download <run> -R steerlabs/opensteer -D <dir> -p 'tests-*' -p 'integration-*'
  *   pnpm exec tsx scripts/ci-durations.ts <dir>
  * Each lane's per-file Vitest JSON report gives the file's own wall time; the
- * sequencer's default weight for unknown files is added as per-file startup.
+ * lane's startup allowance is added to it.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { unknownDuration as startup } from "../.github/scripts/ci-sharding.mjs";
+import { startupAllowance as startup } from "../.github/scripts/ci-sharding.mjs";
 
 type Lane = keyof typeof startup;
 

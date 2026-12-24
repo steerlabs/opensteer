@@ -5,9 +5,11 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  readlink,
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,6 +42,8 @@ beforeEach(async () => {
   await writeFile(join(source, "memory", "MEMORY.md"), "remember\n");
   await writeFile(join(source, "memory", "daily", "2026-12-12.md"), "today\n");
   await chmod(join(source, "memory"), 0o750);
+  await symlink("AGENTS.md", join(source, "CLAUDE.md"));
+  await symlink("../AGENTS.md", join(source, "memory", "rules"));
   await mkdir(agentHome, { recursive: true });
   await mkdir(dataDirectory, { recursive: true });
 });
@@ -70,7 +74,9 @@ describe("an Agent home handover", () => {
       "today\n",
     );
     // Nothing of the handover itself is left in Agent home.
-    expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "memory"]);
+    expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "memory"]);
+    expect(await readlink(join(agentHome, "CLAUDE.md"))).toBe("AGENTS.md");
+    expect(await readFile(join(agentHome, "memory", "rules"), "utf8")).toBe("be kind\n");
     // Asked again (a lost report, a restarted Host): nothing is fetched or changed.
     await writeFile(join(agentHome, "AGENTS.md"), "edited on Linux\n");
     await expect(applyAgentHomeHandover(input)).resolves.toBe("already-placed");
@@ -107,7 +113,7 @@ describe("an Agent home handover", () => {
     await expect(
       applyAgentHomeHandover({ agentHome, dataDirectory, seedId, fetch: fetchOnce(tree), signal }),
     ).resolves.toBe("placed");
-    expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "memory"]);
+    expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "memory"]);
   });
 
   it("resumes a placement cut off midway without refetching or taking others' files", async () => {
@@ -120,7 +126,7 @@ describe("an Agent home handover", () => {
     await writeFile(
       join(dataDirectory, "agent-home-handovers", `${seedId}.placing.json`),
       JSON.stringify({
-        names: ["AGENTS.md", "memory"],
+        names: ["AGENTS.md", "CLAUDE.md", "memory"],
         directoryModes: unpacked.directoryModes
           .filter((entry) => entry.segments.length > 0)
           .map(({ segments, mode }) => ({ segments, mode })),
@@ -132,7 +138,7 @@ describe("an Agent home handover", () => {
       applyAgentHomeHandover({ agentHome, dataDirectory, seedId, fetch, signal }),
     ).resolves.toBe("placed");
     expect(fetch).not.toHaveBeenCalled();
-    expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "memory"]);
+    expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "memory"]);
     expect((await stat(join(agentHome, "memory"))).mode & 0o777).toBe(0o750);
     expect(await readdir(join(dataDirectory, "agent-home-handovers"))).toEqual([
       `${seedId}.placed`,

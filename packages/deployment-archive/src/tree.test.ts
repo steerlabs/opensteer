@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  readlink,
   rm,
   stat,
   symlink,
@@ -84,6 +85,11 @@ function entry(path: string, type: "File" | "Directory", body = Buffer.alloc(0))
   const pad = Buffer.alloc((512 - (body.byteLength % 512)) % 512);
   return Buffer.concat([block, body, pad]);
 }
+function link(path: string, linkpath: string): Buffer {
+  const block = Buffer.alloc(512);
+  new Header({ path, type: "SymbolicLink", mode: 0o777, size: 0, linkpath }).encode(block, 0);
+  return block;
+}
 const end = Buffer.alloc(1024);
 
 describe("a single tree", () => {
@@ -101,8 +107,138 @@ describe("a single tree", () => {
       (await readFile(join(staging, "big.bin"))).equals(Buffer.alloc(5 * 1024 * 1024, 3)),
     ).toBe(true);
     expect((await readdir(join(staging, "empty"))).length).toBe(0);
-    await expect(stat(join(staging, "link"))).rejects.toThrow();
+    expect(await readlink(join(staging, "link"))).toBe("/etc/passwd");
     expect(await readdir(join(root, "spool"))).toEqual([]);
+  });
+
+  it("carries links as they are, and never what an outside one points at", async () => {
+    const home = await sourceHome();
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "private.txt"), "PRIVATE");
+    const far = `../${"ordner-für-später/".repeat(12)}ziel`;
+    const links = {
+      "CLAUDE.md": "AGENTS.md",
+      "memory/up": "../empty",
+      "memory/deep/outside": outside,
+      dangling: "never/was",
+      far,
+    };
+    for (const [name, target] of Object.entries(links)) await symlink(target, join(home, name));
+    const tree = await packed(home);
+    expect(tree.includes("PRIVATE")).toBe(false);
+    const staging = join(root, "staging");
+    const unpacked = await unpackTree(Readable.from([tree]), "agent-home", staging);
+    expect(unpacked.files).toBe(3);
+    for (const [name, target] of Object.entries(links))
+      expect(await readlink(join(staging, name))).toBe(target);
+    expect(await readFile(join(staging, "CLAUDE.md"), "utf8")).toBe("be kind\n");
+    expect(await readdir(outside)).toEqual(["private.txt"]);
+  });
+
+  it("puts names and paths of any length and script where they were, and nothing anywhere else", async () => {
+    const home = join(root, "home");
+    const paths = [
+      `projects/${"n".repeat(120)}/inside.md`,
+      `projects/${"f".repeat(130)}.md`,
+      `projects/${"deep/".repeat(18)}übung.md`,
+      `projects/${"tief/".repeat(40)}${"ü".repeat(90)}.md`,
+      "short/ü.md",
+    ];
+    for (const path of paths) {
+      await mkdir(join(home, path, ".."), { recursive: true });
+      await writeFile(join(home, path), path);
+    }
+    const staging = join(root, "staging");
+    await unpackTree(Readable.from([await packed(home)]), "agent-home", staging);
+    const every = async (directory: string) =>
+      (await readdir(directory, { recursive: true })).sort();
+    expect(await every(staging)).toEqual(await every(home));
+    for (const path of paths) expect(await readFile(join(staging, path), "utf8")).toBe(path);
+  });
+
+  it("carries a link by its own name only, however many point at one folder or at themselves", async () => {
+    const home = await sourceHome();
+    await symlink(".", join(home, "self"));
+    await symlink("loop-b", join(home, "loop-a"));
+    await symlink("loop-a", join(home, "loop-b"));
+    const staging = join(root, "staging");
+    await unpackTree(Readable.from([await packed(home)]), "agent-home", staging);
+    expect(await readlink(join(staging, "self"))).toBe(".");
+    expect(await readlink(join(staging, "loop-a"))).toBe("loop-b");
+  });
+
+  // Whatever the order, nothing is ever written through a link the tree itself brought.
+  describe("never writes through a link", () => {
+    const x = Buffer.from("x");
+    it.each([
+      [
+        "a file under a link",
+        (out: string) => [link("agent-home/a", out), entry("agent-home/a/planted", "File", x)],
+      ],
+      [
+        "a folder in a link's place, then a file in it",
+        (out: string) => [
+          link("agent-home/a", out),
+          entry("agent-home/a", "Directory"),
+          entry("agent-home/a/planted", "File", x),
+        ],
+      ],
+      [
+        "a link in a folder's place",
+        (out: string) => [
+          entry("agent-home/a", "Directory"),
+          link("agent-home/a", out),
+          entry("agent-home/a/planted", "File", x),
+        ],
+      ],
+      [
+        "a link inside a link",
+        (out: string) => [link("agent-home/a", out), link("agent-home/a/planted", "/etc/passwd")],
+      ],
+      [
+        "a file in a link's place",
+        (out: string) => [
+          link("agent-home/a", join(out, "planted")),
+          entry("agent-home/a", "File", x),
+        ],
+      ],
+      [
+        "two links of one name",
+        (out: string) => [link("agent-home/a", out), link("agent-home/a", "b")],
+      ],
+    ] as const)("%s", async (_label, entries) => {
+      const outside = join(root, "outside");
+      await mkdir(outside);
+      await expect(
+        unpackTree(
+          Readable.from([
+            Buffer.concat([entry("agent-home", "Directory"), ...entries(outside), end]),
+          ]),
+          "agent-home",
+          join(root, "staging"),
+        ),
+      ).rejects.toBeInstanceOf(ArchiveFormatError);
+      expect(await readdir(outside)).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["a link as the tree itself", "agent-home", [link("agent-home", "/tmp")]],
+    [
+      "a link to nothing",
+      "agent-home",
+      [entry("agent-home", "Directory"), link("agent-home/a", "")],
+    ],
+    [
+      "a link in a folder of the Home's own",
+      "host/plugins",
+      [entry("host/plugins", "Directory"), link("host/plugins/a", "b")],
+    ],
+  ] as const)("refuses %s", async (_label, name, entries) => {
+    await expect(
+      unpackTree(Readable.from([Buffer.concat([...entries, end])]), name, join(root, "staging")),
+    ).rejects.toBeInstanceOf(ArchiveFormatError);
   });
 
   it("never unpacks into a staging folder that already exists", async () => {
@@ -198,6 +334,7 @@ describe("a single tree", () => {
       "remember\n",
     );
     expect((await stat(join(out, "home", "AGENTS.md"))).mode & 0o777).toBe(0o640);
+    expect(await readlink(join(out, "home", "link"))).toBe("/etc/passwd");
   });
 
   it("fails the archive when a streamed tree is not one", async () => {

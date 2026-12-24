@@ -1,3 +1,4 @@
+import { pageVisible, observePageVisibility } from "./page-visibility.js";
 import { lazy, Suspense } from "react";
 import { useEffect, useRef, useState } from "react";
 import { BrowserRouter } from "react-router";
@@ -23,7 +24,7 @@ import {
   type InitialOwnerClaimInput,
   type PasswordSignInInput,
 } from "@opensteer/client/host";
-import { useHostSnapshot } from "@opensteer/client/react";
+import { ScreenVisibility, useHostSnapshot } from "@opensteer/client/react";
 import { useConnectionGate, useConnectionInterrupted } from "./components/connection-shell.js";
 import { authorizationErrorScreen, consumeOAuthErrorQuery } from "./account/auth-error-query.js";
 import { NativeOAuthConsent, useNativeOAuthQuery } from "./account/native-oauth-consent.js";
@@ -77,6 +78,8 @@ export function App(props: AppProps) {
     </BrowserAccount>
   );
 }
+
+const screenVisibility = { visible: pageVisible, subscribe: observePageVisibility };
 
 function AppScreens({
   mcpAuthorizationRequestId = null,
@@ -525,25 +528,25 @@ function AppScreens({
     );
   }
 
-  // A first run's moment before the Host has written the agent's home, never an empty app.
-  if (settingsAbsent) {
-    if (continuingSetup && !interrupted) return <SetupOpening />;
-    return interrupted ? gate : <Splash detail="Preparing your agent’s home…" />;
-  }
+  // Setup goes on into an app whose agent's home is written. Anybody else keeps the app they see:
+  // on a new Cloud Computer the settings are found absent after it is on screen.
+  if (settingsAbsent && continuingSetup) return interrupted ? gate : <SetupOpening />;
 
   return (
-    <PopUpProvider>
-      <BrowserRouter>
-        <AppRoutes
-          deploymentAccess={deploymentAccess}
-          desktopBridge={desktopBridge}
-          desktopDeployment={desktopDeployment}
-          hostClient={hostClient}
-          onNotificationTargetOpened={onNotificationTargetOpened}
-          notificationTarget={notificationTarget}
-        />
-      </BrowserRouter>
-    </PopUpProvider>
+    <ScreenVisibility value={screenVisibility}>
+      <PopUpProvider>
+        <BrowserRouter>
+          <AppRoutes
+            deploymentAccess={deploymentAccess}
+            desktopBridge={desktopBridge}
+            desktopDeployment={desktopDeployment}
+            hostClient={hostClient}
+            onNotificationTargetOpened={onNotificationTargetOpened}
+            notificationTarget={notificationTarget}
+          />
+        </BrowserRouter>
+      </PopUpProvider>
+    </ScreenVisibility>
   );
 }
 

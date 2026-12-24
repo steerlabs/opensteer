@@ -3,7 +3,7 @@ import { createId, OpensteerError } from "@opensteer/core";
 import {
   hostApiCurrentHeader,
   hostApiVersionHeader,
-  minimumHostApiVersion,
+  minimumServedApiVersion,
 } from "@opensteer/deployment-authority";
 import {
   runFileNameHeader,
@@ -18,8 +18,8 @@ import { hostServerTestDependencies } from "./host-server-test-harness.js";
 
 /** What a released Runner of the previous API epoch states on every request. */
 const previousEpoch = {
-  [hostApiVersionHeader]: String(minimumHostApiVersion - 1),
-  [hostApiCurrentHeader]: String(minimumHostApiVersion - 1),
+  [hostApiVersionHeader]: String(minimumServedApiVersion - 1),
+  [hostApiCurrentHeader]: String(minimumServedApiVersion - 1),
 };
 const runToken = "run-capability-token";
 const attachmentId = "att_11111111-1111-4111-8111-111111111111";

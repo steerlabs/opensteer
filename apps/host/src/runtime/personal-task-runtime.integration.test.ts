@@ -110,4 +110,4 @@ it("executes a private task through the real Host and Runner with a fake Codex e
     await database.drop();
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 60_000); // 19 s on GitHub's machines when all is well

@@ -106,14 +106,16 @@ export function createControlPlaneAuth(
     const user = await internalAdapter.findUserById(userId);
     return (user as { syntheticAt?: Date | null } | null)?.syntheticAt != null;
   };
+  // The provider's ID token names the person and is needed only while they sign in. Better Auth
+  // seals the other tokens and would keep this one as it came.
+  const withoutIdToken = { data: { idToken: undefined } };
   const auth = betterAuth({
     account: {
-      // Account records can predate their first Google sign-in, so the trusted
-      // provider must link its verified email to the existing record.
+      // Account records can predate their first Google or Apple sign-in, so a provider links its
+      // verified email to the existing record. None is trusted to link one it calls unverified.
       accountLinking: {
         enabled: true,
         requireLocalEmailVerified: true,
-        trustedProviders: ["google"],
       },
       encryptOAuthTokens: true,
       modelName: "authAccounts",
@@ -165,10 +167,10 @@ export function createControlPlaneAuth(
         create: {
           // The synthetic purchase's Account signs in only through its own sign-in: no Google,
           // Apple or other sign-in is ever linked into it, whoever holds that email.
-          before: async (account) => {
-            return (await isSyntheticPurchase(account.userId)) ? false : undefined;
-          },
+          before: async (account) =>
+            (await isSyntheticPurchase(account.userId)) ? false : withoutIdToken,
         },
+        update: { before: async () => withoutIdToken },
       },
       session: {
         create: {
@@ -369,6 +371,12 @@ export function createControlPlaneAuth(
       deleteUser: { enabled: false },
       fields: { name: "displayName" },
       modelName: "users",
+      // Better Auth refuses to link an unverified address. A new Account for one is refused in the
+      // same words, or the answer would say which addresses have an Account.
+      validateUserInfo: ({ user, source }) =>
+        source.action === "create-user" && user.emailVerified !== true
+          ? { error: "account_not_linked" }
+          : undefined,
     },
     verification: { modelName: "authVerifications" },
   });

@@ -110,13 +110,14 @@ it("counts a change admitted before the seal until its response is sent", async 
 });
 
 /** A bare Fastify app behind the gate, listening, for requests a client really abandons. */
-async function gated(sealed = false) {
+async function gated(sealed = false, before?: (app: FastifyInstance) => void) {
   const state = new MemoryMainComputerState();
   await state.ensure();
   if (sealed) await state.seal({ transferId: "trf_1", at: new Date() });
   const sealedHome = new SealedHome({ read: () => state.read(), stopMove: async () => {} });
   await sealedHome.load();
   const app = Fastify();
+  before?.(app);
   installSealedHomeGate(app, sealedHome);
   closers.push(() => app.close());
   return { app, sealedHome, state };
@@ -160,6 +161,33 @@ describe("the gate's count of one request", () => {
     expect((await app.inject({ method: "POST", url: "/throws" })).statusCode).toBe(500);
     expect((await app.inject({ method: "POST", url: "/sync" })).json()).toEqual({ late: true });
     expect(sealedHome.running()).toBe(0);
+  });
+
+  it("is released when its client left before the gate counted it", async () => {
+    let reached!: () => void;
+    const before = new Promise<void>((resolve) => (reached = resolve));
+    let proceed!: () => void;
+    const held = new Promise<void>((resolve) => (proceed = resolve));
+    // What runs before the gate reads the database, and the page is closed meanwhile.
+    const { app, sealedHome } = await gated(false, (server) => {
+      server.addHook("onRequest", async (_request, reply) => {
+        const gone = new Promise((resolve) => reply.raw.once("close", resolve));
+        reached();
+        await Promise.all([gone, held]);
+      });
+    });
+    let ran = false;
+    app.post("/change", async () => {
+      ran = true;
+      return {};
+    });
+    const port = await listening(app);
+    const request = post(port, "/change");
+    await bounded(before, "the hook before the gate");
+    request.destroy();
+    proceed();
+    await until(() => ran);
+    await until(() => sealedHome.running() === 0);
   });
 
   it("is released when its client leaves before the handler starts, and taken again if it starts", async () => {

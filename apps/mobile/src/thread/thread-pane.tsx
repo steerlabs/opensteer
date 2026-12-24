@@ -24,7 +24,7 @@ import { MessageDeliveryContext } from "./message-delivery.js";
 import { useDeliveryControls } from "./use-delivery-controls.js";
 import { TranscriptImageContext } from "@opensteer/client/react";
 import { followsTail } from "@opensteer/shared/tailFollow";
-import { useThreadVisits } from "@opensteer/client/react";
+import { useThreadVisits, useWakeWhileWriting } from "@opensteer/client/react";
 import {
   messageAuthorName,
   conversationActivityTurn,
@@ -695,6 +695,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : null,
     [environment, snapshot.environments, snapshot.machines, snapshot.voiceHistory],
   );
+  const wakeWhileWriting = useWakeWhileWriting(props.hostClient, taskComputer);
   const computerName = useMemo(
     () =>
       taskComputer &&
@@ -1311,14 +1312,11 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     () => (resumable ? (resumeRunId ? { runId: resumeRunId } : {}) : null),
     [resumable, resumeRunId],
   );
-  const contextTokens = thread?.context?.usedTokens;
-  const windowTokens = thread?.context?.windowTokens;
   // The composer redraws for these alone, never for a task's every streamed event.
   const choice = useMemo(
     () =>
       thread && {
         accessMode: thread.accessMode,
-        context: contextTokens === undefined ? null : { usedTokens: contextTokens, windowTokens },
         environmentId: thread.environmentId,
         harnessInstanceId: thread.harnessInstanceId,
         id: thread.id,
@@ -1329,8 +1327,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       },
     [
       thread?.accessMode,
-      contextTokens,
-      windowTokens,
       thread?.environmentId,
       thread?.harnessInstanceId,
       thread?.id,
@@ -2141,6 +2137,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   // fails is the bar's to offer again, as for any held message.
                   page={companion?.page ?? null}
                   onChangeModel={openSettings}
+                  onWrite={wakeWhileWriting}
                   placeholder={threadComposerPlaceholder(items.length === 0 && !canLoadEarlier)}
                   requests={editingReply ? noRequests : dockableRequests}
                   {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}

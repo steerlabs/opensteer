@@ -119,7 +119,7 @@ export function cloudComputerFixture(
     snapshotCapacity?: number;
     personalLinux?: true;
     maxConnections?: number;
-    sales?: "invited";
+    sales?: "invited" | "closed";
     workspaces?: import("./workspace-provider.js").WorkspaceProvider;
     browserApps?: readonly import("./browser-app.js").BrowserApp[];
   } = {},

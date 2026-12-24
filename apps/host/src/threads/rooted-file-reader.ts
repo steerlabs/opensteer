@@ -48,6 +48,9 @@ export function rootedFileSegments(key: string): string[] {
     throw fileUnavailable();
   return parts.map((p) => p.toString("base64url"));
 }
+/** The file's computer slept and is back: the person's open is asked anew, with every check. */
+export class ComputerWoke extends Error {}
+
 function asError(error: unknown): Error {
   return error instanceof Error ? error : fileUnavailable();
 }

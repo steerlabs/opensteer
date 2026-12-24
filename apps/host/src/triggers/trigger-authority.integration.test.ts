@@ -987,6 +987,21 @@ integration.sequential("Trigger authority through real Host services and Postgre
             testDigestKey,
           );
         }
+        const nextFireAt = "2040-01-02T08:30:00.000Z";
+        expect(
+          await handleTriggerCommand(
+            triggers,
+            {
+              type: "trigger.reschedule",
+              idempotencyKey: randomUUID(),
+              triggerId: created.trigger.id,
+              nextFireAt,
+            },
+            context,
+            undefined,
+            testDigestKey,
+          ),
+        ).toMatchObject({ type: "trigger.reschedule", trigger: { nextFireAt, status: "active" } });
         const runCommand = {
           idempotencyKey: randomUUID(),
           payload: {

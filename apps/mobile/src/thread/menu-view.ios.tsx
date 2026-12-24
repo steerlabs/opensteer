@@ -1,4 +1,4 @@
-import { Button, Host, Menu, RNHostView, Section, Text, Toggle } from "@expo/ui/swift-ui";
+import { Button, Host, Image, Menu, RNHostView, Section, Text, Toggle } from "@expo/ui/swift-ui";
 import { disabled, menuOrder } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
 import { ContextMenu } from "../../modules/context-menu/index.js";
@@ -84,17 +84,18 @@ function menuItem(
   option: NativeMenuOption,
   onSelect: (option: NativeMenuOption) => void,
 ): ReactNode {
+  const { detail, icon } = option;
   const shared = {
-    // A label of two texts is a title and the subtitle under it.
-    ...(option.detail === undefined
-      ? { label: option.label }
+    // A label of two texts is a title and the subtitle under it, and carries its own icon.
+    ...(detail === undefined
+      ? { label: option.label, ...(icon === undefined ? {} : { systemImage: icon }) }
       : {
           children: [
+            ...(icon === undefined ? [] : [<Image key="icon" systemName={icon} />]),
             <Text key="label">{option.label}</Text>,
-            <Text key="detail">{option.detail}</Text>,
+            <Text key="detail">{detail}</Text>,
           ],
         }),
-    ...(option.icon === undefined ? {} : { systemImage: option.icon }),
     ...(option.disabled === true ? { modifiers: [disabled(true)] } : {}),
   };
   // A choice in force is a toggle, which the menu draws with its checkmark.

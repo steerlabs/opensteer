@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   assignShards,
+  integrationBudgetMs,
   integrationContention,
   integrationRunLast,
   shardOrder,
@@ -101,6 +102,18 @@ test("a shard starts run-last files after the rest, and its wall time follows th
   assert.equal(shardWallMs(["c", "late", "a", "b", "new"], durations, 2, 10), 80);
 });
 
+test("a new integration file starts before the short ones and counts toward its shard's bound", () => {
+  const durations = { long: 100_000, short: 10_000 };
+  const files = ["short", "new", "long"];
+  assert.deepEqual(shardOrder(files, durations, unknownDuration.integration), [
+    "long",
+    "new",
+    "short",
+  ]);
+  const bound = (planned) => integrationBudgetMs(planned, durations, { ci: true, workers: 1 });
+  assert.equal(bound(files) - bound(["short", "long"]), unknownDuration.integration * 1.5);
+});
+
 test("no integration shard is held up by one long file or a long run-last tail", () => {
   // A file runs on one worker, so one longer than an even share of a shard's four workers
   // is a floor the slowest shard cannot go below: split it along its describe groups.
@@ -125,5 +138,5 @@ test("no integration shard is held up by one long file or a long run-last tail",
       shardWallMs(shard, durations, 4, unknownDuration.integration, integrationRunLast),
     ),
   );
-  assert.ok(slowest <= ideal * 1.1, `slowest shard ${slowest} ms, ideal ${ideal} ms`);
+  assert.ok(slowest <= ideal * 1.05, `slowest shard ${slowest} ms, ideal ${ideal} ms`);
 });

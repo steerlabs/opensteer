@@ -177,6 +177,19 @@
   --cutout-quiet: color-mix(in srgb, var(--bg), rgb(var(--light)) 5%);
   --cutout-match: color-mix(in srgb, var(--bg), rgb(var(--light)) 2.6%);
   --cutout-selected: color-mix(in srgb, var(--bg), rgb(var(--light)) 9%);
+  /* ---- Solid ground ----
+     `--solid` is a surface's promise, written beside its background: this one
+     opaque colour is what stands behind everything on it. Whatever paints over
+     it takes the promise back (`initial`) or makes its own: a state that is
+     see-through, a passing hover or drag, a picture. On solid ground the marks
+     that last for minutes (a tile's working ring, live words, the fade above
+     the composer) are drawn by covering with that colour, which the compositor
+     moves alone. Anywhere else they are drawn with masks, which suit any
+     ground and have the GPU blend the whole window for every frame.
+     Promises hold only in Opensteer's own release (`data-standard-interface`,
+     below). Any other build may have changed a background and not its promise:
+     its author checks them, then sets `--solid-holds: yes` here. */
+
   /* The gutter a sheet keeps on every side: every gap between surfaces. */
   --sheet-gutter: var(--space-6);
   /* A pane on the ground has no rim: what it holds keeps this far inside it. */
@@ -354,6 +367,10 @@
   --bubble-line: 19px;
   --bubble-gap: 3px;
   --bubble-group-gap: 10px;
+}
+
+html[data-standard-interface] {
+  --solid-holds: yes;
 }
 
 /* Glass only when the person has not asked for less transparency. Browsers

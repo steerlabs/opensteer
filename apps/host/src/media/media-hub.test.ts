@@ -6,6 +6,7 @@ import type { UserId } from "@opensteer/core";
 import { displayFirstFrameTimeoutMs } from "@opensteer/protocol";
 import { displayMaxMaxLongSide, displayMinMaxLongSide } from "@opensteer/protocol/display-stream";
 import {
+  ViewerStreamPacer,
   MediaCodec,
   MediaFrameFlags,
   MediaPosterMime,
@@ -1361,6 +1362,89 @@ describe("MediaHub + registerMediaRoutes", () => {
     return record.stream;
   }
 
+  it("starts at the current view size on wake and reconnect", async () => {
+    const h = await createHarness({ tabState: "asleep" });
+    const v = controlledViewer(h.hub);
+    const stream = await subscribeControlled(v, "wake-size", "control", 640);
+    h.hub.notifyTargetAwake("bsn_1", "wake-size");
+    const wake = h.starts.at(-1)?.maxLongSide;
+    h.producer.detach();
+    v.send(encodeRateRecord({ stream, maxLongSide: 480, maxFps: 60, maxBitrateBps: 0 }));
+    h.hub.attachLocalProducer("runner-1:browser", { send: () => {}, close: () => {} });
+    expect([wake, h.starts.at(-1)?.maxLongSide]).toEqual([640, 480]);
+  });
+
+  it("backs off an overdue pacer deadline that a sweep cannot clear", async () => {
+    const h = await createHarness();
+    const v = controlledViewer(h.hub);
+    const stream = await subscribeControlled(v, "overdue");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const deadline = vi.spyOn(ViewerStreamPacer.prototype, "nextSweepAt").mockReturnValue(0);
+    try {
+      const sweep = vi.spyOn(h.hub, "sweep");
+      h.ingest(frame(stream, 1, 1, { key: true }));
+      vi.advanceTimersByTime(100);
+      expect(sweep).toHaveBeenCalledOnce();
+    } finally {
+      deadline.mockRestore();
+      h.hub.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("matches the 100 ms sweep through randomized picture, dialog and sleep transitions", async () => {
+    const old = await createHarness({ handlers: { now: () => Date.now() } });
+    const next = await createHarness({ handlers: { now: () => Date.now() } });
+    const manual = old.hub.sweep.bind(old.hub);
+    vi.spyOn(old.hub, "sweep").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const peers = [old, next].map((h) => ({ h, viewer: controlledViewer(h.hub) }));
+      await Promise.all(peers.map(({ viewer }) => subscribeControlled(viewer, "random")));
+      const stream = next.starts[0]!.stream;
+      const actions = ({ h, viewer }: (typeof peers)[number]) => [
+        h.starts,
+        h.stops,
+        h.producerOutbound,
+        viewer.received,
+      ];
+      let seed = 60;
+      for (let step = 0; step < 30; step++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        for (const { h, viewer } of peers) {
+          const args = ["bsn_1", "random"] as const;
+          h.hub.notifyTargetAsleep(...args);
+          h.hub.notifyTargetAwake(...args);
+          h.hub.notifyTargetDialog(...args, seed % 4 === 0);
+          if (seed % 3 === 0) {
+            const epoch = h.starts.at(-1)!.minGeneration! * 65536 + 1;
+            h.ingest(frame(stream, epoch, 1, { key: true }));
+            viewer.send(encodeAckRecord(stream, epoch, 1));
+            if (seed % 2) viewer.send(encodeKeyReqRecord(stream, epoch));
+          }
+        }
+        const gap = 100 + (seed % 6000);
+        for (let ms = 0; ms < gap; ms += 100) {
+          vi.advanceTimersByTime(100);
+          manual();
+          // At each legacy tick both must have produced the same actions in the last 100 ms.
+          for (const [i, list] of actions(peers[0]!).entries()) {
+            expect(actions(peers[1]!)[i]!.length).toBe(list.length);
+          }
+        }
+        expect(actions(peers[1]!)).toEqual(actions(peers[0]!));
+      }
+      for (const { h } of peers) h.hub.notifyTargetAsleep("bsn_1", "random");
+      const sweep = vi.spyOn(next.hub, "sweep");
+      vi.advanceTimersByTime(3_600_000);
+      expect(sweep).not.toHaveBeenCalled();
+    } finally {
+      old.hub.close();
+      next.hub.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("pairs browser CONFIG only with an admitted key across superseded and blocked epochs", async () => {
     const h = await createHarness();
     const viewer = controlledViewer(h.hub);
@@ -1533,15 +1617,16 @@ describe("MediaHub + registerMediaRoutes", () => {
     viewer.close();
   });
 
-  it("flushes a coalesced request at 300 ms without a sweep and cancels it on shutdown", async () => {
+  it("flushes a coalesced request at 300 ms on the shared timer and cancels it on shutdown", async () => {
     const h = await createHarness();
     const viewer = controlledViewer(h.hub);
     const other = controlledViewer(h.hub);
     const stream = await subscribeControlled(viewer, "timer");
     await subscribeControlled(other, "timer");
-    h.ingest(frame(stream, 1, 1, { key: true }));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
+      h.ingest(frame(stream, 1, 1, { key: true }));
+      vi.advanceTimersByTime(1);
       viewer.send(encodeKeyReqRecord(stream, 1));
       h.advance(80);
       other.send(encodeKeyReqRecord(stream, 1));
@@ -1625,7 +1710,9 @@ describe("MediaHub + registerMediaRoutes", () => {
       const second = b.received.at(-1)!;
       if (first.type !== MediaRecordType.FRAME || second.type !== MediaRecordType.FRAME)
         throw new Error("Missing frame");
-      expect(first.payload).toEqual(patched);
+      expect(new Uint8Array(first.payload.buffer)).toEqual(
+        encodeFrameRecord(readFrameHeader(record), patched),
+      );
       expect(second.payload.buffer).toBe(first.payload.buffer);
       if (index) expect(first.payload.buffer).toBe(record.buffer);
     }

@@ -82,6 +82,9 @@ export async function handleTriggerCommand(
   secretDigestKey: Buffer,
 ): Promise<HostApiCommandOutput> {
   const ownerId = requireUserId(context);
+  // Approval and the automation write commit separately. Every approved write
+  // rechecks its proposer in the store transaction, including a person's automation.
+  const identity = actor?.proposal?.readmit ? { admit: actor.proposal.readmit } : undefined;
   // Brief T11: approving an agent's proposal runs the command in the proposing lineage,
   // never lending the person's own authority to what it creates.
   const proposedConnectionId =
@@ -98,7 +101,7 @@ export async function handleTriggerCommand(
             ownerId,
           },
           null,
-          undefined,
+          identity,
           proposedConnectionId,
         )),
         type: command.type,
@@ -127,6 +130,7 @@ export async function handleTriggerCommand(
             triggerId: command.triggerId,
           },
           null,
+          identity,
         )),
         type: command.type,
       };
@@ -139,6 +143,17 @@ export async function handleTriggerCommand(
             triggerId: command.triggerId,
           },
           null,
+          identity,
+        ),
+        type: command.type,
+      };
+    case "trigger.reschedule":
+      return {
+        trigger: await triggers.setNextFire(
+          ownerId,
+          { triggerId: command.triggerId, nextFireAt: command.nextFireAt },
+          null,
+          identity,
         ),
         type: command.type,
       };
@@ -150,6 +165,7 @@ export async function handleTriggerCommand(
           command.payload,
           null,
           command.idempotencyKey,
+          identity,
         ),
         type: command.type,
       };
@@ -168,6 +184,7 @@ export async function handleTriggerCommand(
                 triggerId: command.triggerId,
               },
               null,
+              identity,
             )
           ).canceledOccurrenceIds,
         ],
@@ -196,6 +213,7 @@ export async function handleTriggerCommand(
               },
               null,
               {
+                ...identity,
                 requestedBy: ownerId,
                 idempotencyKey,
                 type,

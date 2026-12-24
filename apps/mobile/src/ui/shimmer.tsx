@@ -1,3 +1,4 @@
+import { useScreenPresence } from "./page-presence.js";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import Animated, {
@@ -35,7 +36,7 @@ export function Shimmer(props: {
 }): ReactNode {
   const reduceMotion = useReduceMotion();
   const [width, setWidth] = useState(0);
-  const moving = props.active && !reduceMotion && width > 0;
+  const moving = useScreenPresence().shown && props.active && !reduceMotion && width > 0;
   const travel = useSharedValue(0);
   useEffect(() => {
     if (!moving) {
@@ -78,7 +79,10 @@ export function Shimmer(props: {
       ) : (
         <View
           pointerEvents="none"
-          style={[StyleSheet.absoluteFill, { backgroundColor: ground, opacity: still }]}
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: ground, opacity: reduceMotion ? still : dim },
+          ]}
         />
       )}
     </View>

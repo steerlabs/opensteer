@@ -10,8 +10,9 @@ import { ControlPlaneError } from "../server/errors.js";
 import type { BillingStatus } from "./tables.js";
 
 export const stripeApiVersion = "2026-11-18.endive";
+// Never one of ours (`given.ts`): nothing from outside can name a computer that was given.
 const stripeToken = (prefix: string) =>
-  z.string().regex(new RegExp(`^${prefix}_[A-Za-z0-9_]{1,200}$`, "u"));
+  z.string().regex(new RegExp(`^${prefix}_(?!given_)[A-Za-z0-9_]{1,200}$`, "u"));
 const customerId = stripeToken("cus");
 const subscriptionId = stripeToken("sub");
 const sessionId = stripeToken("cs");

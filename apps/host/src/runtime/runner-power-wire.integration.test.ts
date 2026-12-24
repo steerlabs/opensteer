@@ -193,6 +193,31 @@ it("reports sleep only from a current capable Runner until it wakes", async () =
       await dropped;
     };
 
+    // A slow report must not strand a sleep notice behind it when the socket closes.
+    const busy = await connect(true);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const handle = RunnerRegistry.prototype.handle;
+    const handling = vi
+      .spyOn(RunnerRegistry.prototype, "handle")
+      .mockImplementation(async function (this: RunnerRegistry, peer, message) {
+        await handle.call(this, peer, message);
+        if (message.type === "runner.shell.full-disk-access") {
+          entered.resolve();
+          await release.promise;
+        }
+      });
+    try {
+      send(busy, { ...busy.fence, type: "runner.shell.full-disk-access", fullDiskAccess: false });
+      await entered.promise;
+      send(busy, { ...busy.fence, type: "runner.power.sleeping" });
+      await drop(busy);
+      expect((await readMac(busy.fence.runnerId)).asleepSince).toBeDefined();
+    } finally {
+      release.resolve();
+      handling.mockRestore();
+    }
+
     const legacy = await connect(false);
     send(legacy, { ...legacy.fence, type: "runner.power.sleeping" });
     await heartbeat(legacy);
