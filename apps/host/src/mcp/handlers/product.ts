@@ -2433,7 +2433,7 @@ export class ProductToolHandlers {
         subscribe: (wake) => {
           const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
           const unobserve = this.#realtime.observeScopes(
-            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : [])],
+            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : []), "authority"],
             wake,
           );
           const unobserveNotices = this.#realtime.observe((change) => {
@@ -2575,9 +2575,19 @@ export class ProductToolHandlers {
             }
           : result.status === "timed_out"
             ? {
-                next: this.#isEnvironmentConnected(target.environmentId)
-                  ? "The wait timed out. It did not stop the work."
-                  : "The wait timed out. It did not stop the work. The computer was asleep. It was asked to wake and is not connected yet.",
+                next: [
+                  "The wait timed out. It did not stop the work.",
+                  ...(this.#isEnvironmentConnected(target.environmentId)
+                    ? []
+                    : ["The computer was asleep. It was asked to wake and is not connected yet."]),
+                  ...(waitId && caller.kind === "run"
+                    ? [
+                        "With nothing else to do, end your reply: the result comes back to you by itself.",
+                      ]
+                    : []),
+                  // By name: after a delegation that waited, "again" could start the work twice.
+                  `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
+                ].join(" "),
               }
             : assignment && task
               ? { next: "The delegated reply, when collected here, is in task.result." }
