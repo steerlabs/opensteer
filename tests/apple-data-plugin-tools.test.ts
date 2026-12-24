@@ -81,18 +81,19 @@ describe("generated Apple device plugin MCP tool lists", () => {
   it("keeps checked-in resources current and matches computerAppTools for every plugin", async () => {
     const files = [
       sharedToolsUrl,
-      iphoneToolsUrl,
       ...macPluginIds.map((id) => pathToFileURL(macPluginToolsPath(id))),
     ];
     const read = async () => await Promise.all(files.map((file) => readFile(file, "utf8")));
     const checkedIn = await read();
     await generateAppleDataTools();
-    const [shared, iphone, ...mac] = await read();
-    expect([shared, iphone, ...mac], regenerateHint).toEqual(checkedIn);
+    const [shared, ...mac] = await read();
+    expect([shared, ...mac], regenerateHint).toEqual(checkedIn);
+    // Made by each build and never checked in.
+    const iphone = await readFile(iphoneToolsUrl, "utf8");
 
     const tables = {
       ...(JSON.parse(shared!) as Record<string, readonly GeneratedTool[]>),
-      ...parseIphoneGeneratedTools(iphone!),
+      ...parseIphoneGeneratedTools(iphone),
     };
     expect(Object.keys(tables).sort()).toEqual([
       "apple-calendar",
