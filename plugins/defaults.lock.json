@@ -1,5 +1,5 @@
 {
-  "epoch": 1797989461,
+  "epoch": 1798130547,
   "plugins": [
     {
       "document": {
@@ -38,10 +38,10 @@
             "build": 1,
             "bundleId": "com.opensteer.plugin.apple-messages",
             "name": "Opensteer Messages",
-            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "size": 1,
+            "sha256": "65b3b740d6f89d60d7264ba8bc08d3aa6b88273e393ddf078c1585d4477363df",
+            "size": 1235086,
             "type": "mac-app",
-            "url": "https://catalog.opensteer.com/blobs/0000000000000000000000000000000000000000000000000000000000000000.zip"
+            "url": "https://catalog.opensteer.com/blobs/65b3b740d6f89d60d7264ba8bc08d3aa6b88273e393ddf078c1585d4477363df.zip"
           },
           "platforms": [
             "macos"
@@ -268,10 +268,9 @@
         "platforms": [
           "macos"
         ],
-        "sha256": "74c96d8c3f8aa2e493ffaf1e0e23cab2bcf6699f7175855edd7742cbbc0e2985",
-        "size": 1
-      },
-      "fixture": true
+        "sha256": "1d8df782bcabdc9d80d3f93159c89e41e6066c8aeb309883d172804d5fa913db",
+        "size": 1235086
+      }
     },
     {
       "document": {
@@ -282,10 +281,10 @@
             "build": 1,
             "bundleId": "com.opensteer.plugin.apple-calendar",
             "name": "Opensteer Calendar",
-            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "size": 1,
+            "sha256": "57f28d8c0221cba29981f792ff36a589e2461d050da3ee7823f27071de44f2f2",
+            "size": 905353,
             "type": "mac-app",
-            "url": "https://catalog.opensteer.com/blobs/0000000000000000000000000000000000000000000000000000000000000000.zip"
+            "url": "https://catalog.opensteer.com/blobs/57f28d8c0221cba29981f792ff36a589e2461d050da3ee7823f27071de44f2f2.zip"
           },
           "platforms": [
             "macos"
@@ -1013,10 +1012,9 @@
         "platforms": [
           "macos"
         ],
-        "sha256": "e869a1200d98fac3495c23e10d82fcb1e15e76e574c5e58d449847046470d135",
-        "size": 1
-      },
-      "fixture": true
+        "sha256": "ffbe9e674cc5cf90ecc18647c0812b8dd5ed4eccaba1a97a913760778363b31d",
+        "size": 905353
+      }
     },
     {
       "document": {
@@ -1027,10 +1025,10 @@
             "build": 1,
             "bundleId": "com.opensteer.plugin.apple-contacts",
             "name": "Opensteer Contacts",
-            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "size": 1,
+            "sha256": "e88b86323664b354e0154c70827ee8a58ed0d724a87e4050826f306aa52043a1",
+            "size": 916163,
             "type": "mac-app",
-            "url": "https://catalog.opensteer.com/blobs/0000000000000000000000000000000000000000000000000000000000000000.zip"
+            "url": "https://catalog.opensteer.com/blobs/e88b86323664b354e0154c70827ee8a58ed0d724a87e4050826f306aa52043a1.zip"
           },
           "platforms": [
             "macos"
@@ -1184,10 +1182,9 @@
         "platforms": [
           "macos"
         ],
-        "sha256": "ad446b2d0755cb53f7f41434f8767db0ff7dbd56c1f01b62f448fc11a6316ce7",
-        "size": 1
-      },
-      "fixture": true
+        "sha256": "61f762d093fbee7548f9dc4a264fe68778f582246695bff5b5a99b47c711b3de",
+        "size": 916163
+      }
     },
     {
       "document": {
@@ -1198,10 +1195,10 @@
             "build": 1,
             "bundleId": "com.opensteer.plugin.apple-reminders",
             "name": "Opensteer Reminders",
-            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "size": 1,
+            "sha256": "4c81cb7718f0c03302e6d3c2f7f0135546229ae448dceafe940b4a583cd6cd9f",
+            "size": 911094,
             "type": "mac-app",
-            "url": "https://catalog.opensteer.com/blobs/0000000000000000000000000000000000000000000000000000000000000000.zip"
+            "url": "https://catalog.opensteer.com/blobs/4c81cb7718f0c03302e6d3c2f7f0135546229ae448dceafe940b4a583cd6cd9f.zip"
           },
           "platforms": [
             "macos"
@@ -1737,10 +1734,9 @@
         "platforms": [
           "macos"
         ],
-        "sha256": "0c41156b49581527d73b8812b1d9408b8bd962c9c736aaf4f76412871fafe8ba",
-        "size": 1
-      },
-      "fixture": true
+        "sha256": "7e03d11bd097c54f32ddde19aab08741d0332f86a5536149f242dd23a26a0b23",
+        "size": 911094
+      }
     }
   ]
 }

@@ -37,6 +37,7 @@ import {
   type Manifest,
 } from "./core.ts";
 import { firstPartyDocument, parseFirstParty, type FirstPartyOverlay } from "./first-party.ts";
+import rootPackage from "../../package.json" with { type: "json" };
 
 /** A path with every existing part resolved through symlinks, as a write to it would land. */
 export async function realTarget(path: string): Promise<string> {
@@ -468,6 +469,12 @@ export async function stageRelease(input: {
   await writeFile(
     join(input.staging, "firebase.json"),
     JSON.stringify(configuration, null, 2) + "\n",
+    { flag: "wx" },
+  );
+  // The deploy runs here, outside the repository, with the pnpm the repository pins.
+  await writeFile(
+    join(input.staging, "package.json"),
+    JSON.stringify({ private: true, packageManager: rootPackage.packageManager }) + "\n",
     { flag: "wx" },
   );
   return {
