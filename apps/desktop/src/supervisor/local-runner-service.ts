@@ -987,7 +987,11 @@ export class LocalRunnerService {
       if (!row?.needsSignIn) return preference;
       return {
         ...preference,
-        runners: { ...preference.runners, [parsed.deploymentId]: { ...row, needsSignIn: false } },
+        // The person signs in anew: the session bound before is over.
+        runners: {
+          ...preference.runners,
+          [parsed.deploymentId]: { ...row, boundSession: null, needsSignIn: false },
+        },
       };
     });
     assertSetupCurrent();
@@ -1509,27 +1513,39 @@ export class LocalRunnerService {
     );
   }
 
-  sessionLost(deploymentIdInput: string): Promise<void> {
+  /**
+   * That Opensteer refused this Mac for want of a session. `holdsSession` says whether this Mac has
+   * one there: where it has none and none was ever bound, none was lost. The request only went out
+   * before the first one was made, as after Opensteer moved away from here or the person signs in.
+   */
+  sessionLost(
+    deploymentIdInput: string,
+    holdsSession: () => Promise<boolean> = () => Promise.resolve(true),
+  ): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     // Main hears one loss from every HostSession and from both the ended and
     // the unauthorized report. They are one event: the second must not see the
     // first half-applied and start a confirmation of its own.
     const pending = this.#sessionLosses.get(deploymentId);
     if (pending) return pending;
-    const loss = this.#sessionLostNow(deploymentId).finally(() => {
+    const loss = this.#sessionLostNow(deploymentId, holdsSession).finally(() => {
       if (this.#sessionLosses.get(deploymentId) === loss) this.#sessionLosses.delete(deploymentId);
     });
     this.#sessionLosses.set(deploymentId, loss);
     return loss;
   }
 
-  async #sessionLostNow(deploymentId: DeploymentId): Promise<void> {
+  async #sessionLostNow(
+    deploymentId: DeploymentId,
+    holdsSession: () => Promise<boolean>,
+  ): Promise<void> {
     // The Host already said it keeps this device and wants a new sign-in, which is under way.
     if (this.#signingInAgain.has(deploymentId)) return;
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     if (row?.state !== "active" || !row.runnerId || row.confirmingSession) return;
     // Already fenced and waiting for sign-in: there is nothing to confirm.
     if (row.needsSignIn) return;
+    if (!row.boundSession && !(await holdsSession())) return;
     this.#clearBindState(deploymentId);
     if (this.#awaitingSession.has(deploymentId)) {
       await this.#requireSignIn(deploymentId, row.generation);

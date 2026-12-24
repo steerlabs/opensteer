@@ -1346,6 +1346,14 @@ async function runDesktop(
     localRuntime: personal,
     supervisedDeploymentId: async () => (await personalFiles.load())?.deploymentId ?? null,
   });
+  const sessionLost = async ({
+    resolved: { access, deploymentId, origin },
+  }: import("@opensteer/client/auth").SelectedAttachment) => {
+    if (access !== "owner")
+      await deviceLifecycle?.sessionLost(deploymentId, () =>
+        hostNetwork.hasDeploymentCookies(deploymentId, origin),
+      );
+  };
   const deviceSessionOptions = {
     assertSessionAllowed: async (deploymentId: string) => {
       if (!deviceLifecycle) throw new Error("Device membership is still loading.");
@@ -1357,14 +1365,10 @@ async function runDesktop(
       if (attachment.resolved.access !== "owner")
         await deviceLifecycle?.sessionEstablished(attachment.resolved.deploymentId);
     },
-    onSessionEnded: async (attachment: import("@opensteer/client/auth").SelectedAttachment) => {
-      if (attachment.resolved.access !== "owner")
-        await deviceLifecycle?.sessionLost(attachment.resolved.deploymentId);
-    },
-    onUnauthorized: async (attachment: import("@opensteer/client/auth").SelectedAttachment) => {
-      if (attachment.resolved.access !== "owner")
-        await deviceLifecycle?.sessionLost(attachment.resolved.deploymentId);
-    },
+    onSessionEnded: (attachment: import("@opensteer/client/auth").SelectedAttachment) =>
+      sessionLost(attachment),
+    onUnauthorized: (attachment: import("@opensteer/client/auth").SelectedAttachment) =>
+      sessionLost(attachment),
   };
   const sessionsForAttachment = (attachment: import("@opensteer/client/auth").HostAttachment) => {
     const sessions: HostSession = new HostSession({

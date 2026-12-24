@@ -1066,6 +1066,63 @@ describe("LocalRunnerService", () => {
     },
   );
 
+  it("does not take a first sign-in for a lost session, so a Mac that Opensteer moved away from gets in", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://first-session.opensteer.test");
+    const running = fixture(config, targets);
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+    const sessionState = async () =>
+      (await running.service.status(target.deploymentId)).membership?.sessionState;
+    const none = async () => false;
+    try {
+      // The menu bar asks before the session is made, and is refused.
+      await running.service.sessionLost(target.deploymentId, none);
+      expect(await sessionState()).toBe("ready");
+      expect(hasStopMessage(child)).toBe(false);
+      await expect(
+        running.service.assertSessionAllowed(target.deploymentId),
+      ).resolves.toBeUndefined();
+
+      // One that was bound is lost, also once this Mac holds nothing of it any more.
+      await running.service.bindDeviceSession(target.deploymentId);
+      const ending = running.service.sessionLost(target.deploymentId, none);
+      await eventually(() => hasStopMessage(child));
+      child.emit("exit", 0);
+      await ending;
+      expect(await sessionState()).toBe("confirming");
+      await eventually(() => running.children.length === 2);
+      connect(childAt(running.children, 1));
+      await eventually(
+        async () => (await running.service.status(target.deploymentId)).runner.state === "running",
+      );
+      expect(await sessionState()).toBe("ready");
+      await running.service.sessionLost(target.deploymentId, none);
+      expect(await sessionState()).toBe("sign-in-again");
+
+      // The person presses Sign in: the refusals before the new session stop nothing.
+      await running.service.setUpDevice({
+        deploymentId: target.deploymentId,
+        runnerName: "Same Mac",
+      });
+      await running.service.sessionLost(target.deploymentId, none);
+      expect(await sessionState()).toBe("ready");
+      await expect(
+        running.service.assertSessionAllowed(target.deploymentId),
+      ).resolves.toBeUndefined();
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((each) => each.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
   it("asks for sign-in, not another confirmation, when the session still fails after the Runner confirmed membership", async () => {
     const directory = await temporaryDirectory();
     const config = await configuration(directory);
