@@ -668,9 +668,16 @@ class Mutation {
     return this.#transcript.get(id)?.placement;
   }
 
-  stageTranscript(id: string, placement: TranscriptPlacement | undefined, write: ProjectionWrite) {
+  /** `whole`: the write carries all an earlier one of this commit would leave, so it stands alone. */
+  stageTranscript(
+    id: string,
+    placement: TranscriptPlacement | undefined,
+    write: ProjectionWrite,
+    whole = false,
+  ) {
     const staged = this.#transcript.get(id) ?? { writes: [] };
     if (placement) staged.placement = placement;
+    if (whole) staged.writes.length = 0;
     staged.writes.push(write);
     this.#transcript.set(id, staged);
   }

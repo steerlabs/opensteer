@@ -3550,6 +3550,20 @@ export async function createHostRuntime(
           }
           return committed.throughOrdinal;
         },
+        onEvents: async (identity, events) => {
+          const committed = await store.commitRunnerEvents(
+            events.map((event) => ({
+              environmentId: event.environmentId,
+              event,
+              verifiedContainment: identity.capabilities.includes(attemptStopStateCapability),
+              runnerBootId: identity.bootId,
+              runnerId: identity.runnerId,
+            })),
+          );
+          for (const [index, { duplicateRunUsage }] of committed.entries())
+            if (duplicateRunUsage) reportDuplicateRunUsage(events[index]!.runId);
+          return Math.max(...committed.map(({ throughOrdinal }) => throughOrdinal));
+        },
         onEventRefused: async (identity, event, refusal) => {
           // This may end the Run, and a place left pending would then be refused.
           await browser.drainRunPlaces(event.runId);

@@ -583,6 +583,24 @@ export function runTakesEvent(status: Run["status"], type: PendingAgentEvent["ty
   return status === "running" || status === "waiting";
 }
 
+const reportsTogether: ReadonlySet<PendingAgentEvent["type"]> = new Set([
+  "assistant.message",
+  "node.message",
+  "reasoning.completed",
+  "run.context-measured",
+  "run.usage",
+  "tool.completed",
+  "tool.started",
+] as const);
+
+/**
+ * Whether an event only says what the Run did: recording it starts, ends and asks nothing, so the
+ * Host may write it in one commit with the reports of the same Run that wait beside it.
+ */
+export function reportsWithOthers(type: PendingAgentEvent["type"]): boolean {
+  return reportsTogether.has(type);
+}
+
 /**
  * Who an account of an engine talks to. A source is the provider an account
  * signs in with and is billed by — the lab itself, a compatible endpoint the

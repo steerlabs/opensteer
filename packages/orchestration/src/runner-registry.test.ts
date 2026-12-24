@@ -865,6 +865,61 @@ describe("Runner connection registry", () => {
     }
     expect(replacement.messages.some((frame) => frame.type === "host.runs.revoked")).toBe(false);
   });
+  it("hands each report over alone when a group of them fails, and refuses only the one at fault", async () => {
+    const environmentId = createId("environment");
+    const run = { runId: createId("run"), threadId: createId("thread"), bindingGeneration: 1 };
+    const handed: string[] = [];
+    const refused: number[] = [];
+    const refusal = () => new OpensteerError({ code: "conflict", message: "Already finished" });
+    let at: number | undefined;
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: async () => undefined,
+        onEvents: async (_identity, events) => {
+          handed.push(events.map(({ ordinal }) => ordinal).join("+"));
+          if (events.some(({ ordinal }) => ordinal === at)) throw refusal();
+          return events.at(-1)!.ordinal;
+        },
+        onEvent: async (_identity, event) => {
+          handed.push(String(event.ordinal));
+          if (event.ordinal === at) throw refusal();
+          return event.ordinal;
+        },
+        onEventRefused: async () => void refused.push(at!),
+      },
+    });
+    const peer = new MemoryRunnerPeer("reports");
+    await registerAttached(registry, hello(createId("runner"), environmentId, "boot-1"), peer);
+    const reports = (...ordinals: number[]) =>
+      registry.handleReports(
+        peer,
+        ordinals.map((ordinal) => ({
+          ...fenceOf(peer),
+          type: "runner.event" as const,
+          event: {
+            ...run,
+            environmentId,
+            ordinal,
+            emittedAt: new Date().toISOString(),
+            type: "reasoning.completed" as const,
+            data: { blockId: `b${ordinal}`, text: "Hm." },
+          },
+        })),
+      );
+    try {
+      await reports(1);
+      await reports(2, 3);
+      expect(handed).toEqual(["1", "2+3"]);
+      expect(refused).toEqual([]);
+      handed.length = 0;
+      at = 5;
+      await reports(4, 5, 6);
+      expect(handed.slice(0, 3)).toEqual(["4+5+6", "4", "5"]);
+      expect(refused).toEqual([5]);
+    } finally {
+      await registry.close();
+    }
+  });
   it("finishes watch reconciliation when the Runner accepts the desired set", async () => {
     const onCommandAccepted = vi.fn(async () => undefined);
     const registry = new RunnerRegistry({

@@ -272,6 +272,11 @@ export interface RunnerRegistryHooks {
   onCommandAccepted?(identity: RunnerIdentity, receipt: RunnerCommandAccepted): Promise<void>;
   onEvent(identity: RunnerIdentity, event: PendingAgentEvent): Promise<number>;
   /**
+   * Reports of one Run that waited together (`reportsWithOthers`), recorded all or none. After a
+   * failure each is handed to `onEvent` alone.
+   */
+  onEvents?(identity: RunnerIdentity, events: readonly PendingAgentEvent[]): Promise<number>;
+  /**
    * The Host refused a durable event as invalid for its Run, not because the
    * store was unavailable. The hook settles the Run as its owner sees fit; the
    * registry then tells this Runner to stop the Run and ignores what it still
@@ -3596,53 +3601,9 @@ export class RunnerRegistry {
           }
         }
         break;
-      case "runner.event": {
-        if (!connection.identity.environmentIds.includes(message.event.environmentId)) {
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Runner emitted an event for another environment",
-          });
-        }
-        const { event } = message;
-        // The Runner sends acceptance before its effects, but receipts and events use
-        // independent lanes. A completion must not cancel the answer that enabled it.
-        // Never wait for a future receipt or for a different Run's transaction.
-        const binding = connection.ownedRunBindings.get(event.runId);
-        if (binding?.bindingGeneration === event.bindingGeneration && binding.accepting?.size) {
-          await Promise.all(binding.accepting);
-          // A lost connection replays its unacknowledged events on attach.
-          if (connection.ownedRunBindings.get(event.runId) !== binding) break;
-        }
-        const terminal =
-          event.type === "run.completed" ||
-          event.type === "run.failed" ||
-          event.type === "run.interrupted";
-        if (!terminal && connection.revokedRunIds.has(event.runId)) break;
-        let throughOrdinal: number;
-        try {
-          throughOrdinal = await this.#runHook(() =>
-            this.#hooks.onEvent(connection.identity, event),
-          );
-        } catch (error) {
-          // Only a refusal of this event isolates to its Run. Anything else —
-          // the store unreachable, a commit whose outcome is unknown — says
-          // nothing about the event, and is answered by the connection.
-          if (!isRunnerEventRefusal(error)) throw error;
-          await this.#refuseEvent(connection, event, error);
-          break;
-        }
-
-        this.#acknowledge(
-          connection,
-          event.runId,
-          {
-            ordinal: throughOrdinal,
-          },
-          terminal,
-        );
-        if (terminal) this.#releaseRunBinding(connection, event.runId, event.bindingGeneration);
+      case "runner.event":
+        await this.#handleEvents(connection, [message.event]);
         break;
-      }
       case "runner.live": {
         const { progress } = message;
         // Progress is forwarded only for a Run the Host dispatched on this
@@ -4022,6 +3983,80 @@ export class RunnerRegistry {
       type: "host.runs.revoked",
     });
   }
+  /** Reports of one Run that waited together (`reportsWithOthers`), handled as one. */
+  async handleReports(
+    peer: RunnerPeer,
+    messages: readonly Extract<RunnerOperationalMessage, { readonly type: "runner.event" }>[],
+  ): Promise<void> {
+    this.#assertOpen();
+    const connection = this.#byPeer.get(peer.id);
+    if (!connection)
+      throw new OpensteerError({ code: "forbidden", message: "Runner is not registered" });
+    for (const message of messages) this.#assertFence(connection, connectionFenceOf(message));
+    connection.lastSeenAt = this.#now();
+    await this.#handleEvents(
+      connection,
+      messages.map(({ event }) => event),
+    );
+  }
+
+  async #handleEvents(
+    connection: RunnerConnection,
+    events: readonly PendingAgentEvent[],
+  ): Promise<void> {
+    for (const event of events) {
+      if (!connection.identity.environmentIds.includes(event.environmentId)) {
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Runner emitted an event for another environment",
+        });
+      }
+      // The Runner sends acceptance before its effects, but receipts and events use
+      // independent lanes. A completion must not cancel the answer that enabled it.
+      // Never wait for a future receipt or for a different Run's transaction.
+      const binding = connection.ownedRunBindings.get(event.runId);
+      if (binding?.bindingGeneration === event.bindingGeneration && binding.accepting?.size) {
+        await Promise.all(binding.accepting);
+        // A lost connection replays its unacknowledged events on attach.
+        if (connection.ownedRunBindings.get(event.runId) !== binding) return;
+      }
+    }
+    const event = events.at(-1);
+    if (!event) return;
+    if (events.length > 1 && !this.#hooks.onEvents) {
+      for (const one of events) await this.#handleEvents(connection, [one]);
+      return;
+    }
+    const terminal =
+      event.type === "run.completed" ||
+      event.type === "run.failed" ||
+      event.type === "run.interrupted";
+    if (!terminal && connection.revokedRunIds.has(event.runId)) return;
+    let throughOrdinal: number;
+    try {
+      throughOrdinal = await this.#runHook(() =>
+        events.length > 1 && this.#hooks.onEvents
+          ? this.#hooks.onEvents(connection.identity, events)
+          : this.#hooks.onEvent(connection.identity, event),
+      );
+    } catch (error) {
+      // Nothing of a group was recorded, or all of it was and only the answer is lost: alone, each
+      // is recorded, found already recorded, or refused for what it says itself.
+      if (events.length > 1) {
+        for (const one of events) await this.#handleEvents(connection, [one]);
+        return;
+      }
+      // Only a refusal of this event isolates to its Run. Anything else —
+      // the store unreachable, a commit whose outcome is unknown — says
+      // nothing about the event, and is answered by the connection.
+      if (!isRunnerEventRefusal(error)) throw error;
+      await this.#refuseEvent(connection, event, error);
+      return;
+    }
+    this.#acknowledge(connection, event.runId, { ordinal: throughOrdinal }, terminal);
+    if (terminal) this.#releaseRunBinding(connection, event.runId, event.bindingGeneration);
+  }
+
   async #refuseEvent(
     connection: RunnerConnection,
     event: RefusedRunnerReport,
