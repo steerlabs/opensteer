@@ -2,7 +2,6 @@ import { RunIdSchema, ThreadIdSchema, type RunId, type ThreadId } from "@openste
 import { mkdir, open, rm, writeFile } from "node:fs/promises";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { delay } from "@opensteer/shared/delay";
 import { PccRefusal, releaseTimeoutMs, type PccClient } from "./pcc-client.js";
 
 const socketPollMs = 2000;
@@ -38,6 +37,85 @@ export function workerRecovery(
     refusal: (id: string, error: unknown) => void;
   },
 ) {
+  interface PendingRetry {
+    readonly attempt: () => Promise<boolean>;
+    backoff: number;
+    dueAt: number;
+    running: boolean;
+    reset: boolean;
+  }
+
+  const pending = new Set<PendingRetry>();
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const stopRetries = () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+    if (shutdown.aborted) pending.clear();
+  };
+  shutdown.addEventListener("abort", stopRetries, { once: true });
+
+  const scheduleRetry = () => {
+    if (shutdown.aborted || !pending.size) {
+      stopRetries();
+      return;
+    }
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      tickRetries();
+    }, socketPollMs);
+    retryTimer.unref();
+  };
+
+  // Share one socket check across all unresolved releases and the deferred
+  // listing while keeping each item's own backoff, proof and markers.
+  const tickRetries = () => {
+    if (shutdown.aborted || !pending.size) {
+      stopRetries();
+      return;
+    }
+    const now = Date.now();
+    if (!available()) {
+      for (const item of pending) {
+        item.backoff = 0;
+        item.dueAt = 0;
+        if (item.running) item.reset = true;
+      }
+      scheduleRetry();
+      return;
+    }
+    for (const item of pending) {
+      if (item.running || item.dueAt > now) continue;
+      item.running = true;
+      item.reset = false;
+      void item
+        .attempt()
+        .then((resolved) => {
+          if (resolved) {
+            pending.delete(item);
+            if (!pending.size) stopRetries();
+            return;
+          }
+          if (item.reset) {
+            item.backoff = 0;
+            item.dueAt = 0;
+          } else {
+            item.backoff = item.backoff ? Math.min(item.backoff * 2, 60_000) : socketPollMs;
+            item.dueAt = Date.now() + item.backoff;
+          }
+          item.reset = false;
+        })
+        .finally(() => {
+          item.running = false;
+          scheduleRetry();
+        });
+    }
+    scheduleRetry();
+  };
+
   async function record(id: string, attempt: Attempt) {
     if (!directory) return undefined;
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -75,34 +153,31 @@ export function workerRecovery(
     id: string,
     signal = AbortSignal.timeout(releaseTimeoutMs),
   ): Promise<Release> {
-    if ((available() || shutdown.aborted) && (await closed(id, signal))) return {};
+    const up = available();
+    if ((up || shutdown.aborted) && (await closed(id, signal))) return {};
     event(id, "closure-pending");
     const proof = Promise.withResolvers<void>();
-    void retry(async () => {
+    retry(async () => {
       if (!(await closed(id))) return false;
       proof.resolve();
       return true;
-    });
+    }, up);
     return { unproven: proof.promise };
   }
 
   // Keep checking for the local socket while backing off calls to PCC. A
   // returning agent gets an immediate attempt and a fresh retry schedule.
-  async function retry(attempt: () => Promise<boolean>) {
-    let backoff = available() ? socketPollMs : 0;
-    let remaining = backoff;
-    while (!shutdown.aborted) {
-      await delay(socketPollMs, shutdown).catch(() => undefined);
-      if (!available()) {
-        backoff = remaining = 0;
-        continue;
-      }
-      remaining -= socketPollMs;
-      if (remaining > 0) continue;
-      if (await attempt()) return;
-      backoff = backoff ? Math.min(backoff * 2, 60_000) : socketPollMs;
-      remaining = backoff;
-    }
+  function retry(attempt: () => Promise<boolean>, up = available()) {
+    if (shutdown.aborted) return;
+    const backoff = up ? socketPollMs : 0;
+    pending.add({
+      attempt,
+      backoff,
+      dueAt: up ? Date.now() + backoff : 0,
+      running: false,
+      reset: false,
+    });
+    scheduleRetry();
   }
 
   async function sweep(hold: Hold, current: (id: string) => boolean) {
@@ -158,7 +233,8 @@ export function workerRecovery(
     };
     // A late agent must not delay attach. Only the initial attempt shares
     // the startup deadline, and a late list must leave this boot's runs alone.
-    if (!available() || !(await sweepListed(deadline))) void retry(sweepListed);
+    const up = available();
+    if (!up || !(await sweepListed(deadline))) retry(sweepListed, up);
     await Promise.all(recovery);
   }
 
