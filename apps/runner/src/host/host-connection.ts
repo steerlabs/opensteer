@@ -772,7 +772,9 @@ export class ReconnectingHostConnection {
     if (active.socket.readyState !== WebSocket.OPEN || active.sleepingSent)
       return Promise.resolve();
     active.sleepingSent = true;
-    return active.sink.send({ type: "runner.power.sleeping" }).catch(() => undefined);
+    return this.#reportHeld()
+      .then(() => active.sink.send({ type: "runner.power.sleeping" }))
+      .catch(() => undefined);
   }
 
   /**
@@ -791,6 +793,7 @@ export class ReconnectingHostConnection {
     if (!active?.acceptsPlannedStop || active.socket !== this.#socket) return;
     if (active.socket.readyState !== WebSocket.OPEN || active.stoppingSent) return;
     active.stoppingSent = true;
+    await this.#reportHeld();
     const requestId = CorrelationIdSchema.parse(randomUUID());
     const recorded = new Promise<void>((resolve) => {
       this.#stoppingWaiters.set(requestId, resolve);
@@ -807,6 +810,11 @@ export class ReconnectingHostConnection {
     } finally {
       this.#stoppingWaiters.delete(requestId);
     }
+  }
+
+  /** What the Runner keeps back of its Runs is told before it leaves the Home on purpose. */
+  async #reportHeld(): Promise<void> {
+    await this.#agents?.runtime.reportHeld();
   }
 
   notifyAwake(): void {

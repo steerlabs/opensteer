@@ -91,6 +91,7 @@ import { z } from "zod";
 import WebSocket from "ws";
 import { delay } from "@opensteer/shared/delay";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { thoughtHoldMs } from "./held-for-readers.js";
 import { getCurrentTest } from "vitest/suite";
 import {
   AgentHomeManager,
@@ -8809,7 +8810,7 @@ describe("RunnerRuntime", () => {
   it("completes a Run whose engine reports a reasoning block too long for one event", async () => {
     const driver = new FakeHarnessDriver(
       "long-reasoning-driver",
-      () => new LongReasoningHarnessSession(),
+      () => new ReasoningHarnessSession(),
     );
     const registry = new HarnessRegistry();
     registry.registerDriver(driver);
@@ -8833,6 +8834,71 @@ describe("RunnerRuntime", () => {
         pendingAgentEventMaxSerializedBytes,
       );
     } finally {
+      await runtime.close();
+    }
+  });
+
+  it("keeps a finished thought for what follows while nobody reads, and not for long", async () => {
+    const thoughts = ["alone", "read", "asleep"] as const;
+    const gates = new Map(thoughts.map((name) => [name, Promise.withResolvers<void>()]));
+    const ended = Promise.withResolvers<void>();
+    const driver = new FakeHarnessDriver("thinking-driver", () => {
+      return new ReasoningHarnessSession(async (publishEvent) => {
+        for (const name of thoughts) {
+          await gates.get(name)!.promise;
+          publishEvent({ data: { blockId: name, text: name }, type: "reasoning.completed" });
+        }
+        await ended.promise;
+      });
+    });
+    const registry = new HarnessRegistry();
+    registry.registerDriver(driver);
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const messages: RunnerOperationalReport[] = [];
+    const told = () =>
+      messages.flatMap((message) =>
+        message.type === "runner.event" && message.event.type === "reasoning.completed"
+          ? [message.event.data.text]
+          : [],
+      );
+    const execute = executeCommand(environmentId, "thinking-driver");
+    try {
+      runtime.setLiveReaders(new Set());
+      await reconcile(registry, execute);
+      await runtime.handleCommand(execute, {
+        send: async (message) => void messages.push(message),
+      });
+      await waitUntil(() =>
+        messages.some(
+          (message) => message.type === "runner.event" && message.event.type === "run.started",
+        ),
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      gates.get("alone")!.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(thoughtHoldMs - 1);
+      expect(told()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitUntil(() => told().length === 1);
+      expect(told()).toEqual(["alone"]);
+      expect(vi.getTimerCount()).toBe(0);
+      // Somebody opens the task: what is held is told at once.
+      runtime.setLiveReaders(new Set([execute.context.runId]));
+      gates.get("read")!.resolve();
+      await vi.waitUntil(() => told().length === 2);
+      expect(told()).toEqual(["alone", "read"]);
+      // Nobody reads any more, and the computer is about to sleep.
+      runtime.setLiveReaders(new Set());
+      gates.get("asleep")!.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(told()).toEqual(["alone", "read"]);
+      await runtime.reportHeld();
+      expect(told()).toEqual(["alone", "read", "asleep"]);
+    } finally {
+      vi.useRealTimers();
+      for (const gate of gates.values()) gate.resolve();
+      ended.resolve();
       await runtime.close();
     }
   });
@@ -10734,7 +10800,7 @@ class ScriptedHarnessSession implements HarnessSession {
   }
 }
 
-class LongReasoningHarnessSession implements HarnessSession {
+class ReasoningHarnessSession implements HarnessSession {
   readonly providerSessionReference = "long-reasoning-provider-session";
   readonly #stream = new BoundedEventStream<HarnessEvent>({
     maxBytes: 64 * 1_024 * 1_024,
@@ -10742,12 +10808,24 @@ class LongReasoningHarnessSession implements HarnessSession {
   });
   readonly events: AsyncIterable<HarnessEvent> = this.#stream;
 
+  readonly #between: (publishEvent: (event: HarnessEvent) => void) => Promise<void>;
+
+  /** What it does between its start and its end; one very long thought unless told otherwise. */
+  constructor(
+    between: (publishEvent: (event: HarnessEvent) => void) => Promise<void> = async (
+      publishEvent,
+    ) =>
+      publishEvent({
+        data: { blockId: "thinking-1", text: "한".repeat(170_000) },
+        type: "reasoning.completed",
+      }),
+  ) {
+    this.#between = between;
+  }
+
   async execute(_turn: HarnessRunInput): Promise<void> {
     publish(this.#stream, { data: { status: "running" }, type: "run.started" });
-    publish(this.#stream, {
-      data: { blockId: "thinking-1", text: "한".repeat(170_000) },
-      type: "reasoning.completed",
-    });
+    await this.#between((event) => publish(this.#stream, event));
     publish(this.#stream, { data: { status: "completed" }, type: "run.completed" });
   }
 

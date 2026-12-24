@@ -230,7 +230,7 @@ import {
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { LiveProgressBuffer } from "./live-progress.js";
 import { RunJournal, RunJournalError } from "./run-journal.js";
-import { HeldForReaders } from "./held-for-readers.js";
+import { HeldForReaders, thoughtHoldMs, type RecordedEvent } from "./held-for-readers.js";
 import { RunStart } from "./run-start.js";
 
 /** A Run's fresh capability tokens, or null once its grant has ended. */
@@ -506,6 +506,8 @@ interface ActiveRun {
   interruptionCause?: "lease-lost";
   /** When this Runner admitted the Run. */
   readonly admittedAt: number;
+  /** Runs while a finished thought waits for what follows it (`HeldForReaders`). */
+  thoughtTimer?: NodeJS.Timeout;
   shutdown?: boolean;
   readonly abort: AbortController;
   readonly command: Extract<RunnerCommand, { readonly type: "run.execute" }>;
@@ -629,6 +631,7 @@ const liveFlushIntervalMs = 50;
 const settledJournalRetentionMs = 24 * 60 * 60_000;
 const maxSettledJournalBytes = 64 * 1_024 * 1_024;
 const maxJournalReadFailures = 3;
+const heldReportMs = 250;
 const journalReadRetryMs = 50;
 const liveMaxPendingBytes = 32 * 1_024;
 const liveMaxInFlightBytes = 256 * 1_024;
@@ -4188,18 +4191,32 @@ export class RunnerRuntime {
     }
   }
 
-  /** Records what was kept back while nobody read the Run. */
-  async #releaseHeld(active: ActiveRun): Promise<void> {
+  /**
+   * This computer is about to sleep or its Runner to stop: what is held of every Run goes to the
+   * Home first. A Home that is slow to take it holds nobody up.
+   */
+  async reportHeld(): Promise<void> {
+    await settlesWithin(
+      [...this.#runs.values()].map((active) => this.#releaseHeld(active)),
+      heldReportMs,
+    );
+  }
+
+  /** Records what was kept back while nobody read the Run, or of it only what `take` names. */
+  async #releaseHeld(
+    active: ActiveRun,
+    take: (held: HeldForReaders) => readonly RecordedEvent[] = (held) => held.release(),
+  ): Promise<void> {
     const { journal } = active;
     try {
       await journal.queue.run(async () => {
         if (journal.discarded || journal.terminal) return;
-        for (const event of journal.held.release()) await this.#recordEvent(active, event);
+        for (const { event, at } of take(journal.held)) await this.#recordEvent(active, event, at);
       });
     } catch (error) {
       this.#logJournalError(active, error);
     }
-    void this.#pumpJournal(active);
+    await this.#pumpJournal(active);
   }
 
   #liveRead(runId: RunId): boolean {
@@ -6608,15 +6625,30 @@ export class RunnerRuntime {
     const { held, start } = active.journal;
     const read = this.#liveRead(active.command.context.runId);
     for (const event of start.admit(fittedDurableEvent(outcome, redaction)))
-      for (const recorded of held.admit(event, read)) await this.#recordEvent(active, recorded);
+      for (const recorded of held.admit(event, read))
+        await this.#recordEvent(active, recorded.event, recorded.at);
+    if (!held.thinks) {
+      clearTimeout(active.thoughtTimer);
+      delete active.thoughtTimer;
+    } else if (!active.thoughtTimer) {
+      active.thoughtTimer = setTimeout(() => {
+        delete active.thoughtTimer;
+        void this.#releaseHeld(active, (waiting) => waiting.releaseThoughts());
+      }, thoughtHoldMs);
+      active.thoughtTimer.unref();
+    }
   }
 
-  async #recordEvent(active: ActiveRun, event: HarnessDurableEvent): Promise<void> {
+  async #recordEvent(
+    active: ActiveRun,
+    event: HarnessDurableEvent,
+    at = new Date(),
+  ): Promise<void> {
     const { context } = active.command;
     const pending = PendingAgentEventV2Schema.parse({
       bindingGeneration: context.bindingGeneration,
       data: event.data,
-      emittedAt: new Date().toISOString(),
+      emittedAt: at.toISOString(),
       environmentId: context.environmentId,
       ordinal: active.journal.events.nextOrdinal,
       runId: context.runId,

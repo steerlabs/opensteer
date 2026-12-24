@@ -13,7 +13,7 @@ const thought = event("reasoning.completed");
 /** What the Home is told of these events while nobody reads the Run, or somebody does. */
 const recorded = (events: readonly HarnessDurableEvent[], read: boolean) => {
   const held = new HeldForReaders();
-  return events.flatMap((one) => [...held.admit(one, read)]);
+  return events.flatMap((one) => held.admit(one, read).map(({ event }) => event));
 };
 
 describe("what only a reader of a Run needs", () => {
@@ -56,9 +56,31 @@ describe("what only a reader of a Run needs", () => {
     const held = new HeldForReaders();
     const before = [...step("a", 1), ...step("b", 2), about("c"), measured(3), about("d")];
     for (const one of before) held.admit(one, false);
-    expect(held.release()).toEqual([about("c"), measured(3), about("d")]);
+    expect(held.release().map(({ event }) => event)).toEqual([about("c"), measured(3), about("d")]);
     expect(held.release()).toEqual([]);
-    expect(held.admit(started("c"), true)).toEqual([started("c")]);
+    expect(held.admit(started("c"), true).map(({ event }) => event)).toEqual([started("c")]);
+  });
+
+  it("lets a finished thought wait for what follows it, and keeps when it was", () => {
+    const held = new HeldForReaders();
+    const [then, now] = [new Date(Date.now() - 4_000), new Date()];
+    expect(held.admit(thought, false, then)).toEqual([]);
+    expect(held.admit(about("a"), false)).toEqual([]);
+    expect(held.thinks).toBe(true);
+    expect(held.admit(started("a"), false, now)).toEqual([
+      { event: thought, at: then },
+      { event: started("a"), at: now },
+    ]);
+    expect(held.thinks).toBe(false);
+    // Nothing followed it: it goes alone in the end, and what else is held stays.
+    held.admit(measured(1), false);
+    held.admit(thought, false);
+    expect(held.releaseThoughts().map(({ event }) => event)).toEqual([thought]);
+    expect(held.release().map(({ event }) => event)).toEqual([measured(1)]);
+    // Somebody reads: at once.
+    expect(held.admit(thought, true).map(({ event }) => event)).toEqual([thought]);
+    for (const type of ["assistant.message", "run.completed", "request.opened"] as const)
+      expect(recorded([thought, event(type)], false)).toEqual([thought, event(type)]);
   });
 
   it("forgets a tool that never started when the Run ends", () => {
