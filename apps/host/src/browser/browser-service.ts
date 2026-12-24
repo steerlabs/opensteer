@@ -1,4 +1,4 @@
-import { HostedCdp, hostedStandard } from "./hosted-cdp.js";
+import { BrowserConnectionLost, HostedCdp, hostedStandard } from "./hosted-cdp.js";
 import { profileName, type HostedBrowser, type HostedHome } from "./hosted-home.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -5876,6 +5876,7 @@ export class BrowserService {
           {
             ...this.#hostedOptions(claims.authority, record, detail),
             ...(claims.facts.seed ? { seed: claims.facts.seed.surfaceId } : {}),
+            lost: () => entry.close("The browser connection ended."),
           },
           life,
         );
@@ -6438,6 +6439,7 @@ export class BrowserService {
       const cdp = new HostedCdp({
         ...options,
         ...(input.scriptTabId ? { script: input.scriptTabId } : {}),
+        lost: () => close(),
         onEvent: (event) => {
           if (!closed && !this.browserBindingEnded(input.agentBindingId))
             onEvent({ ...event, parameters: { ...event.parameters } });
@@ -6481,7 +6483,7 @@ export class BrowserService {
           confirmed?.signal && caller
             ? AbortSignal.any([confirmed.signal, caller])
             : (confirmed?.signal ?? caller);
-        return cdp.dispatch(
+        const { result } = await cdp.dispatch(
           {
             method: command.method,
             ...(command.parameters ? { parameters: command.parameters } : {}),
@@ -6500,6 +6502,13 @@ export class BrowserService {
           signal,
           confirmed?.eventBudget,
         );
+        return {
+          result: result.catch((error: unknown) => {
+            throw error instanceof BrowserConnectionLost
+              ? new BrowserCdpConnectionEnded(error.message)
+              : error;
+          }),
+        };
       };
       return {
         session: publicSession(record),

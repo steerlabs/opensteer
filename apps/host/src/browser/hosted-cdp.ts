@@ -20,7 +20,7 @@ import {
 } from "@opensteer/browser-core/session-cdp-router";
 import { raisedBeforeEffect, TabIdSchema, type TabId, type TabOpenedBy } from "@opensteer/core";
 import { HostedHintSchema } from "@opensteer/protocol";
-import { isBrowserNotOpened } from "./browser-not-opened.js";
+import { browserNotOpened, isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
 import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
 
@@ -43,6 +43,11 @@ type Options = {
   standard?: boolean;
   isolated?: boolean;
   abandonedContexts?: Set<string>;
+  /**
+   * The browser ended an open connection. Pages and channels bound through it are gone: whoever
+   * holds one binds again, and that asks for a new address.
+   */
+  lost?: () => void;
 };
 const inventory = z.object({
   tabs: z
@@ -58,7 +63,9 @@ const inventory = z.object({
 const downloads = z.object({
   files: z.array(z.looseObject({ id: z.string(), tabId: z.string().nullable() })),
 });
-const lost = () => new Error("Browser connection lost. Reattach to the page before continuing.");
+export class BrowserConnectionLost extends Error {}
+const lost = () =>
+  new BrowserConnectionLost("Browser connection lost. Reattach to the page before continuing.");
 const unconfirmed = () =>
   new OperationOutcomeUnknown(
     "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",
@@ -122,6 +129,7 @@ export class HostedCdp {
     this.#router = undefined;
     void router?.close().catch(() => {});
     socket.terminate();
+    if (router && !this.#closed) this.#options.lost?.();
   }
   close() {
     this.#closed = true;
@@ -367,12 +375,17 @@ export class HostedCdp {
     await new Promise<void>((resolve, reject) => {
       const end = () => {
         this.#disconnect(socket);
-        reject(lost());
+        reject(browserNotOpened(false));
       };
       socket.once("error", end);
       socket.once("close", end);
       if (socket.readyState === WebSocket.OPEN) resolve();
       else socket.once("open", () => resolve());
+    }).catch(async (error: unknown) => {
+      // As for the address: whoever lost access meanwhile hears of that only.
+      if (this.#closed) throw lost();
+      await options.authorize();
+      throw error;
     });
     await this.#disposeAbandoned();
     let isolatedTarget: string | undefined;
