@@ -4094,7 +4094,13 @@ function supervisorFixture(
     ),
   };
   const catalog = {
-    upsertAndSelect: vi.fn(async (_connection: DeploymentConnection) => ({}) as never),
+    entries: [] as DeploymentConnection[],
+    load: vi.fn(async () => ({ deployments: catalog.entries, revision: 7 }) as never),
+    remove: vi.fn(async (_deploymentId: string, _revision?: number) => ({}) as never),
+    upsertAndSelect: vi.fn(async (connection: DeploymentConnection) => {
+      catalog.entries = [connection];
+      return {} as never;
+    }),
   };
   let currentCredentialKey = "k".repeat(43);
   const credentials = {
@@ -5286,7 +5292,12 @@ describe("this Mac's own Opensteer moving", () => {
       hostInstanceId: existing.hostInstanceId,
     });
     await fixture.supervisor.retireMoved(home);
+    // Its loopback entry goes before anything reads where this Opensteer is now.
+    expect(fixture.catalog.remove).toHaveBeenCalledExactlyOnceWith(existing.deploymentId, 7);
     expect(shelf.setAsideMoved).toHaveBeenCalledWith(home);
+    expect(fixture.catalog.remove.mock.invocationCallOrder[0]).toBeLessThan(
+      shelf.setAsideMoved.mock.invocationCallOrder[0]!,
+    );
     expect(fixture.supervisor.status).toMatchObject({ deploymentId: null, state: "stopped" });
     expect(fixture.lifecycle).toContain("host.stop");
   });
