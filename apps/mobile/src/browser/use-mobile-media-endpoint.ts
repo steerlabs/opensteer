@@ -63,6 +63,7 @@ function sameEndpoint(
 export function useMobileMediaEndpoint(
   hostClient: object,
   enabled: boolean,
+  active = true,
 ): {
   readonly endpoint: ResolvedMobileMediaEndpoint | null;
   readonly error: unknown | null;
@@ -71,6 +72,8 @@ export function useMobileMediaEndpoint(
   readonly refreshAuth: () => void;
 } {
   const binding = getMobileMediaHost(hostClient);
+  const foreground = useAppForeground();
+  const refreshing = enabled && active && foreground;
 
   const cachedForBinding = useMemo<ResolvedMobileMediaEndpoint | null>(() => {
     if (!binding || !enabled) return null;
@@ -98,7 +101,7 @@ export function useMobileMediaEndpoint(
   const coldRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const activeBindingRef = useRef<MobileMediaHostBinding | null>(null);
-  activeBindingRef.current = enabled ? binding : null;
+  activeBindingRef.current = refreshing ? binding : null;
 
   const clearColdRetry = useCallback(() => {
     if (coldRetryTimerRef.current !== null) {
@@ -200,17 +203,13 @@ export function useMobileMediaEndpoint(
       return;
     }
 
-    const cached = binding.authorization.cached();
-    if (cached !== null) {
-      const next = endpointForBinding(binding, cached);
-      setResolved((prev) =>
-        prev && prev.binding === binding && sameEndpoint(prev.endpoint, next)
-          ? prev
-          : { binding, endpoint: next },
-      );
-    } else {
-      setResolved(null);
-    }
+    // A held surface needs its existing endpoint to stay mounted with its last picture.
+    if (!refreshing) return;
+    setResolved((prev) =>
+      prev?.binding === binding
+        ? prev
+        : cachedForBinding && { binding, endpoint: cachedForBinding },
+    );
     fetchLatest(binding);
 
     const timer = setInterval(() => {
@@ -221,19 +220,7 @@ export function useMobileMediaEndpoint(
       clearInterval(timer);
       clearColdRetry();
     };
-  }, [binding, clearColdRetry, enabled, fetchLatest]);
-
-  const foreground = useAppForeground();
-  const wasForegroundRef = useRef(foreground);
-  useEffect(() => {
-    const resumed = foreground && !wasForegroundRef.current;
-    wasForegroundRef.current = foreground;
-    if (resumed && binding && enabled) {
-      clearColdRetry();
-      coldRetryAttemptRef.current = 0;
-      fetchLatest(binding);
-    }
-  }, [binding, clearColdRetry, enabled, fetchLatest, foreground]);
+  }, [binding, cachedForBinding, clearColdRetry, enabled, fetchLatest, refreshing]);
 
   const retry = useCallback(() => {
     const target = activeBindingRef.current;

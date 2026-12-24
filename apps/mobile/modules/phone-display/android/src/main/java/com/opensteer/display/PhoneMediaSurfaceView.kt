@@ -252,6 +252,9 @@ class PhoneMediaSurfaceView(
       cancelKeyframeRetryOnWorker()
       keyReqThrottle.resetForNewGeneration()
       clearSurfaceKeyframeOnWorker()
+      // The TextureView retains the last presented buffer. Release only the decoder,
+      // before any CONFIG and initial IDR from a subsequent subscription on this FIFO.
+      if (nextKey == null) releaseCodec()
     }
     // Nothing on screen is from a subscription that has not decoded a frame yet.
     phase = MediaViewPhase.CONNECTING.value
@@ -1308,42 +1311,22 @@ class PhoneMediaSurfaceView(
 
   override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
 
-  override fun onWindowVisibilityChanged(visibility: Int) {
-    super.onWindowVisibilityChanged(visibility)
-    visible = visibility == View.VISIBLE
-    if (!visible) {
-      worker.post {
-        waitingForKey = true
-        workerConfig = null
-        cancelKeyframeRetryOnWorker()
-        clearSurfaceKeyframeOnWorker()
-      }
-    }
-    // A hidden view unsubscribes; shown again, it subscribes afresh.
+  override fun onVisibilityAggregated(isVisible: Boolean) {
+    super.onVisibilityAggregated(isVisible)
+    visible = isVisible
     syncSubscription()
   }
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    visible = isShown && windowVisibility == View.VISIBLE
     attached = true
     syncSubscription()
   }
 
   override fun onDetachedFromWindow() {
     attached = false
-    val nextGen = ++subscriptionGen
-    activePictureGen.incrementAndGet()
-    token?.unsubscribe()
-    token = null
-    subscriptionKey = null
-    dropPendingPictureDecodes(postersOnly = false)
-    worker.post {
-      workerGen = nextGen
-      workerToken = null
-      waitingForKey = true
-      cancelKeyframeRetryOnWorker()
-      clearSurfaceKeyframeOnWorker()
-    }
+    syncSubscription()
     super.onDetachedFromWindow()
   }
 
