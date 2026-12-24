@@ -393,6 +393,9 @@ export class HostedCdp {
         handshakeTimeout: 5000,
         maxPayload: standardCdpMessageMaxBytes,
         perMessageDeflate: false,
+        // One message a turn, also of several in one packet. An answer passes through promises and
+        // an event does not, so in one turn an event would overtake the answer sent before it.
+        allowSynchronousEvents: false,
       }));
     // Discovery is always on. Destroyed and crashed events carry only the id.
     const parents = new Map<string, string>();

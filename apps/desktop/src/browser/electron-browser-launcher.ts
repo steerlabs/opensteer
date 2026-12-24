@@ -4873,12 +4873,21 @@ class ElectronDebuggerHub {
    * Reports the contexts that exist to a channel that enables Runtime, then each change.
    * Waits for `#runtimeAttachment` BEFORE entering `#serializeOwnership` (P1) so a held Chromium
    * `Runtime.enable` never blocks `release()` or other channels' domain/screencast work.
+   *
+   * An agent's client relies on a page answering in the order it asked, and may listen for contexts
+   * only once it has an earlier answer. What the hub knows already is therefore told only after the
+   * page answered a question that changes nothing.
    */
   #subscribe(channel: ElectronCdpChannel): Promise<Record<string, never>> {
-    if (this.#domainOwners.get("Runtime")?.has(channel)) return Promise.resolve({});
+    const answered =
+      channel.role === "agent" && this.#runtimeAttachment
+        ? this.#command("Runtime.getIsolateId")
+        : null;
+    if (this.#domainOwners.get("Runtime")?.has(channel))
+      return Promise.resolve(answered).then(() => ({}));
     const epoch = channel.runtimeEpoch;
     const subscription = (async (): Promise<Record<string, never>> => {
-      const attachment = this.#runtimeAttachment ?? this.#enableRuntime();
+      const attachment = answered ?? this.#runtimeAttachment ?? this.#enableRuntime();
       await Promise.race([attachment, channel.released]);
       if (this.#closed || !this.#channels.has(channel)) throw new Error("CDP channel is closed.");
       return this.#serializeOwnership(async () => {

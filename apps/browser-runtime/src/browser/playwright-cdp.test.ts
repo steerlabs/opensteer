@@ -7,7 +7,12 @@ import {
   standardCdpPath,
 } from "@opensteer/browser-runtime-core";
 import { FakeSink, validClaims } from "@opensteer/browser-runtime-core/test-support";
-import { createBrowserSessionId, type BrowserAttachTicketClaims } from "@opensteer/protocol";
+import {
+  BrowserSurfaceIdSchema,
+  createBrowserSessionId,
+  type BrowserAttachTicketClaims,
+} from "@opensteer/protocol";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
@@ -380,6 +385,29 @@ it("connects stock Playwright to the owned pages of a managed Chromium session",
   expect((await reconnectedPopup?.opener())?.url()).toBe(`${origin}/app`);
   await reconnected.close();
   await leases[1];
+
+  // A connected agent's client is answered as well, although the runtime knew the page's contexts
+  // before the client could ask for them.
+  const seedSurfaceId = /"surfaceId":"([^"]+)"/u.exec(JSON.stringify(sessionSink.messages))![1]!;
+  const assisted = await connect(
+    ticket({
+      standardCdp: "session",
+      standardCdpLineage: {
+        attachmentId: randomUUID(),
+        seedSurfaceId: BrowserSurfaceIdSchema.parse(seedSurfaceId),
+      },
+    }),
+    true,
+  );
+  cleanup.push(() => assisted.close());
+  const assistedPage = assisted.contexts()[0]!.pages()[0]!;
+  const answer = withTimeout(
+    assistedPage.evaluate(() => 6 * 7),
+    10_000,
+    { timeoutError: () => new Error("The agent's first command was never answered.") },
+  );
+  expect(await answer).toBe(42);
+  await assisted.close();
   await expect(
     connect(
       ticket({

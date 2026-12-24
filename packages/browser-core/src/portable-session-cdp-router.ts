@@ -193,6 +193,8 @@ interface AttachedChannel {
   removeListener: () => void;
   pageEnabled: boolean;
   agentRuntimeEnabled: boolean;
+  /** The agent's Runtime.enable the page has yet to answer; a later enable or disable replaces it. */
+  agentRuntimeEnabling?: CdpCommand;
   internalRuntimeEnabled: boolean;
   /** Underlying `Runtime.enable` send reused across retries after a bounded wait times out (S9). */
   runtimeEnableSent?: Promise<unknown>;
@@ -2162,22 +2164,18 @@ export class SessionCdpRouter {
           attached.internalRuntimeEnable ||
           attached.runtimeEnableSent
         ) {
+          attached.agentRuntimeEnabling = command;
           await this.#ensureRuntimeInventory(state, attached);
+          // The command still goes to the page: the page's answer comes after those to the commands
+          // sent before it, as on any CDP session. Playwright listens for contexts only once it has
+          // the frame tree it asked for first; contexts told earlier are lost to it for good.
+        } else {
           attached.agentRuntimeEnabled = true;
-          for (const event of isolation.allowedContextEvents()) {
-            this.#appendEvent(
-              state,
-              "Runtime.executionContextCreated",
-              event,
-              attached.virtualSessionId,
-            );
-          }
-          return {};
+          attached.internalRuntimeEnabled = true;
         }
-        attached.agentRuntimeEnabled = true;
-        attached.internalRuntimeEnabled = true;
       } else if (command.method === "Runtime.disable") {
         attached.agentRuntimeEnabled = false;
+        delete attached.agentRuntimeEnabling;
         if (attached.internalRuntimeEnabled || attached.runtimeEnableSent) return {};
       } else if (
         isolation.needsRuntimeInventory(command.method, command.parameters) &&
@@ -2287,6 +2285,17 @@ export class SessionCdpRouter {
     const tracked = () =>
       this.#trackPhysicalWork(state, () => this.#trackTargetWork(attached.physicalTargetId, send));
     const answered = await (command.replyBudget ? tracked() : whileOpen(attached.pending, tracked));
+    if (isolation && attached.agentRuntimeEnabling === command) {
+      delete attached.agentRuntimeEnabling;
+      attached.agentRuntimeEnabled = true;
+      for (const event of isolation.allowedContextEvents())
+        this.#appendEvent(
+          state,
+          "Runtime.executionContextCreated",
+          event,
+          attached.virtualSessionId,
+        );
+    }
     return isolation ? isolation.sanitizeResult(command.method, answered) : answered;
   }
 
