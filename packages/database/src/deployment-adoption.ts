@@ -453,6 +453,25 @@ export async function settleRestoredWork(
 ): Promise<void> {
   const step = settlementStep(database);
   const message = "Opensteer was restored from a backup. The outcome is unknown.";
+  // A firing still waiting in this copy has most likely run since. None runs again.
+  await step(async (tx) => {
+    const waiting = tx
+      .selectFrom("commands")
+      .select("id")
+      .where("type", "=", "trigger.execute")
+      .where("status", "=", "pending");
+    const ids = (await waiting.orderBy("id").forNoKeyUpdate().execute()).map(({ id }) => id);
+    if (ids.length > 0)
+      await tx
+        .updateTable("commands")
+        .set({
+          lastError: jsonValue({ code: "outcome_unknown", message }),
+          status: "unknown",
+          updatedAt: now,
+        })
+        .where("id", "in", ids)
+        .execute();
+  });
   await settleInFlightWork(
     database,
     step,
@@ -976,17 +995,10 @@ async function settleInFlightWork(
     .where((eb) =>
       eb.or([
         eb("status", "=", "running"),
-        // A claim can commit before the Runner announces the memory script.
+        // A claim can commit before the Runner announces the script.
         // The old command's fate is unknown. Never treat it as a fresh tick.
         eb.and([
           eb("status", "=", "pending"),
-          eb.exists(
-            eb
-              .selectFrom("triggers")
-              .select("id")
-              .whereRef("triggers.id", "=", "triggerOccurrences.triggerId")
-              .where("triggers.systemRole", "is not", null),
-          ),
           eb.exists(
             eb
               .selectFrom("commands")

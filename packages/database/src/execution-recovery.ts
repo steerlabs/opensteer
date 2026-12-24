@@ -386,8 +386,8 @@ export async function recoverThreadWorkQueues(database: Kysely<DatabaseSchema>):
 /**
  * Returns the control commands a stopped Host left in flight to the state a
  * new Host can act on. Runs outlive a Host restart on their leases, so a
- * command in `resendableControlCommandTypes` is sent again and a steer becomes
- * `unknown`.
+ * command in `resendableControlCommandTypes` is sent again, a steer becomes
+ * `unknown`, and what was claimed but never started waits to be claimed again.
  */
 export async function recoverCommandsAfterHostRestart(
   database: Kysely<DatabaseSchema>,
@@ -414,6 +414,23 @@ export async function recoverCommandsAfterHostRestart(
               .whereRef("runs.id", "=", "commands.runId")
               .where("finishIntent", "is not", null),
           ),
+        ),
+      )
+      .execute();
+    // An automation's firing the stopped Host claimed but never started. No Runner knows it, so
+    // no attach settles it, and every later firing of its automation would wait behind it.
+    await tx
+      .updateTable("commands")
+      .set({ dispatcherId: null, status: "pending", updatedAt: new Date() })
+      .where("status", "=", "dispatched")
+      .where("type", "=", "trigger.execute")
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("triggerOccurrences")
+            .select("id")
+            .whereRef("triggerOccurrences.commandId", "=", "commands.id")
+            .where("status", "=", "pending"),
         ),
       )
       .execute();

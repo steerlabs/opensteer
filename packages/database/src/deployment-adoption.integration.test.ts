@@ -956,6 +956,45 @@ describeStore("restoring a backup", (test) => {
     expect((await f.triggers.claimDueSchedules(trigger.nextFireAt!)).occurrences).toHaveLength(1);
     expect(await f.store.claimCommand(queued.command.id, "resumed")).not.toBeNull();
   });
+  test("repeats no firing the backup still had open", async ({ storeFixture: f }) => {
+    const task = await f.createRunFixture("restore-open-work");
+    await f.triggers.create({
+      actorThreadId: null,
+      anchorThreadId: task.threadId,
+      createdBy: task.userId,
+      idempotencyKey: "restore-open-work-hook",
+      name: "Hook",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: { kind: "webhook" },
+      webhookRouteKey: "wh_restore1234567890123456789012345",
+    });
+    const deliver = async (id: string) =>
+      (
+        await f.triggers.enqueueWebhook({
+          headers: {},
+          method: "POST",
+          payload: { id },
+          routeKey: "wh_restore1234567890123456789012345",
+        })
+      ).occurrence;
+    const claimed = await deliver("claimed");
+    const waiting = await deliver("waiting");
+    await f.store.claimCommand(claimed.commandId, "before-the-backup");
+
+    await restore(f);
+    await resumeAfterRestore(f.database, await restore(f));
+
+    const firings = await f.database
+      .selectFrom("triggerOccurrences")
+      .innerJoin("commands", "commands.id", "triggerOccurrences.commandId")
+      .select(["triggerOccurrences.status", "commands.status as command"])
+      .where("triggerOccurrences.id", "in", [claimed.id, waiting.id])
+      .execute();
+    expect(firings).toEqual([
+      { status: "unknown", command: "unknown" },
+      { status: "unknown", command: "unknown" },
+    ]);
+  });
   test("only a colocated main Runner keeps its key across a restore", async ({
     storeFixture: f,
   }) => {
