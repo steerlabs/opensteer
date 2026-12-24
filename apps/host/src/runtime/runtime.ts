@@ -2126,7 +2126,11 @@ export async function createHostRuntime(
       onDiagnostic: (phase, detail) => {
         if (detail) app.log.warn({ phase, detail }, "The plugin engine reported a failure");
       },
-      authorize: (input, signal) => pluginAuthority.authorize(input, signal),
+      authorize: (input, signal) => {
+        // Before the write, so one that ends without its notice leaves nothing kept either.
+        if (input.write && input.plugin) pluginExecutions?.dataMayChange(input.plugin);
+        return pluginAuthority.authorize(input, signal);
+      },
       schedules: {
         admit: async (input, process) => {
           const settings = await findPersonalSettings(database);
@@ -2158,6 +2162,7 @@ export async function createHostRuntime(
         return pluginHomeCalls.call(await personalOwnerId(database), input, signal);
       },
       dataChanged: async (plugin) => {
+        pluginExecutions?.dataMayChange(plugin);
         notices.dataChanged(await personalOwnerId(database), plugin);
       },
       toolsChanged: () => pluginListings?.wake(),
