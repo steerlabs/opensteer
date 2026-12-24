@@ -285,9 +285,9 @@ enum MacOwnerInput {
     let reply: CheckedContinuation<Result, Never>
   }
   struct Result: Encodable, Sendable { let sequence: Int; let outcome: String; var reason: String? = nil }
-  struct Field: Encodable, Sendable { let kind: String; let multiline: Bool; let sensitive: Bool }
-  struct Caret: Encodable, Sendable { let x: Double; let y: Double; let height: Double }
-  struct Context: Encodable, Sendable {
+  struct Field: Encodable, Equatable, Sendable { let kind: String; let multiline: Bool; let sensitive: Bool }
+  struct Caret: Encodable, Equatable, Sendable { let x: Double; let y: Double; let height: Double }
+  struct Context: Encodable, Equatable, Sendable {
     let contextId: String; let field: Field?; let caret: Caret?
     // Null is meaningful on the shared editing wire.
     func encode(to encoder: any Encoder) throws {
@@ -364,6 +364,45 @@ enum MacOwnerInput {
   }
 }
 
+/// When an owner view with no input arriving reads the focused field, and when it sends what it read.
+///
+/// A read asks the watched app about ten questions on its main thread, and a message crosses every
+/// process up to the viewer. So a read follows something that can have moved the caret or the focus,
+/// and a message follows a change.
+struct OwnerContextCadence: Sendable {
+  /// An app paints first; its accessibility tree can follow a moment later.
+  static let settling: TimeInterval = 0.3
+  /// Finds a change no picture showed, and tells a viewer that reconnected what is focused. The Host
+  /// keeps no copy, so the unchanged context is sent again too.
+  static let interval: TimeInterval = 0.5
+
+  private var pictures: UInt64?
+  private var agentRevision: Int?
+  private var settlesAt: TimeInterval = -.infinity
+  private var sent: (generation: Int, context: MacOwnerInput.Context)?
+  private var sentAt: TimeInterval = -.infinity
+
+  mutating func inputEnded(now: TimeInterval) { settlesAt = now + Self.settling }
+
+  mutating func shouldRead(pictures: UInt64, agentRevision: Int, now: TimeInterval) -> Bool {
+    if pictures != self.pictures || agentRevision != self.agentRevision {
+      self.pictures = pictures
+      self.agentRevision = agentRevision
+      settlesAt = now + Self.settling
+    }
+    return now < settlesAt || now >= sentAt + Self.interval
+  }
+
+  mutating func shouldSend(
+    _ context: MacOwnerInput.Context, generation: Int, now: TimeInterval
+  ) -> Bool {
+    if let sent, sent == (generation, context), now < sentAt + Self.interval { return false }
+    sent = (generation, context)
+    sentAt = now
+    return true
+  }
+}
+
 final class MacOwnerAttachment: @unchecked Sendable {
   let id: String
   let streamID: String
@@ -392,6 +431,7 @@ final class MacOwnerAttachment: @unchecked Sendable {
   static let holdDuration: TimeInterval = 5
   let heldDeadline = Locked<TimeInterval?>(nil)
   let contextPending = Locked(false)
+  let contextCadence = Locked(OwnerContextCadence())
   let worker = MacOwnerInputWorker()
   let counters = Locked<[String: Int]>([:])
   func count(_ kind: String) { counters.withLock { $0[kind, default: 0] += 1 } }
@@ -1288,6 +1328,9 @@ final class MacOwnerInputWorker {
   /// is never offered while that or later input is still queued, nor while an
   /// agent mutation holds the app lane.
   func publishUnlessPending(_ lease: MacOwnerAttachment, idle: Bool = false) async {
+    if !idle {
+      lease.contextCadence.withLock { $0.inputEnded(now: ProcessInfo.processInfo.systemUptime) }
+    }
     guard lease.admission.pendingBatches == 0, keys.isEmpty, buttons.isEmpty,
       !idle || (!lease.burstActive.current && !lease.mutations.agentActive),
       let map = lease.producer.inputMap else { return }
@@ -1322,18 +1365,22 @@ final class MacOwnerInputWorker {
         }
       }
       try lease.check(map, secureMetadata: true)
-      contexts.markPublished()
-      lease.emit(.init(type: "display.editing", generation: map.generation,
-        context: .init(contextId: contextID,
-          field: ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(focused.role) || selection != nil
-            ? .init(kind: focused.role == "AXWebArea" ? "rich" : "text", multiline: focused.role == "AXTextArea", sensitive: focused.secure) : nil,
-          caret: caret)))
+      publish(.init(contextId: contextID,
+        field: ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(focused.role) || selection != nil
+          ? .init(kind: focused.role == "AXWebArea" ? "rich" : "text", multiline: focused.role == "AXTextArea", sensitive: focused.secure) : nil,
+        caret: caret), lease: lease, map: map)
     } catch {
       focusedField = nil; selection = nil; pendingTextMutation = false; contexts.observeState(field: nil, state: nil)
-      contexts.markPublished()
-      lease.emit(.init(type: "display.editing", generation: map.generation,
-        context: .init(contextId: contextID, field: nil, caret: nil)))
+      publish(.init(contextId: contextID, field: nil, caret: nil), lease: lease, map: map)
     }
+  }
+
+  private func publish(_ context: MacOwnerInput.Context, lease: MacOwnerAttachment, map: MacOwnerInputMap) {
+    contexts.markPublished()
+    guard lease.contextCadence.withLock({
+      $0.shouldSend(context, generation: map.generation, now: ProcessInfo.processInfo.systemUptime)
+    }) else { return }
+    lease.emit(.init(type: "display.editing", generation: map.generation, context: context))
   }
 
   private func verifyFocus(_ focused: Focused, lease: MacOwnerAttachment, map: MacOwnerInputMap) throws {

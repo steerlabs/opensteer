@@ -2228,6 +2228,10 @@ public final class HelperRuntime {
         releaseOwnerInput(lease, reason: release.reason, stopFocus: release.stopFocus)
       } else if lease.admission.pendingBatches == 0, !lease.burstActive.current,
         !lease.mutations.agentActive,
+        lease.contextCadence.withLock({
+          $0.shouldRead(
+            pictures: lease.producer.pictures, agentRevision: lease.mutations.agentRevision, now: now)
+        }),
         lease.contextPending.withLock({ value in
           if value { return false }
           value = true

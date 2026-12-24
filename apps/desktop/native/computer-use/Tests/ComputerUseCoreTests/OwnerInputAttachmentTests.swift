@@ -24,6 +24,66 @@ final class OwnerInputAttachmentTests: XCTestCase {
     XCTAssertEqual(checks.current, 0)
   }
 
+  private func cadencePasses(
+    seconds: Int, cadence: inout OwnerContextCadence, from start: TimeInterval,
+    pictures: (Int) -> UInt64, context: (Int) -> MacOwnerInput.Context
+  ) -> (reads: [Int], sends: [Int]) {
+    var reads: [Int] = []
+    var sends: [Int] = []
+    for tick in 0..<(seconds * 10) {
+      let now = start + Double(tick) / 10
+      guard cadence.shouldRead(pictures: pictures(tick), agentRevision: 0, now: now) else { continue }
+      reads.append(tick)
+      if cadence.shouldSend(context(tick), generation: 1, now: now) { sends.append(tick) }
+    }
+    return (reads, sends)
+  }
+
+  func testAnIdleOwnerViewReadsAndSendsItsContextTwiceASecond() {
+    let still = MacOwnerInput.Context(contextId: "a", field: nil, caret: nil)
+    var cadence = OwnerContextCadence()
+    let minute = cadencePasses(
+      seconds: 60, cadence: &cadence, from: 1000, pictures: { _ in 1 }, context: { _ in still })
+    XCTAssertLessThanOrEqual(minute.reads.count, 125, "Ten reads a second would be 600")
+    XCTAssertLessThanOrEqual(minute.sends.count, 120)
+    XCTAssertGreaterThanOrEqual(minute.sends.count, 100, "A viewer that joins again needs it soon")
+  }
+
+  func testABlinkingCaretSendsNoMoreThanAStillView() {
+    let still = MacOwnerInput.Context(contextId: "a", field: nil, caret: nil)
+    var cadence = OwnerContextCadence()
+    let minute = cadencePasses(
+      seconds: 60, cadence: &cadence, from: 1000, pictures: { UInt64($0 / 5) },
+      context: { _ in still })
+    XCTAssertLessThanOrEqual(minute.sends.count, 120)
+  }
+
+  func testAMovedCaretIsReadAndSentOnTheNextTickAndWhileTheAppCatchesUp() {
+    func caret(_ x: Double) -> MacOwnerInput.Context {
+      .init(contextId: "a", field: .init(kind: "text", multiline: false, sensitive: false),
+        caret: .init(x: x, y: 0, height: 0.1))
+    }
+    for lag in 0...2 {
+      var cadence = OwnerContextCadence()
+      let passes = cadencePasses(
+        seconds: 3, cadence: &cadence, from: 1000, pictures: { $0 >= 17 ? 2 : 1 },
+        context: { caret($0 >= 17 + lag ? 0.6 : 0.5) })
+      XCTAssertTrue(passes.reads.contains(17))
+      XCTAssertTrue(passes.sends.contains(17 + lag), "The new caret waited: \(passes.sends)")
+    }
+    // Input reaches the app before any picture shows it.
+    var cadence = OwnerContextCadence()
+    _ = cadence.shouldRead(pictures: 1, agentRevision: 0, now: 1000)
+    _ = cadence.shouldSend(caret(0.5), generation: 1, now: 1000)
+    XCTAssertFalse(cadence.shouldRead(pictures: 1, agentRevision: 0, now: 1000.35))
+    cadence.inputEnded(now: 1000.36)
+    XCTAssertTrue(cadence.shouldRead(pictures: 1, agentRevision: 0, now: 1000.4))
+    // So does an agent's action in the same app.
+    XCTAssertTrue(cadence.shouldRead(pictures: 1, agentRevision: 1, now: 1000.45))
+    XCTAssertFalse(cadence.shouldSend(caret(0.5), generation: 1, now: 1000.45))
+    XCTAssertTrue(cadence.shouldSend(caret(0.5), generation: 2, now: 1000.45))
+  }
+
   private func readResponse(_ descriptor: Int32) throws -> [String: Any] {
     var timeout = timeval(tv_sec: 1, tv_usec: 0)
     XCTAssertEqual(
@@ -716,6 +776,59 @@ final class OwnerInputAttachmentTests: XCTestCase {
         connection: connection, binding: binding, producer: producer, path: "/Fixture.app"))
     lease.mutations.setHeld(true, attachment: lease.id)
     try await test(runtime, connection, lease)
+  }
+
+  @MainActor func testIdleTicksSendTheOwnerContextOnceUntilItIsDueAgain() async throws {
+    try await withOwnerViewRuntime { runtime, _, app in
+      let person = try peer(1, input: 2)
+      defer {
+        person.0.close()
+        Darwin.close(person.1)
+      }
+      let producer = Locked<OwnerViewTestProducer?>(nil)
+      runtime.videoProducerFactory = { id, binding, _, _ in
+        let created = OwnerViewTestProducer(id: id, binding: binding)
+        producer.withLock { $0 = created }
+        return created
+      }
+      let stream = "dsp_\(UUID().uuidString)"
+      let view = try await openView(runtime, peer: person, app: app)
+      _ = try await startViewStream(runtime, peer: person, source: view, stream: stream)
+      let picture = try XCTUnwrap(producer.current)
+      let lease = try XCTUnwrap(
+        runtime.installOwnerAttachment(
+          streamID: stream,
+          source: MacVideoSource(
+            kind: "owner-view", sessionId: nil, appKey: nil, viewId: "view", generation: 1),
+          connection: person.0, binding: picture.binding, producer: picture,
+          path: "/Fixture.app"))
+      func pendingEvents() throws -> Int {
+        var next: UInt8 = 0
+        var events = 0
+        while recv(person.1, &next, 1, MSG_PEEK | MSG_DONTWAIT) > 0 {
+          let message = try readResponse(person.1)
+          let params = message["params"] as? [String: Any]
+          if message["event"] as? String == "display.owner-input",
+            (params?["message"] as? [String: Any])?["type"] as? String == "display.editing"
+          {
+            events += 1
+          }
+        }
+        return events
+      }
+      @MainActor func tick() async throws {
+        runtime.tickOwnerInput(trusted: true, unlocked: true)
+        while lease.contextPending.current { try await Task.sleep(for: .milliseconds(1)) }
+      }
+      _ = try pendingEvents()
+      for _ in 0..<3 { try await tick() }
+      let first = try pendingEvents()
+      try await Task.sleep(for: .seconds(OwnerContextCadence.interval))
+      try await tick()
+      let again = try pendingEvents()
+      XCTAssertEqual(first, 1)
+      XCTAssertEqual(again, 1)
+    }
   }
 
   @MainActor func testExpiredReleaseBatchClearsHeldInputBeforeRefusing() async throws {
