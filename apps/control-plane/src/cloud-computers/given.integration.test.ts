@@ -111,6 +111,41 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     expect(await cloud.operatorList()).toHaveLength(2);
   });
 
+  it("can be ready before its person has ever signed in, for the address named twice", async () => {
+    const email = `ada-${randomUUID()}@example.test`;
+    await expect(operator("give", email)).rejects.toMatchObject({ code: "not_found" });
+    // A slip in either would give it to a stranger.
+    await expect(operator("give", email, email.replace("ada", "adda"))).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    const people = () =>
+      database.selectFrom("users").select(["id", "displayName"]).where("email", "=", email);
+    await expect(people().execute()).resolves.toEqual([]);
+
+    const { id } = await operator("give", ` ${email.toUpperCase()}`, email);
+    const [person] = await people().execute();
+    expect(person!.displayName).toMatch(/^Ada/u);
+    expect(await cloud.listForAccount(person!.id)).toMatchObject([
+      { id, given: true, status: "preparing" },
+    ]);
+    // The same word again, or by the id, finds the same person.
+    for (const words of [[email, email], [email], [person!.id]])
+      await expect(operator("give", ...words)).rejects.toMatchObject({
+        message: "This person already has a Cloud Computer",
+      });
+    await expect(people().execute()).resolves.toHaveLength(1);
+  });
+
+  it("makes nobody an Account while there is no room for their computer", async () => {
+    await operator("give", (await f.createAccount()).id);
+    await operator("give", (await f.createAccount()).id);
+    const email = `late-${randomUUID()}@example.test`;
+    await expect(operator("give", email, email)).rejects.toMatchObject({ code: "unavailable" });
+    await expect(
+      database.selectFrom("users").select("id").where("email", "=", email).execute(),
+    ).resolves.toEqual([]);
+  });
+
   it("ends by the operator's word, waits 30 days, comes back when given again, or is deleted", async () => {
     const person = await f.createAccount();
     const { id } = await operator("give", person.id);

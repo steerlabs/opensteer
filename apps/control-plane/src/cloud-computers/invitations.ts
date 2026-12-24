@@ -2,8 +2,10 @@ import {
   ControlPlaneAccountIdSchema,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
+import { normalizeIdentityEmail, personNameFromSignIn } from "@opensteer/core";
 import { sql, type ColumnType, type Kysely } from "kysely";
 import type { Migration } from "kysely/migration";
+import { randomUUID } from "node:crypto";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
 
@@ -79,10 +81,37 @@ export class CloudComputerInvitations {
       .execute();
   }
 
+  /**
+   * The Account of somebody who has not signed in yet, so that what is given to them is ready when
+   * they do. Nothing opens it but a sign-in that proves the address (`validateUserInfo` in
+   * `auth.ts`), and until then nothing outside shows that it exists. The operator names the address
+   * twice: a slip would give the computer to a stranger.
+   */
+  async accountAhead(db: Database, address: string, again: string): Promise<ControlPlaneAccountId> {
+    const email = normalizeIdentityEmail(address);
+    if (normalizeIdentityEmail(again) !== email)
+      throw new ControlPlaneError("bad_request", "The two email addresses differ");
+    const now = new Date();
+    await db
+      .insertInto("users")
+      .values({
+        id: ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`),
+        displayName: personNameFromSignIn(null, email),
+        email,
+        emailVerified: true,
+        image: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflict((conflict) => conflict.column("email").doNothing())
+      .execute();
+    return this.account(email, db);
+  }
+
   /** By account id, or by the address its owner proved is theirs. */
-  async account(person: string): Promise<ControlPlaneAccountId> {
+  async account(person: string, db: Database = this.#db): Promise<ControlPlaneAccountId> {
     const id = ControlPlaneAccountIdSchema.safeParse(person).data;
-    const found = await this.#db
+    const found = await db
       .selectFrom("users")
       .select("id")
       .$if(id !== undefined, (query) => query.where("id", "=", id!))
