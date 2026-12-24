@@ -128,6 +128,7 @@ case "${1:-}" in
     refresh_units || echo "This Home's units could not be refreshed; the next start tries again." >&2
     ;;
   maintain)
+    began=$(date +%s.%N)
     lock_release
     if [[ -f "$home_dir/superseded" ]]; then
       if [[ -n $(pod_snapshot 2>/dev/null) ]]; then compose down; fi
@@ -142,11 +143,13 @@ case "${1:-}" in
       echo 'This Home moved to another computer; stopping it.'
       exit 0
     fi
-    if ! { [[ -n $pid && -f "$home_dir/host.pid" && $pid == "$(cat "$home_dir/host.pid")" ]] &&
-      { check_firewall "$pid" || { apply_firewall "$pid" && check_firewall "$pid"; }; } &&
-      pod_healthy "$snapshot"; }; then
-      compose down
-      start_pod
+    host_well=false
+    if [[ -n $pid && -f "$home_dir/host.pid" && $pid == "$(cat "$home_dir/host.pid")" ]] &&
+      { check_firewall "$pid" || { apply_firewall "$pid" && check_firewall "$pid"; }; }; then
+      host_well=true
+    fi
+    if ! { $host_well && pod_healthy "$snapshot"; }; then
+      mend_pod "$snapshot" "$host_well"
       snapshot=$(pod_snapshot) || snapshot=''
       if host_is_superseded; then
         durable_marker "$home_dir/superseded"
@@ -156,6 +159,16 @@ case "${1:-}" in
       fi
     fi
     publish_machine_status "$snapshot"
+    # A pass by the timer (systemd names its run) rests 15 s here, or until a container of this Home
+    # dies: the timer then starts the next pass at once. Without an answer from Docker it only rests.
+    if [[ -n ${INVOCATION_ID:-} ]]; then
+      flock -u 9
+      exec {deaths}< <(exec docker events --since "$began" --filter type=container --filter event=die \
+        --filter "label=com.docker.compose.project=$(pod_project)" --format '{{.ID}}' 9>&-)
+      listener=$!
+      read -r -t 15 -u "$deaths" _ || (($? > 128)) || sleep 15
+      kill "$listener" 2>/dev/null || :
+    fi
     ;;
   stop)
     lock_release

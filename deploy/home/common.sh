@@ -826,6 +826,26 @@ start_pod() {
   return 1
 }
 
+# mend_pod SNAPSHOT HOST_WELL: starts again what died and what stands on it, and leaves the rest running.
+# PostgreSQL outlives its Host. What stopped is started again, not made anew, so its log stays. The
+# services that join the Host's network namespace go with a Host that stopped (its namespace is
+# gone) and are made anew after it. When the mending fails, the whole Home starts from nothing.
+mend_pod() {
+  local service state health database=true host=$2 wanted broken=()
+  wanted=" $(running_services | tr '\n' ' ')"
+  while read -r service state health _; do
+    [[ $state != running || $health != healthy || "$wanted postgres " != *" $service "* ]] || continue
+    case $service in postgres) database=false ;; host) host=false ;; ?*) broken+=("$service") ;; esac
+  done <<< "$1"
+  $database || host=false
+  if ! $host; then mapfile -t broken < <(running_services | grep -vx host); fi
+  if ! { { ((${#broken[@]} == 0)) || compose rm --stop --force "${broken[@]}"; } &&
+    { $host || compose stop host; } && { $database || compose stop postgres; }; }; then
+    compose down
+  fi
+  start_pod
+}
+
 local_discovery() {
   compose exec -T host node -e '
     const {createHash,createPublicKey}=require("node:crypto");
