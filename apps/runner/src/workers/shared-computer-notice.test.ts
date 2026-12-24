@@ -2,8 +2,18 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HarnessIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import { sharedComputerNotice } from "./shared-computer-notice.js";
+import { sharedComputerEnvironment, sharedComputerNotice } from "./shared-computer-notice.js";
+
+describe("sharedComputerEnvironment", () => {
+  it("lets a workflow of Claude Code use its maker's maximum on a small computer", () => {
+    expect(sharedComputerEnvironment(HarnessIdSchema.parse("claude"))).toEqual({
+      CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS: "16",
+    });
+    expect(sharedComputerEnvironment(HarnessIdSchema.parse("codex"))).toEqual({});
+  });
+});
 
 describe("sharedComputerNotice", () => {
   it("says how a heavy command waits its turn, and names a worker only where one can be had", () => {

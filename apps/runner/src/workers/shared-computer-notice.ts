@@ -1,3 +1,5 @@
+import type { HarnessId } from "@opensteer/core";
+
 /**
  * What a Run on a cloud computer cannot see for itself: that other tasks share it, how a heavy
  * command waits for theirs, what outlives the Run, and that nobody sits in front of the computer. A test suite starts one process per processor, so a few at once miss
@@ -16,4 +18,13 @@ export function sharedComputerNotice(workers: boolean): string {
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/**
+ * What an engine is told of a cloud computer in its environment. Claude Code runs as many helpers
+ * of one workflow at once as the computer has processors, less two, and at most 16. Helpers mostly
+ * wait for the model, so on four processors two of thirty would work and nobody would hear why.
+ */
+export function sharedComputerEnvironment(engine: HarnessId): Readonly<Record<string, string>> {
+  return engine === "claude" ? { CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS: "16" } : {};
 }

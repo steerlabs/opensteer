@@ -43,7 +43,10 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
-import { sharedComputerNotice } from "../workers/shared-computer-notice.js";
+import {
+  sharedComputerEnvironment,
+  sharedComputerNotice,
+} from "../workers/shared-computer-notice.js";
 import {
   WorkerPlacement,
   pccPrivateRoot,
@@ -6944,7 +6947,10 @@ export class RunnerRuntime {
       ...(catalogEntry?.userEnvironmentVariables ?? []),
       ...(catalogEntry?.secretEnvironmentVariables ?? []),
     ]);
-    return harnessProcessEnvironment(process.env, engineVariables, process.platform);
+    return {
+      ...(this.#workers ? sharedComputerEnvironment(driverKind) : {}),
+      ...harnessProcessEnvironment(process.env, engineVariables, process.platform),
+    };
   }
 }
 
