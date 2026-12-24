@@ -1179,6 +1179,12 @@ export class RunnerRuntime {
     );
   }
 
+  /** How long no Run has been here. */
+  runsQuietMs(): number {
+    if (this.#runs.size > 0) return 0;
+    return this.#lastRunAt === undefined ? Infinity : performance.now() - this.#lastRunAt;
+  }
+
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
   parkedEngineScopes(): readonly string[] {
     return [...new Set([...this.#warm.idleScopes(), ...this.#sharedEngineScopes])];
