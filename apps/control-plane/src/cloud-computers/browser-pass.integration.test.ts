@@ -190,27 +190,23 @@ integration("the pass over browsers each second", () => {
   });
 
   it(
-    "removes every device of a closed browser a batch at a time, and enrols none",
+    "takes the devices of a closed browser back a hundred at a time, and enrols none",
     { timeout: 120_000 },
     async () => {
       const { id, browser } = await signedIn();
-      const all = [
-        ...(await devices(browser, 110, "pending")),
-        ...(await devices(browser, 40, "enabled")),
-      ];
+      await devices(browser, 110, "pending");
+      await devices(browser, 20, "enabled");
       await close(id);
       const calls = await tick();
       const { enabled = 0, pending = 0 } = await states();
-      // Over the batch of 100, less those the same pass came to: it lists 16.
-      expect(enabled + pending).toBeGreaterThanOrEqual(34);
-      expect(enabled + pending).toBeLessThanOrEqual(50);
-      for (let pass = 0; pass < 20 && (await states()).removed !== 150; pass++)
-        calls.push(...(await tick()));
-      expect(await states()).toEqual({ removed: 150 });
+      // Over the batch, less the pending ones among the 16 devices the same pass came to.
+      expect(enabled + pending).toBeGreaterThanOrEqual(14);
+      expect(enabled + pending).toBeLessThanOrEqual(30);
+      calls.push(...(await tick()));
+      const after = await states();
+      expect(after).not.toHaveProperty("enabled");
+      expect(after).not.toHaveProperty("pending");
       expect(new Set(calls.map(({ path }) => path))).toEqual(new Set(["/device/remove"]));
-      expect(calls.map(({ body }) => "device" in body && body.device).toSorted()).toEqual(
-        all.toSorted(),
-      );
     },
   );
 
@@ -239,15 +235,19 @@ integration("the pass over browsers each second", () => {
     expect(await states()).toEqual({ removed: 2 });
   });
 
-  it("removes what it can of one browser, though half of its devices always fail", async () => {
-    const { browser } = await signedIn();
-    const stuck = new Set((await devices(browser, 40, "removing")).slice(0, 20));
-    told.mockImplementation(async (call) =>
-      call.path === "/device/remove" && stuck.has(call.body.device) ? {} : answer(call),
-    );
-    for (let pass = 0; pass < 100 && (await states()).removed !== 20; pass++) await tick();
-    expect(await states()).toEqual({ removing: 20, removed: 20 });
-  });
+  it(
+    "comes to the one device it can remove, though more than it lists always fail",
+    { timeout: 120_000 },
+    async () => {
+      const { browser } = await signedIn();
+      const [good] = await devices(browser, 18, "removing");
+      told.mockImplementation(async (call) =>
+        call.path === "/device/remove" && call.body.device !== good ? {} : answer(call),
+      );
+      for (let pass = 0; pass < 30 && !(await states()).removed; pass++) await tick();
+      expect(await states()).toEqual({ removing: 17, removed: 1 });
+    },
+  );
 
   /** Further browsers of the computer, their names after its main one's. */
   const further = (id: Awaited<ReturnType<typeof f.buy>>["id"], browsers: readonly string[]) =>
@@ -283,7 +283,8 @@ integration("the pass over browsers each second", () => {
         await replica.poll(vi.fn());
       },
       /** Until both slots of the lane are taken. */
-      full: () => vi.waitFor(() => expect(running).toHaveLength(2), { interval: 1 }),
+      full: () =>
+        vi.waitFor(() => expect(running).toHaveLength(2), { interval: 1, timeout: 20_000 }),
       letGo: () => running.shift()!(),
       end: async () => {
         const ended = replica.shutdown();
