@@ -696,8 +696,8 @@ class Mutation {
         .execute();
       count += inserted.length;
       for (const { byteCount } of inserted) bytes += byteCount;
-      // Large inline messages fill the feed by size long before they fill it by rows. The running
-      // sum stops at the last row to delete, so the cost is what is freed, not what is kept.
+      // Large inline messages fill the feed by size long before they fill it by rows. Only then is
+      // it read, for the oldest commits that hold what must go.
       if (bytes > retainedBytes)
         await prune(
           tx
