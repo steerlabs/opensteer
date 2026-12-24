@@ -292,6 +292,16 @@ function world() {
     }
     await move.nudge();
   };
+  /** Only time passes: nobody asks this Mac to look, so what goes on goes on by itself. */
+  const elapse = async (rounds: number) => {
+    for (let round = 0; round < rounds; round += 1) {
+      const due = timers;
+      timers = [];
+      for (const run of due) run();
+      // Everything here is in memory: the next turn of the event loop finds all of it done.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
   /** The app quits now and starts again with what is on disk. */
   const relaunch = () => {
     move.dispose();
@@ -308,7 +318,7 @@ function world() {
     };
   };
   const scheduled = () => timers.length;
-  return { move, state, settle, relaunch, changeHere, listed, scheduled };
+  return { move, state, settle, elapse, relaunch, changeHere, listed, scheduled };
 }
 
 /** A gate: the call it holds waits until `open`. */
@@ -367,61 +377,61 @@ describe("a Change aimed at this Mac", () => {
   });
 
   it("notices by itself a Change asked for at this Mac, while the other computer still packs", async () => {
-    const { move, state, settle, changeHere } = world();
+    const { move, state, elapse, changeHere } = world();
     // The person presses Move here and stays at the window: nobody else reads the list.
     move.expectChange();
-    await settle(2);
+    await elapse(2);
     expect(state.steps).toEqual([]);
     changeHere();
     state.transfer!.state = "preparing";
-    await settle(3);
+    await elapse(3);
     expect(state.steps).toEqual([]);
     state.transfer!.state = "ready";
-    await settle();
+    await elapse(12);
     expect(state.steps).toContain("claim");
     expect(state.opened).toEqual([deploymentId]);
   });
 
   it("ends its looking when a Change never comes, is cancelled, or the Account stays away", async () => {
-    const { move, state, settle, changeHere, scheduled } = world();
+    const { move, state, elapse, changeHere, scheduled } = world();
     move.expectChange();
-    await settle(40);
+    await elapse(40);
     expect(scheduled()).toBe(0);
     changeHere();
-    await settle();
+    await elapse(12);
     expect(state.steps).toEqual([]);
 
     state.transfer!.state = "preparing";
     move.expectChange();
-    await settle(3);
+    await elapse(3);
     expect(scheduled()).toBe(1);
     state.transfer!.state = "cancelled";
-    await settle(1);
+    await elapse(1);
     expect(scheduled()).toBe(0);
 
     state.unreachable = true;
     move.expectChange();
-    await settle(5);
+    await elapse(5);
     expect(scheduled()).toBe(1);
-    await settle(40);
+    await elapse(40);
     expect(scheduled()).toBe(0);
   });
 
   it("never goes on looking for another account", async () => {
-    const { move, state, settle, changeHere, scheduled } = world();
+    const { move, state, elapse, changeHere, scheduled } = world();
     move.expectChange();
     const release = await move.suspend();
     expect(scheduled()).toBe(0);
     state.account = { issuer: "https://account.example", subject: "acct_other" };
     release();
-    await settle();
+    await elapse(12);
     expect(scheduled()).toBe(0);
     // Signed in as somebody else without a sign-out seen here: the armed look ends by itself.
     state.account = { issuer: "https://account.example", subject: "acct_tim" };
     move.expectChange();
     state.account = { issuer: "https://account.example", subject: "acct_other" };
     changeHere();
-    await settle();
+    await elapse(12);
     expect(scheduled()).toBe(0);
     expect(state.steps).toEqual([]);
   });
