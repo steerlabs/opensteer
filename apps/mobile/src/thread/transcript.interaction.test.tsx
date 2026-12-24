@@ -61,9 +61,19 @@ const appWebView = vi.hoisted(() => ({
   injectJavaScript: vi.fn<(script: string) => void>(),
 }));
 const copied = vi.hoisted(() => vi.fn(async (_text: string) => true));
+const stack = vi.hoisted(() => ({ sheet: false }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: copied }));
 vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => !stack.sheet,
+  useRoute: () => ({ key: "thread" }),
+  useNavigationState: (select: (state: object) => unknown) =>
+    select({
+      index: stack.sheet ? 1 : 0,
+      routes: [
+        { key: "thread", name: "Thread" },
+        { key: "sheet", name: "RunningNow" },
+      ],
+    }),
   useNavigation: () => ({ navigate: vi.fn() }),
 }));
 vi.mock("react-native-webview", () => ({
@@ -2197,9 +2207,10 @@ describe("a turn's trace", () => {
   });
 
   // Rule 5: plainly working, the status line says for how long, and ticks.
-  it("says how long it has been working, ticking each second", () => {
+  it("keeps ticking while the conversation is visible under Running now", () => {
     vi.useFakeTimers({ now: Date.parse(run.createdAt) + 12_000, toFake: ["Date", "setInterval"] });
     try {
+      stack.sheet = true;
       const { container, render } = setup();
       render([run, read]);
       expect(statusLine(container).textContent).toBe("Working · 12s");
@@ -2212,6 +2223,7 @@ describe("a turn's trace", () => {
       expect(statusLine(container).textContent).toMatch(/^Worked/u);
       expect(shimmering(container)).toEqual([]);
     } finally {
+      stack.sheet = false;
       vi.useRealTimers();
     }
   });

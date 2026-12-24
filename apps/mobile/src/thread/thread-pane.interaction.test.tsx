@@ -180,6 +180,7 @@ const harness = vi.hoisted(() => ({
 const selectionCalls = composerEditorFake.calls;
 composerEditorFake.blur = () => harness.blur();
 let dictation = new DictationController({ port: null, createId: () => crypto.randomUUID() });
+vi.mock("../ui/page-presence.js", () => ({ useScreenPresence: () => ({ shown: harness.focused }) }));
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));

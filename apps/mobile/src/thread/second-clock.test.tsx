@@ -4,9 +4,23 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { useSecondClock } from "./second-clock.js";
 
-const screen = vi.hoisted(() => ({ focused: true, foreground: true }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => screen.focused }));
-vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => screen.foreground }));
+const screen = vi.hoisted(() => ({ above: "", foreground: true }));
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => !screen.above,
+  useRoute: () => ({ key: "conversation" }),
+  useNavigationState: (select: (state: object) => unknown) =>
+    select({
+      index: screen.above ? 1 : 0,
+      routes: [
+        { key: "conversation", name: "Thread" },
+        { key: "cover", name: screen.above },
+      ],
+    }),
+}));
+vi.mock("../ui/foreground.js", () => ({
+  useAppLifecyclePhase: () => (screen.foreground ? "active" : "background"),
+}));
 
 function Labels() {
   return (
@@ -28,11 +42,18 @@ it("shares one tick, sleeps off screen and catches up before the next tick", () 
       vi.advanceTimersByTime(1000);
     });
     expect(container.textContent).toBe(`${Date.now()} / ${Date.now()}`);
-    screen.focused = false;
+    screen.above = "RunningNow";
+    render();
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(container.textContent).toBe(`${Date.now()} / ${Date.now()}`);
+    screen.above = "Browser";
     render();
     expect(vi.getTimerCount()).toBe(0);
     screen.foreground = false;
-    screen.focused = true;
+    screen.above = "";
     render();
     expect(vi.getTimerCount()).toBe(0);
     vi.advanceTimersByTime(63_251);
