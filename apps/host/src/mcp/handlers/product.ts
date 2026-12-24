@@ -56,10 +56,18 @@ import { productToolOutput } from "../tool-output.js";
 import { stripRefs } from "@opensteer/shared/stripRefs";
 import { isDeepStrictEqual } from "node:util";
 import { assertTaskFolderAccess, ThreadService } from "../../threads/thread-service.js";
-import { ThreadWaitService } from "../../threads/thread-wait.js";
+import {
+  threadWaitEnding,
+  ThreadWaitService,
+  type ThreadWaitSnapshot,
+} from "../../threads/thread-wait.js";
 import { questionFields } from "./agent-person.js";
 import type { TaskQuestionNotices } from "../../threads/task-question-notices.js";
-import { lastPersonMessageInRun, readThreadWaitSnapshot } from "@opensteer/database";
+import {
+  lastPersonMessageInRun,
+  readThreadWaitSnapshot,
+  threadWaitStillQuiet,
+} from "@opensteer/database";
 import {
   admitExecution,
   admitExecutionComputer,
@@ -2440,15 +2448,26 @@ export class ProductToolHandlers {
     try {
       let runId: import("@opensteer/core").RunId | undefined;
       let afterSequence: import("@opensteer/core").Sequence | undefined;
+      const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
+      // What was read last, if it told nothing; and whether anything but the watched task has
+      // changed since: the caller's own task (its Run's end, the person's word), its access.
+      let quiet:
+        { readonly environmentId: EnvironmentId; readonly read: ThreadWaitSnapshot } | undefined;
+      let more = true;
       const wait = new ThreadWaitService({
         subscribe: (wake) => {
-          const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
           const unobserve = this.#realtime.observeScopes(
             [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : [])],
-            wake,
+            (scopes) => {
+              if (scopes.has("deployment") || !anchorId || scopes.has(`thread:${anchorId}`))
+                more = true;
+              wake();
+            },
           );
           const unobserveNotices = this.#realtime.observe((change) => {
-            if (caller.kind === "program" && change.type === "host.triggers-changed") wake();
+            if (caller.kind !== "program" || change.type !== "host.triggers-changed") return;
+            more = true;
+            wake();
           });
           return () => {
             unobserve();
@@ -2457,6 +2476,23 @@ export class ProductToolHandlers {
         },
         read: ({ signal, expiresAt }) =>
           withDatabaseOperationSignal(signal, expiresAt, async () => {
+            if (
+              quiet?.read.run &&
+              !more &&
+              (await threadWaitStillQuiet(this.#store.database, {
+                threadId,
+                run: quiet.read.run,
+                until: assignment
+                  ? { assignmentId: assignment.id }
+                  : input.afterMessageId
+                    ? { afterMessageId: input.afterMessageId }
+                    : { afterSequence: afterSequence ?? zeroSequence },
+              }))
+            )
+              return { ...quiet.read, connected: this.#takesWork(quiet.environmentId) };
+            // Before the reads: what changes during them is read again.
+            more = false;
+            quiet = undefined;
             await call.checkLive?.();
             const thread = await this.#store.readTask(
               callerReader(caller),
@@ -2500,7 +2536,7 @@ export class ProductToolHandlers {
                 : undefined;
             const said = await lastSaid?.();
             await call.checkLive?.();
-            return {
+            const read = {
               ...snapshot,
               personSpoke: said !== heard,
               ...(task ? { settled: task.status !== "open", messages: [] } : {}),
@@ -2508,6 +2544,16 @@ export class ProductToolHandlers {
               connected: this.#takesWork(thread.environmentId),
               messages: assignment ? [] : await this.#readableMessages(caller, snapshot.messages),
             };
+            // Work for a connected agent is read in full, so that a narrowed grant ends its wait at
+            // once; so is a delegation between two Runs, which the next one is to be read for.
+            if (
+              anchorId &&
+              !connectionAuthority &&
+              snapshot.runHoldsCompletion &&
+              threadWaitEnding(read) === null
+            )
+              quiet = { environmentId: thread.environmentId, read };
+            return read;
           }),
       });
       const finishWait =

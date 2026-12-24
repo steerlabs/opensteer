@@ -83,7 +83,11 @@ export * from "./agent-work-store.js";
 export * from "./thread-caller.js";
 
 export { readTaskWork, readAgentTaskWork } from "./task-work.js";
-export { lastPersonMessageInRun, readThreadWaitSnapshot } from "./thread-wait.js";
+export {
+  lastPersonMessageInRun,
+  readThreadWaitSnapshot,
+  threadWaitStillQuiet,
+} from "./thread-wait.js";
 export { runLiveAssignment } from "./work-predicates.js";
 export {
   readAssignmentResult,
