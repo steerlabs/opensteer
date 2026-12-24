@@ -328,7 +328,7 @@ export class HostedHome {
   #listening = false;
   #moreQueued = false;
   readonly #sending = new Map<AuthSessionId | "agent", Promise<void>>();
-  readonly #retries = new Map<AuthSessionId | "agent", { failures: number; at: number }>();
+  #lastDeliveries: readonly Promise<void>[] = [];
   readonly #ending = new AbortController();
   constructor(
     main: HostedCatalog,
@@ -343,7 +343,8 @@ export class HostedHome {
     this.#clock = options?.clock ?? { ...systemClock, now: Date.now };
     this.#drain = new DeadlineDrain({
       clock: this.#clock,
-      drain: () => this.#drainPass(),
+      // A failed read cannot show that nothing waits; retry within one second.
+      drain: () => this.#drainPass().catch(() => new Date(this.#clock.now() + 1_000)),
     });
     const listen = options?.listen ?? subscribeDatabaseChannel;
     this.#channel = listen(main.store.database, hostedBrowserLogoutChannel, {
@@ -493,6 +494,7 @@ export class HostedHome {
         throw error;
       });
     if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.(person);
+    if (browser === this.#main) this.exits?.noteMainBrowserOpened();
     return answer;
   }
   // Wakes on sign-out, open, LISTEN notifications and reconnects, and arms
@@ -507,6 +509,7 @@ export class HostedHome {
   close() {
     this.exits?.close();
     this.#ending.abort();
+    this.#lastDeliveries = [];
     this.#channel.close();
     void this.#drain.close();
     for (const browser of this.#browsers.values()) browser.close();
@@ -592,7 +595,6 @@ export class HostedHome {
         reason: "incompatible-browser-reply",
         message: "Account sent an incompatible browser reply. Check for updates and try again.",
       });
-    if (browser === this.#main) this.exits?.noteMainBrowserOpened();
     return result.data;
   }
   async endAgents() {
@@ -608,10 +610,9 @@ export class HostedHome {
         }),
       )
       .execute();
-    this.#retries.delete("agent");
     this.wake();
     await this.#drain.settled();
-    await Promise.all(this.#sending.values());
+    await Promise.all(this.#lastDeliveries);
   }
   async #expire(sessionId: AuthSessionId, expiresAt: Date) {
     // An ordinary Home request can extend the sign-in without opening
@@ -650,73 +651,57 @@ export class HostedHome {
       .limit(32)
       .execute();
     this.#moreQueued = rows.length === 32;
-    if (!this.#moreQueued && this.#retries.size) {
-      const live = new Set(rows.map((row) => row.sessionId));
-      for (const id of this.#retries.keys()) if (!live.has(id)) this.#retries.delete(id);
-    }
     let nextWake = Infinity;
+    const deliveries: Promise<void>[] = [];
     for (const { sessionId, expiresAt, ended } of rows) {
       if (!ended && +expiresAt > now) {
         nextWake = Math.min(nextWake, +expiresAt);
         continue;
       }
-      if (this.#sending.has(sessionId)) continue;
-      const retry = this.#retries.get(sessionId);
-      if (retry && retry.at > now) {
-        nextWake = Math.min(nextWake, retry.at);
+      // An undelivered sign-out is tried again every second.
+      nextWake = Math.min(nextWake, now + 1_000);
+      const existing = this.#sending.get(sessionId);
+      if (existing) {
+        deliveries.push(existing);
         continue;
       }
       // Deliver asynchronously so a slow Account reply cannot delay another sign-out.
-      const delivery = this.#deliver(sessionId, expiresAt, ended).finally(() => {
-        this.#sending.delete(sessionId);
+      const tracked = this.#deliver(sessionId, expiresAt, ended).finally(() => {
+        if (this.#sending.get(sessionId) === tracked) this.#sending.delete(sessionId);
       });
-      this.#sending.set(sessionId, delivery);
+      void tracked.catch(() => undefined);
+      this.#sending.set(sessionId, tracked);
+      deliveries.push(tracked);
     }
-    // While LISTEN is not up, keep the one-second sign-out bound whenever a session exists.
-    if (!this.#listening && rows.length > 0) nextWake = Math.min(nextWake, now + 1_000);
+    this.#lastDeliveries = deliveries;
+    // While LISTEN is down, keep the 1 s sign-out bound whenever a session exists.
+    // While LISTEN is up and any row exists, run a 30 s safety pass for silently dead sockets.
+    if (rows.length > 0) nextWake = Math.min(nextWake, now + (this.#listening ? 30_000 : 1_000));
     return nextWake === Infinity ? null : new Date(nextWake);
   }
   async #deliver(sessionId: AuthSessionId | "agent", expiresAt: Date, ended: boolean) {
     if (this.#ending.signal.aborted) return;
     const db = this.#main.catalog.store.database;
-    try {
-      if (!ended) {
-        if (sessionId === "agent" || !(await this.#expire(sessionId, expiresAt))) {
-          this.#retries.delete(sessionId);
-          this.wake();
-          return;
-        }
-      }
-      const answer = await this.#account.call(
-        "end",
-        { deviceSessionId: sessionId === "agent" ? null : sessionId },
-        this.#ending.signal,
-      );
-      if (z.object({ queued: z.literal(true) }).safeParse(answer).success) {
-        const deleted = await db
-          .deleteFrom("hostedBrowserSessions")
-          .where("sessionId", "=", sessionId)
-          .where("ended", "=", true)
-          .where("expiresAt", "=", expiresAt)
-          .returning("sessionId")
-          .executeTakeFirst();
-        if (deleted) {
-          this.#retries.delete(sessionId);
-          if (this.#moreQueued) this.wake();
-        } else {
-          // A newer write updated this row while our delivery was in flight.
-          this.#retries.set(sessionId, { failures: 0, at: this.#clock.now() + 1_000 });
-          this.wake();
-        }
+    if (!ended) {
+      if (sessionId === "agent" || !(await this.#expire(sessionId, expiresAt))) {
+        this.wake();
         return;
       }
-    } catch {
-      if (this.#ending.signal.aborted) return;
     }
-    if (this.#ending.signal.aborted) return;
-    const failures = (this.#retries.get(sessionId)?.failures ?? 0) + 1;
-    const backoff = Math.min(60_000, 1_000 * 2 ** Math.min(failures - 1, 6));
-    this.#retries.set(sessionId, { failures, at: this.#clock.now() + backoff });
-    this.wake();
+    const answer = await this.#account.call(
+      "end",
+      { deviceSessionId: sessionId === "agent" ? null : sessionId },
+      this.#ending.signal,
+    );
+    if (z.object({ queued: z.literal(true) }).safeParse(answer).success) {
+      const deleted = await db
+        .deleteFrom("hostedBrowserSessions")
+        .where("sessionId", "=", sessionId)
+        .where("ended", "=", true)
+        .where("expiresAt", "=", expiresAt)
+        .returning("sessionId")
+        .executeTakeFirst();
+      if (deleted && this.#moreQueued) this.wake();
+    }
   }
 }

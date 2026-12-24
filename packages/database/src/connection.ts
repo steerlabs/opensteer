@@ -156,6 +156,8 @@ export function createDatabase<Schema = DatabaseSchema>(
     new Pool({
       application_name: options.applicationName ?? "opensteer-host",
       connectionString: options.connectionString,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
       max: options.maxConnections ?? 10,
       connectionTimeoutMillis: options.connectionTimeoutMs ?? 15_000,
       ...(options.minConnections === undefined ? {} : { min: options.minConnections }),
