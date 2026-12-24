@@ -2600,7 +2600,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#assertOpening();
     }
     server.claim(reference, this);
-    await assertOpensteerMcpServers(
+    await assertOpensteerMcpServersConnected(
       client,
       reference,
       this.#context,
@@ -7008,29 +7008,24 @@ function codexMcpTools(tools: readonly string[]): ReadonlyMap<string, readonly s
   ]);
 }
 
-/** How many pages of MCP server statuses are read looking for Opensteer's own. */
-const mcpStatusPageLimit = 64;
-
 /**
- * Opensteer's servers are connected with exactly the tools this Run has. The
- * person's own servers are theirs and listed only to page past them.
+ * Codex refuses by itself to open a conversation while a server marked `required` is down. One that
+ * an administrator's policy does not allow it leaves out without a word, and the agent would work
+ * without Opensteer's tools. Asking by name reads the connection the conversation already has, so
+ * the person's own servers are neither waited for nor started a second time.
  */
-async function assertOpensteerMcpServers(
+async function assertOpensteerMcpServersConnected(
   client: CodexStdioClient,
   threadId: string,
   context: HarnessSessionContext,
   timeoutMs: number,
 ): Promise<void> {
-  const expected = new Map(
-    [...codexMcpTools(context.agentTools.tools)].map(([name, tools]) => [name, new Set(tools)]),
-  );
-  const connected = new Set<string>();
-  let cursor: string | undefined;
-  for (let page = 0; page < mcpStatusPageLimit; page += 1) {
+  const missing = new Set(codexMcpTools(context.agentTools.tools).keys());
+  for (const serverName of missing) {
     const response = requireObject(
       await client.request(
         "mcpServerStatus/list",
-        { detail: "full", threadId, ...(cursor === undefined ? {} : { cursor }) },
+        { detail: "toolsAndAuthOnly", serverName, threadId },
         timeoutMs,
       ),
       "mcpServerStatus/list result",
@@ -7038,39 +7033,19 @@ async function assertOpensteerMcpServers(
     if (!Array.isArray(response.data)) {
       throw protocolError("Codex returned an invalid MCP server inventory");
     }
-    response.data.forEach((value, index) => {
-      const status = requireObject(value, `MCP server status ${index}`);
-      const name = requireString(status.name, `MCP server ${index}.name`);
-      const expectedTools = expected.get(name);
-      if (!expectedTools) return;
-      const tools = requireObject(status.tools, `MCP server ${name}.tools`);
-      if (!Array.isArray(status.resources) || !Array.isArray(status.resourceTemplates)) {
-        throw protocolError(`MCP server ${name} returned an invalid capability inventory`);
+    // A Codex from before `serverName` answers for every server at once, so one answer can do.
+    for (const status of response.data) {
+      if (isRecord(status) && typeof status.name === "string" && status.serverInfo) {
+        missing.delete(status.name);
       }
-      if (status.serverInfo === null) {
-        throw protocolError(`Required Opensteer MCP server ${name} is not connected`);
-      }
-      if (status.resources.length > 0 || status.resourceTemplates.length > 0) {
-        throw protocolError(`Opensteer MCP server ${name} exposed unsupported resources`);
-      }
-      const actualTools = Object.keys(tools);
-      const missingTools = [...expectedTools].filter((tool) => !actualTools.includes(tool));
-      const extraTools = actualTools.filter((tool) => !expectedTools.has(tool));
-      if (missingTools.length > 0 || extraTools.length > 0) {
-        throw protocolError(`Opensteer MCP server ${name} exposed an unexpected tool contract`, {
-          details: { extraTools, missingTools },
-        });
-      }
-      connected.add(name);
-    });
-    if (connected.size === expected.size) return;
-    if (response.nextCursor === null || response.nextCursor === undefined) break;
-    cursor = requireString(response.nextCursor, "mcpServerStatus/list nextCursor");
+    }
+    if (missing.has(serverName)) {
+      throw protocolError(
+        `Codex left out Opensteer's tools: its MCP server ${serverName} is not connected. If an administrator manages this Codex, ask them to allow that server.`,
+        { details: { missingServers: [...missing] } },
+      );
+    }
   }
-  const missingServers = [...expected.keys()].filter((name) => !connected.has(name));
-  throw protocolError(`Codex did not connect every required Opensteer MCP server`, {
-    details: { missingServers },
-  });
 }
 
 function codexMcpConfigPath(name: string, property: string): string {

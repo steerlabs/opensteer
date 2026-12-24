@@ -1935,9 +1935,18 @@ describe("Codex app-server harness", () => {
       join(fixture.context.workspacePath, "skills", "projects", "SKILL.md"),
     );
     expect(captured.find((message) => message.method === "config/read")).toBeDefined();
-    expect(captured.find((message) => message.method === "mcpServerStatus/list")).toMatchObject({
-      params: { threadId: "codex-thread-1" },
-    });
+    // Only Opensteer's own server is asked about: the person's are neither waited for nor restarted.
+    expect(
+      captured
+        .filter((message) => message.method === "mcpServerStatus/list")
+        .map((message) => message.params),
+    ).toEqual(
+      ["opensteer", "opensteer-direct"].map((serverName) => ({
+        detail: "toolsAndAuthOnly",
+        serverName,
+        threadId: "codex-thread-1",
+      })),
+    );
     expect(captured.find((message) => message.method === "turn/start")).toMatchObject({
       params: {
         additionalContext: {
@@ -3014,28 +3023,49 @@ describe("Codex app-server harness", () => {
     });
   });
 
-  it("refuses startup when the required computer_use tool is missing", async () => {
-    const fixture = await setup("previous-host");
-    try {
-      await expect(fixture.adapter.startSession(fixture.context)).rejects.toThrow(
-        "unexpected tool contract",
-      );
-    } finally {
-      await fixture.adapter.close();
-    }
-  });
+  it.each(["opensteer", "opensteer-direct"])(
+    "refuses to open a conversation whose %s server Codex left out",
+    async (name) => {
+      const fixture = await setup(`${name}-not-allowed`);
+      try {
+        await expect(
+          fixture.adapter.startSession({
+            ...fixture.context,
+            agentTools: {
+              ...fixture.context.agentTools,
+              tools: ["opensteer_task_read", "opensteer_task_wait"],
+            },
+          }),
+        ).rejects.toMatchObject({
+          code: "harness_error",
+          message: `Codex left out Opensteer's tools: its MCP server ${name} is not connected. If an administrator manages this Codex, ask them to allow that server.`,
+        });
+        expect((await fixture.capture()).some(({ method }) => method === "turn/start")).toBe(false);
+      } finally {
+        await fixture.adapter.close();
+      }
+    },
+  );
 
   it.each([
-    "mcp-extra-tool",
-    "mcp-missing-required-tool",
-    "mcp-direct-extra-tool",
-    "mcp-direct-missing-required-tool",
-  ])("rejects %s against the exact Host plan", async (scenario) => {
+    ["reasoning", ["opensteer", "opensteer-direct"]],
+    ["mcp-status-for-all", ["opensteer"]],
+  ])("asks a %s Codex about Opensteer's servers by name", async (scenario, asked) => {
     const fixture = await setup(scenario);
     try {
-      await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
-        message: expect.stringContaining("unexpected tool contract"),
+      const session = await fixture.adapter.startSession({
+        ...fixture.context,
+        agentTools: {
+          ...fixture.context.agentTools,
+          tools: ["opensteer_task_read", "opensteer_task_wait"],
+        },
       });
+      await session.stop();
+      expect(
+        (await fixture.capture())
+          .filter(({ method }) => method === "mcpServerStatus/list")
+          .map(({ params }) => (params as { serverName?: string }).serverName),
+      ).toEqual(asked);
     } finally {
       await fixture.adapter.close();
     }
