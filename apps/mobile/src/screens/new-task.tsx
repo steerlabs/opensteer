@@ -34,6 +34,7 @@ import {
   type StoredMessage,
 } from "@opensteer/client/host";
 import {
+  cloudComputerStarting,
   mainComputerHold,
   mainComputerWords,
   waitingCloudComputer,
@@ -560,6 +561,11 @@ function NewTask(
             }
             title={hold.title}
           />
+        ) : sent === null && snapshot.cloudStarting ? (
+          <MainComputerHoldNotice
+            detail={mainComputerWords("starting.detail")}
+            title={mainComputerWords("starting.title")}
+          />
         ) : sent === null && cloudReady && !cloudReady.notNow && deploymentId ? (
           <ComposerNotice
             action={{
@@ -655,6 +661,7 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
   return {
     accountsKnown: snapshot.loadedResources.includes("harness"),
     canCreate: snapshot.can?.createTasks === true,
+    cloudStarting: cloudComputerStarting(snapshot),
     environments: snapshot.environments,
     executionPreferences: snapshot.executionPreferences,
     executionResourcesLoaded:
@@ -678,6 +685,7 @@ function sameNewTaskHost(
   return (
     left.accountsKnown === right.accountsKnown &&
     left.canCreate === right.canCreate &&
+    left.cloudStarting === right.cloudStarting &&
     left.environments === right.environments &&
     left.executionPreferences === right.executionPreferences &&
     left.executionResourcesLoaded === right.executionResourcesLoaded &&

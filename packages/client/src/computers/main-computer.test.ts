@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { mockMainComputerStatus } from "../mock/mock-host-client.js";
 import {
   cantOpenWords,
+  cloudComputerStarting,
   mainComputerChangeConsequences,
   mainComputerChoices,
   mainComputerChangeCommand,
@@ -47,6 +48,27 @@ describe("Opensteer moving or paused", () => {
   it("runs as usual with nothing to say", () => {
     expect(mainComputerHold(status("ok"))).toBeNull();
     expect(mainComputerHold(undefined)).toBeNull();
+  });
+
+  it("knows a Cloud Computer whose own computer hasn't come yet, and one that only sleeps", () => {
+    const snapshot = (patch: object) =>
+      ({
+        identityConfig: { homeKind: "cloud-computer" },
+        loadedResources: ["machine"],
+        machines: [],
+        mainComputer: status("ok"),
+        ...patch,
+      }) as unknown as Parameters<typeof cloudComputerStarting>[0];
+    expect(cloudComputerStarting(snapshot({}))).toBe(true);
+    // It came, whether it is awake now or not.
+    const own = machine("own", { kind: "home", status: "offline" });
+    expect(cloudComputerStarting(snapshot({ machines: [machine("mac"), own] }))).toBe(false);
+    expect(cloudComputerStarting(snapshot({ machines: [machine("mac")] }))).toBe(true);
+    // Not read yet, on the way elsewhere, or no Cloud Computer.
+    expect(cloudComputerStarting(snapshot({ loadedResources: [] }))).toBe(false);
+    expect(cloudComputerStarting(snapshot({ mainComputer: status("moving") }))).toBe(false);
+    expect(cloudComputerStarting(snapshot({ mainComputer: status("moved") }))).toBe(false);
+    expect(cloudComputerStarting(snapshot({ identityConfig: { homeKind: "server" } }))).toBe(false);
   });
 
   it("says where it moves and the honest step, with Stop while it can stop", () => {
