@@ -764,7 +764,9 @@ it("sends desktop presence at most once per minute and never while hidden or abs
   presence.mockResolvedValue(false);
   await vi.advanceTimersByTimeAsync(60001);
   expect(count()).toBe(1);
+  const timers = vi.getTimerCount();
   browser.visibility(false, false);
+  expect(vi.getTimerCount()).toBeLessThan(timers);
   presence.mockResolvedValue(true);
   await vi.advanceTimersByTimeAsync(60000);
   expect(count()).toBe(1);

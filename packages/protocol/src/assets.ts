@@ -1,6 +1,10 @@
 import { transcriptMediaTypes, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { FileSourceSchema } from "./file-sources.js";
-import { ThreadIdSchema, ToolOutputImageMediaTypeSchema } from "@opensteer/core";
+import {
+  imagePathMaxLength,
+  ThreadIdSchema,
+  ToolOutputImageMediaTypeSchema,
+} from "@opensteer/core";
 import { z } from "zod";
 
 /** Files one `asset.urls` call can resolve, so a screen of images costs one round trip. */
@@ -32,7 +36,18 @@ export const AssetUrlsInputSchema = z.strictObject({
   /** Optional owning task context; the Host decides containment. */
   threadId: ThreadIdSchema.optional(),
   assets: z
-    .array(z.strictObject({ source: AssetSourceSchema, variant: AssetVariantSchema }))
+    .array(
+      z.union([
+        z.strictObject({ source: AssetSourceSchema, variant: AssetVariantSchema }),
+        // An API 80 app names a file by its path alone.
+        z
+          .strictObject({
+            path: z.string().min(1).max(imagePathMaxLength),
+            variant: AssetVariantSchema,
+          })
+          .transform(({ path, variant }) => ({ source: { kind: "path" as const, path }, variant })),
+      ]),
+    )
     .min(1)
     .max(assetUrlsMaxPaths),
 });

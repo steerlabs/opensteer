@@ -9,6 +9,95 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TriggerScheduleLoop, TriggerService } from "./trigger-service.js";
 describe("TriggerService", () => {
   afterEach(() => vi.useRealTimers());
+  it.each(["ask", "now"] as const)(
+    "dispatches the exact next firing through the counted door (%s)",
+    async (answer) => {
+      const caller = {
+        kind: "run",
+        key: "run:clock",
+        userId: createId("user"),
+        thread: { id: createId("thread") },
+      } as RunCaller;
+      const triggerId = createId("trigger");
+      const nextFireAt = "2040-01-02T08:30:00.000Z";
+      const requestId = createId("request");
+      const manage = vi.fn(async () => ({ id: triggerId, name: "Morning", nextFireAt }));
+      const proposed = vi.fn(
+        async () =>
+          ({
+            status: "pending",
+            requestId,
+            existing: false,
+            waitingFor: "approval",
+            onPending: "return",
+          }) as const,
+      );
+      const admitted: unknown[] = [];
+      let counted = false;
+      const handlers = new TriggerToolHandlers(
+        { manage },
+        { triggerOrigins: async () => new Map() },
+        {
+          door: (_caller, registry) => ({
+            registry,
+            scope: async () => ({ scope: null, grant: null, mode: "full-access" }),
+            counted: async (apply) => {
+              counted = true;
+              try {
+                return await apply();
+              } finally {
+                counted = false;
+              }
+            },
+            admit: async (actor, command) => {
+              admitted.push({ counted, command });
+              return {
+                answer,
+                face: 0,
+                execution: { subject: commandSubject(actor.key) } as never,
+              };
+            },
+            propose: proposed,
+            secretDigestKey: Buffer.alloc(32, 0x33),
+          }),
+        },
+      );
+      const input = opensteer_automation_control.input.parse({
+        action: "reschedule",
+        automationId: triggerId,
+        nextFireAt,
+      });
+      const result = await handlers.write({ caller, input, operationKey: "defer" });
+      const command = expect.objectContaining({
+        type: "trigger.reschedule",
+        triggerId,
+        nextFireAt,
+      });
+      expect(admitted).toEqual([{ counted: true, command }]);
+      if (answer === "ask") {
+        expect(proposed).toHaveBeenCalledWith(
+          caller,
+          command,
+          expect.objectContaining({ status: "ask" }),
+          0,
+        );
+        expect(result).toMatchObject({ status: "pending", requestId });
+        expect(manage).not.toHaveBeenCalled();
+      } else {
+        expect(proposed).not.toHaveBeenCalled();
+        expect(manage).toHaveBeenCalledWith(
+          caller.userId,
+          { operation: "set_next_fire", triggerId, nextFireAt },
+          caller.thread.id,
+          expect.objectContaining({ commandIdentity: expect.anything() }),
+        );
+        expect(result).toMatchObject({
+          action: "reschedule",
+          trigger: { id: triggerId, nextFireAt },
+        });
+      }
+    },
+  );
   it("carries MCP retry identity into manual Trigger admission", async () => {
     const enqueueManual = vi.fn(async () => ({
       event: {

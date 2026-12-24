@@ -19,7 +19,6 @@ import {
 } from "./bootstrap.js";
 import {
   BrowserPlacementsViewSchema,
-  BrowserPoolReportsViewSchema,
   BrowserProfileDeletionsViewSchema,
   BrowserProfileHomesViewSchema,
   BrowserProfilesViewSchema,
@@ -121,8 +120,6 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     kind: z.literal("browser-placement"),
     placements: BrowserPlacementsViewSchema,
     exit: BrowserExitViewSchema.optional(),
-    /** Only from a Home with a pooled browser. */
-    pools: BrowserPoolReportsViewSchema.optional(),
   }),
   z.object({ kind: z.literal("browser-home"), homes: BrowserProfileHomesViewSchema }),
   z.object({ kind: z.literal("browser-availability"), available: z.boolean() }),

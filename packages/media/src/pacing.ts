@@ -268,7 +268,20 @@ export class ViewerStreamPacer {
     return progressed;
   }
 
-  /** Periodic sweep: a drained, uncongested viewer is not stuck; aged credit cuts the link. */
+  /** Only a broken decode chain needs credit-age checks. A static delivered key can sit idle. */
+  nextSweepAt(nowMs: number): number {
+    const closeAt =
+      this.#stuckSinceMs === null ? Infinity : this.#stuckSinceMs + this.#limits.stuckMs;
+    if (!this.#waitingForKey) return closeAt;
+    const oldest = this.#outstanding.values().next().value;
+    if (!oldest) return closeAt;
+    // Age is a strict > comparison. Once aged, wait for the estimator's next eligible cut.
+    const agedAt = Math.floor(oldest.departAtMs + this.#creditAgeBudgetMs(nowMs)) + 1;
+    if (nowMs < agedAt || this.#stuckSinceMs === null) return Math.min(closeAt, agedAt);
+    return Math.min(closeAt, this.#link.nextStallAt(this.#link.baseRttMs(nowMs), oldest.sentAtMs));
+  }
+
+  /** Deadline sweep: a drained, uncongested viewer is not stuck; aged credit cuts the link. */
   sweep(nowMs: number, congested: boolean): void {
     if (this.#outstanding.size === 0 && !congested) {
       this.#stuckSinceMs = null;

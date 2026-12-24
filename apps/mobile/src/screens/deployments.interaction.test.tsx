@@ -125,6 +125,7 @@ const state = vi.hoisted(() => {
 });
 
 vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
   useNavigation: () => ({
     canGoBack: () => false,
     getState: () => ({ index: 0, routes: [{ name: "Deployments" }] }),
@@ -406,6 +407,10 @@ describe("DeploymentsScreen", () => {
     expect(container!.querySelector("[data-mode]")?.getAttribute("data-mode")).toBe("empty");
     expect(container!.querySelector("[data-email]")?.textContent).toBe("tim@example.com");
 
+    await act(async () => {
+      for (const listener of appStateListeners) listener("background");
+    });
+    expect(state.refreshDirectory).not.toHaveBeenCalled();
     await act(async () => {
       for (const listener of appStateListeners) listener("active");
     });

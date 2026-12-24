@@ -17,6 +17,7 @@ it.each([
     "chrome-signed-out",
     "No cookies were copied. No paired Chrome profile is signed in to this site.",
   ],
+  ["runtime-outdated", "No cookies were copied. This browser can't take a sign-in yet."],
 ] as const)("explains the Chrome sign-in outcome for %s", (reason, next) => {
   expect(chromeCookiesAgentResult({ ...unavailable, reason }, null)).toMatchObject({
     status: "blocked",

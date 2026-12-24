@@ -64,6 +64,9 @@ async function startHome(test: TestContext, defaults: readonly DefaultPlugin[] =
   });
   test.onTestFinished(() => host.close());
   const updater = checks.mock.contexts[0] as PluginUpdater;
+  // The Host reads the catalog as it starts, and whoever asks meanwhile shares that read: a test
+  // that lists a plugin after this must not be answered from before.
+  await updater.idle();
   const plugins = new PluginStore(host.store.database);
   return {
     host,

@@ -194,6 +194,8 @@ const decided: Readonly<Record<string, string>> = {
 
 /** Commands an agent runs now that no tool performs today, each with why; a scenario fails. */
 const withoutTool: Readonly<Record<string, string>> = {
+  "thread.stop.recheck": "only the command door asks for proof of a previous stop",
+  "thread.backgroundWork.stop": "the stop tool ends the task too",
   "channel.connection.status.set":
     "the messaging bridge tools were removed at 5766f3613; a chat account is another connection (X13)",
   "access.set": "no legacy tool changes what agents may use; access_request asks for it",
@@ -229,7 +231,6 @@ const withoutTool: Readonly<Record<string, string>> = {
     "no legacy tool removes a plugin's cloud copy; the canonical command has no tool of the same shape",
   "device.exit.enable": "Native setup through the command door only.",
   "browser.exit.set": "Browser-wide exit selection through the command door only.",
-  "browser.pool.restart": "The wire still names it, but neither Home door offers it.",
   "browser.session.close":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "browser.session.start":
@@ -1541,6 +1542,16 @@ export default defineApp({}, { tools: router({ tick }),
       control("trigger.status.set (archive)", "archive", "trigger.status.set", {
         status: "archived",
       }),
+      {
+        ...control("trigger.reschedule", "reschedule", "trigger.reschedule", {
+          nextFireAt: "2040-01-02T08:30:00.000Z",
+        }),
+        args: async (c) => ({
+          automationId: (await automationFor("trigger.reschedule", c)).id,
+          action: "reschedule",
+          nextFireAt: "2040-01-02T08:30:00.000Z",
+        }),
+      },
       control("trigger.run", "run_now", "trigger.run"),
       control("trigger.cancel", "cancel_pending", "trigger.cancel"),
     );
@@ -2056,6 +2067,8 @@ export default defineApp({}, { tools: router({ tick }),
           const { triggerId, ...input } = rest;
           return { type: "trigger.update", triggerId, input };
         }
+        case "set_next_fire":
+          return { type: "trigger.reschedule", ...rest };
         case "set_status":
           return { type: "trigger.status.set", ...rest };
         case "run":

@@ -9,6 +9,7 @@ import {
   parseCgroupV2Path,
   parsePositiveMemoryLimitBytes,
   runsMemoryLimitBytes,
+  runsMemoryMax,
   runsMemoryReserveBytes,
   verifyDelegatedCgroupRoot,
   type ExecutionCgroupFs,
@@ -271,19 +272,19 @@ describe("LinuxExecutionCgroups", () => {
     // Idempotent on second call.
     expect(enableRunsMemoryDomain("/unit", limit, fs)).toBe("/unit/runs");
 
-    // Dedicated run leaves sit inside runs/ with memory.oom.group=1; shared engine leaves keep 0.
+    // Out of memory the kernel ends one process, the command that grew, and never the whole Run:
+    // the agent reads "Killed" and goes on.
     const cgroups = new LinuxExecutionCgroups({
       fs,
       installation: "inst-1",
       leafRoot: runsRoot!,
-      oomGroupOnDedicatedLeaf: true,
       root: "/unit",
     });
     const runLeaf = cgroups.prepare("rbt_cur", "run_1")!;
     const sharedLeaf = cgroups.prepare("rbt_cur", "engine-hin_1")!;
     expect(runLeaf.startsWith("/unit/runs/opensteer-")).toBe(true);
     expect(sharedLeaf.startsWith("/unit/runs/opensteer-")).toBe(true);
-    expect(fs.files.get(path.posix.join(runLeaf, "memory.oom.group"))).toBe("1\n");
+    expect(fs.files.get(path.posix.join(runLeaf, "memory.oom.group"))).toBe("0\n");
     expect(fs.files.get(path.posix.join(sharedLeaf, "memory.oom.group"))).toBe("0\n");
 
     // Pre-upgrade stale leaf sitting directly under /unit is still reaped alongside /unit/runs.
@@ -298,6 +299,38 @@ describe("LinuxExecutionCgroups", () => {
       expect(fs.dirs.has(runsStaleLeaf)).toBe(false);
       expect(fs.dirs.has(runLeaf)).toBe(true);
     });
+  });
+
+  it("leaves runs/ without a limit where the kernel itself ends a process instead of thrashing", () => {
+    // At runs/memory.max with no swap the kernel evicts the programs' own pages, reads them back
+    // from the disk and ends nothing: every Run stands still. lru_gen/min_ttl_ms prevents that,
+    // but only while the whole computer runs short, never at a cgroup's limit.
+    const total = 16 * 1024 ** 3;
+    const guard = (enabled: string, minTtlMs: string) => {
+      const fs = new FakeCgroupFs();
+      fs.files.set("/sys/kernel/mm/lru_gen/enabled", enabled);
+      fs.files.set("/sys/kernel/mm/lru_gen/min_ttl_ms", minTtlMs);
+      return fs;
+    };
+    const limit = runsMemoryLimitBytes(total)!;
+    expect(runsMemoryMax(total, total, guard("0x0007\n", "1000\n"))).toBe("max");
+    // Off, an older kernel, or the working-set clock itself off: the limit stays.
+    expect(runsMemoryMax(total, total, guard("0x0007\n", "0\n"))).toBe(limit);
+    expect(runsMemoryMax(total, total, guard("0x0000\n", "1000\n"))).toBe(limit);
+    expect(runsMemoryMax(total, total, new FakeCgroupFs())).toBe(limit);
+    // Inside a smaller limit of its own the computer never runs short, so the limit stays.
+    expect(runsMemoryMax(total / 2, total, guard("0x0007\n", "1000\n"))).toBe(
+      runsMemoryLimitBytes(total / 2),
+    );
+    expect(runsMemoryMax(0, 0, new FakeCgroupFs())).toBeUndefined();
+
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.onWrite.set("/unit/runs/cgroup.subtree_control", () => {
+      fs.files.set("/unit/runs/cgroup.subtree_control", "memory");
+    });
+    expect(enableRunsMemoryDomain("/unit", "max", fs)).toBe("/unit/runs");
+    expect(fs.files.get("/unit/runs/memory.max")).toBe("max\n");
   });
 
   it("scans runs/ on reap, readProcs, and killAndVerify even when domain setup falls back to leafRoot === root, and fails closed when runs/ is unreadable", async () => {

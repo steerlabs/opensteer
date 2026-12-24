@@ -60,6 +60,38 @@ function linux(
 }
 
 describe("Cloud Computer website pages", () => {
+  it("names no price and no billing for a computer that was given", () => {
+    const body = (computer: object) =>
+      cloudComputerLandingBody({
+        account,
+        state: {
+          kind: "computer",
+          plan,
+          openAction: null,
+          computer: {
+            id,
+            egress: "assigned",
+            status: "suspended",
+            reason: "Opensteer moved to another computer.",
+            left: true,
+            lapseDeletesAt: "2027-01-23T12:00:00.000Z",
+            ...computer,
+          },
+        },
+        refusal: null,
+        notice: null,
+      });
+    const paid = body({ canResubscribe: true });
+    expect(paid).toContain("$29");
+    expect(paid).toContain("/cloud-computer/billing");
+    expect(paid).toContain("Restart the subscription");
+    const given = body({ given: true });
+    expect(given).toContain(words(cloudWords("cloud.given")));
+    expect(given).toContain("It’s kept until");
+    for (const absent of ["$29", "/cloud-computer/billing", "Restart", "/cloud-computer/resume"])
+      expect(given).not.toContain(absent);
+  });
+
   it("offers one computer, requires consent for Ubuntu and keeps legacy checkout unchanged", () => {
     const checkout = (personal: boolean) =>
       cloudComputerCheckoutBody({

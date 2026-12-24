@@ -5360,7 +5360,7 @@ function recoveryHeldTurn(message) {
   const { id: threadId, turnId } = thread;
   const turnCwd = message.params.cwd ?? thread.settings.cwd ?? process.cwd();
   const input = JSON.stringify(message.params.input);
-  const recovery = input.includes("Your conversation is intact.");
+  const recovery = input.includes("your turn was cut off.");
   const effect = process.argv.find((value) => value.startsWith("--effect-file="))?.slice(14);
   if (effect && !recovery) appendFileSync(effect, "effect\n");
   if (input.includes("[effect]") && !recovery)

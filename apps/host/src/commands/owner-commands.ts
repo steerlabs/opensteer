@@ -17,16 +17,10 @@ export function offersBrowserExits(
   return !!hosted?.exits;
 }
 
-/** Released clients still know this wire name. No Home can execute it. */
-export function retiredHomeCommand(type: CommandType): boolean {
-  return type === "browser.pool.restart";
-}
-
 export function homeOffersCommand(
   type: CommandType,
   home?: { readonly offersBrowserExits: () => boolean },
 ): boolean {
-  if (retiredHomeCommand(type)) return false;
   return (
     hostFeatureCapabilities[`command ${type}`] !== browserExitCapability ||
     home?.offersBrowserExits() === true

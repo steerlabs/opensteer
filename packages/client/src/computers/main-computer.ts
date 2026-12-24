@@ -9,8 +9,9 @@ import type { MachineSummary } from "@opensteer/protocol";
 import type { FollowingWork, MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { accessList } from "../access/copy.js";
 import { clientDisplayName } from "../feedback/client-issue.js";
-import { isServiceMachine } from "./computers.js";
-import { isDeviceAsleep } from "./devices.js";
+import { DeviceIdSchema } from "@opensteer/core";
+import { mainComputerDevices } from "@opensteer/protocol/personal-sync";
+import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
 /**
  * The main computer as a person reads it on every app: Export, changing it, the move, and
@@ -267,40 +268,40 @@ const onlineWords = {
   linux: "change.linuxOnline",
 } as const;
 
-function isDesktopComputer(machine: MachineSummary): boolean {
-  const platform = machine.device?.platform;
-  return (
-    machine.kind === "computer" &&
-    (platform === "macos" || platform === "windows" || platform === "linux") &&
-    !machine.phoneDisplay &&
-    !isServiceMachine(machine)
-  );
+export function mainComputerChangeCommand(target: NonNullable<MainComputerChoice["target"]>) {
+  return {
+    idempotencyKey: mutationIdempotencyKey("main-computer-change"),
+    type: "mainComputer.change.start" as const,
+    target:
+      target.kind === "device"
+        ? { kind: "device" as const, deviceId: DeviceIdSchema.parse(target.deviceId) }
+        : target,
+  };
 }
 
-function computerChoice(machine: MachineSummary): MainComputerChoice {
+type MoveDevice = NonNullable<FollowingWork["devices"]>[number];
+
+function computerChoice(machine: MachineSummary, state: MoveDevice["state"]): MainComputerChoice {
   const platform = machine.device?.platform;
-  const needsUpdate =
-    machine.status === "needs-update" ||
-    machine.status === "updating" ||
-    machine.status === "update-pending";
-  const detail = needsUpdate
-    ? mainComputerWords("change.macUpdate")
-    : isDeviceAsleep(machine)
-      ? mainComputerWords("change.macAsleep")
-      : machine.status === "online"
-        ? mainComputerWords(
-            platform === "windows" || platform === "linux"
-              ? onlineWords[platform]
-              : onlineWords.macos,
-          )
-        : mainComputerWords("change.macAway");
+  const detail =
+    state === "update"
+      ? mainComputerWords("change.macUpdate")
+      : state === "asleep"
+        ? mainComputerWords("change.macAsleep")
+        : state === "ready"
+          ? mainComputerWords(
+              platform === "windows" || platform === "linux"
+                ? onlineWords[platform]
+                : onlineWords.macos,
+            )
+          : mainComputerWords("change.macAway");
   return {
     key: machine.id,
     kind: "mac",
     title: machine.name,
     detail,
     target: { kind: "device", deviceId: machine.id },
-    available: machine.status === "online",
+    available: state === "ready",
     machine,
   };
 }
@@ -312,6 +313,7 @@ function computerChoice(machine: MachineSummary): MainComputerChoice {
  */
 export function mainComputerChoices(input: {
   readonly machines: readonly MachineSummary[];
+  readonly devices?: FollowingWork["devices"];
   /** The main computer's own machine id, never a choice. */
   readonly mainMachineId: string | null;
   readonly onCloudComputer: boolean;
@@ -321,10 +323,12 @@ export function mainComputerChoices(input: {
   /** The one the Home says is ready, for an app that can't read the Account's. */
   readonly waitingCloudComputerId?: string | null;
 }): readonly MainComputerChoice[] {
-  const macs = input.machines
-    .filter((machine) => machine.id !== input.mainMachineId && machine.kind !== "home")
-    .filter(isDesktopComputer)
-    .map(computerChoice)
+  const machines = new Map(input.machines.map((machine) => [machine.id, machine]));
+  const macs = (input.devices ?? mainComputerDevices(input.machines))
+    .flatMap(({ deviceId, state }) => {
+      const machine = machines.get(deviceId);
+      return machine && machine.id !== input.mainMachineId ? [computerChoice(machine, state)] : [];
+    })
     .sort((a, b) => Number(b.available) - Number(a.available) || a.title.localeCompare(b.title));
   if (input.onCloudComputer) return macs;
   const bought = (input.cloudComputers ?? []).find(

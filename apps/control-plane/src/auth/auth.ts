@@ -108,12 +108,11 @@ export function createControlPlaneAuth(
   };
   const auth = betterAuth({
     account: {
-      // Account records can predate their first Google sign-in, so the trusted
-      // provider must link its verified email to the existing record.
+      // Account records can predate their first Google or Apple sign-in, so a provider links its
+      // verified email to the existing record. None is trusted to link one it calls unverified.
       accountLinking: {
         enabled: true,
         requireLocalEmailVerified: true,
-        trustedProviders: ["google"],
       },
       encryptOAuthTokens: true,
       modelName: "authAccounts",
@@ -369,6 +368,12 @@ export function createControlPlaneAuth(
       deleteUser: { enabled: false },
       fields: { name: "displayName" },
       modelName: "users",
+      // Better Auth refuses to link an unverified address. A new Account for one is refused in the
+      // same words, or the answer would say which addresses have an Account.
+      validateUserInfo: ({ user, source }) =>
+        source.action === "create-user" && user.emailVerified !== true
+          ? { error: "account_not_linked" }
+          : undefined,
     },
     verification: { modelName: "authVerifications" },
   });

@@ -431,6 +431,21 @@ describe("safe client issues", () => {
     );
   });
 
+  it("shows a move refusal in the words available to Beta 0.2.121", () => {
+    const error = new HostClientRequestError({
+      code: "conflict",
+      status: 409,
+      reason: "device-asleep",
+      retryable: false,
+      message: "Host details",
+    });
+    const issue = clientIssue(error, { operation: "action", label: "move Opensteer" });
+    expect(issue?.code).toBe("rejected");
+    expect(presentClientIssue({ ...issue!, done: "moved" }).title).toBe(
+      "Not moved. This device is asleep. Wait until it wakes, then try again.",
+    );
+  });
+
   it("presents outcome-unknown Host conflicts as unconfirmed rather than a definite rejection (M8)", () => {
     const issue = clientIssue(
       { code: "conflict", reason: "outcome-unknown", retryable: false },
