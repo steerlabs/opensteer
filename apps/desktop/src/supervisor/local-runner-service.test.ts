@@ -1481,8 +1481,14 @@ describe("LocalRunnerService", () => {
       });
       expect(running.children).toHaveLength(1);
       // There it was "Main computer". One of several now, it goes by its own name.
+      // A rename that failed is tried again with the session bound by then.
       running.host.names.set(former.runnerId, "Main computer");
-      await running.service.bindDeviceSession(target.deploymentId);
+      running.host.renames.refuse = 1;
+      const bind = () => running.service.bindDeviceSession(target.deploymentId);
+      await expect(bind()).resolves.toBe("bound");
+      await eventually(() => running.host.renames.refuse === 0);
+      expect(running.host.names.get(former.runnerId)).toBe("Main computer");
+      await expect(bind()).resolves.toBe("already-bound");
       await eventually(() => running.host.names.get(former.runnerId) === "Studio Mac");
     } finally {
       const stopped = running.service.shutdown();
@@ -4217,6 +4223,7 @@ function fakeHost(handlers: FakeHostHandlers) {
   const sessions = new Map<DeploymentId, FakeSession>();
   /** What the Home calls each device; one it has no name for here is "". */
   const names = new Map<string, string>();
+  const renames = { refuse: 0 };
   const binds: {
     deploymentId: DeploymentId;
     origin: string;
@@ -4270,6 +4277,10 @@ function fakeHost(handlers: FakeHostHandlers) {
         },
         "commands.dispatch": async (command: HostApiCommandInput) => {
           if (command.type === "machine.rename") {
+            if (renames.refuse > 0) {
+              renames.refuse -= 1;
+              throw new Error("The connection was lost");
+            }
             names.set(command.machineId, command.name);
             return { ok: true, data: { type: command.type } };
           }
@@ -4312,7 +4323,7 @@ function fakeHost(handlers: FakeHostHandlers) {
         },
       }) as unknown as HostApiClient,
   );
-  return { api, binds, names, reads };
+  return { api, binds, names, reads, renames };
 }
 
 function fixture(

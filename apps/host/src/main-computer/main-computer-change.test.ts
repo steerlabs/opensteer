@@ -583,6 +583,7 @@ describe("MainComputerChange", () => {
     expect(account.transfer?.state).toBe("cancelled");
     expect(steps.at(-1)).toBe("unseal:trf_1");
     expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
     // It is over, and the person reads why until another one starts.
     expect(mainComputerStatus(await state.read())).toMatchObject({
       change: null,
@@ -616,6 +617,7 @@ describe("MainComputerChange", () => {
     expect(writes).toHaveLength(5);
     expect(account.transfer?.state).toBe("cancelled");
     expect(state.row!.sealedTransferId).toBeNull();
+    expect(state.row!.change).toBeNull();
     expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
   });
 
@@ -651,6 +653,7 @@ describe("MainComputerChange", () => {
       expect(account.calls).toContain("transfer.cancel");
       expect(account.transfer?.state).toBe("cancelled");
       expect(state.row!.sealedTransferId).toBeNull();
+      expect(state.row!.change).toBeNull();
       expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("archive-refused");
       expect(removed).toEqual(["trf_1"]);
       expect(errors).toEqual([

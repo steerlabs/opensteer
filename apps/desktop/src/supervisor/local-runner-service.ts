@@ -1309,10 +1309,10 @@ export class LocalRunnerService {
     });
     if (!recorded) throw new Error("This Mac left before session binding completed.");
     this.#awaitingSession.delete(deploymentId);
-    if (outcome === "bound")
-      void this.#takeOwnName(host, runnerId).catch((error: unknown) =>
-        this.#log("desktop.device.name-failed", { deploymentId, message: safeDetail(error) }),
-      );
+    // Also for a session bound before: it may be from before the move, and a rename may have failed.
+    void this.#takeOwnName(host, runnerId).catch((error: unknown) =>
+      this.#log("desktop.device.name-failed", { deploymentId, message: safeDetail(error) }),
+    );
     this.#signingIn.delete(deploymentId);
     return outcome;
   }

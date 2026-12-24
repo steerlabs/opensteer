@@ -10,7 +10,7 @@ import {
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { sql, type Kysely, type Selectable } from "kysely";
 import { commitPersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
-import type { DatabaseSchema, MainComputerTable } from "./schema.js";
+import type { DatabaseSchema, MainComputerStayed, MainComputerTable } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
 /**
@@ -64,7 +64,6 @@ export function mainComputerStatus(
     step?: MainComputerChangeStep;
     fraction?: number;
     target?: { kind?: string; name?: string };
-    stayed?: NonNullable<MainComputerStatus["stayed"]>;
   } | null;
   const target =
     change?.target?.kind === "cloud-computer"
@@ -98,7 +97,7 @@ export function mainComputerStatus(
               }
             : { step: "preparing" },
     target: change?.step ? target : null,
-    ...(change?.stayed && !change.step ? { stayed: change.stayed } : {}),
+    ...(row.stayed ? { stayed: row.stayed } : {}),
     ...(state === "ok" && !change?.step && row.waitingCloudComputerId
       ? {
           waitingCloudComputer: {
@@ -424,16 +423,18 @@ export async function unsealMainComputer(
   return result.numUpdatedRows > 0n;
 }
 
-/** The move this Home started, as one JSON record, or null once it ended. */
+/** The move this Home started, as one JSON record, or null once it ended, with why if by itself. */
 export async function writeMainComputerChange(
   database: Kysely<DatabaseSchema>,
   change: Readonly<Record<string, unknown>> | null,
+  stayed: MainComputerStayed | null = null,
 ): Promise<void> {
   await writeMainComputer(database, (transaction) =>
     transaction
       .updateTable("mainComputer")
       .set({
         change: change === null ? null : jsonValue(change),
+        stayed: stayed && jsonValue(stayed),
         updatedAt: new Date(),
       })
       .where("singletonKey", "=", "primary")
