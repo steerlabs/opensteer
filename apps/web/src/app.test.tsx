@@ -262,14 +262,14 @@ describe("App when a browser's sign-in ended", () => {
     const browser = installWindow(undefined, {}, connectAddress);
     const client = createClient(cloud);
     const beginOidcSignIn = spyOnBeginOidc(client);
-    // Signed in, on the first run's moment (the workspace itself needs a browser).
+    // Signed in, drawn as setup draws it (the workspace itself needs a browser).
     snapshot = {
       ...snapshot,
       session: "authenticated",
       personalSettings: null,
       loadedResources: ["settings"],
     };
-    expect(renderApp(client)).toContain("Preparing your agent’s home");
+    expect(renderApp(client, { openSetup: true })).toContain("setup");
     snapshot = { ...snapshot, session: "authentication-required" };
     const ended = renderApp(client);
     expect(ended).toContain("Sign in again");
@@ -392,7 +392,7 @@ describe("App setup continuation", () => {
 });
 
 describe("App on the shell", () => {
-  it("mounts the workspace before the first settings read, and waits only for settings known absent", async () => {
+  it("mounts the workspace before the first settings read, and keeps it when there are none yet", async () => {
     installWindow();
     const client = createClient();
     const onSetupOpened = vi.fn();
@@ -417,12 +417,10 @@ describe("App on the shell", () => {
     expect(render()).not.toContain("Preparing your agent’s home");
     await runEffectsTwice();
     expect(onSetupOpened).toHaveBeenCalled();
-    // Read, and the Host has not written them yet: the first run's moment.
+    // Read, and the Host has not written them yet, as on a Cloud Computer whose own computer is
+    // still starting: what is on screen stays there.
     snapshot = { ...snapshot, loadedResources: ["settings"] };
-    hooks.beginRender();
-    expect(renderToStaticMarkup(<App hostClient={client} />)).toContain(
-      "Preparing your agent’s home",
-    );
+    expect(render()).toBe("workspace");
   });
 });
 
@@ -443,9 +441,9 @@ function spyOnBeginOidc(client: MockHostClient) {
   return mock;
 }
 
-function renderApp(client: MockHostClient): string {
+function renderApp(client: MockHostClient, props: { readonly openSetup?: boolean } = {}): string {
   hooks.beginRender();
-  return renderToStaticMarkup(<App hostClient={client} />);
+  return renderToStaticMarkup(<App hostClient={client} {...props} />);
 }
 
 async function runEffectsTwice(): Promise<void> {

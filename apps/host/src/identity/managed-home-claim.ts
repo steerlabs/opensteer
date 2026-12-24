@@ -185,6 +185,7 @@ export class ManagedHomeClaimer {
   };
   readonly #fetch: typeof globalThis.fetch;
   readonly #retryMs: number;
+  readonly #onRecorded: () => void;
   readonly #onError: (error: unknown) => void;
   readonly #ending = new AbortController();
   #timer: NodeJS.Timeout | undefined;
@@ -200,6 +201,8 @@ export class ManagedHomeClaimer {
     readonly fetch?: typeof globalThis.fetch;
     /** The first wait; each later one doubles, up to a minute. */
     readonly retryMs?: number;
+    /** The Account has the receipt: from now on this Home's own credential counts there. */
+    readonly onRecorded: () => void;
     readonly onError: (error: unknown) => void;
   }) {
     this.#service = options.service;
@@ -207,6 +210,7 @@ export class ManagedHomeClaimer {
     this.#managed = options.managed;
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#retryMs = options.retryMs ?? 1_000;
+    this.#onRecorded = options.onRecorded;
     this.#onError = options.onError;
   }
 
@@ -238,11 +242,13 @@ export class ManagedHomeClaimer {
     const { claim } = CloudComputerClaimResponseSchema.parse(
       await this.#post(cloudComputerClaimPath(id), { authorityEnvelope }),
     );
-    if (!claim) return;
-    const receipt = await this.#service.claim(claim);
-    CloudComputerClaimReceiptResponseSchema.parse(
-      await this.#post(cloudComputerClaimReceiptPath(id), { authorityEnvelope, receipt }),
-    );
+    if (claim) {
+      const receipt = await this.#service.claim(claim);
+      CloudComputerClaimReceiptResponseSchema.parse(
+        await this.#post(cloudComputerClaimReceiptPath(id), { authorityEnvelope, receipt }),
+      );
+    }
+    this.#onRecorded();
   }
 
   async #post(path: string, body: object): Promise<unknown> {
