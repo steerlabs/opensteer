@@ -82,7 +82,9 @@ export type OwnerCommand =
       readonly kind: "browser-source";
       readonly command: Extract<
         HostApiCommand,
-        { readonly type: "browser.source.rename" | "browser.source.revoke" }
+        {
+          readonly type: "browser.source.rename" | "browser.source.revoke" | "browser.sign-in.copy";
+        }
       >;
     }
   | {
@@ -107,6 +109,7 @@ const ownerFamilies: Readonly<Record<string, OwnerCommand["kind"]>> = {
   "connection.remove": "connection",
   "browser.source.rename": "browser-source",
   "browser.source.revoke": "browser-source",
+  "browser.sign-in.copy": "browser-source",
   "plugin.authorization.cancel": "plugin-oauth",
   "plugin.oauthApp.remove": "plugin-oauth",
 };

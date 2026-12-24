@@ -66,7 +66,8 @@ it("requires an explicit receipt rule for command outputs that carry a status or
       Object.hasOwn(commandTable, type) &&
       (hasOutcomeProperty(z.toJSONSchema(variant, { io: "input", unrepresentable: "any" })) ||
         type === "plugins.server.install" ||
-        type === "thread.stop.recheck")
+        type === "thread.stop.recheck" ||
+        type === "browser.sign-in.copy")
     )
       commands.add(type);
   }
@@ -326,5 +327,44 @@ describe("the one way a command acts (G4)", () => {
       }),
     ).toEqual({ status: "done", output: result, receipt });
     expect(act).not.toHaveBeenCalled();
+  });
+
+  it("captures and replays browser.sign-in.copy receipts (K1) without re-running act or leaking extra fields", async () => {
+    const { attempts } = recorded();
+    const settle = vi.spyOn(attempts, "settle");
+    const type = "browser.sign-in.copy";
+    const output = {
+      type,
+      copied: 2,
+      skipped: [{ site: "https://github.io", reason: "unsupported" as const }],
+      leakedCookie: "secret-cookie-value",
+    };
+    const captured = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempt: { ...attempt, type },
+      attempts,
+      act: async () => output,
+    });
+    const cleanResult = {
+      type,
+      copied: 2,
+      skipped: [{ site: "https://github.io", reason: "unsupported" }],
+    };
+    const expectedReceipt = { status: "done", result: cleanResult } as const;
+    expect(captured).toEqual({ status: "done", output, receipt: expectedReceipt });
+    expect(settle).toHaveBeenCalledExactlyOnceWith("cat_1", "done", expectedReceipt);
+
+    const replayAct = vi.fn();
+    const replayed = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempt: { ...attempt, type },
+      attempts: {
+        begin: async () => ({ kind: "prior", state: "done", outcome: expectedReceipt }),
+        settle: vi.fn(),
+      },
+      act: replayAct,
+    });
+    expect(replayed).toEqual({ status: "done", output: cleanResult, receipt: expectedReceipt });
+    expect(replayAct).not.toHaveBeenCalled();
   });
 });

@@ -4309,6 +4309,7 @@ export function advertisedCapabilities(
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-control-retarget-v1",
     "browser-search-suggestions-v1",
+    "browser-sign-in-copy-v1",
     ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
     "tab-reopen-v1",

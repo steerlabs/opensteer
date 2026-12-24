@@ -1252,6 +1252,18 @@ export class BrowserRuntime implements NativePresentationSource {
         void mutation.then(finished, finished);
         return mutation;
       },
+      ...(hostBrowser.readCookies
+        ? {
+            readCookies: (deadline: AbortSignal) => {
+              if (!stateHost.acceptingSessions) {
+                throw new BrowserRuntimeError("conflict", "The browser host is shutting down.", {
+                  retryable: true,
+                });
+              }
+              return hostBrowser.readCookies!(deadline);
+            },
+          }
+        : {}),
       signIns: host.signIns,
       sink,
     });

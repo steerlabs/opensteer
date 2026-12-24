@@ -1,4 +1,9 @@
-import { isRaisedBeforeEffect, OpensteerError, type CommandRequestOutcome } from "@opensteer/core";
+import {
+  BrowserSiteSchema,
+  isRaisedBeforeEffect,
+  OpensteerError,
+  type CommandRequestOutcome,
+} from "@opensteer/core";
 import {
   beginCommandAttempt,
   settleCommandAttempt,
@@ -13,9 +18,24 @@ import {
 } from "@opensteer/protocol/command-table";
 import { outsideProse } from "@opensteer/protocol/command-review";
 import { HarnessInstallStateSchema, PluginCommandResultSchema } from "@opensteer/protocol";
-import { BrowserSignInOutcomeSchema } from "@opensteer/protocol/browser-sources";
+import {
+  BrowserSignInOutcomeSchema,
+  BrowserSignInProblemSchema,
+} from "@opensteer/protocol/browser-sources";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type { Kysely } from "kysely";
+import { z } from "zod";
+
+const BrowserSignInCopyReceiptSchema = z.object({
+  copied: z.number().int().nonnegative(),
+  skipped: z.array(
+    z.object({
+      reason: BrowserSignInProblemSchema,
+      site: BrowserSiteSchema,
+    }),
+  ),
+  type: z.literal("browser.sign-in.copy"),
+});
 
 /** Where a command's attempt is recorded and settled. */
 export interface CommandAttempts {
@@ -147,6 +167,13 @@ export const commandResultReceipts: Partial<
       ? failed("The access rule changed before this command ran.", { type, outcome })
       : undefined,
   "browser.session.sign-in": chromeSignInReceipt,
+  "browser.sign-in.copy": {
+    capture: (output) => {
+      const result = BrowserSignInCopyReceiptSchema.safeParse(output).data;
+      return result ? { status: "done", result } : undefined;
+    },
+    replay: (output) => BrowserSignInCopyReceiptSchema.safeParse(output).data,
+  },
   "browser.sign-in.respond": chromeSignInReceipt,
   "browser.password-sign-in.respond": ({ type, status }) => {
     switch (status) {

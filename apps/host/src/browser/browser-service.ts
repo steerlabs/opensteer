@@ -142,7 +142,12 @@ import type { BrowserEngine } from "@opensteer/protocol";
 import { homeAddressesOnWire, type ThisHomeAddresses } from "@opensteer/shared/homeAddress";
 import type { AdministrationCommandIdentity } from "@opensteer/database";
 import { RunPlaceRecorder } from "../agents/run-place-recorder.js";
-import { type BrowserCookie } from "@opensteer/browser-profile/cookies";
+import { cookiesBySite, type BrowserCookie } from "@opensteer/browser-profile/cookies";
+import { siteCookieReplacementBatch } from "@opensteer/browser-runtime-core";
+import {
+  maxBrowserSourceCookies,
+  maxBrowserSourceSnapshotBytes,
+} from "@opensteer/browser-profile/source-state";
 import {
   hiddenTarget,
   BrowserRequestOutcomeSchema,
@@ -837,6 +842,8 @@ export interface BrowserRuntimeTarget {
   readonly localProfileStorage?: { storageInstanceId: string; engine: BrowserEngine };
   /** The Runtime accepts `state.import`; one that predates it is never sent the frame. */
   readonly stateImport?: boolean;
+  /** The Runtime answers `state.export`; one that predates it is never sent the frame. */
+  readonly stateExport?: boolean;
   /** The Runtime stages page-bound files; one that predates it cannot receive any. */
   readonly fileStaging?: boolean;
   /** The Runtime authorizes and fills saved logins (`login.*`, version 3). */
@@ -980,6 +987,10 @@ export interface BrowserSignInTarget {
 }
 
 export type ApplySiteCookiesResult = "applied" | "session-closed" | "runtime-outdated";
+export type ProfileCookieEntry = {
+  readonly site: string;
+  readonly cookies: readonly BrowserCookie[];
+};
 
 export interface StartBrowserSessionResult {
   readonly session: HostedBrowserSession;
@@ -1174,6 +1185,10 @@ export class BrowserService {
   >();
   readonly #actors = new Map<string, BrowserActor>();
   readonly #actorKeys = new Map<string, string | null>();
+  /** Sessions woken solely for a profile transfer; cleared once a viewer or person uses them. */
+  readonly #transferWokenSessions = new Set<BrowserSessionId>();
+  /** Active transfer callers currently using each woken or open session. */
+  readonly #transferHolders = new Map<BrowserSessionId, number>();
   /** Shadow comparisons of the catalog with what each session's runtime reports. */
   readonly #shadows = new Map<BrowserSessionId, ShadowHostSession>();
   /** Reads every shadow comparison's cut, one at a time for the whole Host. */
@@ -7762,6 +7777,8 @@ export class BrowserService {
       return;
     }
     this.#boundTabs.delete(sessionId);
+    this.#transferWokenSessions.delete(sessionId);
+    this.#transferHolders.delete(sessionId);
     if (!tabs?.size) return;
     const byOwner = new Map<UserId, BrowserSurfaceId[]>();
     for (const [surfaceId, bindings] of tabs)
@@ -8007,29 +8024,7 @@ export class BrowserService {
   ): Promise<ApplySiteCookiesResult> {
     if (this.#closed) return "session-closed";
     const hosted = this.hosted?.ofSession(sessionId);
-    if (hosted) {
-      if (hosted.missing) return "session-closed";
-      const stillOpen = () =>
-        !this.#closed && !hosted.missing && this.hosted?.ofSession(sessionId) === hosted;
-      return this.#serializeKey(`hosted-state-import:${sessionId}`, async () => {
-        if (!stillOpen()) return "session-closed";
-        const cdp = new HostedCdp({
-          grant: (signal) => hosted.agent(signal),
-          authorize: async () => {
-            if (!stillOpen()) throw new BrowserConnectionLost("Cloud browser closed.");
-          },
-          onEvent: () => {},
-          targets: async () => {},
-        });
-        try {
-          return await cdp.applySiteCookies(site, cookies, browserSignInOutcomeUnknownWords);
-        } catch (error) {
-          if (error instanceof OperationOutcomeUnknown) throw error;
-          if (!stillOpen()) return "session-closed";
-          throw error;
-        }
-      });
-    }
+    if (hosted) return this.#applyHostedSiteCookies(hosted, site, cookies);
     const broker = this.#brokers.get(sessionId);
     if (!broker) return "session-closed";
     if (!broker.stateImport) return "runtime-outdated";
@@ -8041,6 +8036,303 @@ export class BrowserService {
       throw error;
     }
     return "applied";
+  }
+
+  async hasProfile(ownerId: UserId, profileId: BrowserProfileId): Promise<boolean> {
+    return (await this.#repository.getBrowserProfile(profileId, ownerId)) !== null;
+  }
+
+  /** Reads cookies from a Mac/Runner or Cloud profile, waking a sleeping profile if needed. */
+  async readProfileCookies(
+    ownerId: UserId,
+    profileId: BrowserProfileId,
+    sites?: readonly string[],
+  ): Promise<{
+    readonly entries: readonly ProfileCookieEntry[];
+    readonly skipped: readonly {
+      readonly site: string;
+      readonly reason: "no-state" | "too-large";
+    }[];
+  }> {
+    try {
+      if (this.#closed)
+        throw raisedBeforeEffect(
+          new OpensteerError({ code: "runner_offline", message: "Browser is unavailable." }),
+        );
+      if (!(await this.hasProfile(ownerId, profileId)))
+        throw raisedBeforeEffect(
+          new OpensteerError({ code: "not_found", message: "Browser profile not found." }),
+        );
+      const entries: ProfileCookieEntry[] = [];
+      const skipped: { readonly site: string; readonly reason: "no-state" | "too-large" }[] = [];
+      const exportSkipped = new Set<string>();
+      const record = (site: string, cookies: readonly BrowserCookie[]) => {
+        if (exportSkipped.has(site)) return;
+        if (cookies.length === 0) {
+          if (sites) skipped.push({ site, reason: "no-state" });
+        } else if (
+          cookies.length > maxBrowserSourceCookies ||
+          Buffer.byteLength(JSON.stringify(cookies)) > maxBrowserSourceSnapshotBytes
+        )
+          skipped.push({ site, reason: "too-large" });
+        else entries.push({ site, cookies });
+      };
+      const hosted = this.hosted?.ofProfile(profileId);
+      let jar: readonly BrowserCookie[];
+      if (hosted) {
+        const read = await this.#withHostedCdp(hosted, (cdp) => cdp.readCookies());
+        if (typeof read === "string") throw profileTransferError(read);
+        jar = read;
+      } else {
+        jar = await this.#withProfileBroker(ownerId, profileId, async (broker) => {
+          if (!broker.stateExport) throw profileTransferError("runtime-outdated");
+          const collected: BrowserCookie[] = [];
+          let afterSite: string | undefined;
+          const maxChunks = 2_048;
+          for (let chunk = 0; chunk < maxChunks; chunk++) {
+            const page = await broker.requestStateExport({
+              ...(afterSite ? { afterSite } : {}),
+              ...(sites ? { sites } : {}),
+            });
+            collected.push(...page.cookies);
+            for (const item of page.skipped ?? []) {
+              if (!exportSkipped.has(item.site)) {
+                exportSkipped.add(item.site);
+                skipped.push(item);
+              }
+            }
+            if (!page.nextAfterSite) return collected;
+            if (afterSite !== undefined && page.nextAfterSite <= afterSite)
+              throw new OpensteerError({
+                code: "conflict",
+                message: "Browser Runtime returned an invalid cookie export cursor.",
+              });
+            afterSite = page.nextAfterSite;
+          }
+          throw new OpensteerError({
+            code: "bad_request",
+            message:
+              "This browser holds more cookies than can be copied at once. Pass specific sites to copy.",
+          });
+        });
+      }
+      for (const [site, siteCookies] of cookiesBySite(jar, sites)) record(site, siteCookies);
+      return { entries, skipped };
+    } catch (error) {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    }
+  }
+
+  /** Replaces cookies for one or more sites in a Mac/Runner or Cloud profile. */
+  async applyProfileCookies(
+    ownerId: UserId,
+    profileId: BrowserProfileId,
+    entries: readonly ProfileCookieEntry[],
+  ): Promise<{
+    readonly copied: number;
+    readonly skipped: readonly {
+      readonly site: string;
+      readonly reason: "unsupported" | "too-large";
+    }[];
+  }> {
+    if (this.#closed) throw profileTransferError("session-closed");
+    if (!(await this.hasProfile(ownerId, profileId)))
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: "Browser profile not found." }),
+      );
+    if (entries.length === 0) return { copied: 0, skipped: [] };
+    const hosted = this.hosted?.ofProfile(profileId);
+    if (hosted) {
+      const applied = await this.#applyHostedSitesCookies(hosted, entries);
+      if (typeof applied === "string") throw profileTransferError(applied);
+      if (applied.status !== "applied") throw profileTransferError(applied.status);
+      return { copied: applied.copied, skipped: applied.skipped };
+    }
+    const maxMacSiteBytes = 960 * 1_024;
+    const validEntries: ProfileCookieEntry[] = [];
+    const skipped: { readonly site: string; readonly reason: "unsupported" | "too-large" }[] = [];
+    for (const entry of entries) {
+      if (
+        entry.cookies.length > maxBrowserSourceCookies ||
+        Buffer.byteLength(JSON.stringify(entry.cookies)) > maxMacSiteBytes
+      ) {
+        skipped.push({ site: entry.site, reason: "too-large" });
+        continue;
+      }
+      try {
+        siteCookieReplacementBatch(entry.site, [], entry.cookies);
+        validEntries.push(entry);
+      } catch {
+        skipped.push({ site: entry.site, reason: "unsupported" });
+      }
+    }
+    if (validEntries.length === 0) return { copied: 0, skipped };
+    return this.#withProfileBroker(ownerId, profileId, (broker) =>
+      this.#serializeKey(`profile-write:${profileId}`, async () => {
+        if (!broker.stateImport) throw profileTransferError("runtime-outdated");
+        let copied = 0;
+        let wroteAny = false;
+        const partialWords = () =>
+          copied > 0
+            ? `Copied ${copied} ${copied === 1 ? "site" : "sites"} before the browser disconnected. Later sign-ins may have been applied. Check the page before trying again.`
+            : browserSignInOutcomeUnknownWords;
+        for (const { site, cookies } of validEntries) {
+          try {
+            await broker.requestStateImport(site, cookies);
+            wroteAny = true;
+            copied++;
+          } catch (error) {
+            if (error instanceof OperationOutcomeUnknown)
+              throw copied > 0 ? new OperationOutcomeUnknown(partialWords()) : error;
+            // A confirmed-unsent site-level refusal leaves the browser untouched for this site.
+            if (
+              error instanceof OpensteerError &&
+              (error.code === "bad_request" || error.reason === "too-large")
+            ) {
+              skipped.push({
+                site,
+                reason: error.reason === "too-large" ? "too-large" : "unsupported",
+              });
+              continue;
+            }
+            if (wroteAny) throw new OperationOutcomeUnknown(partialWords());
+            if (!this.#brokers.has(broker.sessionId)) throw profileTransferError("session-closed");
+            throw error instanceof Error ? raisedBeforeEffect(error) : error;
+          }
+        }
+        return { copied, skipped };
+      }),
+    );
+  }
+
+  async #withHostedCdp<T>(
+    hosted: HostedBrowser,
+    run: (cdp: HostedCdp) => Promise<T>,
+  ): Promise<T | "session-closed" | "runtime-outdated"> {
+    const sessionId = hosted.catalog.sessionId;
+    const stillOpen = () =>
+      !this.#closed && !hosted.missing && this.hosted?.ofSession(sessionId) === hosted;
+    if (!stillOpen()) return "session-closed";
+    const cdp = new HostedCdp({
+      grant: (signal) => hosted.agent(signal),
+      authorize: async () => {
+        if (!stillOpen()) throw new BrowserConnectionLost("Cloud browser closed.");
+      },
+      onEvent: () => {},
+      targets: async () => {},
+      maxPayload: 64 * 1_024 * 1_024,
+    });
+    try {
+      return await run(cdp);
+    } catch (error) {
+      if (error instanceof OperationOutcomeUnknown) throw error;
+      if (error instanceof OpensteerError && error.reason === "runtime-outdated")
+        return "runtime-outdated";
+      if (!stillOpen()) return "session-closed";
+      throw error;
+    }
+  }
+
+  #applyHostedSiteCookies(
+    hosted: HostedBrowser,
+    site: string,
+    cookies: readonly BrowserCookie[],
+  ): Promise<ApplySiteCookiesResult> {
+    return this.#serializeKey(`hosted-state-import:${hosted.catalog.sessionId}`, () =>
+      this.#withHostedCdp(hosted, (cdp) =>
+        cdp.applySiteCookies(site, cookies, browserSignInOutcomeUnknownWords),
+      ),
+    );
+  }
+
+  #applyHostedSitesCookies(
+    hosted: HostedBrowser,
+    entries: readonly ProfileCookieEntry[],
+  ): Promise<
+    import("./hosted-cdp.js").ApplySitesCookiesResult | "session-closed" | "runtime-outdated"
+  > {
+    return this.#serializeKey(`hosted-state-import:${hosted.catalog.sessionId}`, () =>
+      this.#withHostedCdp(hosted, (cdp) =>
+        cdp.applySitesCookies(entries, browserSignInOutcomeUnknownWords),
+      ),
+    );
+  }
+
+  async #withProfileBroker<T>(
+    ownerId: UserId,
+    profileId: BrowserProfileId,
+    run: (broker: HostedBrowserBroker) => Promise<T>,
+  ): Promise<T> {
+    const broker = await this.#serializeKey(`profile-wake:${profileId}`, async () => {
+      for (const existing of this.#brokers.values()) {
+        if (existing.live && existing.ownerId === ownerId && existing.profileId === profileId) {
+          this.#transferHolders.set(
+            existing.sessionId,
+            (this.#transferHolders.get(existing.sessionId) ?? 0) + 1,
+          );
+          return existing;
+        }
+      }
+      let started: StartBrowserSessionResult;
+      try {
+        started = await this.start({
+          ownerId,
+          profileId,
+          origin: "trigger",
+          reuseExisting: true,
+        });
+      } catch (error) {
+        throw error instanceof Error && !(error instanceof OperationOutcomeUnknown)
+          ? raisedBeforeEffect(error)
+          : error;
+      }
+      const live = this.#brokers.get(started.session.id);
+      if (!live) throw profileTransferError("session-closed");
+      if (!started.wasExisting) this.#transferWokenSessions.add(live.sessionId);
+      this.#transferHolders.set(
+        live.sessionId,
+        (this.#transferHolders.get(live.sessionId) ?? 0) + 1,
+      );
+      return live;
+    });
+    try {
+      return await run(broker);
+    } finally {
+      await this.#serializeKey(`profile-wake:${profileId}`, async () => {
+        const remaining = (this.#transferHolders.get(broker.sessionId) ?? 1) - 1;
+        if (remaining > 0) {
+          this.#transferHolders.set(broker.sessionId, remaining);
+          return;
+        }
+        this.#transferHolders.delete(broker.sessionId);
+        if (!this.#transferWokenSessions.has(broker.sessionId) || !broker.live) return;
+        if (broker.consumerCount > 0) {
+          this.#transferWokenSessions.delete(broker.sessionId);
+          return;
+        }
+        for (const actor of this.#actors.values()) {
+          if (actor.sessionId === broker.sessionId) {
+            this.#transferWokenSessions.delete(broker.sessionId);
+            return;
+          }
+        }
+        const runs = await this.#repository
+          .countBrowserSessionAttachments(broker.sessionId)
+          .catch(() => 1);
+        if (
+          runs > 0 ||
+          broker.consumerCount > 0 ||
+          (this.#transferHolders.get(broker.sessionId) ?? 0) > 0 ||
+          !this.#transferWokenSessions.has(broker.sessionId) ||
+          !broker.live
+        ) {
+          this.#transferWokenSessions.delete(broker.sessionId);
+          return;
+        }
+        this.#transferWokenSessions.delete(broker.sessionId);
+        await this.stop(ownerId, broker.sessionId).catch(() => undefined);
+      });
+    }
   }
 
   /** The answers to one Request take turns: one may make a browser before the Request is settled. */
@@ -8185,6 +8477,8 @@ export class BrowserService {
           message: "The browser session is no longer attached to its Runtime.",
         });
       }
+      // Once the owner's viewer opens a woken transfer session, keep the browser open.
+      this.#transferWokenSessions.delete(sessionId);
       await withTimeout(broker.ready(), this.#connectTimeoutMs, {
         timeoutError: () => unavailable("Browser is reconnecting."),
       });
@@ -8435,6 +8729,8 @@ export class BrowserService {
 
       await Promise.allSettled(this.#historyTails.values());
       this.#brokers.clear();
+      this.#transferWokenSessions.clear();
+      this.#transferHolders.clear();
       for (const id of this.#personUseGroups.keys()) this.#endPersonUse(id);
       this.#requestPins.clear();
     })();
@@ -8500,6 +8796,7 @@ export class BrowserService {
             message: "This browser browser session is running on another placement.",
           });
         }
+        this.#transferWokenSessions.delete(existing.id);
         return async () => {
           await broker.ready();
           return { session: await this.#personSession(existing, input.ownerId), wasExisting: true };
@@ -8835,6 +9132,7 @@ export class BrowserService {
             cardFill: target.cardFill === true,
             signIn: target.signIn === true,
             stateImport: target.stateImport === true,
+            stateExport: target.stateExport === true,
             onState: (state) => {
               // Abort waits on the ready frame, so a held row lock must not outlive the attach deadline.
               const budget =
@@ -10001,9 +10299,22 @@ export class BrowserService {
   }
 }
 
+function profileTransferError(status: "runtime-outdated" | "session-closed"): OpensteerError {
+  return raisedBeforeEffect(
+    status === "runtime-outdated"
+      ? new OpensteerError({
+          code: "conflict",
+          reason: "runtime-outdated",
+          message: "Update Opensteer on that computer to copy sign-ins.",
+        })
+      : new OpensteerError({ code: "runner_offline", message: "That browser is unavailable." }),
+  );
+}
+
 interface PendingStateImport {
+  readonly kind: "import" | "export";
   readonly reject: (error: unknown) => void;
-  readonly resolve: () => void;
+  readonly resolve: (value: unknown) => void;
   readonly timeout: NodeJS.Timeout;
   submitted: boolean;
 }
@@ -10070,6 +10381,7 @@ interface HostedBrowserBrokerOptions {
   readonly cardFill?: boolean;
   readonly signIn: boolean;
   readonly stateImport: boolean;
+  readonly stateExport?: boolean;
   readonly onState: (state: HostedBrowserSessionState) => Promise<BrowserSessionRecord>;
   readonly onTerminal: (info?: { readonly transportDisconnect: boolean }) => void | Promise<void>;
   readonly validateInitialReady?: (surfaces: readonly BrowserSurface[]) => void;
@@ -10364,6 +10676,7 @@ export class HostedBrowserBroker {
   readonly cardFill?: boolean;
   readonly signIn: boolean;
   readonly stateImport: boolean;
+  readonly stateExport: boolean;
 
   readonly #readSessionState: HostedBrowserBrokerOptions["readSessionState"];
   #sessionStateTimer: NodeJS.Timeout | undefined;
@@ -10463,6 +10776,7 @@ export class HostedBrowserBroker {
     this.cardFill = options.cardFill === true;
     this.signIn = options.signIn;
     this.stateImport = options.stateImport;
+    this.stateExport = options.stateExport === true;
     this.#connectTimeoutMs = options.connectTimeoutMs;
     this.#onState = options.onState;
     this.#onTerminal = options.onTerminal;
@@ -10841,6 +11155,10 @@ export class HostedBrowserBroker {
    */
   get live(): boolean {
     return this.#runtimeReady && !this.#settled && !this.#channelClosed;
+  }
+
+  get sessionId(): BrowserSessionId {
+    return this.#sessionId;
   }
 
   get groupId(): BrowserSessionId {
@@ -11327,9 +11645,42 @@ export class HostedBrowserBroker {
   }
 
   requestStateImport(site: string, cookies: readonly BrowserCookie[]): Promise<void> {
+    return this.#enqueueState("import", { cookies: [...cookies], site, type: "state.import" });
+  }
+
+  get consumerCount(): number {
+    return this.#consumers.size;
+  }
+
+  requestStateExport(options?: {
+    readonly afterSite?: string | undefined;
+    readonly sites?: readonly string[] | undefined;
+  }): Promise<{
+    readonly cookies: readonly BrowserCookie[];
+    readonly nextAfterSite?: string | undefined;
+    readonly skipped?:
+      readonly { readonly site: string; readonly reason: "too-large" }[] | undefined;
+  }> {
+    return this.#enqueueState("export", {
+      type: "state.export",
+      ...(options?.afterSite ? { afterSite: options.afterSite } : {}),
+      ...(options?.sites?.length ? { sites: [...options.sites] } : {}),
+    });
+  }
+
+  #enqueueState<T>(
+    kind: "import" | "export",
+    frame:
+      | { readonly type: "state.import"; readonly site: string; readonly cookies: BrowserCookie[] }
+      | {
+          readonly type: "state.export";
+          readonly afterSite?: string;
+          readonly sites?: string[];
+        },
+  ): Promise<T> {
     const operation = this.#stateImportTail.then(
-      () => this.#importState(site, cookies),
-      () => this.#importState(site, cookies),
+      () => this.#stateOperation<T>(kind, frame),
+      () => this.#stateOperation<T>(kind, frame),
     );
     this.#stateImportTail = operation.then(
       () => undefined,
@@ -11338,7 +11689,16 @@ export class HostedBrowserBroker {
     return operation;
   }
 
-  #importState(site: string, cookies: readonly BrowserCookie[]): Promise<void> {
+  #stateOperation<T>(
+    kind: "import" | "export",
+    frame:
+      | { readonly type: "state.import"; readonly site: string; readonly cookies: BrowserCookie[] }
+      | {
+          readonly type: "state.export";
+          readonly afterSite?: string;
+          readonly sites?: string[];
+        },
+  ): Promise<T> {
     if (this.#settled || !this.#runtimeReady) {
       return Promise.reject(
         new OpensteerError({ code: "conflict", message: "Browser Runtime is not ready." }),
@@ -11346,10 +11706,11 @@ export class HostedBrowserBroker {
     }
     const operationId = randomUUID();
     const timeoutAbort = new AbortController();
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const pending: PendingStateImport = {
+        kind,
         reject,
-        resolve,
+        resolve: resolve as (value: unknown) => void,
         submitted: false,
         timeout: setTimeout(() => {
           if (!this.#pendingStateImports.delete(operationId)) return;
@@ -11357,11 +11718,14 @@ export class HostedBrowserBroker {
           // Rule 4: once `state.import` crossed the submit edge, a missing reply may mean the
           // cookies were already applied in the browser context; never classify as retryable timeout.
           reject(
-            pending.submitted
+            kind === "import" && pending.submitted
               ? new OperationOutcomeUnknown(browserSignInOutcomeUnknownWords)
               : new OpensteerError({
                   code: "timeout",
-                  message: "Browser Runtime did not apply the sign-in in time.",
+                  message:
+                    kind === "import"
+                      ? "Browser Runtime did not apply the sign-in in time."
+                      : "Browser Runtime did not export cookies in time.",
                   retryable: true,
                 }),
           );
@@ -11370,12 +11734,7 @@ export class HostedBrowserBroker {
       pending.timeout.unref();
       this.#pendingStateImports.set(operationId, pending);
       void this.#sendCommand(
-        {
-          cookies: [...cookies],
-          operationId,
-          site,
-          type: "state.import",
-        },
+        { ...frame, operationId },
         timeoutAbort.signal,
         () => {
           pending.submitted = true;
@@ -11386,7 +11745,9 @@ export class HostedBrowserBroker {
         clearTimeout(pending.timeout);
         this.#pendingStateImports.delete(operationId);
         pending.reject(
-          pending.submitted ? new OperationOutcomeUnknown(browserSignInOutcomeUnknownWords) : error,
+          kind === "import" && pending.submitted
+            ? new OperationOutcomeUnknown(browserSignInOutcomeUnknownWords)
+            : error,
         );
       });
     });
@@ -11426,7 +11787,7 @@ export class HostedBrowserBroker {
     for (const pending of this.#pendingStateImports.values()) {
       clearTimeout(pending.timeout);
       pending.reject(
-        pending.submitted
+        pending.kind === "import" && pending.submitted
           ? new OperationOutcomeUnknown(browserSignInOutcomeUnknownWords)
           : new OpensteerError({ code: "conflict", message: "The device is restarting." }),
       );
@@ -11639,7 +12000,7 @@ export class HostedBrowserBroker {
       return false;
     if (message.type === "state.import.result") {
       const pending = this.#pendingStateImports.get(message.operationId);
-      if (!pending) return false;
+      if (!pending || pending.kind !== "import") return false;
       clearTimeout(pending.timeout);
       this.#pendingStateImports.delete(message.operationId);
       if (message.error)
@@ -11649,7 +12010,21 @@ export class HostedBrowserBroker {
             ? new OperationOutcomeUnknown(browserSignInOutcomeUnknownWords)
             : agentProtocolError(message.error),
         );
-      else pending.resolve();
+      else pending.resolve(undefined);
+      return false;
+    }
+    if (message.type === "state.export.result") {
+      const pending = this.#pendingStateImports.get(message.operationId);
+      if (!pending || pending.kind !== "export") return false;
+      clearTimeout(pending.timeout);
+      this.#pendingStateImports.delete(message.operationId);
+      if (message.error) pending.reject(agentProtocolError(message.error));
+      else
+        pending.resolve({
+          cookies: message.cookies ?? [],
+          ...(message.nextAfterSite ? { nextAfterSite: message.nextAfterSite } : {}),
+          ...(message.skipped ? { skipped: message.skipped } : {}),
+        });
       return false;
     }
     if (message.type === "browser.tab.icon") {
@@ -13063,7 +13438,7 @@ export class HostedBrowserBroker {
       for (const pending of this.#pendingStateImports.values()) {
         clearTimeout(pending.timeout);
         pending.reject(
-          pending.submitted
+          pending.kind === "import" && pending.submitted
             ? new OperationOutcomeUnknown(browserSignInOutcomeUnknownWords)
             : new OpensteerError({ code: "conflict", message: "Browser Runtime disconnected." }),
         );

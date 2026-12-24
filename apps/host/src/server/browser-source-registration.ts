@@ -77,6 +77,7 @@ export type BrowserSourceCommand = Extract<
       | `browser.source.${string}`
       | "browser.site.remove"
       | "browser.session.sign-in"
+      | "browser.sign-in.copy"
       | "browser.sign-in.respond"
       | "browser.password-sign-in.respond";
   }
@@ -87,23 +88,36 @@ export function isBrowserSourceCommand(command: HostApiCommand): command is Brow
     command.type.startsWith("browser.source.") ||
     command.type === "browser.site.remove" ||
     command.type === "browser.session.sign-in" ||
+    command.type === "browser.sign-in.copy" ||
     command.type === "browser.sign-in.respond" ||
     command.type === "browser.password-sign-in.respond"
   );
 }
 
-/** A paired Chrome's name or its removal, as the owner: the person, or an agent the door admitted. */
+/** A paired Chrome's name, its removal, or a browser sign-in copy, for the person or an admitted agent. */
 export async function ownerBrowserSourceCommand(
   options: Pick<BrowserSourceRpcOptions, "service">,
   ownerId: UserId,
   command: Extract<
     BrowserSourceCommand,
-    { type: "browser.source.rename" | "browser.source.revoke" }
+    { type: "browser.source.rename" | "browser.source.revoke" | "browser.sign-in.copy" }
   >,
 ): Promise<HostApiCommandOutput> {
   if (command.type === "browser.source.rename")
     await options.service.renameSource({ ownerId, sourceId: command.sourceId, name: command.name });
-  else await options.service.revokeSource({ ownerId, sourceId: command.sourceId });
+  else if (command.type === "browser.source.revoke")
+    await options.service.revokeSource({ ownerId, sourceId: command.sourceId });
+  else
+    return {
+      type: command.type,
+      ...(await options.service.copySignIns({
+        from: command.from,
+        idempotencyKey: command.idempotencyKey,
+        ownerId,
+        ...(command.sites ? { sites: command.sites } : {}),
+        to: command.to,
+      })),
+    };
   return { type: command.type };
 }
 
@@ -121,6 +135,7 @@ export async function handleBrowserSourceCommand(
       };
     case "browser.source.rename":
     case "browser.source.revoke":
+    case "browser.sign-in.copy":
       return ownerBrowserSourceCommand(options, ownerId, command);
     case "browser.site.remove":
       await options.service.removeSite({

@@ -1204,6 +1204,15 @@ class PlaywrightLaunchedBrowser implements LaunchedBrowser {
     }
   }
 
+  async readCookies(deadline: AbortSignal): Promise<readonly unknown[]> {
+    deadline.throwIfAborted();
+    const { cookies } = await this.browserCdp.send(
+      "Storage.getCookies",
+      this.browserContextId ? { browserContextId: this.browserContextId } : {},
+    );
+    return cookies;
+  }
+
   close(): Promise<void> {
     this.closePromise ??= this.closeOnce();
     return this.closePromise;

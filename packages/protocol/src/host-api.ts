@@ -208,6 +208,7 @@ import { IdentityConfigViewSchema, OwnerProfileViewSchema } from "./bootstrap.js
 import {
   BrowserSignInDecisionSchema,
   BrowserSignInOutcomeSchema,
+  BrowserSignInProblemSchema,
   BrowserSourceInspectionSchema,
   BrowserSourceNameSchema,
   BrowserSourcePairingSchema,
@@ -1516,6 +1517,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     surfaceId: BrowserSurfaceIdSchema.optional(),
     url: z.string().min(1).max(2_048),
   }),
+  z
+    .strictObject({
+      from: z.union([BrowserProfileIdSchema, BrowserSourceIdSchema]),
+      idempotencyKey: idempotencyKeySchema,
+      sites: z.array(z.string().min(1).max(2_048)).min(1).max(500).optional(),
+      to: BrowserProfileIdSchema,
+      type: z.literal("browser.sign-in.copy"),
+    })
+    .refine((command) => command.from !== command.to, {
+      message: "Choose two different browsers.",
+      path: ["to"],
+    }),
   z.strictObject({
     decision: BrowserSignInDecisionSchema,
     idempotencyKey: idempotencyKeySchema,
@@ -1969,6 +1982,16 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("browser.source.revoke") }),
   z.object({ type: z.literal("browser.site.remove") }),
   z.object({ type: z.literal("browser.session.sign-in"), outcome: BrowserSignInOutcomeSchema }),
+  z.object({
+    copied: z.number().int().nonnegative(),
+    skipped: z.array(
+      z.object({
+        reason: BrowserSignInProblemSchema,
+        site: BrowserSiteSchema,
+      }),
+    ),
+    type: z.literal("browser.sign-in.copy"),
+  }),
   /** `outcome` is null after a decline. A pending Request stays pending on any problem. */
   z.object({
     type: z.literal("browser.sign-in.respond"),
@@ -2822,6 +2845,7 @@ export const hostFeatureCapabilities: Readonly<
 > = {
   "rpc automaticModels.get": "automatic-models-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
+  "command browser.sign-in.copy": "browser-sign-in-copy-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",
   "command browser.exit.set": "hosted-browser-exit-v1",

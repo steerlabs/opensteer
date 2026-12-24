@@ -817,6 +817,18 @@ const BaselineBrowserClientMessageSchema = z
       type: z.literal("state.import"),
     }),
     /**
+     * Host-only; the Host never relays it from a viewer or an agent. Exports the
+     * browser context's cookie jar in site-aligned chunks under the frame limit
+     * without modifying or closing anything.
+     */
+    z.strictObject({
+      ...browserBase,
+      afterSite: BrowserSiteSchema.optional(),
+      operationId: z.uuid(),
+      sites: z.array(BrowserSiteSchema).min(1).max(2_000).optional(),
+      type: z.literal("state.export"),
+    }),
+    /**
      * Host-only. Asks a Runtime that advertised `signIn` what Opensteer
      * Passwords on its Mac can do for this site,
      * without asking the person.
@@ -1186,6 +1198,23 @@ const BaselineBrowserServerMessageSchema = z.discriminatedUnion("type", [
     error: ProtocolErrorSchema.nullable(),
     operationId: z.uuid(),
     type: z.literal("state.import.result"),
+  }),
+  z.strictObject({
+    ...browserBase,
+    cookies: z.array(BrowserCookieSchema).max(20_000).optional(),
+    error: ProtocolErrorSchema.nullable(),
+    nextAfterSite: BrowserSiteSchema.optional(),
+    operationId: z.uuid(),
+    skipped: z
+      .array(
+        z.strictObject({
+          reason: z.literal("too-large"),
+          site: BrowserSiteSchema,
+        }),
+      )
+      .max(2_000)
+      .optional(),
+    type: z.literal("state.export.result"),
   }),
   z.strictObject({
     ...browserBase,

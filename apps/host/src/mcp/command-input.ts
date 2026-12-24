@@ -276,6 +276,15 @@ export function commandInputSources(
       from("input.profileId", profile);
       if (offers("opensteer_task_list")) from("input.threadId", tasks);
     }
+    if (type === "browser.sign-in.copy") {
+      from("to", profile);
+      from(
+        "from",
+        scope === "selected"
+          ? profile
+          : `${profile}, or opensteer_state browser-sources → sources[].id`,
+      );
+    }
   }
   if (type === "access.set" && grant && !connectionStateAreas(grant).includes("access")) {
     from("change", "This selection does not include any device, app or plugin to change.");

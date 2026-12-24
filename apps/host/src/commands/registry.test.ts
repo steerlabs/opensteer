@@ -51,6 +51,7 @@ const expectedFamily = (type: CommandType): string => {
     type.startsWith("browser.source.") ||
     type === "browser.site.remove" ||
     type === "browser.session.sign-in" ||
+    type === "browser.sign-in.copy" ||
     type === "browser.sign-in.respond" ||
     type === "browser.password-sign-in.respond"
   )

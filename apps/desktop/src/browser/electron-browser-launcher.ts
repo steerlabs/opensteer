@@ -1046,6 +1046,10 @@ class ElectronLaunchedBrowser implements LaunchedBrowser {
     return this.context.replaceSiteCookies(site, cookies, deadline);
   }
 
+  readCookies(deadline: AbortSignal): Promise<readonly unknown[]> {
+    return this.context.readCookies(deadline);
+  }
+
   onClose(listener: () => void): void {
     this.#events.on("close", listener);
   }
@@ -1364,6 +1368,13 @@ class ElectronBrowserContext implements BrowserContext {
         await this.#profileSession.cookies.flushStore();
       }, deadline);
     } else await replace();
+  }
+
+  readCookies(deadline: AbortSignal): Promise<readonly unknown[]> {
+    return this.#withCookieTarget(deadline, async (command) => {
+      const live = asRecord(await command("Network.getAllCookies")).cookies;
+      return Array.isArray(live) ? live : [];
+    });
   }
 
   close(): Promise<void> {

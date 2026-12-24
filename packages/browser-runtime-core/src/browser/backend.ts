@@ -570,6 +570,8 @@ export interface LaunchedBrowser {
     cookies: readonly BrowserCookie[],
     deadline: AbortSignal,
   ): Promise<void>;
+  /** Reads the live context's raw CDP cookies without modifying or closing anything. */
+  readCookies?(deadline: AbortSignal): Promise<readonly unknown[]>;
 }
 
 /** Engine support for profiles stored natively on this computer. */

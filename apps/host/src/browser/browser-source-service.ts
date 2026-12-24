@@ -4,9 +4,12 @@ import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import WebSocket, { type RawData } from "ws";
 import {
+  BrowserSiteSchema,
   OpensteerError,
+  raisedBeforeEffect,
   browserSessionClosedReason,
   isLoopbackHostname,
+  type BrowserProfileId,
   type BrowserSourceId,
   type Request,
   type RequestId,
@@ -188,7 +191,8 @@ export class BrowserSourceService {
   readonly #deploymentId: DeploymentId;
   readonly #store: BrowserSourceStore;
   readonly #requests: SignInRequests;
-  readonly #browser: Pick<BrowserService, "applySiteCookies" | "signInTarget">;
+  readonly #browser: Pick<BrowserService, "applySiteCookies" | "signInTarget"> &
+    Partial<Pick<BrowserService, "hasProfile" | "readProfileCookies" | "applyProfileCookies">>;
   /** Signs with the Host identity key the invitation's authority names. */
   readonly #sign: (bytes: Uint8Array) => string;
   readonly #canonicalOrigin: string;
@@ -221,7 +225,8 @@ export class BrowserSourceService {
     readonly deploymentId: DeploymentId;
     readonly store: BrowserSourceStore;
     readonly requests: SignInRequests;
-    readonly browser: Pick<BrowserService, "applySiteCookies" | "signInTarget">;
+    readonly browser: Pick<BrowserService, "applySiteCookies" | "signInTarget"> &
+      Partial<Pick<BrowserService, "hasProfile" | "readProfileCookies" | "applyProfileCookies">>;
     readonly sign: (bytes: Uint8Array) => string;
     readonly canonicalOrigin: string;
     /** A networked Home's app host suffix: the sites of its apps are refused as its own. */
@@ -645,8 +650,131 @@ export class BrowserSourceService {
   }
 
   /**
-   * The owner signs the site of `url` in, in a session they control, and the
-   * site is remembered for the personal deployment. The click is the consent.
+   * Copies sign-in cookies from a browser profile or paired Chrome into a target browser profile.
+   * One command for UI and agents: `sites` omitted copies every site the source holds (except
+   * Opensteer's own addresses and loopback); whole-site replacement means the source wins cleanly.
+   */
+  async copySignIns(input: {
+    readonly ownerId: UserId;
+    readonly from: BrowserProfileId | BrowserSourceId;
+    readonly to: BrowserProfileId;
+    readonly sites?: readonly string[];
+    readonly idempotencyKey: string;
+  }): Promise<{
+    copied: number;
+    skipped: { site: string; reason: BrowserSignInProblem }[];
+  }> {
+    if (input.from === input.to)
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "bad_request", message: "Choose two different browsers." }),
+      );
+    const invocationId = invocationUuid(`copy:${input.ownerId}:${input.idempotencyKey}`);
+    if (this.#uncertainInvocations.has(invocationId))
+      throw new OperationOutcomeUnknown(
+        "The sign-in may have been applied. Check the page before trying again.",
+      );
+    if (
+      !this.#browser.hasProfile ||
+      !this.#browser.readProfileCookies ||
+      !this.#browser.applyProfileCookies
+    )
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "conflict", message: "Browser transfer is unavailable." }),
+      );
+    const skipped: { site: string; reason: BrowserSignInProblem }[] = [];
+    const skippedSites = new Set<string>();
+    const skip = (site: string, reason: BrowserSignInProblem) => {
+      if (skippedSites.has(site)) return;
+      skippedSites.add(site);
+      skipped.push({ site, reason });
+    };
+    const entries: {
+      readonly site: string;
+      readonly cookies: readonly import("@opensteer/browser-profile/cookies").BrowserCookie[];
+    }[] = [];
+    try {
+      if (!(await this.#browser.hasProfile(input.ownerId, input.to)))
+        throw new OpensteerError({ code: "not_found", message: "Browser profile not found." });
+      let requested: string[] | undefined;
+      const allowed: string[] = [];
+      if (input.sites) {
+        const seen = new Set<string>();
+        requested = [];
+        for (const raw of input.sites) {
+          let site: string;
+          try {
+            site = parseSignInSite(raw);
+          } catch (error) {
+            const fallback = normalizeUnsupportedSite(raw);
+            if (fallback) {
+              skip(fallback, "unsupported");
+              continue;
+            }
+            throw error;
+          }
+          if (seen.has(site)) continue;
+          seen.add(site);
+          requested.push(site);
+          if (await this.#refusesSite(site)) skip(site, "not-allowed");
+          else allowed.push(site);
+        }
+        if (allowed.length === 0) return { copied: 0, skipped };
+      }
+      if (input.from.startsWith("bsr_")) {
+        const source = (await this.#store.list(input.ownerId)).find((row) => row.id === input.from);
+        if (!source)
+          throw new OpensteerError({
+            code: "not_found",
+            message: "That Chrome is no longer connected.",
+          });
+        if (!this.#isConnected(source.id))
+          throw new OpensteerError({ code: "runner_offline", message: "That Chrome is offline." });
+        if (!requested)
+          throw new OpensteerError({
+            code: "conflict",
+            reason: "chrome-update-required",
+            message: "Update the Opensteer Chrome extension or pass sites to copy from Chrome.",
+          });
+        for (const site of allowed) {
+          const exported = await this.#exportChromeSite(source, site);
+          if (exported.status === "exported") entries.push({ site, cookies: exported.cookies });
+          else skip(site, exported.problem);
+        }
+      } else {
+        const read = await this.#browser.readProfileCookies(
+          input.ownerId,
+          input.from as BrowserProfileId,
+          requested ? allowed : undefined,
+        );
+        for (const item of read.skipped) skip(item.site, item.reason);
+        for (const entry of read.entries) {
+          if (await this.#refusesSite(entry.site)) skip(entry.site, "not-allowed");
+          else entries.push(entry);
+        }
+      }
+    } catch (error) {
+      throw error instanceof Error && !(error instanceof OperationOutcomeUnknown)
+        ? raisedBeforeEffect(error)
+        : error;
+    }
+    if (entries.length === 0) return { copied: 0, skipped };
+    try {
+      const applied = await this.#browser.applyProfileCookies(input.ownerId, input.to, entries);
+      for (const item of applied.skipped) skip(item.site, item.reason);
+      return { copied: applied.copied, skipped };
+    } catch (error) {
+      if (error instanceof OperationOutcomeUnknown) this.#uncertainInvocations.add(invocationId);
+      throw error;
+    }
+  }
+
+  /**
+   * Shim for one-site Chrome sign-in into a live session (`browser.session.sign-in`), built on the
+   * same Chrome export and cookie-apply core as `copySignIns`.
+   * Kept alive on the wire by:
+   * - `apps/web/src/components/browser/browser-sign-in.tsx` (in-tab sign-in toolbar)
+   * - `apps/mobile/src/browser/chrome-sign-in-action.tsx` and already-shipped mobile/web builds
+   * - Fresh/Guest sessions (`profileId === null`) which have no profile ID for `browser.sign-in.copy`.
    */
   async sessionSignIn(input: {
     readonly ownerId: UserId;
@@ -1342,6 +1470,41 @@ export class BrowserSourceService {
     return result;
   }
 
+  async #exportChromeSite(
+    source: BrowserSourceRecord,
+    site: string,
+  ): Promise<
+    | {
+        readonly status: "exported";
+        readonly peer: SourceSocket;
+        readonly cookies: readonly import("@opensteer/browser-profile/cookies").BrowserCookie[];
+      }
+    | { readonly status: "problem"; readonly problem: BrowserSignInProblem }
+  > {
+    const peer = this.#connections.get(source.id);
+    if (!peer?.ready) return { status: "problem", problem: "chrome-offline" };
+    let reply: SourceReply;
+    try {
+      reply = await this.#request(peer, { type: "source.export", operationId: randomUUID(), site });
+    } catch {
+      return { status: "problem", problem: "chrome-offline" };
+    }
+    if (reply.type !== "source.export.result")
+      return { status: "problem", problem: "chrome-offline" };
+    if (reply.result.status !== "exported")
+      return { status: "problem", problem: reply.result.status };
+    try {
+      return {
+        status: "exported",
+        peer,
+        cookies: validateBrowserSourceSnapshot(site, reply.result.snapshot).cookies,
+      };
+    } catch {
+      // One site Chrome and the Host scope differently fails alone; the connection stays.
+      return { status: "problem", problem: "unsupported" };
+    }
+  }
+
   async #performDelivery(input: DeliveryInput): Promise<Delivery> {
     const { site, source, target } = input;
     const receipt = await this.#store.getSignIn(input);
@@ -1352,23 +1515,9 @@ export class BrowserSourceService {
       );
     }
     if (await this.#refusesSite(site)) return problem("not-allowed", site, null);
-    const peer = this.#connections.get(source.id);
-    if (!peer?.ready) return problem("chrome-offline", site, source.name);
-    let reply: SourceReply;
-    try {
-      reply = await this.#request(peer, { type: "source.export", operationId: randomUUID(), site });
-    } catch {
-      return problem("chrome-offline", site, source.name);
-    }
-    if (reply.type !== "source.export.result") return problem("chrome-offline", site, source.name);
-    if (reply.result.status !== "exported") return problem(reply.result.status, site, source.name);
-    let cookies;
-    try {
-      cookies = validateBrowserSourceSnapshot(site, reply.result.snapshot).cookies;
-    } catch {
-      // One site Chrome and the Host scope differently fails alone; the connection stays.
-      return problem("unsupported", site, source.name);
-    }
+    const exported = await this.#exportChromeSite(source, site);
+    if (exported.status !== "exported") return problem(exported.problem, site, source.name);
+    const { peer, cookies } = exported;
     // Every check below runs after the last round trip before the import, so
     // nothing that changed while Chrome exported is missed.
     const current = await this.#browser.signInTarget({
@@ -1967,6 +2116,20 @@ function readSourceMessage(raw: string, wire: number): ClientMessage | UnknownMe
   if (wire >= tolerantWire) return readClientMessage(raw);
   try {
     return BrowserSourceClientMessageSchema.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function normalizeUnsupportedSite(raw: string): string | null {
+  const trimmed = raw.trim();
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
+      return null;
+    }
+    const candidate = `${url.protocol}//${url.hostname}`;
+    return BrowserSiteSchema.safeParse(candidate).success ? candidate : null;
   } catch {
     return null;
   }
