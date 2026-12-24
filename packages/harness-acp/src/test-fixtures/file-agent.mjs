@@ -48,6 +48,15 @@ switch (process.argv[2]) {
       const { id, method, params } = JSON.parse(line);
       if (id === undefined) continue;
       const reply = (result) => send({ jsonrpc: "2.0", id, result });
+      const update = (value) =>
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: params.sessionId, update: value },
+        });
+      // Some engines state their context size before anything else, even ahead of a refusal.
+      if (method === "session/prompt")
+        update({ sessionUpdate: "usage_update", size: 200_000, used: 1_234 });
       // Catalog probes have no tool server. Keep those healthy and reject only a real Run.
       if (
         process.argv[3] === method &&
@@ -83,16 +92,9 @@ switch (process.argv[2]) {
             previousReference:
               [...history.matchAll(/Reference ([\da-f-]{36})/gu)].at(-1)?.[1] ?? null,
           };
-          send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: {
-              sessionId: params.sessionId,
-              update: {
-                sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: JSON.stringify(receipt) },
-              },
-            },
+          update({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: JSON.stringify(receipt) },
           });
           reply({ stopReason: "end_turn" });
           break;

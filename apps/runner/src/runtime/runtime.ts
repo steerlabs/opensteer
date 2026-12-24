@@ -216,6 +216,7 @@ import {
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { LiveProgressBuffer } from "./live-progress.js";
 import { RunJournal, RunJournalError } from "./run-journal.js";
+import { RunStart } from "./run-start.js";
 
 /** A Run's fresh capability tokens, or null once its grant has ended. */
 export type RefreshedRunCredentials = { readonly run: string } | null;
@@ -379,6 +380,7 @@ interface HarnessAuthenticationEntry {
  */
 interface RunReports {
   readonly events: RunJournal;
+  readonly start: RunStart;
   readonly queue: MutationQueue;
   sessionBound: Extract<RunnerOperationalReport, { readonly type: "runner.session-bound" }> | null;
   /** Pre-start prompt-dispatched signal, cleared once a durable event supersedes it. */
@@ -4674,6 +4676,7 @@ export class RunnerRuntime {
         queue: new MutationQueue(),
         runWorking: null,
         sessionBound: null,
+        start: new RunStart(),
         terminal: null,
       },
       leaseCorrelated: false,
@@ -6404,7 +6407,11 @@ export class RunnerRuntime {
       outcome.type === "run.failed" || outcome.type === "run.retry"
         ? this.#runRedactionContext(active)
         : undefined;
-    const event = fittedDurableEvent(outcome, redaction);
+    for (const event of active.journal.start.admit(fittedDurableEvent(outcome, redaction)))
+      await this.#recordEvent(active, event);
+  }
+
+  async #recordEvent(active: ActiveRun, event: HarnessDurableEvent): Promise<void> {
     const { context } = active.command;
     const pending = PendingAgentEventV2Schema.parse({
       bindingGeneration: context.bindingGeneration,
