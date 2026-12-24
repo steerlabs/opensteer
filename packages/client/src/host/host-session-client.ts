@@ -826,8 +826,8 @@ export class HttpHostClient {
       auth = null;
     }
     // Native images bypass the Host transport. A mobile route without a
-    // verified, cached header cannot supply a preview yet.
-    if (this.#authorizationHeader && this.initialSavedState && !auth) return null;
+    // verified, cached header cannot supply a preview yet. A browser's cookie goes by itself.
+    if (this.initialSavedState && this.#authorizationHeader && !auth) return null;
     return {
       uri,
       ...(auth ? { headers: { Authorization: auth } } : {}),

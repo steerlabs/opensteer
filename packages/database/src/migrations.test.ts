@@ -85,6 +85,7 @@ import {
   workFollowsMainComputerMigrationName,
   waitingCloudComputerMigrationName,
   onePluginMigrationName,
+  mainComputerStayedMigrationName,
   retainedChangeBytesMigrationName,
   runsWithoutACountMigrationName,
   tasksOnEveryComputerMigrationName,
@@ -310,6 +311,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     causalChainsWithoutBudgetsMigrationName,
     hostedNameMigrationName,
     onePluginMigrationName,
+    mainComputerStayedMigrationName,
     retainedChangeBytesMigrationName,
     hostedBrowserLogoutNotifyMigrationName,
   ]);

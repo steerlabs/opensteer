@@ -350,6 +350,7 @@ const clearedMainComputer = {
   // Left by earlier releases, which kept backups: they were of the source's database.
   pendingBackups: sql<Record<string, unknown>>`'{}'::jsonb`,
   change: null,
+  stayed: null,
   pendingCompletionTransferId: null,
   pendingCompletionToken: null,
   waitingCloudComputerId: null,
@@ -553,6 +554,7 @@ export async function holdAfterRestore(
       restoreId: sql<string>`gen_random_uuid()`,
       pausedAt: now,
       leaseUntil: null,
+      stayed: null,
       updatedAt: now,
     };
     if (main) await tx.updateTable("mainComputer").set(hold).execute();

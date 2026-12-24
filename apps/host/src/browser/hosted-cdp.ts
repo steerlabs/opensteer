@@ -85,6 +85,7 @@ const unconfirmed = () =>
   new OperationOutcomeUnknown(
     "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",
   );
+const asChild = z.object({ parentId: z.string() });
 const asSession = z.object({ sessionId: z.string() });
 const asTarget = z.object({ targetId: z.string() });
 const asCookies = z.object({ cookies: z.array(z.unknown()) });
@@ -99,6 +100,11 @@ const siteCookieTimeout = () =>
     retryable: true,
   });
 type Budget = { maxBytes: number; maxDepth: number; maxEntries: number };
+type Pending = PromiseWithResolvers<unknown> & {
+  mayHaveEffect: boolean;
+  inputTarget?: string;
+  departure?: NodeJS.Timeout;
+};
 type Listener = (method: string, params: CdpParameters) => void;
 const files = new Set(["Opensteer.stageFile", "Opensteer.downloads", "Opensteer.readDownload"]);
 
@@ -112,7 +118,7 @@ export class HostedCdp {
   #queued = Promise.resolve();
 
   readonly #options: Options;
-  readonly #pending = new Map<number, PromiseWithResolvers<unknown> & { mayHaveEffect: boolean }>();
+  readonly #pending = new Map<number, Pending>();
   readonly #events = new Map<string, Listener>();
   readonly #staged = new Set<string>();
   readonly #scriptId = randomUUID();
@@ -176,7 +182,13 @@ export class HostedCdp {
         });
     } else this.#disconnect(socket);
   }
-  async #wire(method: string, params?: CdpParameters, sessionId?: string, mayHaveEffect = false) {
+  async #wire(
+    method: string,
+    params?: CdpParameters,
+    sessionId?: string,
+    mayHaveEffect = false,
+    attachedTarget?: string,
+  ) {
     const socket = this.#socket;
     if (
       !socket ||
@@ -188,16 +200,31 @@ export class HostedCdp {
     const frame = JSON.stringify({ id, method, params, sessionId });
     if (Buffer.byteLength(frame) + socket.bufferedAmount > standardCdpBufferedMaxBytes)
       throw lost();
-    const pending = Promise.withResolvers<unknown>();
+    const pending: Pending = { ...Promise.withResolvers<unknown>(), mayHaveEffect };
+    if (
+      attachedTarget &&
+      (method === "Input.dispatchKeyEvent" || method === "Input.dispatchMouseEvent")
+    )
+      pending.inputTarget = attachedTarget;
     // Only a submitted command can be uncertain. Setup and inventory requests stay ordinary failures.
-    this.#pending.set(id, { ...pending, mayHaveEffect });
+    this.#pending.set(id, pending);
     try {
       socket.send(frame, (error) => {
         if (error) this.#disconnect(socket);
       });
       return await pending.promise;
     } finally {
+      clearTimeout(pending.departure);
       this.#pending.delete(id);
+    }
+  }
+  // A renderer swap can strand the acknowledgement. A real reply often follows
+  // the frame event, so give only the input already on its way a second to answer.
+  #frameLeft(target: string) {
+    for (const pending of this.#pending.values()) {
+      if (pending.inputTarget !== target || pending.departure) continue;
+      pending.departure = setTimeout(() => pending.reject(unconfirmed()), 1000);
+      pending.departure.unref();
     }
   }
   #refresh(destroyed?: string) {
@@ -289,6 +316,7 @@ export class HostedCdp {
       params,
       sessionId,
       !!command && !readsBrowserCommand(method, params),
+      attachedTarget,
     );
     command?.written();
     const value = await reply;
@@ -365,7 +393,12 @@ export class HostedCdp {
         handshakeTimeout: 5000,
         maxPayload: standardCdpMessageMaxBytes,
         perMessageDeflate: false,
+        // One message a turn, also of several in one packet. An answer passes through promises and
+        // an event does not, so in one turn an event would overtake the answer sent before it.
+        allowSynchronousEvents: false,
       }));
+    // Discovery is always on. Destroyed and crashed events carry only the id.
+    const parents = new Map<string, string>();
     socket.on("message", (data) => {
       if (socket !== this.#socket) return;
       try {
@@ -382,16 +415,31 @@ export class HostedCdp {
           msg.params?.targetInfo
         )
           return;
-        if (
-          !options.isolated &&
-          !msg.sessionId &&
-          ["Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged"].includes(
-            msg.method,
-          )
-        )
-          void this.#refresh(
-            msg.method === "Target.targetDestroyed" ? msg.params?.targetId : undefined,
-          ).catch(() => this.#disconnect(socket));
+        if (!msg.sessionId && msg.method.startsWith("Target.target")) {
+          const info = msg.params?.targetInfo;
+          const id = info?.targetId ?? msg.params?.targetId;
+          const created = msg.method === "Target.targetCreated";
+          const changed = msg.method === "Target.targetInfoChanged";
+          const destroyed = msg.method === "Target.targetDestroyed";
+          if ((created || changed) && info?.type === "iframe") {
+            const parent = info.parentId ?? info.parentFrameId;
+            if (parent) parents.set(id, parent);
+          }
+          // Iframes are not tabs. Asking for inventory here would disconnect
+          // a full attachment before the outstanding input could settle.
+          if (parents.has(id)) {
+            if (changed || destroyed || msg.method === "Target.targetCrashed") {
+              let parent = parents.get(id);
+              for (let depth = 0; parent && depth < parents.size; depth++) {
+                this.#frameLeft(parent);
+                parent = parents.get(parent);
+              }
+            }
+            if (destroyed) parents.delete(id);
+          } else if (!options.isolated && (created || changed || destroyed)) {
+            void this.#refresh(destroyed ? id : undefined).catch(() => this.#disconnect(socket));
+          }
+        }
         this.#events.get(msg.sessionId ?? "")?.(msg.method, msg.params ?? {});
       } catch {
         this.#disconnect(socket);
@@ -462,7 +510,16 @@ export class HostedCdp {
           );
           return {
             send: (method, params) => this.#send(method, params, sessionId, targetId),
-            onEvent: (listener) => listen(sessionId, listener),
+            onEvent: (listener) =>
+              listen(sessionId, (method, params) => {
+                // When the client enabled Page, the channel identifies the page directly.
+                if (
+                  method === "Page.frameDetached" ||
+                  (method === "Page.frameNavigated" && asChild.safeParse(params.frame).success)
+                )
+                  this.#frameLeft(targetId);
+                listener(method, params);
+              }),
             close: async () => {
               this.#events.delete(sessionId);
               if (this.#socket === socket)

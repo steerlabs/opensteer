@@ -176,8 +176,9 @@ export const cloudComputerCopy = {
   "cloud.ip.title": "Browser IP",
   "cloud.ip.assigned": "Assigned",
   "cloud.ip.assignedDetail": "Sites see one steady address for this computer.",
-  "cloud.ip.pending": "Being set up",
-  "cloud.ip.pendingDetail": "Browsing waits until its address is ready.",
+  "cloud.ip.pending": "Not set up yet",
+  "cloud.ip.pendingDetail":
+    "This computer has no browser until then. Agents can browse on your other computers.",
   "cloud.ip.paused": "Browsing unavailable",
   "cloud.ip.pausedDetail":
     "Its Browser IP isn’t available. Opensteer keeps trying and waits for this IP before loading pages.",

@@ -6,10 +6,12 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  readlink,
   realpath,
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -179,6 +181,10 @@ it(
         join(source.config.dataDirectory, "ui-builds", interfaceFile),
         "<title>Mine</title>\n",
       );
+      const sourceHome = source.config.personal!.agentHome;
+      await mkdir(join(sourceHome, "skills"));
+      await symlink("../MEMORY.md", join(sourceHome, "skills", "notes"));
+      await symlink("/nowhere/on/this/computer", join(sourceHome, "elsewhere"));
       const archivePath = join(scratch, "home.osarchive");
       // Deletions in the trees wait while the export runs, and go on once it has finished.
       const hold = archivedTreeDeletions.hold.bind(archivedTreeDeletions);
@@ -222,6 +228,10 @@ it(
         occurrencesCanceled: 0,
         automationsSkipped: [],
       });
+      const movedHome = destination.config.personal!.agentHome;
+      expect(await readlink(join(movedHome, "skills", "notes"))).toBe("../MEMORY.md");
+      expect(await readFile(join(movedHome, "skills", "notes"), "utf8")).toBe("remember\n");
+      expect(await readlink(join(movedHome, "elsewhere"))).toBe("/nowhere/on/this/computer");
 
       const deployment = await target.database
         .selectFrom("deployments")
@@ -558,6 +568,7 @@ it(
         join(source.config.personal!.agentHome, "noise.bin"),
         randomBytes(512 * 1024),
       );
+      await symlink("MEMORY.md", join(source.config.personal!.agentHome, "CLAUDE.md"));
       const options = { quiesced: true, agentHome: source.config.personal!.agentHome };
       const first = join(scratch, "first.osarchive");
       const second = join(scratch, "second.osarchive");
@@ -592,12 +603,24 @@ it(
       await expect(adoptDeployment(destination.config, sealedFile(second), {})).rejects.toThrow(
         /did not finish/u,
       );
+      // A link placed before is kept as one of the archive's; one the person changed stops it.
+      const placedLink = join(destination.config.personal!.agentHome, "CLAUDE.md");
+      expect(await readlink(placedLink)).toBe("MEMORY.md");
+      await rm(placedLink);
+      await symlink("mine.md", placedLink);
+      await expect(adoptDeployment(destination.config, sealedFile(first), {})).rejects.toThrow(
+        /Opensteer didn't put .+CLAUDE\.md there/u,
+      );
+      expect(await readlink(placedLink)).toBe("mine.md");
+      await rm(placedLink);
+      await symlink("MEMORY.md", placedLink);
 
       // The same archive again discards all of that and completes.
       const adopted = await adoptDeployment(destination.config, sealedFile(first), {});
       expect(adopted.adoption).toMatchObject({ epoch: 2, formerMainRunnerIds: [run.runnerId] });
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);
       expect(await readFile(memory, "utf8")).toBe("remember\n");
+      expect(await readlink(placedLink)).toBe("MEMORY.md");
       expect(
         (
           await loadOrCreateCredentialKey({ dataDirectory: destination.config.dataDirectory })

@@ -7726,6 +7726,36 @@ it("does not block channel release or other channels' domain work behind a held 
   }
 });
 
+it("tells an agent the contexts a page already has only after the page answered what was asked before", async () => {
+  const hub = await hubPage("22");
+  try {
+    await (await hub.page.agentCdp()).send("Runtime.enable");
+    const agent = await hub.page.agentCdp();
+    const heard: string[] = [];
+    agent.on("Runtime.executionContextCreated", () => heard.push("context"));
+    // As Chromium: the page answers one command after the other, each in its own turn.
+    const { debugger: debug } = hub.contents;
+    const answer = debug.sendCommand.getMockImplementation()!;
+    let before: Promise<unknown> = Promise.resolve();
+    debug.sendCommand.mockImplementation((...command) => {
+      before = before.then(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        return answer(...command);
+      });
+      return before;
+    });
+    const ask = (method: string) => agent.send(method).then(() => heard.push(method));
+    await Promise.all([ask("Page.getFrameTree"), ask("Runtime.enable")]);
+    expect(heard).toEqual(["Page.getFrameTree", "context", "Runtime.enable"]);
+    // Asked again, the hub has nothing to tell, and still answers in turn.
+    heard.length = 0;
+    await Promise.all([ask("Page.getFrameTree"), ask("Runtime.enable")]);
+    expect(heard).toEqual(["Page.getFrameTree", "Runtime.enable"]);
+  } finally {
+    await hub.browser.close();
+  }
+});
+
 it("scales mouseWheel deltas synchronously from getZoomFactor and cached pageScale without Page.getLayoutMetrics", async () => {
   const hub = await hubPage("98");
   const contents = hub.contents;

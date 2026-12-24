@@ -1,3 +1,4 @@
+import type { ModelUsage } from "@anthropic-ai/claude-agent-sdk";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -238,6 +239,57 @@ async function readTranscriptTailLines(
   } finally {
     await handle.close();
   }
+}
+
+/** Claude Code's running count for a conversation, under the names its results use. */
+export interface ClaudeRunningCount {
+  readonly modelUsage: Readonly<Record<string, ModelUsage>>;
+  readonly total_cost_usd: number;
+}
+
+/** The count a transcript line states; none for a message that only mentions one, or a cut line. */
+function runningCount(line: string): ClaudeRunningCount | undefined {
+  if (!line.includes('"type":"cost-state"')) return undefined;
+  let state: unknown;
+  try {
+    state = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  return isRecord(state) &&
+    state.type === "cost-state" &&
+    isRecord(state.modelUsage) &&
+    typeof state.totalCostUSD === "number"
+    ? {
+        modelUsage: state.modelUsage as Record<string, ModelUsage>,
+        total_cost_usd: state.totalCostUSD,
+      }
+    : undefined;
+}
+
+/**
+ * What Claude Code had counted when a process last left this conversation. The next process counts
+ * on from there, not from zero, so a Run it starts is charged only what comes on top.
+ */
+export async function readClaudeRunningCount(
+  claudeConfigDir: string,
+  sessionId: string,
+): Promise<ClaudeRunningCount | undefined> {
+  try {
+    const transcriptPath = await findClaudeTranscriptFile(claudeConfigDir, sessionId);
+    if (!transcriptPath) return undefined;
+    for (const tailBytes of transcriptTailReadSizes) {
+      const { lines, wholeFile } = await readTranscriptTailLines(transcriptPath, tailBytes);
+      for (const line of lines.toReversed()) {
+        const count = runningCount(line);
+        if (count) return count;
+      }
+      if (wholeFile) return undefined;
+    }
+  } catch {
+    // Without the count nothing is known to come on top of anything.
+  }
+  return undefined;
 }
 
 /**

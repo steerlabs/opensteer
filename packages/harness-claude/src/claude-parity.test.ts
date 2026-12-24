@@ -316,6 +316,7 @@ async function openHarness(
     readonly dependencies?: Partial<ClaudeHarnessDependencies>;
     readonly environment?: Readonly<Record<string, string>>;
     readonly protocolLogDirectory?: string;
+    readonly providerStateKind?: "ambient" | "isolated";
     readonly resumeReference?: string;
     readonly claudeConfigDir?: string;
   } = {},
@@ -831,6 +832,64 @@ describe("Claude harness T3 parity overhaul", () => {
       },
     );
 
+    it("charges a Run only what comes on top of the count Claude Code takes up with the conversation", async () => {
+      const claudeConfigDir = await makeTempDir("claude-count-");
+      const reference = randomUUID();
+      const count = (times: number) => ({
+        "claude-sonnet-5-6": {
+          inputTokens: times * 100,
+          outputTokens: times * 10,
+          cacheReadInputTokens: times * 1_000,
+          cacheCreationInputTokens: times * 50,
+          costUSD: times / 10,
+        },
+      });
+      // Claude Code 2.1.295 writes its running count when it exits and goes on from it when resumed.
+      const left = (times: number) =>
+        JSON.stringify({ type: "cost-state", totalCostUSD: times / 10, modelUsage: count(times) });
+      const projectDir = join(claudeConfigDir, "projects", "test-proj");
+      await mkdir(projectDir, { recursive: true });
+      await writeFile(
+        join(projectDir, `${reference}.jsonl`),
+        [
+          left(3),
+          left(7),
+          JSON.stringify({ type: "last-prompt", text: "x".repeat(20_000) }),
+          // An agent may write about such a line, and a killed process may leave half of one.
+          JSON.stringify({ type: "assistant", message: { input: { type: "cost-state" } } }),
+          `${left(9).slice(0, 60)}\n`,
+        ].join("\n"),
+      );
+      const sdk: ClaudeAgentSdk = {
+        query: () =>
+          scriptedHandle([
+            initFrame(reference),
+            successFrame(reference, "Done.", { total_cost_usd: 0.8, modelUsage: count(8) }),
+          ]),
+      };
+      const { adapter, session } = await openHarness(sdk, {
+        claudeConfigDir,
+        resumeReference: reference,
+      });
+      const observer = observe(session.events);
+      await runTurn(session, "One more thing");
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+
+      expect(
+        observer.events.filter((event) => event.type === "run.usage").map(({ data }) => data),
+      ).toEqual([
+        {
+          cacheWriteTokens: 50,
+          cachedInputTokens: 1_000,
+          costUsd: expect.closeTo(0.1, 6),
+          inputTokens: 100,
+          outputTokens: 10,
+        },
+      ]);
+    });
+
     it("invalidates a warm session when the executable symlink realpath changes on disk", async () => {
       const binDir = await makeTempDir("claude-bin-");
       const binV1 = join(binDir, "claude-v1");
@@ -943,6 +1002,49 @@ describe("Claude harness T3 parity overhaul", () => {
       await observer.done;
       await adapter.close();
     });
+  });
+
+  describe("The person's own instructions", () => {
+    it.each(["isolated", "ambient"] as const)(
+      "reach an account with a folder of its own, and leave its files alone (%s)",
+      async (providerStateKind) => {
+        const home = await makeTempDir("claude-person-");
+        const claudeConfigDir = await makeTempDir("claude-account-");
+        await mkdir(join(home, ".claude", "rules"), { recursive: true });
+        await writeFile(join(home, ".claude", "rules", "dog.md"), "The dog is called Biscuit.");
+        const sdk: ClaudeAgentSdk = {
+          query: ({ options }) => {
+            const id = providerSessionIdOf(options);
+            return scriptedHandle([initFrame(id), successFrame(id, "Hello.")]);
+          },
+        };
+        const turn = async () => {
+          const { adapter, session } = await openHarness(sdk, {
+            claudeConfigDir,
+            environment: { HOME: home },
+            providerStateKind,
+          });
+          const observer = observe(session.events);
+          await runTurn(session, "Hello");
+          await session.stop();
+          await observer.done;
+          await adapter.close();
+        };
+        const own = () => readFile(join(claudeConfigDir, "CLAUDE.md"), "utf8").catch(() => null);
+        const rule = () =>
+          readFile(join(claudeConfigDir, "rules", "dog.md"), "utf8").catch(() => null);
+
+        await turn();
+        // The person's normal account reads `~/.claude` itself.
+        const separate = providerStateKind === "isolated";
+        expect(await own()).toBe(separate ? "@~/.claude/CLAUDE.md\n" : null);
+        expect(await rule()).toBe(separate ? "The dog is called Biscuit." : null);
+
+        await writeFile(join(claudeConfigDir, "CLAUDE.md"), "Written by the person.");
+        await turn();
+        expect(await own()).toBe("Written by the person.");
+      },
+    );
   });
 
   describe("5. Session ID adoption, benign post-terminal warm reuse, empty task-notification filter", () => {

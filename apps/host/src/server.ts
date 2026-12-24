@@ -44,7 +44,7 @@ import {
   mainComputerDevices,
   personalClientFrameMaxBytes,
 } from "@opensteer/protocol/personal-sync";
-import { attachPersonalSocket } from "./server/personal-socket.js";
+import { attachPersonalSocket, personalSocketCompression } from "./server/personal-socket.js";
 import { changeTaskHistory, readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
 import {
@@ -1006,15 +1006,17 @@ export async function createHostServer(
       return upgradeSocket(request, socket, head, callback);
     // This server has no asynchronous verifyClient hook. ws copies the limit
     // into the connection's receiver synchronously during handleUpgrade.
-    const limit = socketServer.options.maxPayload;
+    const { maxPayload: limit, perMessageDeflate } = socketServer.options;
     socketServer.options.maxPayload = standardCdp
       ? standardCdpMessageMaxBytes
       : personalClientFrameMaxBytes;
+    if (!standardCdp) socketServer.options.perMessageDeflate = personalSocketCompression;
     try {
       upgradeSocket(request, socket, head, callback);
     } finally {
       if (limit === undefined) delete socketServer.options.maxPayload;
       else socketServer.options.maxPayload = limit;
+      socketServer.options.perMessageDeflate = perMessageDeflate;
     }
   };
   registerPluginPageRoutes(

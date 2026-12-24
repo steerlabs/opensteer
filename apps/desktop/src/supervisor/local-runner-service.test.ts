@@ -1484,6 +1484,16 @@ describe("LocalRunnerService", () => {
         runnerName: "Studio Mac",
       });
       expect(running.children).toHaveLength(1);
+      // There it was "Main computer". One of several now, it goes by its own name.
+      // A rename that failed is tried again with the session bound by then.
+      running.host.names.set(former.runnerId, "Main computer");
+      running.host.renames.refuse = 1;
+      const bind = () => running.service.bindDeviceSession(target.deploymentId);
+      await expect(bind()).resolves.toBe("bound");
+      await eventually(() => running.host.renames.refuse === 0);
+      expect(running.host.names.get(former.runnerId)).toBe("Main computer");
+      await expect(bind()).resolves.toBe("already-bound");
+      await eventually(() => running.host.names.get(former.runnerId) === "Studio Mac");
     } finally {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());
@@ -1571,6 +1581,32 @@ describe("LocalRunnerService", () => {
       await running.service.shutdown();
       running.service.dispose();
     }
+  });
+
+  it("leaves a device the name its owner gave it", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://named.opensteer.test");
+    const running = fixture(config, targets);
+    try {
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
+      const { runnerId } = readTestIdentity(child.dataDirectory)!;
+      running.host.names.set(runnerId, "The one in the kitchen");
+      const readBefore = running.host.reads.machines;
+      await running.service.bindDeviceSession(target.deploymentId);
+      await eventually(() => running.host.reads.machines > readBefore);
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+    expect([...running.host.names.values()]).toEqual(["The one in the kitchen"]);
   });
 
   it("ends a device membership without erasing anything once a Change makes this Mac the main computer", async () => {
@@ -4270,6 +4306,9 @@ interface FakeHostHandlers {
  */
 function fakeHost(handlers: FakeHostHandlers) {
   const sessions = new Map<DeploymentId, FakeSession>();
+  /** What the Home calls each device; one it has no name for here is "". */
+  const names = new Map<string, string>();
+  const renames = { refuse: 0 };
   const binds: {
     deploymentId: DeploymentId;
     origin: string;
@@ -4277,7 +4316,7 @@ function fakeHost(handlers: FakeHostHandlers) {
     machineId: string;
     proof: { issuedAt: string; signature: string };
   }[] = [];
-  const reads = { sessions: 0 };
+  const reads = { machines: 0, sessions: 0 };
   const session = async (deploymentId: DeploymentId) => {
     if (handlers.currentSession) return handlers.currentSession(deploymentId);
     let current = sessions.get(deploymentId);
@@ -4316,7 +4355,20 @@ function fakeHost(handlers: FakeHostHandlers) {
             },
           };
         },
+        "machines.list": async () => {
+          reads.machines += 1;
+          const machines = binds.map(({ machineId: id }) => ({ id, name: names.get(id) ?? "" }));
+          return { ok: true, data: { machines } };
+        },
         "commands.dispatch": async (command: HostApiCommandInput) => {
+          if (command.type === "machine.rename") {
+            if (renames.refuse > 0) {
+              renames.refuse -= 1;
+              throw new Error("The connection was lost");
+            }
+            names.set(command.machineId, command.name);
+            return { ok: true, data: { type: command.type } };
+          }
           if (command.type === "machine.session.bind") {
             const current = await session(deploymentId);
             if (!current) throw new Error("No session to bind");
@@ -4356,7 +4408,7 @@ function fakeHost(handlers: FakeHostHandlers) {
         },
       }) as unknown as HostApiClient,
   );
-  return { api, binds, reads };
+  return { api, binds, names, reads, renames };
 }
 
 function fixture(

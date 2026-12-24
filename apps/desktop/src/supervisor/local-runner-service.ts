@@ -21,6 +21,7 @@ import {
   RunnerIdSchema,
   harnessCatalog,
   harnessExecutableEnvironmentVariable,
+  mainComputerDefaultName,
   shipsHarnessRuntimeBytes,
   type DeploymentId,
   type RunnerId,
@@ -1343,8 +1344,32 @@ export class LocalRunnerService {
     });
     if (!recorded) throw new Error("This Mac left before session binding completed.");
     this.#awaitingSession.delete(deploymentId);
+    // Also for a session bound before: it may be from before the move, and a rename may have failed.
+    void this.#takeOwnName(host, runnerId).catch((error: unknown) =>
+      this.#log("desktop.device.name-failed", { deploymentId, message: safeDetail(error) }),
+    );
     if (this.#signingIn.delete(deploymentId)) this.#emit();
     return outcome;
+  }
+
+  /**
+   * The computer Opensteer runs on is called "Main computer" from its first start. Once Opensteer
+   * moved away it is one of several, and goes by its own name unless its owner gave it another.
+   */
+  async #takeOwnName(host: HostApiClient, runnerId: string): Promise<void> {
+    const { machines } = hostApiData(await host["machines.list"]({}));
+    const here = machines.find(({ id }) => id === runnerId);
+    if (here?.name !== mainComputerDefaultName) return;
+    const name = (await this.#computerName()).trim().slice(0, 120);
+    if (name)
+      hostApiData(
+        await host["commands.dispatch"]({
+          type: "machine.rename",
+          machineId: here.id,
+          name,
+          idempotencyKey: randomUUID(),
+        }),
+      );
   }
 
   async #retireEnrollment(
