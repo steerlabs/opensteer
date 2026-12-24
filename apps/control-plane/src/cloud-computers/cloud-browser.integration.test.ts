@@ -114,7 +114,7 @@ integration("Cloud browser lifetime", () => {
     const own = await service.placement(host.deploymentId);
     expect(own).not.toBeNull();
     // Another person's computer boots, says it is that Opensteer, and never proves it.
-    const { id, account } = await f.buy();
+    const { id } = await f.buy();
     await db
       .updateTable("cloudComputers")
       .set({ deploymentId: host.deploymentId, bootCompletedAt: f.now })
@@ -123,11 +123,6 @@ integration("Cloud browser lifetime", () => {
     expect(await service.placement(host.deploymentId)).toEqual(own);
     // Kept its 30 days unpaid, it is deleted, and the other's Home keeps its credential.
     const lapsed = new Date(+f.now - billingLapseKeptMilliseconds - 60_000);
-    await db
-      .updateTable("cloudComputerCheckouts")
-      .set({ paidAt: lapsed })
-      .where("accountId", "=", account.id)
-      .execute();
     const { stripeSubscriptionId } = await db
       .updateTable("cloudComputers")
       .set({ billingStatus: "canceled", billingLapsedAt: lapsed, state: "suspended" })
