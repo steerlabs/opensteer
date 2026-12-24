@@ -62,7 +62,12 @@ async function setup(f: StoreFixture, suffix: string) {
     onError,
   });
   const caughtUp = vi.fn(async () => undefined);
+  const joined = Promise.withResolvers<void>();
+  let pending = 0;
   const asks = new DeviceNeedAsk({
+    asked: () => {
+      if (++pending === 2) joined.resolve();
+    },
     database,
     requests: store.requests,
     hold: new RequestHold({ store, continuations, onError, onStopped: () => undefined }),
@@ -104,6 +109,7 @@ async function setup(f: StoreFixture, suffix: string) {
   const status = async (id: RequestId) => (await store.requests.get(id))?.status;
   return {
     ...task,
+    joined: joined.promise,
     ask,
     asks,
     caller,
@@ -147,11 +153,19 @@ describeStore("what a call needs on a device", (it) => {
       },
     });
     // Another call that meets the same refusal waits for the same answer.
-    const second = s.ask(await s.computerUseOff(), "use-notes-again");
-
+    const refusal = await s.computerUseOff();
+    // The first grant lands between the second refusal and admission. Opening
+    // that call must not undo it, even when the next report is only a delta.
     expect(await s.reports({ ...bothOff, accessibility: "granted" })).toEqual([]);
+    const second = s.ask(refusal, "use-notes-again");
+    await s.joined;
     expect(await s.status(request.id)).toBe("pending");
-    expect(await s.reports(bothOn)).toEqual([request.id]);
+    await storeFixture.database
+      .updateTable("devices")
+      .set({ facts: sql`jsonb_set(facts, '{permissions,screen-recording}', '"granted"')` })
+      .where("id", "=", s.deviceId)
+      .execute();
+    expect(await s.reconciler.reconcileRunner(s.runnerId)).toMatchObject([{ id: request.id }]);
 
     for (const answer of await Promise.all([first, second]))
       expect(answer).toMatchObject({

@@ -9,7 +9,6 @@ import { commandResultReceipts, runCommandEffect, type CommandAttempts } from ".
 // separate resource, authentication flow, or approved command with its own outcome.
 const completedOnReply: Partial<Record<CommandType, string>> = {
   "thread.start": "The task and its first message were accepted.",
-  "thread.create": "The task was opened. Its status is its lifecycle.",
   "thread.rename": "The task was renamed. Its lifecycle is independent of the rename.",
   "thread.icon.set": "The icon was saved. The returned status is the task's lifecycle.",
   "thread.group.set": "The task's group was saved. The returned status is the task's lifecycle.",
@@ -65,7 +64,8 @@ it("requires an explicit receipt rule for command outputs that carry a status or
       typeof type === "string" &&
       Object.hasOwn(commandTable, type) &&
       (hasOutcomeProperty(z.toJSONSchema(variant, { io: "input", unrepresentable: "any" })) ||
-        type === "plugins.server.install")
+        type === "plugins.server.install" ||
+        type === "thread.stop.recheck")
     )
       commands.add(type);
   }
@@ -307,9 +307,11 @@ describe("the one way a command acts (G4)", () => {
     expect(settle).not.toHaveBeenCalled();
   });
 
-  it("replays the recorded installation version without consulting the current placement", async () => {
+  it.each([
+    { type: "plugins.server.install", version: 2 },
+    { type: "thread.stop.recheck", proven: false },
+  ])("replays $type without consulting the current state", async (result) => {
     const act = vi.fn();
-    const result = { type: "plugins.server.install", version: 2 };
     const receipt = { status: "done", result } as const;
     expect(
       await runCommandEffect({

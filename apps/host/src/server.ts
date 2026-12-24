@@ -40,7 +40,10 @@ import {
 } from "@opensteer/database";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
-import { personalClientFrameMaxBytes } from "@opensteer/protocol/personal-sync";
+import {
+  mainComputerDevices,
+  personalClientFrameMaxBytes,
+} from "@opensteer/protocol/personal-sync";
 import { attachPersonalSocket } from "./server/personal-socket.js";
 import { changeTaskHistory, readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
@@ -460,6 +463,12 @@ const HarnessAuthenticationParamsSchema = z.strictObject({
  */
 const machinePageLimit = 100;
 
+export type HomeReads = Omit<import("./mcp/handlers/commands.js").OwnerStateReads, "machines"> & {
+  machines: (
+    owner: UserId,
+  ) => Promise<ReturnType<(typeof hostApi)["machines.list"]["success"]["parse"]>>;
+};
+
 export interface HostServerDependencies {
   /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
   readonly superseded?: () => boolean;
@@ -504,7 +513,7 @@ export interface HostServerDependencies {
   /** The person's Requests for Home commands agents propose. */
   readonly commandRequests?: import("./commands/requests.js").CommandRequestService;
   /** Scoped facts only. Agent callers never receive the personal RPC table. */
-  readonly personReads?: (reads: import("./mcp/handlers/commands.js").OwnerStateReads) => void;
+  readonly personReads?: (reads: HomeReads) => void;
   /** Hands the agents' command door the owner's commands it runs for an admitted agent. */
   readonly accessCommand?: (run: AccessCommand) => void;
   /** `ended`: the device was turned off, which already ended its work with its own answer. */
@@ -2101,7 +2110,11 @@ export async function createHostServer(
     "mainComputer.change.preview": async (_input, context) => {
       const ownerId = requireRpcSession(context).user.id;
       await requirePersonalOwner(dependencies.store.database, ownerId);
-      return rpcSuccess(await followingWork(dependencies.store.database, ownerId));
+      const [work, machines] = await Promise.all([
+        followingWork(dependencies.store.database, ownerId),
+        machineSummaries(ownerId),
+      ]);
+      return rpcSuccess({ ...work, devices: mainComputerDevices(machines) });
     },
     "access.get": async (_input, context) =>
       rpcSuccess(
@@ -2914,21 +2927,6 @@ export async function createHostServer(
         await dependencies.attachments.discard(command.attachmentId, userId);
         return { type: command.type };
 
-      case "thread.create":
-        return threadService.create(userId, command);
-      case "ui.update": {
-        const { thread } = await threadService.start(
-          { kind: "person", userId },
-          {
-            type: "thread.start",
-            content: [{ type: "text", text: command.request ?? interfaceUpdateRequest }],
-            idempotencyKey: command.idempotencyKey,
-            title: "Update my interface",
-          },
-          session.id,
-        );
-        return { type: command.type, platform: command.platform, taskId: thread.id };
-      }
       case "thread.start": {
         const started = await threadService.start({ kind: "person", userId }, command, session.id);
         const [message] = await withClientSendKeys([started.message], readSendKeys(session));
@@ -3369,14 +3367,6 @@ export async function createHostServer(
           ownerId: userId,
         });
         return { type: command.type };
-      case "backup.run":
-        // Known to apps of every version; nothing here backs up to the account any more.
-        throw new OpensteerError({
-          code: "conflict",
-          message:
-            "Backups to your Opensteer account were removed. To keep a copy, download one with Export.",
-          retryable: false,
-        });
       case "mainComputer.restore.resume": {
         if (readmit || !dependencies.resumeRestore)
           throw new OpensteerError({ code: "not_found", message: "No restored Home is waiting." });
@@ -4271,9 +4261,6 @@ export async function advertisedBootstrapMethods(
  * registered at all, so the descriptor can never advertise a surface that
  * answers 404.
  */
-const interfaceUpdateRequest =
-  "Update my custom interface for this version of Opensteer. Keep my layout.";
-
 export function advertisedCapabilities(
   dependencies: Pick<
     HostServerDependencies,

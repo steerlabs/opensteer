@@ -5,12 +5,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (39)
+## Tasks, inputs, Requests (38)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `thread.start` | new task; parent = caller's task (lineage) ← `input` | widen-self | now | now | now | now | Create and send in one transaction |
-| `thread.create` | new task; parent = `input` | person-view | nf | nf | nf | nf | released apps only: they open a task, then send its first message; an agent uses `thread.start` |
 | `thread.rename` | task ← `threadId` | preference | now | now | now | now | agent path `tsvc:470` (`write`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.continueOnMainComputer` | task ← `threadId` | person-view | nf | nf | nf | nf | person only: a task leaves the computer its files are on, or a Run there nobody saw stop |
 | `thread.icon.set` | task ← `threadId` | preference | now | now | now | now | `commands.setThreadIcon` takes no authority (`server.ts:1893`) |
@@ -20,8 +19,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.input.steer` | waiting input ← `threadId`,`messageId` | widen-self | now | now | now | now | ; X11: the input steers the running Run, in that Run's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.cancel` | waiting input ← `messageId` | narrow | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.move` | waiting input ← `messageId` | preference | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `thread.stop.recheck` | the task's unconfirmed stop hold ← `threadId` | person-view | nf | nf | nf | nf | person-only recheck button on an unconfirmed stop (`server.ts:1877-1885`) |
-| `thread.backgroundWork.stop` | what the task left running ← `threadId` | person-view | nf | nf | nf | nf | person-only Stop on work left running; an agent stops a whole task with `thread.stop` |
+| `thread.stop.recheck` | the task's unconfirmed stop hold ← `threadId` | narrow | now | now | now | now | check containment in the task’s lineage, clearing the hold only on proof |
+| `thread.backgroundWork.stop` | what the task left running ← `threadId` | narrow | now | now | now | now | stop only what the task left running, in its own lineage |
 | `thread.input.lease.take` | the person's editor lease ← `messageId` + session | person-view | nf | nf | nf | nf | a lease belongs to one signed-in editor (`server.ts:1836-1846`) |
 | `thread.input.lease.renew` | same | person-view | nf | nf | nf | nf |  |
 | `thread.input.lease.release` | same | person-view | nf | nf | nf | nf |  |
@@ -49,12 +48,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `attachment.upload.create` | an upload slot for the person's client ← name, size | person-view | nf | nf | nf | nf | bytes arrive on the session-bound binary route; agents pass files by path |
 | `attachment.upload.discard` | same ← `attachmentId` | person-view | nf | nf | nf | nf |  |
 
-## Settings and defaults (8)
+## Settings and defaults (7)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `execution.preferences.remember` | execution defaults and model access ← `selection`,`accessMode`,`allowedModels` | preference / approve | now/ask | ask | now/ask | nf | `admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `viewer.timeZone.update` | the person's time zone | person-view | nf | nf | nf | nf | echoes only, stores nothing (`admin-svc:366-367`) |
 | `viewer.quietTasks.update` | quiet-task days | preference | now | ask | now | nf | `admin-svc:342` |
 | `viewer.name.update` | the owner's display name | identity | ask | ask | ask | nf | refused today (`admin-svc:135-137`) |
 | `settings.aiSetup.finish` | AI setup completion | preference | now | ask | now | nf | the shared settings read returns setup completion |
@@ -106,19 +104,17 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `device.exit.enable` | a paired desktop | identity | ask | ask | ask | nf | The person approves the exit change |
 | `device.exit.disable` | a paired desktop | identity | nf | nf | nf | nf | Owner only |
 
-## Remote access, account link, sign-ins (14)
+## Remote access, account link, sign-ins (12)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | Agents publish builds. The owner chooses one in a separate action. |
 | `ui.activate` | interface ← `platform` | preference | ask | ask | ask | nf | Only the owner can switch interfaces. Any agent eligible to publish may request an exact replacement. |
-| `ui.update` | interface ← `platform` | person-view | nf | nf | nf | nf | the button of an interface from before `message-execution-v1`: starts the person's own update task |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | session-bound service (`server.ts:2393`) |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.complete` | same | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.resume` | same | identity | ask | ask | ask | nf |  |
 | `personal.accountLink.unlink` | same | identity | ask | ask | ask | nf |  |
-| `backup.run` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.start` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.restore.resume` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.notNow` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
@@ -193,13 +189,12 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `channel.chat.create` | a new chat connection (an AgentConnection) on a chat account ← `accountId`, `conversation` (null = its direct messages), `senders` (fixed for life), `accessMode`, `grant` | widen-other | ask | ask | nf | nf | branch `host-api.ts:1026-1044`, `channel-handlers.ts:66-77`; "anyone" senders only for a named channel, holding tasks and plugins only; X13: a chat account and its chats are other connections, so not found for every connected agent |
 | `channel.me.link` | the person's own identity on a chat account ← `accountId`; returns a code the person sends from that account | identity | ask | ask | nf | nf | branch `host-api.ts:1046-1054`, `channel-handlers.ts:80-83`; the code is never returned to an agent; X13: a chat account and its chats are other connections, so not found for every connected agent |
 
-## Browser (18)
+## Browser (15)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `browser.session.start` | a page in a profile ← `input.profileId` | widen-self | now | now | now | now | owner-only `browser.start` (`server.ts:2504`); `tab_open` is the actor path; X11: the session goes on for the task it was started for, so a connection asks unless that lineage is its own |
 | `browser.session.close` | a browser session ← `sessionId` | narrow | now | now | now | now |  |
-| `browser.session.dismiss` | an unconfirmed closed browser ← `sessionId` | person-view | nf | nf | nf | nf | the person's dismissal of an unconfirmed-close warning; an agent must not clear it |
 | `browser.profile.create` | a new profile ← `input.name` | widen-self | now | ask | now | ask | its handler admits the agent where the profile is written (`browser-session-store.ts` createBrowserProfile) |
 | `browser.profile.rename` | a profile ← `profileId` | preference | now | ask | now | now | `admin-svc:613`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `browser.profile.delete` | a profile and its sign-ins ← `profileId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
@@ -212,8 +207,6 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.session.sign-in` | copy a site's Chrome sign-in into a session ← `sessionId`,`sourceId`,`url` | approve | ask | ask | ask | ask | today's `chrome_cookies_request` |
 | `browser.sign-in.respond` | a sign-in Request ← `requestId`; allow approve / decline narrow | approve / narrow | ask | ask | ask | ask | allow face points at the same Request |
 | `browser.password-sign-in.respond` | decline a saved-password sign-in ← `requestId` | approve / narrow | ask | ask | ask | ask | needs `context.session` (`bsr:150-154`); review G2: approve and approve-card release a saved login or a card (`apps/host/src/browser/password-sign-in-service.ts:815-927`); the allow face points at the same Request |
-| `browser.pool.restart` | a Cloud Computer's pooled browser ← `runnerId` | destroy | now | ask | now | nf |  |
-| `browser.pool.notice.seen` | a notice shown to the person | person-view | nf | nf | nf | nf |  |
 | `browser.exit.set` | Cloud Browser exit | identity | ask | ask | ask | nf | The person approves the exit change |
 
 ## Tabs and apps (10)
