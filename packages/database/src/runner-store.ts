@@ -194,6 +194,22 @@ async function presentMainRunner(transaction: Transaction<DatabaseSchema>) {
     .where("revokedAt", "is", null)
     .executeTakeFirst(databaseOperationOptions());
 }
+
+/** Where the Deployment's main computer runs its work; undefined until there is one. */
+export async function mainRunnerEnvironment(
+  database: Kysely<DatabaseSchema>,
+): Promise<EnvironmentId | undefined> {
+  const row = await database
+    .selectFrom("executionEnvironments")
+    .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
+    .select("executionEnvironments.id")
+    .where("runners.ownerKind", "=", "deployment")
+    .where("runners.ownerUserId", "is", null)
+    .where("runners.kind", "=", "main")
+    .where("runners.revokedAt", "is", null)
+    .executeTakeFirst();
+  return row?.id;
+}
 async function lockMainRunnerEnrollment(transaction: Transaction<DatabaseSchema>): Promise<void> {
   const lockKey = "deployment-main-runner-enrollment";
   await sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(
