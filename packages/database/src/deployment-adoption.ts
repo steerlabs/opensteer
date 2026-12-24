@@ -8,6 +8,7 @@ import {
   type EnvironmentId,
   type HostInstanceId,
   type RunnerId,
+  type ThreadId,
   type TriggerId,
   type UserId,
 } from "@opensteer/core";
@@ -28,11 +29,17 @@ import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
 import { markFollowingTasks } from "./following-work.js";
+import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { managedWorkspaceEnrollmentPrefix, revokeRunner } from "./runner-store.js";
 import type { DatabaseSchema } from "./schema.js";
-import { jsonValue, threadPathLinks, type ChannelLinks } from "./store-primitives.js";
+import {
+  jsonValue,
+  lockThreadRow,
+  threadPathLinks,
+  type ChannelLinks,
+} from "./store-primitives.js";
 import { resumedScheduleFireAt, skippedMemoryAfterMove } from "./trigger-store.js";
 
 /**
@@ -478,6 +485,7 @@ export async function settleRestoredWork(
     { links: threadPathLinks, message, liveOperationIds: new Set() },
     now,
   );
+  await warnWaitingTasks(database, step);
   // Include any new notices from settlement, as well as deliveries released by it.
   await step(async (tx) => {
     await tx
@@ -492,6 +500,91 @@ export async function settleRestoredWork(
       .set({ status: "unknown", lastError: message, updatedAt: now })
       .where("status", "in", ["pending", "retryable-failed"])
       .execute();
+  });
+}
+
+const restoredQueueNote =
+  "Opensteer was restored from a backup. The messages waiting in this task were already waiting when that backup was made, so you may have done their work since then, and nothing here would show it. Check for its effects before you repeat anything that has any outside this conversation.";
+
+/**
+ * A message still waiting for its turn may have been answered since the backup, mails and all. It
+ * goes on waiting, and its agent reads first that it may have done it. Where the next Run would not
+ * read that, the task's queue waits for its person instead.
+ */
+async function warnWaitingTasks(
+  database: Kysely<DatabaseSchema>,
+  step: ReturnType<typeof settlementStep>,
+): Promise<void> {
+  const waiting = await database
+    .selectFrom("threadWorkInputs")
+    .innerJoin("threads", "threads.id", "threadWorkInputs.threadId")
+    .select("threadWorkInputs.threadId")
+    .distinct()
+    .where("threadWorkInputs.state", "=", "pending")
+    .where("threads.removedAt", "is", null)
+    .where("threads.doneAt", "is", null)
+    .where("threads.status", "!=", "archived")
+    .where("threads.inputQueuePaused", "=", false)
+    .orderBy("threadWorkInputs.threadId")
+    .execute();
+  for (const { threadId } of waiting) {
+    const warned = await warnNextRun(step, threadId).catch((error: unknown) => {
+      // One task's full inbox must not keep the whole Home from coming back.
+      if (error instanceof OpensteerError) return false;
+      throw error;
+    });
+    if (!warned)
+      await step((tx) =>
+        tx
+          .updateTable("threads")
+          .set({ inputQueuePaused: true, inputQueuePausedBy: null })
+          .where("id", "=", threadId)
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom("threadWorkInputs")
+                .select("messageId")
+                .whereRef("threadWorkInputs.threadId", "=", "threads.id")
+                .where("threadWorkInputs.state", "=", "pending"),
+            ),
+          )
+          .execute(),
+      );
+  }
+}
+
+/** Whether the task's next Run reads the note before the first message that was waiting. */
+async function warnNextRun(
+  step: ReturnType<typeof settlementStep>,
+  threadId: ThreadId,
+): Promise<boolean> {
+  // As a starting Host would. The note goes the way of the Run it is for.
+  const { run } = await step(async (tx) => {
+    await lockThreadRow(tx, threadId);
+    const thread = await tx
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", threadId)
+      .executeTakeFirstOrThrow();
+    return ensureQueuedRun(tx, thread);
+  });
+  if (!run) return false;
+  return step(async (tx) => {
+    const { message } = await enqueueThreadInputInTransaction(tx, {
+      content: [{ type: "text", text: restoredQueueNote }],
+      idempotencyKey: `restored-from-backup:${run.id}`,
+      policy: "report",
+      requestedBy: run.requestedBy,
+      source: {
+        kind: "platform",
+        cause: "restored-from-backup",
+        referenceId: run.id,
+        sourceRunId: run.id,
+      },
+      threadId,
+    });
+    const { reportIds } = await reportsForRun(tx, run, message.sequence);
+    return reportIds.includes(message.id);
   });
 }
 

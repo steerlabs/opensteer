@@ -2,9 +2,12 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   createId,
   runTerminationUnprovenCode,
+  threadReportBatchMaxEntries,
+  threadReportMaxPendingEntries,
   type AuthSessionId,
   type EnvironmentId,
   type RunnerId,
+  type ThreadId,
 } from "@opensteer/core";
 import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
@@ -994,6 +997,132 @@ describeStore("restoring a backup", (test) => {
       { status: "unknown", command: "unknown" },
       { status: "unknown", command: "unknown" },
     ]);
+  });
+  test("a message that was waiting runs only after its agent read that it may have done it before", async ({
+    storeFixture: f,
+  }) => {
+    const waitingTask = async (label: string, reports = 0) => {
+      const task = await f.createRunFixture(label);
+      const send = (text: string, policy: "queue" | "report") =>
+        f.store.enqueueThreadInput({
+          content: [{ type: "text", text }],
+          idempotencyKey: `${label}-${policy}`,
+          policy,
+          requestedBy: task.userId,
+          source: { kind: "human" },
+          threadId: task.threadId,
+        });
+      await send("Send the mail", "queue");
+      if (reports > 0) {
+        const { message: first } = await send("A report", "report");
+        const message = await f.database
+          .selectFrom("messages")
+          .selectAll()
+          .where("id", "=", first.id)
+          .executeTakeFirstOrThrow();
+        const { approvalSort: _, ...input } = await f.database
+          .selectFrom("threadInputs")
+          .selectAll()
+          .where("messageId", "=", first.id)
+          .executeTakeFirstOrThrow();
+        const copies = Array.from({ length: reports - 1 }, (_copy, index) => ({
+          id: createId("message"),
+          rank: 1_000 + index,
+        }));
+        await f.database
+          .insertInto("messages")
+          .values(
+            copies.map(({ id, rank }) => ({
+              ...message,
+              id,
+              sequence: rank,
+              author: jsonValue(message.author),
+              content: jsonValue(message.content),
+            })),
+          )
+          .execute();
+        await f.database
+          .insertInto("threadInputs")
+          .values(
+            copies.map(({ id, rank }) => ({
+              ...input,
+              messageId: id,
+              queueRank: rank * 1_000_000,
+              idempotencyKey: `${label}-${rank}`,
+              authoritySource: jsonValue(input.authoritySource),
+              replyTarget: null,
+            })),
+          )
+          .execute();
+        await f.database
+          .updateTable("threads")
+          .set({ nextMessageSequence: "5000" })
+          .where("id", "=", task.threadId)
+          .execute();
+      }
+      return task;
+    };
+    const idle = await waitingTask("restore-waiting-idle");
+    const removed = await waitingTask("restore-waiting-removed");
+    // The note would come after more reports than a Run reads.
+    const crowded = await waitingTask("restore-waiting-crowded", threadReportBatchMaxEntries);
+    // No room for one more report.
+    const full = await waitingTask("restore-waiting-full", threadReportMaxPendingEntries);
+    // A message behind a Run that was at work has no Run of its own yet.
+    const behind = await f.startRunFixture("restore-waiting-behind");
+    await f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "And the second mail" }],
+      idempotencyKey: "restore-waiting-behind-next",
+      policy: "queue",
+      requestedBy: behind.userId,
+      source: { kind: "human" },
+      threadId: behind.thread.id,
+    });
+    await f.database
+      .updateTable("threads")
+      .set({ removedAt: new Date() })
+      .where("id", "=", removed.threadId)
+      .execute();
+
+    await restore(f);
+    await resumeAfterRestore(f.database, await restore(f));
+
+    const outcome = async (threadId: ThreadId) => {
+      // Its computer proved the stop of the Run that was at work.
+      const { inputQueuePaused } = await f.database
+        .updateTable("threads")
+        .set({ unconfirmedStopRunId: null })
+        .where("id", "=", threadId)
+        .returning("inputQueuePaused")
+        .executeTakeFirstOrThrow();
+      const run = await f.database
+        .selectFrom("runs")
+        .innerJoin("commands", "commands.runId", "runs.id")
+        .select(["runs.id", "commands.id as commandId"])
+        .where("runs.threadId", "=", threadId)
+        .where("runs.status", "=", "queued")
+        .where("commands.type", "=", "run.execute")
+        .executeTakeFirstOrThrow();
+      const claimed = await f.store.claimCommand(run.commandId, "resumed");
+      expect(claimed === null).toBe(inputQueuePaused);
+      const notes = await f.database
+        .selectFrom("threadInputs")
+        .innerJoin("messages", "messages.id", "threadInputs.messageId")
+        .select("messages.content")
+        .where("threadInputs.runId", "=", run.id)
+        .where(sql<boolean>`messages.author->>'cause' = 'restored-from-backup'`)
+        .execute();
+      return { inputQueuePaused, notes: notes.map(({ content }) => JSON.stringify(content)) };
+    };
+    const warned = {
+      inputQueuePaused: false,
+      notes: [expect.stringMatching(/restored from a backup.*Check/u)],
+    };
+    const held = { inputQueuePaused: true, notes: [] };
+    expect(await outcome(idle.threadId)).toEqual(warned);
+    expect(await outcome(behind.thread.id)).toEqual(warned);
+    expect(await outcome(crowded.threadId)).toEqual(held);
+    expect(await outcome(full.threadId)).toEqual(held);
   });
   test("only a colocated main Runner keeps its key across a restore", async ({
     storeFixture: f,

@@ -1937,6 +1937,52 @@ export async function cancelDisconnectedThreadInputInTransaction(
     : { revokedGrants: [] };
   return { revokedGrants: handed.revokedGrants };
 }
+/** The reports a Run reads when it starts, oldest first, and how many wait for one like it. */
+export async function reportsForRun(
+  transaction: Transaction<DatabaseSchema>,
+  run: Pick<RunRow, "connectionId" | "replyTarget" | "requestedBy" | "threadId">,
+  throughSequence: string,
+): Promise<{ readonly reportIds: readonly MessageId[]; readonly totalEligible: number }> {
+  const eligible = transaction
+    .selectFrom("threadInputs")
+    .innerJoin("messages", "messages.id", "threadInputs.messageId")
+    .where("threadInputs.threadId", "=", run.threadId)
+    .where("threadInputs.policy", "=", "report")
+    .where("threadInputs.state", "in", ["pending", "unknown"])
+    .where("threadInputs.requestedBy", "=", run.requestedBy)
+    .where(
+      sql<boolean>`thread_inputs.reply_target is not distinct from ${run.replyTarget === null ? null : JSON.stringify(run.replyTarget)}::jsonb`,
+    )
+    // A Run reads only the reports of work done under its own lineage.
+    .where(sql<boolean>`thread_inputs.connection_id is not distinct from ${run.connectionId}`)
+    .where("messages.sequence", "<=", throughSequence);
+  const total = await eligible
+    .select(({ fn }) => fn.countAll<string>().as("count"))
+    .executeTakeFirstOrThrow();
+  const totalEligible = safeCount(total.count);
+  const reportIds: MessageId[] = [];
+  let bytes = 2; // JSON array delimiters.
+  let afterSequence = "-1";
+  selection: while (totalEligible > 0 && reportIds.length < threadReportBatchMaxEntries) {
+    const candidates = await eligible
+      .selectAll("messages")
+      .where("messages.sequence", ">", afterSequence)
+      .orderBy("messages.sequence", "asc")
+      .limit(threadReportBatchMaxEntries)
+      .execute();
+    if (candidates.length === 0) break;
+    for (const candidate of candidates) {
+      afterSequence = String(candidate.sequence);
+      const candidateBytes =
+        Buffer.byteLength(JSON.stringify(messageFromRow(candidate)), "utf8") + 1;
+      if (bytes + candidateBytes > threadReportBatchMaxSerializedBytes) break selection;
+      reportIds.push(candidate.id);
+      bytes += candidateBytes;
+      if (reportIds.length === threadReportBatchMaxEntries) break selection;
+    }
+  }
+  return { reportIds, totalEligible };
+}
 export async function claimRunInputBatch(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
@@ -2035,45 +2081,7 @@ export async function claimRunInputBatch(
   // The Thread lock defines one snapshot for both first dispatch and retries.
   // Reports share delivery receipts with work, but never enter the work view.
   const throughSequence = (BigInt(thread.nextMessageSequence) - 1n).toString();
-  const eligible = transaction
-    .selectFrom("threadInputs")
-    .innerJoin("messages", "messages.id", "threadInputs.messageId")
-    .where("threadInputs.threadId", "=", run.threadId)
-    .where("threadInputs.policy", "=", "report")
-    .where("threadInputs.state", "in", ["pending", "unknown"])
-    .where("threadInputs.requestedBy", "=", run.requestedBy)
-    .where(
-      sql<boolean>`thread_inputs.reply_target is not distinct from ${run.replyTarget === null ? null : JSON.stringify(run.replyTarget)}::jsonb`,
-    )
-    // A Run reads only the reports of work done under its own lineage.
-    .where(sql<boolean>`thread_inputs.connection_id is not distinct from ${run.connectionId}`)
-    .where("messages.sequence", "<=", throughSequence);
-  const total = await eligible
-    .select(({ fn }) => fn.countAll<string>().as("count"))
-    .executeTakeFirstOrThrow();
-  const totalEligible = safeCount(total.count);
-  const reportIds: MessageId[] = [];
-  let cancelledCount = 0;
-  let bytes = 2; // JSON array delimiters.
-  let afterSequence = "-1";
-  selection: while (totalEligible > 0 && reportIds.length < threadReportBatchMaxEntries) {
-    const candidates = await eligible
-      .selectAll("messages")
-      .where("messages.sequence", ">", afterSequence)
-      .orderBy("messages.sequence", "asc")
-      .limit(threadReportBatchMaxEntries)
-      .execute();
-    if (candidates.length === 0) break;
-    for (const candidate of candidates) {
-      afterSequence = String(candidate.sequence);
-      const candidateBytes =
-        Buffer.byteLength(JSON.stringify(messageFromRow(candidate)), "utf8") + 1;
-      if (bytes + candidateBytes > threadReportBatchMaxSerializedBytes) break selection;
-      reportIds.push(candidate.id);
-      bytes += candidateBytes;
-      if (reportIds.length === threadReportBatchMaxEntries) break selection;
-    }
-  }
+  const { reportIds, totalEligible } = await reportsForRun(transaction, run, throughSequence);
   const selected = [seed.messageId, ...reportIds];
   const now = new Date();
   const claimed = await transaction
@@ -2157,7 +2165,7 @@ export async function claimRunInputBatch(
       reportContext: jsonValue({
         ...(executionChange ? { executionChange } : {}),
         messageIds: reportIds,
-        omittedCount: totalEligible - cancelledCount - reportIds.length,
+        omittedCount: totalEligible - reportIds.length,
         throughSequence,
       }),
     })
