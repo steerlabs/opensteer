@@ -7,6 +7,7 @@ import { expectedMutationSessionHeader } from "@opensteer/protocol";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBrowserHostClient } from "./browser-host-client.js";
+import type { ClientLogin } from "./personal-checkpoint-storage.js";
 
 beforeEach(() => {
   vi.stubGlobal("indexedDB", new IDBFactory());
@@ -22,10 +23,11 @@ function browser() {
   const cookie = { session: first as string, up: true };
   const messages: string[] = [];
   const refused: string[] = [];
-  const open = () => {
+  const open = (login?: ClientLogin) => {
     const shown: (string | undefined)[] = [];
     const client: HttpHostClient = createBrowserHostClient({
       baseUrl: "http://localhost:3000",
+      ...(login ? { login } : {}),
       capabilities: [],
       fetch: async (input, init) => {
         if (!cookie.up) throw new TypeError("Unreachable.");
@@ -108,4 +110,27 @@ it("a browser sends no message under another sign-in than it was written under",
   expect(page.messages).toEqual(["from the second"]);
   expect(page.refused).toEqual([]);
   two.client.dispose();
+});
+
+it("a client asks the Home nothing more once the app names another sign-in", async () => {
+  const page = browser();
+  let named = "sign-in-1";
+  const { client } = page.open({ name: "sign-in-1", stands: () => named === "sign-in-1" });
+  await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("connected"));
+  const scope = client.connection.getSnapshot().scope;
+  expect(scope?.accountLoginId).toBe("sign-in-1");
+  await client.rpc["attention.get"]({});
+  // Before the window has made its next client: this one has already lost its authority.
+  named = "sign-in-2";
+  await expect(client.rpc["attention.get"]({})).resolves.toMatchObject({ ok: false });
+  await expect(
+    client.dispatch({
+      type: "thread.sendMessage",
+      threadId: page.seed.getSnapshot().threads[0]!.id,
+      content: [{ type: "text", text: "too late" }],
+      idempotencyKey: crypto.randomUUID(),
+    } as never),
+  ).rejects.toThrow();
+  expect(page.messages).toEqual([]);
+  client.dispose();
 });

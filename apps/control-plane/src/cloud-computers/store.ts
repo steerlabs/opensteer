@@ -284,6 +284,39 @@ export class CloudComputerStore {
       );
   }
 
+  /**
+   * Refuses to serve without the workspace provider while a computer still has a Linux machine or
+   * is to get one, an open checkout for one included: nothing else could let it in, wake it, stop
+   * it or erase it. The provider clears `workspaceAllocated` once machine and disk are gone.
+   */
+  async requireWorkspaces(): Promise<void> {
+    if (this.#options.workspaces) return;
+    // Purchases first: one that another pod completes meanwhile is a computer by the second look.
+    const buying = await this.#db
+      .selectFrom("cloudComputerCheckouts")
+      .select("requestId")
+      .where("status", "=", "open")
+      .where("personalLinux", "=", true)
+      .limit(1)
+      .executeTakeFirst();
+    const computer = await this.#db
+      .selectFrom("cloudComputers")
+      .select("id")
+      .where((eb) =>
+        eb.or([
+          eb("workspaceAllocated", "=", true),
+          eb.and([eb("personalLinux", "=", true), eb("state", "!=", "deleted")]),
+        ]),
+      )
+      .limit(1)
+      .executeTakeFirst();
+    if (computer || buying)
+      throw new ControlPlaneError(
+        "unavailable",
+        "Somebody has a Cloud Computer with Linux, or is about to. Keep the Account's workspace extension.",
+      );
+  }
+
   async checkOffer(): Promise<void> {
     // Nothing is for sale: there is nothing to confirm with Stripe, and nobody can check out.
     if (this.#options.config.sales === "closed") return;

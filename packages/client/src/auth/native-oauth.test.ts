@@ -607,6 +607,7 @@ describe("NativeOAuthManager", () => {
 
     // Signed out and in again, the same person is another sign-in.
     await fixture.manager.signOutAccount();
+    expect(fixture.manager.accountViewLoginId()).toBeUndefined();
     await fixture.manager.beginAccountSignIn();
     const again = new URL(fixture.opened.at(-1)!);
     await fixture.manager.handleCallback(

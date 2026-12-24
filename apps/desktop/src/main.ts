@@ -2290,7 +2290,6 @@ async function runDesktop(
       log: reportNonFatal,
       marks: mainComputerMarks,
       park: () => personal.park(),
-      endSession: (deploymentId) => hostNetwork.clearDeploymentSession(deploymentId),
       reach: async () => (await personalHostRemote.status()).mode,
       releaseLease: async () => {
         const runtime = await personal.current();

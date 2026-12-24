@@ -3376,7 +3376,6 @@ describe("the main computer", () => {
           fixture.emitPersonal({ ...status, canStart: true, state: "stopped", step: null });
       }),
       reach: vi.fn(async () => reach),
-      endSession: vi.fn(async (_deploymentId: string) => undefined),
       releaseLease: vi.fn(async () => undefined),
       turnOnReach: vi.fn(async () => {
         reach = "connect";
@@ -3867,9 +3866,6 @@ describe("the main computer", () => {
     mac.port.park.mockImplementation(async () => {
       order.push(`park (parked mark: ${mac.marks()?.parked ? "written" : "missing"})`);
     });
-    mac.port.endSession.mockImplementation(async (id) => {
-      order.push(id === mac.here ? "end this Mac's session in it" : "end another session");
-    });
     mac.fixture.signOut.mockImplementation(async () => {
       order.push("account sign-out");
       return {
@@ -3878,12 +3874,7 @@ describe("the main computer", () => {
       };
     });
     await mac.service.signOut();
-    expect(order).toEqual([
-      "release-lease",
-      "park (parked mark: written)",
-      "end this Mac's session in it",
-      "account sign-out",
-    ]);
+    expect(order).toEqual(["release-lease", "park (parked mark: written)", "account sign-out"]);
     expect(mac.marks()?.parked).toEqual(ada);
     mac.fixture.emitAccount({
       account: { available: true, detail: null, identity: null, status: "signed-out" },
@@ -3913,6 +3904,40 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("names the sign-in it holds in every snapshot, however the one before it ended", async () => {
+    const mac = mainComputer();
+    let login: string | null = "sign-in-1";
+    Object.assign(mac.fixture.ports.account, { loginId: () => login });
+    const service = new DeploymentAccessService(
+      { ...mac.fixture.ports, mainComputer: mac.port },
+      mac.fixture.options,
+    );
+    mac.fixture.replaceCatalog({
+      deployments: [deployment({ id: mac.here, onThisComputer: true, source: "this-device" })],
+      selectedDeploymentId: mac.here,
+    });
+    const said: (string | null | undefined)[] = [];
+    service.subscribe((next) => said.push(next.deployments[0]?.heldLogin));
+    await service.initialize();
+    await settle();
+    expect(new Set(said)).toEqual(new Set(["sign-in-1"]));
+    said.length = 0;
+    // Ended offline: main can't confirm it, and says so with an error.
+    login = null;
+    mac.fixture.emitAccount({
+      account: { available: true, detail: "Couldn’t confirm it.", identity: null, status: "error" },
+      schemaVersion: 2,
+    });
+    expect(new Set(said)).toEqual(new Set([null]));
+    said.length = 0;
+    login = "sign-in-2";
+    mac.fixture.emitAccount(signedInAccount(ada));
+    await settle();
+    expect(new Set(said)).toEqual(new Set(["sign-in-2"]));
+    service.dispose();
+    mac.service.dispose();
+  });
+
   it("stops another account's running Opensteer when someone else signs in, and hides it from them", async () => {
     const here = readyPersonalStatus.deploymentId;
     const local = deployment({
@@ -3938,7 +3963,6 @@ describe("the main computer", () => {
     // Stopped once, kept for Ada, and her other devices told it is signed out.
     expect(mac.port.releaseLease).toHaveBeenCalledTimes(1);
     expect(mac.port.park).toHaveBeenCalledTimes(1);
-    expect(mac.port.endSession).toHaveBeenCalledExactlyOnceWith(mac.here);
     expect(mac.marks()?.parked).toEqual(ada);
     expect(mac.link).not.toHaveBeenCalled();
     // Nothing of Ada's reaches Bea: no row, no setup, no selection.
@@ -4412,7 +4436,6 @@ describe("the main computer", () => {
         personal: { ...personalStatus, deploymentId: here },
       });
       await mac.start();
-      expect(mac.port.endSession).toHaveBeenCalledExactlyOnceWith(here);
       expect(mac.fixture.signOut).toHaveBeenCalledTimes(1);
       expect(mac.fixture.ports.personal.start).not.toHaveBeenCalled();
       expect(mac.marks()?.parked).toEqual(ada);

@@ -165,11 +165,6 @@ export interface MainComputerPort {
   turnOnReach(): Promise<void>;
   /** Stops it the way quitting does, and leaves it able to start again. */
   park(): Promise<void>;
-  /**
-   * Ends this computer's own session in it, once it is stopped. Its Host keeps that session through
-   * every restart, so without this the next sign-in here would go on in the one before.
-   */
-  endSession?(deploymentId: string): Promise<void>;
   /** Best-effort bounded lease release at the Account before `park()` stops it for Sign out. */
   releaseLease?(): Promise<void>;
   log?(event: string, error: unknown): void;
@@ -992,9 +987,6 @@ export class DeploymentAccessService {
   async #finishAccountSignOut(parked: string | null): Promise<DesktopAccountAuthState> {
     let state: DesktopAccountAuthState;
     try {
-      // As at every other Opensteer: what a window saved or queued is held to this session, and
-      // is never shown or sent under the next sign-in.
-      if (parked) await this.#ports.mainComputer?.endSession?.(parked);
       state = await this.#ports.account.signOut();
       this.#signOutIncomplete = this.#ports.account.credentialRetained?.() === true;
     } catch (error) {
@@ -1857,8 +1849,9 @@ export class DeploymentAccessService {
     if (needsAccount && !account) return null;
     if (deployment.onThisComputer) {
       const facts = { ...this.#mainComputerFacts(), account: who && { ...who, email: null } };
-      const ours = !needsAccount || mainComputerStanding(facts).here === "main";
-      return ours ? JSON.stringify(["here", account]) : null;
+      const { here } = mainComputerStanding(facts);
+      const ours = !needsAccount || here === "main" || here === "unlinked";
+      return ours ? (account ?? withoutAccount) : null;
     }
     if (
       this.#refusedSignIns?.has(deployment.id) !== false ||
@@ -1869,7 +1862,7 @@ export class DeploymentAccessService {
     if (owner && !(who && sameIdentity(owner, who))) return null;
     const host = deployment.hostLogin?.() ?? null;
     if (deployment.hostLogin && !host) return null;
-    return JSON.stringify(["device", account, host]);
+    return host ? JSON.stringify([account, host]) : (account ?? withoutAccount);
   }
 
   /**
@@ -2153,7 +2146,6 @@ export class DeploymentAccessService {
       .releaseLease?.()
       .catch((error: unknown) => port.log?.("desktop.main-computer.release-lease-failed", error));
     await port.park();
-    await port.endSession?.(local.deploymentId);
   }
 
   /** This computer's own Opensteer when a Sign out that hasn't finished stopped it; else null. */
@@ -2346,6 +2338,9 @@ export class DeploymentAccessService {
     if (this.#disposed) throw new Error("Deployment access service is disposed.");
   }
 }
+
+/** The login of a development build, which has no account to sign in to. */
+const withoutAccount = "without-account";
 
 /** How long a foreground request waits for the one running before it is refused. */
 const foregroundTurnWaitMilliseconds = 2 * 60_000;
