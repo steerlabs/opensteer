@@ -1,14 +1,5 @@
 import { execFile } from "node:child_process";
-import {
-  glob,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { glob, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -123,9 +114,9 @@ describe("container build context", () => {
     ],
   ])("keeps the one OpenCode build a glibc %s Runner starts", async (architecture, installed) => {
     const containerfile = await readFile(resolve("deploy/container/Containerfile"), "utf8");
-    const prune = containerfile
-      .split("\n")
-      .find((line) => line.includes("@opencode") && line.trim().startsWith("find "));
+    const prune = /find \/output\/runner [^\n]*@opencode[^\n]* -exec rm -rf \{\} \+/u.exec(
+      containerfile,
+    )?.[0];
     const directory = await mkdtemp(join(tmpdir(), "opensteer-opencode-"));
     try {
       // As pnpm lays them out: each package in its store directory, linked from the stub's own
@@ -199,9 +190,7 @@ describe("container build context", () => {
     expect(host).toContain(
       "OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor",
     );
-    expect(host).toContain(
-      "COPY --from=process-supervisor-build --chmod=0555 /output/opensteer-process-supervisor ./process-supervisor/opensteer-process-supervisor",
-    );
+    expect(host).toContain("COPY --from=process-supervisor-build /layer/ /");
   });
 
   it("packages the verified Web distribution into the Host image", async () => {
@@ -239,9 +228,7 @@ describe("container build context", () => {
     expect(runnerStage).toContain(
       "OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor",
     );
-    expect(runnerStage).toContain(
-      "COPY --from=process-supervisor-build --chmod=0555 /output/opensteer-process-supervisor ./process-supervisor/opensteer-process-supervisor",
-    );
+    expect(runnerStage).toContain("COPY --from=process-supervisor-build /layer/ /");
     expect(runnerStage).not.toContain("fuse3");
     expect(runnerStage).not.toContain("/etc/mtab");
   });
