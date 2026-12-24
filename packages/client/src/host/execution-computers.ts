@@ -17,10 +17,9 @@ import {
 } from "./execution-preferences.js";
 import { composerExecutionSelection, placementForSelection } from "./model-catalog.js";
 
-import { chosenOn, selectionForDefaultModel } from "@opensteer/core";
+import { chosenOn, selectionForDefaultModel, startingPlacement } from "@opensteer/core";
 export { selectionForExecutionComputer } from "@opensteer/core";
 import {
-  automaticallyRunnable,
   environmentWakesForTask,
   threadPlacementOptions,
   type LocalRunnerIdentity,
@@ -366,15 +365,12 @@ export function resolveComposerExecution(
             .map(({ id }) => id),
         )
       : null;
-  // As the Home picks for new work (`selectionForExecutionComputer`): the default account, else
-  // any a default may use, so the first AI someone signs in to is the one a task starts on.
-  const usable = environmentTakingTasks
-    ? placements.filter(
-        (option) =>
-          automaticallyRunnable(option) && (mainIds === null || mainIds.has(option.environmentId)),
+  // As the Home picks for new work, so the first AI someone signs in to is the one a task starts on.
+  const defaultPlacement = environmentTakingTasks
+    ? startingPlacement(
+        placements.filter(({ environmentId: at }) => mainIds === null || mainIds.has(at)),
       )
-    : [];
-  const defaultPlacement = usable.find((option) => option.defaultAccount) ?? usable[0] ?? null;
+    : null;
   const selection = environmentTakingTasks
     ? composerExecutionSelection({
         chosen: activeChosen,

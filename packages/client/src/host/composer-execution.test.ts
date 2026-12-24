@@ -115,6 +115,7 @@ it("tells the Home of a free model only when the person picked it for a new task
           available: true,
           defaultAccount: true,
           driverKind: "opencode",
+          modelSelection: free("hy4-flash-free").modelSelection,
           models,
         },
       ],

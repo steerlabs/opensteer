@@ -138,13 +138,15 @@ describe("selectionForExecutionComputer", () => {
       modelSelection: free,
       models: [{ ...free, displayName: "Big Pickle", isDefault: true, options: [] }],
     });
-    const own = placement("own", ["claude-opus-6"], { defaultAccount: true });
+    // Added beside its engine's default account, as the web's "Add account" does.
+    const own = placement("own", ["claude-opus-6"]);
     const last = { environmentId: "mac", harnessInstanceId: "starter", modelSelection: free };
     const next = (entry: typeof last & { picked?: true }, ...placements: TaskPlacement[]) =>
       selectionForExecutionComputer({ environmentId: "mac", history: [entry], placements })
         ?.harnessInstanceId;
     expect(next(last, starter)).toBe("starter");
     expect(next(last, own, starter)).toBe("own");
+    expect(next(last, starter, own)).toBe("own");
     // Picked, it stays.
     expect(next({ ...last, picked: true }, own, starter)).toBe("starter");
   });

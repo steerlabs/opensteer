@@ -1,4 +1,5 @@
 import { chosenOn, type ModelDefault } from "./execution-preferences.js";
+import { isFreeModel } from "./free-models.js";
 import type { SelectionModelDescriptor } from "./model-candidates.js";
 import { findModel } from "./model-selection.js";
 import {
@@ -141,6 +142,22 @@ export function automaticallyRunnable(
 }
 
 /**
+ * Where new work starts when nobody chose: the default account, else any a default may use. The
+ * free models of a first task come after every account of the person's own, whichever they add.
+ */
+export function startingPlacement<
+  T extends Pick<
+    TaskPlacement,
+    "automaticEligible" | "available" | "defaultAccount" | "modelSelection"
+  >,
+>(placements: readonly T[]): T | undefined {
+  const usable = placements.filter(automaticallyRunnable);
+  const own = usable.filter(({ modelSelection }) => !isFreeModel(modelSelection));
+  const among = own.length > 0 ? own : usable;
+  return among.find((option) => option.defaultAccount) ?? among[0];
+}
+
+/**
  * Re-validates a (possibly stale) selection against the current placements:
  * the placement must be available, the model must still be in its catalog,
  * and option values are clamped to the live descriptors. Returns null when
@@ -209,7 +226,7 @@ export function selectionForDefaultModel(input: {
 /**
  * The account and model for new work on a computer: the model the person set for new tasks when an
  * account there has it, else the newest choice remembered there while it can still run, else that
- * computer's default account, else any account a default may use. Null when nothing on that
+ * account new work starts on there (`startingPlacement`). Null when nothing on that
  * computer can run yet (for example before signing in).
  */
 export function selectionForExecutionComputer(input: {
@@ -228,8 +245,6 @@ export function selectionForExecutionComputer(input: {
     envPlacements,
   );
   if (resolved) return resolved;
-  const fallback =
-    envPlacements.find((option) => automaticallyRunnable(option) && option.defaultAccount) ??
-    envPlacements.find((option) => automaticallyRunnable(option));
+  const fallback = startingPlacement(envPlacements);
   return fallback ? executionSelectionForPlacement(fallback) : null;
 }
