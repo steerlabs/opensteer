@@ -6780,6 +6780,62 @@ describe("RunnerRuntime", () => {
       }
     });
 
+    describe("looks every few minutes", () => {
+      const minute = 60_000;
+      const looks = async (
+        play: (at: {
+          /** The minutes that pass before a script begins; whether another is expected then. */
+          readonly look: (minutes: number) => Promise<boolean>;
+          readonly expected: (minutes: number) => boolean;
+        }) => Promise<void>,
+      ) => {
+        const f = sharedStopFixture({
+          session: () => new SharedEngineSession(Promise.resolve(), "shared"),
+        });
+        let now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+        const expected = (minutes: number) => {
+          now += minutes * minute;
+          return f.runtime.expectsLook();
+        };
+        try {
+          await play({
+            expected,
+            look: async (minutes) => {
+              now += minutes * minute;
+              await expect(
+                f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink),
+              ).resolves.toMatchObject({ status: "accepted" });
+              return expected(0);
+            },
+          });
+        } finally {
+          clock.mockRestore();
+          await f.runtime.close();
+        }
+      };
+
+      it("expects the next one until it stays away, and none between rare ones", () =>
+        looks(async ({ look, expected }) => {
+          expect(await look(0)).toBe(false);
+          expect(await look(60)).toBe(false);
+          expect(await look(2)).toBe(true);
+          // Another automation begins a moment later.
+          expect(await look(0.002)).toBe(true);
+          expect(expected(0.6)).toBe(true);
+          expect(expected(2)).toBe(false);
+        }));
+
+      it("expects none once the clock is set back", () =>
+        looks(async ({ look, expected }) => {
+          await look(0);
+          expect(await look(1)).toBe(true);
+          expect(expected(-60)).toBe(false);
+          expect(await look(0)).toBe(false);
+          expect(await look(1)).toBe(true);
+        }));
+    });
+
     it("knows whether automation scripts are all it has run lately", async () => {
       const f = sharedStopFixture({
         session: () => new SharedEngineSession(Promise.resolve(), "shared"),

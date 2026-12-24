@@ -646,6 +646,8 @@ const runtimeTaskStopWaitMs = 30_000;
  * much longer once the Runner says that it is finishing one.
  */
 const signInRenewalStopWaitMs = 45_000;
+/** Automation scripts that begin closer together than this leave no time to sleep in between. */
+const closeLooksMs = 5 * 60_000;
 export const runnerFinishingSignInMs = signInRenewalStopWaitMs + 5_000;
 /** How long a stopped Run's engine gets to wind down before the Runner ends its processes. */
 const executionStopGraceMs = 3_000;
@@ -815,6 +817,9 @@ export class RunnerRuntime {
   readonly #threads = new Map<ThreadId, RunId>();
   readonly #triggerPrograms = new Map<TriggerOccurrenceId, ActiveTriggerProgram>();
   #ranScripts = false;
+  /** When an automation script last began here, and until when the next one is expected. */
+  #lookedAt = -Infinity;
+  #nextLookBy = -Infinity;
   /** When a Run last ended here, on the process's own clock. */
   #lastRunAt: number | undefined;
   readonly #bootId: string;
@@ -1191,6 +1196,16 @@ export class RunnerRuntime {
       this.#runs.size === 0 &&
       (this.#lastRunAt === undefined || performance.now() - this.#lastRunAt >= 5 * 60_000)
     );
+  }
+
+  /**
+   * Automations that look more often than every five minutes: the next look is due before a sleep
+   * would pay. By the wall clock, because the process's own stands still while the computer sleeps.
+   */
+  expectsLook(): boolean {
+    const left = this.#nextLookBy - Date.now();
+    // More than any two looks can be apart: the clock was set back.
+    return left > 0 && left <= closeLooksMs + 30_000;
   }
 
   /** How long no Run has been here. */
@@ -4961,6 +4976,14 @@ export class RunnerRuntime {
     };
     this.#triggerPrograms.set(command.context.occurrenceId, active);
     this.#ranScripts = true;
+    const began = Date.now();
+    const gap = began - this.#lookedAt;
+    if (gap > 0 && gap < closeLooksMs) {
+      // Another automation may have begun a moment ago, and the one before it is still expected.
+      const expected = this.expectsLook() ? this.#nextLookBy : 0;
+      this.#nextLookBy = Math.max(expected, began + gap + 30_000);
+    }
+    this.#lookedAt = began;
     active.task = new Promise<void>((resolvePromise) => {
       setImmediate(() => {
         void this.#executeTriggerProgram(active).then(resolvePromise, () => resolvePromise());
