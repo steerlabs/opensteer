@@ -883,6 +883,48 @@ integration.sequential("conversation delivery", () => {
     expect(await runsOf(f)).toHaveLength(1);
     await receipt("native-join", f);
   });
+  it("takes the receipt of a follow-up that crossed an approval on its way to the engine", async ({
+    storeFixture,
+  }) => {
+    const { fixture, running, send, steerCommand, store, emit, input, runRow, openApproval } =
+      storeFixture;
+    const f = await fixture("steer-crosses-approval");
+    const runId = await running(f);
+    const follow = await send(f, "one-more-thing");
+    const command = await steerCommand(follow.message.id);
+    await store.claimCommand(command.id, "steer-crosses-approval");
+    await openApproval(f, runId);
+    await emit(f, runId, "message.injected", { messageId: follow.message.id });
+    expect(await input(follow.message.id)).toMatchObject({ runId, state: "delivered" });
+    // The approval still waits for its answer.
+    expect(await runRow(runId)).toMatchObject({ failure: null, status: "waiting" });
+  });
+  it("records the context size a Runner reports before the Run starts", async ({
+    storeFixture,
+  }) => {
+    const { fixture, send, claimAndBind, emit, runRow, database } = storeFixture;
+    const f = await fixture("measured-before-start");
+    const { run } = await send(f, "first");
+    if (!run) throw new Error("Expected the first message to start a Run");
+    const { binding } = await claimAndBind(f, run.id);
+    await emit(
+      f,
+      run.id,
+      "run.context-measured",
+      { measuredAt: 1_000, promptCacheTtlMs: null, requestStartedAt: null, usedTokens: 1_234 },
+      binding,
+    );
+    expect(await runRow(run.id)).toMatchObject({ startedAt: null, status: "starting" });
+    await emit(f, run.id, "run.started", { status: "running" }, binding);
+    const { providerSessionId } = await runRow(run.id);
+    expect(
+      await database
+        .selectFrom("providerSessions")
+        .select("contextSnapshot")
+        .where("id", "=", providerSessionId)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({ contextSnapshot: { sourceRunId: run.id, usedTokens: 1_234 } });
+  });
   it("restarts a restart-only engine's reply to take the follow-up in the same Run", async ({
     storeFixture,
   }) => {
