@@ -80,7 +80,9 @@ class FakeCgroupFs implements ExecutionCgroupFs {
   }
 
   writeFile(target: string, data: string): void {
-    this.files.set(target, data);
+    // The kernel adds a controller to those already on.
+    const adds = path.posix.basename(target) === "cgroup.subtree_control" && data.startsWith("+");
+    this.files.set(target, adds ? `${this.files.get(target)} ${data.slice(1)}`.trim() : data);
     this.onWrite.get(target)?.(data);
   }
 }
@@ -113,6 +115,47 @@ describe("LinuxExecutionCgroups", () => {
     });
     expect(enableExecutionMemory("/unit", fs)).toBe(false);
   });
+
+  it("shares a busy processor between the Runner and the Runs, and gives a person's Run more of it", () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.files.set("/unit/cgroup.procs", String(process.pid));
+    expect(enableExecutionMemory("/unit", fs)).toBe(true);
+    const leafRoot = enableRunsMemoryDomain("/unit", 1_073_741_824, fs)!;
+    expect(fs.files.get("/unit/cgroup.subtree_control")).toBe("memory cpu");
+    expect(fs.files.get("/unit/runs/cgroup.subtree_control")).toBe("memory cpu");
+
+    const cgroups = new LinuxExecutionCgroups({ fs, installation: "i", leafRoot, root: "/unit" });
+    const weightOf = (executionId: string, asked?: boolean) => {
+      const dir = cgroups.directoryPath("rbt_1", executionId);
+      fs.addDir(dir);
+      fs.files.set(path.posix.join(dir, "cpu.weight"), "100\n");
+      expect(cgroups.prepare("rbt_1", executionId, asked)).toBe(dir);
+      return Number(fs.files.get(path.posix.join(dir, "cpu.weight")));
+    };
+    const agents = weightOf("run_agents");
+    expect(agents).toBe(100);
+    expect(weightOf("run_persons", true)).toBeGreaterThan(agents);
+    // One process answers for every Run of its engine, a person's among them.
+    expect(weightOf("engine-hin_1")).toBe(weightOf("run_persons", true));
+
+    // An engine kept warm goes from a person's Run back to an agent's.
+    const warm = cgroups.prepare("rbt_1", "run_persons", false)!;
+    expect(fs.files.get(path.posix.join(warm, "cpu.weight"))).toBe("100\n");
+  });
+
+  it("keeps memory and containment where the kernel will not share the processor", () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.onWrite.set("/unit/cgroup.subtree_control", (value) => {
+      if (value === "+cpu") throw new Error("EBUSY");
+      fs.files.set("/unit/cgroup.subtree_control", "memory");
+    });
+    expect(enableExecutionMemory("/unit", fs)).toBe(true);
+    const cgroups = new LinuxExecutionCgroups({ fs, installation: "i", root: "/unit" });
+    expect(cgroups.prepare("rbt_1", "run_1", true)).toBe(cgroups.directoryPath("rbt_1", "run_1"));
+  });
+
   it("parses /proc/self/cgroup and discovers delegated cgroup v2 roots only on Linux", () => {
     expect(parseCgroupV2Path("0::/user.slice/user-1000.slice/opensteer.service\n")).toBe(
       "/user.slice/user-1000.slice/opensteer.service",
@@ -247,24 +290,13 @@ describe("LinuxExecutionCgroups", () => {
     fs.addDir("/unit");
     fs.files.set("/unit/cgroup.procs", String(process.pid));
     fs.files.set("/unit/cgroup.subtree_control", "");
-    fs.onWrite.set("/unit/cgroup.subtree_control", (value) => {
-      if (value === "+memory") fs.files.set("/unit/cgroup.subtree_control", "memory");
-    });
     expect(enableExecutionMemory("/unit", fs)).toBe(true);
 
     const limit = runsMemoryLimitBytes(8_319_655_936)!;
-    const origWrite = fs.writeFile.bind(fs);
-    fs.writeFile = (target, data) => {
-      origWrite(target, data);
-      if (target === "/unit/runs/cgroup.subtree_control" && data === "+memory") {
-        fs.files.set(target, "memory");
-      }
-    };
-
     const runsRoot = enableRunsMemoryDomain("/unit", limit, fs);
     expect(runsRoot).toBe("/unit/runs");
     expect(fs.files.get("/unit/runs/memory.max")).toBe(`${limit}\n`);
-    expect(fs.files.get("/unit/runs/cgroup.subtree_control")).toBe("memory");
+    expect(fs.files.get("/unit/runs/cgroup.subtree_control")).toBe("memory cpu");
     // Runner remains outside runs/ with no memory.max cap.
     expect(fs.files.get("/unit/runner/cgroup.procs")).toBe(String(process.pid));
     expect(fs.files.get("/unit/runner/memory.max")).toBe("max\n");

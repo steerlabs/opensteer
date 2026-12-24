@@ -45,6 +45,7 @@ import {
   toolOutputTextMaxBytes,
   utf8ByteLength,
   type HarnessInstanceId,
+  type MessageAuthor,
   type PendingRequest,
   type RequestId,
   type ComputerFolder,
@@ -4903,6 +4904,77 @@ describe("RunnerRuntime", () => {
       expect(runtime.parkedEngineScopes()).toContainEqual(expect.stringMatching(/^warm-/u));
       expect(driver.context?.signal.aborted).toBe(false);
     } finally {
+      await runtime.close();
+    }
+  });
+
+  it("starts agents' engines in line, and a person's Run at once and with more of the processor", async () => {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const up: (() => void)[] = [];
+    // An engine that is still starting until told that it is up.
+    class StartingSession extends HeldHarnessSession {
+      override async execute(turn: HarnessRunInput): Promise<void> {
+        await new Promise<void>((resolve) => up.push(resolve));
+        turn.onWorking?.();
+        await super.execute(turn);
+      }
+    }
+    const driver = new FakeHarnessDriver("start-line-test", () => new StartingSession());
+    registry.registerDriver(driver);
+    const containment = new ExecutionContainment({
+      bootId: "start-line",
+      dataDirectory: testPrivateStateRoot,
+      listProcesses: async () => [],
+    });
+    const wrap = vi.spyOn(containment, "wrap");
+    const runtime = configuredRuntime({
+      containment,
+      enginesStartingAtOnce: 1,
+      environmentId,
+      registry,
+    });
+    const messages: RunnerOperationalReport[] = [];
+    const { harnessInstanceId } = executeCommand(environmentId, driver.kind).context;
+    const send = async (author?: MessageAuthor) => {
+      const plain = executeCommand(environmentId, driver.kind);
+      const command = RunnerCommandSchema.parse({
+        ...plain,
+        context: { ...plain.context, harnessInstanceId },
+        inputs: [{ ...plain.inputs[0], ...(author ? { author } : {}) }],
+      }) as typeof plain;
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, { send: async (report) => void messages.push(report) });
+      return command.context;
+    };
+    const schedule: MessageAuthor = {
+      displayName: "Every morning",
+      kind: "trigger",
+      occurrenceId: createId("triggerOccurrence"),
+      source: "schedule",
+      triggerId: createId("trigger"),
+    };
+    const starting = () => driver.contexts.map(({ threadId }) => threadId);
+    try {
+      const first = await send(schedule);
+      await waitUntil(() => up.length === 1);
+      const stopped = await send(schedule);
+      const next = await send(schedule);
+      const person = await send();
+      await waitUntil(() => up.length === 2);
+      expect(starting()).toEqual([first.threadId, person.threadId]);
+      const asked = ({ bindingGeneration, runId }: typeof person) =>
+        wrap.mock.calls.findLast(([scope]) => scope === `${runId}-${bindingGeneration}`)?.[2];
+      expect([asked(first), asked(person)]).toEqual([false, true]);
+
+      // A Run stopped while it waits ends then, and the one behind it moves up.
+      expect(runtime.stopRunLocally(stopped.runId)).toBe(true);
+      await waitUntil(() => !runtime.activeRunIds().includes(stopped.runId));
+      up[0]!();
+      await waitUntil(() => up.length === 3);
+      expect(starting()).toEqual([first.threadId, person.threadId, next.threadId]);
+    } finally {
+      for (const resolve of up) resolve();
       await runtime.close();
     }
   });
@@ -11578,6 +11650,7 @@ function configuredRuntime(
     readonly executionClock?: ManualClock;
     readonly memoryKills?: ConstructorParameters<typeof RunnerRuntime>[0]["memoryKills"];
     readonly engineKilled?: ConstructorParameters<typeof RunnerRuntime>[0]["engineKilled"];
+    readonly enginesStartingAtOnce?: number;
     readonly mode?: ConstructorParameters<typeof RunnerRuntime>[0]["mode"];
     readonly networkSecrets?: readonly string[];
     readonly privateStateDirectory?: string;
@@ -11607,6 +11680,9 @@ function configuredRuntime(
       ...(input.machineAccess ? { machineAccess: input.machineAccess } : {}),
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
       ...(input.engineKilled ? { engineKilled: input.engineKilled } : {}),
+      ...(input.enginesStartingAtOnce
+        ? { enginesStartingAtOnce: input.enginesStartingAtOnce }
+        : {}),
       ...(input.maxJournalMemoryBytes === undefined
         ? {}
         : { maxJournalMemoryBytes: input.maxJournalMemoryBytes }),

@@ -185,6 +185,7 @@ import { syncMemoryPassPrompts } from "../settings/memory-pass-prompts.js";
 import { BrowserCdpRelay } from "../browser/browser-cdp-relay.js";
 import { CredentialProxy } from "../credentials/credential-proxy.js";
 import { RunCredentials } from "../credentials/run-credentials.js";
+import { EngineStarts } from "./engine-starts.js";
 import {
   ExecutionContainment,
   executionScopeVariable,
@@ -332,6 +333,8 @@ export interface RunnerRuntimeOptions {
    * this containment scope. By default, the supervised processes' own record.
    */
   readonly engineKilled?: (scope: string) => boolean;
+  /** AI engines this computer starts at the same moment. By default one per processor. */
+  readonly enginesStartingAtOnce?: number;
   /**
    * The person stopped agents on this computer. While true, new Runs and
    * Trigger programs are refused as not ready, so the Home keeps them queued.
@@ -506,6 +509,8 @@ interface ActiveRun {
   interruptionCause?: "lease-lost";
   /** When this Runner admitted the Run. */
   readonly admittedAt: number;
+  /** Gives back this Run's place among the engines that are starting (`EngineStarts`). */
+  engineUp?: () => void;
   /** Runs while a finished thought waits for what follows it (`HeldForReaders`). */
   thoughtTimer?: NodeJS.Timeout;
   shutdown?: boolean;
@@ -732,6 +737,7 @@ export class RunnerRuntime {
   readonly #memoryKills: MemoryKills | undefined;
   readonly #engineKilled: (scope: string) => boolean;
   readonly #maxConcurrentTriggerPrograms: number;
+  readonly #engineStarts: EngineStarts;
   readonly #maxJournalMemoryBytes: number | undefined;
   #liveReaders: ReadonlySet<RunId> | null = null;
   readonly #maxInFlightUnackedEvents: number;
@@ -1044,6 +1050,7 @@ export class RunnerRuntime {
       : undefined;
     this.#memoryKills = options.memoryKills;
     this.#engineKilled = options.engineKilled ?? engineKilledBySignal;
+    this.#engineStarts = new EngineStarts(options.enginesStartingAtOnce);
     this.#maxConcurrentTriggerPrograms = boundedPositiveInteger(
       options.maxConcurrentTriggerPrograms ?? defaultRunnerMaxConcurrentTriggerPrograms,
       1,
@@ -5118,15 +5125,18 @@ export class RunnerRuntime {
 
   /**
    * A Trigger or Watch program's launch, marked with its execution's scope so
-   * nothing it starts outlives it.
+   * nothing it starts outlives it. It is small and may wake a whole team: with an agent's share it
+   * would wait behind the agents it has just woken.
    */
   async #planProgramLaunch(executionId: string): Promise<HarnessProcessLaunchWrapper> {
-    return this.#containment.wrap(executionId, (input) => input);
+    return this.#containment.wrap(executionId, (input) => input, true);
   }
 
   async #execute(active: ActiveRun): Promise<void> {
     const { command } = active;
     const { context } = command;
+    /** A person wrote what this Run answers and waits for it; not an agent or a schedule. */
+    const asked = command.inputs.some(({ author }) => author.kind === "human");
     let workspace: AgentHomeWorkspace | undefined;
     let browserCdpRelay: BrowserCdpRelay | undefined;
     let credentialProxy: CredentialProxy | undefined;
@@ -5629,6 +5639,7 @@ export class RunnerRuntime {
         this.#containment.wrap(
           active.containmentScope,
           launch?.wrapProcessLaunch ?? ((input) => input),
+          asked,
         );
       if (measurements && this.#workers && !worker) {
         const group = this.#containment.groupDirectory(
@@ -5785,6 +5796,8 @@ export class RunnerRuntime {
         await step("Rebinding AI engine", () => session.rebind?.(sessionContext));
         active.session = session;
       } else {
+        // A person waits for their Run: it never stands in this line. A Worker has its own processors.
+        if (!asked && !worker) active.engineUp = await this.#engineStarts.turn(active.abort.signal);
         active.session = await step("Starting AI engine", () => {
           opening = context.providerSessionReference
             ? adapter.resumeSession(context.providerSessionReference, sessionContext)
@@ -5913,6 +5926,7 @@ export class RunnerRuntime {
           runId: context.runId,
           signal: executionStop.signal,
           onWorking: () => {
+            active.engineUp?.();
             measurements?.mark("promptDispatched");
             this.#markRunWorking(active);
           },
@@ -5969,6 +5983,7 @@ export class RunnerRuntime {
                 cause instanceof OpensteerError ? cause.retryable : false,
               );
     } finally {
+      active.engineUp?.();
       let termination: TerminationProof = "proven";
       let engineStopping: Promise<void> | undefined;
       let engineLastResort: (() => Promise<void>) | undefined;
@@ -6688,7 +6703,10 @@ export class RunnerRuntime {
     }
     active.lastDurableActivityAt = this.#executionNow();
     if (event.type === "run.phase") active.inBackground = event.data.phase === "background";
-    if (event.type === "run.started" || terminal) active.journal.runWorking = null;
+    if (event.type === "run.started" || terminal) {
+      active.engineUp?.();
+      active.journal.runWorking = null;
+    }
     if (terminal) {
       active.journal.terminal = pending;
       this.#alignRunEndReceipt(active);
