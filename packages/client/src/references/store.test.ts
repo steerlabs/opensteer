@@ -255,6 +255,7 @@ it.each(["sessionId", "deploymentId", "user"] as const)(
 );
 it("tells a reader that reads back at once, whatever changes about the session", () => {
   const thread = base.threads[0]!;
+  const id = ThreadIdSchema.parse(thread.id);
   const held = { threads: [thread], user: base.user };
   for (const change of [
     { session: "checking" },
@@ -267,11 +268,11 @@ it("tells a reader that reads back at once, whatever changes about the session",
     let reads = 0;
     const read = () => {
       if (++reads > 100) throw new Error("The store told its reader again for every read.");
-      store.read(thread.id);
+      store.read(id);
     };
-    store.subscribe(thread.id, read);
+    store.subscribe(id, read);
     update(change);
-    expect(store.read(thread.id)).toMatchObject({ state: "available" });
+    expect(store.read(id)).toMatchObject({ state: "available" });
   }
 });
 
