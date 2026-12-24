@@ -1203,11 +1203,6 @@ export class CloudComputerStore {
       .executeTakeFirst();
   }
 
-  /**
-   * Every minute, in one replica at a time: what somebody waits for, then the watch, then every
-   * paid subscription, read from Stripe because an event about it may never have arrived. One that
-   * fails is reported, tried again by the next pass, and stops nothing after it.
-   */
   async reconcileBilling(
     onError: (error: unknown) => void,
     watch?: {
@@ -1229,13 +1224,14 @@ export class CloudComputerStore {
       if (!acquired.rows[0]?.locked) return false;
       try {
         await run(() => this.checkOffer());
-        // Every transaction in the pass commits on the session that holds the replica lock. The
-        // watch runs under it too, so one replica reports each finding once a pass.
-        await this.#billingPass(db, run, onError, async () => {
-          if (watch)
+        // Every transaction in the pass commits on the session that holds the replica lock.
+        await this.#billingPass(db, run, onError);
+        // Under the same lock, so one replica reports each finding once a pass.
+        if (watch)
+          await run(async () => {
             for (const finding of await this.#watch(db, watch.notReadyAfterMs))
               watch.onFinding(finding);
-        });
+          });
         return true;
       } finally {
         await sql`select pg_advisory_unlock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
@@ -1384,7 +1380,6 @@ export class CloudComputerStore {
     db: Database,
     run: (action: () => Promise<unknown>) => Promise<void>,
     onError: (error: unknown) => void,
-    report: () => Promise<void>,
   ) {
     const checkouts = await db
       .selectFrom("cloudComputerCheckouts")
@@ -1403,40 +1398,31 @@ export class CloudComputerStore {
           checkout: StripePaidCheckoutSchema.parse(JSON.parse(event.checkoutJson)),
         });
       });
-    const refresh = (row: { stripeSubscriptionId: string }) =>
-      run(() =>
-        db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
-      );
-    // Every live one. First those of computers Opensteer left, the latest at the head: until one is
-    // cancelled its owner can be charged again for nothing.
-    const live = await db
+    const rows = await db
       .selectFrom("cloudComputers")
-      .select(["stripeSubscriptionId", "billingStatus"])
+      .select("stripeSubscriptionId")
       .where("tombstonedAt", "is", null)
       .where("state", "!=", "deleted")
       .where("deletionRequestedAt", "is", null)
-      .orderBy("leftAt", (order) => order.desc().nullsLast())
-      .orderBy("id")
       .execute();
-    for (const row of live) if (row.billingStatus !== "active") await refresh(row);
+    for (const row of rows)
+      await run(() =>
+        db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
+      );
     // Lapsed for longer than kept: let the Opensteer go, then delete.
     if (this.#options.deletesLapsed)
       for (const row of await this.#lapsesOver(db))
         await run(() => this.#endLapse(db, CloudComputerIdSchema.parse(row.id)));
-    // Deleted, not yet settled with Stripe. Those not cancelled yet first, as above.
+    // Deleted, not yet settled with Stripe.
     const deleted = await db
       .selectFrom("cloudComputers")
       .select("id")
       .where("deletionRequestedAt", "is not", null)
       .where("billingSettledAt", "is", null)
-      .orderBy(sql`state = 'deleted'`)
       .orderBy("id")
       .execute();
     for (const row of deleted)
       await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
-    // After every read that could clear a finding about an unpaid one, before the many that cannot.
-    await run(report);
-    for (const row of live) if (row.billingStatus === "active") await refresh(row);
   }
 
   /** The Cloud Computers whose billing lapsed longer than they are kept. */
