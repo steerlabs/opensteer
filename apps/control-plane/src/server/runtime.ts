@@ -311,6 +311,7 @@ export async function startControlPlane(
         "Cloud Computer billing reconciliation failed",
       );
     await cloudComputers?.requirePayments();
+    await cloudComputers?.requireWorkspaces();
     await cloudComputers?.checkOffer().catch(billingError);
     await server.listen({ host: config.listenHost, port: config.listenPort });
 
