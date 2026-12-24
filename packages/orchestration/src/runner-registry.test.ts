@@ -2594,6 +2594,7 @@ describe("Runner connection registry", () => {
       onHarnessCatalogInvalidated?: RunnerRegistryHooks["onHarnessCatalogInvalidated"],
       targetedInspection = false,
       onRunDispatchAvailable?: RunnerRegistryHooks["onRunDispatchAvailable"],
+      capabilities: RunnerIdentity["capabilities"] = ["filesystem"],
     ) {
       const hooks = {
         authorize: vi.fn(async () => undefined),
@@ -2610,7 +2611,10 @@ describe("Runner connection registry", () => {
       });
       const environmentId = createId("environment");
       const peer = new MemoryRunnerPeer("runner");
-      const identity = hello(createId("runner"), environmentId, "boot-1");
+      const identity = {
+        ...hello(createId("runner"), environmentId, "boot-1"),
+        capabilities,
+      };
       if (targetedInspection && identity.modules.agents) {
         identity.modules.agents.reconcileHarnessInspection = 1;
       }
@@ -2679,6 +2683,7 @@ describe("Runner connection registry", () => {
         });
       };
       return {
+        identity,
         answer,
         catalogs,
         environmentId,
@@ -3140,6 +3145,59 @@ describe("Runner connection registry", () => {
         await expect(retry).resolves.toHaveLength(1);
       } finally {
         await registry.close();
+      }
+    });
+    it("still knows the ready engines of a Runner that slept in its computer's memory, and of no other", async () => {
+      for (const comes of ["same", "restarted", "unannounced"] as const) {
+        const { answer, catalogs, environmentId, registry, peer, identity } = await attached(
+          undefined,
+          false,
+          undefined,
+          [runnerPowerStateCapability],
+        );
+        const ready = definition(createId("harnessInstance"));
+        const failed = definition(createId("harnessInstance"));
+        const signal = new AbortController().signal;
+        const start = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+        try {
+          for (const [index, [harness, status]] of (
+            [
+              [ready, "ready"],
+              [failed, "error"],
+            ] as const
+          ).entries()) {
+            const inspected = registry.inspectHarnesses(environmentId, [harness], signal);
+            await waitFor(() => catalogs().length === index + 1);
+            await answer(index, status);
+            await inspected;
+          }
+          if (comes !== "unannounced")
+            await registry.handle(peer, { ...fenceOf(peer), type: "runner.power.sleeping" });
+          await registry.disconnect(peer);
+          // Ten hours asleep are no time to its engines.
+          clock.mockReturnValue(start + 10 * 60 * 60_000);
+          const next = hello(identity.runnerId, environmentId, "boot-2");
+          const back = new MemoryRunnerPeer("back");
+          await registerAttached(
+            registry,
+            comes === "restarted"
+              ? next
+              : {
+                  ...next,
+                  bootId: identity.bootId,
+                  fence: { ...next.fence, bootId: identity.bootId },
+                },
+            back,
+          );
+          expect(registry.cachedHarnessCatalog(environmentId, ready)?.status).toBe(
+            comes === "same" ? "ready" : undefined,
+          );
+          expect(registry.cachedHarnessCatalog(environmentId, failed)).toBeUndefined();
+        } finally {
+          clock.mockRestore();
+          await registry.close();
+        }
       }
     });
     it("keeps ready catalogs cached across turns and expires unsettled catalogs after 30 seconds", async () => {

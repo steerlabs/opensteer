@@ -728,10 +728,34 @@ interface RunnerSleep {
   readonly wakeable: boolean;
   /** What it said of its tasks and engines when it was last connected. */
   readonly agents: RunnerDescriptor["modules"]["agents"];
+  /** What this Runner process had confirmed. It holds if the same one comes back. */
+  readonly confirmed?: {
+    readonly bootId: RunnerIdentity["bootId"];
+    readonly catalogs: RunnerConnection["catalogCache"];
+  };
 }
 /** Of the computers that report sleep, the Linux ones are Cloud Computers, which their Home wakes. */
 function homeWakes(platform: string | null): boolean {
   return platform === "linux";
+}
+/**
+ * The ready engines of a Runner that slept in its computer's memory. Nothing there changed or grew
+ * older meanwhile, so its next task does not wait for them to be read again.
+ */
+function catalogsAfterSleep(
+  sleep: RunnerSleep | undefined,
+  bootId: RunnerIdentity["bootId"],
+  now: number,
+): RunnerConnection["catalogCache"] {
+  if (sleep?.confirmed?.bootId !== bootId) return new Map();
+  return new Map(
+    [...sleep.confirmed.catalogs].flatMap(([id, cached]) =>
+      cached.catalog.status === "ready"
+        ? // Every answer on the new connection is newer than this one.
+          [[id, { ...cached, expiresAt: cached.expiresAt + (now - sleep.since), revision: 0 }]]
+        : [],
+    ),
+  );
 }
 function sleepExpired(sleep: RunnerSleep, now: number): boolean {
   return !sleep.wakeable && now - sleep.since >= runnerMaxAsleepDurationMs;
@@ -906,7 +930,7 @@ export class RunnerRegistry {
       catalogSlotsActive: 0,
       catalogSlotQueue: [],
       abandonedCatalogs: new Map(),
-      catalogCache: new Map(),
+      catalogCache: catalogsAfterSleep(this.#asleep.get(identity.runnerId), identity.bootId, now),
       preparingHarnesses: new Set(),
       catalogGenerations: new Map(),
       catalogRequestRevision: 0,
@@ -4251,6 +4275,10 @@ export class RunnerRegistry {
           since: connection.sleepAnnouncedAtMs,
           wakeable: homeWakes(connection.identity.device?.platform ?? null),
           agents: connection.identity.modules.agents,
+          confirmed: {
+            bootId: connection.identity.bootId,
+            catalogs: connection.catalogCache,
+          },
         });
         if (this.#hooks.onSleepRecorded) {
           const asleepDate = new Date(connection.sleepAnnouncedAtMs);
