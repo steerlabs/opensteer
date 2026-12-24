@@ -3611,6 +3611,16 @@ describe("the main computer", () => {
       await settle();
       expect(mac.held()).toBe(named);
 
+      // Nor does a read that succeeds while the doubt lasts.
+      mac.fixture.doubted.add(mac.id);
+      mac.fixture.emitDevices();
+      await settle();
+      expect(mac.held()).toBeNull();
+      mac.fixture.doubted.delete(mac.id);
+      mac.fixture.emitDevices();
+      await settle();
+      expect(mac.held()).toBe(named);
+
       // A read that fails says nothing for it.
       mac.fixture.refusedDeploymentIds.mockRejectedValueOnce(new Error("Unreadable."));
       mac.fixture.emitDevices();

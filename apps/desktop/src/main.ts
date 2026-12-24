@@ -2217,7 +2217,9 @@ async function runDesktop(
       signInUrl: () => nativeAuth.accountSignInUrl(),
       reopenSignIn: () => nativeAuth.reopenAccountSignIn(),
       currentState: () => nativeAuth.state(),
-      loginId: () => nativeAuth.accountViewLoginId() ?? null,
+      ...(loaded.config.accountUrl
+        ? { loginId: () => nativeAuth.accountViewLoginId() ?? null }
+        : {}),
       signOut: () => nativeAuth.signOutAccount(),
       credentialRetained: () => nativeAuth.accountCredentialRetained,
       subscribe: (listener) => nativeAuth.subscribe(listener),
