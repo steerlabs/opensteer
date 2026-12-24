@@ -172,6 +172,23 @@ export const TransferCopyOfferSchema = z.strictObject({
 export type TransferCopyOffer = z.infer<typeof TransferCopyOfferSchema>;
 
 /**
+ * The Mac a change is aimed at asks here, with a recent sign-in, for what brings the copies over
+ * while the change is prepared: null until they are offered, and once the archive is ready. Its
+ * claimant key then stands for that sign-in, here and for the claim: the claim comes when everybody
+ * waits, perhaps hours later.
+ */
+export const accountTransferCopyPath = (transferId: string) =>
+  `${accountTransferPath(transferId)}/copy`;
+export const AccountTransferCopyRequestSchema = AccountTransferClaimRequestSchema.pick({
+  claimantKey: true,
+}).extend({ deviceId: z.string().min(1).max(255) });
+export type AccountTransferCopyRequest = z.infer<typeof AccountTransferCopyRequestSchema>;
+export const AccountTransferCopyResponseSchema = z.strictObject({
+  copy: TransferCopyOfferSchema.nullable(),
+});
+export type AccountTransferCopyResponse = z.infer<typeof AccountTransferCopyResponseSchema>;
+
+/**
  * A Cloud Computer waiting to adopt this account's Opensteer asks here, with its managed Home's
  * OIDC client credentials (HTTP Basic, as its other `/v1/cloud-computers/:id/*` calls), whether a
  * transfer is ready for it, and claims it when one is. `claim` is null while none is ready.
