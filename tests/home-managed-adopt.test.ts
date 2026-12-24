@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
-  CloudComputerTransferClaimResponseSchema,
+  CloudComputerTransferCopyingClaimResponseSchema,
   type TransferClaim,
 } from "../packages/control-plane-protocol/src/main-computer-completion.js";
 import { DeploymentIdSchema } from "../packages/core/src/index.js";
@@ -132,7 +132,7 @@ async function startFakeAccount(dir: string, handlers: FakeAccountHandlers) {
           }
           const reply = handlers.onClaim(claimRequests);
           if (reply.status === 200) {
-            CloudComputerTransferClaimResponseSchema.parse(reply.body);
+            CloudComputerTransferCopyingClaimResponseSchema.parse(reply.body);
           }
           res.writeHead(reply.status, {
             "content-type": "application/json",
