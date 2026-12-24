@@ -241,8 +241,8 @@ describe("tool-exposure helpers", () => {
 });
 
 describe("the tools a Run's engine is told to expect", () => {
-  // Codex enables exactly the plan's names and starts without comparing them with the server's
-  // list, so a name only one side has would go unnoticed there.
+  // Codex refuses a conversation whose tools differ from the plan's, so a name only one side has
+  // would stop every Run there.
   const grants: (AgentGrant | undefined)[] = [
     undefined,
     { scope: "everything" },

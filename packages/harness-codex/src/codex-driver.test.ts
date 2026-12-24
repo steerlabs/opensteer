@@ -3028,17 +3028,11 @@ describe("Codex app-server harness", () => {
     async (name) => {
       const fixture = await setup(`${name}-not-allowed`);
       try {
-        await expect(
-          fixture.adapter.startSession({
-            ...fixture.context,
-            agentTools: {
-              ...fixture.context.agentTools,
-              tools: ["opensteer_task_read", "opensteer_task_wait"],
-            },
-          }),
-        ).rejects.toMatchObject({
+        await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
           code: "harness_error",
-          message: `Codex left out Opensteer's tools: its MCP server ${name} is not connected. If an administrator manages this Codex, ask them to allow that server.`,
+          details: { missingServers: expect.arrayContaining([name]) },
+          message:
+            "Codex opened the conversation without Opensteer's tools. Try again. If that does not help, a setting or policy of this Codex may not allow them.",
         });
         expect((await fixture.capture()).some(({ method }) => method === "turn/start")).toBe(false);
       } finally {
@@ -3048,24 +3042,37 @@ describe("Codex app-server harness", () => {
   );
 
   it.each([
-    ["reasoning", ["opensteer", "opensteer-direct"]],
-    ["mcp-status-for-all", ["opensteer"]],
-  ])("asks a %s Codex about Opensteer's servers by name", async (scenario, asked) => {
+    ["previous-host", { missingTools: ["computer_use"], extraTools: [] }],
+    ["mcp-extra-tool", { missingTools: [], extraTools: ["unexpected_tool"] }],
+    ["mcp-missing-required-tool", { missingTools: ["plugin_search"], extraTools: [] }],
+    ["mcp-direct-extra-tool", { missingTools: [], extraTools: ["unexpected_tool"] }],
+    ["mcp-direct-missing-required-tool", { missingTools: ["saved_login_request"], extraTools: [] }],
+    ["opensteer-tools-error", { toolsError: "tools/list failed" }],
+  ])("rejects %s against the exact Host plan", async (scenario, details) => {
     const fixture = await setup(scenario);
     try {
-      const session = await fixture.adapter.startSession({
-        ...fixture.context,
-        agentTools: {
-          ...fixture.context.agentTools,
-          tools: ["opensteer_task_read", "opensteer_task_wait"],
-        },
+      await expect(fixture.adapter.startSession(fixture.context)).rejects.toMatchObject({
+        code: "harness_error",
+        details,
+        message:
+          "Codex has different Opensteer tools than this task needs. Update Opensteer on every computer and try again. If that does not help, a setting or policy of this Codex may turn some of them off.",
       });
+    } finally {
+      await fixture.adapter.close();
+    }
+  });
+
+  it("finds Opensteer's servers in the pages of a Codex that cannot be asked by name", async () => {
+    const fixture = await setup("mcp-old-paged");
+    try {
+      const session = await fixture.adapter.startSession(fixture.context);
       await session.stop();
+      // One pass over the pages answers for both servers; none is read twice.
       expect(
         (await fixture.capture())
           .filter(({ method }) => method === "mcpServerStatus/list")
-          .map(({ params }) => (params as { serverName?: string }).serverName),
-      ).toEqual(asked);
+          .map(({ params }) => (params as { cursor?: string }).cursor),
+      ).toEqual([undefined, "1", "2"]);
     } finally {
       await fixture.adapter.close();
     }
