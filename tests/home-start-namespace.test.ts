@@ -38,6 +38,7 @@ pod=${JSON.stringify(join(work, "pod"))} events=${JSON.stringify(join(work, "eve
 joiners=(gateway runner channel-runtime)
 machine_size() { cat ${JSON.stringify(join(work, "size"))}; }
 prepare_runner_apparmor() { :; }
+await_pod() { :; }
 apply_firewall() { printf 'firewall on %s\\n' "$(field host 1)" >> "$events"; }
 check_firewall() { :; }
 readlink() { if [[ $1 == /proc/* ]]; then echo "net:[$1]"; else command readlink "$@"; fi; }

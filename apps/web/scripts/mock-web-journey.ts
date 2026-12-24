@@ -163,6 +163,8 @@ function errorText(error: unknown): string {
 
 async function buildMockWeb(outDir: string): Promise<void> {
   process.env.VITE_OPENSTEER_USE_MOCK = "true";
+  // Named as a release is, so a journey sees what ships (`standard-interface.ts`).
+  process.env.OPENSTEER_SOURCE_REVISION ??= "0".repeat(40);
   await build({
     build: {
       emptyOutDir: true,

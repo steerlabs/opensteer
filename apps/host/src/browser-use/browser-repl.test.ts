@@ -3,6 +3,7 @@ import { Worker } from "node:worker_threads";
 import { OpensteerError, refused } from "@opensteer/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
+import { slowWorker } from "../computer-use/computer-repl/computer-repl-worker.test-support.js";
 import {
   computerReplLimits as limits,
   FromWorkerSchema,
@@ -749,50 +750,49 @@ describe("browser REPL", () => {
     expect(port.command).toHaveBeenCalledTimes(8);
   });
 
-  // Each value is built before an await, so the slice that sends the request
-  // spends only the guest library's serialization of it. A slow worker's CPU
-  // counts four times, as on a machine four times slower than this one.
-  it.each([
-    ["", undefined],
-    [
-      " on a slow worker",
-      new URL(
-        "../computer-use/computer-repl/computer-repl-worker.slow.test-support.ts",
-        import.meta.url,
-      ),
-    ],
-  ])(
-    "measures a request on the Host, so one inside the byte limit is never refused for CPU%s",
-    async (_, workerEntry) => {
-      const { run, port } = setup({}, undefined, workerEntry);
-      expect(
-        await run(`${bind} const payload = "x".repeat(1_000_000); await 0;
+  it("measures a request exactly, and refuses only one over the byte limit", async () => {
+    const { run, port } = setup();
+    expect(
+      await run(`${bind} const payload = "x".repeat(1_000_000);
       await page.cdp("Runtime.evaluate", { payload }); return "sent";`),
-      ).toEqual({ content: [text("sent")] });
-      expect(port.command).toHaveBeenCalledOnce();
-      expect(JSON.stringify(vi.mocked(port.command).mock.calls[0])).toContain(
-        "x".repeat(1_000_000),
-      );
-      for (const code of [
-        // Over the limit in UTF-8 bytes, under it in UTF-16 units: measured exactly.
-        `${bind} const value = "é".repeat(600_000); await 0;
-      await page.cdp("Runtime.evaluate", { value });`,
-        // Over the limit in units on its own (the request's other fields only add
-        // to it): refused by its length before the Host copies it.
-        `${bind} const value = "x".repeat(${limits.bridgeBytes + 1}); await 0;
-      await page.cdp("Runtime.evaluate", { value });`,
-      ]) {
-        const refused = await run(code);
-        expect(refused).toMatchObject({
-          structuredContent: {
-            error: { code: "bridge-limit", message: expect.stringContaining("byte") },
-          },
-        });
-        expect(JSON.stringify(refused)).not.toContain("slice-limit");
-      }
-      expect(port.command).toHaveBeenCalledOnce();
-    },
-  );
+    ).toEqual({ content: [text("sent")] });
+    expect(port.command).toHaveBeenCalledOnce();
+    expect(JSON.stringify(vi.mocked(port.command).mock.calls[0])).toContain("x".repeat(1_000_000));
+    for (const code of [
+      // Over the limit in UTF-8 bytes, under it in UTF-16 units: measured exactly.
+      `${bind} await page.cdp("Runtime.evaluate", { value: "é".repeat(600_000) });`,
+      // Over the limit in units on its own (the request's other fields only add
+      // to it): refused by its length before the Host copies it.
+      `${bind} await page.cdp("Runtime.evaluate", { value: "x".repeat(${limits.bridgeBytes + 1}) });`,
+    ])
+      expect(await run(code)).toMatchObject({
+        structuredContent: {
+          error: { code: "bridge-limit", message: expect.stringContaining("byte") },
+        },
+      });
+    expect(port.command).toHaveBeenCalledOnce();
+  });
+
+  it("sorts and writes out a table of 5,000 rows in one go on a slow machine", async () => {
+    const rows = Array.from({ length: 5_000 }, (_, id) => ({
+      id,
+      name: `Customer ${(id * 7919) % 5000}`,
+      email: `person${id}@example.test`,
+      total: ((id * 104729) % 100000) / 100,
+      date: `2026-${String((id % 12) + 1).padStart(2, "0")}-01`,
+    }));
+    const { run } = setup(
+      { command: async () => JSON.stringify({ result: { value: JSON.stringify(rows) } }) },
+      undefined,
+      slowWorker(8, 8),
+    );
+    const csv = await run(`${bind}
+      const { result } = await page.cdp("Runtime.evaluate", { expression: "table()" });
+      const rows = JSON.parse(result.value).sort((a, b) => a.name.localeCompare(b.name));
+      return rows.map((row) => Object.values(row)
+        .map((cell) => '"' + String(cell).replaceAll('"', '""') + '"').join(",")).join("\\n").length;`);
+    expect(csv).toEqual({ content: [text(350_519)] });
+  });
 
   it.each([
     // The guest library captured JSON.stringify before any script ran.
@@ -1129,13 +1129,8 @@ describe("browser REPL", () => {
     const send = (message: ToWorker) => worker.postMessage(message);
     const context = "replacement";
     try {
-      const completed = new Promise<void>((resolve) =>
-        worker.on("message", (input: unknown) => {
-          const message = FromWorkerSchema.parse(input);
-          messages.push(message);
-          if (message.type === "done" && message.callId === "new") resolve();
-        }),
-      );
+      worker.on("message", (input: unknown) => messages.push(FromWorkerSchema.parse(input)));
+      const done = () => messages.filter((message) => message.type === "done");
       await once(worker, "online");
       send({
         type: "execute",
@@ -1144,54 +1139,66 @@ describe("browser REPL", () => {
         code: "globalThis.old = true; await sleep(100000)",
       });
       send({ type: "cancel", context, callId: "old" });
-      send({ type: "execute", context, callId: "new", code: "return typeof old" });
+      send({
+        type: "execute",
+        context,
+        callId: "new",
+        code: "globalThis.kept = 1; return typeof old",
+      });
       send({ type: "cancel", context, callId: "old" });
-      await completed;
-      expect(
-        messages.filter((message) => message.context === context && message.type === "text"),
-      ).toEqual([{ ...text("undefined"), context, callId: "new" }]);
+      await vi.waitFor(
+        () => expect(done()).toContainEqual({ type: "done", context, callId: "new" }),
+        20_000,
+      );
+      send({ type: "execute", context, callId: "later", code: "await sleep(50); return kept" });
+      send({ type: "execute", context, callId: "overlapping", code: "return 1" });
+      await vi.waitFor(() => expect(done().at(-1)?.callId).toBe("later"), 20_000);
+      // The cancelled call's engine went quietly, with no answer of its own. A call that fails
+      // takes no other call's engine with it: the state is still there at the end.
+      expect(done()).toEqual([
+        { type: "done", context, callId: "new" },
+        expect.objectContaining({ callId: "overlapping", error: expect.anything() }),
+        { type: "done", context, callId: "later" },
+      ]);
+      expect(messages.filter((message) => message.type === "text")).toEqual([
+        { ...text("undefined"), context, callId: "new" },
+        { ...text(1), context, callId: "later" },
+      ]);
     } finally {
       await worker.terminate();
     }
   });
 
   it.each([
-    ["while (true) {}", true],
-    ["await sleep(0); while (true) {}", false],
-  ])("logs the CPU slice refusal for %s without changing the answer", async (code, firstSlice) => {
-    const stderr = vi.spyOn(process.stderr, "write");
-    const { service, run } = setup();
-    try {
-      const message = "The code ran for 100 ms of CPU time without awaiting; split the work.";
-      expect(JSON.stringify(await run(code))).toBe(
-        JSON.stringify({
-          content: [{ type: "text", text: `slice-limit: ${message}` }],
-          isError: true,
-          structuredContent: { error: { code: "slice-limit", message, performed: [] } },
-        }),
-      );
-      expect(await run("return 42")).toEqual({ content: [text(42)] });
-      await service.close();
-      const prefix = "browser.repl.slice-limit ";
-      const lines = stderr.mock.calls
-        .map(([chunk]) => String(chunk))
-        .filter((line) => line.startsWith(prefix));
-      expect(lines).toHaveLength(1);
-      const clock = JSON.parse(lines[0]!.slice(prefix.length));
-      expect(clock).toMatchObject({
-        limit: "cpu",
-        firstSlice,
-        scriptChars: code.length,
-      });
-      expect(clock.threadCpuMs - clock.hostCpuMs).toBeGreaterThan(limits.sliceMs);
-      expect(clock.wallMs).toBeGreaterThan(0);
-      expect(clock.workerAgeMs).toBeGreaterThanOrEqual(clock.wallMs);
-    } finally {
-      stderr.mockRestore();
-    }
+    "while (true) {}",
+    "await sleep(0); while (true) {}",
+    "throw { get message() { while (true) {} } }",
+  ])("ends a script that never stops computing, and runs the next one: %s", async (code) => {
+    const { run } = setup({}, undefined, slowWorker(50, 1));
+    const message = "The code exceeded 5 seconds of CPU time.";
+    expect(await run(code)).toEqual({
+      content: [{ type: "text", text: `cpu-limit: ${message}` }],
+      isError: true,
+      structuredContent: { error: { code: "cpu-limit", message, performed: [] } },
+    });
+    expect(await run("return 42")).toEqual({ content: [text(42)] });
   });
 
-  it("interrupts guest CPU starvation and counts text, decoded image bytes and image count", async () => {
+  it("ends a script that runs for 10 seconds without a pause, and runs the next one", async () => {
+    const { run } = setup({}, undefined, slowWorker(1, 50));
+    expect(await run("while (true) {}")).toMatchObject({
+      structuredContent: {
+        error: {
+          code: "slice-limit",
+          message:
+            "The code ran for 10 seconds without a pause; split the work or await in between.",
+        },
+      },
+    });
+    expect(await run("return 42")).toEqual({ content: [text(42)] });
+  });
+
+  it("counts text, decoded image bytes and image count", async () => {
     const oversizedBridge = "x".repeat(limits.bridgeBytes + 1);
     const screenshot = vi
       .fn()
@@ -1204,9 +1211,6 @@ describe("browser REPL", () => {
         method === "Page.captureScreenshot"
           ? JSON.stringify(await screenshot())
           : JSON.stringify({ oversizedBridge }),
-    });
-    expect(await run("throw { get message() { while (true) {} } }")).toMatchObject({
-      structuredContent: { error: { code: "slice-limit" } },
     });
     expect(await run(String.raw`print("a\0b")`)).toEqual({
       content: [{ type: "text", text: "a\0b" }],

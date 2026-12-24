@@ -8,6 +8,7 @@ import {
   useModelName,
   useNewTaskChoice,
   useTaskStarts,
+  useWakeWhileWriting,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { type ActionLineValue } from "../ui/action-line.js";
@@ -277,8 +278,10 @@ function NewTask(
             execution,
           });
 
+  const wakeWhileWriting = useWakeWhileWriting(hostClient, selectedComputer);
   const changeText = (next: string): void => {
     setLine(null);
+    if (next !== text) wakeWhileWriting();
     // A refused save keeps the words on screen; the store says it is unsaved.
     void drafts.writeDraft(deploymentId, userId, draftKey, next, { debounce: true }).catch(noop);
   };
@@ -523,6 +526,7 @@ function NewTask(
       hostClient={hostClient}
       inputRef={input}
       onChangeText={changeText}
+      onDictate={wakeWhileWriting}
       onEditorFocus={props.onEditorFocus}
       onChooseAI={(pickerAttemptId, conversation) =>
         navigation.navigate("NewThread", {

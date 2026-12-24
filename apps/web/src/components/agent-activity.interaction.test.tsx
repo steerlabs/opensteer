@@ -308,6 +308,9 @@ describe("AgentTranscript work", () => {
     );
     expect(live?.querySelector(".trace-line__label--live")?.textContent).toBe("Running a command");
     expect(container.querySelectorAll(".trace-line__label--live")).toHaveLength(1);
+    // Only words under way hold the shade that moves over them.
+    expect(container.querySelectorAll(".live-shade")).toHaveLength(1);
+    expect(live?.querySelector(".trace-line__label--live > .live-shade")).not.toBeNull();
 
     // Opened, the stretch lists its rows; a thought's row is its own line, closed until asked.
     click(live);

@@ -37,21 +37,13 @@ interface HostCall {
   request?: ReplRequest;
   promise: QuickJSDeferredPromise;
 }
-interface SliceLimit {
-  limit: "cpu" | "wall";
-  threadCpuMs: number;
-  hostCpuMs: number;
-  wallMs: number;
-}
 interface Call {
   id: string;
   code: string;
   cpu: number;
   sliceStart: number;
-  /** The Host's own CPU time inside the current slice (see `hostWork`). */
-  sliceHost: number;
   sliceHeldSince: number;
-  failure: (ReplFailure & { sliceLimit?: SliceLimit }) | undefined;
+  failure: ReplFailure | undefined;
   poisoned: boolean;
   body: QuickJSHandle;
   /**
@@ -118,81 +110,37 @@ function emitText(key: string, call: Call, text: string): void {
   call.messageBytes += messageBytes;
   send(message);
 }
-// The slice and CPU budgets charge this thread's CPU time: a thread preempted
-// on a busy machine has not run the guest's code meanwhile. Every Run shares
-// this thread, so a slice also ends once it has held it for the wall bound.
+// The CPU budget charges this thread's CPU time: a thread preempted on a busy
+// machine has not run the guest's code meanwhile. Nothing shorter bounds one go of
+// a script: that refused honest work, a few thousand rows sorted and written out,
+// by how slow the machine was. Every Run shares this thread, and none moves, nor is
+// a cancel read, while one go lasts: so it also ends after 10 seconds on the clock,
+// which a script reaches only where the thread gets less than half a processor.
 function threadCpuMs(): number {
   const { user, system } = process.threadCpuUsage();
   return (user + system) / 1000;
 }
-function sliceFailure(threadCpuMs: number, hostCpuMs: number, wallMs: number): Call["failure"] {
-  if (threadCpuMs - hostCpuMs > limits.sliceMs)
-    return {
-      ...failure(
-        "The code ran for 100 ms of CPU time without awaiting; split the work.",
-        "slice-limit",
-      ),
-      sliceLimit: { limit: "cpu", threadCpuMs, hostCpuMs, wallMs },
-    };
-  if (wallMs > limits.sliceWallMs)
-    return {
-      ...failure(
-        `The code held the shared ${label.toLowerCase()} worker for 1 second without awaiting; split the work.`,
-        "slice-limit",
-      ),
-      sliceLimit: { limit: "wall", threadCpuMs, hostCpuMs, wallMs },
-    };
-  return undefined;
-}
-// What the Host does for a guest inside its slice (measuring, copying and
-// parsing what the guest hands it, and emitting its text) is the Host's work, not
-// the guest's code: it never counts against the slice, so whether an argument is
-// refused or admitted never turns on how fast this machine copies. It still holds
-// the shared worker (the wall bound) and counts toward the call's total CPU.
-function hostWork<T>(call: Call, fn: () => T): T {
-  const start = threadCpuMs();
-  try {
-    return fn();
-  } finally {
-    call.sliceHost += threadCpuMs() - start;
-  }
-}
-function slice<T>(context: Context, fn: () => T, firstSlice?: true): T {
+const cpuExceeded = () => failure("The code exceeded 5 seconds of CPU time.", "cpu-limit");
+const heldTooLong = () =>
+  failure(
+    "The code ran for 10 seconds without a pause; split the work or await in between.",
+    "slice-limit",
+  );
+function slice<T>(context: Context, fn: () => T): T {
   const call = context.call;
   const start = threadCpuMs();
-  const heldSince = performance.now();
   if (call) {
     call.sliceStart = start;
-    call.sliceHost = 0;
-    call.sliceHeldSince = heldSince;
+    call.sliceHeldSince = performance.now();
   }
   try {
     return fn();
   } finally {
     if (call) {
-      const elapsed = threadCpuMs() - start;
-      call.cpu += elapsed;
-      const exceeded = sliceFailure(elapsed, call.sliceHost, performance.now() - heldSince);
-      if (exceeded) {
-        call.poisoned = true;
-        call.failure ??= exceeded;
-        if (call.failure.sliceLimit) {
-          const clock = call.failure.sliceLimit;
-          console.warn(
-            browser ? "browser.repl.slice-limit" : "computer.repl.slice-limit",
-            JSON.stringify({
-              ...clock,
-              firstSlice: firstSlice === true,
-              workerAgeMs: heldSince + clock.wallMs - performance.nodeTiming.environment,
-              scriptChars: call.code.length,
-            }),
-          );
-          delete call.failure.sliceLimit;
-        }
-      }
+      call.cpu += threadCpuMs() - start;
       if (call.cpu > limits.cpuMs) {
         call.poisoned = true;
-        call.failure ??= failure("The code exceeded 5 seconds of CPU time.", "cpu-limit");
+        call.failure ??= cpuExceeded();
       }
     }
   }
@@ -206,6 +154,10 @@ function dispose(key: string, discard = false) {
   // to free. Nothing outside this context shares its WASM module: dropping
   // the complete island lets V8 collect it without executing guest cleanup.
   if (discard || context.call) return;
+  free(context);
+}
+/** Every handle kept beside the context goes first: the engine aborts over one still held. */
+function free(context: Context) {
   context.receiveEvents?.dispose();
   context.endBrowserCall?.dispose();
   context.settleBrowserCall?.dispose();
@@ -242,13 +194,13 @@ async function create(key: string, connection: boolean): Promise<Context> {
   runtime.setInterruptHandler(() => {
     const call = context.call;
     if (!call) return false;
-    const used = threadCpuMs() - call.sliceStart;
-    if (!call.failure)
-      call.failure = sliceFailure(used, call.sliceHost, performance.now() - call.sliceHeldSince);
-    if (!call.failure && call.cpu + used > limits.cpuMs)
-      call.failure = failure("The code exceeded 5 seconds of CPU time.", "cpu-limit");
-    if (call.failure?.code === "slice-limit" || call.failure?.code === "cpu-limit")
+    if (call.cpu + threadCpuMs() - call.sliceStart > limits.cpuMs) {
+      call.failure ??= cpuExceeded();
       call.poisoned = true;
+    } else if (performance.now() - call.sliceHeldSince > limits.sliceWallMs) {
+      call.failure ??= heldTooLong();
+      call.poisoned = true;
+    }
     return call.poisoned;
   });
   const bridge = vm.newFunction("computerCall", (json) => {
@@ -263,15 +215,12 @@ async function create(key: string, connection: boolean): Promise<Context> {
         limits.bridgeBytes,
         browserReplLimits.requestBytes - call.requestBytes,
       );
-      const input = hostWork(call, () => {
-        const text = readGuestString(context.vm, json, remaining);
-        if (text !== undefined) call.requestBytes += Buffer.byteLength(text);
-        return text;
-      });
+      const input = readGuestString(context.vm, json, remaining);
       if (input === undefined) {
         call.requestBytes = browserReplLimits.requestBytes;
         return bridgeLimit(vm, "Browser request byte budget exceeded.");
       }
+      call.requestBytes += Buffer.byteLength(input);
       const promise = vm.newPromise();
       const id = ++context.nextId;
       call.dispatched.set(id, { id, promise });
@@ -279,11 +228,9 @@ async function create(key: string, connection: boolean): Promise<Context> {
       return promise.handle;
     }
     // Only a measured string primitive leaves the guest; anything else is refused uncoerced.
-    const request = hostWork(call, () => {
-      const input = readGuestString(vm, json, limits.bridgeBytes);
-      return input === undefined ? undefined : ReplRequestSchema.parse(JSON.parse(input));
-    });
-    if (request === undefined) throw new Error(`${label} arguments exceed 1 MiB.`);
+    const input = readGuestString(vm, json, limits.bridgeBytes);
+    if (input === undefined) throw new Error(`${label} arguments exceed 1 MiB.`);
+    const request = ReplRequestSchema.parse(JSON.parse(input));
     const promise = vm.newPromise();
     call.queue.push({ id: ++context.nextId, request, promise });
     return promise.handle;
@@ -291,15 +238,14 @@ async function create(key: string, connection: boolean): Promise<Context> {
   const print = vm.newFunction("computerPrint", (value, encoded = vm.undefined) => {
     const call = context.call;
     if (!call || call.settled) throw new Error(ended);
-    if (!call.poisoned)
-      hostWork(call, () => {
-        if (browser) emitBrowserText(key, context, call, value, encoded);
-        else {
-          const text = readGuestString(vm, value, limits.textBytes - call.textBytes);
-          if (text === undefined) outputExceeded(call);
-          else emitText(key, call, text);
-        }
-      });
+    if (!call.poisoned) {
+      if (browser) emitBrowserText(key, context, call, value, encoded);
+      else {
+        const text = readGuestString(vm, value, limits.textBytes - call.textBytes);
+        if (text === undefined) outputExceeded(call);
+        else emitText(key, call, text);
+      }
+    }
     return vm.undefined;
   });
   vm.setProp(vm.global, "__computerCall", bridge);
@@ -710,7 +656,9 @@ port.on("message", (input: unknown) => {
         parsed.data.type === "events")
     ) {
       if (browser) console.error("browser.repl.worker.failed", error);
-      dispose(parsed.data.context, true);
+      // The name may already hold the engine of a later script: only this call's own goes.
+      if (contexts.get(parsed.data.context)?.call?.id === parsed.data.callId)
+        dispose(parsed.data.context, true);
       send({
         type: "done",
         context: parsed.data.context,
@@ -754,12 +702,7 @@ async function handle(input: unknown) {
         throw error;
       }
       if (creations.get(message.context) !== creating) {
-        context.receiveEvents?.dispose();
-        context.endBrowserCall?.dispose();
-        context.browserCodec?.dispose();
-        context.computerFailure?.dispose();
-        context.vm.dispose();
-        context.runtime.dispose();
+        free(context);
         return;
       }
       creations.delete(message.context);
@@ -772,7 +715,6 @@ async function handle(input: unknown) {
       code: message.code,
       cpu: 0,
       sliceStart: 0,
-      sliceHost: 0,
       sliceHeldSince: 0,
       failure: undefined,
       poisoned: false,
@@ -794,14 +736,11 @@ async function handle(input: unknown) {
       if (message.events) receiveEvents(context, message.events);
       send({ type: "ready", context: message.context, callId: call.id });
     }
-    const result = slice(
-      context,
-      () =>
-        context.vm.evalCode(
-          `(async () => {\n${call.code}\n})()${browser ? "" : ".then(value => value === undefined ? undefined : JSON.stringify(value))"}`,
-          browser ? "browser.js" : "computer.js",
-        ),
-      true,
+    const result = slice(context, () =>
+      context.vm.evalCode(
+        `(async () => {\n${call.code}\n})()${browser ? "" : ".then(value => value === undefined ? undefined : JSON.stringify(value))"}`,
+        browser ? "browser.js" : "computer.js",
+      ),
     );
     if (result.error) {
       const rejected = readFailure(context, result.error);

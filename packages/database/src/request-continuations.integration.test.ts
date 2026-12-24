@@ -650,55 +650,29 @@ describeStore("Request continuation admission", (it) => {
       queued: false,
     });
   });
-  it("ignores continuations, reports and agent messages while a Request is held", async ({
+  it("lets any work that waits release a held Request, but not a report", async ({
     storeFixture,
   }) => {
     const { store, startRunFixture } = storeFixture;
     const fixture = await startRunFixture("held-machine-inputs");
     const opened = await open(store, fixture, "held");
     const steersAtAdmission = await store.requests.personSteerCount(fixture.run.id);
-    const sources = [
-      {
-        source: {
-          kind: "platform" as const,
-          cause: "request-resolved",
-          sourceRunId: fixture.run.id,
-        },
-        policy: "queue" as const,
-      },
-      {
-        source: {
-          kind: "human" as const,
-        },
-        policy: "report" as const,
-      },
-      {
-        source: {
-          kind: "agent" as const,
-          runId: fixture.run.id,
-        },
-        policy: "queue" as const,
-      },
-    ];
-    for (const [index, input] of sources.entries()) {
+    // A standing task asked the person at night: the next wake must not wait for the morning's answer.
+    for (const [policy, queued] of [
+      ["report", false],
+      ["queue", true],
+    ] as const) {
       await store.enqueueThreadInput({
-        ...input,
-        content: [
-          {
-            type: "text",
-            text: "Machine work",
-          },
-        ],
-        idempotencyKey: `machine-${index}`,
+        content: [{ type: "text", text: "Machine work" }],
+        idempotencyKey: `machine-${policy}`,
+        policy,
         requestedBy: fixture.userId,
+        source: { kind: "agent", runId: fixture.run.id },
         threadId: fixture.thread.id,
       });
       expect(
         await store.requests.holdSnapshot(opened.request.id, fixture.run.id, steersAtAdmission),
-      ).toMatchObject({
-        queued: false,
-        steered: false,
-      });
+      ).toMatchObject({ queued, steered: false });
     }
   });
   it("releases an old Run's settled outcomes when a person starts newer work without holding their message", async ({

@@ -288,6 +288,9 @@ async function main(): Promise<void> {
         "--outDir",
         webBuildDirectory,
         "--emptyOutDir",
+        // Nothing reads the maps on a person's computer, and every launch would check them.
+        "--sourcemap",
+        "false",
       ]),
     );
     if (!existsSync(path.join(webBuildDirectory, "browser-extension.zip"))) {

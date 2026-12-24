@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const retainedChangeBytesMigrationName = "0263_retained_change_bytes";
+export const retainedChangeBytesMigrationName = "0264_retained_change_bytes";
 
 /**
  * The bytes of the change feed a Home keeps, beside its count of rows, so a commit knows whether

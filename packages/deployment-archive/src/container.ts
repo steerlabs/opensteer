@@ -1,5 +1,14 @@
 import { constants as fsConstants, existsSync, type BigIntStats } from "node:fs";
-import { lstat, mkdir, open, readdir, rm, type FileHandle } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readlink,
+  rm,
+  symlink,
+  type FileHandle,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -29,6 +38,9 @@ const zeroBlock = Buffer.alloc(block);
 const inMemoryFileBytes = 4 * 1024 * 1024;
 const maximumManifestBytes = 64 * 1024;
 const maximumPaxBytes = 64 * 1024;
+const maximumPathLength = 4_096;
+/** The one tree that carries links: what a person's folder holds, no folder of the Home's own. */
+const linkedTree: ArchiveTreeRoot = "agent-home";
 
 /** The archive is not one this build reads, or was altered: nothing in it is trusted. */
 export class ArchiveFormatError extends Error {
@@ -64,7 +76,7 @@ export interface ArchiveWriteInput {
 }
 
 export interface ArchiveWriteReport {
-  /** Symlinks, sockets and devices: an archive carries only directories and regular files. */
+  /** Sockets and devices, and links outside Agent home: an archive carries none of them. */
   skipped: string[];
   files: number;
   bytes: number;
@@ -73,7 +85,9 @@ export interface ArchiveWriteReport {
 /**
  * Writes the plaintext container, gzip-compressed, to `output`: `manifest.json`, `database.dump`,
  * the trees under their logical names, then `keys/credential-key`. Paths are logical, modes are
- * kept, owners are not. Each file is read at one moment, so a file that changes during a live
+ * kept, owners are not. A link in Agent home travels as the link it is: where it points is neither
+ * read nor changed. A file with further names, in a tree or outside, is a file of its own under each
+ * name it has here. Each file is read at one moment, so a file that changes during a live
  * export is the whole of one version of it, never a mix. Every stage is one pipeline: a failure
  * reading any entry fails the returned promise and ends `output` with it.
  */
@@ -173,6 +187,11 @@ async function* relayTree(
       });
       continue;
     }
+    if (next.type === "SymbolicLink") {
+      if (root !== linkedTree) throw new ArchiveFormatError(`${next.path} is a link`);
+      yield header({ ...next, type: "SymbolicLink" });
+      continue;
+    }
     yield header({ path: next.path, type: "File", mode: next.mode, size: next.size, ...mtime });
     const body = reader.body(next.size);
     yield* body.chunks;
@@ -208,6 +227,7 @@ export async function unpackTree(
   const reader = new BlockReader(buffers(source));
   const created = new Set<string>();
   const directoryModes = new Map<string, ArchiveDirectoryMode>();
+  const links = new ArchivedLinks();
   let files = 0;
   let bytes = 0;
   let started = false;
@@ -226,6 +246,10 @@ export async function unpackTree(
       continue;
     }
     await ensureParents(placed.root, placed.segments, created);
+    if (next.type === "SymbolicLink") {
+      links.add(next, placed);
+      continue;
+    }
     await writeExclusive(
       join(placed.root, ...placed.segments),
       next.mode,
@@ -238,6 +262,7 @@ export async function unpackTree(
   if (!started) throw new ArchiveFormatError(`The ${root} tree is empty`);
   if ((await reader.readOrEnd(1)) !== null)
     throw new ArchiveFormatError(`The ${root} tree continues past its end marker`);
+  await links.place();
   for (const directory of created) await syncDirectory(directory);
   await syncDirectory(dirname(stagingDirectory));
   const ordered = [...directoryModes.entries()].sort(
@@ -255,10 +280,11 @@ export async function unpackTree(
 
 function header(input: {
   readonly path: string;
-  readonly type: "File" | "Directory";
+  readonly type: "File" | "Directory" | "SymbolicLink";
   readonly mode: number;
   readonly size: number;
   readonly mtime?: Date;
+  readonly linkpath?: string;
 }): Buffer {
   const data = {
     path: input.path,
@@ -270,6 +296,7 @@ function header(input: {
     uname: "",
     gname: "",
     mtime: input.mtime ?? new Date(0),
+    ...(input.linkpath === undefined ? {} : { linkpath: input.linkpath }),
   };
   const encoded = Buffer.alloc(block);
   const ustar = new Header(data);
@@ -387,91 +414,8 @@ async function openDirectory(
 
 interface TreeWalkContext {
   readonly root: ArchiveTreeRoot;
-  readonly top: OpenDirectory;
   readonly spool: string;
   readonly report: ArchiveWriteReport;
-  /** Lazily built `(dev:ino) -> count` of regular-file entries inside `top`. */
-  internalLinks?: Map<string, number>;
-}
-
-/** Counts every regular-file link reachable inside `top`, never following symlinks. */
-async function countInternalLinks(
-  top: OpenDirectory,
-  logicalRoot: string,
-): Promise<Map<string, number>> {
-  const counts = new Map<string, number>();
-  const scan = async (logical: string, directory: OpenDirectory): Promise<void> => {
-    let names: string[];
-    try {
-      names = await readdir(
-        procDirectories ? `/proc/self/fd/${directory.handle.fd}` : directory.path,
-      );
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") return;
-      throw entryError(logical, error);
-    }
-    if (!(await stillInPlace(directory))) throw moved(logical);
-    for (const name of names) {
-      const path = entryPath(directory, name);
-      const entry = `${logical}/${name}`;
-      const stat = await lstat(path, { bigint: true }).catch((error: unknown) => {
-        if (errnoCode(error) === "ENOENT") return null;
-        if (missing(error)) return "missing" as const;
-        throw entryError(entry, error);
-      });
-      if (stat === null) continue;
-      if (stat === "missing") {
-        if (!(await stillInPlace(directory))) throw moved(entry);
-        continue;
-      }
-      if (stat.isDirectory()) {
-        let child: OpenDirectory | null;
-        try {
-          child = await openDirectory(path, join(directory.path, name), directory);
-        } catch (error) {
-          throw entryError(entry, error);
-        }
-        if (!child) continue;
-        try {
-          if (!(await stillInPlace(child))) throw moved(entry);
-          await scan(entry, child);
-        } finally {
-          await child.handle.close();
-        }
-        continue;
-      }
-      if (stat.isFile()) {
-        const key = `${stat.dev}:${stat.ino}`;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
-      }
-    }
-  };
-  await scan(logicalRoot, top);
-  return counts;
-}
-
-/**
- * Verifies that every link to a multi-link regular file lives inside the archived tree, refusing
- * any hard link that reaches outside it.
- */
-async function assertHardLinkInsideTree(
-  entry: string,
-  handle: FileHandle,
-  stat: BigIntStats,
-  context: TreeWalkContext,
-): Promise<BigIntStats> {
-  if (stat.nlink <= 1n) return stat;
-  context.internalLinks ??= await countInternalLinks(context.top, context.root);
-  const count = context.internalLinks.get(`${stat.dev}:${stat.ino}`) ?? 0;
-  if (BigInt(count) === stat.nlink) return stat;
-  const latest = await handle.stat({ bigint: true });
-  if (latest.nlink <= 1n) return latest;
-  context.internalLinks = await countInternalLinks(context.top, context.root);
-  const refreshedCount = context.internalLinks.get(`${latest.dev}:${latest.ino}`) ?? 0;
-  if (BigInt(refreshedCount) < latest.nlink) {
-    throw new Error(`${entry} is hard-linked outside the archived tree and cannot be archived`);
-  }
-  return latest;
 }
 
 async function* treeEntries(
@@ -486,7 +430,7 @@ async function* treeEntries(
     throw new ArchiveFormatError(
       `The ${root} folder ${directory} does not exist, so this Home cannot be exported`,
     );
-  const context: TreeWalkContext = { root, top, spool, report };
+  const context: TreeWalkContext = { root, spool, report };
   try {
     yield header({
       path: `${root}/`,
@@ -550,7 +494,7 @@ async function* walk(
         });
         if (!after && (replacedWith === "ENOENT" || replacedWith === undefined)) continue;
         if (after?.isSymbolicLink()) {
-          context.report.skipped.push(entry);
+          yield* linkEntry(entry, path, directory, context);
           continue;
         }
         throw new Error(`${entry} changed while it was being archived; export again`);
@@ -564,13 +508,39 @@ async function* walk(
       }
       continue;
     }
-    // Symlinks, sockets, fifos and devices are never archived.
+    if (stat.isSymbolicLink()) {
+      yield* linkEntry(entry, path, directory, context);
+      continue;
+    }
+    // Sockets, fifos and devices are never archived.
     if (!stat.isFile()) {
       context.report.skipped.push(entry);
       continue;
     }
     yield* fileEntry(entry, path, directory, context);
   }
+}
+
+/** Where a link points, as it stands: never opened, followed or judged. */
+async function* linkEntry(
+  entry: string,
+  path: string,
+  directory: OpenDirectory,
+  context: TreeWalkContext,
+): AsyncGenerator<Buffer> {
+  if (context.root !== linkedTree) {
+    context.report.skipped.push(entry);
+    return;
+  }
+  let linkpath: string;
+  try {
+    linkpath = await readlink(path);
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return;
+    throw entryError(entry, error);
+  }
+  if (!(await stillInPlace(directory))) throw moved(entry);
+  yield header({ path: entry, type: "SymbolicLink", mode: 0o777, size: 0, linkpath });
 }
 
 async function* fileEntry(
@@ -586,7 +556,7 @@ async function* fileEntry(
     const code = errnoCode(error);
     if (code === "ENOENT") return;
     if (code === "ELOOP") {
-      context.report.skipped.push(entry);
+      yield* linkEntry(entry, path, directory, context);
       return;
     }
     if (code === "ENOTDIR" && !(await stillInPlace(directory))) throw moved(entry);
@@ -594,15 +564,14 @@ async function* fileEntry(
   }
   let spooled: string | undefined;
   try {
-    const rawStat = await handle.stat({ bigint: true });
-    if (!rawStat.isFile()) {
-      if (rawStat.isDirectory())
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile()) {
+      if (stat.isDirectory())
         throw new Error(`${entry} changed while it was being archived; export again`);
       context.report.skipped.push(entry);
       return;
     }
     if (!(await stillInPlace(directory))) throw moved(entry);
-    const stat = await assertHardLinkInsideTree(entry, handle, rawStat, context);
     if (Number(stat.size) <= inMemoryFileBytes) {
       const { bytes, version } = await steadily(entry, handle, (size) =>
         readWhole(entry, handle, size),
@@ -769,9 +738,10 @@ export interface UnpackedArchive {
 }
 
 /**
- * Reads an archive strictly into staging. Anything but a directory or a regular file, an absolute
- * path, `..`, a path outside the manifest's trees, or an entry out of order is refused. Files are
- * created exclusively with their archived modes; owners are not restored.
+ * Reads an archive strictly into staging. Anything but a directory, a regular file or a link in
+ * Agent home, an absolute path, `..`, a path outside the manifest's trees, or an entry out of order
+ * is refused. Files are created exclusively with their archived modes; owners are not restored.
+ * Links are made last (`ArchivedLinks`), so nothing is ever written through one.
  *
  * Where the trust comes from: a sealed archive opens only with the data key the Opensteer account
  * service made for it (wrapped by its KMS key, and handed only to the computer adopting it), so
@@ -837,6 +807,7 @@ async function unpackEntries(
   const seenTrees = new Set<ArchiveTreeRoot>();
   const created = new Set<string>();
   const directoryModes = new Map<string, ArchiveDirectoryMode>();
+  const links = new ArchivedLinks();
   for (;;) {
     const next = await readEntry(reader);
     if (next === null) break;
@@ -892,14 +863,18 @@ async function unpackEntries(
       await createDirectory(placed, mode, created, directoryModes);
       continue;
     }
-    if (type !== "File") throw new ArchiveFormatError(`${path} is not a directory or a file`);
     if (placed.segments.length === 0) throw new ArchiveFormatError("A tree root cannot be a file");
     await ensureParents(placed.root, placed.segments, created);
+    if (type === "SymbolicLink") {
+      links.add(next, placed);
+      continue;
+    }
     await writeExclusive(join(placed.root, ...placed.segments), mode, reader.body(size).chunks);
     await reader.skip(padding(size).byteLength);
   }
   if (!manifest || stage !== "end" || !credentialKey)
     throw new ArchiveFormatError("The archive ended before its credential key");
+  await links.place();
   // Every file was synced as it was written; each directory holds its entries durably too.
   for (const directory of created) await syncDirectory(directory);
   await syncDirectory(dirname(staging!.databaseDumpPath));
@@ -969,6 +944,41 @@ async function createDirectory(
   });
 }
 
+/**
+ * The links a tree brings, made only after its last directory and file: until then every path under
+ * the tree's root is a real directory or file this unpack made, so no entry can be written through
+ * a link, whatever order they come in. An entry in a link's place, or a second link there, is
+ * refused as the link is made. Where a link points is kept and never followed.
+ */
+class ArchivedLinks {
+  readonly #links: { readonly path: string; readonly name: string; readonly target: string }[] = [];
+
+  add(
+    entry: TarEntry,
+    placed: {
+      readonly name: ArchiveTreeRoot;
+      readonly root: string;
+      readonly segments: readonly string[];
+    },
+  ): void {
+    if (placed.name !== linkedTree || placed.segments.length === 0)
+      throw new ArchiveFormatError(`${entry.path} is a link, which only Agent home carries`);
+    this.#links.push({
+      path: join(placed.root, ...placed.segments),
+      name: entry.path,
+      target: entry.linkpath!,
+    });
+  }
+
+  async place(): Promise<void> {
+    for (const { path, name, target } of this.#links)
+      await symlink(target, path).catch((error: unknown) => {
+        if (errnoCode(error) !== "EEXIST") throw error;
+        throw new ArchiveFormatError(`${name} is more than one entry`);
+      });
+  }
+}
+
 /** Every parent is one this unpack created, so nothing can redirect a write elsewhere. */
 async function ensureParents(
   root: string,
@@ -1006,10 +1016,12 @@ async function writeExclusive(
 
 interface TarEntry {
   readonly path: string;
-  readonly type: string;
+  readonly type: "File" | "Directory" | "SymbolicLink";
   readonly mode: number;
   readonly size: number;
   readonly mtime?: Date;
+  /** Where a link points; only and always a link's. */
+  readonly linkpath?: string;
 }
 
 /** The next real entry, with PAX extended headers applied; null at the end of the archive. */
@@ -1037,10 +1049,11 @@ async function readEntry(reader: BlockReader): Promise<TarEntry | null> {
       extended = Pax.parse(body.toString("utf8"));
       continue;
     }
-    const path = decoded.path ?? "";
+    // `Header` puts the short name's folder before an extended path, which already has it.
+    const path = extended?.path ?? decoded.path ?? "";
     if (
       path === "" ||
-      path.length > 4_096 ||
+      path.length > maximumPathLength ||
       path.startsWith("/") ||
       path.includes("\0") ||
       path.includes("\\") ||
@@ -1048,6 +1061,18 @@ async function readEntry(reader: BlockReader): Promise<TarEntry | null> {
     )
       throw new ArchiveFormatError(`An archive entry has an unsafe path: ${JSON.stringify(path)}`);
     const type = decoded.type;
+    if (type === "SymbolicLink") {
+      // The header holds only a long target's beginning; the whole of it is the extended one's.
+      const linkpath = extended?.linkpath ?? decoded.linkpath ?? "";
+      if (
+        size !== 0 ||
+        linkpath === "" ||
+        linkpath.length > maximumPathLength ||
+        linkpath.includes("\0")
+      )
+        throw new ArchiveFormatError(`${path} is not a valid link`);
+      return { path, type, mode: 0o777, size: 0, linkpath };
+    }
     if (type !== "File" && type !== "OldFile" && type !== "Directory")
       throw new ArchiveFormatError(`${path} is a ${type}, which an archive never carries`);
     return {

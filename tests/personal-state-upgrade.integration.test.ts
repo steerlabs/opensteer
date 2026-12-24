@@ -51,6 +51,7 @@ import {
   causalChainsWithoutBudgetsMigrationName,
   hostedNameMigrationName,
   onePluginMigrationName,
+  mainComputerStayedMigrationName,
   retainedChangeBytesMigrationName,
   hostedBrowserLogoutNotifyMigrationName,
 } from "../packages/database/src/migrations.js";
@@ -449,6 +450,7 @@ test("carries a person's work from a database the released Home last migrated th
       causalChainsWithoutBudgetsMigrationName,
       hostedNameMigrationName,
       onePluginMigrationName,
+      mainComputerStayedMigrationName,
       retainedChangeBytesMigrationName,
       hostedBrowserLogoutNotifyMigrationName,
     ]);

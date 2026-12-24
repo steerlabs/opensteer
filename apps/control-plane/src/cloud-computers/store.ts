@@ -1000,15 +1000,19 @@ export class CloudComputerStore {
    * Gives a person a Cloud Computer without payment, under the same limits as a sale: one
    * Opensteer for each person, room in the pool, a controller that will build it. One that was
    * given before and has ended comes back with its browser and files, as a renewal's does.
+   * With the address named again, it may be somebody who has not signed in yet.
    */
-  async give(person: string) {
+  async give(person: string, again?: string) {
     const { config } = this.#options;
     if (config.snapshotCapacity === undefined)
       throw new ControlPlaneError("conflict", "Set the snapshot capacity before giving a computer");
-    const accountId = await this.invitations.account(person);
     const canPlace = await this.#canPlacePersonalComputer();
     return this.#db.transaction().execute(async (tx) => {
       const now = this.#now();
+      const accountId =
+        again === undefined
+          ? await this.invitations.account(person, tx)
+          : await this.invitations.accountAhead(tx, person, again);
       await lockAccountDeploymentCapacity(tx, accountId);
       await lockSnapshotCapacity(tx);
       if (!(await lockOwner(tx, accountId, now))) throw missing();

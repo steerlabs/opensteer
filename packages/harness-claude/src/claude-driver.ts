@@ -35,8 +35,9 @@ import {
   type ClaudeRenewal,
   type ClaudeStartHold,
 } from "./worker-sign-in.js";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isRecord } from "@opensteer/shared/isRecord";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import {
   engineDiagnosticSecrets,
@@ -67,7 +68,7 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
@@ -228,7 +229,9 @@ import {
   claudeProgramWasReplaced,
   claudeResumeSessionAt,
   liveProcessMissedTranscriptMessages,
+  readClaudeRunningCount,
   readClaudeTranscriptMessages,
+  type ClaudeRunningCount,
   type ClaudeTranscriptMessage,
 } from "./claude-resume.js";
 
@@ -380,7 +383,7 @@ export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
   backgroundTasks?(toolUseId?: string): Promise<boolean>;
   mcpServerStatus?(): Promise<{ readonly name: string; readonly status: string }[]>;
   setModel?(model: string): Promise<void>;
-  setPermissionMode?(mode: PermissionMode): Promise<void>;
+  setPermissionMode?(mode: PermissionMode): Promise<unknown>;
   applyFlagSettings?(settings: {
     effortLevel?: NonNullable<Options["effort"]>;
     fastMode?: boolean | null;
@@ -642,7 +645,7 @@ interface ActiveTurn {
   /** Claude reported a failed compaction, even if the command's own result says success. */
   compactionFailed?: boolean;
   usage?: RunUsage;
-  usageBaseline?: SDKResultMessage | undefined;
+  usageBaseline?: ClaudeRunningCount | undefined;
   usageBaselineKnown?: boolean;
   transportError?: unknown;
   /** Each subagent's id, as Claude names it to `canUseTool`, mapped to the call that started it. */
@@ -830,11 +833,15 @@ function spawnClaudeAuthenticationProcess(
   return { ...supervised, child: { stdin: supervised.child.stdin } };
 }
 
+/** On the command line, where every supported Claude Code reads them; a later SDK changes its default. */
+const claudeSettingsDelivery = "argv" satisfies Options["settingsDelivery"];
+
 /** A start of Claude that reads the account and runs nothing, under none of the person's settings. */
 const claudeInspectionOptions = {
   disallowedTools: [...claudeDelegationTools],
   managedSettings: claudeUtilityManagedSettings,
   settings: { disableAllHooks: true },
+  settingsDelivery: claudeSettingsDelivery,
   permissionMode: "default",
   persistSession: false,
   settingSources: [],
@@ -2030,6 +2037,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
             pathToClaudeCodeExecutable: this.#dependencies.executable,
             managedSettings: claudeUtilityManagedSettings,
             settings: { disableAllHooks: true },
+            settingsDelivery: claudeSettingsDelivery,
             skills: [],
             plugins: [],
             tools: [],
@@ -3558,6 +3566,18 @@ class ClaudeHarnessSession implements HarnessSession {
           this.#endAlreadyShown(active);
         await this.#settled!.promise;
       } else {
+        if (profile && this.#context.providerState.kind === "isolated")
+          await pointToPersonInstructions(profile, environment.HOME ?? homedir()).catch(
+            (error: unknown) =>
+              this.#log?.("warn", "claude.person_instructions_missing", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+          );
+        if (profile && this.#hasProviderTranscript)
+          active.usageBaseline = await readClaudeRunningCount(
+            profile,
+            this.#providerSessionReference,
+          );
         const resumeSessionAt = await this.#resumeSessionAt(
           profile,
           run.inputs.some(
@@ -4066,7 +4086,12 @@ class ClaudeHarnessSession implements HarnessSession {
       // is active, `mcpServers` is registered post-init via `setMcpServers()`.
       ...(config.omitMcpServers
         ? {}
-        : { mcpServers: config.mcpServers ?? this.#buildMcpServers(abortController) }),
+        : {
+            mcpServers: config.mcpServers ?? this.#buildMcpServers(abortController),
+            // `privateMcpConfig` moves them off the command line, and Claude Code before 2.1.326
+            // takes them no other way.
+            mcpServersDelivery: "argv" as const,
+          }),
       // A catalog folds a foreign endpoint's spelling onto the canonical pair
       // and keeps the original as `nativeModelId`; that original is the only
       // string such an account answers to. Claude Code's own catalog sets none.
@@ -4153,6 +4178,7 @@ class ClaudeHarnessSession implements HarnessSession {
       // The Host admits only a level Claude Code listed for this model.
       ...claudeEffortOptions(selectedOptions),
       // Flag settings opt into fast mode and surface thinking summaries in SDK output.
+      settingsDelivery: claudeSettingsDelivery,
       settings: {
         showThinkingSummaries: true,
         // A worker's workspace is on another filesystem, where hooks cannot run.
@@ -6796,6 +6822,24 @@ export async function claudeWorkerLaunch(
   };
 }
 
+/**
+ * An account with a folder of its own still follows the person's instructions. Claude Code found
+ * them in `~/.claude` above the work folder until 2.1.347, which stopped that for such an account;
+ * its folder now points there. Either version loads each file once, and files the account's folder
+ * already has are left alone.
+ */
+async function pointToPersonInstructions(claudeConfigDir: string, home: string): Promise<void> {
+  const unlessPresent = (error: unknown) => {
+    if (nodeErrorCode(error) !== "EEXIST") throw error;
+  };
+  await writeFile(join(claudeConfigDir, "CLAUDE.md"), "@~/.claude/CLAUDE.md\n", {
+    flag: "wx",
+  }).catch(unlessPresent);
+  const rules = join(home, ".claude", "rules");
+  if (await stat(rules).catch(() => undefined))
+    await symlink(rules, join(claudeConfigDir, "rules"), "junction").catch(unlessPresent);
+}
+
 async function claudeProviderEnvironment(
   supplied: Readonly<Record<string, string>>,
   configOrProvider: ClaudeHarnessConfig | ClaudeHarnessConfig["provider"],
@@ -6947,6 +6991,9 @@ function buildClaudeEnvironment(
   // Already implied by the setting above; said outright so that no engine
   // Opensteer starts, on a worker or for a renewal, replaces the shared copy.
   environment.DISABLE_AUTOUPDATER = "1";
+  // The person decides which account their tasks run on. Since 2.1.341 Claude Code can refuse to go
+  // on with a conversation after they signed in as someone else; a task would stop there.
+  environment.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG = "1";
   return environment;
 }
 
@@ -7591,7 +7638,7 @@ function coerceElicitationAnswers(
 }
 
 /** Cumulative process accounting, including native subagents and compaction. */
-function claudeRunUsage(message: SDKResultMessage): RunUsage | undefined {
+function claudeRunUsage(message: ClaudeRunningCount): RunUsage | undefined {
   const models = Object.values(message.modelUsage);
   if (models.length === 0) return undefined;
   const totals = models.reduce(
@@ -7616,8 +7663,8 @@ function claudeRunUsage(message: SDKResultMessage): RunUsage | undefined {
 }
 
 function claudeUsageDelta(
-  baseline: SDKResultMessage | undefined,
-  current: SDKResultMessage,
+  baseline: ClaudeRunningCount | undefined,
+  current: ClaudeRunningCount,
   baselineKnown: boolean,
 ): RunUsage | undefined {
   if (!baselineKnown) return undefined;

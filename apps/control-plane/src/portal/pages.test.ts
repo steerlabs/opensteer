@@ -301,7 +301,8 @@ describe("where the agents run", () => {
     const page = where({ checkoutHref: null, cloudPrice: null, downloadUrl: null });
     expect(page).not.toContain("Cloud Computer");
     expect(page).not.toContain("Download");
-    expect(page).not.toContain("<script");
+    // One can be given to them while they look at this page.
+    expect(page).toContain('fetch("/state"');
   });
 
   it("tells a phone how to set up a computer, and waits for it", () => {

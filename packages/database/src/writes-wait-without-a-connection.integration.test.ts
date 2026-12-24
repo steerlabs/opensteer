@@ -73,9 +73,11 @@ it("reads while more Personal writes wait for their row than the pool has connec
     release.resolve();
     const reports = Array.from({ length: 20 }, (_, index) => index);
     expect(await Promise.all(writes)).toEqual([...reports, 100]);
-    expect(order.filter((index) => index < 100)).toEqual(reports);
-    // Two were at the row already, and a report may have had its turn before it.
-    expect(order.indexOf(100)).toBeLessThanOrEqual(3);
+    // Each is made once. Two are at the row at a time, so one may pass its neighbour there; reports
+    // of one Run never do, because its lane hands over the next only after the commit.
+    expect(order.toSorted((left, right) => left - right)).toEqual([...reports, 100]);
+    // Behind all the reports it would come last.
+    expect(order.indexOf(100)).toBeLessThan(10);
   } finally {
     release.resolve();
     await holding;

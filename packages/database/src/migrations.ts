@@ -224,6 +224,11 @@ export { aiSetupMigrationName };
 import { applyHostedName, hostedNameMigrationName } from "./hosted-name-migration.js";
 export { hostedNameMigrationName };
 import {
+  applyMainComputerStayed,
+  mainComputerStayedMigrationName,
+} from "./main-computer-stayed-migration.js";
+export { mainComputerStayedMigrationName };
+import {
   applyRetainedChangeBytes,
   retainedChangeBytesMigrationName,
 } from "./retained-change-bytes-migration.js";
@@ -2023,6 +2028,7 @@ export function migrationProvider(options?: {
                     options?.defaultPlugins,
                   ),
               },
+              [mainComputerStayedMigrationName]: { up: applyMainComputerStayed },
               [retainedChangeBytesMigrationName]: { up: applyRetainedChangeBytes },
               [hostedBrowserLogoutNotifyMigrationName]: { up: applyHostedBrowserLogoutNotify },
             }

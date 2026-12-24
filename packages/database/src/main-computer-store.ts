@@ -5,11 +5,12 @@ import {
   type RunId,
   type ThreadId,
   type UserId,
+  mainComputerDefaultName,
 } from "@opensteer/core";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { sql, type Kysely, type Selectable } from "kysely";
 import { commitPersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
-import type { DatabaseSchema, MainComputerTable } from "./schema.js";
+import type { DatabaseSchema, MainComputerStayed, MainComputerTable } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
 /**
@@ -96,6 +97,7 @@ export function mainComputerStatus(
               }
             : { step: "preparing" },
     target: change?.step ? target : null,
+    ...(row.stayed ? { stayed: row.stayed } : {}),
     ...(state === "ok" && !change?.step && row.waitingCloudComputerId
       ? {
           waitingCloudComputer: {
@@ -421,16 +423,18 @@ export async function unsealMainComputer(
   return result.numUpdatedRows > 0n;
 }
 
-/** The move this Home started, as one JSON record, or null once it ended. */
+/** The move this Home started, as one JSON record, or null once it ended, with why if by itself. */
 export async function writeMainComputerChange(
   database: Kysely<DatabaseSchema>,
   change: Readonly<Record<string, unknown>> | null,
+  stayed: MainComputerStayed | null = null,
 ): Promise<void> {
   await writeMainComputer(database, (transaction) =>
     transaction
       .updateTable("mainComputer")
       .set({
         change: change === null ? null : jsonValue(change),
+        stayed: stayed && jsonValue(stayed),
         updatedAt: new Date(),
       })
       .where("singletonKey", "=", "primary")
@@ -501,7 +505,8 @@ export async function readMainComputerName(
     .orderBy("runners.createdAt", "desc")
     .limit(1)
     .executeTakeFirst();
-  return row?.deviceName?.trim() || row?.runnerName?.trim() || null;
+  const name = row?.deviceName?.trim() || row?.runnerName?.trim();
+  return name && name !== mainComputerDefaultName ? name : null;
 }
 
 export interface HomeWorkInFlight {
