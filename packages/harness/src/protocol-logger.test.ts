@@ -79,22 +79,25 @@ describe("ProviderProtocolLogger", () => {
     expect(allText).toContain("warning: slow mcp");
   });
 
-  async function streamLogger(maxBytes?: number) {
+  async function streamLogger(maxBytes?: number, maxBackups?: number) {
     const dir = await mkdtemp(path.join(tmpdir(), "opensteer-protocol-log-"));
     tempDirs.push(dir);
-    const logger = createProviderProtocolLogger({
-      directory: dir,
-      driver: "claude",
-      sessionKey: "thr",
-      ...(maxBytes ? { maxBytes } : {}),
-    });
+    const open = () =>
+      createProviderProtocolLogger({
+        directory: dir,
+        driver: "claude",
+        sessionKey: "thr",
+        ...(maxBytes ? { maxBytes } : {}),
+        ...(maxBackups ? { maxBackups } : {}),
+      });
+    const logger = open();
     const file = path.join(dir, "events.claude.thr.log");
     const events = async (name = file) =>
       (await readFile(name, "utf8").catch(() => ""))
         .split("\n")
         .filter(Boolean)
         .map((line) => (JSON.parse(line) as { event: string }).event);
-    return { logger, file, events };
+    return { logger, open, file, events };
   }
 
   it("writes a stream's lines together once a second, in order, and leaves none behind on close", async () => {
@@ -174,5 +177,39 @@ describe("ProviderProtocolLogger", () => {
     for (const name of files) expect((await stat(name)).size).toBeLessThanOrEqual(4_096);
     const kept = (await Promise.all(files.map(events))).flat();
     expect(kept).toEqual(sent.slice(-kept.length));
+  });
+
+  // A task's next session can log while its last one is still closing.
+  it("keeps the order of two loggers of one file, and the lines of the one still open", async () => {
+    const { logger: last, open, events } = await streamLogger();
+    const next = open();
+    last.logIncoming("last-1");
+    next.logIncoming("next-1");
+    last.logMeta("last-2");
+    next.logIncoming("next-2");
+    await last.close();
+    next.logIncoming("next-3");
+    await next.close();
+    expect(await events()).toEqual(["last-1", "next-1", "last-2", "next-2", "next-3"]);
+  });
+
+  it("rotates one file once for two loggers, so neither loses lines", async () => {
+    const { logger: last, open, file, events } = await streamLogger(4_096, 20);
+    const next = open();
+    const sent = Array.from({ length: 160 }, (_, index) => `frame-${index}`);
+    for (const [index, event] of sent.entries()) {
+      (index % 2 ? next : last).logIncoming(event, "x".repeat(200));
+      // Both write and rotate at once where they do not share a queue.
+      if (index % 20 === 19) {
+        last.logMeta("note");
+        next.logMeta("note");
+      }
+    }
+    await Promise.all([last.close(), next.close()]);
+    const files = [...Array(20).keys()].map((index) => `${file}.${20 - index}`);
+    const kept = (await Promise.all([...files, file].map((name) => events(name)))).flat();
+    expect(kept.filter((event) => event !== "note")).toEqual(sent);
+    for (const name of [...files, file])
+      expect((await stat(name).catch(() => ({ size: 0 }))).size).toBeLessThanOrEqual(4_096);
   });
 });

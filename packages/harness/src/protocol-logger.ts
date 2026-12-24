@@ -155,27 +155,13 @@ function serializeEntry(
 }
 
 /**
- * Creates a rotating, redacted per-session NDJSON protocol event logger
- * (`events.<driver>.<session>.log`). Non-blocking and fault-tolerant: disk
- * failures never throw into the active provider session. Streamed frames reach
- * the file within a second; what the engine says as it fails, at once. Returns
- * `noopProtocolLogger` when no directory is configured.
+ * The queues of the log files that have lines to write. A task's next session can log while its last
+ * one is still closing: with a queue each, their lines would change places and both would rotate the
+ * file at once.
  */
-export function createProviderProtocolLogger(
-  options: ProviderProtocolLoggerOptions,
-): ProviderProtocolLogger {
-  const directory = options.directory?.trim();
-  if (!directory) return noopProtocolLogger;
+const logFileQueues = new Map<string, ReturnType<typeof createLogFileQueue>>();
 
-  const driver = sanitizeSegment(options.driver);
-  const sessionKey = sanitizeSegment(options.sessionKey);
-  const filePath = path.join(directory, `events.${driver}.${sessionKey}.log`);
-  const maxBytes = Math.max(4_096, options.maxBytes ?? defaultMaxBytes);
-  const maxBackups = Math.max(1, options.maxBackups ?? defaultMaxBackups);
-  const maxEntryChars = Math.max(512, options.maxEntryChars ?? defaultMaxEntryChars);
-  const secrets = options.secrets ?? [];
-
-  let closed = false;
+function createLogFileQueue(filePath: string, maxBytes: number, maxBackups: number) {
   let dirReady = false;
   /** Lines accepted and not yet written: those waiting and those being written. */
   let queued = 0;
@@ -200,7 +186,7 @@ export function createProviderProtocolLogger(
 
   const append = async (lines: typeof waiting): Promise<void> => {
     if (!dirReady) {
-      await mkdir(directory, { recursive: true });
+      await mkdir(path.dirname(filePath), { recursive: true });
       dirReady = true;
     }
     if (approxBytes < 0) {
@@ -240,23 +226,66 @@ export function createProviderProtocolLogger(
     tail = tail.then(async () => {
       await append(lines).catch(() => undefined);
       queued -= lines.length;
+      if (queued === 0) logFileQueues.delete(filePath);
     });
   };
 
+  return {
+    /** `explains`: what tells why an engine failed goes at once, and not down with the lines before. */
+    add(line: () => string, explains: boolean): void {
+      if (queued >= maxQueuedLines) return;
+      const text = line();
+      const bytes = Buffer.byteLength(text, "utf8");
+      if (explains) flush();
+      waiting.push({ text, bytes });
+      waitingBytes += bytes;
+      queued += 1;
+      if (explains || waitingBytes >= fullBufferBytes || waiting.length >= fullBufferLines) flush();
+      // Holds the process until it is written, as a write under way does.
+      else timer ??= setTimeout(flush, appendIntervalMs);
+    },
+    async drain(): Promise<void> {
+      flush();
+      await tail;
+    },
+  };
+}
+
+/**
+ * Creates a rotating, redacted per-session NDJSON protocol event logger
+ * (`events.<driver>.<session>.log`). Non-blocking and fault-tolerant: disk
+ * failures never throw into the active provider session. Streamed frames reach
+ * the file within a second; what the engine says as it fails, at once. Returns
+ * `noopProtocolLogger` when no directory is configured.
+ */
+export function createProviderProtocolLogger(
+  options: ProviderProtocolLoggerOptions,
+): ProviderProtocolLogger {
+  const directory = options.directory?.trim();
+  if (!directory) return noopProtocolLogger;
+
+  const driver = sanitizeSegment(options.driver);
+  const sessionKey = sanitizeSegment(options.sessionKey);
+  const filePath = path.join(directory, `events.${driver}.${sessionKey}.log`);
+  const maxBytes = Math.max(4_096, options.maxBytes ?? defaultMaxBytes);
+  const maxBackups = Math.max(1, options.maxBackups ?? defaultMaxBackups);
+  const maxEntryChars = Math.max(512, options.maxEntryChars ?? defaultMaxEntryChars);
+  const secrets = options.secrets ?? [];
+
+  let closed = false;
+
   const enqueue = (dir: ProtocolLogDirection, event: string, data?: unknown): void => {
-    if (closed || queued >= maxQueuedLines) return;
-    const text = serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets);
-    const bytes = Buffer.byteLength(text, "utf8");
-    // Only traffic streams. Stderr, errors and the adapter's own notes (exits, timeouts) are rare,
-    // and are what explains a failure: they go at once, and not down with the frames before them.
-    const explains = dir === "stderr" || dir === "meta" || errorEventPattern.test(event);
-    if (explains) flush();
-    waiting.push({ text, bytes });
-    waitingBytes += bytes;
-    queued += 1;
-    if (explains || waitingBytes >= fullBufferBytes || waiting.length >= fullBufferLines) flush();
-    // Holds the process until it is written, as a write under way does.
-    else timer ??= setTimeout(flush, appendIntervalMs);
+    if (closed) return;
+    let queue = logFileQueues.get(filePath);
+    if (!queue) {
+      queue = createLogFileQueue(filePath, maxBytes, maxBackups);
+      logFileQueues.set(filePath, queue);
+    }
+    queue.add(
+      () => serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets),
+      // Only traffic streams. Stderr, errors and the adapter's own notes (exits, timeouts) are rare.
+      dir === "stderr" || dir === "meta" || errorEventPattern.test(event),
+    );
   };
 
   return {
@@ -277,8 +306,7 @@ export function createProviderProtocolLogger(
     },
     async close() {
       closed = true;
-      flush();
-      await tail;
+      await logFileQueues.get(filePath)?.drain();
     },
   };
 }
