@@ -95,20 +95,11 @@ export function pageSite(url: string): string | null {
 
 /**
  * The page a person is looking at, as a message includes it: its tab, and the title and address
- * they saw. Null for a page with no web address, which there is nothing to ask about. The session
- * is only for a Home from before `page-by-tab-v1`.
+ * they saw. Null for a page with no web address, which there is nothing to ask about.
  */
-export function viewedPage(
-  tab: BrowserTabSummary,
-  sessionId?: string,
-): BrowserPageContentPart | null {
+export function viewedPage(tab: BrowserTabSummary): BrowserPageContentPart | null {
   if (tab.navigationFailed || pageSite(tab.url) === null) return null;
-  return browserPagePart({
-    sessionId,
-    tabId: tab.id,
-    title: browserTabTitle(tab),
-    url: tab.url,
-  });
+  return browserPagePart({ tabId: tab.id, title: browserTabTitle(tab), url: tab.url });
 }
 
 /** One page, whatever its title becomes: its browser, its tab and its address. */

@@ -627,18 +627,10 @@ export function BrowserPage(props: {
   );
   const document = controller.hosted?.document(tabId);
   const hostedDocument = document && pageSite(document.url) ? document.documentId : undefined;
-  // An older Home knows a page only by its session, which a page of this phone's own has none of.
-  const bySession = useHostSelector(
-    hostClient,
-    (snapshot) => snapshot.pageByTabAvailable === false,
-  );
   const viewed =
-    props.hosted || tab === undefined || sessionId === undefined || (bySession && local)
+    props.hosted || tab === undefined || sessionId === undefined
       ? null
-      : viewedPage(
-          { ...tab, navigationFailed: navigationFailed === true },
-          bySession ? sessionId : undefined,
-        );
+      : viewedPage({ ...tab, navigationFailed: navigationFailed === true });
   const viewedKey =
     viewed === null
       ? null

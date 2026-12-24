@@ -24,7 +24,7 @@ import type { DraftPlaces } from "./use-composer-shelf.js";
 
 const noPlaces: readonly PlaceItem[] = [];
 const selectRecent = (snapshot: HostSnapshot) =>
-  recentPlaces(placeList(snapshot).filter((place) => isListable(place, snapshot)));
+  recentPlaces(placeList(snapshot).filter(isListable));
 
 /**
  * The bar's `+` menu. The system draws a menu from choices it already has, so this one follows the
