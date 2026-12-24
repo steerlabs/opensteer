@@ -378,6 +378,14 @@ describe("OpensteerMcpService deferred-proxy exposure", () => {
       expect(names).toContain(TOOL_CALL);
       expect(names).toContain("opensteer_task_delegate");
       expect(names).toContain("tab_open");
+      // What agents searched for most, so they no longer spend a step finding it.
+      for (const name of [
+        "opensteer_plugin_list",
+        "plugin_search",
+        "opensteer_task_list",
+        "tab_close",
+      ])
+        expect(names).toContain(name);
       expect(names).not.toContain("opensteer_automation_list");
       const toolCallListed = listed.find((tool) => tool.name === TOOL_CALL);
       expect(toolCallListed?.annotations?.destructiveHint).toBe(true);
