@@ -62,6 +62,7 @@ import {
   profileStorage,
   publicProfileDeletion,
   recordBrowserProfileDeletion,
+  recordHostedBrowserProfileDeletion,
 } from "./browser-profile-storage-store.js";
 
 import { databaseOperationOptions, withoutDatabaseOperationSignal } from "./operation-budget.js";
@@ -467,7 +468,7 @@ export async function renameBrowserProfile(
 
 /**
  * The profile of a cloud browser that has one here. An earlier version put a profile away as soon as
- * the Account named another browser: named again, it comes back.
+ * the Account named another browser: named again, it comes back. Never one that the person deleted.
  */
 export async function returnHostedBrowserProfile(
   database: Kysely<DatabaseSchema>,
@@ -476,7 +477,7 @@ export async function returnHostedBrowserProfile(
     readonly ownerId: UserId;
     readonly runnerId: RunnerId;
   },
-): Promise<BrowserProfileRecord | undefined> {
+): Promise<BrowserProfileRecord | "deleted" | undefined> {
   return commitPersonalMutation(database, async (transaction, mutation) => {
     const row = await transaction
       .selectFrom("browserProfiles")
@@ -489,6 +490,12 @@ export async function returnHostedBrowserProfile(
     if (!row) return;
     const { archivedAt, ...profile } = row;
     if (archivedAt) {
+      const deletion = await transaction
+        .selectFrom("browserProfileDeletions")
+        .select("deletionId")
+        .where("profileId", "=", row.id)
+        .executeTakeFirst(databaseOperationOptions());
+      if (deletion) return "deleted";
       await transaction
         .updateTable("browserProfiles")
         .set({ archivedAt: null, updatedAt: new Date() })
@@ -616,6 +623,7 @@ export async function deleteBrowserProfileInTransaction(
     .deleteFrom("browserHistoryIcons")
     .where("profileId", "=", input.profileId)
     .execute(databaseOperationOptions());
+  if (owned.hostedBrowserId) await recordHostedBrowserProfileDeletion(transaction, owned);
   const storage = profileStorage(owned);
   const binding = input.binding ?? (storage.kind === "unbound" ? undefined : storage.binding);
   const deletion = binding

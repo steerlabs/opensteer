@@ -1338,11 +1338,11 @@ export const BrowserPlacementSchema = z.object({
    * Its other cloud browsers, each a profile of its own. Beside the main one and not in rows of
    * their own, because an app holds one row per computer. An app from before this field lists their
    * profiles and opens none of them. `missing` says why one cannot open now: the Account did not name
-   * it, which may pass, or says that it was erased.
+   * it, which may pass, or says that it was erased. No limit here: each is a profile, which the
+   * person deletes, and one too many must not cost an app the whole list.
    */
   hostedOthers: z
     .array(HostedPlaceSchema.extend({ missing: z.enum(["unlisted", "erased"]).optional() }))
-    .max(64)
     .optional(),
   available: z.boolean(),
   /**

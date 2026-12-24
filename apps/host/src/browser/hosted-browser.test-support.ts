@@ -23,14 +23,14 @@ export async function hostedFixture() {
     .where("id", "=", runnerId)
     .execute();
   const store = new OpensteerStore(db);
-  const catalog = await HostedCatalog.create(
+  const catalog = (await HostedCatalog.create(
     store,
     "incarnation",
     userId,
     runnerId,
     [environmentId],
     () => {},
-  );
+  ))!;
   const { tabs } = catalog;
   return {
     catalog,

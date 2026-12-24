@@ -361,6 +361,7 @@
     "apps/host/src/browser/browser-viewer-input.test.ts": 1762,
     "apps/host/src/browser/browser-viewer-protocol.test.ts": 1508,
     "apps/host/src/browser/home-addresses.test.ts": 1510,
+    "apps/host/src/browser/hosted-home.test.ts": 1600,
     "apps/host/src/browser/passkey-service.test.ts": 1522,
     "apps/host/src/browser/password-sign-in-service.test.ts": 1608,
     "apps/host/src/browser/passwords-offers.test.ts": 1506,

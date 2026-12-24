@@ -1690,6 +1690,8 @@ export class BrowserService {
     for (const stop of stops) if (stop.status === "rejected") this.#onError(stop.reason);
     if (hosted) {
       const { browserId } = hosted.catalog;
+      for (const { hostedSessionId, close } of this.#deviceAttachments.values())
+        if (hostedSessionId && this.#cloudBrowser(hostedSessionId) === hosted) close();
       this.hosted?.drop(browserId);
       await this.#repository.failActiveBrowserSessions("hosted:" + browserId);
     }
@@ -5019,8 +5021,10 @@ export class BrowserService {
         await this.#hostedHold(input, sessionId);
         return { session: await this.#agentSessionSummary(input, sessionId), wasExisting: true };
       }
-      // A separate session of a trigger names no profile. It lives in the main browser.
-      const { catalog } = this.hosted.main;
+      // A separate session of a trigger names no profile. It begins in the main browser, and stays
+      // in that one.
+      const { main } = this.hosted;
+      const { catalog } = main;
       if (
         input.fresh &&
         (input.agentBindingId.startsWith("trigger:") || input.agentBindingId.startsWith("watch:"))
@@ -5029,6 +5033,7 @@ export class BrowserService {
           profileId: null,
         });
         await this.#requireAgentAccess(catalog.runnerId, this.#repository.database);
+        main.admit();
         const id = createBrowserSessionId();
         const placementKey = "isolated:" + catalog.browserId;
         await this.#repository.createBrowserSession({
@@ -5040,7 +5045,7 @@ export class BrowserService {
           placementKey,
           runtimeId: placementKey,
         });
-        this.#isolated.set(id, input.agentBindingId);
+        this.#isolated.set(id, { binding: input.agentBindingId, browser: main });
         await this.#transitionBrowserSession({ sessionId: id, state: "ready", from: ["starting"] });
         await this.#hostedHold(input, id);
         return { session: await this.#agentSessionSummary(input, id), wasExisting: false };
@@ -5314,7 +5319,7 @@ export class BrowserService {
     readonly ownerId: UserId;
     readonly sessionId: BrowserSessionId;
   }): Promise<BrowserAgentBackend> {
-    if (this.hosted?.ofSession(input.sessionId) || this.#isolated.has(input.sessionId)) {
+    if (this.#cloudBrowser(input.sessionId)) {
       await this.#admitAgentSession(input, input.sessionId, false);
       return { sessionId: input.sessionId, backend: "cdp", version: 1 };
     }
@@ -5486,6 +5491,11 @@ export class BrowserService {
     );
   }
 
+  /** The cloud browser of this very session, also of a separate one. */
+  #cloudBrowser(sessionId: BrowserSessionId) {
+    return this.#isolated.get(sessionId)?.browser ?? this.hosted?.ofSession(sessionId);
+  }
+
   async #hostedHold(
     agent: CdpAuthority,
     sessionId: BrowserSessionId,
@@ -5504,8 +5514,7 @@ export class BrowserService {
 
   #hostedOptions(agent: CdpAuthority, record: BrowserSessionRecord, facts?: StandardCdpAuthority) {
     const isolated = this.#isolated.get(record.id);
-    // The browser of this very session. A separate one is in the main browser.
-    const hosted = isolated ? this.hosted?.main : this.hosted?.ofSession(record.id);
+    const hosted = this.#cloudBrowser(record.id);
     if (!hosted) throw new BrowserCdpConnectionEnded("Browser access ended.");
     const { catalog } = hosted;
     const generation = this.#runnerAccessGeneration.get(record.runnerId);
@@ -5515,7 +5524,8 @@ export class BrowserService {
         this.#runnerAccessGeneration.get(record.runnerId) !== generation ||
         (agent.expiresAt !== undefined && agent.expiresAt <= Date.now()) ||
         (isolated &&
-          (isolated !== agent.agentBindingId || this.#isolated.get(record.id) !== isolated)) ||
+          (isolated.binding !== agent.agentBindingId ||
+            this.#isolated.get(record.id) !== isolated)) ||
         !!(facts?.agentConnectionId && this.#endedConnections.has(facts.agentConnectionId))
       )
         throw new BrowserCdpConnectionEnded("Browser access ended.");
@@ -5658,7 +5668,10 @@ export class BrowserService {
     return { facts, record, mode: "session" as const, detail };
   }
 
-  readonly #isolated = new Map<BrowserSessionId, string>();
+  readonly #isolated = new Map<
+    BrowserSessionId,
+    { readonly binding: string; readonly browser: HostedBrowser }
+  >();
   async issueStandardCdpTicket(input: {
     readonly authority: CdpAuthority;
     readonly browserSessionId: BrowserSessionId;
@@ -6306,7 +6319,7 @@ export class BrowserService {
     const record = input.sessionId
       ? await this.#usableAgentSession(input, input.sessionId, false)
       : await this.#followedAgentSession(input, false);
-    if (this.hosted?.ofSession(record.id) || this.#isolated.has(record.id)) {
+    if (this.#cloudBrowser(record.id)) {
       let facts: StandardCdpAuthority | undefined;
       await this.#hostedHold(input, record.id, (f) => {
         facts = f;
@@ -8888,6 +8901,9 @@ export class BrowserService {
     if (scope) await this.#repository.assertActiveGrant?.(scope);
     if (this.#endedBindings.has(input.agentBindingId))
       throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
+    // Every road of an agent passes here: a new session, a tab, a ticket, its connection, and each
+    // of its commands.
+    this.#cloudBrowser(record.id)?.admit();
     return record;
   }
 
@@ -9529,7 +9545,7 @@ export class BrowserService {
     if (isolated) {
       this.#isolated.delete(record.id);
       for (const attachment of this.#deviceAttachments.values())
-        if (attachment.hostedSessionId === record.id && attachment.binding === isolated)
+        if (attachment.hostedSessionId === record.id && attachment.binding === isolated.binding)
           attachment.close();
     }
     if (this.hosted?.ofSession(record.id)) return;

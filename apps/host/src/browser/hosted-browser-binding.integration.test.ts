@@ -605,14 +605,14 @@ describeStore("Hosted Home", (it) => {
       .set({ allowedModules: sql`'["agents","browser"]'::jsonb` })
       .where("id", "=", runnerId)
       .execute();
-    const catalog = await HostedCatalog.create(
+    const catalog = (await HostedCatalog.create(
       store,
       "browser",
       ownerId,
       runnerId,
       [environmentId],
       () => {},
-    );
+    ))!;
     const { trigger } = await new TriggerStore(database).create({
       actorThreadId: null,
       anchorThreadId: threadId,

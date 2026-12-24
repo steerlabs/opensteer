@@ -87,6 +87,7 @@ export class HostedCatalog {
     };
   }
 
+  /** Undefined for a browser whose profile the person deleted: that one never comes back. */
   static async create(
     store: OpensteerStore,
     browserId: string,
@@ -98,8 +99,10 @@ export class HostedCatalog {
   ) {
     const db = store.database;
     const computerId = await store.requireSelfDeviceId(runnerId);
+    const returned = await store.returnHostedBrowserProfile({ browserId, ownerId, runnerId });
+    if (returned === "deleted") return undefined;
     const profile =
-      (await store.returnHostedBrowserProfile({ browserId, ownerId, runnerId })) ??
+      returned ??
       (await store.createBrowserProfile({
         name,
         ownerId,

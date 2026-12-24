@@ -31,8 +31,10 @@ export interface PlacedBrowser {
 }
 export interface HostedPlacement {
   readonly browsers: readonly PlacedBrowser[];
-  /** The Account answered just now. Otherwise this is what the Home had. */
+  /** The Account answered just now. Otherwise this is what the Home had, and says nothing about it. */
   readonly confirmed: boolean;
+  /** It answered as before it kept a list. Such a one refuses a request that names a browser. */
+  readonly earlier?: boolean;
 }
 const placementAnswer = z.object({
   hosted: z.object({ browserId: hostedBrowserIdSchema }).nullable(),
@@ -47,7 +49,6 @@ const placementAnswer = z.object({
         erased: z.literal(true).optional(),
       }),
     )
-    .max(64)
     .optional(),
 });
 export class HostedAccount {
@@ -105,16 +106,12 @@ export class HostedAccount {
     return (await response.json()) as unknown;
   }
   deviceExit = false;
-  /** Whether the Account keeps a list, once it has answered. An earlier one refuses a request that
-   * names a browser, and opens its main one, which its answer named. */
-  lists: boolean | undefined;
   async placement(runnerId: RunnerId, signal?: AbortSignal): Promise<HostedPlacement | undefined> {
     const answer = await this.call("placement", {}, signal).catch(() => undefined);
     const parsed = placementAnswer.safeParse(answer);
     if (parsed.success && parsed.data.hosted) {
       const { hosted, browsers = [], deviceExit } = parsed.data;
       this.deviceExit = deviceExit === true;
-      this.lists = parsed.data.browsers !== undefined;
       const main = { ...browsers.find((b) => b.browserId === hosted.browserId), ...hosted };
       return {
         browsers: [
@@ -124,6 +121,7 @@ export class HostedAccount {
             .map((b) => ({ ...b, main: false })),
         ],
         confirmed: true,
+        earlier: parsed.data.browsers === undefined,
       };
     }
     if (signal?.aborted) return;
@@ -147,20 +145,97 @@ export class HostedAccount {
   }
 }
 
+const pauses = [5_000, 30_000, 300_000] as const;
+/**
+ * When the Home asks the Account which browsers it has: one question at a time, the next one after
+ * 5 s, then 30 s, then every 5 min, however many need it. The pauses start afresh when an answer
+ * changed something, and when a person opens a browser.
+ */
+export class PlacementQuestions {
+  /** Answers undefined while there is no computer to ask for. `now()` tells when there is one. */
+  readonly #ask: () => Promise<{ changed: boolean; settled: boolean } | undefined>;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #work: Promise<void> | undefined;
+  #wanted = false;
+  #now = false;
+  #asked = 0;
+  #earliest = Infinity;
+  #closed = false;
+  constructor(ask: () => Promise<{ changed: boolean; settled: boolean } | undefined>) {
+    this.#ask = ask;
+  }
+  /** Asks, at the next time allowed, until an answer settles it. */
+  want() {
+    this.#wanted = true;
+    this.#plan();
+  }
+  /** If there is a question, it need not wait for its time. */
+  now() {
+    this.#now = true;
+    this.#asked = 0;
+    this.#earliest = 0;
+    this.#plan();
+  }
+  /** One was asked just now. */
+  asked() {
+    this.#earliest = Date.now() + pauses[Math.min(this.#asked++, pauses.length - 1)]!;
+  }
+  async close() {
+    this.#closed = true;
+    clearTimeout(this.#timer);
+    await this.#work;
+  }
+  #plan() {
+    clearTimeout(this.#timer);
+    if (this.#closed || !this.#wanted || this.#work || this.#earliest === Infinity) return;
+    const run = () => {
+      this.#work = this.#run();
+    };
+    this.#timer = setTimeout(run, Math.max(0, this.#earliest - Date.now()));
+    this.#timer.unref();
+  }
+  async #run() {
+    this.#now = false;
+    const answer = await this.#ask().catch((error: unknown) => {
+      if (!this.#closed) console.warn("Cloud browser placement failed", error);
+      return { changed: false, settled: false };
+    });
+    if (answer?.changed) this.#asked = 0;
+    if (answer?.settled) this.#wanted = false;
+    if (!this.#now) {
+      if (answer) this.asked();
+      else this.#earliest = Infinity;
+    }
+    this.#work = undefined;
+    this.#plan();
+  }
+}
+
 /** One cloud browser of this Home: its pages, and the connection its agents work through. */
 export class HostedBrowser {
   readonly abandonedContexts = new Set<string>();
   readonly catalog: HostedCatalog;
-  /** Why it cannot open now, while it cannot. */
+  /** What the Account's own answer says against it. Its silence is no answer. */
   missing: "unlisted" | "erased" | undefined;
   readonly #ticket: (signal: AbortSignal) => Promise<unknown>;
+  readonly #refused: (person: boolean) => void;
   readonly #ending = new AbortController();
-  constructor(catalog: HostedCatalog, ticket: (signal: AbortSignal) => Promise<unknown>) {
+  constructor(
+    catalog: HostedCatalog,
+    ticket: (signal: AbortSignal) => Promise<unknown>,
+    refused: (person: boolean) => void,
+  ) {
     this.catalog = catalog;
     this.#ticket = ticket;
+    this.#refused = refused;
   }
   close() {
     this.#ending.abort();
+  }
+  /** Every road into this browser asks here first. Nobody is let into one that is missing or gone. */
+  admit(person = false) {
+    if (this.missing === "unlisted") this.#refused(person);
+    if (this.missing || this.#ending.signal.aborted) throw unavailable();
   }
   async agent() {
     const signal = AbortSignal.any([this.#ending.signal, AbortSignal.timeout(60000)]);
@@ -181,8 +256,10 @@ export class HostedBrowser {
  */
 export class HostedHome {
   exits?: import("./browser-exit.js").BrowserExits;
-  /** Called when the Account did not open a browser: it may have others now, or be another version. */
-  onRefused?: () => void;
+  /** Called when a browser did not open: the Account may have others now, or be another version. */
+  onRefused?: (person: boolean) => void;
+  /** Whether the Account last answered as before it kept a list. */
+  earlier = false;
   readonly #account: HostedAccount;
   readonly #browsers = new Map<string, HostedBrowser>();
   #main: HostedBrowser;
@@ -204,17 +281,12 @@ export class HostedHome {
     const { browserId } = catalog;
     let browser = this.#browsers.get(browserId);
     if (!browser) {
-      browser = new HostedBrowser(catalog, async (signal) => {
-        const answer = await this.#account
-          .call("agent", this.#name(browserId), signal)
-          .catch((error: unknown) => {
-            this.onRefused?.();
-            throw error;
-          });
-        if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.();
-        return answer;
-      });
-      this.#browsers.set(browserId, browser);
+      const made: HostedBrowser = new HostedBrowser(
+        catalog,
+        (signal) => this.#ask(made, "agent", {}, signal),
+        (person) => this.onRefused?.(person),
+      );
+      this.#browsers.set(browserId, (browser = made));
     }
     if (main) this.#main = browser;
     return browser;
@@ -251,6 +323,7 @@ export class HostedHome {
     const others = [...this.#browsers.values()].filter((browser) => browser !== this.#main);
     return {
       ...this.#main.catalog.placement,
+      available: !this.#main.missing,
       ...(others.length
         ? {
             hostedOthers: others.map(({ catalog, missing }) => ({
@@ -261,16 +334,29 @@ export class HostedHome {
         : {}),
     };
   }
-  /** Names the browser to the Account. An earlier one takes no name and has the main one only. Before
-   * any answer a Home with several still names it: without a name the Account would open its main
-   * one, whichever this Home takes for it. */
-  #name(browserId: string) {
-    const { lists } = this.#account;
-    if (lists === false && browserId !== this.#main.catalog.browserId) {
-      this.onRefused?.();
-      throw unavailable();
-    }
-    return lists || (lists === undefined && this.#browsers.size > 1) ? { browserId } : {};
+  /**
+   * Asks the Account to open this browser, by name: without one it would open its main browser,
+   * whichever this Home takes for that. Only one that has answered as an earlier version is asked
+   * without a name, and only for the browser that answer named.
+   */
+  async #ask(
+    browser: HostedBrowser,
+    action: "open" | "agent",
+    body: object,
+    signal?: AbortSignal,
+    person = false,
+  ) {
+    browser.admit(person);
+    const { browserId } = browser.catalog;
+    if (this.earlier && browser !== this.#main) throw unavailable();
+    const answer = await this.#account
+      .call(action, { ...body, ...(this.earlier ? {} : { browserId }) }, signal)
+      .catch((error: unknown) => {
+        if (!signal?.aborted && !(error instanceof SyntaxError)) this.onRefused?.(person);
+        throw error;
+      });
+    if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.(person);
+    return answer;
   }
   // The deletion trigger also runs for removals outside IdentityService.
   // Keep the one-second bound while any session exists. An empty Home
@@ -302,7 +388,8 @@ export class HostedHome {
     return browser;
   }
   async open(ownerId: UserId, sessionId: AuthSessionId, input: HostedOpen, signal?: AbortSignal) {
-    const { catalog } = this.check(ownerId, input.browserId);
+    const browser = this.check(ownerId, input.browserId);
+    const { catalog } = browser;
     const watch = input.watch
       ? { watch: true, tab: await catalog.watch(TabIdSchema.parse(input.tabId)) }
       : {};
@@ -348,14 +435,18 @@ export class HostedHome {
     });
     if (!session) return { signedOut: true } as const;
     this.wake();
-    const reply = await this.#account
-      .call("open", { ...session, ...watch, ...this.#name(input.browserId) }, signal)
-      .catch((error: unknown) => {
-        signal?.throwIfAborted();
-        if (error instanceof SyntaxError) return undefined;
-        this.onRefused?.();
-        throw unavailable();
-      });
+    // A Watch asks by itself, again and again. Any other opening is a person's.
+    const reply = await this.#ask(
+      browser,
+      "open",
+      { ...session, ...watch },
+      signal,
+      !input.watch,
+    ).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      if (error instanceof SyntaxError) return undefined;
+      throw unavailable();
+    });
     const current = await db
       .selectFrom("hostedBrowserSessions")
       .select("sessionId")
@@ -371,7 +462,6 @@ export class HostedHome {
         reason: "incompatible-browser-reply",
         message: "Account sent an incompatible browser reply. Check for updates and try again.",
       });
-    if ("closed" in result.data) this.onRefused?.();
     return result.data;
   }
   async endAgents() {

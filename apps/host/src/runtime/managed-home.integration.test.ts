@@ -1344,8 +1344,13 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
   const mainToken = randomBytes(32).toString("base64url");
   const config = managedConfig(database.url, directory, port, mainToken);
   let main: PrimaryConnection | undefined;
-  let answer: object = { hosted: { browserId: "first" } };
+  let answer: { hosted: { browserId: string } | number; browsers?: object[] } = {
+    hosted: { browserId: "first" },
+  };
   const asked: (string | null)[] = [];
+  let closes = "first";
+  /** What the Account was asked to open, by name. */
+  const opened: (string | undefined)[] = [];
   const claiming = claimingAccount();
   const start = async () =>
     (
@@ -1356,10 +1361,13 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
             const [, action] = String(url).split("/v1/cloud-computers/browser/");
             if (action === "open") {
               const { browserId } = JSON.parse(String(init?.body));
+              opened.push(browserId);
               // As an Account from before the list does.
               if (browserId && !("browsers" in answer)) return new Response(null, { status: 400 });
               return Response.json(
-                browserId === "first" ? { closed: true } : { url: "https://browsers.example/" },
+                (browserId ?? Object(answer.hosted).browserId) === closes
+                  ? { closed: true }
+                  : { url: "https://browsers.example/" },
               );
             }
             if (action !== "placement") return new Response(null, { status: 404 });
@@ -1429,12 +1437,14 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
         profiles: profiles.map(({ id }) => id).sort(),
         main: place?.hosted?.browserId,
         others: place?.hostedOthers?.map(({ browserId, missing }) => [browserId, missing]),
+        available: place?.available,
         tabs: rows.map((row) => row.id).sort(),
       };
     };
     const both = {
       profiles: [first.profileId, second.profileId].sort(),
       tabs: [first.id("old"), second.id("new")].sort(),
+      available: true,
     };
     expect(await shown()).toEqual({ ...both, main: "second", others: [["first", "unlisted"]] });
 
@@ -1459,7 +1469,7 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
         ipAddress: null,
       })
       .execute();
-    const askAgain = async (next: object) => {
+    const askAgain = async (next: typeof answer) => {
       const before = asked.length;
       answer = next;
       // It does not open, one way or the other. That is what makes the Home ask.
@@ -1500,31 +1510,80 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
       .toEqual({
         url: "https://browsers.example/",
       });
-    const before = { ...both, main: "second", others: [["first", "unlisted"]] };
-    await expect.poll(shown).toEqual(before);
+    // What was erased stays so, also when nobody speaks of it.
+    await expect.poll(shown).toEqual(erased);
     // And comes back.
-    await askAgain(list({ browserId: "first", main: false, erased: true }));
+    // One that was erased is not asked for any more, so it is the main one that makes the Home ask.
+    closes = "second";
+    const hear = async (next: typeof answer) => {
+      const before = asked.length;
+      answer = next;
+      await openMain().catch(() => {});
+      await expect.poll(() => asked.length).toBe(before + 1);
+    };
+    await hear(list({ browserId: "first", main: false, erased: true }));
     await expect.poll(shown).toEqual(erased);
 
+    // An agent that goes on asking for what does not open is no reason to go on asking the Account.
+    const questions = asked.length;
+    for (let i = 0; i < 50; i++)
+      await expect(host.browser.hosted!.main.agent()).rejects.toMatchObject({
+        code: "runner_offline",
+      });
+    expect(asked.length - questions).toBeLessThanOrEqual(1);
+
     // An Account that cannot be reached changes nothing, across a restart too.
-    await askAgain({ hosted: 42 });
+    await hear({ hosted: 42 });
     expect(await shown()).toEqual(erased);
     await host.close();
     answer = { hosted: 42 };
     host = await start();
-    expect(await shown()).toMatchObject(both);
+    // Silence says nothing against any of them: neither the tabs nor the person's right to delete
+    // one depend on it. Each is asked for by name, whatever the Account calls its main one.
+    expect(await shown()).toEqual({ ...both, main: "first", others: [["second", undefined]] });
+    for (const { profileId } of [first, second])
+      await expect(host.browser.deleteProfile({ ownerId, profileId })).rejects.toMatchObject({
+        code: "conflict",
+      });
+    opened.length = 0;
+    await host.browser
+      .hosted!.open(ownerId, sessionId, { browserId: "first", watch: false })
+      .catch(() => {});
+    expect(opened).toEqual(["first"]);
     // What says it was erased is asked again. Only the person's word removes it.
     await host.close();
     answer = list({ browserId: "first", main: false, erased: true });
     host = await start();
     expect(await shown()).toEqual(erased);
     await host.browser.deleteProfile({ ownerId, profileId: first.profileId });
-    expect(await shown()).toEqual({
+    const alone = {
       profiles: [second.profileId],
       main: "second",
       others: undefined,
       tabs: [second.id("new")],
+      available: true,
+    };
+    expect(await shown()).toEqual(alone);
+    // It never comes back, however often the Account names it.
+    const fourth = { browserId: "fourth", main: false };
+    const profile = expect.any(String);
+    await hear(list({ browserId: "first", main: false }, fourth));
+    const two = { ...alone, profiles: [profile, profile], others: [["fourth", undefined]] };
+    await expect.poll(shown).toEqual(two);
+    // Not even as the main one. What is here stays in front, and says that it cannot open.
+    await hear({
+      hosted: { browserId: "first" },
+      browsers: [{ browserId: "first", main: true }],
     });
+    await expect
+      .poll(shown)
+      .toEqual({ ...two, others: [["fourth", "unlisted"]], available: false });
+    opened.length = 0;
+    await hear(list(fourth));
+    expect(opened).toEqual([]);
+    await expect.poll(shown).toEqual(two);
+    await hear(list());
+    await expect.poll(shown).toEqual(alone);
     expect(new Set(asked)).toEqual(new Set(["1"]));
   } finally {
     main?.socket.close();
