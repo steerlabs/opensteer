@@ -78,7 +78,7 @@ func executeFilesList(root *filesystemRoot, input request) (filesListResult, err
 	if input.Offset < 0 || input.Offset > maxFilesDirectoryOffset || input.Limit < 1 || input.Limit > maxFilesPageEntries {
 		return filesListResult{}, userError("invalid-request", "Files directory page bounds are invalid")
 	}
-	identity, err := filesRootIdentity(root, input.ExpectedRootIdentity)
+	identity, err := filesRootIdentity(root, input)
 	if err != nil {
 		return filesListResult{}, err
 	}
@@ -187,7 +187,7 @@ func executeFilesReadRange(root *filesystemRoot, input request) (filesReadRangeR
 	if input.Offset < 0 || input.Offset > maxJavaScriptSafeInt || input.MaxBytes < 1 || input.MaxBytes > maxFilesPreviewBytes {
 		return filesReadRangeResult{}, userError("invalid-request", "Files read range is invalid")
 	}
-	identity, err := filesRootIdentity(root, input.ExpectedRootIdentity)
+	identity, err := filesRootIdentity(root, input)
 	if err != nil {
 		return filesReadRangeResult{}, err
 	}
@@ -256,7 +256,7 @@ func executeFilesDownload(root *filesystemRoot, input request) (*filesDownloadRe
 	if input.Offset < 0 || input.Offset > maxJavaScriptSafeInt || input.Length < 0 || input.Length > maxJavaScriptSafeInt {
 		return nil, userError("invalid-request", "Files download range is invalid")
 	}
-	identity, err := filesRootIdentity(root, input.ExpectedRootIdentity)
+	identity, err := filesRootIdentity(root, input)
 	if err != nil {
 		return nil, err
 	}
@@ -340,10 +340,11 @@ func writeFilesDownloadTo(output io.Writer, download *filesDownloadResult) error
 	return nil
 }
 
-// filesRootIdentity names the folder this operation has open. Everything it reads is opened relative
-// to that handle, so a caller that checks the answer needs no earlier look at the path, which could
-// lead to another folder by the time it is used. An expected identity is enforced before any read.
-func filesRootIdentity(root *filesystemRoot, expected *directoryIdentityResult) (directoryIdentityResult, error) {
+// filesRootIdentity names the folder this operation has open, and refuses one the caller does not
+// expect before anything in it is read. Everything the operation reads is opened relative to that
+// handle, so no other folder can take its place after this.
+func filesRootIdentity(root *filesystemRoot, input request) (directoryIdentityResult, error) {
+	expected := input.ExpectedRootIdentity
 	if expected != nil && !validExpectedRootIdentity(*expected) {
 		return directoryIdentityResult{}, userError("invalid-request", "Files operation expected root identity is invalid")
 	}
@@ -353,18 +354,27 @@ func filesRootIdentity(root *filesystemRoot, expected *directoryIdentityResult) 
 	}
 	closeNode(handle)
 	actual := directoryIdentityFromStat(stat)
-	if stat.kind != "directory" || (expected != nil && actual != *expected) {
+	if stat.kind != "directory" ||
+		(expected != nil && actual != *expected) ||
+		(input.ExpectedRootScope != "" && input.ExpectedRootScope != rootScope(input.Root, actual)) {
 		return directoryIdentityResult{}, userError("root-replaced", "Managed root folder identity no longer matches its binding")
 	}
 	return actual, nil
 }
 
+// rootScope is the digest that names a root and the folder found there to a caller holding neither;
+// the Runner's homeFileRootScope computes the same.
+func rootScope(root string, identity directoryIdentityResult) string {
+	digest := sha256.Sum256([]byte(strings.Join([]string{root, identity.Kind, identity.VolumeID, identity.FileID}, "\x00")))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
 // assertExpectedFilesRoot refuses to change a folder the caller has not named.
-func assertExpectedFilesRoot(root *filesystemRoot, expected *directoryIdentityResult) error {
-	if expected == nil {
+func assertExpectedFilesRoot(root *filesystemRoot, input request) error {
+	if input.ExpectedRootIdentity == nil {
 		return userError("invalid-request", "Files operation requires an expected root identity")
 	}
-	_, err := filesRootIdentity(root, expected)
+	_, err := filesRootIdentity(root, input)
 	return err
 }
 

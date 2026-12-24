@@ -132,19 +132,30 @@ describe("HomeFilesHandler", () => {
     }
   });
 
-  it.each(["same name", "no such file"])(
-    "answers nothing from a folder that takes the root's place as the helper starts (%s)",
-    async (other) => {
+  it.each(
+    (["list", "read", "download"] as const).flatMap((operation) =>
+      ["the same name", "nothing"].map((holds) => [operation, holds] as const),
+    ),
+  )(
+    "refuses to %s in a folder that is in the root's place only while the helper opens it (it holds %s)",
+    async (operation, holds) => {
       const root = await realpath(await mkdtemp(join(tmpdir(), "runner-home-files-swap-")));
-      const home = join(root, "home");
-      const swap = join(root, "swap");
-      await mkdir(home);
-      await writeFile(join(home, "note.txt"), "mine");
-      await mkdir(join(root, "other"));
-      if (other === "same name") await writeFile(join(root, "other", "note.txt"), "theirs");
-      const { binary } = await countedHelper(
+      const [home, mine, theirs, swap] = ["home", "mine", "theirs", "swap"].map((name) =>
+        join(root, name),
+      ) as [string, string, string, string];
+      const back = join(root, "back");
+      await mkdir(join(home, "folder"), { recursive: true });
+      await writeFile(join(home, "folder", "note.txt"), "mine");
+      await mkdir(theirs);
+      if (holds === "the same name") {
+        await mkdir(join(theirs, "folder"));
+        await writeFile(join(theirs, "folder", "note.txt"), "theirs");
+      }
+      // Any later look at the path finds the right folder again.
+      const { binary, starts } = await countedHelper(
         root,
-        `if [ -e "${swap}" ]; then /bin/rm "${swap}"; /bin/mv "${home}" "${root}/old"; /bin/mv "${root}/other" "${home}"; fi`,
+        `if [ -e "${swap}" ]; then /bin/mv "${swap}" "${back}"; /bin/mv "${home}" "${mine}"; /bin/mv "${theirs}" "${home}"
+elif [ -e "${back}" ]; then /bin/rm "${back}"; /bin/mv "${home}" "${theirs}"; /bin/mv "${mine}" "${home}"; fi`,
       );
       const transfers = memoryTransfers();
       const handler = new HomeFilesHandler({
@@ -154,36 +165,40 @@ describe("HomeFilesHandler", () => {
         transfers: transfers.client,
       });
       const signal = AbortSignal.timeout(15_000);
-      const pathSegmentsBase64 = [Buffer.from("note.txt").toString("base64url")];
-      const read = { ...fence, maxBytes: 9, offset: 0, pathSegmentsBase64 };
+      const folder = [Buffer.from("folder").toString("base64url")];
+      const file = [...folder, Buffer.from("note.txt").toString("base64url")];
+      const base = { ...fence, requestId: randomUUID() };
+      const requests = {
+        list: {
+          ...base,
+          type: "host.home-files.list",
+          limit: 5,
+          offset: 0,
+          pathSegmentsBase64: folder,
+        },
+        read: {
+          ...base,
+          type: "host.home-files.read",
+          maxBytes: 9,
+          offset: 0,
+          pathSegmentsBase64: file,
+        },
+        download: {
+          ...base,
+          type: "host.home-files.download",
+          pathSegmentsBase64: file,
+          transfer: { id: randomUUID(), token: "t".repeat(43) },
+        },
+      } as const;
       try {
-        const first = await handler.handle(
-          { ...read, requestId: randomUUID(), type: "host.home-files.read" },
-          signal,
-        );
-        if (first.kind !== "read") throw new Error("expected read");
-        const expectedRootScope = first.rootScope;
+        const first = await handler.handle(requests.list, signal);
+        if (first.kind !== "list") throw new Error("expected list");
         await writeFile(swap, "");
         await expect(
-          handler.handle(
-            {
-              ...fence,
-              expectedRootScope,
-              pathSegmentsBase64,
-              requestId: randomUUID(),
-              transfer: { id: randomUUID(), token: "t".repeat(43) },
-              type: "host.home-files.download",
-            },
-            signal,
-          ),
+          handler.handle({ ...requests[operation], expectedRootScope: first.rootScope }, signal),
         ).rejects.toMatchObject({ code: "revision_mismatch" });
+        expect(await starts()).toBe(2);
         expect(transfers.uploaded.size).toBe(0);
-        await expect(
-          handler.handle(
-            { ...read, expectedRootScope, requestId: randomUUID(), type: "host.home-files.read" },
-            signal,
-          ),
-        ).rejects.toMatchObject({ code: "revision_mismatch" });
       } finally {
         await rm(root, { force: true, recursive: true });
       }

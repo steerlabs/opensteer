@@ -265,6 +265,23 @@ func TestFilesOperationsNameTheRootTheyOpened(t *testing.T) {
 	if download.metadata.RootIdentity != expected {
 		t.Fatalf("unexpected download root: %#v", download.metadata.RootIdentity)
 	}
+	missing := []string{base64.RawURLEncoding.EncodeToString([]byte("missing"))}
+	for _, read := range []request{
+		{Limit: 1, Operation: "files-list", PathSegmentsBase64: missing},
+		{MaxBytes: 4, Operation: "files-read-range", PathSegmentsBase64: missing},
+		{Operation: "files-download", PathSegmentsBase64: missing},
+	} {
+		read.Root = workspace
+		read.ExpectedRootScope = rootScope(workspace, expected)
+		if _, err := executeTest(read); err == nil || hasHelperCode(err, "root-replaced") {
+			t.Fatalf("%s refused the expected root: %v", read.Operation, err)
+		}
+		// Another folder is refused before what it holds, or lacks, is looked at.
+		read.ExpectedRootScope = rootScope(filepath.Dir(workspace), expected)
+		if _, err := executeTest(read); !hasHelperCode(err, "root-replaced") {
+			t.Fatalf("%s looked into a root of another scope: %v", read.Operation, err)
+		}
+	}
 	for _, operation := range []string{"create-directory", "write-binary"} {
 		if _, err := executeTest(request{Operation: operation, Path: "new", Root: workspace}); !hasHelperCode(err, "invalid-request") {
 			t.Fatalf("%s without an expected root was accepted: %v", operation, err)

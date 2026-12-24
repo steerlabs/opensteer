@@ -60,15 +60,11 @@ export type HomeFileOperationRequest = Exclude<
   { readonly type: "host.home-files.cancel" }
 >;
 
+/** Names a root and the folder found there to the Host; the native helper computes the same. */
 export function homeFileRootScope(root: string, identity: NativeDirectoryIdentity): string {
   return createHash("sha256")
-    .update(JSON.stringify([root, identity]))
+    .update([root, identity.kind, identity.volumeId, identity.fileId].join("\0"))
     .digest("base64url");
-}
-
-function assertRootScope(rootScope: string, expected: string | undefined): void {
-  if (expected && expected !== rootScope)
-    throw new HomeFilesError("revision_mismatch", "Root identity no longer matches");
 }
 
 function encodeRootedFileKey(segments: readonly string[]): string {
@@ -385,31 +381,6 @@ export class HomeFilesHandler {
     return { root, expectedRootIdentity, rootScope: homeFileRootScope(root, expectedRootIdentity) };
   }
 
-  /**
-   * Does one operation in a root. The helper opens the root once and names the folder it opened, so
-   * no other folder can take its place between a check and the operation.
-   */
-  async #inRoot<Result extends { readonly rootIdentity: NativeDirectoryIdentity }>(
-    root: string,
-    expectedRootScope: string | undefined,
-    signal: AbortSignal,
-    operation: () => Promise<Result>,
-  ): Promise<{ readonly result: Result; readonly rootScope: string }> {
-    const result = await operation().catch(async (error: unknown) => {
-      // In a folder that took the root's place, what is missing or refused is not the answer.
-      if (expectedRootScope && error instanceof NativeFsHelperError)
-        assertRootScope(
-          homeFileRootScope(
-            root,
-            await this.#helper.directoryIdentity({ root, path: "." }, signal),
-          ),
-          expectedRootScope,
-        );
-      throw error;
-    });
-    return { result, rootScope: homeFileRootScope(root, result.rootIdentity) };
-  }
-
   #assertOutputImageSegment(rootKind: HomeFileRootKind, segments: readonly string[]): void {
     if (rootKind !== "output-images") return;
     if (segments.length !== 1) {
@@ -426,25 +397,19 @@ export class HomeFilesHandler {
     signal: AbortSignal,
   ): Promise<Extract<RunnerHomeFileData, { readonly kind: "list" }>> {
     const root = await this.#root(request.root ?? "agent-home", signal);
-    const { result: listing, rootScope } = await this.#inRoot(
-      root,
-      request.expectedRootScope,
+    const listing = await this.#helper.filesList(
+      {
+        root,
+        ...(request.expectedRootScope ? { expectedRootScope: request.expectedRootScope } : {}),
+        pathSegmentsBase64: request.pathSegmentsBase64,
+        limit: request.limit,
+        offset: request.offset,
+        ...(request.expectedDirectoryRevision
+          ? { expectedDirectoryRevision: request.expectedDirectoryRevision }
+          : {}),
+      },
       signal,
-      () =>
-        this.#helper.filesList(
-          {
-            root,
-            pathSegmentsBase64: request.pathSegmentsBase64,
-            limit: request.limit,
-            offset: request.offset,
-            ...(request.expectedDirectoryRevision
-              ? { expectedDirectoryRevision: request.expectedDirectoryRevision }
-              : {}),
-          },
-          signal,
-        ),
     );
-    assertRootScope(rootScope, request.expectedRootScope);
     const entries = [...listing.entries];
     let hasMore = listing.hasMore;
     let nextOffset = listing.nextOffset;
@@ -472,7 +437,7 @@ export class HomeFilesHandler {
         hasMore,
         nextOffset,
       },
-      rootScope,
+      rootScope: homeFileRootScope(root, listing.rootIdentity),
     };
   }
 
@@ -483,21 +448,19 @@ export class HomeFilesHandler {
     const rootKind = request.root ?? "agent-home";
     this.#assertOutputImageSegment(rootKind, request.pathSegmentsBase64);
     const root = await this.#root(rootKind, signal);
-    const { result, rootScope } = await this.#inRoot(root, request.expectedRootScope, signal, () =>
-      this.#helper.filesReadRange(
-        {
-          root,
-          pathSegmentsBase64: request.pathSegmentsBase64,
-          offset: request.offset,
-          maxBytes: request.maxBytes,
-          ...(request.expectedFileRevision
-            ? { expectedFileRevision: request.expectedFileRevision }
-            : {}),
-        },
-        signal,
-      ),
+    const result = await this.#helper.filesReadRange(
+      {
+        root,
+        ...(request.expectedRootScope ? { expectedRootScope: request.expectedRootScope } : {}),
+        pathSegmentsBase64: request.pathSegmentsBase64,
+        offset: request.offset,
+        maxBytes: request.maxBytes,
+        ...(request.expectedFileRevision
+          ? { expectedFileRevision: request.expectedFileRevision }
+          : {}),
+      },
+      signal,
     );
-    assertRootScope(rootScope, request.expectedRootScope);
     return {
       kind: "read",
       bytesRead: result.bytesRead,
@@ -505,7 +468,7 @@ export class HomeFilesHandler {
       eof: result.eof,
       metadata: result.metadata,
       offset: result.offset,
-      rootScope,
+      rootScope: homeFileRootScope(root, result.rootIdentity),
     };
   }
 
@@ -642,26 +605,20 @@ export class HomeFilesHandler {
           ? appMaxBytes
           : homeFilesMaxBytes;
     const maxBytes = Math.min(request.maxBytes ?? purposeLimit, purposeLimit);
-    const { result: download, rootScope } = await this.#inRoot(
-      root,
-      request.expectedRootScope,
+    const download = await this.#helper.filesDownload(
+      {
+        root,
+        ...(request.expectedRootScope ? { expectedRootScope: request.expectedRootScope } : {}),
+        pathSegmentsBase64: request.pathSegmentsBase64,
+        offset: 0,
+        length: 0,
+        ...(request.expectedFileRevision
+          ? { expectedFileRevision: request.expectedFileRevision }
+          : {}),
+      },
       signal,
-      () =>
-        this.#helper.filesDownload(
-          {
-            root,
-            pathSegmentsBase64: request.pathSegmentsBase64,
-            offset: 0,
-            length: 0,
-            ...(request.expectedFileRevision
-              ? { expectedFileRevision: request.expectedFileRevision }
-              : {}),
-          },
-          signal,
-        ),
     );
     try {
-      assertRootScope(rootScope, request.expectedRootScope);
       if (download.length > maxBytes) {
         download.stream.destroy();
         throw new HomeFilesError(
@@ -685,7 +642,7 @@ export class HomeFilesHandler {
         kind: "download",
         length: download.length,
         metadata: download.metadata,
-        rootScope,
+        rootScope: homeFileRootScope(root, download.rootIdentity),
       };
     } finally {
       download.stream.destroy();

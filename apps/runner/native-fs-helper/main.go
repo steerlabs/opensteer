@@ -30,6 +30,7 @@ type request struct {
 	ExpectedDirectoryRevision string                   `json:"expectedDirectoryRevision,omitempty"`
 	ExpectedFileRevision      string                   `json:"expectedFileRevision,omitempty"`
 	ExpectedRootIdentity      *directoryIdentityResult `json:"expectedRootIdentity,omitempty"`
+	ExpectedRootScope         string                   `json:"expectedRootScope,omitempty"`
 	Length                    int64                    `json:"length,omitempty"`
 	Limit                     int                      `json:"limit,omitempty"`
 	MaxDepth                  int                      `json:"maxDepth,omitempty"`

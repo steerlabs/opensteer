@@ -192,14 +192,15 @@ export interface NativeFilesystem {
 
 /**
  * Host Files read plane. Every answer comes from one open root folder and names it as
- * `rootIdentity`. A caller holding an identity from before gives it as `expectedRootIdentity`; one
- * holding only a digest of it checks the answer.
+ * `rootIdentity`. The helper refuses any folder but the expected one, given as its identity or as
+ * the digest `expectedRootScope`, before it reads anything there.
  */
 export interface NativeFilesAuthority {
   filesList(
     input: {
       readonly expectedDirectoryRevision?: string;
       readonly expectedRootIdentity?: NativeDirectoryIdentity;
+      readonly expectedRootScope?: string;
       readonly limit: number;
       readonly offset: number;
       readonly pathSegmentsBase64: readonly string[];
@@ -211,6 +212,7 @@ export interface NativeFilesAuthority {
     input: {
       readonly expectedFileRevision?: string;
       readonly expectedRootIdentity?: NativeDirectoryIdentity;
+      readonly expectedRootScope?: string;
       readonly maxBytes: number;
       readonly offset: number;
       readonly pathSegmentsBase64: readonly string[];
@@ -229,6 +231,7 @@ export interface NativeFilesAuthority {
     input: {
       readonly expectedFileRevision?: string;
       readonly expectedRootIdentity?: NativeDirectoryIdentity;
+      readonly expectedRootScope?: string;
       /** Zero means the whole file only when offset is also zero. */
       readonly length: number;
       readonly offset: number;
@@ -315,12 +318,14 @@ export class NativeFsHelper implements NativeFilesystem, NativeFilesAuthority {
     return this.#request({ ...input, operation: "list" }, ListResultSchema, signal);
   }
 
-  filesList(input: Parameters<NativeFilesAuthority["filesList"]>[0], signal: AbortSignal) {
-    return this.#request(
+  async filesList(input: Parameters<NativeFilesAuthority["filesList"]>[0], signal: AbortSignal) {
+    const result = await this.#request(
       { ...input, operation: "files-list" },
       NativeFilesListResultSchema,
       signal,
     );
+    assertNativeIdentityPlatform(result.rootIdentity);
+    return result;
   }
 
   async filesReadRange(
@@ -332,6 +337,7 @@ export class NativeFsHelper implements NativeFilesystem, NativeFilesAuthority {
       NativeFilesReadRangeResultSchema,
       signal,
     );
+    assertNativeIdentityPlatform(result.rootIdentity);
     const bytes = Buffer.from(result.contentBase64, "base64");
     if (
       bytes.byteLength !== result.bytesRead ||
@@ -366,6 +372,12 @@ export class NativeFsHelper implements NativeFilesystem, NativeFilesAuthority {
       signal,
       timeoutMilliseconds: this.#timeoutMilliseconds,
     });
+    try {
+      assertNativeIdentityPlatform(result.metadata.rootIdentity);
+    } catch (error) {
+      result.stream.destroy();
+      throw error;
+    }
     return { ...result.metadata, stream: result.stream };
   }
 
