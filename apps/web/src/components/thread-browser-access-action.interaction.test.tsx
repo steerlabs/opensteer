@@ -78,3 +78,32 @@ it("keeps a failed approval beside the selected profile and retries without an e
     ),
   ).toBe(true);
 });
+
+it("creates no profile for the agent where there is no room, and still allows one there is", async () => {
+  const hosted = { browserId: "main", computerId: "cloud", profileId: "personal" };
+  Object.assign(shell.snapshot, {
+    browserProfileHomes: ["cloud"],
+    browserPlacements: [{ runnerId: "cloud", hosted, hostedRoom: 0 }],
+  });
+  const container = document.createElement("div");
+  root = createRoot(container);
+  const request = {
+    id: "request",
+    reviewedRevision: "17",
+    payload: { kind: "browser.access", suggestion: { kind: "new", suggestedName: "Work" } },
+  } as unknown as Request;
+  try {
+    await act(async () => root?.render(<ThreadBrowserRequestAction request={request} />));
+    const grant = () => container.querySelector<HTMLButtonElement>(".btn--primary")!;
+    expect(container.textContent).toContain(
+      "This Cloud Computer has room for one browser profile.",
+    );
+    expect(grant().disabled).toBe(true);
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('input[type="radio"]')!.click(),
+    );
+    expect(grant().disabled).toBe(false);
+  } finally {
+    Object.assign(shell.snapshot, { browserProfileHomes: undefined, browserPlacements: undefined });
+  }
+});

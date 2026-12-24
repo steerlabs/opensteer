@@ -1,4 +1,4 @@
-import { type HostedHint, BrowserHistoryUrlSchema } from "@opensteer/protocol";
+import { type HostedHint, BrowserHistoryUrlSchema, hostedTabId } from "@opensteer/protocol";
 import { BrowserHistoryStore } from "./browser-history-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
@@ -1300,7 +1300,7 @@ export class TabStore {
   }) {
     const { ownerId, computerId, profileId, sessionId, lineageId, hint } = input;
     const { browserId } = hint;
-    const home = (id: string) => TabIdSchema.parse(`hbt:${browserId}:${id}`);
+    const home = (id: string) => hostedTabId(browserId, id);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
       const session = await this.#session(
         tx,

@@ -792,9 +792,18 @@ export interface HostedBrowserPlacement {
   readonly computerId: string;
   readonly profileId: string;
 }
+/** Why a cloud browser cannot open now: the Account does not name it, or says it was erased. */
+export type HostedMissing = "unlisted" | "erased";
 
 export interface BrowserPlacementSummary {
+  /** The computer's cloud browser, the main one where it has several. */
   hosted?: HostedBrowserPlacement | undefined;
+  /** Its other cloud browsers. */
+  hostedOthers?:
+    | readonly (HostedBrowserPlacement & { readonly missing?: HostedMissing | undefined })[]
+    | undefined;
+  /** How many more it has room for. */
+  hostedRoom?: number | undefined;
   available: boolean;
   environmentIds: string[];
   kind: "runner";

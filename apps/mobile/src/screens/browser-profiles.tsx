@@ -1,16 +1,23 @@
 import {
   exitOptions,
+  otherBrowsersExitWords,
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
   engineSignInSettingsRows,
   mutationIdempotencyKey,
   profileHomeChoice,
+  profileRoomRefusal,
   type BrowserProfileSettingsRow,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useBrowserExit, useHostSelector, useUnreadableResources } from "@opensteer/client/react";
+import {
+  useBrowserExit,
+  useHostSelector,
+  useOtherCloudBrowsers,
+  useUnreadableResources,
+} from "@opensteer/client/react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
 import {
@@ -97,9 +104,11 @@ function BrowserProfilesSettings({
   const rows = browserProfileSettingsRows(snapshot, hereId);
   const engineRows = engineSignInSettingsRows(snapshot, hereId);
   const homes = profileHomeChoice(snapshot, hereId);
+  const noRoom = profileRoomRefusal(snapshot);
   const deletions = browserProfileDeletionRows(snapshot);
   const view = useBrowserExit(hostClient);
   const exit = view ? exitOptions(view, snapshot.machines) : null;
+  const others = useOtherCloudBrowsers(hostClient);
   const insets = useListContentInsets(space[32]);
   const [draft, setDraft] = useState<string | null>(null);
   const scroll = useRef<ScrollViewInstance>(null);
@@ -133,7 +142,7 @@ function BrowserProfilesSettings({
   const busy = creation.running;
   const create = () => {
     const name = draft?.trim() ?? "";
-    if (busy || name === "") return;
+    if (busy || name === "" || noRoom !== null) return;
     void creation.run(name);
   };
   return (
@@ -167,6 +176,9 @@ function BrowserProfilesSettings({
             <RowGroup>
               <AppText>Cloud Browser exit</AppText>
               <AppText role="secondary">{exit.description}</AppText>
+              {others && view?.selected.kind === "device" ? (
+                <AppText role="secondary">{otherBrowsersExitWords}</AppText>
+              ) : null}
               {exit.editable ? (
                 exit.options
                   .filter((o) => !o.selected || exit.reapply)
@@ -271,11 +283,16 @@ function BrowserProfilesSettings({
                     }
                   : {})}
               />
+              {noRoom === null ? null : (
+                <AppText role="caption" tone="muted">
+                  {noRoom}
+                </AppText>
+              )}
               <View style={styles.actions}>
                 <SecondaryButton
                   label="Create profile"
                   busy={busy}
-                  disabled={draft.trim() === ""}
+                  disabled={draft.trim() === "" || noRoom !== null}
                   onPress={create}
                 />
                 <SecondaryButton label="Cancel" disabled={busy} onPress={() => setDraft(null)} />
@@ -465,6 +482,11 @@ function ProfileRow({
                   : "Your agent's profile"}
             </AppText>
           )}
+          {row.missing ? (
+            <AppText role="caption" tone="muted">
+              {row.missing}
+            </AppText>
+          ) : null}
           {stacked ? <ProfileHome row={row} stacked /> : null}
         </View>
         {stacked ? null : <ProfileHome row={row} stacked={false} />}

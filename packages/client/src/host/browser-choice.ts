@@ -1,6 +1,6 @@
 import type { MachineSummary } from "@opensteer/protocol";
 import { deviceElsewhere, hostsDeployment, orderDevices } from "../computers/computers.js";
-import { browserCapabilities } from "./browser-controller.js";
+import { browserCapabilities, hostedPlaces } from "./browser-controller.js";
 import type {
   BrowserIdentityOpenInput,
   BrowserProfileSummary,
@@ -143,8 +143,8 @@ export function browserChoices(
       homeRunnerId !== null
         ? snapshot.browserPlacements.find((p) => p.runnerId === homeRunnerId)
         : undefined;
-    const hosted = snapshot.browserPlacements.find(
-      (p) => p.hosted?.profileId === identity.profileId,
+    const hosted = hostedPlaces(snapshot.browserPlacements).find(
+      (place) => place.profileId === identity.profileId,
     );
     const localHere =
       here.local &&
@@ -158,7 +158,7 @@ export function browserChoices(
         presentation.kind === "profile" &&
         presentation.available &&
         (hosted
-          ? hosted.available
+          ? hosted.placement.available && !hosted.missing
           : home
             ? away === null && (placement ? placement.available : anyBrowser)
             : anyBrowser));
@@ -167,6 +167,7 @@ export function browserChoices(
       presentation,
       device: deviceElsewhere(snapshot.machines, home?.id ?? null, hereMachineId),
       away,
+      ...(hosted?.missing ? { missing: hosted.missing } : {}),
       available,
     };
   });
@@ -179,7 +180,7 @@ export function browserChoices(
  * most recently used by a person tab on that device, then name, then ID.
  */
 function pickBestProfileOnRunner(
-  snapshot: Pick<HostSnapshot, "browserProfiles" | "machines" | "tabs">,
+  snapshot: Pick<HostSnapshot, "browserPlacements" | "browserProfiles" | "machines" | "tabs">,
   candidates: readonly BrowserProfileSummary[],
   runnerId: string,
 ): BrowserProfileSummary | null {
@@ -203,11 +204,14 @@ function pickBestProfileOnRunner(
       latest.set(profileId, Math.max(latest.get(profileId) ?? -1, at));
     }
   }
+  // Of several cloud browsers nobody has used yet, the main one.
+  const main = snapshot.browserPlacements.find((p) => p.runnerId === runnerId)?.hosted?.profileId;
   const [chosen] = [...candidates].sort((left, right) => {
     const leftAt = latest.get(left.id) ?? -1;
     const rightAt = latest.get(right.id) ?? -1;
     return (
       rightAt - leftAt ||
+      Number(right.id === main) - Number(left.id === main) ||
       left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }) ||
       (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
     );
@@ -302,15 +306,10 @@ export function resolveBrowserChoice(input: {
   }
 
   // Persistent-only hosted browser (e.g. Cloud Computer) where Guest is absent.
-  const hosted = snapshot.browserPlacements.find(
-    (placement) =>
-      placement.hosted &&
-      placement.available &&
-      availableChoice({ kind: "profile", profileId: placement.hosted.profileId }),
+  const hosted = hostedPlaces(snapshot.browserPlacements).find(({ profileId }) =>
+    availableChoice({ kind: "profile", profileId }),
   );
-  if (hosted?.hosted) {
-    return { identity: { kind: "profile", profileId: hosted.hosted.profileId } };
-  }
+  if (hosted) return { identity: { kind: "profile", profileId: hosted.profileId } };
 
   return null;
 }

@@ -1,6 +1,5 @@
 import {
   OpensteerError,
-  TabIdSchema,
   type RunnerId,
   type UserId,
   type TabId,
@@ -12,6 +11,8 @@ import {
 } from "@opensteer/core";
 import {
   createBrowserSessionId,
+  hostedIdentity,
+  hostedTabId,
   type HostedHint,
   type BrowserPlacement,
 } from "@opensteer/protocol";
@@ -153,14 +154,14 @@ export class HostedCatalog {
     });
   }
   id(guestId: string) {
-    return TabIdSchema.parse("hbt:" + this.browserId + ":" + guestId);
+    return hostedTabId(this.browserId, guestId);
   }
   owns(row: TabRecord | TabWrite) {
     return (
       row.ownerId === this.ownerId &&
       row.profileId === this.profileId &&
       row.computerId === this.computerId &&
-      row.id.startsWith("hbt:" + this.browserId + ":")
+      hostedIdentity(row.id)?.browserId === this.browserId
     );
   }
   async binding(id: TabId) {
