@@ -1016,6 +1016,8 @@ function handleClientMethod(message) {
         const managedNames = ["opensteer", "opensteer-direct"].filter(
           (name) => configValue(current().config, `mcp_servers.${name}.enabled`) === true,
         );
+        // A Codex from before `serverName` ignores it and answers for every server.
+        const only = scenario === "mcp-status-for-all" ? undefined : message.params.serverName;
         send({
           id: message.id,
           result: {
@@ -1024,27 +1026,9 @@ function handleClientMethod(message) {
                 name,
                 resourceTemplates: [],
                 resources: [],
-                serverInfo: { name, version: "1.0.0" },
-                tools: Object.fromEntries(
-                  [
-                    ...(
-                      configValue(current().config, `mcp_servers.${name}.enabled_tools`) ?? []
-                    ).filter(
-                      (tool) =>
-                        (name !== "opensteer" ||
-                          ((scenario !== "previous-host" || tool !== "computer_use") &&
-                            (scenario !== "mcp-missing-required-tool" ||
-                              tool !== "plugin_search"))) &&
-                        (scenario !== "mcp-direct-missing-required-tool" ||
-                          name !== "opensteer-direct" ||
-                          tool !== "saved_login_request"),
-                    ),
-                    ...((scenario === "mcp-extra-tool" && name === "opensteer") ||
-                    (scenario === "mcp-direct-extra-tool" && name === "opensteer-direct")
-                      ? ["unexpected_tool"]
-                      : []),
-                  ].map((tool) => [tool, { inputSchema: { type: "object" }, name: tool }]),
-                ),
+                // An administrator's policy leaves a server listed but never connected.
+                serverInfo: scenario === `${name}-not-allowed` ? null : { name, version: "1.0.0" },
+                tools: {},
               })),
               // The person's own servers, one of them connected with a tool of its own.
               ...ambientNames.map((name) => ({
@@ -1057,7 +1041,7 @@ function handleClientMethod(message) {
                     ? { search: { inputSchema: { type: "object" }, name: "search" } }
                     : {},
               })),
-            ],
+            ].filter(({ name }) => !only || name === only),
             nextCursor: null,
           },
         });
