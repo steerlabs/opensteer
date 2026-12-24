@@ -283,6 +283,7 @@ export class DisplayStreamHub {
   readonly #now: () => number;
   #timer: NodeJS.Timeout | undefined;
   #timerAt = Infinity;
+  #sweeping = false;
   #closed = false;
   readonly #inputRevisions = new Map<ComputerTargetId, number>();
   constructor(options: DisplayStreamHubOptions) {
@@ -1804,8 +1805,8 @@ export class DisplayStreamHub {
 
   // Session/view ends and runner/driver loss are pushed. Every delivery still checks
   // the live source and fence, and the viewer route independently renews authorization.
-  #armSweep(): void {
-    if (this.#closed) return;
+  #armSweep(afterSweep = false): void {
+    if (this.#closed || this.#sweeping) return;
     let at = Infinity;
     for (const stream of this.#lanes()) {
       let waiting = false;
@@ -1843,17 +1844,29 @@ export class DisplayStreamHub {
     this.#timerAt = at;
     this.#timer = undefined;
     if (at === Infinity) return;
+    // A condition that survived its own sweep must not turn into a 1 ms retry loop.
+    const delay = Math.ceil(at - this.#now());
     this.#timer = setTimeout(
       () => {
         this.#timer = undefined;
         this.#timerAt = Infinity;
         this.sweep();
       },
-      Math.max(1, Math.ceil(at - this.#now())),
+      delay <= 0 ? (afterSweep ? 100 : 1) : Math.min(delay, 2_147_483_647),
     );
     this.#timer.unref();
   }
   sweep(): void {
+    this.#sweeping = true;
+    try {
+      this.#sweepDue();
+    } finally {
+      this.#sweeping = false;
+      this.#armSweep(true);
+    }
+  }
+
+  #sweepDue(): void {
     for (const stream of this.#lanes()) {
       if (!this.#current(stream)) {
         this.#endUnavailable(stream, "Display session ended");
@@ -1933,7 +1946,6 @@ export class DisplayStreamHub {
       )
         stream.refreshPendingAt = null;
     }
-    this.#armSweep();
   }
   #sourceLive(source: DisplayProducerSource, actor: UserId, runnerId: ComputerTargetId): boolean {
     return source.kind === "task-session"
@@ -2100,6 +2112,23 @@ export class DisplayStreamHub {
       for (const { source } of stream.authorities.values())
         if (source.kind === "task-session" && source.sessionId === sessionId)
           this.#endSource(stream, source, "session-ended");
+  }
+
+  // An unavailable owner view stays listed for retry, but its old input lane is over.
+  ownerViewUnavailable(
+    viewId: ComputerViewId,
+    generation: number,
+    reason: DisplayStreamReason,
+  ): void {
+    for (const lane of this.#lanes())
+      this.#endSource(lane, { kind: "owner-view", viewId, generation }, reason);
+  }
+
+  routeChanged(runnerId: RunnerId): void {
+    for (const lane of this.#lanes()) {
+      if ((lane.route?.runnerId ?? lane.deviceId) !== runnerId) continue;
+      if (!this.#current(lane)) this.#endUnavailable(lane, "Display fence ended");
+    }
   }
 
   endOwnerView(

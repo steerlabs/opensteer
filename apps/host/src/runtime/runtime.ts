@@ -1428,6 +1428,7 @@ export async function createHostRuntime(
       onPhoneDisplayCapability: (status) =>
         app.log.info(status, "Phone display capability changed"),
       onChanged: (runnerId) => {
+        displayStreams?.routeChanged(runnerId);
         nativeMedia?.routeChanged(runnerId);
         announceResources("machine");
         notices.notify({ runnerId });
@@ -2265,6 +2266,8 @@ export async function createHostRuntime(
         announceResources("machine", "tab");
       },
       log: (event, details) => logComputerLifecycle(event, details),
+      unavailable: (viewId, generation, reason) =>
+        displayStreams?.ownerViewUnavailable(viewId, generation, reason),
       ended: (viewId, generation, reason) => {
         displayStreams?.endOwnerView(viewId, generation, reason);
         nativeMedia?.endOwnerView({ kind: "owner-view", viewId, generation }, reason);

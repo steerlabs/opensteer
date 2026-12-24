@@ -95,6 +95,11 @@ interface Options {
       { type: "host.computer-view.changed" | "host.computer-view.removed" }
     >,
   ) => void;
+  readonly unavailable?: (
+    viewId: ComputerView["viewId"],
+    generation: number,
+    reason: DisplayStreamReason,
+  ) => void;
   readonly ended?: (
     viewId: ComputerView["viewId"],
     generation: number,
@@ -583,6 +588,7 @@ export class ComputerViewService {
             ? reason
             : "capture-failed",
       };
+      this.#options.unavailable?.(source.viewId, source.generation, reason);
       this.#publish(held);
       void this.#send(held, "close").catch(() => undefined);
       return;

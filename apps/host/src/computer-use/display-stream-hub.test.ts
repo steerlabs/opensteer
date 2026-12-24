@@ -251,7 +251,7 @@ async function fixture(
   });
   const apps = new ComputerAppHub({
     knownDefinitionIds: () => new Set(),
-    onChanged: () => undefined,
+    onChanged: (runnerId) => hub.routeChanged(runnerId),
     onRunnerDetached: (id, reason) => hub.forgetRunner(id, reason),
     onDisplayEvent: (id, event) => hub.handlePhoneEvent(id, event),
   });
@@ -476,6 +476,9 @@ async function fixture(
     connect,
     advance: (ms: number) => {
       now += ms;
+    },
+    expireSession: () => {
+      live = false;
     },
     end: () => {
       live = false;
@@ -1753,6 +1756,79 @@ describe("phone display Host sockets", () => {
       expect(await viewer.closed).toBe(1013);
     },
   );
+  it.each(["unsupported", "renewed", "session"] as const)(
+    "ends a static lane on %s without a sweep",
+    async (cause) => {
+      const f = await fixture();
+      const viewer = await f.viewer();
+      await f.phone();
+      await viewer.roundTrip();
+      if (cause === "renewed")
+        f.apps.renew(f.peer, { ...f.stream, fence: { ...f.fence, connectionGeneration: 2 } });
+      else if (cause === "unsupported")
+        await f.apps.handleMessage(f.peer, f.stream, {
+          ...f.fence,
+          type: "runner.integrations.status",
+          apps: [],
+          displayAvailable: false,
+        });
+      else f.end();
+      expect(f.hub.hasStreamForDevice(DeviceIdSchema.parse(f.runnerId))).toBe(false);
+      expect(await viewer.closed).toBe(cause === "renewed" ? 1013 : 1000);
+    },
+  );
+
+  it("caps the timeout after a wall clock rollback", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = await fixture(true, { clock: () => Date.now() - 3_000_000_000 });
+    const spy = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const v = await f.viewer();
+      await v.roundTrip();
+      expect(spy.mock.calls.some(([, ms]) => ms === 2_147_483_647)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("backs off a display deadline that remains overdue at rearm", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let reads = 0;
+    let stuck = false;
+    // The clock crosses the approval deadline between checking it and arming the next timer.
+    const f = await fixture(true, {
+      mac: true,
+      clock: () => (stuck && ++reads % 2 === 0 ? 5001 : 0),
+    });
+    const viewer = await f.macViewer(true);
+    await viewer.roundTrip();
+    const sweep = vi.spyOn(f.hub, "sweep");
+    stuck = true;
+    vi.advanceTimersByTime(5099);
+    expect(sweep).toHaveBeenCalledOnce();
+  });
+
+  it("sweeps a terminated session even if its end notification was missed", async () => {
+    const f = await fixture();
+    const viewer = await f.viewer();
+    await f.phone();
+    f.expireSession();
+    f.hub.sweep();
+    expect(await viewer.closed).toBe(1000);
+  });
+
+  it("ends the exact unavailable Mac owner generation before the route recheck", async () => {
+    const f = await fixture(true, { mac: true });
+    const viewer = await f.macViewer(true);
+    await viewer.roundTrip();
+    const { viewId, generation } = f.macSource;
+    f.hub.ownerViewUnavailable(viewId, generation + 1, "minimized");
+    expect(f.hub.hasStreamForDevice(DeviceIdSchema.parse(f.runnerId))).toBe(true);
+    f.hub.ownerViewUnavailable(viewId, generation, "minimized");
+    expect(await viewer.closed).toBe(1000);
+    expect(viewer.json().at(-1)).toMatchObject({ state: "stopped", reason: "minimized" });
+  });
+
   it("stays idle on a static phone and ends immediately on the session notification", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const f = await fixture();
