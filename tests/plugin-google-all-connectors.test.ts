@@ -16,7 +16,6 @@ import sheets from "../plugins/google-sheets-mcp/index.ts";
 import slides from "../plugins/google-slides-mcp/index.ts";
 import tasks from "../plugins/google-tasks-mcp/index.ts";
 import people from "../plugins/google-people-mcp/index.ts";
-import chat from "../plugins/google-chat-mcp/index.ts";
 import gmail from "../plugins/google-gmail-mcp/index.ts";
 import drive from "../plugins/google-drive-mcp/index.ts";
 import photos from "../plugins/google-photos-picker/index.ts";
@@ -117,8 +116,6 @@ const otherGmailWrites = [
   "apply_sensitive_message_label",
   "create_filter",
 ];
-const chatSpaces = ["search_conversations"];
-const chatHistory = ["list_messages", "search_messages"];
 const chatOther = [
   "get_notification_settings",
   "mark_as_read",
@@ -190,16 +187,6 @@ const workspace: readonly McpProfile[] = [
     upstreamOnly: ["search_directory_people", "get_user_profile"],
   },
   {
-    id: "google-chat-mcp",
-    app: chat,
-    track: "2a",
-    hosts: ["chatmcp.googleapis.com"],
-    scopes: ["chat.spaces.readonly"],
-    reads: chatSpaces,
-    writes: [],
-    upstreamOnly: ["send_message", "list_memberships", ...chatHistory, ...chatOther],
-  },
-  {
     id: "google-gmail-mcp",
     app: gmail,
     track: "2a",
@@ -261,8 +248,8 @@ const workspace: readonly McpProfile[] = [
     app: chatRestricted,
     track: "3",
     hosts: ["chatmcp.googleapis.com"],
-    scopes: ["chat.messages.readonly", "chat.spaces.readonly"],
-    reads: [...chatHistory, ...chatSpaces],
+    scopes: ["chat.messages.readonly", "chat.spaces.readonly", "chat.memberships.readonly"],
+    reads: ["list_messages", "search_messages", "search_conversations"],
     writes: [],
     upstreamOnly: ["send_message", "list_memberships", ...chatOther],
   },
@@ -600,7 +587,6 @@ test("Google bundles and broker templates match the submitted scope sets by proj
       "presentations",
       "tasks",
       "contacts.readonly",
-      "chat.spaces.readonly",
       "photospicker.mediaitems.readonly",
       "webmasters.readonly",
       "analytics.readonly",
@@ -613,6 +599,7 @@ test("Google bundles and broker templates match the submitted scope sets by proj
     "drive",
     "chat.messages.readonly",
     "chat.spaces.readonly",
+    "chat.memberships.readonly",
   ]);
 });
 
@@ -1352,7 +1339,7 @@ test("Photos Picker refuses API redirects", async () => {
   expect(requests).toEqual(["https://photospicker.googleapis.com/v1/sessions/photo_session"]);
 });
 
-test("the 16 connectors are the only Google ones beside Calendar, each a complete package the catalog can list", async () => {
+test("the 15 connectors are the only Google ones beside Calendar, each a complete package the catalog can list", async () => {
   const repository = new URL("../", import.meta.url).pathname;
   const folders = (await readdir(sourceRoot)).filter((name) => name.startsWith("google-"));
   expect(folders.toSorted()).toEqual(

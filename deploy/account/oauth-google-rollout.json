@@ -54,14 +54,6 @@
         "placement": {
           "hosts": ["people.googleapis.com"]
         }
-      },
-      {
-        "provider": "google-chat-mcp",
-        "revision": 1,
-        "allowedScopes": ["https://www.googleapis.com/auth/chat.spaces.readonly"],
-        "placement": {
-          "hosts": ["chatmcp.googleapis.com"]
-        }
       }
     ],
     "OPENSTEER_GOOGLE_APPS_REST": [
@@ -128,7 +120,8 @@
         "revision": 1,
         "allowedScopes": [
           "https://www.googleapis.com/auth/chat.messages.readonly",
-          "https://www.googleapis.com/auth/chat.spaces.readonly"
+          "https://www.googleapis.com/auth/chat.spaces.readonly",
+          "https://www.googleapis.com/auth/chat.memberships.readonly"
         ],
         "placement": {
           "hosts": ["chatmcp.googleapis.com"]

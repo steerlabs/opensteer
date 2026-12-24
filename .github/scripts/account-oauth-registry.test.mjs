@@ -244,7 +244,7 @@ test("the Account init expands only complete Google credential groups", () => {
   assert.equal(credentialFor(mcpOnly, "google-drive-restricted-read-mcp"), undefined);
 
   const enabled = expand({ ...document, ...pairs });
-  assert.equal(enabled.length, registry.length + 17);
+  assert.equal(enabled.length, registry.length + 16);
   assert.equal(credentialFor(enabled, "google-calendar-mcp"), "fixture-CALENDAR_MCP-id");
   assert.equal(credentialFor(enabled, "google-drive-mcp"), "fixture-DRIVE_MCP-id");
   assert.equal(credentialFor(enabled, "google-photos-picker"), "fixture-APPS_REST-id");

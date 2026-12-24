@@ -27,6 +27,8 @@ const provider = defineProvider({
       scopes: [
         "https://www.googleapis.com/auth/chat.messages.readonly",
         "https://www.googleapis.com/auth/chat.spaces.readonly",
+        // Without this, Google's server refuses to return conversations to Workspace accounts.
+        "https://www.googleapis.com/auth/chat.memberships.readonly",
       ],
       authorizationParams: {
         access_type: "offline",
