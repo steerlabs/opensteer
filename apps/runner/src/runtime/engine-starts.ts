@@ -4,9 +4,9 @@ import { availableParallelism } from "node:os";
 export const engineStartHoldMs = 30_000;
 
 /**
- * The line a computer's AI engines start in: one per processor at a time, in the order they came.
- * Starting one takes a processor for seconds. A hundred at once are all late together, and all in
- * memory before the first has done anything.
+ * The line in which a computer prepares Runs and starts their AI engines: one per processor at a
+ * time, in the order they came. Each takes a processor for seconds. A hundred at once are all late
+ * together, and all in memory before the first has done anything.
  */
 export class EngineStarts {
   #free: number;
@@ -16,7 +16,7 @@ export class EngineStarts {
     this.#free = atOnce;
   }
 
-  /** Waits for a place to start one engine. Call the answer once that engine is up, or gone. */
+  /** Waits for a place. Call the answer once the Run's engine is up, or the Run is gone. */
   async turn(signal: AbortSignal): Promise<() => void> {
     signal.throwIfAborted();
     if (this.#free > 0) this.#free -= 1;

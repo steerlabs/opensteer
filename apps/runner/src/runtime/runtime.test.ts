@@ -4966,6 +4966,9 @@ describe("RunnerRuntime", () => {
       const asked = ({ bindingGeneration, runId }: typeof person) =>
         wrap.mock.calls.findLast(([scope]) => scope === `${runId}-${bindingGeneration}`)?.[2];
       expect([asked(first), asked(person)]).toEqual([false, true]);
+      // What stands in line has prepared nothing yet, so it keeps nobody waiting.
+      const prepared = wrap.mock.calls.map(([scope]) => scope.split("-")[0]);
+      expect(prepared).not.toContain(stopped.runId.split("-")[0]);
 
       // A Run stopped while it waits ends then, and the one behind it moves up.
       expect(runtime.stopRunLocally(stopped.runId)).toBe(true);

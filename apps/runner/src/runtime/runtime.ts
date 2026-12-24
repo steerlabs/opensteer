@@ -5217,6 +5217,10 @@ export class RunnerRuntime {
         active.abort.abort(new Error("The Run's execution lease ran out without the Host"));
       }
       signal.throwIfAborted();
+      // Before anything is prepared: a hundred Runs preparing at once keep this Runner from the one
+      // a person waits for, which never stands in this line. A warm engine has nothing to start.
+      if (!asked && !this.#warm.has(context.threadId))
+        active.engineUp = await this.#engineStarts.turn(signal);
       const baseEnvironment = await step("Preparing engine environment", () =>
         this.#harnessEnvironment(context.harness.driverKind),
       );
@@ -5796,8 +5800,6 @@ export class RunnerRuntime {
         await step("Rebinding AI engine", () => session.rebind?.(sessionContext));
         active.session = session;
       } else {
-        // A person waits for their Run: it never stands in this line. A Worker has its own processors.
-        if (!asked && !worker) active.engineUp = await this.#engineStarts.turn(active.abort.signal);
         active.session = await step("Starting AI engine", () => {
           opening = context.providerSessionReference
             ? adapter.resumeSession(context.providerSessionReference, sessionContext)

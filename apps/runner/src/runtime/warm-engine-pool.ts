@@ -127,6 +127,11 @@ export class WarmEnginePool {
     this.#retire = options.retire;
   }
 
+  /** Whether an idle engine waits for the Thread's next Run. */
+  has(threadId: ThreadId): boolean {
+    return this.#idle.has(threadId);
+  }
+
   /**
    * Hands the Thread's idle engine to its next Run, which serves itself with
    * it when the keys match and retires it otherwise. Nothing else retires it
