@@ -45,7 +45,6 @@ import { displayedItemIds } from "./thread-transcript-store.js";
 import {
   scopedPersonalApiVersion,
   personalDetailFrameMaxBytes,
-  affectedPersonalSubscriptions,
   personalShellSettledTasks,
 } from "@opensteer/protocol/personal-sync";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
@@ -5958,23 +5957,6 @@ export class HttpHostClient {
         this.#expireSession();
       else if (event.code === 4403) this.#socketFailed(sessionRefusal(403));
       else {
-        const affected = affectedPersonalSubscriptions(event.reason ?? "");
-        if (affected !== null) {
-          if (affected.length === 0 || affected.includes("shell")) {
-            this.#stream.clear(true);
-            this.#forgetViewer({ connection: "connecting" });
-          } else {
-            for (const scope of this.#stream.revokeDetails(affected)) {
-              if (scope.kind !== "thread") continue;
-              const id = scope.threadId;
-              this.#threadDeployment.delete(id);
-              this.#threadState.forget(id);
-              this.#clearDetailReads(id, true);
-            }
-          }
-          this.#bodies.clear();
-          this.#clearAttachmentReads();
-        }
         if (event.code !== unsupportedVersionCloseCode) {
           failed();
           return;

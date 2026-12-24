@@ -1,8 +1,10 @@
 import { createId, type ThreadId } from "@opensteer/core";
+import { PluginAgentStore } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { createPersonalRunFixturePort } from "@opensteer/database/test-support/personal-run";
 import { apiVersionHeaders, hostApiVersion } from "@opensteer/deployment-authority";
+import { HostToClientMessageSchema } from "@opensteer/protocol";
 import { ScopedHostMessageSchema, type ScopedHostMessage } from "@opensteer/protocol/personal-sync";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { expect, it } from "vitest";
@@ -35,7 +37,10 @@ async function watch(host: PrivateMachineHost, threadId: ThreadId) {
     changed.resolve();
   });
   socket.on("message", (raw) => {
-    const frame = ScopedHostMessageSchema.parse(JSON.parse(raw.toString()));
+    const message: unknown = JSON.parse(raw.toString());
+    // A notice (a card opened, say) carries no scope's values.
+    if (HostToClientMessageSchema.safeParse(message).success) return;
+    const frame = ScopedHostMessageSchema.parse(message);
     frames.push(frame);
     if (
       frame.type === "host.snapshot" ||
@@ -98,7 +103,7 @@ async function watch(host: PrivateMachineHost, threadId: ThreadId) {
   return { socket, frames, closes, until };
 }
 
-it("keeps a watching device on one stream of values through a busy Run, an oversized commit and a revocation", async () => {
+it("keeps a watching device on one stream of values through a busy Run and an oversized commit", async () => {
   const database = await cloneTestDatabase("host");
   let host: PrivateMachineHost | undefined;
   let watcher: Awaited<ReturnType<typeof watch>> | undefined;
@@ -326,25 +331,6 @@ it("keeps a watching device on one stream of values through a busy Run, an overs
         .slice(repairedAt)
         .filter((frame) => frame.type === "host.snapshot" && frame.subscriptionId === "shell"),
     ).toEqual([]);
-
-    // A revocation still closes the viewer and purges the feed it could replay.
-    await commitPersonalMutation(store.database, async (_tx, mutation) => {
-      mutation.purge(`thread:${focus!.threadId}`);
-    });
-    await watcher.until(
-      () => watcher!.closes.length > 0,
-      "The revocation did not close the viewer",
-    );
-    expect(watcher.closes).toEqual([
-      { code: 4003, reason: expect.stringContaining("Personal authority changed") },
-    ]);
-    expect(
-      await store.database
-        .selectFrom("clientChanges")
-        .select("sequence")
-        .where("scopeKey", "=", `thread:${focus!.threadId}`)
-        .execute(),
-    ).toEqual([]);
   } finally {
     watcher?.socket.terminate();
     await host?.close();
@@ -406,3 +392,88 @@ it("republishes the thread a device views when a return-hint input changes, and 
     await database.drop();
   }
 });
+
+it("lets an agent unlink a plugin account over and over: each card is redacted in place, and the screen is never sent again", async () => {
+  const database = await cloneTestDatabase("host");
+  let host: PrivateMachineHost | undefined;
+  let watcher: Awaited<ReturnType<typeof watch>> | undefined;
+  try {
+    host = await startPrivateMachineHost(database.url, { logger: false });
+    const { ownerId, store } = host;
+    const tasks = createPersonalRunFixturePort(store);
+    const { threadId } = await tasks.createTask({ ownerId, suffix: "unlink" });
+    const { runId } = await tasks.startTask(threadId, "Try each account");
+    const records = new PluginAgentStore(store.database);
+    const plugin = { id: "calendar-app", namespace: "calendar", path: "tools.calendar" };
+    const secret = "private-calendar-entry";
+    const card = (requestId: string) =>
+      watcher!.frames
+        .flatMap((frame) => (frame.type === "host.changes" ? frame.changes : []))
+        .findLast(
+          (change) =>
+            change.entityId === `request:${requestId}` &&
+            change.entityKind === "item" &&
+            change.operation === "upsert",
+        );
+    watcher = await watch(host, threadId);
+    const attachedAt = watcher.frames.length;
+
+    for (let round = 0; round < 25; round++) {
+      const executionId = `unlink-${round}`;
+      const { request } = await store.requests.create({
+        callId: executionId,
+        kind: "plugin.input",
+        mode: "durable",
+        originatingThreadId: threadId,
+        originatingRunId: runId,
+        requestedBy: ownerId,
+        requiredActor: "owner",
+        payload: { kind: "plugin.input", executionId, interactionId: "interaction" },
+        presentation: {
+          kind: "external",
+          title: `Add ${secret} ${round}`,
+          subject: { kind: "plugin.input", id: executionId },
+          plugin: {
+            plugin: { id: plugin.id, name: "Calendar", author: "catalog" },
+            decision: {
+              kind: "input",
+              executionId,
+              tool: "add",
+              schema: {},
+              arguments: { text: secret },
+            },
+          },
+        },
+      });
+      await store.requests.settlePluginRequest({
+        requestId: request.id,
+        decision: "fulfilled",
+        resolvedBy: ownerId,
+      });
+      await watcher.until(
+        () => JSON.stringify(card(request.id) ?? "").includes(secret),
+        "The answered card did not arrive",
+      );
+      await records.purgeAccountData(ownerId, [plugin], []);
+      await watcher.until(
+        () => !JSON.stringify(card(request.id)).includes(secret),
+        "The redacted card did not arrive",
+      );
+      expect(card(request.id)).toMatchObject({
+        value: { view: { title: "Plugin account disconnected", status: "fulfilled" } },
+      });
+    }
+
+    expect(watcher.closes).toEqual([]);
+    expect(
+      watcher.frames.slice(attachedAt).filter((frame) => frame.type === "host.snapshot"),
+    ).toEqual([]);
+    // Nothing a device could replay still holds what was erased.
+    const feed = await store.database.selectFrom("clientChanges").select("payload").execute();
+    expect(JSON.stringify(feed)).not.toContain(secret);
+  } finally {
+    watcher?.socket.terminate();
+    await host?.close();
+    await database.drop();
+  }
+}, 120_000);

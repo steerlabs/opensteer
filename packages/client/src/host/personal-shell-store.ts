@@ -182,21 +182,6 @@ export class PersonalShellStore {
     }
   }
 
-  removeTask(threadId: string) {
-    const old = this.#state;
-    if (!old.tasks.has(threadId)) return;
-    const tasks = new Map(old.tasks);
-    const visits = new Map(old.visits);
-    tasks.delete(threadId);
-    visits.delete(threadId);
-    this.#replace({
-      ...old,
-      tasks,
-      visits,
-      taskChanges: [{ id: threadId, removed: true }],
-    });
-  }
-
   checkpoint(state = this.#state): ShellSnapshot | undefined {
     const { snapshot, tasks, visits } = state;
     // Live changes can grow the shell past the snapshot limit. A resume only replays changes

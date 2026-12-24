@@ -46,11 +46,7 @@ export class RealtimeHub {
   }>();
   readonly #resourceObservers = new Set<(kinds: ReadonlySet<PersonalResourceKind>) => void>();
   readonly #sessionClosedObservers = new Set<(sessionId: AuthSessionId) => void>();
-  readonly #reads = new Set<{ readonly scopes: readonly string[]; invalid: boolean }>();
-  readonly #suspended = new Map<
-    ReadonlySet<string>,
-    ReturnType<PersonalSyncSocket["suspendAuthority"]>[]
-  >();
+  readonly #reads = new Set<{ readonly sessionId: AuthSessionId; ended: boolean }>();
   #head = "0";
 
   observe(listener: (notice: HostToClientMessage) => void, userId?: UserId): () => void {
@@ -77,8 +73,6 @@ export class RealtimeHub {
 
   registerConnection(connection: Connection): () => void {
     this.#connections.add(connection);
-    for (const [scope, pending] of this.#suspended)
-      pending.push(connection.sync.suspendAuthority(scope));
     connection.sync.wake(this.#head);
     return () => {
       this.#releaseWorkspace(connection);
@@ -130,53 +124,19 @@ export class RealtimeHub {
     for (const observer of this.#resourceObservers) observer(kinds);
   }
 
-  guardRead(scopes: readonly string[]) {
-    const read = { scopes, invalid: false };
+  /** A read made under a sign-in is answered only while that sign-in lasts. */
+  guardRead(sessionId: AuthSessionId) {
+    const read = { sessionId, ended: false };
     this.#reads.add(read);
-    return {
-      current: () =>
-        !read.invalid &&
-        ![...this.#suspended.keys()].some(
-          (pending) => pending.has("deployment") || scopes.some((scope) => pending.has(scope)),
-        ),
-      release: () => this.#reads.delete(read),
-    };
-  }
-
-  suspendAuthority(scopes: ReadonlySet<string>) {
-    const paused = [...this.#connections].map(({ sync }) => sync.suspendAuthority(scopes));
-    this.#suspended.set(scopes, paused);
-    return {
-      committed: () => {
-        for (const read of this.#reads) {
-          if (scopes.has("deployment") || read.scopes.some((scope) => scopes.has(scope)))
-            read.invalid = true;
-        }
-        for (const suspension of paused) suspension.committed();
-        this.#suspended.delete(scopes);
-      },
-      rolledBack: () => {
-        this.#suspended.delete(scopes);
-        for (const suspension of paused) suspension.rolledBack();
-      },
-    };
+    return { current: () => !read.ended, release: () => this.#reads.delete(read) };
   }
 
   closeSession(sessionId: AuthSessionId): void {
-    for (const read of this.#reads) {
-      if (read.scopes.includes(`session:${sessionId}`)) read.invalid = true;
-    }
+    for (const read of this.#reads) if (read.sessionId === sessionId) read.ended = true;
     for (const connection of this.#connections) {
       if (connection.sessionId === sessionId) this.#closeConnection(connection, "Session ended");
     }
     for (const observer of this.#sessionClosedObservers) observer(sessionId);
-  }
-
-  closeUser(userId: UserId): void {
-    for (const connection of this.#connections) {
-      if (connection.userId === userId)
-        this.#closeConnection(connection, "Deployment access revoked");
-    }
   }
 
   #closeConnection(connection: Connection, reason: string) {

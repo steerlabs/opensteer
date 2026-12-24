@@ -248,52 +248,6 @@ test("rejects a guessed acknowledgement before the durable frame dispatches", as
   }
 });
 
-test("a thread authority change fences a held node-only dispatch", async () => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const finished = Promise.withResolvers<boolean>();
-  const node = {
-    kind: "node" as const,
-    threadId: createId("thread"),
-    nodeId: createId("executionNode"),
-  };
-  const close = vi.fn();
-  const socket = new PersonalSyncSocket({
-    async read() {
-      return {
-        throughSequence: "1",
-        cursor: null,
-        frames: [{ type: "host.removed", scope: node, reason: "unavailable" }],
-      };
-    },
-    async send(_raw, dispatch) {
-      entered.resolve();
-      await deadline(release.promise, "Node transport was never released");
-      const ok = dispatch();
-      finished.resolve(ok);
-      return ok;
-    },
-    close,
-  });
-  try {
-    socket.subscribe({
-      type: "client.subscribe",
-      subscriptionId: "detail:1",
-      generation: 1,
-      scope: node,
-    });
-    await deadline(entered.promise, "Node frame was never built");
-    const fence = socket.suspendAuthority(new Set([`thread:${node.threadId}`]));
-    fence.committed();
-    release.resolve();
-    expect(await deadline(finished.promise, "Node dispatch did not settle")).toBe(false);
-    expect(close).toHaveBeenCalledWith("Personal authority changed: detail:1");
-  } finally {
-    release.resolve();
-    socket.close("test finished");
-  }
-});
-
 test("a commit too large for one frame is repaired inline by a snapshot on the same generation", async () => {
   const frames: ScopedHostMessage[] = [];
   const repaired = Promise.withResolvers<void>();
@@ -1149,7 +1103,7 @@ test("never drops a queued close behind other streams past the live cap", async 
   }
 });
 
-test("encodes a shared cut once and still refuses it on a socket that lost authority before sending", async () => {
+test("encodes a shared cut once and still refuses it on a socket that let the task go before sending", async () => {
   const threadId = createId("thread");
   const detail = { kind: "thread", threadId } as const;
   const frame = {
@@ -1171,9 +1125,9 @@ test("encodes a shared cut once and still refuses it on a socket that lost autho
       new PersonalSyncSocket({
         read: async () => shared,
         async send(encoded, guard) {
-          // The second device loses access after its frame was encoded and before dispatch.
+          // The second device leaves the task after its frame was encoded and before dispatch.
           if (index === 1 && encoded.includes('"host.snapshot"'))
-            sockets[1]!.suspendAuthority(new Set([`thread:${threadId}`]));
+            sockets[1]!.unsubscribe({ subscriptionId: "detail:0", generation: 1 });
           if (!guard()) return false;
           sent[index]!.push(encoded);
           return true;

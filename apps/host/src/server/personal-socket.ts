@@ -156,21 +156,13 @@ export function attachPersonalSocket(options: {
     resourceRevisions: (kinds) => resources.revisions(kinds),
     send,
     close: (reason) => {
-      if (socket.readyState === socket.OPEN)
-        socket.close(
-          reason.startsWith("Personal authority changed") ? authorityCloseCode : 1011,
-          reason,
-        );
+      if (socket.readyState === socket.OPEN) socket.close(1011, reason);
     },
   });
   const sink = {
     id: randomUUID(),
     send: async (message: HostToClientMessage, encoded?: () => string) => {
-      const scopes = ["shell", `session:${session.id}`];
-      if ("threadId" in message && typeof message.threadId === "string")
-        scopes.push(`thread:${message.threadId}`);
-      if ("threadIds" in message) scopes.push(...message.threadIds.map((id) => `thread:${id}`));
-      const guard = realtime.guardRead(scopes);
+      const guard = realtime.guardRead(session.id);
       try {
         await send(
           encoded?.() ?? JSON.stringify(message),

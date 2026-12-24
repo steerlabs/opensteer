@@ -43,7 +43,6 @@ async function withStore(
   const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
   installPersonalMutationHooks(database, {
     wake() {},
-    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
     },
@@ -511,7 +510,6 @@ it("tells the Host a removed plugin's connection ended, in the commit that hides
   installPersonalMutationHooks(database, {
     wake() {},
     react: (reaction) => void reactions.push(reaction),
-    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
     },

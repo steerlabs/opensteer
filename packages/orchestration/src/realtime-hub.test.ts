@@ -130,8 +130,8 @@ it("ends every socket and pending read from one session before sending later not
   const second = connect(hub, userId, endedSession);
   const survivor = connect(hub, userId, survivingSession);
   await Promise.all([first.attach(), survivor.attach()]);
-  const endedRead = hub.guardRead([`session:${endedSession}`]);
-  const survivingRead = hub.guardRead([`session:${survivingSession}`]);
+  const endedRead = hub.guardRead(endedSession);
+  const survivingRead = hub.guardRead(survivingSession);
   hub.closeSession(endedSession);
   hub.publishTriggersChanged();
   expect(first.close).toHaveBeenCalledExactlyOnceWith(4003, "Session ended");
@@ -282,24 +282,6 @@ it("sends show to attached sessions of the person once and leaves reconnects emp
   expect(waiting.messages).toEqual([]);
   waiting.unregister();
   expect(await hub.showToPerson(ownerId, message)).toBe(0);
-});
-
-it("fences pending reads while authority changes and invalidates them on commit", () => {
-  const hub = new RealtimeHub();
-  const first = `thread:${createId("thread")}` as const;
-  const second = `thread:${createId("thread")}` as const;
-  const affected = hub.guardRead([first]);
-  const unaffected = hub.guardRead([second]);
-  const rolledBack = hub.suspendAuthority(new Set([first]));
-  expect(affected.current()).toBe(false);
-  expect(unaffected.current()).toBe(true);
-  rolledBack.rolledBack();
-  expect(affected.current()).toBe(true);
-  const committed = hub.suspendAuthority(new Set([first]));
-  committed.committed();
-  expect(affected.current()).toBe(false);
-  expect(unaffected.current()).toBe(true);
-  expect(hub.guardRead([first]).current()).toBe(true);
 });
 
 it("keeps notificationsOnly sockets lightweight, delivers notifications, and excludes them from showToPerson", async () => {

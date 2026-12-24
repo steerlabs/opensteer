@@ -22,12 +22,7 @@ import {
   personalChangesFrameMaxBytes,
   personalShellEntityKinds,
 } from "@opensteer/protocol/personal-sync";
-import {
-  isConstraintViolation,
-  isTransactionConflict,
-  namingFrequentStatements,
-  withDatabaseTransaction,
-} from "./connection.js";
+import { namingFrequentStatements, withDatabaseTransaction } from "./connection.js";
 import { databaseOperation, withoutDatabaseOperationSignal } from "./operation-budget.js";
 import { aPersonWaits, personFirst } from "./person-first.js";
 import {
@@ -66,7 +61,6 @@ const scopeEnvelopeReserve = 1024;
 
 type TargetDb = Kysely<DatabaseSchema>;
 export type PersonalMutationTransaction = Transaction<DatabaseSchema>;
-type ScopeAuthority = PersonalScopeKey | "deployment";
 type State = Selectable<ClientSyncStateTable>;
 type Counter = "pendingRequestCount" | "unreadTaskCount";
 
@@ -163,7 +157,6 @@ export type PersonalCommitReaction =
   | { readonly type: "triggerSchedulesChanged" }
   | { readonly type: "triggerPaused" }
   | { readonly type: "watchesChanged"; readonly environmentId: EnvironmentId }
-  | { readonly type: "authorityChanged"; readonly scopes: ReadonlySet<ScopeAuthority> }
   | {
       readonly type: "requestChanged";
       readonly requestId: RequestId;
@@ -219,11 +212,7 @@ export type PersonalCommitReaction =
 interface PersonalMutationHooks {
   wake(notice: CommitNotice): void;
   react?(reaction: PersonalCommitReaction): void | Promise<void>;
-  suspend?(scopes: ReadonlySet<ScopeAuthority>): {
-    committed(): void;
-    rolledBack(): void;
-  };
-  onFailure(error: unknown, operation: "wake" | "authority" | "reaction"): void;
+  onFailure(error: unknown, operation: "wake" | "reaction"): void;
 }
 
 /**
@@ -407,7 +396,6 @@ class Mutation {
   readonly state: State & { now: Date };
   readonly sequence: string;
   readonly resourceKinds = new Set<DurablePersonalResourceKind>();
-  readonly authorityScopes = new Set<ScopeAuthority>();
   readonly #scopes = new Map<PersonalScopeKey, Map<string, Change>>();
   readonly #scopeByteTotals = new Map<PersonalScopeKey, number>();
   readonly #resetScopes = new Set<PersonalScopeKey>();
@@ -438,7 +426,7 @@ class Mutation {
   #pendingRequestsChanged = false;
   #scopeChanges = 0;
   #scopeBytes = 0;
-  #privacyPurge = false;
+  #forgetsHistory = false;
   #reset = false;
   #resetOnly = false;
 
@@ -450,7 +438,6 @@ class Mutation {
   get hasVisibleChange() {
     return (
       this.#reset ||
-      this.#privacyPurge ||
       this.#pendingRequestsChanged ||
       this.#scopeChanges > 0 ||
       this.#derivedScopes.size > 0 ||
@@ -615,13 +602,13 @@ class Mutation {
     this.#pendingRequestsChanged = true;
   }
 
-  purge(scope: ScopeAuthority) {
-    this.#privacyPurge = true;
-    this.authorityScopes.add(scope);
-  }
-
-  fence(scope: ScopeAuthority) {
-    this.authorityScopes.add(scope);
+  /**
+   * This commit erases stored values, so the feed drops every value it held before it. The erased
+   * rows themselves are ordinary changes: a client that is up to date gets just those, in place,
+   * and one that is behind gets a snapshot. Nobody's access changed, so no socket closes.
+   */
+  forgetHistory() {
+    this.#forgetsHistory = true;
   }
 
   reaction(dispatch: () => void | Promise<unknown>) {
@@ -717,17 +704,15 @@ class Mutation {
     const state = this.state;
     const { deploymentId } = state;
     const head = this.hasVisibleChange ? this.sequence : state.sequence;
-    const changes = this.#privacyPurge
-      ? []
-      : Array.from(this.#scopes.values()).flatMap((scope) => [...scope.values()]);
+    const changes = Array.from(this.#scopes.values()).flatMap((scope) => [...scope.values()]);
     const at = new Date(Math.max(state.now.getTime(), state.lastCommitAt.getTime()));
     let floor = state.prunedThroughSequence;
     let count = state.retainedChangeCount;
     for (const write of this.#receipts) await write(head);
     for (const id of [...this.#attention.keys()].sort()) await this.#attention.get(id)!.write();
     const feed = () => tx.deleteFrom("clientChanges").where("deploymentId", "=", deploymentId);
-    if (this.#reset || this.#privacyPurge) {
-      floor = head;
+    if (this.#reset || this.#forgetsHistory) {
+      floor = this.#reset ? head : state.sequence;
       if (count > 0) count -= Number((await feed().executeTakeFirst()).numDeletedRows);
     } else if (count + changes.length > retainedRows) {
       // Rounds the cut up to a whole commit, so a replay never sees part of one.
@@ -835,9 +820,7 @@ class Mutation {
         ...(Object.values(this.#counters).some(Boolean) || this.#pendingRequestsChanged
           ? ["shell"]
           : []),
-        ...this.authorityScopes,
-        ...(this.authorityScopes.size ? ["authority"] : []),
-        ...(this.#reset || this.#privacyPurge ? ["deployment"] : []),
+        ...(this.#reset ? ["deployment"] : []),
       ]),
     };
   }
@@ -852,10 +835,6 @@ class Mutation {
             reaction.type === "liveClosed" ? { ...reaction, afterSequence: notice.head } : reaction,
           ),
         );
-    if (listener?.react && this.authorityScopes.size)
-      notify(listener, "reaction", () =>
-        listener.react?.({ type: "authorityChanged", scopes: this.authorityScopes }),
-      );
   }
 }
 
@@ -869,8 +848,7 @@ export type PersonalMutation = Pick<
   | "pendingRequestsChanged"
   | "bumpResource"
   | "changeTabs"
-  | "purge"
-  | "fence"
+  | "forgetHistory"
   | "receipt"
   | "afterProjectionWrites"
   | "touchThread"
@@ -968,14 +946,7 @@ export async function repairPersonalStateInMigration(
     return;
   }
   try {
-    const { mutation } = await writePersonalMutation(
-      tx,
-      new Mutation(state),
-      () => repair(true),
-      schema,
-    );
-    if (mutation.authorityScopes.size)
-      throw new Error("Migration projection repair cannot dispatch authority changes");
+    await writePersonalMutation(tx, new Mutation(state), () => repair(true), schema);
   } finally {
     active.delete(tx);
   }
@@ -993,45 +964,21 @@ export async function commitPersonalMutation<Result>(
     if (!mutation) throw new Error("Personal mutation was called outside its deployment fence");
     return action(tx, mutation);
   }
-  const listener = hooks.get(database);
-  let suspended: ReturnType<NonNullable<PersonalMutationHooks["suspend"]>> | undefined;
   const actionUnderFence = async (tx: PersonalMutationTransaction) => {
     inheritExecutionClock(database, tx);
     const state = await lockMutationState(tx);
     if (!state?.ready) throw new Error("Personal current state is unready");
     const write = () => writePersonalMutation(tx, new Mutation(state), action);
     // A kept plan can turn out outdated, which only running the write again cures.
-    const committed = await (mode === "non-retrying" ? write() : namingFrequentStatements(write));
-    const { mutation } = committed;
-    if (mutation.authorityScopes.size) {
-      if (!listener?.suspend) throw new Error("Personal authority mutation has no dispatch fence");
-      suspended = listener.suspend(mutation.authorityScopes);
-    }
-    return committed;
-  };
-  const rollback = (error: unknown) => {
-    if (suspended)
-      notify(listener, "authority", () => {
-        if (isTransactionConflict(error) || isConstraintViolation(error)) suspended?.rolledBack();
-        else suspended?.committed();
-      });
-    suspended = undefined;
-    return retryDiscovery?.(error) ?? false;
+    return mode === "non-retrying" ? write() : namingFrequentStatements(write);
   };
   const committed = await inLine(database, mode === "run-report", () =>
     mode === "non-retrying"
-      ? database
-          .transaction()
-          .execute(actionUnderFence)
-          .catch((error: unknown) => {
-            rollback(error);
-            throw error;
-          })
-      : withDatabaseTransaction(database, actionUnderFence, undefined, rollback),
+      ? database.transaction().execute(actionUnderFence)
+      : withDatabaseTransaction(database, actionUnderFence, undefined, retryDiscovery),
   );
-  if (suspended) notify(listener, "authority", () => suspended?.committed());
   // What a commit sets off is no longer what the person waits for.
-  personFirst(false, () => committed.mutation.publish(listener, committed.notice));
+  personFirst(false, () => committed.mutation.publish(hooks.get(database), committed.notice));
   return committed.result;
 }
 
