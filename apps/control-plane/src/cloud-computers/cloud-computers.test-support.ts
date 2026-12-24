@@ -201,6 +201,11 @@ export function cloudComputerFixture(
     now: () => now,
   };
   const cloud = new CloudComputerStore(database, cloudOptions);
+  /** What the service does each minute: the reads of subscriptions that are due, and the rest. */
+  const billingMinute = async (onError: (error: unknown) => void) => {
+    await cloud.verifySubscriptions(onError);
+    return cloud.reconcileBilling(onError);
+  };
   const connectProvider = new MemoryConnectProvider();
   const connectLifecycle = new ConnectLifecycleService(database, connectProvider, {
     managedConnectDomain: "connect.test.invalid",
@@ -723,6 +728,7 @@ export function cloudComputerFixture(
     eraseKey,
     purge,
     cloudOptions,
+    billingMinute,
     createBillingStore: () => new CloudComputerStore(other, cloudOptions),
     cloud,
     connectProvider,

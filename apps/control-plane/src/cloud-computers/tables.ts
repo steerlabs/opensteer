@@ -52,6 +52,8 @@ export interface CloudComputerTable {
   adoptDeploymentId: Generated<string | null>;
   /** When billing stopped being active; a lapse kept 30 days is deleted. */
   billingLapsedAt: Generated<Date | null>;
+  /** When Stripe is next asked about its subscription; see `billingCheckMs`. */
+  billingCheckAt: Generated<Date>;
   /** When its Opensteer moved to another computer: kept from then on as a lapsed one is. */
   leftAt: NullableTimestamp;
   hostKeyFingerprint: string | null;
