@@ -15,7 +15,7 @@ import {
   type LocalProfileBinding,
   type PendingBrowserProfileDeletion,
 } from "@opensteer/protocol";
-import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { sql, type Insertable, type Kysely, type Selectable, type Transaction } from "kysely";
 import { randomUUID } from "node:crypto";
 import {
   deleteBrowserProfileInTransaction,
@@ -134,46 +134,56 @@ export function publicProfileDeletion(
     ? undefined
     : { profileId: row.profileId, computerId: row.runnerId, state: row.state };
 }
+/** The one deletion of a profile: this one, or the one that is there already. */
+async function keepDeletion(
+  transaction: Transaction<DatabaseSchema>,
+  values: Insertable<BrowserProfileDeletionTable>,
+) {
+  const row = await transaction
+    .insertInto("browserProfileDeletions")
+    .values(values)
+    .onConflict((oc) => oc.column("profileId").doNothing())
+    .returningAll()
+    .executeTakeFirst(databaseOperationOptions());
+  return (
+    row ??
+    (await transaction
+      .selectFrom("browserProfileDeletions")
+      .selectAll()
+      .where("profileId", "=", values.profileId)
+      .executeTakeFirstOrThrow(databaseOperationOptions()))
+  );
+}
 export async function recordBrowserProfileDeletion(
   transaction: Transaction<DatabaseSchema>,
   binding: LocalProfileBinding,
   deletionId: string = randomUUID(),
 ) {
-  const row = await transaction
-    .insertInto("browserProfileDeletions")
-    .values({
-      deletionId,
-      profileId: binding.profileId,
-      bindingVersion: binding.version,
-      deploymentId: binding.deploymentId,
-      runnerId: binding.runnerId,
-      storageInstanceId: binding.storageInstanceId,
-      bindingId: binding.bindingId,
-      engine: binding.engine,
-      state: "pending-computer",
-      deletedAt: null,
-    })
-    .onConflict((oc) => oc.column("profileId").doNothing())
-    .returningAll()
-    .executeTakeFirst(databaseOperationOptions());
-  const deletion =
-    row ??
-    (await transaction
-      .selectFrom("browserProfileDeletions")
-      .selectAll()
-      .where("profileId", "=", binding.profileId)
-      .executeTakeFirstOrThrow(databaseOperationOptions()));
+  const deletion = await keepDeletion(transaction, {
+    deletionId,
+    profileId: binding.profileId,
+    bindingVersion: binding.version,
+    deploymentId: binding.deploymentId,
+    runnerId: binding.runnerId,
+    storageInstanceId: binding.storageInstanceId,
+    bindingId: binding.bindingId,
+    engine: binding.engine,
+    state: "pending-computer",
+    deletedAt: null,
+  });
   if (!sameProfileBinding(deletionBinding(deletion), binding))
     conflict("Browser profile erasure binding does not match.");
   return deletion;
 }
 /**
  * Says that the person deleted the profile of a cloud browser, which therefore never comes back here.
- * Its data is the Account's to erase: no computer gets a job, and nobody here confirms it.
+ * Its data is the Account's to erase: no computer gets a job. `erases`: this Account does so and says
+ * when it is done. Of an earlier one nobody here can confirm it.
  */
 export async function recordHostedBrowserProfileDeletion(
   transaction: Transaction<DatabaseSchema>,
   profile: Selectable<BrowserProfileTable>,
+  erases: boolean,
 ) {
   const { hostedBrowserId, homeRunnerId, id } = profile;
   if (!hostedBrowserId || !homeRunnerId) return;
@@ -182,22 +192,56 @@ export async function recordHostedBrowserProfileDeletion(
     .select("id")
     .where("singletonKey", "=", "primary")
     .executeTakeFirstOrThrow(databaseOperationOptions());
-  await transaction
-    .insertInto("browserProfileDeletions")
-    .values({
-      deletionId: randomUUID(),
-      profileId: id,
-      bindingVersion: 1,
-      deploymentId,
-      runnerId: homeRunnerId,
-      storageInstanceId: hostedBrowserId,
-      bindingId: hostedBrowserId,
-      engine: "chromium",
-      state: "unconfirmed",
-      deletedAt: null,
-    })
-    .onConflict((oc) => oc.column("profileId").doNothing())
+  return keepDeletion(transaction, {
+    deletionId: randomUUID(),
+    profileId: id,
+    bindingVersion: 1,
+    deploymentId,
+    runnerId: homeRunnerId,
+    storageInstanceId: hostedBrowserId,
+    bindingId: hostedBrowserId,
+    engine: "chromium",
+    state: erases ? "pending-computer" : "unconfirmed",
+    deletedAt: null,
+  });
+}
+/** The cloud browsers whose profiles the person deleted and that the Account has yet to erase. */
+export async function listHostedBrowserErasures(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+): Promise<readonly string[]> {
+  const rows = await database
+    .selectFrom("browserProfileDeletions as deletion")
+    .innerJoin("browserProfiles as profile", "profile.id", "deletion.profileId")
+    .select("profile.hostedBrowserId")
+    .where("profile.ownerId", "=", ownerId)
+    .where("profile.hostedBrowserId", "is not", null)
+    .where("deletion.state", "=", "pending-computer")
+    .orderBy("deletion.createdAt")
+    .orderBy("deletion.deletionId")
     .execute(databaseOperationOptions());
+  return rows.map((row) => row.hostedBrowserId!);
+}
+/** The Account's word on such a browser: erased, or not one it can speak of. */
+export async function settleHostedBrowserErasure(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly browserId: string; readonly state: "deleted" | "unconfirmed" },
+) {
+  await commitPersonalMutation(database, async (transaction, mutation) => {
+    const now = new Date();
+    const row = await transaction
+      .updateTable("browserProfileDeletions")
+      .set({
+        state: input.state,
+        updatedAt: now,
+        deletedAt: input.state === "deleted" ? now : null,
+      })
+      .where("bindingId", "=", input.browserId)
+      .where("state", "=", "pending-computer")
+      .returning("deletionId")
+      .executeTakeFirst(databaseOperationOptions());
+    if (row) mutation.bumpResource("browser-profile");
+  });
 }
 export async function listBrowserProfileErasureJobs(
   database: Kysely<DatabaseSchema>,
@@ -208,6 +252,18 @@ export async function listBrowserProfileErasureJobs(
     .selectAll()
     .where("runnerId", "=", runnerId)
     .where("state", "in", ["pending-computer", "pending-restart"])
+    // What is in a cloud browser the Account erases.
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("browserProfiles")
+            .select("id")
+            .whereRef("id", "=", "browserProfileDeletions.profileId")
+            .where("hostedBrowserId", "is not", null),
+        ),
+      ),
+    )
     .execute(databaseOperationOptions());
   return rows.flatMap((row) =>
     row.state === "pending-computer" || row.state === "pending-restart"

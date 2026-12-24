@@ -1647,6 +1647,211 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
   }
 });
 
+it("makes, names and erases cloud browsers with its Account, whatever answer is lost", async () => {
+  const database = await cloneTestDatabase("host");
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-profiles-"));
+  const port = await freePort();
+  const mainToken = randomBytes(32).toString("base64url");
+  const config = managedConfig(database.url, directory, port, mainToken);
+  let main: PrimaryConnection | undefined;
+  // The Account as it will be: a list, its limit, and one browser for each key.
+  type Kept = { name?: string; key?: string; erasing?: number };
+  const account = new Map<string, Kept>([["main", {}]]);
+  const limit = 3;
+  const calls: [string, Record<string, string>][] = [];
+  /** The next call of this kind is done, and its answer never arrives. */
+  let lost: string | undefined;
+  /** An answer about a name waits for this. */
+  let hold: PromiseWithResolvers<void> | undefined;
+  const live = () => [...account.values()].filter(({ erasing }) => erasing === undefined).length;
+  const shape = ([browserId, { name, erasing }]: [string, Kept]) => ({
+    browserId,
+    main: browserId === "main",
+    ...(name ? { name } : {}),
+    ...(erasing === undefined ? {} : { erased: true }),
+  });
+  const answerTo = (action: string, body: Record<string, string>): object => {
+    const kept = account.get(body.browserId ?? "");
+    switch (action) {
+      case "placement":
+        return {
+          hosted: { browserId: "main" },
+          browsers: [...account].map(shape),
+          room: limit - live(),
+        };
+      case "make": {
+        const known = [...account].find(([, { key }]) => key === body.key);
+        if (known) return { browser: shape(known) };
+        if (live() >= limit) return { noRoom: true, limit };
+        const made: [string, Kept] = ["x-" + account.size, { name: body.name!, key: body.key! }];
+        account.set(...made);
+        return { browser: shape(made) };
+      }
+      case "name":
+        if (!kept || kept.erasing !== undefined) return { closed: true };
+        kept.name = body.name!;
+        return { browser: shape([body.browserId!, kept]) };
+      case "erase":
+        if (!kept) return { closed: true };
+        // It takes a moment.
+        kept.erasing = (kept.erasing ?? 3) - 1;
+        return kept.erasing > 0 ? { erasing: true } : { erased: true };
+      default:
+        return { queued: true };
+    }
+  };
+  const claiming = claimingAccount();
+  const start = async () =>
+    (
+      await ownTestDatabaseProducer(database.url, async () => {
+        const runtime = await createHostRuntime(config, {
+          personalAccountGrantFetch: accountFetch,
+          accountControlFetch: claiming.fetch(async (url, init) => {
+            const [, action] = String(url).split("/v1/cloud-computers/browser/");
+            if (!action) return new Response(null, { status: 404 });
+            const body = JSON.parse(String(init?.body));
+            if (action !== "placement") calls.push([action, body]);
+            const answer = answerTo(action, body);
+            if (action === "name") await hold?.promise;
+            if (lost === action) {
+              lost = undefined;
+              throw new TypeError("The answer was lost");
+            }
+            return Response.json(answer);
+          }),
+          accountDirectoryFetch: async () => new Response(null, { status: 404 }),
+        });
+        if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+        return { host: runtime, close: () => runtime.close() };
+      })
+    ).host;
+  try {
+    let host = await start();
+    await host.listen();
+    main = await connectPrimary(
+      port,
+      RunnerDescriptorSchema.parse({
+        bootId: `rbt_${crypto.randomUUID()}`,
+        capabilities: [runEventsCapability],
+        modules: {
+          agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
+        },
+        name: "Hosting computer",
+        runnerId: createId("runner"),
+        runnerKind: "main",
+        runtimeVersion: "integration",
+      }),
+      { token: mainToken },
+    );
+    const { identity } = await discoverHome(host);
+    expect(await claiming.claim(await assertion(identity))).toBeDefined();
+    claiming.done();
+    await expect.poll(() => host.browser.hosted?.room, { timeout: 10_000 }).toBe(2);
+    const { ownerId, runnerId } = host.browser.hosted!.main.catalog;
+    const make = (name: string, idempotencyKey: string = crypto.randomUUID()) =>
+      host.browser.createProfile({ ownerId, name, homeRunnerId: runnerId, idempotencyKey });
+    const shown = async () => {
+      const { profiles, placements, profileDeletions } =
+        await host.browser.workspaceBootstrap(ownerId);
+      const place = placements.find((placement) => placement.hosted);
+      return {
+        profiles: profiles.map(({ name }) => name).sort(),
+        room: place?.hostedRoom,
+        erasing: profileDeletions?.length ?? 0,
+      };
+    };
+    const names = () => [...account.values()].map(({ name }) => name);
+
+    // Made once, however often it is asked for.
+    const work = await make("Work", "make-work");
+    expect(work).toMatchObject({ name: "Work", homeRunnerId: runnerId });
+    expect(await make("Work", "make-work")).toEqual(work);
+    expect(await shown()).toEqual({ profiles: ["Cloud Computer", "Work"], room: 1, erasing: 0 });
+    // Its answer is lost: that is said, never that it failed. The list brings it, and the same
+    // request finds it.
+    lost = "make";
+    await expect(make("Shop", "make-shop")).rejects.toMatchObject({
+      reason: "outcome-unknown",
+      message: "Couldn’t confirm the new profile. It appears here if it was made.",
+    });
+    await expect.poll(async () => (await shown()).profiles, { timeout: 4_000 }).toContain("Shop");
+    expect((await make("Shop", "make-shop")).name).toBe("Shop");
+    expect(account.size).toBe(3);
+    await expect(make("More")).rejects.toMatchObject({
+      code: "conflict",
+      message: "This Cloud Computer has room for 3 browser profiles.",
+    });
+
+    // A name given here reaches the Account. When the answer to that is lost, the next list has it.
+    lost = "name";
+    await host.browser.renameProfile({ ownerId, profileId: work.id, name: "Office" });
+    await expect.poll(names, { timeout: 10_000 }).toEqual([undefined, "Office", "Shop"]);
+    await host.browser.hosted!.refresh!();
+    const told = () => calls.filter(([action]) => action === "name").length;
+    expect(told()).toBe(1);
+    // One given in another app of the person's arrives here, and is not sent back.
+    account.get("x-1")!.name = "Studio";
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Cloud Computer", "Shop", "Studio"]);
+    // Given here and heard there, and at once given anew there: the later one counts.
+    const { id: shop } = await make("Shop", "make-shop");
+    await host.browser.renameProfile({ ownerId, profileId: shop, name: "Store" });
+    await expect.poll(told, { timeout: 10_000 }).toBe(2);
+    account.get("x-2")!.name = "Shop";
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Cloud Computer", "Shop", "Studio"]);
+    // Given and taken back while the Account is hearing of it.
+    const hearing = (hold = Promise.withResolvers<void>());
+    await host.browser.renameProfile({ ownerId, profileId: shop, name: "Kiosk" });
+    await expect.poll(told, { timeout: 10_000 }).toBe(3);
+    await host.browser.renameProfile({ ownerId, profileId: shop, name: "Shop" });
+    hold = undefined;
+    hearing.resolve();
+    await expect.poll(told, { timeout: 10_000 }).toBe(4);
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Cloud Computer", "Shop", "Studio"]);
+    expect(names()).toEqual([undefined, "Studio", "Shop"]);
+    account.get("main")!.name = "Mail";
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Mail", "Shop", "Studio"]);
+    expect(told()).toBe(4);
+
+    // Deleted here: gone at once, and shown as not erased until the Account says that it is, also
+    // when the Home starts again in between.
+    await expect(
+      host.browser.deleteProfile({
+        ownerId,
+        profileId: host.browser.hosted!.main.catalog.profileId,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    lost = "erase";
+    await host.browser.deleteProfile({ ownerId, profileId: work.id });
+    expect(await shown()).toMatchObject({ profiles: ["Mail", "Shop"], erasing: 1 });
+    // The Home goes on asking by itself.
+    const erases = () => calls.filter(([action]) => action === "erase").length;
+    await expect.poll(erases, { timeout: 10_000 }).toBe(2);
+    expect((await shown()).erasing).toBe(1);
+    // No computer is asked to erase it.
+    expect(await host.store.listBrowserProfileErasureJobs(runnerId)).toEqual([]);
+    main.socket.close();
+    await closed(main.socket);
+    main = undefined;
+    await host.close();
+    host = await start();
+    await expect.poll(async () => (await shown()).erasing, { timeout: 20_000 }).toBe(0);
+    expect(account.get("x-1")!.erasing).toBeLessThanOrEqual(0);
+    // It is still on the Account's list, as erased, and does not come back.
+    await host.browser.hosted!.refresh!();
+    expect(await shown()).toEqual({ profiles: ["Mail", "Shop"], room: 1, erasing: 0 });
+    expect((await make("Again")).name).toBe("Again");
+  } finally {
+    main?.socket.close();
+    if (main) await closed(main.socket);
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 120_000);
+
 it("is reached at its Opensteer's stable address, and the route survives the Host that made it", async () => {
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-connect-"));

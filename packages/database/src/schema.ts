@@ -1607,6 +1607,7 @@ interface CredentialVaultCanaryTable {
 
 export interface BrowserProfileTable {
   hostedBrowserId: Generated<string | null>;
+  hostedName: Generated<string | null>;
   homeRunnerId: Generated<RunnerId | null>;
   id: BrowserProfileId;
   ownerId: UserId;

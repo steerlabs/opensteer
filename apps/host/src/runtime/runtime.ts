@@ -3129,6 +3129,10 @@ export async function createHostRuntime(
           if (person) questions?.now();
           questions?.want();
         };
+        hostedHome.refresh = async () => questions?.fresh();
+        hostedHome.refreshSoon = () => {
+          if (hostedHome?.room !== undefined) questions?.want();
+        };
       } else if (old.main.catalog !== main) {
         // The exit is a setting of the main browser.
         old.exits?.close();
@@ -3136,6 +3140,7 @@ export async function createHostRuntime(
       }
       const home = hostedHome!;
       home.earlier = earlier;
+      home.room = placement.room;
       home.keep(main, true);
       for (const { catalog, missing } of browsers) {
         const one = home.keep(catalog);
@@ -3150,6 +3155,38 @@ export async function createHostRuntime(
         announceResources("browser-placement", "browser-availability", "tab");
       return changed;
     };
+    /**
+     * Tells the Account what the person did here since it last answered: the names they gave and the
+     * browsers whose profiles they deleted. Answers whether nothing is left to tell.
+     */
+    const tellAccount = async (home: HostedHome, { browsers }: HostedPlacement) => {
+      const { ownerId } = home.main.catalog;
+      let told = true;
+      for (const { browserId, erased, name: listed } of browsers) {
+        if (erased) continue;
+        const one = { browserId, ownerId, givenName: hostedProfileName };
+        const joined = await store.joinHostedBrowserName({ ...one, listed });
+        if (!joined) continue;
+        const { name, tell } = joined;
+        const browser = home.ofBrowser(browserId);
+        if (browser) browser.catalog.profileName = name;
+        if (!tell) continue;
+        if (await home.name(browserId, name).catch(() => false))
+          await store.heardHostedBrowserName({ browserId, ownerId, name });
+        else told = false;
+      }
+      for (const browserId of await store.listHostedBrowserErasures(ownerId)) {
+        const state = await home.erase(browserId).catch(() => "erasing" as const);
+        if (state === "erasing") told = false;
+        else
+          await store.settleHostedBrowserErasure({
+            browserId,
+            // An Account that knows no such browser cannot say that it is erased.
+            state: state === "erased" ? "deleted" : "unconfirmed",
+          });
+      }
+      return told;
+    };
     await bindBrowsers(initialMain, initialPlacement);
     if (hostedAccount) {
       questions = new PlacementQuestions(async () => {
@@ -3160,13 +3197,17 @@ export async function createHostRuntime(
         if (hostClosing || (await readManagedMainRunner()) !== runnerId)
           return { changed: true, settled: false };
         const changed = await bindBrowsers(runnerId, placement);
-        const settled =
-          !!placement?.confirmed &&
-          hostedHome?.main.catalog.browserId === placement.browsers[0]?.browserId;
-        return { changed, settled };
+        if (!placement?.confirmed || !hostedHome?.runs(runnerId))
+          return { changed, settled: false };
+        const told = placement.room === undefined || (await tellAccount(hostedHome, placement));
+        return {
+          changed,
+          settled: told && hostedHome.main.catalog.browserId === placement.browsers[0]?.browserId,
+        };
       });
       if (initialMain) questions.asked();
-      if (!initialPlacement?.confirmed) questions.want();
+      // One that makes and erases browsers may have something to hear from before this start.
+      if (!initialPlacement?.confirmed || initialPlacement.room !== undefined) questions.want();
     }
     await passwordSignIns.sweepAfterRestart();
     await toolActivity.finalize();

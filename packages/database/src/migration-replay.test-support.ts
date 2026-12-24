@@ -35,6 +35,7 @@ import {
   messageExecutionMigrationName,
   aiSetupMigrationName,
   causalChainsWithoutBudgetsMigrationName,
+  hostedNameMigrationName,
   extraModelsMigrationName,
   backgroundWorkMigrationName,
   taskListMigrationName,
@@ -231,6 +232,7 @@ const fixtureSchemaMigrations = new Set<string>([
   workFollowsMainComputerMigrationName,
   aiSetupMigrationName,
   causalChainsWithoutBudgetsMigrationName,
+  hostedNameMigrationName,
 ]);
 
 export async function initializePluginHistory(

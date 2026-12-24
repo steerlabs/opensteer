@@ -96,7 +96,8 @@ export class HostedCatalog {
     runnerId: RunnerId,
     environmentIds: EnvironmentId[],
     changed: (ids: TabId[], closed: TabId[], person: boolean) => void,
-    name: string = hostedProfileName,
+    /** The Account's name for it. */
+    name?: string,
   ) {
     const db = store.database;
     const computerId = await store.requireSelfDeviceId(runnerId);
@@ -105,14 +106,14 @@ export class HostedCatalog {
     const profile =
       returned ??
       (await store.createBrowserProfile({
-        name,
+        name: name ?? hostedProfileName,
         ownerId,
         homeRunnerId: runnerId,
         idempotencyKey: "hosted:" + browserId,
       }));
     await db
       .updateTable("browserProfiles")
-      .set({ hostedBrowserId: browserId })
+      .set({ hostedBrowserId: browserId, ...(name ? { hostedName: profile.name } : {}) })
       .where("id", "=", profile.id)
       .where("hostedBrowserId", "is", null)
       .execute();
