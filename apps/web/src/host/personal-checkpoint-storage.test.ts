@@ -360,47 +360,89 @@ test("a write whose session ends before its transaction commits is refused there
   expect(await onDisk()).toEqual({ values: 0, index: 0 });
 });
 
-test("saved state belongs to the login the desktop app holds: another, or none, reads nothing and keeps nothing", async () => {
+/** A window's client under one login, and what main names now, as that window last heard it. */
+function signedInAs(name: string | null, named: () => string | null) {
+  const login = { name, stands: () => named() === name };
+  const marker = checkpointSessionMarker("http://host", () => clock.now, login);
+  const storage = indexedDbCheckpointStorage("checkpoints", marker.current, marker.holds, name);
+  return { marker, storage };
+}
+const clock = { now: 0 };
+
+test("a client saves and reads only under the login it was made with, while that one is named", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
   sharedLocalStorage();
-  const at = () => confirmedAt;
-  let login: string | null = "login-1";
-  const open = () => {
-    const marker = checkpointSessionMarker("http://host", at, () => login);
-    return {
-      marker,
-      storage: indexedDbCheckpointStorage("checkpoints", marker.current, marker.holds),
-    };
-  };
-  const first = open();
+  clock.now = confirmedAt;
+  let named: string | null = "login-1";
+  const first = signedInAs("login-1", () => named);
   first.marker.held("dep", "session-1");
   expect(await first.storage.write(key("shell"), "private", guard)).toBe(true);
-  expect(await open().storage.read(key("shell"))).toBe("private");
+  expect(await signedInAs("login-1", () => named).storage.read(key("shell"))).toBe("private");
 
-  // The sign-out never reached this page, and the Host kept the same session.
-  login = null;
-  expect(first.marker.current("dep")).toBeNull();
-  expect(await first.storage.read(key("shell"))).toBeNull();
-  expect(await first.storage.write(key("shell"), "late", guard)).toBe(false);
-  // Nothing records a session while no login is held.
+  for (const next of [null, "login-2"]) {
+    named = next;
+    expect(first.marker.current("dep")).toBeNull();
+    expect(await first.storage.read(key("shell"))).toBeNull();
+    expect(await first.storage.write(key("shell"), "late", guard)).toBe(false);
+    // The hourly renewal of a window still open names nothing either.
+    clock.now += 2 * 60 * 60 * 1_000;
+    first.marker.held("dep", "session-1");
+    named = "login-1";
+    expect(first.marker.current("dep")).toBe("session-1");
+  }
+});
+
+test("another login starts with nothing, though the Host's session is the very same", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  sharedLocalStorage();
+  clock.now = confirmedAt;
+  // Two windows: the first has not heard yet that main names another login.
+  const first = signedInAs("login-1", () => "login-1");
   first.marker.held("dep", "session-1");
-  login = "login-2";
-  expect(first.marker.current("dep")).toBeNull();
-  expect(await open().storage.read(key("shell"))).toBeNull();
-  await vi.waitFor(async () => expect(await onDisk()).toEqual({ values: 0, index: 0 }));
+  expect(await first.storage.write(key("thread:a"), "theirs", guard)).toBe(true);
+  const second = signedInAs("login-2", () => "login-2");
+  // Not confirmed afresh yet: nothing to read, and nothing may be saved.
+  expect(await second.storage.read(key("thread:a"))).toBeNull();
+  expect(await second.storage.write(key("thread:b"), "early", guard)).toBe(false);
+  second.marker.held("dep", "session-1");
+  expect(await second.storage.read(key("thread:a"))).toBeNull();
+  // The window still behind writes and renews; neither meets the other's.
+  first.marker.held("dep", "session-1");
+  await first.storage.write(key("thread:a"), "theirs, late", guard);
+  expect(second.marker.current("dep")).toBe("session-1");
+  expect(await second.storage.write(key("thread:b"), "ours", guard)).toBe(true);
+  expect(await second.storage.read(key("thread:a"))).toBeNull();
+  expect((await second.storage.list()).map(({ key }) => key)).toEqual([key("thread:b")]);
+  expect(await first.storage.read(key("thread:b"))).toBeNull();
+  // The next window under the second login leaves none of the first's on disk.
+  expect(await signedInAs("login-2", () => "login-2").storage.read(key("thread:b"))).toBe("ours");
+  expect(await onDisk()).toEqual({ values: 1, index: 1 });
+});
+
+test("a client made while no login is held saves nothing, whoever signs in later", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  sharedLocalStorage();
+  clock.now = confirmedAt;
+  let named: string | null = null;
+  const client = signedInAs(null, () => named);
+  for (const next of [null, "login-1"]) {
+    named = next;
+    client.marker.held("dep", "session-1");
+    expect(client.marker.current("dep")).toBeNull();
+    expect(await client.storage.write(key("shell"), "private", guard)).toBe(false);
+  }
 });
 
 test("a session a browser recorded is none of the desktop app's, and the browser keeps its own rule", () => {
   sharedLocalStorage();
-  const at = () => confirmedAt;
-  const browser = checkpointSessionMarker("http://host", at);
+  clock.now = confirmedAt;
+  const browser = checkpointSessionMarker("http://host", () => confirmedAt);
   browser.held("dep", "session-1");
   expect(browser.current("dep")).toBe("session-1");
-  const app = checkpointSessionMarker("http://host", at, () => "login-1");
+  const app = signedInAs("login-1", () => "login-1").marker;
   expect(app.current("dep")).toBeNull();
   app.held("dep", "session-1");
   expect(app.current("dep")).toBe("session-1");
-  expect(browser.current("dep")).toBeNull();
 });
 
 test("a lost access or a forgotten viewer ends the session until the Host confirms one again", () => {

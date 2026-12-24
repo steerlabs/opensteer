@@ -39,6 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const dispose of disposals.splice(0).toReversed()) dispose();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
@@ -49,7 +50,9 @@ function desktop() {
   const host = new MockPersonalHost(seed);
   disposals.push(() => host.dispose());
   const id = seed.getSnapshot().deploymentId!;
-  const title = seed.getSnapshot().threads.find((thread) => thread.purpose === "task")!.title;
+  const { id: taskId, title } = seed
+    .getSnapshot()
+    .threads.find((thread) => thread.purpose === "task")!;
   const state = {
     up: true,
     /** How the Home ends a socket as it opens, when it refuses it. */
@@ -62,8 +65,9 @@ function desktop() {
   /** What the Home was asked before main attached it: always nothing. */
   const early: string[] = [];
   const ask = (path: string) => void (state.attached || early.push(path));
-  /** Every command this Mac's windows sent to the Home, by type. */
+  /** Every command this Mac's windows sent to the Home, by type, and the messages' own words. */
   const commands: string[] = [];
+  const messages: string[] = [];
   let revision = 0;
 
   /** What main says of this Mac's own Opensteer. `starting` is every launch until its Host is up. */
@@ -213,7 +217,11 @@ function desktop() {
       if (!path.endsWith("/attention.get")) ask(path);
       if (!state.up) throw new TypeError("Unreachable.");
       const body = await (input instanceof Request ? input : new Response(init?.body)).text();
-      if (path.endsWith("/commands.dispatch")) commands.push(JSON.parse(body).type);
+      if (path.endsWith("/commands.dispatch")) {
+        const command = JSON.parse(body) as { type: string; content?: { text?: string }[] };
+        commands.push(command.type);
+        if (command.type === "thread.sendMessage") messages.push(command.content?.[0]?.text ?? "");
+      }
       const request = [
         `${origin}${path}${url.search}`,
         { ...init, ...(body ? { body } : {}) },
@@ -286,7 +294,21 @@ function desktop() {
     await opened.shows("Launch plan");
   };
 
-  return { at, commands, early, goLive, host, id, open, seed, state, title, usedBefore };
+  return {
+    at,
+    commands,
+    early,
+    goLive,
+    host,
+    messages,
+    id,
+    open,
+    seed,
+    state,
+    taskId,
+    title,
+    usedBefore,
+  };
 }
 
 /** Saved records on disk, in every database here. */
@@ -358,6 +380,28 @@ describe("a Mac last used on its list of tasks", () => {
     expect(opened.drawn.filter(({ text }) => !text.includes(mac.title))).toEqual([]);
   });
 
+  it("a window in use saves nothing under the next login, however long it stays open", async () => {
+    // Before the window opens, so that its client reads this clock.
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] });
+    const opened = await mac.open(mac.at("starting"));
+    await mac.goLive(opened);
+    // Main names another login; the Host is away, so it has confirmed nothing to that one.
+    mac.state.up = false;
+    opened.emit(mac.at("connected", { heldLogin: "login-2" }));
+    // Past the hourly renewal of what a window may save under, with something new to save.
+    vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1_000);
+    await mac.seed.renameThread(mac.taskId, "Written after the change");
+    for (let flushes = 0; flushes < 6; flushes++) {
+      window.dispatchEvent(new Event("pagehide"));
+      await savedCount();
+    }
+    opened.close();
+    const next = await mac.open(mac.at("starting", { heldLogin: "login-2" }));
+    await next.shows("Starting Opensteer");
+    await vi.waitFor(async () => expect(await savedCount()).toBe(0), 4_000);
+    expect(saved(next.drawn, "Written after the change")).toEqual([]);
+  });
+
   it("clears what it showed when the Host answers as another viewer's session", async () => {
     const opened = await mac.open(mac.at("starting"));
     await opened.shows(mac.title);
@@ -420,27 +464,54 @@ describe("a Mac last used on a conversation", () => {
     await mac.usedBefore();
   });
 
+  /** Writes and sends one message in the open conversation. */
+  const send = async (opened: Awaited<ReturnType<typeof mac.open>>, text: string) => {
+    const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
+    typeInto(composer, text);
+    await vi.waitFor(() => {
+      const button = opened.container.querySelector<HTMLButtonElement>("button[aria-label^=Send]");
+      expect(button?.disabled).toBe(false);
+      button!.click();
+    }, 4_000);
+    await opened.shows(text);
+  };
+
   it("keeps a message sent before the Host is there, and sends it once when it is", async () => {
     const opened = await mac.open(mac.at("starting"));
-    await opened.shows("Weekly inbox triage");
-    const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
-    typeInto(composer, "while you were away");
-    await vi.waitFor(() => {
-      const send = opened.container.querySelector<HTMLButtonElement>("button[aria-label^=Send]");
-      expect(send?.disabled).toBe(false);
-      send!.click();
-    }, 4_000);
+    await send(opened, "while you were away");
     await opened.shows("Waiting to send");
-    expect(opened.container.textContent).toContain("while you were away");
-    const sent = () => mac.commands.filter((type) => type === "thread.sendMessage");
-    expect(sent()).toHaveLength(0);
+    expect(mac.messages).toEqual([]);
     await mac.goLive(opened);
     await vi.waitFor(() => {
-      expect(sent().length).toBeGreaterThan(0);
+      expect(mac.messages.length).toBeGreaterThan(0);
       expect(opened.container.textContent).not.toContain("Waiting to send");
     }, 4_000);
-    expect(sent()).toHaveLength(1);
+    expect(mac.messages).toEqual(["while you were away"]);
     expect(mac.early).toEqual([]);
+  });
+
+  it("neither shows nor sends it under another login, though the Host's session is the same", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    await send(opened, "from the first login");
+    await opened.shows("Waiting to send");
+    opened.emit(mac.at("starting", { heldLogin: "login-2" }));
+    await mac.goLive(opened, { heldLogin: "login-2" });
+    // The next message in the same conversation would wait behind it, were it this login's.
+    await send(opened, "from the second login");
+    await vi.waitFor(() => expect(mac.messages).toContain("from the second login"), 4_000);
+    expect(mac.messages).toEqual(["from the second login"]);
+    expect(opened.container.textContent).not.toContain("from the first login");
+  });
+
+  it("still holds it for the login it was made under", async () => {
+    const first = await mac.open(mac.at("starting"));
+    await send(first, "from the first login");
+    await first.shows("Waiting to send");
+    first.emit(mac.at("starting", { heldLogin: "login-2" }));
+    first.close();
+    const again = await mac.open(mac.at("starting"));
+    await mac.goLive(again);
+    await vi.waitFor(() => expect(mac.messages).toEqual(["from the first login"]), 4_000);
   });
 });
 
@@ -570,6 +641,30 @@ it("still explains a start that failed, at once, over whatever was saved", async
   );
   expect(opened.container.textContent).toContain("It didn’t answer.");
   expect(opened.container.textContent).not.toContain(mac.title);
+});
+
+it("can stop connecting from the saved workspace, as from the loading screen it stands in for", async () => {
+  const mac = desktop();
+  await mac.usedBefore();
+  const connecting = { availableActions: ["cancel" as const] };
+  const opened = await mac.open(mac.at("attaching", connecting));
+  await opened.shows(mac.title);
+  const button = (label: string) =>
+    [...document.querySelectorAll<HTMLElement>("button")].find((each) =>
+      each.textContent?.startsWith(label),
+    );
+  button("Alex")!.click();
+  await vi.waitFor(() => expect(button("Choose another computer")).toBeDefined());
+  button("Choose another computer")!.click();
+  expect(opened.bridge.cancel).toHaveBeenCalledOnce();
+  opened.emit(mac.at("attaching", { availableActions: ["retry"], status: "idle" }));
+  expect(opened.container.textContent).not.toContain(mac.title);
+  // Once the Host is there, there is nothing left to stop.
+  const live = await mac.open(mac.at("starting"));
+  await mac.goLive(live);
+  button("Alex")!.click();
+  await vi.waitFor(() => expect(button("Settings")).toBeDefined());
+  expect(button("Choose another computer")).toBeUndefined();
 });
 
 it("keeps the starting screen for a Mac with nothing saved", async () => {
