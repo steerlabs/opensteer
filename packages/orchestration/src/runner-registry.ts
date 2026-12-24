@@ -669,6 +669,7 @@ interface RunnerConnection {
    * `maximumConcurrentCatalogRequests` and late replies are dropped cleanly.
    */
   readonly abandonedCatalogs: Map<string, () => void>;
+  readonly sleptInMemory: boolean;
   readonly catalogCache: Map<
     string,
     {
@@ -752,16 +753,14 @@ function homeWakes(platform: string | null): boolean {
  * older meanwhile, so its next task does not wait for them to be read again.
  */
 function catalogsAfterSleep(
-  sleep: RunnerSleep | undefined,
-  bootId: RunnerIdentity["bootId"],
-  now: number,
+  catalogs: RunnerConnection["catalogCache"],
+  sleptMs: number,
 ): RunnerConnection["catalogCache"] {
-  if (sleep?.confirmed?.bootId !== bootId) return new Map();
   return new Map(
-    [...sleep.confirmed.catalogs].flatMap(([id, cached]) =>
+    [...catalogs].flatMap(([id, cached]) =>
       cached.catalog.status === "ready"
         ? // Every answer on the new connection is newer than this one.
-          [[id, { ...cached, expiresAt: cached.expiresAt + (now - sleep.since), revision: 0 }]]
+          [[id, { ...cached, expiresAt: cached.expiresAt + sleptMs, revision: 0 }]]
         : [],
     ),
   );
@@ -924,6 +923,8 @@ export class RunnerRegistry {
     const settled = deferred<void>();
     const now = this.#now();
     const previouslyStopped = this.#agentsStopped.has(identity.runnerId);
+    const sleep = this.#asleep.get(identity.runnerId);
+    const confirmed = sleep?.confirmed;
     const connection: RunnerConnection = {
       attached: false,
       auxiliaryStreams: new Map(),
@@ -941,7 +942,11 @@ export class RunnerRegistry {
       catalogSlotsActive: 0,
       catalogSlotQueue: [],
       abandonedCatalogs: new Map(),
-      catalogCache: catalogsAfterSleep(this.#asleep.get(identity.runnerId), identity.bootId, now),
+      sleptInMemory: confirmed?.bootId === identity.bootId,
+      catalogCache:
+        sleep && confirmed?.bootId === identity.bootId
+          ? catalogsAfterSleep(confirmed.catalogs, now - sleep.since)
+          : new Map(),
       preparingHarnesses: new Set(),
       catalogGenerations: new Map(),
       catalogRequestRevision: 0,
@@ -1841,6 +1846,11 @@ export class RunnerRegistry {
     const connection = this.#byEnvironment.get(environmentId);
     if (!connection) return undefined;
     return this.#cachedCatalog(connection, harness);
+  }
+
+  /** This Runner slept in its computer's memory and is the same process it was before. */
+  sleptInMemory(runnerId: RunnerId): boolean {
+    return this.#byRunner.get(runnerId)?.sleptInMemory === true;
   }
 
   /** Convergence and dispatch share the deadline of the last actual Runner answer. */

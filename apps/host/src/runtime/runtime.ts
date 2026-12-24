@@ -4160,7 +4160,7 @@ export async function createHostRuntime(
                   // re-inspecting remaining profiles through RunnerRegistry's shared
                   // per-connection concurrency limit.
                   backgroundRevalidationStarted = true;
-                  const revalidationTask = (async () => {
+                  const revalidate = async (): Promise<void> => {
                     await Promise.allSettled(
                       revalidations.map(async ({ environmentId, harnesses: startupHarnesses }) => {
                         if (!current()) return;
@@ -4254,11 +4254,37 @@ export async function createHostRuntime(
                         );
                       }),
                     );
-                  })().finally(() => {
-                    backgroundCatalogRevalidations.delete(revalidationTask);
-                    if (current()) catalogConvergence?.wake();
-                  });
-                  backgroundCatalogRevalidations.add(revalidationTask);
+                  };
+                  const startRevalidation = () => {
+                    const revalidationTask = revalidate().finally(() => {
+                      backgroundCatalogRevalidations.delete(revalidationTask);
+                      if (current()) catalogConvergence?.wake();
+                    });
+                    backgroundCatalogRevalidations.add(revalidationTask);
+                    return revalidationTask;
+                  };
+                  // Asking every engine keeps a small computer's processors busy for seconds.
+                  // After a sleep in memory the ready ones are known, and the task that woke
+                  // the computer starts first.
+                  const known = revalidations.some(({ environmentId, harnesses }) =>
+                    harnesses.some((harness) =>
+                      runners.cachedHarnessCatalog(
+                        environmentId,
+                        harnessInspectionDefinition(harness),
+                      ),
+                    ),
+                  );
+                  if (known && runners.sleptInMemory(identity.runnerId))
+                    startupCatalogRetries.schedule({
+                      afterMs: 10_000,
+                      attempt: 0,
+                      connectionGeneration: identity.connectionGeneration,
+                      isCurrent: current,
+                      onError: reportHarnessCatalogConvergenceError,
+                      run: startRevalidation,
+                      runnerId: identity.runnerId,
+                    });
+                  else void startRevalidation();
                 } else {
                   // Legacy Runner without selective reconciliation: capture synchronously
                   // through the same per-environment reconciliation owner so startup always

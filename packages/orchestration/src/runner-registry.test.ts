@@ -3305,6 +3305,7 @@ describe("Runner connection registry", () => {
             comes === "same" ? "ready" : undefined,
           );
           expect(registry.cachedHarnessCatalog(environmentId, failed)).toBeUndefined();
+          expect(registry.sleptInMemory(identity.runnerId)).toBe(comes === "same");
         } finally {
           clock.mockRestore();
           await registry.close();
