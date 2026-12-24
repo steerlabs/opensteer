@@ -22,16 +22,19 @@ import {
   type TaskRow,
 } from "@opensteer/client/host";
 import type { ActionOutcome } from "@opensteer/client/actions";
-import { memo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
   Alert,
+  findNodeHandle,
   Platform,
   Pressable,
   StyleSheet,
   View,
   type AccessibilityActionEvent,
+  type HostInstance,
+  type ViewInstance,
 } from "react-native";
 import {
   color,
@@ -43,6 +46,7 @@ import {
   touchTarget,
 } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
+import { TaskIconPicker } from "../ui/mark-picker.js";
 import { TaskMark } from "../ui/task-mark.js";
 import { useReducedMotion } from "react-native-reanimated";
 import { menuItemAt, menuItemId } from "../ui/menu-items.js";
@@ -52,6 +56,7 @@ import { ActionLine, RowSubtitle, type ActionLineValue } from "../ui/action-line
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { useWorkspaceRow } from "../voice/workspace-items.js";
+import { copyThreadLink } from "./thread-link.js";
 
 /**
  * One of the reader's tasks, from the shared task list (`taskList` in `@opensteer/client/host`)
@@ -163,6 +168,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const [reminders, chooseReminder] = useState<ReturnType<typeof reminderChoices> | null>(null);
   const [custom, setCustom] = useState("");
   const [past, setPast] = useState(false);
+  const [changingIcon, setChangingIcon] = useState(false);
   const client = props.hostClient;
   const remindable = client?.getSnapshot().messageExecutionAvailable === true;
   const reportFailure = useReportFailure();
@@ -170,24 +176,46 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
     chooseReminder(null);
     void action.catch(reportFailure(words));
   };
+  // After Mark Done: when it comes back, where it stands, how it looks, and its link.
   const more: readonly TaskMenuItem[] = [
-    ...(props.menu ?? noMore),
-    ...(remindable && client && !row.unread
-      ? [
-          {
-            title: "Mark unread",
-            onPress: () => change(markTaskUnread(client, row.threadId), "mark this task unread"),
-          },
-        ]
-      : []),
     ...(remindable && client && !row.done
       ? [
           {
+            icon: "clock" as const,
             title: row.snoozedUntil ? "Wake now" : "Remind me…",
             onPress: () =>
               row.snoozedUntil
                 ? change(remindTask(client, row.threadId, null), "wake this task")
                 : chooseReminder(reminderChoices(new Date())),
+          },
+        ]
+      : []),
+    ...(remindable && client && !row.unread
+      ? [
+          {
+            icon: "circle" as const,
+            title: "Mark unread",
+            onPress: () => change(markTaskUnread(client, row.threadId), "mark this task unread"),
+          },
+        ]
+      : []),
+    ...(props.menu ?? noMore),
+    ...(client?.getSnapshot().taskMarksAvailable === true
+      ? [
+          {
+            icon: "square.grid.2x2" as const,
+            title: "Change icon…",
+            onPress: () => setChangingIcon(true),
+          },
+        ]
+      : []),
+    ...(client
+      ? [
+          {
+            icon: "link" as const,
+            title: "Copy link",
+            onPress: () =>
+              void copyThreadLink(client.getSnapshot().deploymentId ?? null, row.threadId),
           },
         ]
       : []),
@@ -214,8 +242,19 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
     else if (id.startsWith("more:")) menuItemAt(more, id.slice("more:".length))?.onPress();
   };
 
+  // Held for the voice reading of the list, and for a screen reader to come back to.
+  const node = useRef<HostInstance>(null);
+  const register = useWorkspaceRow(row.threadId);
+  const hold = useCallback(
+    (view: ViewInstance | null) => {
+      node.current = view;
+      return register?.(view);
+    },
+    [register],
+  );
+
   const pressable = {
-    ref: useWorkspaceRow(row.threadId),
+    ref: hold,
     accessibilityActions: [
       ...(move === null ? [] : [{ label: move.label, name: "move" }]),
       ...more.map((item, index) => ({
@@ -377,6 +416,17 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   );
   return (
     <>
+      {changingIcon && client ? (
+        <TaskIconPicker
+          hostClient={client}
+          threadId={row.threadId}
+          onClose={() => setChangingIcon(false)}
+          onDismiss={() => {
+            const handle = findNodeHandle(node.current);
+            if (typeof handle === "number") AccessibilityInfo.setAccessibilityFocus(handle);
+          }}
+        />
+      ) : null}
       {reminders && client ? (
         <Sheet
           title="Remind me"

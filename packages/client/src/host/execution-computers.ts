@@ -209,23 +209,13 @@ export function taskComputerRemoved(input: {
   );
 }
 
-/**
- * Whether an existing task should show its computer's name as a quiet read-only
- * label: whenever the task is not on the Home, or more than one computer is
- * configured to run tasks (regardless of whether it is currently asleep).
- */
+/** Whether a task names the computer it runs on: only away from the main one, where most run. */
 export function showTaskComputerLabel(input: {
   readonly environmentId: string | null | undefined;
   readonly environments: readonly EnvironmentSummary[];
-  readonly machines?: readonly MachineSummary[];
 }): boolean {
   if (!input.environmentId || input.environments.length === 0) return false;
-  const configuredCount = input.environments.filter((environment) =>
-    configuredForTasks(environment, environmentMachine(environment, input.machines ?? [])),
-  ).length;
-  if (configuredCount > 1) return true;
-  const environment = input.environments.find((candidate) => candidate.id === input.environmentId);
-  return environment?.kind !== "main";
+  return input.environments.find(({ id }) => id === input.environmentId)?.kind !== "main";
 }
 
 /**

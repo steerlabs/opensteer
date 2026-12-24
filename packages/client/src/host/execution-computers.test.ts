@@ -370,128 +370,25 @@ describe("executionComputers", () => {
     expect(list.find((c) => c.environmentId === "env-laptop")?.name).toBe("This Mac");
   });
 
-  it("shows task computer labels when off Home or when multiple computers are configured (even while asleep), and marks removed ones as Removed", () => {
+  it("names a task's computer only away from the main one, and marks removed ones as Removed", () => {
     const homeEnv = makeEnvironment("env-home", "main", "Home Mac", { runnerId: "rnr_home" });
     const laptopEnv = makeEnvironment("env-laptop", "local", "Laptop", { runnerId: "rnr_laptop" });
-    const offlineLaptop = makeEnvironment("env-laptop", "local", "Laptop", {
-      can: { executeTasks: false },
-      connected: false,
-      runnerId: "rnr_laptop",
-      status: "disconnected",
-    });
     const switchedOffLaptop = makeEnvironment("env-off", "local", "Studio iMac", {
       can: { executeTasks: false },
       connected: true,
       runnerId: "rnr_off",
     });
-    const machines = [
-      makeMachine("rnr_home", "Mac mini", { kind: "home" }),
-      makeMachine("rnr_laptop", "Laptop", {
-        capabilities: [
-          {
-            id: "agents",
-            name: "Run tasks",
-            allowed: true,
-            revocable: true,
-            reason: { kind: "driver-offline" },
-            state: "unavailable",
-          },
-          {
-            id: "apps",
-            name: "Screen & apps",
-            allowed: true,
-            revocable: true,
-            reason: null,
-            state: "ready",
-          },
-          {
-            id: "browser",
-            name: "Browser",
-            allowed: true,
-            revocable: true,
-            reason: null,
-            state: "ready",
-          },
-          {
-            id: "files",
-            name: "Files",
-            allowed: true,
-            revocable: true,
-            reason: null,
-            state: "ready",
-          },
-        ],
-        status: "offline",
-      }),
-      makeMachine("rnr_off", "Studio iMac", {
-        capabilities: [
-          {
-            id: "agents",
-            name: "Run tasks",
-            allowed: false,
-            revocable: false,
-            reason: { kind: "access-off" },
-            state: "disabled",
-          },
-          {
-            id: "apps",
-            name: "Screen & apps",
-            allowed: true,
-            revocable: true,
-            reason: null,
-            state: "ready",
-          },
-          {
-            id: "browser",
-            name: "Browser",
-            allowed: true,
-            revocable: true,
-            reason: null,
-            state: "ready",
-          },
-          {
-            id: "files",
-            name: "Files",
-            allowed: true,
-            revocable: true,
-            reason: null,
-            state: "ready",
-          },
-        ],
-      }),
-    ];
-
+    // The main computer is where a task is expected to run, however many others there are.
+    expect(showTaskComputerLabel({ environmentId: "env-home", environments: [homeEnv] })).toBe(
+      false,
+    );
     expect(
-      showTaskComputerLabel({ environmentId: "env-home", environments: [homeEnv], machines }),
+      showTaskComputerLabel({ environmentId: "env-home", environments: [homeEnv, laptopEnv] }),
     ).toBe(false);
-    // Still shown when a second configured computer is offline/asleep so the label does not blink.
-    expect(
-      showTaskComputerLabel({
-        environmentId: "env-home",
-        environments: [homeEnv, offlineLaptop],
-        machines,
-      }),
-    ).toBe(true);
-    // Hidden on Home when the only other computer has Run tasks switched off.
-    expect(
-      showTaskComputerLabel({
-        environmentId: "env-home",
-        environments: [homeEnv, switchedOffLaptop],
-        machines,
-      }),
-    ).toBe(false);
-    expect(
-      showTaskComputerLabel({
-        environmentId: "env-home",
-        environments: [homeEnv, laptopEnv],
-        machines,
-      }),
-    ).toBe(true);
     expect(
       showTaskComputerLabel({
         environmentId: "env-off",
         environments: [homeEnv, switchedOffLaptop],
-        machines,
       }),
     ).toBe(true);
     expect(

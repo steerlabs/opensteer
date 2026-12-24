@@ -3215,7 +3215,7 @@ function CompactionDivider({ run }: { run: RunEntry }) {
   return (
     <div className="turn-compaction" role="status">
       <TraceLine
-        icon={<Icon name="compact" />}
+        icon={<Icon name="shrink" />}
         label={compactionLabel(run.compaction)}
         live={live && running}
         onToggle={() => setOpen(!open)}

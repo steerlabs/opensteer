@@ -9,7 +9,6 @@ import {
   connectionModeDescriptions,
   executionComputers,
   selectionForExecutionComputer,
-  showTaskComputerLabel,
   threadPlacementOptions,
   executionAccounts,
   newTaskExecution,
@@ -1038,35 +1037,13 @@ describe("Expo engine/account/model journeys", () => {
     const macBookEnv = base.environments.find((env) => env.name === "Alex's MacBook Pro")!;
     const macBookClaude = base.harnesses.find((h) => h.environmentId === macBookEnv.id)!;
 
-    // Single-computer view hides picker and task label; two computers show both.
+    // One computer needs no picker; two are both offered.
     expect(executionComputers({ environments: [homeEnv], machines: base.machines })).toHaveLength(
       1,
     );
     expect(
       executionComputers({ environments: [homeEnv, macBookEnv], machines: base.machines }),
     ).toHaveLength(2);
-    expect(
-      showTaskComputerLabel({
-        environmentId: homeEnv.id,
-        environments: [homeEnv],
-        machines: base.machines,
-      }),
-    ).toBe(false);
-    expect(
-      showTaskComputerLabel({
-        environmentId: homeEnv.id,
-        environments: [homeEnv, macBookEnv],
-        machines: base.machines,
-      }),
-    ).toBe(true);
-    expect(
-      showTaskComputerLabel({
-        environmentId: macBookEnv.id,
-        environments: [homeEnv, { ...macBookEnv, can: { executeTasks: false }, connected: false }],
-        machines: base.machines,
-      }),
-    ).toBe(true);
-
     // Default computer is Home, filtering placements to Home only.
     const onHome = newTaskExecution(base, undefined);
     expect(onHome.environmentId).toBe(homeEnv.id);

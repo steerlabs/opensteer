@@ -38,8 +38,6 @@ import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { placeContentLabel, taskComputerRemovedSentence, type Request } from "@opensteer/core";
 import {
-  compactConversation,
-  conversationMeter,
   type AssignmentEntry,
   type ConversationActivitySelection,
   type EarlierPageState,
@@ -110,7 +108,6 @@ import { EarlierMessages } from "./earlier-button.js";
 import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
 import { composerDraftKeyFor, composerDrafts, useDraftPick } from "./composer-drafts.js";
-import { ConversationMeter } from "./conversation-meter.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
 import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
@@ -228,7 +225,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     });
     // A disconnected or stopped computer needs a name even on a single-computer setup.
     if (!computer?.online || computer.agentsStopped) return computer;
-    return showTaskComputerLabel({ environmentId, environments, machines }) ? computer : null;
+    return showTaskComputerLabel({ environmentId, environments }) ? computer : null;
   }, [environmentId, environments, localRunner, machines]);
   // Offer the same accounts that can actually carry a call here.
   const executionPlacements = useMemo(
@@ -638,19 +635,6 @@ const ThreadView = memo(function ThreadView({
     placements: executionPlacements,
     thread,
   });
-
-  const meter = conversationMeter({
-    context: thread.context,
-    model: execution.selection.modelSelection,
-    moving: execution.selection.harnessInstanceId !== thread.harnessInstanceId,
-    placement: placementForSelection(executionPlacements, execution.selection),
-  });
-  const compact = () => {
-    if (outbox)
-      void compactConversation(outbox, thread.id).catch(
-        reportFailure("summarize this conversation"),
-      );
-  };
 
   /** Changes the task's own AI at once, where no message carries it: Voice, and a spent account. */
   const applyExecution = async (selection: ExecutionSelection): Promise<void> => {
@@ -2025,7 +2009,6 @@ const ThreadView = memo(function ThreadView({
                     threadId={thread.id}
                     footerExtras={
                       <>
-                        {meter ? <ConversationMeter meter={meter} onCompact={compact} /> : null}
                         <ExecutionControls
                           access={{
                             engine: placementForSelection(executionPlacements, execution.selection),

@@ -701,11 +701,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       showTaskComputerLabel({
         environmentId: taskComputer.environmentId,
         environments: snapshot.environments,
-        machines: snapshot.machines,
       })
         ? taskComputer.name
         : undefined,
-    [snapshot.environments, snapshot.machines, taskComputer],
+    [snapshot.environments, taskComputer],
   );
   // Keep problems visible even with the title menu closed. Loading is not an outage.
   const computerPending =
