@@ -31,7 +31,29 @@ export function hostedRetryMessage(phase: HostedPhase) {
   return null;
 }
 
+export interface HostedPasskeysAdapter {
+  available(): Promise<boolean>;
+  perform(input: {
+    readonly frameId: string;
+    readonly requestId: string;
+    readonly op: "create" | "get";
+    readonly origin: string;
+    readonly committedUrl: string;
+    readonly rpId: string;
+    readonly options: Record<string, unknown>;
+    readonly timeoutMs: number;
+  }): Promise<
+    | { readonly responseJson: string }
+    | { readonly errorName: string; readonly errorMessage?: string | undefined }
+  >;
+  cancel(input: {
+    readonly frameId: string;
+    readonly requestId?: string | undefined;
+  }): Promise<void>;
+}
+
 interface FramePermit {
+  readonly id?: string;
   release(): void;
   readonly holdScreen?: () => () => void;
 }
@@ -43,6 +65,8 @@ export interface HostedFrameHost {
   /** Only an app with a strip that follows browser-initiated selection. */
   readonly frontTab?: boolean;
   readonly presence?: () => Promise<boolean>;
+  /** Entitled native desktop passkeys adapter; absent on web/older apps/watches. */
+  readonly passkeys?: HostedPasskeysAdapter;
   /** Native hosts return the release for this video only. Independent of presence. */
   readonly holdScreen?: () => () => void;
   /** The only place a one-use address goes. Never a value in the store. */
@@ -77,6 +101,8 @@ export class HostedBrowserFrame {
   #permit: FramePermit | undefined;
   #screenAwake = false;
   #frontTab = false;
+  #passkeysAvailable = false;
+  #passkeysNegotiated = false;
   #active: string | undefined;
   #playing: string | undefined;
   #releaseScreen: (() => void) | undefined;
@@ -112,6 +138,14 @@ export class HostedBrowserFrame {
   }
   get visible() {
     return this.#visible;
+  }
+  get frameId() {
+    return this.#permit?.id;
+  }
+  get passkeys(): HostedPasskeysAdapter | undefined {
+    return !this.watch && this.#passkeysNegotiated && this.#permit?.id
+      ? this.#host?.passkeys
+      : undefined;
   }
   mount(host: HostedFrameHost) {
     this.detach();
@@ -155,9 +189,13 @@ export class HostedBrowserFrame {
       this.#releaseScreen ??= this.screenHold?.();
   }
   private unload() {
+    if (this.#permit?.id && this.#host?.passkeys)
+      void this.#host.passkeys.cancel({ frameId: this.#permit.id }).catch(() => undefined);
     this.stopVideo();
     this.#active = undefined;
     this.#screenAwake = false;
+    this.#passkeysAvailable = false;
+    this.#passkeysNegotiated = false;
     this.#generation++;
     this.stopDeadline();
     clearInterval(this.#heartbeat);
@@ -192,6 +230,8 @@ export class HostedBrowserFrame {
     if (changed && this.#connected) this.#host.post({ t: "visibility", visible, focused });
     else if (changed && this.#ready) this.#visibilityChanged = true;
     if (!visible) {
+      if (this.#permit?.id && this.#host?.passkeys)
+        void this.#host.passkeys.cancel({ frameId: this.#permit.id }).catch(() => undefined);
       this.stopAdmission();
       if (this.#startup !== undefined && this.#remaining !== undefined) {
         this.#remaining = Math.max(0, this.#remaining - (performance.now() - this.#startedAt));
@@ -261,7 +301,13 @@ export class HostedBrowserFrame {
     if (this.#visible) void this.open();
   }
   send(command: HostedBrowserCommand) {
-    if (!this.#visible || !this.#connected || this.watch || !this.#host || this.#terminal)
+    if (
+      (!this.#visible && command.t !== "passkey-cancel") ||
+      !this.#connected ||
+      this.watch ||
+      !this.#host ||
+      this.#terminal
+    )
       return false;
     if (command.t === "select-tab" && command.tabId !== this.#active) {
       this.stopVideo();
@@ -349,6 +395,10 @@ export class HostedBrowserFrame {
       if (this.#resume) url.searchParams.set("tab", this.#resume);
       if (this.watch) url.searchParams.set("pin", "1");
       const permit = await host.permit?.(url.origin);
+      const passkeysAvailable =
+        !this.watch && permit?.id && host.passkeys
+          ? await host.passkeys.available().catch(() => false)
+          : false;
       if (
         this.#request !== request ||
         request.signal.aborted ||
@@ -362,6 +412,7 @@ export class HostedBrowserFrame {
       this.#reason = undefined;
       if (this.#origin) this.unload();
       this.#permit = permit;
+      this.#passkeysAvailable = passkeysAvailable;
       const generation = ++this.#generation;
       this.#origin = url.origin;
       this.#phase("connecting");
@@ -525,6 +576,7 @@ export class HostedBrowserFrame {
           presence: !!host.presence,
           ...(!this.watch && host.frontTab ? { frontTab: true as const } : {}),
           ...(!this.watch && this.screenHold ? { screenAwake: true } : {}),
+          ...(!this.watch && this.#passkeysAvailable ? { passkeys: true as const } : {}),
         },
         keys: this.watch ? [] : host.keys,
         visible: this.#visible,
@@ -552,6 +604,7 @@ export class HostedBrowserFrame {
       }
       this.#frontTab = !this.watch && !!host.frontTab && !!message.caps.frontTab;
       this.#screenAwake = !this.watch && !!this.screenHold && !!message.caps.screenAwake;
+      this.#passkeysNegotiated = !this.watch && this.#passkeysAvailable && !!message.caps.passkeys;
       this.#phase(this.watch ? "waking" : "live");
       if (!this.watch) {
         const keys = host.keys.filter(

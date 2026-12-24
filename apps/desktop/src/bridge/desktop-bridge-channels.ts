@@ -88,6 +88,8 @@ export const desktopBridgeChannels = {
   useComputerViewOnThisMac: "opensteer.desktop.computer-use.use-owner-view",
   passkeyAvailable: "opensteer.desktop.passkey.available",
   passkeyPresent: "opensteer.desktop.passkey.present",
+  passkeyHostedPerform: "opensteer.desktop.passkey.hosted.perform",
+  passkeyHostedCancel: "opensteer.desktop.passkey.hosted.cancel",
   addDirect: "opensteer.desktop.access.add-direct",
   cancel: "opensteer.desktop.access.cancel",
 

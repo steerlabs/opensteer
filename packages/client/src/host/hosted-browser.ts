@@ -32,6 +32,37 @@ interface Pending {
   resolve: (value: string) => void;
   reject: (err: Error) => void;
 }
+export type HostedBrowserPasskeyState =
+  | {
+      readonly kind: "offer";
+      readonly tabId: string;
+      readonly id: string;
+      readonly op: "create" | "get";
+      readonly origin: string;
+      readonly rpId: string;
+    }
+  | {
+      readonly kind: "notice";
+      readonly tabId: string;
+      readonly reason: "agent-script" | "unsupported";
+      readonly rpId: string;
+      readonly op: "create" | "get";
+      readonly message: string;
+    }
+  | null;
+
+interface ActiveHostedPasskey {
+  readonly tabId: string;
+  readonly id: string;
+  readonly op: "create" | "get";
+  readonly origin: string;
+  readonly rpId: string;
+  readonly documentId: string | undefined;
+  readonly frameId: string | undefined;
+  readonly kind: "offer" | "request";
+  claimed: boolean;
+}
+
 export interface HostedBrowserState {
   phase: HostedPhase;
   painted?: boolean;
@@ -46,10 +77,42 @@ export interface HostedBrowserState {
   attention?: Message<"attention"> | undefined;
   download?: Message<"download"> | undefined;
   fullscreen?: boolean;
+  passkey?: HostedBrowserPasskeyState;
 }
-const empty = (): HostedBrowserState => ({ phase: "idle", caps: {}, tabs: [], active: null });
+const empty = (): HostedBrowserState => ({
+  phase: "idle",
+  caps: {},
+  tabs: [],
+  active: null,
+  passkey: null,
+});
 const unavailable = () => new Error("The browser is unavailable. Try again.");
 const nothing = () => undefined;
+const defaultAgentPasskeyNotice =
+  "An agent ran script in this tab — reload the page to sign in with a passkey.";
+const defaultUnsupportedPasskeyNotice =
+  "Passkeys work when you open this tab in the Opensteer app on your Mac.";
+const passkeyNoticeDurationMs = 8_000;
+
+function committedHttpsUrlMatchesOrigin(
+  committedUrl: string | undefined,
+  origin: string,
+): string | null {
+  if (!committedUrl) return null;
+  try {
+    const parsed = new URL(committedUrl);
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.origin === origin
+    )
+      return parsed.href;
+  } catch {
+    /* Invalid URL is refused. */
+  }
+  return null;
+}
 function waitForReply(job: Pending) {
   job.timer = setTimeout(() => job.reject(unavailable()), 90_000);
 }
@@ -93,6 +156,8 @@ export class HostedBrowser {
   #owner: string | null = null;
   #next = 0;
   #latestHistory: string | undefined;
+  #activePasskey: ActiveHostedPasskey | null = null;
+  #passkeyNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   constructor(
     client: HostClient,
     placement: HostedBrowserPlacement,
@@ -111,6 +176,7 @@ export class HostedBrowser {
       watch ? { browserId, watch: true, tabId: watch } : { browserId, watch: false },
       home,
       (phase) => {
+        if (phase !== "live") this.clearPasskey(false);
         if (phase === "closed" || phase === "signedOut" || (watch && phase === "ended")) {
           this.#catalog?.dispose();
           for (const watcher of this.#watches) watcher.frame.signOut(phase === "closed");
@@ -121,6 +187,7 @@ export class HostedBrowser {
       },
       (event) => this.receive(event),
       (startFailed) => {
+        this.clearPasskey(false);
         this.#listed = false;
         for (const task of this.#pending.values()) {
           if (!task.sent) continue;
@@ -137,6 +204,7 @@ export class HostedBrowser {
           fullscreen: false,
           focused: false,
           painted: false,
+          passkey: null,
         });
       },
     );
@@ -259,6 +327,58 @@ export class HostedBrowser {
       ? tab
       : undefined;
   }
+  private committedPasskeyTab(tabId: string, origin: string) {
+    if (
+      !this.#listed ||
+      this.#state.phase !== "live" ||
+      this.frame.watch ||
+      !this.frame.visible ||
+      this.#state.active !== tabId ||
+      this.#state.switching
+    )
+      return null;
+    const tab = this.#state.tabs.find((row) => row.id === tabId);
+    if (!tab || tab.pendingUrl || tab.loadError || tab.crashed || tab.popup) return null;
+    const rawUrl = this.#state.caps.committedUrl ? tab.committedUrl : tab.url;
+    const committedUrl = committedHttpsUrlMatchesOrigin(rawUrl, origin);
+    if (!committedUrl) return null;
+    return { tab, committedUrl };
+  }
+  private clearPasskeyNoticeTimer() {
+    clearTimeout(this.#passkeyNoticeTimer);
+    this.#passkeyNoticeTimer = undefined;
+  }
+  private clearPasskey(notifyFrame: boolean) {
+    this.clearPasskeyNoticeTimer();
+    const active = this.#activePasskey;
+    this.#activePasskey = null;
+    if (active) {
+      if (active.frameId && this.frame.passkeys)
+        void this.frame.passkeys
+          .cancel({ frameId: active.frameId, requestId: active.id })
+          .catch(() => undefined);
+      if (notifyFrame) this.frame.send({ t: "passkey-cancel", tabId: active.tabId, id: active.id });
+    }
+    if (this.#state.passkey) this.patch({ passkey: null });
+  }
+  async claimPasskey(tabId: string, id: string): Promise<void> {
+    const active = this.#activePasskey;
+    if (
+      !active ||
+      active.tabId !== tabId ||
+      active.id !== id ||
+      this.#state.passkey?.kind !== "offer" ||
+      this.#state.passkey.id !== id ||
+      !this.frame.visible ||
+      this.#state.active !== tabId
+    )
+      throw new Error("This passkey request is no longer active.");
+    if (!this.frame.send({ t: "passkey-claim", tabId, id })) {
+      this.clearPasskey(false);
+      throw new Error("The passkey connection ended.");
+    }
+    active.claimed = true;
+  }
   private receive(message: HostedBrowserEvent) {
     const state = this.#state;
     const event = message.t === "tabs" ? stripTabs(message, state.active) : message;
@@ -346,6 +466,17 @@ export class HostedBrowser {
             ? { find: undefined, history: undefined, error: undefined }
             : {}),
         });
+        if (this.#activePasskey) {
+          const activePk = this.#activePasskey;
+          const match = this.committedPasskeyTab(activePk.tabId, activePk.origin);
+          if (
+            !match ||
+            (activePk.documentId !== undefined && match.tab.documentId !== activePk.documentId)
+          )
+            this.clearPasskey(true);
+        } else if (this.#state.passkey && this.#state.passkey.tabId !== event.active) {
+          this.clearPasskey(false);
+        }
         if (created) pending?.resolve(created);
         if (confirmed) pending?.resolve(operation.tabId);
         if (
@@ -463,6 +594,160 @@ export class HostedBrowser {
       case "find-result":
         if (state.caps.find && event.tabId === state.active) this.patch({ find: event });
         break;
+      case "passkey-offer": {
+        const adapter = this.frame.passkeys;
+        const match = this.committedPasskeyTab(event.tabId, event.origin);
+        if (!adapter || !match) {
+          this.frame.send({ t: "passkey-cancel", tabId: event.tabId, id: event.id });
+          break;
+        }
+        if (this.#activePasskey?.id === event.id && this.#activePasskey.kind === "request") break;
+        if (this.#activePasskey && this.#activePasskey.id !== event.id) this.clearPasskey(true);
+        this.clearPasskeyNoticeTimer();
+        this.#activePasskey = {
+          tabId: event.tabId,
+          id: event.id,
+          op: event.op,
+          origin: event.origin,
+          rpId: event.rpId,
+          documentId: match.tab.documentId,
+          frameId: this.frame.frameId,
+          kind: "offer",
+          claimed: false,
+        };
+        this.patch({
+          passkey: {
+            kind: "offer",
+            tabId: event.tabId,
+            id: event.id,
+            op: event.op,
+            origin: event.origin,
+            rpId: event.rpId,
+          },
+        });
+        break;
+      }
+      case "passkey-request": {
+        const adapter = this.frame.passkeys;
+        const frameId = this.frame.frameId;
+        const match = this.committedPasskeyTab(event.tabId, event.origin);
+        if (!adapter || !frameId || !match) {
+          this.frame.send({ t: "passkey-cancel", tabId: event.tabId, id: event.id });
+          break;
+        }
+        if (this.#activePasskey?.id === event.id) {
+          if (this.#activePasskey.kind === "request") break;
+          if (
+            !this.#activePasskey.claimed ||
+            this.#activePasskey.tabId !== event.tabId ||
+            this.#activePasskey.op !== event.op ||
+            this.#activePasskey.origin !== event.origin ||
+            this.#activePasskey.rpId !== event.rpId
+          ) {
+            this.clearPasskey(true);
+            break;
+          }
+        } else if (this.#activePasskey) {
+          this.clearPasskey(true);
+        }
+        this.clearPasskeyNoticeTimer();
+        const activePk: ActiveHostedPasskey = {
+          tabId: event.tabId,
+          id: event.id,
+          op: event.op,
+          origin: event.origin,
+          rpId: event.rpId,
+          documentId: match.tab.documentId,
+          frameId,
+          kind: "request",
+          claimed: true,
+        };
+        this.#activePasskey = activePk;
+        if (this.#state.passkey) this.patch({ passkey: null });
+        const clampedTimeoutMs = Math.max(1_000, Math.min(300_000, Math.round(event.timeoutMs)));
+        void adapter
+          .perform({
+            frameId,
+            requestId: event.id,
+            op: event.op,
+            origin: event.origin,
+            committedUrl: match.committedUrl,
+            rpId: event.rpId,
+            options: event.options,
+            timeoutMs: clampedTimeoutMs,
+          })
+          .then(
+            (answer) => {
+              if (this.#activePasskey !== activePk || this.frame.frameId !== frameId) return;
+              this.#activePasskey = null;
+              this.frame.send({
+                t: "passkey-answer",
+                tabId: event.tabId,
+                id: event.id,
+                ...("responseJson" in answer
+                  ? { responseJson: answer.responseJson }
+                  : {
+                      errorName: answer.errorName,
+                      ...(answer.errorMessage ? { errorMessage: answer.errorMessage } : {}),
+                    }),
+              });
+            },
+            () => {
+              if (this.#activePasskey !== activePk) return;
+              this.#activePasskey = null;
+              this.frame.send({
+                t: "passkey-answer",
+                tabId: event.tabId,
+                id: event.id,
+                errorName: "NotAllowedError",
+              });
+            },
+          );
+        break;
+      }
+      case "passkey-withdrawn": {
+        if (this.#activePasskey?.id === event.id) {
+          const activePk = this.#activePasskey;
+          this.#activePasskey = null;
+          if (activePk.frameId && this.frame.passkeys)
+            void this.frame.passkeys
+              .cancel({ frameId: activePk.frameId, requestId: activePk.id })
+              .catch(() => undefined);
+          if (this.#state.passkey?.kind === "offer" && this.#state.passkey.id === event.id)
+            this.patch({ passkey: null });
+        }
+        break;
+      }
+      case "passkey-notice": {
+        if (
+          this.frame.watch ||
+          !this.frame.visible ||
+          event.tabId !== state.active ||
+          this.#activePasskey
+        )
+          break;
+        this.clearPasskeyNoticeTimer();
+        const text =
+          event.message ||
+          (event.reason === "agent-script"
+            ? defaultAgentPasskeyNotice
+            : defaultUnsupportedPasskeyNotice);
+        this.patch({
+          passkey: {
+            kind: "notice",
+            tabId: event.tabId,
+            reason: event.reason,
+            rpId: event.rpId,
+            op: event.op,
+            message: text,
+          },
+        });
+        this.#passkeyNoticeTimer = setTimeout(() => {
+          this.#passkeyNoticeTimer = undefined;
+          if (this.#state.passkey?.kind === "notice") this.patch({ passkey: null });
+        }, passkeyNoticeDurationMs);
+        break;
+      }
     }
     for (const listener of this.#events) listener(event);
   }
@@ -514,6 +799,7 @@ export class HostedBrowser {
   visibility(visible: boolean, focused: boolean, tabId?: string) {
     const id = this.guest(tabId);
     if (id) this.#requested = id;
+    if (!visible) this.clearPasskey(true);
     const wasVisible = this.frame.visible;
     this.frame.visibility(visible, focused, id);
     // A retained session already has its list. Wake strip reload subscribers
@@ -527,6 +813,8 @@ export class HostedBrowser {
   }
   select(id: string) {
     this.#requested = id;
+    if (this.#activePasskey && this.#activePasskey.tabId !== id) this.clearPasskey(true);
+    else if (this.#state.passkey && this.#state.passkey.tabId !== id) this.clearPasskey(false);
     if (this.#state.attention?.tabId === id) this.patch({ attention: undefined });
     // Compare against the last selection sent. On a quick A → B → A the
     // reported tab may still be A even though the frame is switching to B.

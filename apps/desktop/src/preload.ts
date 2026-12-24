@@ -46,6 +46,11 @@ import type { DictationPort } from "@opensteer/protocol/dictation";
 import type { ViewerClipboardBridge } from "@opensteer/client/editing";
 import {
   DesktopDownloadsSnapshotSchema,
+  DesktopHostedPasskeyAnswerSchema,
+  DesktopHostedPasskeyCancelSchema,
+  DesktopHostedPasskeyRequestSchema,
+  type DesktopHostedPasskeyCancel,
+  type DesktopHostedPasskeyRequest,
   DesktopHomeUiTargetSchema,
   DesktopStandardUiReasonSchema,
   DesktopOpenHomeUiResultSchema,
@@ -582,6 +587,23 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
         z.strictObject({ requestId: z.uuid() }).parse(input),
       );
     },
+    ...(location.protocol === "app:" && location.hostname === "opensteer" && !location.port
+      ? {
+          performHosted: async (input: DesktopHostedPasskeyRequest) =>
+            DesktopHostedPasskeyAnswerSchema.parse(
+              await invoke(
+                desktopBridgeChannels.passkeyHostedPerform,
+                DesktopHostedPasskeyRequestSchema.parse(input),
+              ),
+            ),
+          cancelHosted: async (input: DesktopHostedPasskeyCancel) => {
+            await invoke(
+              desktopBridgeChannels.passkeyHostedCancel,
+              DesktopHostedPasskeyCancelSchema.parse(input),
+            );
+          },
+        }
+      : {}),
   }),
   browserPresentation,
   reportDisplayDiagnostic: async (record: z.input<typeof DisplayClientDiagnosticSchema>) => {
