@@ -711,6 +711,7 @@ export class RunnerRuntime {
   readonly #engineKilled: (scope: string) => boolean;
   readonly #maxConcurrentTriggerPrograms: number;
   readonly #maxJournalMemoryBytes: number | undefined;
+  #liveReaders: ReadonlySet<RunId> | null = null;
   readonly #maxInFlightUnackedEvents: number;
   readonly #maxInFlightUnackedBytes: number;
   readonly #maxConnectionInFlightEvents: number;
@@ -4041,6 +4042,16 @@ export class RunnerRuntime {
     await delivery.connection.send(report, { waitForDelivery: true });
   }
 
+  /** The Runs whose live text somebody reads; null while the Host has not said, for all of them. */
+  setLiveReaders(runIds: ReadonlySet<RunId> | null): void {
+    this.#liveReaders = runIds;
+    for (const [runId, active] of this.#runs) active.live.setRead(this.#liveRead(runId));
+  }
+
+  #liveRead(runId: RunId): boolean {
+    return this.#liveReaders?.has(runId) ?? true;
+  }
+
   resynchronizeLive(runId: RunId): void {
     this.#runs.get(runId)?.live.resynchronize();
   }
@@ -4718,6 +4729,7 @@ export class RunnerRuntime {
       toolDeltaBytes: new Map(),
       toolNodeIds: new Map(),
     };
+    active.live.setRead(this.#liveRead(context.runId));
     this.#startJournalDelivery(active, this.#connection);
     this.#watchLeases();
     // The Host dispatches a Run's next attempt only once it has committed the

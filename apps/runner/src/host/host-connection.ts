@@ -95,6 +95,7 @@ import {
   runEventsVersion,
   runRetryCapability,
   messagePhaseCapability,
+  liveReadersCapability,
   runWorkingCapability,
   taskTitleCapability,
   runPlacementCapability,
@@ -2181,6 +2182,7 @@ export const stoppedWorkAllowed = {
   "host.home-files.search": true,
   "host.home-files.write": false,
   "host.inspect-harnesses": true,
+  "host.live.readers": true,
   "host.live.resync": false,
   "host.output-image.upload": false,
   "host.reconcile-harnesses": true,
@@ -2321,6 +2323,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
     options.agents.runtime.setHostRunRetryEvents(options.runRetryEvents === true);
     options.agents.runtime.setHostMessagePhaseEvents(options.messagePhaseEvents === true);
     options.agents.runtime.setHostRunWorking(options.acceptsRunWorking === true);
+    // An older Host never says who reads, and each one says it anew on its own connection.
+    options.agents.runtime.setLiveReaders(null);
     options.agents.runtime.setHostBackgroundWork(options.supportsTaskWork === true);
     options.agents.runtime.setHostRunPlacement(options.acceptsRunPlacement === true);
     this.#signal = AbortSignal.any([options.signal, this.#lifetime.signal]);
@@ -2456,6 +2460,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
       }
       case "host.live.resync":
         this.#options.agents.runtime.resynchronizeLive(message.runId);
+        return;
+      case "host.live.readers":
+        this.#options.agents.runtime.setLiveReaders(new Set(message.runIds));
         return;
       case "host.background-report.ack":
         this.#options.agents.runtime.acknowledgeBackgroundReport(message.reportId);
@@ -3925,6 +3932,7 @@ export function runnerCapabilities(
     "agent-home-settings-v1",
     runRetryCapability,
     messagePhaseCapability,
+    liveReadersCapability,
     runWorkingCapability,
     runPlacementCapability,
     taskTitleCapability,

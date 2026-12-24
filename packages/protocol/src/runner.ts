@@ -559,6 +559,8 @@ export const messagePhaseCapability = "message-phase-v1";
 export const runPlacementCapability = "run-placement-v1";
 export const runWorkingCapability = "run-working-v1";
 export const taskTitleCapability = "task-title-v1";
+/** The Runner sends a Run's live text only while the Host says somebody reads it. */
+export const liveReadersCapability = "live-readers-v1";
 export const runEventsUpdateReason = "Update Opensteer on the Host and this computer to run tasks.";
 export const PendingAgentEventV2Schema = z
   .discriminatedUnion("type", [
@@ -2892,6 +2894,15 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
   }),
   z.strictObject({ ...fencedMessageBase, type: z.literal("host.live.resync"), runId: RunIdSchema }),
+  /**
+   * The Runs whose live text somebody reads now; the newest says all of it. Sent only to a Runner
+   * advertising `live-readers-v1`, which sends every Run's until the first one on a connection.
+   */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.live.readers"),
+    runIds: z.array(RunIdSchema).max(1_000),
+  }),
   HostBackgroundTextSchema,
   RunnerChallengeSchema,
   HostAppsSyncSchema,

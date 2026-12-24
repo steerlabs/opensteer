@@ -218,6 +218,8 @@ export const RunnerCapabilitySchema = z.enum([
   "message-phase-v1",
   // Reports when a starting Run finished engine startup and dispatched its prompt (`runner.run-working`).
   "run-working-v1",
+  // Keeps a Run's live text to itself while the Host says nobody reads it (`host.live.readers`).
+  "live-readers-v1",
   "run-placement-v1",
   // Reads the task's title on a Run's context.
   "task-title-v1",

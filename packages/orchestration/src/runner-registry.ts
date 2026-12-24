@@ -56,6 +56,7 @@ import {
   CorrelationIdSchema,
   messagePhaseCapability,
   runRetryCapability,
+  liveReadersCapability,
   runWorkingCapability,
   runPlacementCapability,
   RunnerCommandSchema,
@@ -529,6 +530,8 @@ interface OwnedRunBinding {
 }
 interface RunnerConnection {
   agentHomeReady: boolean;
+  /** The Runs this Runner was last told somebody reads. */
+  liveReaders?: string;
   /**
    * Whether this connection's Runner has said which Runs it holds and the Host
    * has answered. Nothing is dispatched to it before: a Run sent earlier could
@@ -792,6 +795,8 @@ interface AuxiliaryStream {
   leaseTimer: NodeJS.Timeout | undefined;
 }
 export class RunnerRegistry {
+  /** The Runs whose live text somebody reads now. */
+  #liveReaders: ReadonlySet<RunId> = new Set();
   readonly #hooks: RunnerRegistryHooks;
   readonly #commandAckTimeoutMs: number;
   readonly #connectionLeaseMs: number;
@@ -2774,6 +2779,35 @@ export class RunnerRegistry {
     }
   }
 
+  /**
+   * Says which Runs' live text somebody reads, to each Runner that can keep the rest back, and
+   * returns the Runs that are kept back.
+   */
+  setLiveReaders(read: ReadonlySet<RunId>): ReadonlySet<RunId> {
+    this.#liveReaders = read;
+    const unread = new Set<RunId>();
+    for (const connection of this.#byPeer.values())
+      if (this.#sayLiveReaders(connection))
+        for (const runId of connection.ownedRunBindings.keys())
+          if (!read.has(runId)) unread.add(runId);
+    return unread;
+  }
+
+  /** False for a Runner that knows no readers: it sends the live text of every Run. */
+  #sayLiveReaders(connection: RunnerConnection): boolean {
+    const { attached, identity, ownedRunBindings, peer } = connection;
+    if (!attached || !identity.capabilities.includes(liveReadersCapability)) return false;
+    const runIds = [...this.#liveReaders].filter((runId) => ownedRunBindings.has(runId)).sort();
+    const said = runIds.join(" ");
+    if (connection.liveReaders !== said) {
+      connection.liveReaders = said;
+      void peer
+        .send({ ...identity.fence, runIds: runIds.slice(0, 1_000), type: "host.live.readers" })
+        .catch(() => undefined);
+    }
+    return true;
+  }
+
   requestLiveProgress(runId: RunId): void {
     for (const connection of this.#byPeer.values()) {
       if (!connection.ownedRunBindings.has(runId) || connection.revokedRunIds.has(runId)) continue;
@@ -3101,6 +3135,8 @@ export class RunnerRegistry {
         environmentId: command.context.environmentId,
         threadId: command.context.threadId,
       });
+      // Before the Run's own frame: a task that is open already is read from the first word.
+      this.#sayLiveReaders(connection);
     }
     if (completion && occurrenceId) {
       connection.pendingTriggerPrograms.set(occurrenceId, completion);

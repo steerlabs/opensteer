@@ -865,6 +865,62 @@ describe("Runner connection registry", () => {
     }
     expect(replacement.messages.some((frame) => frame.type === "host.runs.revoked")).toBe(false);
   });
+  it("says who reads a Run before the Run itself, once, and only to a Runner that knows readers", async () => {
+    const registry = new RunnerRegistry({
+      hooks: { authorize: async () => undefined, onEvent: commitThrough },
+    });
+    const start = async (capabilities: RunnerIdentity["capabilities"], name: string) => {
+      const environmentId = createId("environment");
+      const peer = new MemoryRunnerPeer(name);
+      const identity = { ...hello(createId("runner"), environmentId, "boot-1"), capabilities };
+      await registerAttached(registry, identity, peer);
+      const dispatch = async (read: boolean) => {
+        const command = executeCommand(environmentId);
+        const { runId } = command.context;
+        if (read) registry.setLiveReaders(new Set([runId]));
+        const dispatched = registry.dispatch(command, new AbortController().signal);
+        await waitFor(() =>
+          peer.messages.some(
+            (message) => message.type === "host.command" && message.command === command,
+          ),
+        );
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          commandId: command.commandId,
+          correlationId: command.correlationId,
+          type: "runner.command-accepted",
+        });
+        await dispatched;
+        return runId;
+      };
+      const seen = () =>
+        peer.messages.flatMap((message): (readonly string[] | "run")[] =>
+          message.type === "host.live.readers"
+            ? [message.runIds]
+            : message.type === "host.command"
+              ? ["run"]
+              : [],
+        );
+      return { dispatch, seen };
+    };
+    try {
+      const older = await start(["filesystem"], "older");
+      const olderRun = await older.dispatch(false);
+      const runner = await start(["filesystem", "live-readers-v1"], "newer");
+      const unread = await runner.dispatch(false);
+      // The person's task is open when its Run begins.
+      const read = await runner.dispatch(true);
+      expect(runner.seen()).toEqual([[], "run", [read], "run"]);
+
+      expect(registry.setLiveReaders(new Set([read, olderRun]))).toEqual(new Set([unread]));
+      expect(registry.setLiveReaders(new Set([unread]))).toEqual(new Set([read]));
+      expect(registry.setLiveReaders(new Set())).toEqual(new Set([unread, read]));
+      expect(runner.seen().slice(4)).toEqual([[unread], []]);
+      expect(older.seen()).toEqual(["run"]);
+    } finally {
+      await registry.close();
+    }
+  });
   it("hands each report over alone when a group of them fails, and refuses only the one at fault", async () => {
     const environmentId = createId("environment");
     const run = { runId: createId("run"), threadId: createId("thread"), bindingGeneration: 1 };
