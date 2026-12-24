@@ -1,13 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
-import { holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu.js";
+import { describe, expect, it } from "vitest";
+import { holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu-choices.js";
 
 /*
  * A card's held menu is one tree; a screen reader's actions and the platform's answer both name a
  * choice by its id alone. What can go wrong: a choice inside a named set is left out, is said
  * without its set ("Money" for "Add to group: Money"), or an id runs another choice.
  */
-
-vi.mock("@expo/ui/community/menu", () => ({ MenuView: () => null }));
 
 function menu(): { readonly items: readonly HoldMenuItem[]; readonly ran: string[] } {
   const ran: string[] = [];

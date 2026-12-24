@@ -17,6 +17,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type Ref,
 } from "react";
@@ -66,6 +67,7 @@ const harness = vi.hoisted(() => ({
   canGoBack: true,
   focused: true,
   blurListeners: new Set<() => void>(),
+  focusListeners: new Set<() => void>(),
   /** What asked the dock for a way back to the foot. */
   dockScroll: null as null | (() => void),
   /** Whether Search tabs last asked the dock to step aside. */
@@ -185,6 +187,22 @@ vi.mock(
 );
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
+vi.mock(
+  "../../modules/context-menu/index.js",
+  () => import("../../test-support/context-menu-mock.js"),
+);
+// Metro picks a platform's own file; here the test's platform does.
+vi.mock("../ui/platform-menu.android.js", () => import("@expo/ui/community/menu"));
+vi.mock("../ui/hold-menu.js", async (load) => {
+  const ios = await load<typeof import("../ui/hold-menu.js")>();
+  const android = await import("../ui/hold-menu.android.js");
+  const { Platform } = await import("react-native");
+  return {
+    ...ios,
+    HoldMenu: (props: Parameters<typeof ios.HoldMenu>[0]) =>
+      Platform.OS === "android" ? <android.HoldMenu {...props} /> : <ios.HoldMenu {...props} />,
+  };
+});
 vi.mock(
   "@expo/ui/community/menu",
   async () => (await import("../../test-support/tab-screen-mocks.js")).communityMenu,
@@ -363,32 +381,40 @@ vi.mock("../top-level.js", () => ({
     return true;
   },
 }));
+const subscribeFocus = vi.hoisted(() => (listener: () => void) => {
+  harness.focusListeners.add(listener);
+  return () => void harness.focusListeners.delete(listener);
+});
+// One object for a screen's whole life, as React Navigation keeps it for each route.
+const navigation = vi.hoisted(() => ({
+  get setOptions() {
+    return harness.setOptions;
+  },
+  addListener: (event: string, listener: () => void) => {
+    if (event === "blur") harness.blurListeners.add(listener);
+    return () => {
+      if (event === "blur") harness.blurListeners.delete(listener);
+    };
+  },
+  dispatch: (action: { type: string; payload?: { name?: string } }) => {
+    harness.order?.push(`${action.type}${action.payload?.name ? ` ${action.payload.name}` : ""}`);
+    harness.dispatch.push(action);
+  },
+  canGoBack: () => harness.canGoBack,
+  getState: () => harness.state,
+  goBack: () => {
+    harness.order?.push("goBack");
+    harness.goBack += 1;
+  },
+  isFocused: () => harness.focused,
+}));
 vi.mock("@react-navigation/native", () => ({
   CommonActions: { setParams: (params: object) => ({ payload: { params }, type: "SET_PARAMS" }) },
   StackActions: {
     push: (name: string, params?: object) => ({ payload: { name, params }, type: "PUSH" }),
   },
-  useIsFocused: () => harness.focused,
-  useNavigation: () => ({
-    setOptions: harness.setOptions,
-    addListener: (event: string, listener: () => void) => {
-      if (event === "blur") harness.blurListeners.add(listener);
-      return () => {
-        if (event === "blur") harness.blurListeners.delete(listener);
-      };
-    },
-    dispatch: (action: { type: string; payload?: { name?: string } }) => {
-      harness.order?.push(`${action.type}${action.payload?.name ? ` ${action.payload.name}` : ""}`);
-      harness.dispatch.push(action);
-    },
-    canGoBack: () => harness.canGoBack,
-    getState: () => harness.state,
-    goBack: () => {
-      harness.order?.push("goBack");
-      harness.goBack += 1;
-    },
-    isFocused: () => harness.focused,
-  }),
+  useIsFocused: () => useSyncExternalStore(subscribeFocus, () => harness.focused),
+  useNavigation: () => navigation,
 }));
 
 const { TabsPlace, ThreadTabsScreen } = await import("./tabs.js");
@@ -1704,5 +1730,50 @@ describe("filter heading and group scroll anchoring", () => {
     harness.scrollOffsets = [];
     await press(button(container, "Tabs"));
     expect(harness.scrollOffsets).toHaveLength(1);
+  });
+});
+
+/*
+ * The dock's press, answered. The grid was built inside the commit that switches to it, so a long
+ * list held the dock's mark, the fade and the stack's push until every card was made; and each
+ * switch away and back made every one of them again.
+ */
+describe("switching to and from Tabs", () => {
+  const cards = (container: HTMLElement) =>
+    container.querySelectorAll('button[data-testid^="tab:"]').length;
+
+  it("draws its title and bar in the first frame and its cards in the next", async () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    try {
+      const { container } = await mount();
+      expect(cards(container)).toBe(0);
+      expect(container.querySelector("[data-stack-bar]")!.textContent).toContain("Tabs");
+      expect(container.querySelector('[data-testid="tabs-bar"]')).not.toBeNull();
+      await act(async () => {
+        for (const run of frames.splice(0)) run(0);
+      });
+      expect(cards(container)).toBe(outside.length);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("draws no card again on the way out or back", async () => {
+    const { container } = await mount();
+    const { contextMenus } = await import("../../test-support/context-menu-mock.js");
+    const focus = (focused: boolean) =>
+      act(async () => {
+        harness.focused = focused;
+        for (const listener of harness.focusListeners) listener();
+      });
+    expect(cards(container)).toBe(outside.length);
+    const before = contextMenus.drawn;
+    await focus(false);
+    expect(harness.dockScroll).toBeNull();
+    await focus(true);
+    expect(harness.dockScroll).not.toBeNull();
+    expect(contextMenus.drawn).toBe(before);
   });
 });
