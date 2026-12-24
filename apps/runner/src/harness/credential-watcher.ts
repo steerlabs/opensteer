@@ -18,11 +18,6 @@ export interface AmbientCredentialWatcherOptions {
   readonly debounceMs?: number;
   readonly environment?: NodeJS.ProcessEnv;
   readonly homeDirectory?: string;
-  /**
-   * Whether this engine's account is known to be signed in and working. Then only another account
-   * or sign-in is a change; until then any rewrite may be the person signing in to the same one.
-   */
-  readonly accountWorks?: (driverKind: HarnessKind) => boolean;
   readonly onChanged: (driverKind: HarnessKind, kind: AmbientWatchEventKind) => void;
 }
 
@@ -31,12 +26,6 @@ interface WatchedTarget {
   readonly driverKind: HarnessKind;
   readonly fileName: string | null;
   readonly kind: AmbientWatchEventKind;
-}
-
-interface TargetFingerprint {
-  readonly content: string;
-  /** The sign-in alone, in a file that holds more than that; otherwise the content. */
-  readonly account: string;
 }
 
 const maxHashedCredentialBytes = 1024 * 1024;
@@ -68,54 +57,29 @@ function directoryIdentity(directory: string): string | null {
   }
 }
 
-function sha256(value: Buffer | string): string {
-  return `sha256:${createHash("sha256").update(value).digest("hex")}`;
-}
-
-/**
- * Claude Code keeps its usage counters and caches beside the account in `.claude.json`, and every
- * session on the computer rewrites them all day. The token itself may be in the system keychain, so
- * signing in to the same account again can leave these fields as they were.
- */
-function claudeAccountFingerprint(content: Buffer): string {
-  const { oauthAccount, primaryApiKey, customApiKeyResponses } = JSON.parse(
-    content.toString("utf8"),
-  ) as Record<string, unknown>;
-  return `account:${sha256(JSON.stringify([oauthAccount, primaryApiKey, customApiKeyResponses]))}`;
-}
-
 /**
  * Computes a cheap fingerprint for a watched file target so identical-content
  * atomic rewrites (e.g. Muse Code rewriting keychain-backed `auth.json` during
  * routine inspection) do not look like external credential changes.
  */
-function targetFingerprint(target: WatchedTarget): TargetFingerprint | null {
+function targetFingerprint(target: WatchedTarget): string | null {
   if (target.fileName === null) return null;
   const fullPath = join(target.directory, target.fileName);
-  const whole = (content: string): TargetFingerprint => ({ account: content, content });
   try {
     if (target.kind === "install") {
       const stat = lstatSync(fullPath);
       const linkTarget = stat.isSymbolicLink() ? readlinkSync(fullPath) : "";
-      return whole(`install:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeMs}:${linkTarget}`);
+      return `install:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeMs}:${linkTarget}`;
     }
     const stat = statSync(fullPath);
-    if (!stat.isFile()) return whole(`other:${stat.mode}`);
+    if (!stat.isFile()) return `other:${stat.mode}`;
     if (stat.size > maxHashedCredentialBytes) {
-      return whole(`large:${stat.size}:${stat.mtimeMs}`);
+      return `large:${stat.size}:${stat.mtimeMs}`;
     }
-    const bytes = readFileSync(fullPath);
-    const content = sha256(bytes);
-    if (target.driverKind === "claude" && target.fileName === ".claude.json") {
-      try {
-        return { account: claudeAccountFingerprint(bytes), content };
-      } catch {
-        // Not the file it is known as: any change to it counts.
-      }
-    }
-    return whole(content);
+    const content = readFileSync(fullPath);
+    return `sha256:${createHash("sha256").update(content).digest("hex")}`;
   } catch {
-    return whole("missing");
+    return "missing";
   }
 }
 
@@ -224,7 +188,6 @@ function nearestExistingAncestor(
  */
 export class AmbientCredentialWatcher {
   readonly #debounceMs: number;
-  readonly #accountWorks: (driverKind: HarnessKind) => boolean;
   readonly #onChanged: (driverKind: HarnessKind, kind: AmbientWatchEventKind) => void;
   readonly #watchers = new Map<
     string,
@@ -246,13 +209,12 @@ export class AmbientCredentialWatcher {
   >();
   readonly #targetsByDirectory = new Map<string, WatchedTarget[]>();
   readonly #targetsByDriver = new Map<HarnessKind, WatchedTarget[]>();
-  readonly #acknowledgedFingerprints = new Map<WatchedTarget, TargetFingerprint>();
+  readonly #acknowledgedFingerprints = new Map<WatchedTarget, string>();
   #startupReconcileTimer: ReturnType<typeof setTimeout> | null = null;
   #closed = false;
 
   constructor(options: AmbientCredentialWatcherOptions) {
     this.#debounceMs = options.debounceMs ?? 400;
-    this.#accountWorks = options.accountWorks ?? (() => false);
     this.#onChanged = options.onChanged;
     const homeDirectory =
       options.homeDirectory ??
@@ -405,23 +367,13 @@ export class AmbientCredentialWatcher {
     }
   }
 
-  /**
-   * Looks at what this engine's files hold now. An answer that its account is signed out can be
-   * older than a sign-in whose rewrite was passed over while the account still counted as working.
-   */
-  recheck(driverKind: HarnessKind): void {
-    for (const target of this.#targetsByDriver.get(driverKind) ?? []) {
-      if (target.fileName !== null) this.#handleTargetEvent(target);
-    }
-  }
-
   #handleTargetEvent(target: WatchedTarget): void {
     const fingerprint = targetFingerprint(target);
     if (fingerprint === null) {
       this.#schedule(target.driverKind, target.kind, true);
       return;
     }
-    if (this.#acknowledgedFingerprints.get(target)?.content === fingerprint.content) return;
+    if (this.#acknowledgedFingerprints.get(target) === fingerprint) return;
     this.#schedule(target.driverKind, target.kind, false);
   }
 
@@ -440,13 +392,11 @@ export class AmbientCredentialWatcher {
       for (const target of this.#targetsByDriver.get(driverKind) ?? []) {
         const fingerprint = targetFingerprint(target);
         if (fingerprint === null) continue;
-        const known = this.#acknowledgedFingerprints.get(target);
-        if (known?.content === fingerprint.content) continue;
-        // Passed over, not acknowledged: it still counts once the account stops working.
-        if (known?.account === fingerprint.account && this.#accountWorks(driverKind)) continue;
-        this.#acknowledgedFingerprints.set(target, fingerprint);
-        if (target.kind === "credential") credentialChanged = true;
-        else installChanged = true;
+        if (this.#acknowledgedFingerprints.get(target) !== fingerprint) {
+          this.#acknowledgedFingerprints.set(target, fingerprint);
+          if (target.kind === "credential") credentialChanged = true;
+          else installChanged = true;
+        }
       }
       // Preserve "credential" if both an install-dir and credential event land in the same debounce burst.
       if (credentialChanged) this.#onChanged(driverKind, "credential");

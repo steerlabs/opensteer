@@ -34,7 +34,6 @@ import {
   harnessKindRecord,
   harnessRuntimeVersion,
   harnessSessionBrokenFailureCode,
-  harnessUsageLimitFailureCode,
   requestChoiceTextMaxLength,
   requestLabelMaxLength,
   requestTextMaxLength,
@@ -98,7 +97,6 @@ import {
   awayInstructionsSource,
   formatAgentInstructions,
 } from "../folders/agent-home.js";
-import type { AmbientCredentialWatcherOptions } from "../harness/credential-watcher.js";
 import { prepareHarnessProviderState } from "../harness/harness-provider-state.js";
 import { createHarnessRegistry } from "../harness/harness-registry.js";
 import { loadAgentSkillBundle } from "../skills/agent-skills.js";
@@ -126,26 +124,6 @@ import {
   providerContinuationIdentityProjector,
   RunnerConnectionFenceLedger,
 } from "@opensteer/runner-client";
-
-const credentialWatchers = vi.hoisted(
-  () =>
-    [] as {
-      readonly options: AmbientCredentialWatcherOptions;
-      readonly recheck: ReturnType<typeof vi.fn>;
-    }[],
-);
-vi.mock("../harness/credential-watcher.js", () => ({
-  AmbientCredentialWatcher: class {
-    readonly recheck = vi.fn();
-    readonly options: AmbientCredentialWatcherOptions;
-    constructor(options: AmbientCredentialWatcherOptions) {
-      this.options = options;
-      credentialWatchers.push(this);
-    }
-    syncWatchers(): void {}
-    close(): void {}
-  },
-}));
 
 const testNativeFsHelperBinary = fileURLToPath(
   new URL(
@@ -8260,88 +8238,6 @@ describe("RunnerRuntime", () => {
       expect(await readdir(directory)).toEqual([]);
     } finally {
       await fixture.close();
-    }
-  });
-
-  it("knows an account works only from a Run that completed since it was last in doubt", async () => {
-    // The Runner watches no sign-in files in tests.
-    vi.stubEnv("VITEST", "false");
-    const environmentId = createId("environment");
-    const registry = new HarnessRegistry();
-    const sessions: HeldHarnessSession[] = [];
-    registry.registerDriver(
-      Object.assign(
-        new FakeHarnessDriver("claude", () => {
-          const session = new HeldHarnessSession();
-          sessions.push(session);
-          return session;
-        }),
-        {
-          inspect: async () => ({ detail: "Sign in", status: "authentication-required" as const }),
-        },
-      ),
-    );
-    const account = executeCommand(environmentId, "claude").context;
-    await registry.reconcileInstances([{ ...account.harness, id: account.harnessInstanceId }]);
-    const runtime = configuredRuntime({ environmentId, registry });
-    const sink: RunnerMessageSink = { send: async () => undefined };
-    const start = async () => {
-      const command = executeCommand(environmentId, "claude");
-      const { harness, harnessInstanceId } = account;
-      const execute = { ...command, context: { ...command.context, harness, harnessInstanceId } };
-      const session = sessions.length;
-      await expect(runtime.handleCommand(execute, sink)).resolves.toEqual({ status: "accepted" });
-      await waitUntil(() => sessions.length > session);
-      return async (end: HarnessEvent) => {
-        sessions[session]!.publish(end);
-        await waitUntil(() => !runtime.activeRunIds().includes(execute.context.runId));
-      };
-    };
-    const completed: HarnessEvent = { type: "run.completed", data: { status: "completed" } };
-    const failed = (code: string): HarnessEvent => ({
-      type: "run.failed",
-      data: { code, message: "Failed", retryable: false, status: "failed" },
-    });
-    try {
-      await runtime.attach(
-        { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
-        sink,
-      );
-      const watcher = credentialWatchers.at(-1)!;
-      const works = () => watcher.options.accountWorks?.("claude");
-      expect(works()).toBe(false);
-      await (
-        await start()
-      )(completed);
-      expect(works()).toBe(true);
-      expect(watcher.options.accountWorks?.("codex")).toBe(false);
-      await (
-        await start()
-      )(failed(harnessUsageLimitFailureCode));
-      expect(works()).toBe(true);
-
-      const endOlder = await start();
-      await (
-        await start()
-      )(failed("authentication_failed"));
-      expect(works()).toBe(false);
-      await endOlder(completed);
-      expect(works()).toBe(false);
-      await (
-        await start()
-      )(completed);
-      expect(works()).toBe(true);
-      expect(watcher.recheck).not.toHaveBeenCalled();
-
-      await runtime.inspectHarnesses(
-        [{ ...account.harness, id: account.harnessInstanceId, name: "Claude" }],
-        new AbortController().signal,
-      );
-      expect(works()).toBe(false);
-      expect(watcher.recheck.mock.calls).toEqual([["claude"]]);
-    } finally {
-      await runtime.close();
-      vi.unstubAllEnvs();
     }
   });
 

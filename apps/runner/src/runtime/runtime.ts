@@ -84,7 +84,6 @@ import {
   type RequestPresentation,
   type HarnessId,
   type HarnessInstanceId,
-  type HarnessKind,
   type LiveItem,
   type RequestId,
   type RuntimeMode,
@@ -695,14 +694,6 @@ export class RunnerRuntime {
   readonly #ambientCredentialUpdatedAt = new Map<
     HarnessInstanceId,
     { readonly driverKind: HarnessId; readonly at: number }
-  >();
-  /**
-   * Whether each account's sign-in works, by the last thing that proved it either way. Only a
-   * completed Run proves that it does: an engine can call a sign-in ready that its provider refuses.
-   */
-  readonly #accountProofs = new Map<
-    HarnessInstanceId,
-    { readonly works: boolean; readonly at: number }
   >();
   readonly #lastRunnableDrivers = new Set<HarnessId>();
   readonly #installationLifetime = new AbortController();
@@ -1871,7 +1862,6 @@ export class RunnerRuntime {
           if (result.status === "ready") void this.#engineChecks?.lookAhead();
           const connections = this.#sanitizeObservedConnections(definition, result.connections);
           if (result.status !== "ready") {
-            this.#doubtAccount(definition);
             const normalizedSubProviders = normalizeSubProviders(
               [],
               result.subProviders,
@@ -1952,7 +1942,6 @@ export class RunnerRuntime {
             updateRequiredModels: normalized.updateRequiredModels,
           });
         } catch (error) {
-          if (!signal.aborted) this.#doubtAccount(definition);
           this.#logger?.error("AI engine inspection failed", {
             driverKind: definition.driverKind,
             harnessInstanceId: definition.id,
@@ -3848,7 +3837,6 @@ export class RunnerRuntime {
     }
     if (!this.#credentialWatcher && process.env.VITEST !== "true") {
       this.#credentialWatcher = new AmbientCredentialWatcher({
-        accountWorks: (driverKind) => this.#ambientAccountWorks(driverKind),
         onChanged: (driverKind, kind) => {
           void this.#invalidateAmbientDriver(driverKind, kind);
         },
@@ -6001,7 +5989,6 @@ export class RunnerRuntime {
             engineLastResort,
           );
         } else this.#endedAttempts.set(`${context.runId}:${context.bindingGeneration}`, "ended");
-        this.#proveAccount(active, terminal);
         if (terminal.type === "run.failed") {
           // The logger names the line `message`; the reason is `detail`.
           this.#logger?.error("run.failed", {
@@ -6908,50 +6895,6 @@ export class RunnerRuntime {
       this.#notifyEnginesChanged();
     }
     return changed;
-  }
-
-  /** Whether every account this computer's own sign-in of an engine serves is known to work. */
-  #ambientAccountWorks(driverKind: HarnessKind): boolean {
-    const accounts = this.#harnesses
-      .listInstances()
-      .filter(
-        ({ definition }) =>
-          definition.driverKind === driverKind && definition.stateKind === "ambient",
-      );
-    return (
-      accounts.length > 0 &&
-      accounts.every(
-        ({ definition: { id } }) =>
-          this.#accountProofs.get(id)?.works === true &&
-          this.#harnessAuthentications.get(id)?.state.status !== "pending",
-      )
-    );
-  }
-
-  /** An engine did not find its account ready. */
-  #doubtAccount({
-    driverKind,
-    id,
-    stateKind,
-  }: Pick<HarnessInstanceDefinition, "driverKind" | "id" | "stateKind">): void {
-    const worked = this.#accountProofs.get(id)?.works === true;
-    this.#accountProofs.set(id, { at: Date.now(), works: false });
-    if (worked && stateKind === "ambient")
-      this.#credentialWatcher?.recheck(driverKind as HarnessKind);
-  }
-
-  /** What a Run's end says about its account's sign-in, if anything. */
-  #proveAccount({ admittedAt, command: { context } }: ActiveRun, end: HarnessDurableEvent): void {
-    const id = context.harnessInstanceId;
-    if (end.type === "run.completed") {
-      // A Run that began before a failure says nothing about the sign-in since.
-      const last = this.#accountProofs.get(id);
-      if (!last || last.works || last.at < admittedAt)
-        this.#accountProofs.set(id, { at: Date.now(), works: true });
-    } else if (end.type === "run.failed" && end.data.code !== harnessUsageLimitFailureCode) {
-      // Not every engine names a refused sign-in, so any other failure leaves it in doubt.
-      this.#accountProofs.set(id, { at: Date.now(), works: false });
-    }
   }
 
   async #invalidateAmbientDriver(
