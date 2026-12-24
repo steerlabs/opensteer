@@ -1215,10 +1215,20 @@ class PhoneDeskTest {
         assertTrue(changes.none { it })
     }
 
-    /** Another package's event can lift protection while Opensteer stays in front, and no stream may be there to look again. */
+    /** A toast or a keyboard belongs to another package and opens over Opensteer. */
+    @Test fun anotherPackagesWindowLiftsNothingWhileOpensteerStaysInFront() {
+        observe()
+        device.ownApp = true
+        desk.windowChanged(true)
+        desk.windowChanged(false)
+        assertEquals("opensteer-app", desk.displayProtection())
+        device.ownApp = false
+        desk.windowChanged(false)
+        assertEquals(null, desk.displayProtection())
+    }
+
     @Test fun wakeLooksAtTheAppInFrontBeforeItsHelperHidesIt() {
         val id = observe().observation().string("observationId")
-        desk.windowChanged(false)
         device.ownApp = true
         assertEquals(null, desk.displayProtection())
         actValue(id, PhoneAction.Wake)

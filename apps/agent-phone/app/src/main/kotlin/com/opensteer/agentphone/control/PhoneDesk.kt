@@ -73,6 +73,18 @@ class PhoneDesk(
         else -> null
     }
 
+    /** Counts every time the screen was hidden or shown again; a look at the window in front holds until the next. */
+    private val changes = AtomicLong()
+    private val front = Any()
+    @Volatile private var frontReadAt = -1L
+    val screenChange: Long get() = changes.get()
+
+    /** Whether nothing protects the screen and the window in front was read since that last changed. */
+    fun showsFront(): Boolean = displayProtection() == null && frontReadAt == changes.get()
+
+    /** What is known of the window in front may be out of date: the next look decides. */
+    fun doubtFront() { changes.incrementAndGet() }
+
     fun displayTaskLive(sessionId: String): Boolean = activeSession?.let {
         it.id == sessionId && sessionId !in withdrawn && !refused(it.runId)
     } == true
@@ -98,20 +110,49 @@ class PhoneDesk(
     /** Refresh on window/power events, and each second of a stream; pointer admission never fetches the tree. */
     fun displayChanged(display: DisplayState) {
         val before = ownerDisplay
+        val differs = before?.locked != display.locked || before.interactive != display.interactive
+        // Doubted before it is shown, so nobody can see it shown on an earlier look.
+        if (differs) doubtFront()
         ownerDisplay = display
-        if (before?.locked != display.locked || before.interactive != display.interactive) changed()
+        if (differs) changed()
     }
 
+    /**
+     * Looks at the window in front. A look counts unless the wake helper covers what is behind it, or
+     * the screen was hidden or shown again meanwhile. When Android names no app (its own dialogs, an
+     * app that hangs) the look counts and what was known stays: Opensteer may be under the dialog.
+     */
     fun windowsChanged() {
         displayChanged(device.display())
+        val since = changes.get()
         if (device.contentlessHelperShowing()) return
-        val foreground = device.foreground() ?: return
-        val own = foreground.packageName == AndroidPhoneWire.AGENT_PHONE_PACKAGE
-        if (own != ownWindow) windowChanged(own)
+        val own = device.foreground()?.let { it.packageName == AndroidPhoneWire.AGENT_PHONE_PACKAGE }
+        val flips: Boolean
+        val known: Boolean
+        synchronized(front) {
+            // Opensteer may have come to the front on another thread since: this look is not newer.
+            if (changes.get() != since) return
+            known = frontReadAt == since
+            flips = own != null && own != ownWindow
+            // Hidden before this look counts, and shown only once it does.
+            if (own == true) ownWindow = true
+            frontReadAt = if (flips) since + 1 else since
+            if (flips) doubtFront()
+            if (own == false) ownWindow = false
+        }
+        if (flips && own == true) ownAppShown() else if (flips || !known && displayProtection() == null) changed()
     }
 
-    fun windowChanged(own: Boolean) {
-        if (own) ownAppShown() else { ownWindow = false; changed() }
+    /**
+     * Android says a window of this app, or of another, opened. Its own protects at once. Another's may
+     * be a toast or a keyboard over Opensteer, so only a look lifts the protection.
+     */
+    fun windowChanged(own: Boolean) = if (own) ownAppShown() else windowsChanged()
+
+    /** Wakes the phone. The helper that does it hides the window in front, so that is read before and after. */
+    fun wake(budget: Budget, admit: () -> Unit): Effect {
+        runCatching { windowsChanged() }
+        return try { device.wake(budget, admit) } finally { runCatching { windowsChanged() } }
     }
 
     /** An own-app event during Android's state reads must still protect the next touch. */
@@ -122,6 +163,7 @@ class PhoneDesk(
     var paused = false
         set(value) {
             if (value) protection.incrementAndGet()
+            if (value != field) doubtFront()
             field = value
             changed()
         }
@@ -239,7 +281,10 @@ class PhoneDesk(
 
     /** The Opensteer app came to the front: whatever was being collected may hold its screens. */
     fun ownAppShown() {
-        ownWindow = true
+        synchronized(front) {
+            if (!ownWindow) doubtFront()
+            ownWindow = true
+        }
         ownAppProtection.incrementAndGet()
         protection.incrementAndGet()
         protectionChanged(true)
@@ -555,9 +600,7 @@ class PhoneDesk(
         }
         is PhoneAction.Scroll -> scroll(action, snapshot, session, budget)
         PhoneAction.Wake -> {
-            // While the helper is up the app behind it cannot be read, so a touch then goes by this look.
-            windowsChanged()
-            when (device.wake(budget) { admit(budget, session, Device.WAKE_MS, "wake", touch = false) }) {
+            when (wake(budget) { admit(budget, session, Device.WAKE_MS, "wake", touch = false) }) {
                 Effect.DONE -> Unit
                 Effect.FAILED -> refuse(ComputerUseErrorCode.FAILED, "The screen did not turn on.")
                 Effect.UNKNOWN -> refuse(ComputerUseErrorCode.OUTCOME_UNKNOWN, "The screen may have turned on; observe to see.")

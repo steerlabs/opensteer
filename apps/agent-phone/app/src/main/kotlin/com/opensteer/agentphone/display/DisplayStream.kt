@@ -58,8 +58,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         val input = PersonInputLane.Stream()
         @Volatile var inputAvailable = false
         @Volatile var protected = true
-        /** Whether the window in front was read since this stream asked; until then nothing is captured. */
-        var windowsRead = false
+        lateinit var windows: WindowWatch
     }
     // Owner lane only: a tap's focus must arrive before the following text can use it.
     private var ownerFocusEditor: android.view.accessibility.AccessibilityNodeInfo? = null
@@ -99,19 +98,13 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         })
         monitorHandler.post { runCatching { desk.windowsChanged() } }
     }
-    /**
-     * Finds a window change Android reported late, wrongly or not at all, so a stream never shows
-     * Opensteer's own screens. Only a stream publishes the screen, so this runs from its start to its end.
-     */
-    private fun watchWindows(active: Active) {
-        if (current !== active) return
-        runCatching { desk.windowsChanged() }
-        handler.post {
-            active.windowsRead = true
-            runCatching { reconcile(); pump() }.onFailure { current?.let(::encoderError) }
-        }
-        monitorHandler.postDelayed({ watchWindows(active) }, 1000)
+    private fun turns(handler: Handler) = object : Turns {
+        override fun post(task: Runnable, delayMs: Long) { handler.postDelayed(task, delayMs) }
+        override fun remove(task: Runnable) = handler.removeCallbacks(task)
     }
+    private fun watch(active: Active) = WindowWatch(desk, turns(monitorHandler), turns(handler),
+        looked = { runCatching { reconcile(); pump() }.onFailure { current?.let(::encoderError) } },
+        unreadable = { stop(active, "failed", "capture-failed") })
     fun handle(message: DisplayMessage, hostUrl: String, operations: PhoneOperations, send: (JsonObject) -> Unit) {
         handler.post {
             if (message is DisplayMessage.Control) { control(message, send); return@post }
@@ -183,17 +176,18 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
     private fun start(request: DisplayMessage.Start, hostUrl: String, operations: PhoneOperations, send: (JsonObject) -> Unit) {
         if (current?.let { it.request.streamId == request.streamId && it.request.fence == request.fence } == true) return
         current?.let { stop(it, "stopped", null) }
-        val active = Active(request, operations, send)
+        val active = Active(request, operations, send).apply { windows = watch(this) }
         current = active
         state(active, "starting")
         reconcileSources(active)
         if (!ProjectionRequest.permitted(context)) { stop(active, "failed", "permission-required"); return }
-        monitorHandler.post { watchWindows(active) }
+        active.windows.start()
         val url = hostUrl.toHttpUrl().newBuilder().encodedPath("/internal/v1/computer-use/display").query(null).fragment(null).build()
         active.socket = client.newWebSocket(Request.Builder().url(url).header("Authorization", "Bearer ${request.dataTicket}").build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) { handler.post {
-                    if (current !== active) webSocket.cancel() else { active.open = true; reconcile() }
+                    // The stream's next look reconciles again if the phone cannot be read just now.
+                    if (current !== active) webSocket.cancel() else { active.open = true; runCatching { reconcile() } }
                 } }
                 override fun onMessage(webSocket: WebSocket, text: String) { handler.post {
                     if (current !== active) return@post
@@ -242,7 +236,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         active.acquiring = true
         executor.acquisition {
             if (current !== active) return@acquisition
-            if (desk.displayProtection() != null || !device.display().interactive || device.display().locked || active.sources.isEmpty() || device.display().locked || active.sources.none { active.operations.displayUnavailable(it) == null }) {
+            if (!desk.showsFront() || !device.display().interactive || device.display().locked || active.sources.isEmpty() || device.display().locked || active.sources.none { active.operations.displayUnavailable(it) == null }) {
                 handler.post { active.acquiring = false }; return@acquisition
             }
             val future = ProjectionRequest.acquire(context) { capture ->
@@ -317,7 +311,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
             state(active, if (protection == "screen-off") "screen-off" else "protected", protection?.takeUnless { it == "screen-off" })
             return
         }
-        if (!active.open || !active.windowsRead) return
+        if (!active.open || !active.windows.admits()) return
         if (active.capture == null) { acquire(active); return }
         if (active.protected || active.rotation != display.rotation || active.sourceWidth != display.width || active.sourceHeight != display.height) reset(active)
     }
@@ -325,11 +319,11 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         val revision = protectionRevision.get()
         if (current !== active || !active.open) return
         val display = device.display()
-        if (desk.displayProtection() != null || !display.interactive || display.locked || active.sources.isEmpty()) { reconcile(); return }
+        if (!desk.showsFront() || !display.interactive || display.locked || active.sources.isEmpty()) { reconcile(); return }
         val capture = active.capture ?: return
         try {
             synchronized(capture.gate.lock) {
-                if (protectionRevision.get() != revision || desk.displayProtection() != null || !device.display().interactive || device.display().locked || active.sources.isEmpty()) return
+                if (protectionRevision.get() != revision || !desk.showsFront() || !device.display().interactive || device.display().locked || active.sources.isEmpty()) return
                 capture.protect { clearQueue(active) }
                 active.generation = capture.reset(active.request.maxLongSide, active.request.maxFps, active.bitrate.value)
                 active.width = capture.width; active.height = capture.height; active.rotation = capture.rotation
@@ -347,7 +341,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
         } catch (_: Exception) { encoderError(active) }
     }
     private fun encoderError(active: Active) {
-        if (active.encoderErrors++ == 0) reset(active) else stop(active, "failed", "encoder-failed")
+        if (active.encoderErrors++ > 0 || runCatching { reset(active) }.isFailure) stop(active, "failed", "encoder-failed")
     }
     /** Dropped deltas require an IDR, never a new geometry/privacy generation. */
     private fun recover(active: Active) {
@@ -420,6 +414,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
     private fun stop(active: Active, state: String, reason: String?) {
         if (current !== active) return
         handler.removeCallbacks(expiry)
+        active.windows.end()
         active.inputAvailable = false
         personLane.reset()
         current = null
@@ -480,7 +475,7 @@ class DisplayStream(private val context: android.accessibilityservice.Accessibil
                             dispatched = context.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
                     } else {
                         val budget = Budget(SystemClock::elapsedRealtime, SystemClock.elapsedRealtime() + 7000, Cancellation())
-                        dispatched = device.wake(budget) { check(admitted(active, message.source, false, power = true)) } == Effect.DONE
+                        dispatched = desk.wake(budget) { check(admitted(active, message.source, false, power = true)) } == Effect.DONE
                     }
                 }
             } catch (_: Exception) { dispatched = false }
