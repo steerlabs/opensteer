@@ -451,7 +451,6 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   useEffect(() => {
     if (admitted) opened?.admission?.admit(selectedConnection ?? {});
     // The first admission is the client's; what main learns later is another identity's.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [admitted, opened]);
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
