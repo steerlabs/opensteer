@@ -22,7 +22,7 @@ const successful = {
   userHandle: null,
   authenticatorAttachment: "platform",
 } satisfies PasskeyAuthenticatorOutcome;
-function fixture(nativeView = false) {
+function fixture(nativeView = false, ownOrigins: readonly string[] = ["https://deployment.test"]) {
   let binding: object | "streamed" | null = nativeView ? {} : "streamed";
   let presentationChanged = () => {};
   let observe: (event: DesktopBrowserControlObservation) => void = () => {};
@@ -45,7 +45,7 @@ function fixture(nativeView = false) {
       },
     },
     native: { available: () => true, perform },
-    ownOrigins: () => ["https://deployment.test"],
+    ownOrigins: () => ownOrigins,
     windowForContents: resolveWindow,
     transport: {
       observeBrowserControl: (listener) => {
@@ -336,3 +336,61 @@ it.each(["release", "replacement", "failure"])(
     }
   },
 );
+
+it("does not cancel local passkeys when an own Home origin is a bare hostname", async () => {
+  const f = fixture(false, ["http://mac-studio:4142", "not a url"]);
+  f.perform.mockResolvedValue(successful);
+  try {
+    f.emit({ type: "message", message: f.request });
+    await vi.waitFor(() => expect(f.perform).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(f.sent).toEqual([
+        expect.objectContaining({
+          type: "passkey.respond",
+          requestId,
+          outcome: expect.objectContaining({ kind: "asserted" }),
+        }),
+      ]),
+    );
+  } finally {
+    f.service.dispose();
+  }
+});
+
+it("refuses local passkeys for an own Home site regardless of scheme or port", async () => {
+  const f = fixture(false, ["http://own-scheme.test:8080"]);
+  f.perform.mockResolvedValue(successful);
+  try {
+    f.emit({
+      type: "message",
+      message: {
+        ...f.request,
+        origin: "https://app.own-scheme.test",
+        rpId: "own-scheme.test",
+      },
+    });
+    await vi.waitFor(() => expect(f.sent).toEqual([{ type: "passkey.cancel", requestId }]));
+    expect(f.perform).not.toHaveBeenCalled();
+  } finally {
+    f.service.dispose();
+  }
+});
+
+it("refuses local passkeys whose origin matches a bare-hostname own Home", async () => {
+  const f = fixture(false, ["http://mac-studio:4142"]);
+  f.perform.mockResolvedValue(successful);
+  try {
+    f.emit({
+      type: "message",
+      message: {
+        ...f.request,
+        origin: "https://mac-studio",
+        rpId: "mac-studio",
+      },
+    });
+    await vi.waitFor(() => expect(f.sent).toEqual([{ type: "passkey.cancel", requestId }]));
+    expect(f.perform).not.toHaveBeenCalled();
+  } finally {
+    f.service.dispose();
+  }
+});

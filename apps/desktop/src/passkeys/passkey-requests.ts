@@ -1,6 +1,6 @@
 import type { DesktopBrowserPresentationManager } from "../browser/browser-presentation.js";
 import type { BaseWindow, WebContents } from "electron";
-import { browserSiteFromUrl } from "@opensteer/browser-profile/source-state";
+import { browserSiteDomain, browserSiteFromUrl } from "@opensteer/browser-profile/source-state";
 import {
   NormalizedPasskeyCreationOptionsJSONSchema,
   NormalizedPasskeyRequestOptionsJSONSchema,
@@ -47,6 +47,34 @@ interface Options {
   readonly windowForContents: (contents: WebContents) => BaseWindow | null;
   readonly transport: Pick<DesktopHostTransport, "observeBrowserControl" | "sendBrowserControl">;
 }
+
+function ownOriginSiteKey(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    return browserSiteDomain(browserSiteFromUrl(trimmed)).toLowerCase();
+  } catch {
+    try {
+      const parsed = new URL(
+        /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`,
+      );
+      if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname) {
+        return null;
+      }
+      return parsed.hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+}
+
+function matchesOwnOrigin(own: string, targetOrigin: string): boolean {
+  const targetKey = ownOriginSiteKey(targetOrigin);
+  if (!targetKey) return true;
+  const ownKey = ownOriginSiteKey(own);
+  return ownKey !== null && ownKey === targetKey;
+}
+
 /** Main owns every request before the renderer sees it, on its admitted control socket. */
 export class DesktopPasskeyRequests {
   readonly #options: Options;
@@ -245,9 +273,7 @@ export class DesktopPasskeyRequests {
       if (
         !window ||
         !this.#live(pending) ||
-        this.#options
-          .ownOrigins()
-          .some((own) => browserSiteFromUrl(own) === browserSiteFromUrl(request.origin))
+        this.#options.ownOrigins().some((own) => matchesOwnOrigin(own, request.origin))
       ) {
         this.#cancel(pending);
         return;
