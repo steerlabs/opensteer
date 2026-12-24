@@ -36,9 +36,9 @@ type Stream = {
   readonly subject?: DetailScope;
   readonly frame: PersonalLiveUpdate;
   readonly bytes: number;
-  readonly shellBytes?: number;
-  readonly textUtf8Bytes?: number;
-  readonly textJsonBytes?: number;
+  readonly shellBytes: number;
+  readonly textUtf8Bytes: number;
+  readonly textJsonBytes: number;
   readonly paragraph?: Paragraph;
   /** A provisional card waiting for its thread's tail before its first frame goes out. */
   readonly held?: true;
@@ -57,16 +57,15 @@ const maxBindings = 4096;
 const paragraphIntervalMs = 400;
 const paragraphQuietMs = 800;
 
-function boundedTail(text: string) {
-  if (
-    (text.length * 3 <= maxStreamText || Buffer.byteLength(text, "utf8") <= maxStreamText) &&
-    text.isWellFormed()
-  )
-    return text;
-  const bytes = Buffer.from(text);
-  let from = Math.max(0, bytes.length - maxStreamText);
-  while ((bytes[from]! & 0xc0) === 0x80) from++;
-  return bytes.subarray(from).toString("utf8");
+/** How much of well-formed `text`, `bytes` long in UTF-8, to drop so whole code points fit. */
+function overflowLength(text: string, bytes: number): number {
+  let length = 0;
+  for (let excess = bytes - maxStreamText; excess > 0;) {
+    const code = text.codePointAt(length)!;
+    excess -= code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    length += code < 0x10000 ? 1 : 2;
+  }
+  return length;
 }
 
 /** Extra UTF-8 bytes JSON.stringify adds to a well-formed UTF-16 string (excluding quotes). */
@@ -364,31 +363,21 @@ export class PersonalLiveText {
       const previous = existing?.frame.update;
       if (previous?.operation === "close") continue;
       const continuing = item.op === "append" && (previous?.totalLength ?? 0) === item.at;
-      const prefix = continuing ? (previous?.text ?? "") : "";
+      const kept = continuing ? existing : undefined;
       const totalLength = item.op === "append" ? item.at + item.text.length : item.length;
-      const deltaWellFormed = item.text.isWellFormed();
-      const deltaUtf8Bytes = deltaWellFormed ? Buffer.byteLength(item.text, "utf8") : -1;
-      let text: string;
-      let textUtf8Bytes: number;
-      let textJsonBytes: number;
-      if (
-        continuing &&
-        existing?.textUtf8Bytes !== undefined &&
-        existing.textJsonBytes !== undefined &&
-        deltaWellFormed &&
-        existing.textUtf8Bytes + deltaUtf8Bytes <= maxStreamText
-      ) {
-        text = prefix + item.text;
-        textUtf8Bytes = existing.textUtf8Bytes + deltaUtf8Bytes;
-        textJsonBytes = existing.textJsonBytes + deltaUtf8Bytes + jsonEscapeExtraBytes(item.text);
-      } else if (!continuing && deltaWellFormed && deltaUtf8Bytes <= maxStreamText) {
-        text = item.text;
-        textUtf8Bytes = deltaUtf8Bytes;
-        textJsonBytes = deltaUtf8Bytes + jsonEscapeExtraBytes(item.text);
-      } else {
-        text = boundedTail(prefix + item.text);
-        textUtf8Bytes = Buffer.byteLength(text, "utf8");
-        textJsonBytes = textUtf8Bytes + jsonEscapeExtraBytes(text);
+      // Counted from what is added and what leaves the window, never by rereading the whole text.
+      const added = item.text.toWellFormed();
+      const addedUtf8Bytes = Buffer.byteLength(added, "utf8");
+      let text = (kept ? (previous?.text ?? "") : "") + added;
+      let textUtf8Bytes = (kept?.textUtf8Bytes ?? 0) + addedUtf8Bytes;
+      let textJsonBytes = (kept?.textJsonBytes ?? 0) + addedUtf8Bytes + jsonEscapeExtraBytes(added);
+      const overflow = overflowLength(text, textUtf8Bytes);
+      if (overflow > 0) {
+        const dropped = text.slice(0, overflow);
+        const droppedUtf8Bytes = Buffer.byteLength(dropped, "utf8");
+        text = text.slice(overflow);
+        textUtf8Bytes -= droppedUtf8Bytes;
+        textJsonBytes -= droppedUtf8Bytes + jsonEscapeExtraBytes(dropped);
       }
       const base = {
         liveBootId: this.#bootId,
@@ -439,13 +428,13 @@ export class PersonalLiveText {
       this.#bytes -= existing?.bytes ?? 0;
       streams.delete(itemId);
       const canReuseShell =
-        existing?.shellBytes !== undefined &&
+        existing !== undefined &&
         (existing.frame.item !== undefined) === (preview !== undefined) &&
         existing.frame.item?.kind === preview?.kind &&
         existing.frame.item?.nodeId === preview?.nodeId &&
         existing.frame.item?.createdAt === createdAt;
       const shellBytes = canReuseShell
-        ? existing.shellBytes!
+        ? existing.shellBytes
         : Buffer.byteLength(
             JSON.stringify({
               ...base,

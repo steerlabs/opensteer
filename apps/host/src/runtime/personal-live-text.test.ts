@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, surrogateSafeCut } from "@opensteer/core";
 import { PersonalSyncSocket, type PersonalLiveUpdate } from "@opensteer/orchestration";
 import {
   RunnerBootIdSchema,
@@ -9,6 +9,8 @@ import {
 import { ScopedHostMessageSchema, type ScopedHostMessage } from "@opensteer/protocol/personal-sync";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PersonalLiveText } from "./personal-live-text.js";
+
+type RunnerLive = Extract<RunnerToHostMessage, { type: "runner.live" }>;
 
 let fixture: Awaited<ReturnType<typeof liveFixture>>;
 
@@ -376,6 +378,71 @@ it("tracks incremental frame byte budgets without per-chunk JSON.stringify and h
   });
 });
 
+it("keeps the window that encoding the whole text would keep, over long mixed text", async () => {
+  const f = recorded();
+  f.live.observeTail(f.threadId, "0");
+  const pieces = [
+    "plain words that stream in ",
+    "Paragraph.\n\n- item one\n- item",
+    "```ts\nconst a = 1;\n",
+    "日本語のテキスト",
+    "é🙂🚀👩‍👩‍👧",
+    '\t"quoted\\path"\n',
+    "\u0000\u0001\u001f".repeat(40),
+    "lone high \ud83d",
+    "\ude00 lone low",
+    "🙂".repeat(700),
+    "x".repeat(13_000),
+  ];
+  // A fixed sequence (mulberry32), so a failure repeats.
+  let seed = 7;
+  const random = (below: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % below;
+  };
+  let text = "";
+  let totalLength = 0;
+  const seen = { full: 0, escaped: 0, resets: 0 };
+  for (let step = 0; step < 1_500; step++) {
+    // The largest piece is rare: the window mostly slides by small appends.
+    const added = pieces[random(random(20) ? pieces.length - 1 : pieces.length)]!;
+    const reset = random(400) === 0;
+    f.accept({
+      stream: "tool",
+      callId: "tool",
+      ...(reset ? { op: "replace", length: added.length + 5 } : { op: "append", at: totalLength }),
+      text: added,
+    });
+    // The whole text encoded, cut to its last 12 KiB at a code point, and decoded.
+    const encoded = Buffer.from(reset ? added : text + added);
+    let from = Math.max(0, encoded.length - 12 * 1024);
+    while ((encoded[from]! & 0xc0) === 0x80) from++;
+    text = encoded.subarray(from).toString("utf8");
+    totalLength = reset ? added.length + 5 : totalLength + added.length;
+    const frame = f.published.at(-1)!;
+    const expected = () => ({
+      operation: "replace" as const,
+      text,
+      totalLength,
+      offset: totalLength - text.length,
+      incomplete: text.length < totalLength,
+    });
+    // Then halved until its JSON, escapes included, fits the frame.
+    while (Buffer.byteLength(JSON.stringify({ ...frame, update: expected() })) > 15 * 1024) {
+      text = text.slice(surrogateSafeCut(text, Math.floor(text.length / 2)));
+      seen.escaped++;
+    }
+    if (from > 0) seen.full++;
+    if (reset) seen.resets++;
+    expect(frame.update).toEqual(expected());
+  }
+  expect(seen.full).toBeGreaterThan(500);
+  expect(seen.escaped).toBeGreaterThan(2);
+  expect(seen.resets).toBeGreaterThan(1);
+});
+
 it("indexes bindings by thread for observeTail, read, re-tracking, and finish across multiple runs", async () => {
   const secondRunId = createId("run");
   const secondAttemptId = createId("runAttempt");
@@ -444,21 +511,24 @@ function recorded(
     const runId = createId("run");
     const attemptId = createId("runAttempt");
     let at = 0;
+    const accept = (item: RunnerLive["progress"]["items"][number]) =>
+      live.accept(
+        {
+          type: "runner.live",
+          bindingGeneration: 1,
+          assistantMessageId,
+          progress: { runId, threadId, items: [item] },
+        } as unknown as RunnerLive,
+        "1",
+      );
     return {
       runId,
       threadId,
       scope: { kind: "thread", threadId } as const,
       track: () => live.track(runId, { attemptId, bindingGeneration: 1, threadId }),
+      accept,
       append(text: string) {
-        live.accept(
-          {
-            type: "runner.live",
-            bindingGeneration: 1,
-            assistantMessageId,
-            progress: { runId, threadId, items: [{ stream: "assistant", op: "append", at, text }] },
-          } as unknown as Parameters<PersonalLiveText["accept"]>[0],
-          "1",
-        );
+        accept({ stream: "assistant", op: "append", at, text });
         at += text.length;
       },
       finish: (afterSequence: string) =>
@@ -560,9 +630,7 @@ async function liveFixture(options: { readonly tail?: string | null } = {}) {
   socket.subscribe({ type: "client.subscribe", subscriptionId: "detail:0", generation: 1, scope });
   await vi.advanceTimersByTimeAsync(0);
   expect(deliveries[0]?.type).toBe("host.synchronized");
-  const accept = (
-    item: Extract<RunnerToHostMessage, { type: "runner.live" }>["progress"]["items"][number],
-  ) => {
+  const accept = (item: RunnerLive["progress"]["items"][number]) => {
     live.accept(
       {
         type: "runner.live",
