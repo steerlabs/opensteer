@@ -13,12 +13,14 @@ import {
   apiVersionForHost,
   apiVersionHeaders,
   apiVersionQueryParameter,
+  servedApiVersions,
   setApiVersionQuery,
   hostApiCompatibility,
   hostApiCurrentHeader,
   hostApiVersion,
   hostApiVersionHeader,
   minimumHostApiVersion,
+  minimumServedApiVersion,
   negotiatedHostApiVersion,
   statesApiVersion,
   hostDiscoverySigningBytes,
@@ -363,15 +365,16 @@ describe("Host descriptor", () => {
     expect(negotiatedHostApiVersion(apiVersionHeaders(app), { minimum, current })).toBe(version);
   });
 
-  it("tells an API 80 release which side has to update, in both update orders", () => {
+  it("answers an API 80 app from this Home, and asks an API 80 Home to update", () => {
     // Keep the actual header names and numbers independent of this build, so a change on both
     // ends cannot mask a break.
     const released = { "x-opensteer-api-version": "80", "x-opensteer-api-current": "80" };
-    expect(negotiatedHostApiVersion(released)).toBeNull();
+    expect(negotiatedHostApiVersion(released)).toBe(80);
     const releasedHome = { kind: "personal", apiVersion: 80, currentApiVersion: 80 };
     expect(hostApiCompatibility(releasedHome)).toBe("host-too-old");
-    const thisHome = { kind: "personal", apiVersion: 81, currentApiVersion: 81 };
-    expect(hostApiCompatibility(thisHome, { minimum: 80, current: 80 })).toBe("client-too-old");
+    const thisHome = { kind: "personal", apiVersion: 80, currentApiVersion: 81 };
+    expect(servedApiVersions).toEqual({ minimum: 80, current: 81 });
+    expect(hostApiCompatibility(thisHome, { minimum: 80, current: 80 })).toBe("compatible");
     expect(hostApiCompatibility(thisHome)).toBe("compatible");
     expect(apiVersionHeaders()).toEqual({
       "x-opensteer-api-version": "81",
@@ -406,8 +409,8 @@ describe("Host descriptor", () => {
     expect(negotiatedHostApiVersion(own)).toBe(hostApiVersion);
     expect(
       negotiatedHostApiVersion({
-        [hostApiVersionHeader]: String(minimumHostApiVersion - 1),
-        [hostApiCurrentHeader]: String(minimumHostApiVersion - 1),
+        [hostApiVersionHeader]: String(minimumServedApiVersion - 1),
+        [hostApiCurrentHeader]: String(minimumServedApiVersion - 1),
       }),
     ).toBeNull();
     expect(
@@ -422,7 +425,7 @@ describe("Host descriptor", () => {
     );
     for (const refused of [
       {},
-      { [hostApiVersionHeader]: String(minimumHostApiVersion - 1) },
+      { [hostApiVersionHeader]: String(minimumServedApiVersion - 1) },
       { [hostApiVersionHeader]: String(hostApiVersion + 1) },
       { [hostApiVersionHeader]: String(hostApiVersion), [hostApiCurrentHeader]: "soon" },
       {

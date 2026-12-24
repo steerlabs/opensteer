@@ -93,7 +93,7 @@ export class HostedBrowserFrame {
   #host: HostedFrameHost | undefined;
   #request: AbortController | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
-  #heartbeat: ReturnType<typeof setInterval> | undefined;
+  #heartbeat: ReturnType<typeof setTimeout> | undefined;
   #admission: ReturnType<typeof setTimeout> | undefined;
   #startup: ReturnType<typeof setTimeout> | undefined;
   #remaining: number | undefined;
@@ -201,7 +201,7 @@ export class HostedBrowserFrame {
     this.#passkeysNegotiated = false;
     this.#generation++;
     this.stopDeadline();
-    clearInterval(this.#heartbeat);
+    this.stopHeartbeat();
     this.#connected = false;
     this.#ready = false;
     this.#origin = undefined;
@@ -233,6 +233,7 @@ export class HostedBrowserFrame {
     if (changed && this.#connected) this.#host.post({ t: "visibility", visible, focused });
     else if (changed && this.#ready) this.#visibilityChanged = true;
     if (!visible) {
+      this.stopHeartbeat();
       if (this.#permit?.id && this.#host?.passkeys)
         void this.#host.passkeys.cancel({ frameId: this.#permit.id }).catch(() => undefined);
       this.stopAdmission();
@@ -257,15 +258,23 @@ export class HostedBrowserFrame {
     if (changed) this.presence();
     if (this.#reason && !this.#request && !this.#retry) void this.open();
   }
+  private stopHeartbeat() {
+    clearTimeout(this.#heartbeat);
+    this.#heartbeat = undefined;
+  }
   private presence() {
     const host = this.#host;
-    if (
-      !this.#visible ||
-      !this.#connected ||
-      !host?.presence ||
-      Date.now() - this.#lastHere < minute
-    )
-      return;
+    if (!this.#visible || !this.#connected || !host?.presence) return;
+    const remaining = minute - (Date.now() - this.#lastHere);
+    // After a brief occlusion the existing lease still sets the next deadline.
+    this.#heartbeat ??= setTimeout(
+      () => {
+        this.#heartbeat = undefined;
+        this.presence();
+      },
+      remaining > 0 ? remaining : minute,
+    );
+    if (remaining > 0) return;
     const generation = this.#generation;
     void host
       .presence()
@@ -517,7 +526,7 @@ export class HostedBrowserFrame {
       this.unload();
     } else if (this.#origin && reason !== "unreachable") {
       this.#connected = false;
-      clearInterval(this.#heartbeat);
+      this.stopHeartbeat();
       this.#reset(false);
     }
     this.#phase("reconnecting");
@@ -625,10 +634,7 @@ export class HostedBrowserFrame {
         );
         if (keys.length !== host.keys.length) host.post({ t: "keys", keys });
       }
-      if (host.presence) {
-        this.presence();
-        this.#heartbeat = setInterval(() => this.presence(), minute);
-      }
+      this.presence();
     }
     if (!this.#connected || (message.t === "front-tab" && !this.#frontTab)) return;
     if (message.t === "tabs") {

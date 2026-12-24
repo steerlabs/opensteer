@@ -4,9 +4,8 @@ import { z } from "zod";
 import { BrowserReplRequestSchema } from "../../browser-use/browser-repl-messages.js";
 
 export const computerReplLimits = {
-  sliceMs: 100,
-  sliceWallMs: 1_000,
   cpuMs: 5_000,
+  sliceWallMs: 10_000,
   memoryBytes: 64 * 1024 * 1024,
   stackBytes: 1024 * 1024,
   codeBytes: 64 * 1024,

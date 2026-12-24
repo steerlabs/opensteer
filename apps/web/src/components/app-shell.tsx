@@ -207,7 +207,7 @@ export interface ShellContext {
   /** The Runner id supervised on this computer, when Desktop proves one. */
   thisMachineId?: string | null;
   /**
-   * The stable projection (`sameStableHostSnapshot`) everywhere but Home and an open ask on a
+   * The stable projection (`sameStableHostSnapshot`) everywhere but an open ask on a
    * call. A surface that shows a field it leaves out, or a thread field it does not compare,
    * selects that field itself with `useHostSelector`.
    */
@@ -1082,7 +1082,6 @@ export function AppShell({
     [chromeEnvironment, hostClient, hostOnline],
   );
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
-  const routes = <ShellRoutes>{children}</ShellRoutes>;
 
   if (thisDevice && localBridge && thisDevice.membership.state === "removed") {
     return (
@@ -1216,7 +1215,7 @@ export function AppShell({
                     restoreVisible={!fullWindow && !mobileNavigation && sidebarCollapsed}
                   >
                     {fullWindow ? (
-                      routes
+                      children
                     ) : (
                       <WorkspaceLayout
                         launchingBrowser={launchingBrowser}
@@ -1229,7 +1228,7 @@ export function AppShell({
                           />
                         }
                       >
-                        {routes}
+                        {children}
                       </WorkspaceLayout>
                     )}
                   </SidebarChromeProvider>
@@ -1479,16 +1478,6 @@ const selectBrowsersKnown = (snapshot: HostSnapshot) =>
   snapshot.tabs.complete;
 const selectDeploymentId = (snapshot: HostSnapshot) => snapshot.deploymentId;
 const selectUserId = (snapshot: HostSnapshot) => snapshot.user?.id ?? null;
-
-/**
- * Home at the root streams; every other route, a task's included, follows the stable projection.
- * A task's view reads its live parts through selectors keyed to that task (`useThreadRow`,
- * `useThreadScope`), so another task, tab or assignment changing never redraws it.
- */
-function ShellRoutes({ children }: { readonly children: ReactNode }) {
-  const { pathname } = useLocation();
-  return <ShellScope live={pathname === "/"}>{children}</ShellScope>;
-}
 
 /**
  * The seam between the sidebar and the page beside it. While it moves the sidebar, the place

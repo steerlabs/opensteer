@@ -42,7 +42,7 @@ import {
 } from "@opensteer/core";
 import { allowWith } from "../mcp/connections/connection-approval.test-support.js";
 import type { OpensteerStore } from "@opensteer/database";
-import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-authority";
+import { hostApiVersion, minimumServedApiVersion } from "@opensteer/deployment-authority";
 import {
   machineAccessPolicyDefault,
   agentToolPayloadMaxSerializedBytes,
@@ -478,11 +478,11 @@ describe("Host signing keys", () => {
     try {
       const discovery = await app.inject({ method: "GET", url: "/.well-known/opensteer" });
       expect(discovery.statusCode).toBe(200);
-      expect(discovery.json().apiVersion).toBe(minimumHostApiVersion);
+      expect(discovery.json().apiVersion).toBe(minimumServedApiVersion);
       expect(discovery.headers["cache-control"]).toBe("no-store");
       expect(discovery.json()).toEqual({
         kind: "personal",
-        apiVersion: minimumHostApiVersion,
+        apiVersion: minimumServedApiVersion,
         currentApiVersion: hostApiVersion,
         authority: testDiscovery,
         bootstrapMethods: ["password"],
@@ -506,6 +506,7 @@ describe("Host signing keys", () => {
           "ai-setup-v1",
           "restore-resume-v1",
           "message-execution-v1",
+          "automation-reschedule-v1",
           "work-follows-main-computer-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
@@ -644,7 +645,7 @@ describe("Host signing keys", () => {
       const discovery = await app.inject({ method: "GET", url: "/.well-known/opensteer" });
 
       expect(discovery.json()).toMatchObject({
-        apiVersion: minimumHostApiVersion,
+        apiVersion: minimumServedApiVersion,
         currentApiVersion: hostApiVersion,
         capabilities: [
           "automatic-models-v1",
@@ -666,6 +667,7 @@ describe("Host signing keys", () => {
           "ai-setup-v1",
           "restore-resume-v1",
           "message-execution-v1",
+          "automation-reschedule-v1",
           "work-follows-main-computer-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
@@ -800,7 +802,7 @@ describe("rpc envelope", () => {
     try {
       // Every version below the window; the window itself is served.
       for (const legacyHostApiVersion of Array.from(
-        { length: minimumHostApiVersion - 1 },
+        { length: minimumServedApiVersion - 1 },
         (_, index) => index + 1,
       )) {
         const legacyEpoch = await injectRpcRequest(

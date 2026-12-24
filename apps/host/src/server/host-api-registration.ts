@@ -7,6 +7,7 @@ import {
   unsupportedHostFeature,
   expectedMutationSessionHeader,
   hostApi,
+  type HostApiCommand,
   type HostApiHandlers,
   type HostApiScope,
   type HostApiServerContext,
@@ -23,6 +24,7 @@ import {
   hostApiVersion,
   hostApiVersionHeader,
   minimumHostApiVersion,
+  minimumServedApiVersion,
   negotiatedHostApiVersion,
 } from "@opensteer/deployment-authority";
 import { unversionedRoute } from "./unversioned-route.js";
@@ -316,6 +318,12 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
       const context = createContext(authenticated, request, reply, binaryRequest);
       bindAnonymousClientAddress(context, request);
       const input = rpcInput(name, declaration, request);
+      if (
+        name === "commands.dispatch" &&
+        replacesGrant(input as HostApiCommand) &&
+        (negotiatedHostApiVersion(request.headers) ?? 0) < minimumHostApiVersion
+      )
+        throw new OpensteerError(unsupportedHostFeature);
       // Sign-out admits the session before revoking it and returns an empty receipt.
       const guard =
         authenticated &&
@@ -348,6 +356,17 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
       : {}),
     url: `/v1/rpc/${name}`,
   });
+}
+
+/**
+ * Replaces what an agent or a plugin may use. What a grant leaves out is allowed, and an app older
+ * than `minimumHostApiVersion` leaves out the limits it doesn't know, so it can't send one.
+ */
+function replacesGrant(command: HostApiCommand): boolean {
+  return (
+    command.type === "plugins.connection.set" ||
+    (command.type === "connection.update" && command.grant !== undefined)
+  );
 }
 
 function refusalCause(error: unknown): string | undefined {
@@ -475,7 +494,7 @@ export function requireNegotiatedVersion(request: FastifyRequest): void {
   if (negotiatedHostApiVersion(request.headers) !== null) return;
   const stated = request.headers[hostApiVersionHeader];
   const current = request.headers[hostApiCurrentHeader];
-  const serves = `Opensteer protocol ${minimumHostApiVersion} through ${hostApiVersion}`;
+  const serves = `Opensteer protocol ${minimumServedApiVersion} through ${hostApiVersion}`;
   const detail =
     typeof stated === "string"
       ? `This deployment serves ${serves}; the caller stated ${stated}${typeof current === "string" ? ` through ${current}` : ""}.`

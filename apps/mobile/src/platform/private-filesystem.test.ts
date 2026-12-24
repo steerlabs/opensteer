@@ -156,6 +156,27 @@ describe("createDocumentPrivateFilesystem", () => {
     expect([...platform.files.keys()]).toEqual([catalog]);
   });
 
+  it("acts in the order it was asked, though nobody waited for the one before", async () => {
+    const { files, platform } = open();
+    // A draft typed, sent and typed again, with the app put away in between: nothing awaits these.
+    const writes = [
+      files.writeFileAtomic(catalog, "first"),
+      files.writeFileAtomic(catalog, "second, longer than the first"),
+      files.writeFileAtomic(catalog, "third"),
+    ];
+    expect(text(await files.readFile(catalog, 1_024))).toBe("third");
+    await Promise.all(writes);
+    const written = files.writeFileAtomic(catalog, "sent");
+    const removed = files.removeFile(catalog);
+    await Promise.all([written, removed]);
+    expect(await files.readFile(catalog, 1_024)).toBeNull();
+    const again = files.writeFileAtomic(catalog, "typed again");
+    expect(await files.fileExists(catalog)).toBe(true);
+    await again;
+    expect(text(await files.readFile(catalog, 1_024))).toBe("typed again");
+    expect([...platform.files.keys()]).toEqual([catalog]);
+  });
+
   it("refuses a read past the caller's bound", async () => {
     const { files } = open();
     await files.writeFileAtomic(catalog, "0123456789");

@@ -1288,7 +1288,7 @@ it("takes another Linux machine in the place of its main computer, and hears the
         modules: {
           agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
         },
-        name: "Cloud Computer",
+        name: "A name of its own",
         runnerId,
         runnerKind: "main",
         runtimeVersion: "integration",
@@ -1299,6 +1299,15 @@ it("takes another Linux machine in the place of its main computer, and hears the
     const runnerId = createId("runner");
     const one = await connectPrimary(port, descriptor(runnerId), { token: first.token });
     sockets.push(one.socket);
+    // Called what its person knows it as, on every screen and by agents.
+    for (const table of ["runners", "executionEnvironments"] as const)
+      expect(
+        await host.store.database
+          .selectFrom(table)
+          .select("name")
+          .where("kind", "=", "main")
+          .execute(),
+      ).toEqual([{ name: "Cloud Computer" }]);
 
     permit = newPermit();
     const second = await join();
@@ -1917,13 +1926,12 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
     expect(await claiming.claim(await assertion(identity, { subject }))).toBeDefined();
     claiming.done();
-    // Claimed, it turns its Connect route on by itself, once its Account link is active.
-    await host.close();
-    host = await start();
+    // Claimed, it turns its Connect route on by itself and at once: its owner is waiting for it, and
+    // the next check of the connector is a minute away.
     const connected = async () =>
       expect
         .poll(() => projections.filter(({ state }) => state === "ready").length, {
-          timeout: 60_000,
+          timeout: 15_000,
         })
         .toBeGreaterThan(0);
     await connected();

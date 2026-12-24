@@ -246,6 +246,8 @@ it("hands each Home service and the plugin engine their old space, and PostgreSQ
     "max_replication_slots=0",
     "-c",
     "max_logical_replication_workers=0",
+    "-c",
+    "jit=off",
   ]);
   // A command that creates no container still names every variable Compose requires.
   const unused = execFileSync(
@@ -429,6 +431,10 @@ it("starts no local browser and no local browser egress on a Cloud Computer", ()
   }
   // With a Linux computer of the owner's own, no Runner starts here.
   expect(mergedServices(["managed", "personal-linux"]).runner?.scale).toBe(0);
+  // Agent home is then on that computer, whose user cannot make a folder outside their own.
+  expect(mergedServices(["managed", "personal-linux"]).host?.environment).toMatchObject({
+    OPENSTEER_AGENT_HOME: "/home/opensteer/Opensteer",
+  });
   expect(runningServices(["managed", "personal-linux"])).toEqual([
     "host",
     "gateway",

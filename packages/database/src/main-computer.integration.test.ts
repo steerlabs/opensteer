@@ -774,9 +774,9 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
     expect(await readHomeDatabaseBytes(database)).toBeGreaterThan(0);
   });
 
-  it("hides and refuses backup.run and mainComputer.* for every agent caller", () => {
+  it("hides and refuses mainComputer.* for every agent caller", () => {
     const personOnlyCommands = [
-      "backup.run",
+      "mainComputer.change.notNow",
       "mainComputer.change.start",
       "mainComputer.change.cancel",
       "mainComputer.restore.resume",

@@ -170,6 +170,19 @@ export const commandResultReceipts: Partial<
   },
   "tab.close": tabCloseReceipt,
   "tab.group.close": tabCloseReceipt,
+  "thread.stop.recheck": {
+    capture: ({ type, proven }) =>
+      typeof proven === "boolean" ? { status: "done", result: { type, proven } } : undefined,
+    replay: (output) =>
+      output &&
+      typeof output === "object" &&
+      "type" in output &&
+      output.type === "thread.stop.recheck" &&
+      "proven" in output &&
+      typeof output.proven === "boolean"
+        ? { type: output.type, proven: output.proven }
+        : undefined,
+  },
   "plugins.server.install": {
     capture: (output) => {
       const result = PluginCommandResultSchema.safeParse(output).data;

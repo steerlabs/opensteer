@@ -40,7 +40,7 @@ function world() {
     transfer: null as null | {
       transferId: string;
       kind: "change";
-      state: "ready" | "cancelled" | "completed";
+      state: "preparing" | "ready" | "cancelled" | "completed";
       target: { kind: "device"; deviceId: string; name: string } | null;
       completedHostInstanceId?: string;
     },
@@ -104,11 +104,11 @@ function world() {
     mainComputer: { kind: "mac", name: "Studio Mac", lastSeenAt: "2026-12-01T10:00:00.000Z" },
     leaseExpired: state.leaseEndsAt === null,
     transfer:
-      state.transfer && state.transfer.state === "ready"
+      state.transfer?.state === "ready" || state.transfer?.state === "preparing"
         ? {
             transferId: state.transfer.transferId,
             kind: state.transfer.kind,
-            state: "ready",
+            state: state.transfer.state,
             target: state.transfer.target,
           }
         : null,
@@ -292,6 +292,16 @@ function world() {
     }
     await move.nudge();
   };
+  /** Only time passes: nobody asks this Mac to look, so what goes on goes on by itself. */
+  const elapse = async (rounds: number) => {
+    for (let round = 0; round < rounds; round += 1) {
+      const due = timers;
+      timers = [];
+      for (const run of due) run();
+      // Everything here is in memory: the next turn of the event loop finds all of it done.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
   /** The app quits now and starts again with what is on disk. */
   const relaunch = () => {
     move.dispose();
@@ -307,7 +317,8 @@ function world() {
       target: { kind: "device", deviceId: "run_this_mac", name: "This Mac" },
     };
   };
-  return { move, state, settle, relaunch, changeHere, listed };
+  const scheduled = () => timers.length;
+  return { move, state, settle, elapse, relaunch, changeHere, listed, scheduled };
 }
 
 /** A gate: the call it holds waits until `open`. */
@@ -363,6 +374,66 @@ describe("a Change aimed at this Mac", () => {
     expect(state.archives.size).toBe(0);
     expect(move.view()).toBeNull();
     expect(move.notice()).toBeNull();
+  });
+
+  it("notices by itself a Change asked for at this Mac, while the other computer still packs", async () => {
+    const { move, state, elapse, changeHere } = world();
+    // The person presses Move here and stays at the window: nobody else reads the list.
+    move.expectChange();
+    await elapse(2);
+    expect(state.steps).toEqual([]);
+    changeHere();
+    state.transfer!.state = "preparing";
+    await elapse(3);
+    expect(state.steps).toEqual([]);
+    state.transfer!.state = "ready";
+    await elapse(12);
+    expect(state.steps).toContain("claim");
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
+  it("ends its looking when a Change never comes, is cancelled, or the Account stays away", async () => {
+    const { move, state, elapse, changeHere, scheduled } = world();
+    move.expectChange();
+    await elapse(40);
+    expect(scheduled()).toBe(0);
+    changeHere();
+    await elapse(12);
+    expect(state.steps).toEqual([]);
+
+    state.transfer!.state = "preparing";
+    move.expectChange();
+    await elapse(3);
+    expect(scheduled()).toBe(1);
+    state.transfer!.state = "cancelled";
+    await elapse(1);
+    expect(scheduled()).toBe(0);
+
+    state.unreachable = true;
+    move.expectChange();
+    await elapse(5);
+    expect(scheduled()).toBe(1);
+    await elapse(40);
+    expect(scheduled()).toBe(0);
+  });
+
+  it("never goes on looking for another account", async () => {
+    const { move, state, elapse, changeHere, scheduled } = world();
+    move.expectChange();
+    const release = await move.suspend();
+    expect(scheduled()).toBe(0);
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    release();
+    await elapse(12);
+    expect(scheduled()).toBe(0);
+    // Signed in as somebody else without a sign-out seen here: the armed look ends by itself.
+    state.account = { issuer: "https://account.example", subject: "acct_tim" };
+    move.expectChange();
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    changeHere();
+    await elapse(12);
+    expect(scheduled()).toBe(0);
+    expect(state.steps).toEqual([]);
   });
 
   it("writes the data key and the completion token only as owner-only files", async () => {

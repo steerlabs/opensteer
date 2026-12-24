@@ -63,6 +63,7 @@ import {
   taskQuestionNoticeSource,
   taskQuestionNoticeIsPending,
 } from "./task-question-notices.js";
+import { automationNoticeIsNews } from "./automation-failure-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { z } from "zod";
 import { isPlaceContentPart, taskOrderKeyAt } from "@opensteer/core";
@@ -113,6 +114,7 @@ import {
   type CausalChainId,
   type ContentPart,
   type MessageAuthor,
+  type MessageExecution,
   type MessageId,
   type MessageKind,
   type HarnessInstanceId,
@@ -752,17 +754,15 @@ function waitsForBackground(run: RunRow, choice: ThreadRow) {
   return run.phase === "background" && changesEngine(run, choice);
 }
 
-export async function nextExecution(tx: Kysely<DatabaseSchema>, thread: ThreadRow) {
-  const picks = await tx
-    .selectFrom("threadWorkInputs")
-    .select("execution")
-    .where("threadId", "=", thread.id)
-    .where("state", "=", "pending")
-    .where("execution", "is not", null)
-    .orderBy("queueRank", "asc")
-    .execute();
+/** The execution choices waiting in a task's queue, first to last; null when there are none. */
+export const queuedExecutions = sql<readonly MessageExecution[] | null>`(
+  select jsonb_agg(execution order by queue_rank) from thread_work_inputs
+  where thread_id = threads.id and state = 'pending' and execution is not null)`;
+
+/** What the task runs on once its queued choices take effect; null when that changes nothing. */
+export function nextExecution(thread: ThreadRow, queued: readonly MessageExecution[] | null) {
   let choice = thread;
-  for (const pick of picks) choice = inputChoice(choice, pick.execution);
+  for (const execution of queued ?? []) choice = inputChoice(choice, execution);
   return choice.harnessInstanceId === thread.harnessInstanceId &&
     sameModelSelection(choice.modelSelection, thread.modelSelection) &&
     choice.accessMode === thread.accessMode
@@ -3064,7 +3064,19 @@ export async function enqueueThreadInputInTransaction(
   const { executionValid, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
   let execution = request.execution;
-  const ahead = automatic || execution ? await nextExecution(transaction, thread) : null;
+  const ahead =
+    automatic || execution
+      ? nextExecution(
+          thread,
+          (
+            await transaction
+              .selectFrom("threads")
+              .select(queuedExecutions.as("queued"))
+              .where("id", "=", thread.id)
+              .executeTakeFirstOrThrow()
+          ).queued,
+        )
+      : null;
   if (execution && executionValid) {
     const mode = execution.accessMode ?? ahead?.accessMode ?? thread.accessMode;
     if (
@@ -4627,8 +4639,10 @@ export async function ensureQueuedRun(
     if (!candidate || candidate.leaseBlocked) return { command: null, run: null };
     if (
       candidate.authoritySource?.kind === "platform" &&
-      candidate.authoritySource.cause === taskQuestionCause &&
-      !(await taskQuestionNoticeIsPending(transaction, candidate.messageId))
+      ((candidate.authoritySource.cause === taskQuestionCause &&
+        !(await taskQuestionNoticeIsPending(transaction, candidate.messageId))) ||
+        (typeof candidate.authoritySource.noticeId === "string" &&
+          !(await automationNoticeIsNews(transaction, candidate.authoritySource.noticeId))))
     ) {
       const cancelled = await transaction
         .updateTable("threadInputs")

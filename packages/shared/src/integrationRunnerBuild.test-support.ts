@@ -22,7 +22,7 @@ const bundles = {
     app: "desktop",
     output: "dist",
     entry: "runner-worker.js",
-    sources: ["src/main.ts", "src/runner-worker.ts"],
+    sources: ["src/main.ts", "src/release-artifact-worker.ts", "src/runner-worker.ts"],
     configs: ["tsup.config.ts"],
   },
   /** The Runner's own program, configured by its environment as a Linux Home runs it. */

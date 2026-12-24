@@ -30,6 +30,7 @@ import type { AttachmentService } from "../attachments/attachment-service.js";
 import type { AgentHomeFiles } from "./agent-home-files.js";
 import type { HostOutputImageStore } from "./host-output-images.js";
 import {
+  ComputerWoke,
   fileTooLarge,
   fileUnavailable,
   rootedFileKey,
@@ -167,6 +168,7 @@ export const transcriptMediaType = (name: string) =>
 
 function privateReadError(error: unknown, signal?: AbortSignal): never {
   signal?.throwIfAborted();
+  if (error instanceof ComputerWoke) throw error;
   if (
     error instanceof OpensteerError &&
     (error.code === "resource_exhausted" || error.reason === "unsupported-runner")

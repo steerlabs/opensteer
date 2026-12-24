@@ -54,9 +54,9 @@ export const HostLeaseRequestSchema = z.strictObject({
    */
   leaseStart: z.string().min(16).max(64).optional(),
   /**
-   * Nothing but this lease holds this Home's work: no restore waits for its owner's Resume, and no
-   * move is under way. Only a Cloud Computer's Home says it, for the owner's separate Linux
-   * computer, which is let in and woken only then.
+   * This Home is its owner's, and no restore waits for their Resume nor a move here for its end. Only
+   * a Cloud Computer's Home says it, for the owner's separate Linux computer, which is let in and
+   * woken only then: also while Opensteer moves away, which takes Agent home along from there.
    */
   workReady: z.literal(true).optional(),
   /** The computer's own name as its owner sees it ("Tim's MacBook Pro"), for other devices. */

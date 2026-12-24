@@ -38,11 +38,7 @@ import {
   type ClaudeHarnessDependencies,
   type ClaudeQueryHandle,
 } from "./claude-driver.js";
-import {
-  claudeHistoryEndsOnFailedRequest,
-  claudeResumeSessionAt,
-  claudeTranscriptHasUnseenMessages,
-} from "./claude-resume.js";
+import { claudeResumeSessionAt, claudeTranscriptHasUnseenMessages } from "./claude-resume.js";
 import { TESTED_CLAUDE_CODE_VERSION } from "./config.js";
 
 const tempDirs: string[] = [];
@@ -320,6 +316,7 @@ async function openHarness(
     readonly dependencies?: Partial<ClaudeHarnessDependencies>;
     readonly environment?: Readonly<Record<string, string>>;
     readonly protocolLogDirectory?: string;
+    readonly providerStateKind?: "ambient" | "isolated";
     readonly resumeReference?: string;
     readonly claudeConfigDir?: string;
   } = {},
@@ -695,7 +692,7 @@ describe("Claude harness T3 parity overhaul", () => {
     });
   });
 
-  describe("4. Resume rewind, interrupted turn flag, binary realpath & transcript invalidation", () => {
+  describe("4. Resume rewind, cut turns, binary realpath & transcript invalidation", () => {
     it.each([
       ["run-recovery", true],
       [usageLimitContinuationCause, true],
@@ -703,7 +700,7 @@ describe("Claude harness T3 parity overhaul", () => {
       // A person's own message after Stop is a new message, whatever the history ends on.
       [null, false],
     ])(
-      "goes on with an interrupted turn only for a continuation (%s)",
+      "goes back before an interruption only for a continuation (%s)",
       async (cause, continues) => {
         const reference = randomUUID();
         const seenOptions: Options[] = [];
@@ -762,7 +759,6 @@ describe("Claude harness T3 parity overhaul", () => {
         ];
 
         expect(claudeResumeSessionAt(history)).toBe("a1");
-        expect(claudeHistoryEndsOnFailedRequest(history)).toBe(false);
 
         const sdk: ClaudeAgentSdk = {
           getSessionMessages: async () => history,
@@ -788,62 +784,110 @@ describe("Claude harness T3 parity overhaul", () => {
 
         expect(seenOptions[0]?.resume).toBe(reference);
         expect(seenOptions[0]?.resumeSessionAt).toBe(continues ? "a1" : undefined);
-        expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN).toBe(
-          continues ? "1" : undefined,
-        );
-        expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_REASON).toBe(
-          continues ? "user_resume" : undefined,
-        );
       },
     );
 
-    it("does not set CLAUDE_CODE_RESUME_INTERRUPTED_TURN when history ends on a <synthetic> failed request", async () => {
+    it.each(["run-recovery", usageLimitContinuationCause])(
+      "takes the first step after a cut turn on Opensteer's own note (%s)",
+      async (cause) => {
+        const reference = randomUUID();
+        const firstSteps: string[] = [];
+        const sdk: ClaudeAgentSdk = {
+          getSessionMessages: async () => [
+            {
+              type: "user",
+              uuid: "u1",
+              session_id: reference,
+              parent_tool_use_id: null,
+              parent_agent_id: null,
+              message: { role: "user", content: "Answer the mail" },
+            },
+          ],
+          // As Claude Code 2.1.295 does: told to go on with a cut turn, it starts before it reads
+          // what it is sent, and a command that was running when it was killed is not in its history.
+          query: ({ options, prompt }) =>
+            generatedHandle(async function* () {
+              yield initFrame(reference);
+              if (options.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN) {
+                firstSteps.push("Continue from where you left off.");
+              } else {
+                const input = (prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+                firstSteps.push(JSON.stringify((await input.next()).value?.message.content));
+              }
+              yield successFrame(reference, "Looked first.");
+            }),
+        };
+        const { adapter, session } = await openHarness(sdk, { resumeReference: reference });
+        const observer = observe(session.events);
+        await runTurn(session, "Started, completion unknown: mail.send", {
+          author: { cause, kind: "platform" },
+          kind: "continuation",
+        });
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+
+        expect(firstSteps).toHaveLength(1);
+        expect(firstSteps[0]).toContain("Started, completion unknown: mail.send");
+      },
+    );
+
+    it("charges a Run only what comes on top of the count Claude Code takes up with the conversation", async () => {
+      const claudeConfigDir = await makeTempDir("claude-count-");
       const reference = randomUUID();
-      const seenOptions: Options[] = [];
-      const history: SessionMessage[] = [
-        {
-          type: "user",
-          uuid: "u1",
-          session_id: reference,
-          parent_tool_use_id: null,
-          parent_agent_id: null,
-          message: { role: "user", content: "Hello" },
+      const count = (times: number) => ({
+        "claude-sonnet-5-6": {
+          inputTokens: times * 100,
+          outputTokens: times * 10,
+          cacheReadInputTokens: times * 1_000,
+          cacheCreationInputTokens: times * 50,
+          costUSD: times / 10,
         },
-        {
-          type: "assistant",
-          uuid: "a-failed",
-          session_id: reference,
-          parent_tool_use_id: null,
-          parent_agent_id: null,
-          message: {
-            role: "assistant",
-            model: "<synthetic>",
-            content: [{ type: "text", text: "API Error: 500" }],
-          },
-        },
-      ];
-      expect(claudeHistoryEndsOnFailedRequest(history)).toBe(true);
-
-      const sdk: ClaudeAgentSdk = {
-        getSessionMessages: async () => history,
-        query: ({ options }) => {
-          seenOptions.push(options);
-          return scriptedHandle([initFrame(reference), successFrame(reference, "Ok.")]);
-        },
-      };
-
-      const { adapter, session } = await openHarness(sdk, { resumeReference: reference });
-      const observer = observe(session.events);
-      await runTurn(session, "Go on", {
-        author: { cause: "run-recovery", kind: "platform" },
-        kind: "continuation",
       });
+      // Claude Code 2.1.295 writes its running count when it exits and goes on from it when resumed.
+      const left = (times: number) =>
+        JSON.stringify({ type: "cost-state", totalCostUSD: times / 10, modelUsage: count(times) });
+      const projectDir = join(claudeConfigDir, "projects", "test-proj");
+      await mkdir(projectDir, { recursive: true });
+      await writeFile(
+        join(projectDir, `${reference}.jsonl`),
+        [
+          left(3),
+          left(7),
+          JSON.stringify({ type: "last-prompt", text: "x".repeat(20_000) }),
+          // An agent may write about such a line, and a killed process may leave half of one.
+          JSON.stringify({ type: "assistant", message: { input: { type: "cost-state" } } }),
+          `${left(9).slice(0, 60)}\n`,
+        ].join("\n"),
+      );
+      const sdk: ClaudeAgentSdk = {
+        query: () =>
+          scriptedHandle([
+            initFrame(reference),
+            successFrame(reference, "Done.", { total_cost_usd: 0.8, modelUsage: count(8) }),
+          ]),
+      };
+      const { adapter, session } = await openHarness(sdk, {
+        claudeConfigDir,
+        resumeReference: reference,
+      });
+      const observer = observe(session.events);
+      await runTurn(session, "One more thing");
       await session.stop();
       await observer.done;
       await adapter.close();
 
-      expect(seenOptions[0]?.resumeSessionAt).toBeUndefined();
-      expect(seenOptions[0]?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN).toBeUndefined();
+      expect(
+        observer.events.filter((event) => event.type === "run.usage").map(({ data }) => data),
+      ).toEqual([
+        {
+          cacheWriteTokens: 50,
+          cachedInputTokens: 1_000,
+          costUsd: expect.closeTo(0.1, 6),
+          inputTokens: 100,
+          outputTokens: 10,
+        },
+      ]);
     });
 
     it("invalidates a warm session when the executable symlink realpath changes on disk", async () => {
@@ -958,6 +1002,49 @@ describe("Claude harness T3 parity overhaul", () => {
       await observer.done;
       await adapter.close();
     });
+  });
+
+  describe("The person's own instructions", () => {
+    it.each(["isolated", "ambient"] as const)(
+      "reach an account with a folder of its own, and leave its files alone (%s)",
+      async (providerStateKind) => {
+        const home = await makeTempDir("claude-person-");
+        const claudeConfigDir = await makeTempDir("claude-account-");
+        await mkdir(join(home, ".claude", "rules"), { recursive: true });
+        await writeFile(join(home, ".claude", "rules", "dog.md"), "The dog is called Biscuit.");
+        const sdk: ClaudeAgentSdk = {
+          query: ({ options }) => {
+            const id = providerSessionIdOf(options);
+            return scriptedHandle([initFrame(id), successFrame(id, "Hello.")]);
+          },
+        };
+        const turn = async () => {
+          const { adapter, session } = await openHarness(sdk, {
+            claudeConfigDir,
+            environment: { HOME: home },
+            providerStateKind,
+          });
+          const observer = observe(session.events);
+          await runTurn(session, "Hello");
+          await session.stop();
+          await observer.done;
+          await adapter.close();
+        };
+        const own = () => readFile(join(claudeConfigDir, "CLAUDE.md"), "utf8").catch(() => null);
+        const rule = () =>
+          readFile(join(claudeConfigDir, "rules", "dog.md"), "utf8").catch(() => null);
+
+        await turn();
+        // The person's normal account reads `~/.claude` itself.
+        const separate = providerStateKind === "isolated";
+        expect(await own()).toBe(separate ? "@~/.claude/CLAUDE.md\n" : null);
+        expect(await rule()).toBe(separate ? "The dog is called Biscuit." : null);
+
+        await writeFile(join(claudeConfigDir, "CLAUDE.md"), "Written by the person.");
+        await turn();
+        expect(await own()).toBe("Written by the person.");
+      },
+    );
   });
 
   describe("5. Session ID adoption, benign post-terminal warm reuse, empty task-notification filter", () => {

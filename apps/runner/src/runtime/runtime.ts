@@ -42,6 +42,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
+import { sharedComputerNotice } from "../workers/shared-computer-notice.js";
 import {
   WorkerPlacement,
   pccPrivateRoot,
@@ -788,6 +789,9 @@ export class RunnerRuntime {
   readonly #sessions: LiveSessionDirectory;
   readonly #threads = new Map<ThreadId, RunId>();
   readonly #triggerPrograms = new Map<TriggerOccurrenceId, ActiveTriggerProgram>();
+  #ranScripts = false;
+  /** When a Run last ended here, on the process's own clock. */
+  #lastRunAt: number | undefined;
   readonly #bootId: string;
   readonly #endedAttempts = new Map<string, ExecutionEndReport | "ended" | "never-seen">();
   readonly #unverifiedTriggerEnds = new Map<
@@ -1150,6 +1154,15 @@ export class RunnerRuntime {
 
   activeRunIds(): readonly RunId[] {
     return [...this.#runs.keys()];
+  }
+
+  /** Automation scripts are all it has run since it started, or since a Run ended five minutes ago. */
+  onlyLooked(): boolean {
+    return (
+      this.#ranScripts &&
+      this.#runs.size === 0 &&
+      (this.#lastRunAt === undefined || performance.now() - this.#lastRunAt >= 5 * 60_000)
+    );
   }
 
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
@@ -4759,6 +4772,7 @@ export class RunnerRuntime {
       sink,
     };
     this.#triggerPrograms.set(command.context.occurrenceId, active);
+    this.#ranScripts = true;
     active.task = new Promise<void>((resolvePromise) => {
       setImmediate(() => {
         void this.#executeTriggerProgram(active).then(resolvePromise, () => resolvePromise());
@@ -5523,6 +5537,10 @@ export class RunnerRuntime {
               "This run’s process group stops when the run ends. Other processes, including containers and system services, can keep running and writing to the shared home until the worker is released and may be gone next time.",
               "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
             ].join("\n"),
+          // Codex reads only in this mode, and elsewhere each command waits for the person.
+          this.#workers &&
+            context.accessMode !== "approval-required" &&
+            sharedComputerNotice(!worker && this.#workers.enabled()),
           pluginNotice,
         ]
           .filter(Boolean)
@@ -5742,12 +5760,6 @@ export class RunnerRuntime {
       try {
         active.abort.signal.removeEventListener("abort", abortPreparation);
         prepAbort.abort();
-        // A Run without personal context had no Agent home: nothing of it is scanned after.
-        if (workspace && this.#skillObserver && active.folders?.agentHome) {
-          await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
-            () => undefined,
-          );
-        }
         if (active.folders?.agentHome) {
           this.#readAgentHomeSettingsInBackground(active.folders.agentHome);
         }
@@ -5804,6 +5816,13 @@ export class RunnerRuntime {
       } finally {
         // Even a failed local teardown must return the slot and stop renewal.
         workerEnd = await worker?.finish(terminal?.type === "run.failed");
+      }
+      // A slow inventory scan must not spend the stop grace of a shared session
+      // that already confirmed the interrupt. Decide reuse and containment first.
+      if (workspace && this.#skillObserver && active.folders?.agentHome) {
+        await this.#scanAgentHomeSkills(workspace.path, context.bindingGeneration).catch(
+          () => undefined,
+        );
       }
       if (workerEnd?.unproven) {
         termination = "unknown";
@@ -6010,6 +6029,8 @@ export class RunnerRuntime {
           force: true,
         });
       this.#runs.delete(context.runId);
+      this.#lastRunAt = performance.now();
+      this.#ranScripts = false;
       this.#activityChanged();
       if (this.#threads.get(context.threadId) === context.runId) {
         this.#threads.delete(context.threadId);

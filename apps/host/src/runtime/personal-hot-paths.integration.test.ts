@@ -356,6 +356,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * lease ran out while the Host was down has nothing else to wake it. It asks whether this Home may start
  * work, as the drain of incoming messages does, and then whether any reply is open; only then does it
  * read the next lease, which every start read before ("home startup": 290 -> 291).
+ * A commit also writes the bytes of the change feed it keeps, in the row that holds its count.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

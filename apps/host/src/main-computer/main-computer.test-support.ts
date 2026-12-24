@@ -13,7 +13,7 @@ import type {
   HostTransferCompleteResponse,
   MainComputerRefusalReason,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
-import type { MainComputerRow } from "@opensteer/database";
+import type { MainComputerRow, MainComputerStayed } from "@opensteer/database";
 import type { MainComputerAccount } from "./main-computer-account-client.js";
 import { AccountUnreachable } from "../access/account-directory-client.js";
 import { MainComputerAccountError } from "./main-computer-account-client.js";
@@ -47,6 +47,7 @@ export class MemoryMainComputerState implements MainComputerState {
       lastBackupAt: null,
       backupStartedAt: null,
       change: null,
+      stayed: null,
       pendingCompletionTransferId: null,
       pendingCompletionToken: null,
       waitingCloudComputerId: null,
@@ -134,9 +135,14 @@ export class MemoryMainComputerState implements MainComputerState {
     this.row.sealedAt = null;
     return true;
   }
-  async writeChange(change: Readonly<Record<string, unknown>> | null) {
+  async writeChange(
+    change: Readonly<Record<string, unknown>> | null,
+    stayed: MainComputerStayed | null = null,
+  ) {
     this.writes.push(`change:${change === null ? "null" : String(change.step)}`);
-    if (this.row) this.row.change = change === null ? null : { ...change };
+    if (!this.row) return;
+    this.row.change = change === null ? null : { ...change };
+    this.row.stayed = stayed;
   }
   async recordDeclinedCloudComputer(computerId: string) {
     this.writes.push(`declined:${computerId}`);

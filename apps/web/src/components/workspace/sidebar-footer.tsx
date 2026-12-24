@@ -1,3 +1,4 @@
+import opensteerMark from "../../assets/opensteer-mark.webp";
 import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
@@ -66,7 +67,7 @@ export function SidebarFooter({
   const brand = (
     <span aria-hidden className="sidebar__me-mark">
       <span className="sidebar__me-brand">
-        <img alt="" decoding="async" src="/opensteer.png" />
+        <img alt="" decoding="async" src={opensteerMark} />
       </span>
       {signInEnded ? <span className="sidebar__me-alert" /> : null}
     </span>

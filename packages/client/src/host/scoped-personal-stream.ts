@@ -182,6 +182,9 @@ export class ScopedPersonalStream {
   #shellReady = false;
   #earlyBytes = 0;
   #attachment = 0;
+  // A phone can disconnect in the same turn as the background flush. Only a new
+  // subscription (or loss of authority) supersedes that last synchronized cut.
+  #shellSubscription = 0;
   #watchPending = false;
   readonly #early: Frame[] = [];
   /** Live stream identities this socket's Host named, by handle. */
@@ -246,7 +249,7 @@ export class ScopedPersonalStream {
     const detail: ObservedDetail = {
       scope,
       transcript: new ThreadTranscriptStore(),
-      text: new ItemTextStore(),
+      text: new ItemTextStore(() => this.#background),
       observers: 0,
       heldBytes: 0,
       liveBytes: 0,
@@ -375,6 +378,7 @@ export class ScopedPersonalStream {
     this.#attachment++;
     this.#fenced = false;
     const generation = ++this.#generation;
+    this.#shellSubscription++;
     this.shell.begin(generation, true);
     const candidate = this.#candidate;
     // A reconnect still holds every row in memory, even when they don't fit on disk.
@@ -413,6 +417,8 @@ export class ScopedPersonalStream {
   }
 
   disconnect() {
+    // Freeze can follow backgrounding before the next checkpoint timer.
+    if (this.#background) this.flushCheckpoints();
     this.#send = undefined;
     this.#handles.clear();
     this.#shellReady = false;
@@ -611,7 +617,10 @@ export class ScopedPersonalStream {
   setBackground(background: boolean) {
     if (background === this.#background) return;
     this.#background = background;
-    if (background) this.flushCheckpoints();
+    if (background) {
+      this.flushCheckpoints();
+      for (const detail of this.#details.values()) detail.text.flush();
+    }
     this.#reconcile();
   }
 
@@ -713,6 +722,7 @@ export class ScopedPersonalStream {
   repairShell() {
     if (!this.#send) return;
     const generation = ++this.#generation;
+    this.#shellSubscription++;
     this.shell.begin(generation, true);
     this.#send({
       type: "client.subscribe",
@@ -1357,9 +1367,7 @@ export class ScopedPersonalStream {
 
   #markDirty(key: PersonalCacheScope["scopeKey"], entry: Dirty) {
     this.#dirty.set(key, entry);
-    if (this.#background) {
-      this.flushCheckpoints();
-    } else if (!this.#quietRequest) {
+    if (!this.#quietRequest) {
       this.#flushTimer ??= setTimeout(
         () => this.flushCheckpoints({ defer: true }),
         checkpointIntervalMs,
@@ -1409,8 +1417,7 @@ export class ScopedPersonalStream {
       if (!checkpoint) continue;
       const authority = this.#authority;
       const detail = entry?.detail;
-      const generation = () =>
-        detail ? detail.subscriptions : this.shell.getSnapshot().generation;
+      const generation = () => (detail ? detail.subscriptions : this.#shellSubscription);
       const taken = generation();
       const current = () =>
         authority === this.#authority &&

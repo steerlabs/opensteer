@@ -1,3 +1,4 @@
+import type { MachineSummary } from "./machines.js";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import {
   AgentConnectionIdSchema,
@@ -400,8 +401,42 @@ const counts = z.object({
  * `change.step` `backing-up` is the copy being written on this computer, where the other computer
  * copies it from.
  */
+const MoveDeviceSchema = z.object({
+  deviceId: z.string().min(1).max(255),
+  state: z.enum(["ready", "update", "asleep", "away"]),
+});
+
+/** The Home previews its own devices. Also used to read Homes predating this preview field. */
+export function mainComputerDevices(
+  machines: readonly MachineSummary[],
+): z.infer<typeof MoveDeviceSchema>[] {
+  const devices: z.infer<typeof MoveDeviceSchema>[] = [];
+  for (const machine of machines) {
+    const platform = machine.device?.platform;
+    if (
+      machine.kind !== "computer" ||
+      machine.ownership === "deployment" ||
+      machine.phoneDisplay ||
+      (platform !== "macos" && platform !== "windows" && platform !== "linux")
+    )
+      continue;
+    const { status } = machine;
+    const state =
+      status === "online"
+        ? "ready"
+        : status === "needs-update" || status === "updating" || status === "update-pending"
+          ? "update"
+          : status === "offline" && machine.asleepSince
+            ? "asleep"
+            : "away";
+    devices.push({ deviceId: machine.id, state });
+  }
+  return devices;
+}
+
 /** What moves along when the main computer changes, and what stays on it. */
 export const FollowingWorkSchema = z.object({
+  devices: z.array(MoveDeviceSchema).optional(),
   tasks: z.int().nonnegative(),
   automations: z.int().nonnegative(),
   staying: z.object({
@@ -456,6 +491,16 @@ export const MainComputerStatusSchema = z.object({
    */
   waitingCloudComputer: z
     .object({ computerId: z.string().min(1).max(200), notNow: z.boolean() })
+    .optional(),
+  /**
+   * The last move ended by itself and Opensteer stayed here: why, until another one starts. Absent
+   * after a move the person stopped, and from older Homes.
+   */
+  stayed: z
+    .object({
+      reason: z.enum(["disk-full", "write-failed", "archive-refused"]),
+      at: z.iso.datetime(),
+    })
     .optional(),
 });
 export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;

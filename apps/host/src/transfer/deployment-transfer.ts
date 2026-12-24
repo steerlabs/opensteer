@@ -8,9 +8,11 @@ import {
   open,
   readdir,
   readFile,
+  readlink,
   rename,
   rm,
   rmdir,
+  symlink,
   unlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -665,9 +667,10 @@ const journalName = "placed.json";
 
 /**
  * What an adoption put on this computer, journaled before it is placed: every directory created,
- * every regular file by its device, inode and SHA-256 content digest, and the credential key file
- * by its digest. A retry verifies already-placed entries against this journal and continues
- * idempotently without deleting anything outside private staging.
+ * every regular file by its device, inode and SHA-256 content digest, every link by where it
+ * points, and the credential key file by its digest. A retry verifies already-placed entries
+ * against this journal and continues idempotently without deleting anything outside private
+ * staging.
  */
 const PlacedEntrySchema = z.discriminatedUnion("kind", [
   z.object({
@@ -684,6 +687,12 @@ const PlacedEntrySchema = z.discriminatedUnion("kind", [
     sha256: z.string(),
   }),
   z.object({
+    kind: z.literal("link"),
+    tree: z.string().min(1),
+    path: z.string().min(1),
+    target: z.string().min(1),
+  }),
+  z.object({
     kind: z.literal("key"),
     file: z.string().min(1),
     sha256: z.string(),
@@ -694,11 +703,13 @@ type PlacedEntry = z.infer<typeof PlacedEntrySchema>;
 interface PlacedIndex {
   readonly dirs: ReadonlySet<string>;
   readonly files: ReadonlyMap<string, Extract<PlacedEntry, { kind: "file" }>>;
+  readonly links: ReadonlyMap<string, string>;
   readonly keys: ReadonlyMap<string, Extract<PlacedEntry, { kind: "key" }>>;
 }
 
 interface VerifiedTree {
   readonly dirs: ReadonlySet<string>;
+  /** Regular files and links. */
   readonly files: ReadonlySet<string>;
 }
 
@@ -710,13 +721,15 @@ function entryKey(entry: PlacedEntry): string {
 function indexPlaced(entries: readonly PlacedEntry[]): PlacedIndex {
   const dirs = new Set<string>();
   const files = new Map<string, Extract<PlacedEntry, { kind: "file" }>>();
+  const links = new Map<string, string>();
   const keys = new Map<string, Extract<PlacedEntry, { kind: "key" }>>();
   for (const entry of entries) {
     if (entry.kind === "dir") dirs.add(`${entry.tree}\0${entry.path}`);
     else if (entry.kind === "file") files.set(`${entry.tree}\0${entry.path}`, entry);
+    else if (entry.kind === "link") links.set(`${entry.tree}\0${entry.path}`, entry.target);
     else keys.set(entry.file, entry);
   }
-  return { dirs, files, keys };
+  return { dirs, files, links, keys };
 }
 
 async function fileIdentityAndDigest(
@@ -762,6 +775,21 @@ function notOurs(path: string): OpensteerError {
 export async function placeFileNoReplace(source: string, destination: string): Promise<void> {
   try {
     await link(source, destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(destination);
+    throw error;
+  }
+  await unlink(source);
+}
+
+/** Makes a link anew where its staged one goes, without ever replacing an entry already there. */
+async function placeLinkNoReplace(
+  source: string,
+  destination: string,
+  target: string,
+): Promise<void> {
+  try {
+    await symlink(target, destination);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(destination);
     throw error;
@@ -870,11 +898,27 @@ async function verifyTargetTree(
         files.add(relPath);
         continue;
       }
+      if (entryStat.isSymbolicLink()) {
+        const points = placed.links.get(`${target}\0${relPath}`);
+        if (points === undefined || (await readlink(fullPath)) !== points) throw notOurs(fullPath);
+        if (staging && (await linkTarget(join(staging, ...relPath.split("/")))) !== points)
+          throw notOurs(fullPath);
+        files.add(relPath);
+        continue;
+      }
       throw notOurs(fullPath);
     }
   };
   await walk(target, "");
   return { dirs, files };
+}
+
+/** Where the link at `path` points; null when there is none. */
+async function linkTarget(path: string): Promise<string | null> {
+  return readlink(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "EINVAL") return null;
+    throw error;
+  });
 }
 
 /** Verifies an existing credential key file matches what this adoption journaled. */
@@ -898,8 +942,8 @@ async function verifyTargetKey(
 }
 
 /**
- * Places every directory and file from `staging` into `target` without ever replacing an existing
- * entry. Entries already verified at `target` from an interrupted attempt of this archive are kept
+ * Places every directory, file and link from `staging` into `target` without ever replacing an
+ * existing entry. Entries already verified at `target` from an interrupted attempt of this archive are kept
  * untouched and their staged duplicates are unlinked.
  */
 async function placeTree(
@@ -913,6 +957,11 @@ async function placeTree(
     readonly relPath: string;
     readonly source: string;
     readonly destination: string;
+  }[] = [];
+  const linksToPlace: {
+    readonly source: string;
+    readonly destination: string;
+    readonly target: string;
   }[] = [];
   const filesAlreadyPresent: string[] = [];
   const journalEntries: PlacedEntry[] = [];
@@ -940,6 +989,16 @@ async function placeTree(
         if (!info) throw new Error(`Staged entry ${source} is not a regular file`);
         journalEntries.push({ kind: "file", tree: target, path: relPath, ...info });
         filesToPlace.push({ relPath, source, destination });
+        continue;
+      }
+      if (entryStat.isSymbolicLink()) {
+        if (verified.files.has(relPath)) {
+          filesAlreadyPresent.push(source);
+          continue;
+        }
+        const points = await readlink(source);
+        journalEntries.push({ kind: "link", tree: target, path: relPath, target: points });
+        linksToPlace.push({ source, destination, target: points });
       }
     }
   };
@@ -952,6 +1011,11 @@ async function placeTree(
   const touchedDirs = new Set<string>();
   for (const { source, destination } of filesToPlace) {
     await placeFileNoReplace(source, destination);
+    touchedDirs.add(dirname(destination));
+  }
+  // Links last: nothing here is ever placed through one.
+  for (const { source, destination, target } of linksToPlace) {
+    await placeLinkNoReplace(source, destination, target);
     touchedDirs.add(dirname(destination));
   }
   for (const source of filesAlreadyPresent) {

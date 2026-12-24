@@ -92,6 +92,7 @@ vi.mock("react-native", async () => {
     useWindowDimensions: () => ({ fontScale: 1, height: 800, scale: 3, width: 400 }),
   };
 });
+vi.mock("../ui/page-presence.js", () => ({ useScreenPresence: () => ({ shown: true }) }));
 vi.mock("@react-navigation/native", async () => {
   const { useEffect } = await import("react");
   return {

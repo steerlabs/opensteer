@@ -5,8 +5,8 @@ import type { ServedApiVersions } from "./authority.js";
 export const oldestSupportedHostApiVersion = 81;
 
 /**
- * Retired on purpose. A published copy that stops at one of these can't open a Home of this tree:
- * both sides say Update Opensteer. The audit names such a copy instead of failing on it.
+ * Retired on purpose. No new release may stop at one of these, and the audit names a published copy
+ * that does instead of failing on it. A Home still answers such a copy from `minimumServedApiVersion`.
  * 80: one plugin system (docs/plugins-and-custom-ui.md) replaced what came with a device.
  */
 export const retiredHostApiVersions: readonly number[] = [80];

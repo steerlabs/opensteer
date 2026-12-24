@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import { expect, it, vi } from "vitest";
+import { givenBilling } from "./given.js";
 import {
   CloudComputerStripe,
   StripePaidCheckoutSchema,
@@ -71,6 +72,19 @@ it("reads the invoice subscription from the current Stripe shape", () => {
     operation: "billing",
     subscriptionId: "sub_1",
   });
+});
+
+it("takes no billing id of a given computer from outside", () => {
+  const { stripeSubscriptionId: id } = givenBilling();
+  for (const event of [
+    { type: "invoice.paid", data: { object: { subscription: id } } },
+    { type: "customer.subscription.deleted", data: { object: { id } } },
+  ]) {
+    const decode = (text: string) => decodeStripeEvent(Buffer.from(text));
+    const text = JSON.stringify({ id: "evt_1", ...event });
+    expect(() => decode(text)).toThrow("Invalid Stripe event");
+    expect(decode(text.replaceAll(id, "sub_1"))).toMatchObject({ subscriptionId: "sub_1" });
+  }
 });
 
 it("sends form-encoded Checkout and Billing Portal requests and redacts Stripe failures", async () => {

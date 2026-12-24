@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  compactConversation,
   conversationMeter,
   conversationMeterName,
   planLimits,
   type ConversationMeter,
 } from "./conversation-meter.js";
+import type { MessageOutbox } from "./message-outbox.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
 
 const now = Date.parse("2026-12-22T12:00:00.000Z");
@@ -81,6 +83,19 @@ describe("the meter by the message box", () => {
       "Conversation 50% full. Session limit 93% used",
     );
   });
+});
+
+it("asks the engine to summarize once it is done with any reply", async () => {
+  const enqueue = vi.fn<MessageOutbox["enqueue"]>().mockResolvedValue("local");
+  await compactConversation({ enqueue } as unknown as MessageOutbox, "thr_1");
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      content: [{ type: "text", text: "/compact" }],
+      delivery: "queue",
+      threadId: "thr_1",
+      type: "thread.sendMessage",
+    }),
+  );
 });
 
 it("lists every limit that still stands, with when it resets", () => {

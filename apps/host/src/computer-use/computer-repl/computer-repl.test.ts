@@ -3,6 +3,7 @@ import { DeviceIdSchema } from "@opensteer/core";
 import { createId } from "@opensteer/core";
 import { DeviceAccessRefusal } from "../../administration/device-access.js";
 import { Worker } from "node:worker_threads";
+import { slowWorker } from "./computer-repl-worker.test-support.js";
 import { computerReplLimits } from "./messages.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ComputerReplService } from "./computer-repl-service.js";
@@ -33,14 +34,27 @@ const output = (result: Awaited<ReturnType<ComputerReplService["execute"]>>) =>
     .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("\n");
+/** Its CPU counts fifty times, so a script reaches the CPU limit after a tenth of a second. */
+let slowService: ComputerReplService;
+const slowRuns = ["endless", "other"].map((runId) => ({ runId, generation: 1 }));
 beforeAll(async () => {
-  service = new ComputerReplService({ invoke: async () => ({ value: [] }) });
-  expect(output(await service.execute({ runId: runId(), generation: 1 }, "return 1"))).toBe("1");
+  const invoke = async () => ({ value: [] });
+  service = new ComputerReplService({ invoke });
+  slowService = new ComputerReplService({
+    invoke,
+    workerEntry: slowWorker(50, 1),
+  });
+  // Each Run's first script starts its context, and the first of all the worker.
+  const ready = await Promise.all([
+    service.execute({ runId: runId(), generation: 1 }, "return 1"),
+    ...slowRuns.map((run) => slowService.execute(run, "return 1")),
+  ]);
+  expect(ready.map(output)).toEqual(["1", "1", "1"]);
 });
 afterEach(async () => {
   await Promise.all(started.splice(0).map((id) => service.endRun(id)));
 });
-afterAll(() => service.close());
+afterAll(() => Promise.all([service.close(), slowService.close()]));
 function setup(invoke?: ConstructorParameters<typeof ComputerReplService>[0]["invoke"]) {
   const context = { runId: runId(), generation: 1 };
   return {
@@ -314,12 +328,14 @@ describe("computer REPL worker boundary", () => {
       output(await run("return [typeof process,typeof require,typeof fetch,typeof setTimeout]")),
     ).toBe('["undefined","undefined","undefined","undefined"]');
   });
-  it("interrupts a synchronous slice without blocking the Host", async () => {
-    const { run } = setup();
-    const result = await run("while(true) {}");
-    expect(result.isError).toBe(true);
-    expect(output(result)).toContain("100 ms of CPU time without awaiting");
-    expect(output(await run("return 42"))).toBe("42");
+  it("ends a script that never stops computing, then runs another", async () => {
+    const [endless, other] = await Promise.all([
+      slowService.execute(slowRuns[0]!, "while(true) {}"),
+      slowService.execute(slowRuns[1]!, "return 42"),
+    ]);
+    expect(output(endless)).toBe("cpu-limit: The code exceeded 5 seconds of CPU time.");
+    expect(endless.isError).toBe(true);
+    expect(output(other)).toBe("42");
   });
   it("refuses code and output beyond the byte limits", async () => {
     const { run } = setup();
@@ -344,7 +360,6 @@ describe("computer REPL worker boundary", () => {
   });
   describe("on a worker preempted mid-slice", () => {
     let worker: Worker;
-    const release = new Int32Array(new SharedArrayBuffer(4));
     const messages: Record<string, unknown>[] = [];
     const execute = (context: string, code: string) =>
       new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -361,9 +376,8 @@ describe("computer REPL worker boundary", () => {
         worker.postMessage({ type: "execute", context, callId: context, code });
       });
     beforeAll(async () => {
-      // The flood's thread loses twice the slice budget mid-slice, as on a busy
-      // machine; its budgets charge only the guest's own time. The hog's thread
-      // loses more than the wall bound a slice may hold the shared worker.
+      // The flood's thread loses 200 ms while it runs, as on a busy machine; its
+      // budgets charge only the guest's own time.
       worker = new Worker(new URL("./computer-repl-worker.ts", import.meta.url), {
         execArgv: [
           "--import",
@@ -373,12 +387,7 @@ describe("computer REPL worker boundary", () => {
         ],
         workerData: {
           preempted: {
-            "flood-warm": { afterPrints: 1000, ms: 2 * computerReplLimits.sliceMs },
-            hog: {
-              afterPrints: 1,
-              ms: computerReplLimits.sliceWallMs + 100,
-              release: release.buffer,
-            },
+            "flood-warm": { afterPrints: 1000, ms: 200 },
           },
         },
       });
@@ -411,27 +420,6 @@ describe("computer REPL worker boundary", () => {
       const error = enormous.error as { code: string; message: string };
       expect(Buffer.byteLength(error.code)).toBeLessThanOrEqual(128);
       expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(8192);
-    });
-    it("ends a slice that holds the shared worker past its wall bound, then runs another Run", async () => {
-      messages.length = 0;
-      const hog = execute("hog", 'print("holding"); while(true){}');
-      await vi.waitFor(() =>
-        expect(messages.some((m) => m.context === "hog" && m.text === "holding")).toBe(true),
-      );
-      // The hog's thread stays stalled until the other Run is queued behind it.
-      const other = execute("other-warm", "return 42");
-      Atomics.store(release, 0, 1);
-      Atomics.notify(release, 0);
-      const [held, healthy] = await Promise.all([hog, other]);
-      expect(held.error).toMatchObject({ code: "slice-limit" });
-      expect((held.error as { message: string }).message).toContain(
-        "held the shared computer worker",
-      );
-      expect(healthy.error).toBeUndefined();
-      expect(messages.some((m) => m.context === "other-warm" && m.text === "42")).toBe(true);
-      expect(messages.findIndex((m) => m.context === "hog" && m.type === "done")).toBeLessThan(
-        messages.findIndex((m) => m.context === "other-warm" && m.type === "done"),
-      );
     });
   });
   it("keeps accepted output and an error when a Host text emission exceeds the remainder", async () => {
@@ -847,19 +835,11 @@ describe("computer REPL worker boundary", () => {
   });
   it("refuses oversized arguments by their length, before the Host copies them", async () => {
     const { run } = setup();
-    // Built before an await: the slice that calls sleep spends only the guest
-    // library's serialization of an argument one unit over the limit.
     expect(
       output(await run(`const big = "x".repeat(${sleepArgument.over}); await 0; await sleep(big)`)),
     ).toBe("failed: Computer arguments exceed 1 MiB.");
   });
-  describe("on a slow worker", () => {
-    // Its CPU counts four times, as on a machine four times slower. A hosted
-    // runner at least 2.8 times slower than a Mac ran out of slice before this
-    // refusal: on the Mac the old case's slice took 36 ms, 14 of them the test's own
-    // "x".repeat of 4 MiB, 21 the guest library's JSON.stringify of it, 0.06 the
-    // Host's length check. Its Host also spends two slices' CPU parsing a large
-    // argument, which is the Host's work and never the guest's slice.
+  describe("an argument at the byte limit", () => {
     let worker: Worker;
     const messages: Record<string, unknown>[] = [];
     const execute = (context: string, code: string) =>
@@ -886,28 +866,21 @@ describe("computer REPL worker boundary", () => {
       });
     beforeAll(async () => {
       worker = new Worker(new URL("./computer-repl-worker.ts", import.meta.url), {
-        execArgv: [
-          "--import",
-          "tsx",
-          "--import",
-          new URL("./computer-repl-worker.test-support.ts", import.meta.url).href,
-        ],
-        workerData: { slowed: { cpuScale: 4, hostParseMs: 2 * computerReplLimits.sliceMs } },
+        execArgv: ["--import", "tsx"],
       });
-      await execute("slow-warm", "return 1");
+      await execute("warm", "return 1");
     });
     afterAll(() => worker.terminate());
     it("refuses an oversized argument by its length and admits one at the limit", async () => {
       messages.length = 0;
       const refused = await execute(
-        "slow-over",
+        "over",
         `const big = "x".repeat(${sleepArgument.over}); await 0; await sleep(big)`,
       );
       expect(refused.error).toMatchObject({ message: "Computer arguments exceed 1 MiB." });
       expect(messages.some((m) => m.type === "request")).toBe(false);
-      // Its Host copy and parse are the Host's work, not the guest's slice.
       const admitted = await execute(
-        "slow-limit",
+        "at-limit",
         `const big = "x".repeat(${sleepArgument.over - 1}); await 0; await sleep(big)`,
       );
       expect(admitted.error).toBeUndefined();

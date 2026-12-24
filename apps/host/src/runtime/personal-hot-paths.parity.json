@@ -115,10 +115,10 @@
       "select \"device_profile\", \"allowed_modules\", \"connection_generation\", \"id\" as \"runner_id\", \"kind\" as \"runner_kind\", \"public_key_fingerprint\", \"public_key_pem\", \"revoked_at\" from \"runners\" where \"id\" = $1",
       "select \"device_profile\", \"allowed_modules\", \"created_by\", \"name\", \"owner_kind\", \"owner_user_id\", \"runner_kind\" from \"runner_enrollments\" where \"token_hash\" = $1",
       "select \"device_profile\", \"device\", \"allowed_modules\", \"id\", \"kind\", \"name\", \"owner_kind\", \"public_key_fingerprint\", \"public_key_pem\", \"revoked_at\", \"sign_in_required_at\", \"capabilities\" from \"runners\" where \"id\" = $1 for no key update",
-      "select \"device_profile\", \"screen_setup\", \"allowed_modules\", \"initial_access\", \"prepared_identity\", \"consumed_at\", \"created_by\", \"ephemeral\", \"expires_at\", \"name\", \"owner_kind\", \"owner_user_id\", \"runner_id\", \"runner_kind\" from \"runner_enrollments\" where \"token_hash\" = $1 for no key update",
+      "select \"device_profile\", \"screen_setup\", \"allowed_modules\", \"initial_access\", \"prepared_identity\", \"consumed_at\", \"created_by\", \"ephemeral\", \"expires_at\", \"idempotency_key\", \"name\", \"owner_kind\", \"owner_user_id\", \"runner_id\", \"runner_kind\" from \"runner_enrollments\" where \"token_hash\" = $1 for no key update",
       "select \"device_profile\", \"screen_setup\", \"consumed_at\", \"allowed_modules\", \"issuance_modules\", \"initial_access\", \"prepared_identity\", \"expires_at\", \"id\", \"name\", \"owner_user_id\", \"request_fingerprint\", \"runner_kind\", \"ephemeral\", \"token_hash\" from \"runner_enrollments\" where \"created_by\" is null and \"idempotency_key\" = $1 for no key update",
       "select \"devices\".\"id\", \"devices\".\"access_policy\" from \"devices\" inner join \"device_drivers\" on \"device_drivers\".\"device_id\" = \"devices\".\"id\" where \"device_drivers\".\"runner_id\" = $1 and \"device_drivers\".\"role\" = $2 and \"device_drivers\".\"detached_at\" is null and \"devices\".\"kind\" = $3 and \"devices\".\"removed_at\" is null for no key update of \"devices\"",
-      "select \"disabled_at\", \"email\", \"id\" from \"users\" where \"disabled_at\" is null",
+      "select \"disabled_at\", \"id\" from \"users\" order by \"created_at\" asc, \"id\" asc",
       "select \"email\", \"id\" from \"users\" where \"disabled_at\" is null for no key update",
       "select \"encrypted_payload\", \"key_version\" from \"credential_vault_canaries\" where \"key_version\" = $1",
       "select \"encrypted_payload\", \"key_version\" from \"credential_vault_canaries\" where \"key_version\" = $1",
@@ -278,8 +278,8 @@
       "select to_regclass('public.kysely_migration') is not null as exists",
       "start transaction isolation level repeatable read read only",
       "update \"auth_admissions\" set \"consumed_at\" = $1, \"consumed_by\" = $2 where \"id\" = $3 and \"consumed_at\" is null",
-      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"last_commit_at\" = $4, \"resource_revisions\" = $5, \"pending_request_count\" = $6, \"unread_task_count\" = $7 where \"deployment_id\" = $8",
-      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"last_commit_at\" = $4, \"resource_revisions\" = $5, \"pending_request_count\" = $6, \"unread_task_count\" = $7 where \"deployment_id\" = $8",
+      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"retained_change_bytes\" = $4, \"last_commit_at\" = $5, \"resource_revisions\" = $6, \"pending_request_count\" = $7, \"unread_task_count\" = $8 where \"deployment_id\" = $9",
+      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"retained_change_bytes\" = $4, \"last_commit_at\" = $5, \"resource_revisions\" = $6, \"pending_request_count\" = $7, \"unread_task_count\" = $8 where \"deployment_id\" = $9",
       "update \"command_attempts\" set \"state\" = $1, \"settled_at\" = $2 where \"state\" = $3",
       "update \"commands\" set \"dispatcher_id\" = $1, \"status\" = $2, \"updated_at\" = $3 where \"status\" = $4 and \"type\" in ($5, $6, $7, $8) and not exists (select \"id\" from \"runs\" where \"runs\".\"id\" = \"commands\".\"run_id\" and \"finish_intent\" is not null)",
       "update \"devices\" set \"access_policy\" = $1::jsonb, \"access_policy_revision\" = access_policy_revision+1, \"updated_at\" = $2 where \"id\" = $3",
@@ -367,9 +367,9 @@
       "set local statement_timeout = <ms>",
       "update \"browser_sessions\" set \"state\" = $1, \"updated_at\" = $2 where \"id\" = $3 and \"state\" not in ($4, $5) and \"state\" != $6 and \"state\" in ($7, $8) returning \"created_at\", \"runner_id\", \"id\", \"origin\", \"opener\", \"placement_key\", \"profile_id\", \"runtime_id\", \"state\", \"updated_at\"",
       "update \"browser_tab_opens\" set \"binding\" = $1 where \"owner_id\" = $2 and \"idempotency_key\" = $3 and binding -> 'outcome' ->> 'kind' = 'pending' and binding ->> 'requestFingerprint' = $4 and binding ->> 'chosenSessionId' = $5 and binding ->> 'initialPageOperationKey' = $6 returning \"binding\"",
-      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"last_commit_at\" = $4, \"resource_revisions\" = $5, \"pending_request_count\" = $6, \"unread_task_count\" = $7 where \"deployment_id\" = $8",
-      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"last_commit_at\" = $4, \"resource_revisions\" = $5, \"pending_request_count\" = $6, \"unread_task_count\" = $7 where \"deployment_id\" = $8",
-      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"last_commit_at\" = $4, \"resource_revisions\" = $5, \"pending_request_count\" = $6, \"unread_task_count\" = $7 where \"deployment_id\" = $8",
+      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"retained_change_bytes\" = $4, \"last_commit_at\" = $5, \"resource_revisions\" = $6, \"pending_request_count\" = $7, \"unread_task_count\" = $8 where \"deployment_id\" = $9",
+      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"retained_change_bytes\" = $4, \"last_commit_at\" = $5, \"resource_revisions\" = $6, \"pending_request_count\" = $7, \"unread_task_count\" = $8 where \"deployment_id\" = $9",
+      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"retained_change_bytes\" = $4, \"last_commit_at\" = $5, \"resource_revisions\" = $6, \"pending_request_count\" = $7, \"unread_task_count\" = $8 where \"deployment_id\" = $9",
       "update \"tab_layouts\" set \"revision\" = $1, \"items\" = $2::jsonb where \"owner_id\" = $3"
     ],
     "viewer attach": [
@@ -558,7 +558,7 @@
       "select \"browser_sessions\".\"id\", \"browser_sessions\".\"profile_id\", \"browser_profiles\".\"archived_at\" as \"profile_archived_at\" from \"browser_sessions\" left join \"browser_profiles\" on \"browser_profiles\".\"id\" = \"browser_sessions\".\"profile_id\" where \"browser_sessions\".\"id\" = $1 for no key update of \"browser_sessions\"",
       "select *, clock_timestamp() as \"now\" from \"client_sync_state\" limit $1 for no key update",
       "update \"browser_sessions\" set \"state\" = $1, \"updated_at\" = $2 where \"id\" = $3 and \"state\" not in ($4, $5) and \"state\" != $6 returning \"created_at\", \"runner_id\", \"id\", \"origin\", \"opener\", \"placement_key\", \"profile_id\", \"runtime_id\", \"state\", \"updated_at\"",
-      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"last_commit_at\" = $4, \"resource_revisions\" = $5, \"pending_request_count\" = $6, \"unread_task_count\" = $7 where \"deployment_id\" = $8"
+      "update \"client_sync_state\" set \"sequence\" = $1, \"pruned_through_sequence\" = $2, \"retained_change_count\" = $3, \"retained_change_bytes\" = $4, \"last_commit_at\" = $5, \"resource_revisions\" = $6, \"pending_request_count\" = $7, \"unread_task_count\" = $8 where \"deployment_id\" = $9"
     ]
   }
 }

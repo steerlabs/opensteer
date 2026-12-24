@@ -29,6 +29,7 @@ export interface DeviceNeeds {
   readonly deviceId: DeviceId;
   readonly deviceName: string;
   readonly title: string;
+  readonly forceRefresh?: boolean;
   readonly needs: readonly [DeviceNeed, ...DeviceNeed[]];
 }
 
@@ -83,11 +84,29 @@ export class DeviceNeedAsk {
     /** The plugin whose own app lacks it; absent when Opensteer itself does. */
     readonly plugin?: MacPluginApp | undefined;
   }): Promise<DeviceNeeds | null> {
+    // Invalidate only the grant contradicted by this refusal, before admission
+    // can yield to a fresh report. A companion permission never refused the call.
+    let forceRefresh = false;
+    if (refusal.code === permissionRequiredCode && refusal.permission) {
+      const path = refusal.plugin
+        ? ["plugins", refusal.plugin.bundleId, refusal.permission]
+        : ["permissions", refusal.permission];
+      const changed = await this.#options.database
+        .updateTable("devices")
+        .set({ facts: sql<DeviceFacts>`jsonb_set(facts, ${path}::text[], '"denied"')` })
+        .where("id", "=", refusal.machineId)
+        .where("platform", "=", "macos")
+        .where("removedAt", "is", null)
+        .where(sql<string>`facts #>> ${path}::text[]`, "=", "granted")
+        .executeTakeFirst();
+      forceRefresh = changed.numUpdatedRows > 0n;
+    }
     const device = await this.#device(refusal.machineId);
     if (!device) return null;
     // Only a Mac reports these permissions, so no other device could ever answer for one.
     const permission = device.platform === "macos" ? refusal.permission : undefined;
-    return refusedDeviceNeeds({ ...refusal, ...device, permission });
+    const needs = refusedDeviceNeeds({ ...refusal, ...device, permission });
+    return needs && forceRefresh ? { ...needs, forceRefresh } : needs;
   }
 
   /** A permission of a Mac or an iPhone, where that device has not said it is on. */
@@ -120,29 +139,9 @@ export class DeviceNeedAsk {
   /** Opens the Request, or finds the one this task already waits on. */
   async open(
     caller: TaskCaller,
-    { deviceId, deviceName, needs, title }: DeviceNeeds,
+    { deviceId, deviceName, needs, title, forceRefresh }: DeviceNeeds,
     call: { readonly id: string; readonly reason?: string | undefined },
   ) {
-    // A live refusal can arrive while `devices.facts` still holds an older "granted" from before
-    // revocation. Downgrade any contradicted grant before opening so reconciliation cannot
-    // immediately false-fulfill the Request against stale facts.
-    let downgraded = false;
-    const facts = needs.some((need) => need.kind === "os-permission")
-      ? ((await this.#device(deviceId))?.facts ?? null)
-      : null;
-    for (const need of needs) {
-      if (need.kind !== "os-permission") continue;
-      const { permission, plugin } = need;
-      if (permissionState(facts, permission, plugin) !== "granted") continue;
-      downgraded = true;
-      const path = plugin ? ["plugins", plugin.bundleId, permission] : ["permissions", permission];
-      await this.#options.database
-        .updateTable("devices")
-        .set({ facts: sql<DeviceFacts>`jsonb_set(facts, ${path}::text[], '"denied"')` })
-        .where("id", "=", deviceId)
-        .where("removedAt", "is", null)
-        .execute();
-    }
     const detail = call.reason?.trim();
     const { request, replayed } = await this.#options.requests.createDeviceNeedsRequest({
       callId: call.id,
@@ -155,7 +154,7 @@ export class DeviceNeedAsk {
       requestedBy: caller.userId,
     });
     if (request.status === "pending")
-      this.#options.asked?.(deviceId, downgraded ? { force: true } : undefined);
+      this.#options.asked?.(deviceId, forceRefresh ? { force: true } : undefined);
     return { request, replayed };
   }
 

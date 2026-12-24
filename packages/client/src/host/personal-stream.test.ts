@@ -7026,3 +7026,45 @@ test.each(["quiet", "background"] as const)(
     expect(checkpointStringifies()).toHaveLength(1);
   },
 );
+
+test("background saves before suspension even if freeze disconnects in the same turn", async () => {
+  vi.useFakeTimers();
+  const storage = memoryCheckpointStorage();
+  const f = fixture(createPersonalStreamCache(storage));
+  f.syncShell();
+  f.syncDetail();
+  f.stream.setBackground(true);
+  f.stream.disconnect();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(storage.values.size).toBe(2);
+});
+
+test("background shell updates share a checkpoint at the normal deadline", async () => {
+  vi.useFakeTimers();
+  const storage = memoryCheckpointStorage();
+  const write = vi.spyOn(storage, "write");
+  const f = fixture(createPersonalStreamCache(storage));
+  f.syncShell();
+  f.stream.setBackground(true);
+  await vi.advanceTimersByTimeAsync(0);
+  for (let i = 2; i <= 5; i++) {
+    const sequence = String(i);
+    expect(
+      f.stream.receive({
+        ...f.shell,
+        type: "host.changes",
+        fromSequence: String(i - 1),
+        throughSequence: sequence,
+        changes: [
+          { ...upsert("task", task.id, { ...task, revision: sequence }), sequence, ordinal: 0 },
+        ],
+      }),
+    ).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(write).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(write.mock.calls[1]![1])).toMatchObject({ cursor: { afterSequence: "5" } });
+});
