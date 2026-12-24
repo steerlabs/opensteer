@@ -189,12 +189,17 @@ export class PersonalLiveText {
     this.#onError = onError;
   }
 
-  /** A durable card may have been placed: a provisional one on screen moves past it. */
+  /**
+   * A durable card may have been placed. A provisional one on screen moves past it; with none, the
+   * known tail is stale, and the next card reads its own place. A read under way may be too.
+   */
   committed(changedScopes: ReadonlySet<string>) {
     for (const scope of changedScopes) {
       if (!scope.startsWith("thread:")) continue;
       const threadId = scope.slice("thread:".length) as ThreadId;
-      if (this.#hasProvisional(threadId)) this.#followTail(threadId);
+      if (this.#hasProvisional(threadId) || this.#tailReads.has(threadId))
+        this.#followTail(threadId);
+      else this.#tails.delete(threadId);
     }
   }
 

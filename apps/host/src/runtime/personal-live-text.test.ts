@@ -230,13 +230,29 @@ describe("following a thread's tail", () => {
     // Nothing on screen: durable commits cost no read.
     for (let commit = 0; commit < 100; commit++) f.live.committed(inFirst);
     expect(reads).toHaveLength(2);
+    // The next card reads its own place, after the durable cards those commits placed.
     f.append("Reply");
-    for (let commit = 0; commit < 100; commit++) f.live.committed(elsewhere);
-    expect(reads).toHaveLength(2);
-    f.live.committed(inFirst);
     expect(reads).toHaveLength(3);
-    await reads[2]!.answer("7");
+    expect(f.published).toEqual([]);
+    await reads[2]!.answer("5");
+    expect(f.published).toMatchObject([{ item: { position: "6" }, update: { text: "Reply" } }]);
+    for (let commit = 0; commit < 100; commit++) f.live.committed(elsewhere);
+    expect(reads).toHaveLength(3);
+    f.live.committed(inFirst);
+    expect(reads).toHaveLength(4);
+    await reads[3]!.answer("7");
     expect(f.published.at(-1)).toMatchObject({ item: { position: "8" } });
+  });
+
+  it("never places a card by a tail read before a later commit", async () => {
+    const { reads, readTail } = tailReads();
+    const f = recorded({ readTail });
+    // A tool step commits while the Run's first read is under way, with no card on screen.
+    f.live.committed(new Set([`thread:${f.threadId}`]));
+    await reads[0]!.answer("2");
+    await reads[1]!.answer("3");
+    f.append("Reply.\n\n");
+    expect(f.published).toMatchObject([{ item: { position: "4" } }]);
   });
 
   it("reads once more for the commits made during a read, however many", async () => {
