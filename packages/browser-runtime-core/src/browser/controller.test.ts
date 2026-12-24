@@ -6383,6 +6383,122 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
+  it.each(["copy", "cut", "paste", "undo", "beginInput", "finishInput", "insertText"] as const)(
+    "ends %s when the receiving document goes away",
+    async (kind) => {
+      const cdp = page.cdpSession;
+      const close = vi.fn(async () => null);
+      const controller = new BrowserController({
+        cdpRouter,
+        claims: validClaims({ editingVersion: 2, clipboard: true }),
+        files,
+        ledger,
+        replaceSiteCookies,
+        signIns: noSignIns(),
+        sink,
+        clipboard: { open: async () => ({ close }) },
+      });
+      const lost = Promise.withResolvers<unknown>();
+      await controller.start();
+      try {
+        await flushMicrotasks();
+        const surfaceId = activeSurfaceId();
+        const world = cdp.sent.find(
+          (entry) =>
+            entry.method === "Runtime.addBinding" &&
+            String(entry.parameters?.executionContextName).startsWith("opensteer-editing-"),
+        )!.parameters!;
+        cdp.emit("Runtime.executionContextCreated", {
+          context: {
+            id: 7,
+            uniqueId: randomUUID(),
+            name: world.executionContextName,
+            origin: "https://example.test",
+            auxData: { frameId: "child", isDefault: false },
+          },
+        });
+        cdp.emit("Runtime.bindingCalled", {
+          name: world.name,
+          executionContextId: 7,
+          payload: JSON.stringify({
+            fieldId: "field",
+            selectionRevision: 0,
+            field: { kind: "text", multiline: false, sensitive: false },
+            caret: null,
+          }),
+        });
+        await flushMicrotasks();
+        const editing = sink.messages.filter((m) => m.type === "browser.editing").at(-1)!;
+        const contextId = editing.context.contextId;
+        const producerId = randomUUID();
+        const operationId = randomUUID();
+        const common = { surfaceId, contextId, producerId, operationId };
+        let blocked = false;
+        const hang = () => {
+          blocked = true;
+          return lost.promise;
+        };
+        cdp.responses.set("Runtime.evaluate", (p?: Record<string, unknown>) =>
+          (kind === "beginInput" || kind === "finishInput") && String(p?.expression).includes(kind)
+            ? hang()
+            : { result: { value: { ok: true } } },
+        );
+        if (kind === "insertText") cdp.responses.set("Input.insertText", hang);
+        else if (kind !== "beginInput" && kind !== "finishInput")
+          cdp.responses.set("Input.dispatchKeyEvent", hang);
+        const clipboard = kind === "paste" || kind === "copy" || kind === "cut";
+        const work = controller.handle(
+          kind === "paste"
+            ? { ...common, type: "clipboard.paste-data", items: [{ type: "text/plain", size: 1 }] }
+            : kind === "copy" || kind === "cut"
+              ? { ...common, type: kind === "copy" ? "clipboard.copy" : "clipboard.cut" }
+              : kind === "insertText"
+                ? {
+                    type: "input.text",
+                    surfaceId,
+                    producerId,
+                    edit: { contextId, text: "a", before: "", after: "" },
+                  }
+                : { type: "input.command", command: "undo", surfaceId, contextId, producerId },
+        );
+        if (kind === "paste")
+          await controller.handle({
+            type: "clipboard.part",
+            producerId,
+            part: { operationId, index: 0, data: "YQ==" },
+          });
+        let done = false;
+        void work.then(() => {
+          done = true;
+        });
+        await flushMicrotasks();
+        expect(blocked).toBe(true);
+        cdp.emit("Page.frameNavigated", { frame: { id: "other", parentId: "main" } });
+        await flushMicrotasks();
+        expect(done).toBe(false);
+        cdp.emit("Page.frameNavigated", { frame: { id: "child", parentId: "main" } });
+        await flushMicrotasks();
+        expect(done).toBe(true);
+        if (clipboard) {
+          expect(close).toHaveBeenCalledTimes(1);
+          expect(
+            sink.messages.filter(
+              (m) => m.type === "clipboard.result" && m.operationId === operationId,
+            ),
+          ).toMatchObject([{ outcome: "stale" }]);
+          expect(controller.diagnostics()[0]?.editing["clipboard.unknown"]).toBe(1);
+          lost.resolve({});
+          await flushMicrotasks();
+          expect(commandsNamed("Input.dispatchKeyEvent", page)).toHaveLength(1);
+        }
+      } finally {
+        lost.resolve({});
+        await controller.close();
+        await ledger.close();
+      }
+    },
+  );
+
   // PH2: live in-page focus check for clipboard.paste-data and clipboard.paste after all awaits,
   // and paste over selection refused as one unit when its preceding deletion edit was refused.
   it("verifies focus live in page right before pasting and refuses paste-over-selection after a refused deletion", async () => {

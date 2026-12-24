@@ -21,7 +21,7 @@ import {
 import { ExecutionContextInventory } from "@opensteer/browser-core";
 import { InputDocumentLeft } from "@opensteer/browser-core/input-lane";
 import { FrameCdpSessions } from "./frame-cdp.js";
-import type { CdpSession, NativeEditingTransport } from "./backend.js";
+import { pageCdp, type CdpSession, type NativeEditingTransport } from "./backend.js";
 import { installEditingObserver } from "./editing-dom.js";
 
 /** The frame vanished before it could be located, and its input still went unanswered. */
@@ -299,11 +299,12 @@ export class PageEditingObserver {
       this.#frames = null;
       return;
     }
+    cdp.guardInput = this.guardInput;
     this.#frames = new FrameCdpSessions(
       cdp,
       (session) => {
         const child = new PageEditingObserver(
-          session,
+          pageCdp(session),
           (context) => {
             if (context.field) {
               this.#activeChild = child;
@@ -1169,12 +1170,42 @@ export class PageEditingObserver {
     timers: Set<ReturnType<typeof setTimeout>>;
   }>();
 
-  async dispatchInput<T>(send: () => Promise<T>, point?: InputPoint): Promise<T> {
+  /** Mouse capture stays with the press, even when a drag leaves the frame. */
+  pointerTarget?: (parameters: Readonly<Record<string, unknown>>) => InputPoint | undefined;
+
+  readonly guardInput = <T>(
+    method: string,
+    params: Record<string, unknown> | undefined,
+    send: () => Promise<T>,
+  ): Promise<T> => {
+    const root = this.#root ?? this;
+    if (
+      method.startsWith("Input.dispatch") ||
+      method === "Input.insertText" ||
+      method === "Input.imeSetComposition"
+    )
+      return root.dispatchInput(
+        send,
+        method === "Input.dispatchMouseEvent" && params ? root.pointerTarget?.(params) : undefined,
+      );
+    // These context ids belong to the private editing world, not the page's scripts.
+    if (method === "Runtime.evaluate" && typeof params?.contextId === "number") {
+      const frame = this.#contexts.get(params.contextId);
+      if (frame) return root.dispatchInput(send, undefined, { observer: this, frame });
+    }
+    return send();
+  };
+
+  private async dispatchInput<T>(
+    send: () => Promise<T>,
+    point?: InputPoint,
+    target = this.#keyTarget,
+  ): Promise<T> {
     if (this.#native) return send();
     const left = Promise.withResolvers<never>();
     const pending = {
       point,
-      target: this.#keyTarget,
+      target,
       left: (expired = false) =>
         left.reject(expired ? new InputGraceExpired() : new InputDocumentLeft()),
       timers: new Set<ReturnType<typeof setTimeout>>(),
@@ -1197,6 +1228,8 @@ export class PageEditingObserver {
       target.frame === frame ||
       ((frame === undefined || frame === this.#rootFrame) &&
         (this === root || target.observer === this));
+    if (frame !== undefined)
+      for (const [id, owner] of this.#contexts) if (owner === frame) this.#contexts.delete(id);
     if (left(root.#keyTarget)) root.#keyTarget = null;
     for (const pending of root.#pendingInputs) {
       if (!pending.point) {
@@ -1318,6 +1351,7 @@ export class PageEditingObserver {
         .catch(() => undefined);
       return;
     }
+    if (this.#contexts.get(contextId) !== frameId) return;
     await this.#cdp
       .send("Runtime.evaluate", {
         contextId,
@@ -1769,6 +1803,7 @@ export class PageEditingObserver {
 
   async close(): Promise<void> {
     this.#closed = true;
+    if (this.#cdp.guardInput === this.guardInput) delete this.#cdp.guardInput;
     this.#documentLeft();
     // The owner stops with its world below; an open key bracket ends with it.
     this.#keyBracket = null;

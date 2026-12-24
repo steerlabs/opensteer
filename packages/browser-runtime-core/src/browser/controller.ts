@@ -270,7 +270,7 @@ function ignoreDepartedInput(error: unknown): void {
  * which page and point to release.
  */
 interface PointerGesture {
-  readonly cdp: CdpChannel;
+  readonly cdp: Pick<CdpChannel, "send" | "cancelDragging">;
   /** Resize and departure may converge while CDP is acknowledging cleanup. */
   cleanup: Promise<void> | null;
   readonly press: { readonly x: number; readonly y: number };
@@ -735,7 +735,7 @@ export class BrowserController {
   private readonly canceledGenerations = new Map<string, number>();
   private readonly hoverOwners = new Map<
     BrowserSurfaceId,
-    { owner: string; cdp: CdpChannel; point: { x: number; y: number } }
+    { owner: string; cdp: PointerGesture["cdp"]; point: { x: number; y: number } }
   >();
   private readonly cleanupReservations = new Set<string>();
   private readonly laneIdleTimers = new Map<BrowserSurfaceId, ReturnType<typeof setTimeout>>();
@@ -2431,7 +2431,7 @@ export class BrowserController {
         if (!applied) this.editingCounters.stale = (this.editingCounters.stale ?? 0) + 1;
         return;
       }
-      const outcome = (result: "refused" | "pasted" | "empty" | "too-large") =>
+      const outcome = (result: "refused" | "pasted" | "empty" | "too-large" | "stale") =>
         this.clipboardResult(message, {
           type: "clipboard.result",
           surfaceId: active.surface.id,
@@ -2464,10 +2464,12 @@ export class BrowserController {
           : message.type === "clipboard.copy"
             ? "copy"
             : "cut";
+      let sent = false;
       try {
         const result = await this.clipboard!.run(active.page, input, () => {
           const dispatch = () => {
             this.recordPasskeyInput(message, active.surface.id);
+            sent = true;
             return cdp.send(
               "Input.dispatchKeyEvent",
               editingCommandParameters(command, this.platform),
@@ -2503,6 +2505,14 @@ export class BrowserController {
               m.type === "clipboard.result" ? this.clipboardResult(message, m) : this.send(m),
           );
       } catch (error) {
+        if (sent) {
+          // The existing wire can say the operation went stale, never that it did not happen.
+          this.editingCounters["clipboard.unknown"] =
+            (this.editingCounters["clipboard.unknown"] ?? 0) + 1;
+          await outcome("stale");
+          if (error instanceof InputDocumentLeft) throw error;
+          return;
+        }
         await outcome(
           error instanceof BrowserRuntimeError &&
             error.toProtocolError().reason === "clipboard-too-large"
@@ -2653,7 +2663,7 @@ export class BrowserController {
         gesture.y = point.y;
       }
       this.recordPasskeyInput(message, message.surfaceId);
-      await this.sendPointer(message.surfaceId, binding.cdp, point, {
+      await binding.cdp.send("Input.dispatchMouseEvent", {
         button: "none",
         buttons: pressedButtonMask(gesture?.buttons ?? noButtons),
         modifiers: editingModifiers(
@@ -2699,7 +2709,7 @@ export class BrowserController {
         keys.set(message.code, message);
         this.keyOwners.set(message.surfaceId, inputProducer(message));
       }
-      const sendKey = () => {
+      const dispatch = () => {
         this.recordPasskeyInput(message, message.surfaceId);
         const reply = cdp.send("Input.dispatchKeyEvent", {
           code: message.code,
@@ -2725,8 +2735,6 @@ export class BrowserController {
         }
         return reply;
       };
-      const dispatch = () =>
-        this.observers.get(message.surfaceId)?.observer.dispatchInput(sendKey) ?? sendKey();
       let selection: string | null = null;
       if (copyKind && this.editing) {
         const observer = await this.editingObserver(active.surface.id);
@@ -2889,16 +2897,6 @@ export class BrowserController {
       );
   }
 
-  private sendPointer(
-    surfaceId: BrowserSurfaceId,
-    cdp: CdpChannel,
-    point: { x: number; y: number },
-    parameters: Record<string, unknown>,
-  ): Promise<unknown> {
-    const send = () => cdp.send("Input.dispatchMouseEvent", parameters);
-    return this.observers.get(surfaceId)?.observer.dispatchInput(send, point) ?? send();
-  }
-
   private async dispatchPointer(
     message: Extract<BrowserClientMessage, { type: "input.pointer" }>,
   ): Promise<void> {
@@ -2998,7 +2996,7 @@ export class BrowserController {
       this.recordPasskeyInput(message, message.surfaceId);
       const cdp = gesture?.cdp ?? binding.cdp;
       this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp, point });
-      await this.sendPointer(message.surfaceId, cdp, gesture?.press ?? point, {
+      await cdp.send("Input.dispatchMouseEvent", {
         button: effectiveButton,
         buttons: pressedButtonMask(held),
         modifiers: editingModifiers(
@@ -3106,8 +3104,8 @@ export class BrowserController {
       const binding = this.ledger.binding(surfaceId);
       if (keys && binding)
         for (const [code, key] of keys) {
-          const release = () =>
-            binding.cdp.send("Input.dispatchKeyEvent", {
+          await binding.cdp
+            .send("Input.dispatchKeyEvent", {
               ...keyEventParameters({ ...key, action: "up" }),
               code,
               key: key.key,
@@ -3115,10 +3113,8 @@ export class BrowserController {
               ...(this.editing
                 ? { location: key.location ?? 0, isKeypad: key.location === 3 }
                 : {}),
-            });
-          await (this.observers.get(surfaceId)?.observer.dispatchInput(release) ?? release()).catch(
-            ignoreDepartedInput,
-          );
+            })
+            .catch(ignoreDepartedInput);
           keys.delete(code);
         }
       this.keys.delete(surfaceId);
@@ -3163,14 +3159,16 @@ export class BrowserController {
         const remaining = new Set(gesture.buttons);
         remaining.delete(button);
         // Keep ownership fenced until a live target actually acknowledges cleanup.
-        await this.sendPointer(gesture.surfaceId, gesture.cdp, gesture.press, {
-          button,
-          buttons: pressedButtonMask(remaining),
-          clickCount: 1,
-          type: "mouseReleased",
-          x: gesture.x,
-          y: gesture.y,
-        }).catch(ignoreDepartedInput);
+        await gesture.cdp
+          .send("Input.dispatchMouseEvent", {
+            button,
+            buttons: pressedButtonMask(remaining),
+            clickCount: 1,
+            type: "mouseReleased",
+            x: gesture.x,
+            y: gesture.y,
+          })
+          .catch(ignoreDepartedInput);
         gesture.buttons.delete(button);
       }
     }
@@ -3182,13 +3180,15 @@ export class BrowserController {
     const hover = this.hoverOwners.get(surfaceId);
     if (!hover || hover.owner !== owner || this.liveGesture(surfaceId)) return;
     if (this.ledger.binding(surfaceId))
-      await this.sendPointer(surfaceId, hover.cdp, hover.point, {
-        type: "mouseMoved",
-        button: "none",
-        buttons: 0,
-        x: -1,
-        y: -1,
-      }).catch(ignoreDepartedInput);
+      await hover.cdp
+        .send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          button: "none",
+          buttons: 0,
+          x: -1,
+          y: -1,
+        })
+        .catch(ignoreDepartedInput);
     this.hoverOwners.delete(surfaceId);
   }
 
@@ -3209,7 +3209,15 @@ export class BrowserController {
         .safeParse(p);
       if (!parsed.success) return () => undefined;
       const { type, x, y, button } = parsed.data;
-      const cdp = this.cdpRouter.inputChannel(this.claims.sessionId, command);
+      // Trusted releases go straight to the agent channel, outside its command router.
+      const channel = this.cdpRouter.inputChannel(this.claims.sessionId, command);
+      const cdp: PointerGesture["cdp"] = {
+        ...(channel.cancelDragging && { cancelDragging: channel.cancelDragging.bind(channel) }),
+        send: (method, params) => {
+          const send = () => channel.send(method, params);
+          return this.observers.get(surfaceId)?.observer.guardInput(method, params, send) ?? send();
+        },
+      };
       this.hoverOwners.set(surfaceId, { owner: inputProducer(message), cdp, point: { x, y } });
       let gesture = this.liveGesture(surfaceId);
       if (type === "mousePressed" && button && button !== "none") {
@@ -3336,6 +3344,13 @@ export class BrowserController {
         this.needsRemoteEditing(surfaceId),
         binding.page.nativeEditing,
       );
+      observer.pointerTarget = ({ type, x, y }) => {
+        if (typeof x !== "number" || typeof y !== "number") return undefined;
+        if (type === "mouseWheel") return { x, y };
+        const press = this.liveGesture(surfaceId)?.press;
+        if (press) return press;
+        return x === -1 && y === -1 ? this.hoverOwners.get(surfaceId)?.point : { x, y };
+      };
       const unsubscribeCapture =
         binding.page.capture?.subscribe(() => {
           if (binding.page.capture?.read()) observer.refresh();
@@ -3997,17 +4012,13 @@ export class BrowserController {
     const observer = inputSurface ? this.observers.get(inputSurface)?.observer : undefined;
     const dispatchInput = async (send: () => Promise<unknown>) => {
       if (!observer || !inputSurface) return send();
-      const { x, y, type } = requested.parameters ?? {};
-      const press = type === "mouseWheel" ? undefined : this.liveGesture(inputSurface)?.press;
-      const point =
-        requested.method === "Input.dispatchMouseEvent" &&
-        typeof x === "number" &&
-        typeof y === "number"
-          ? (press ?? { x, y })
-          : undefined;
       let reply: Promise<unknown> | undefined;
       try {
-        return await observer.dispatchInput(() => (reply = send()), point);
+        return await observer.guardInput(
+          requested.method,
+          requested.parameters,
+          () => (reply = send()),
+        );
       } catch (error) {
         if (error instanceof InputDocumentLeft && reply)
           // Nobody may be waiting for this answer, and a socket that is closing refuses it.
@@ -4023,10 +4034,7 @@ export class BrowserController {
     };
     const command: CdpCommand = {
       method: requested.method,
-      ...(requested.method === "Input.dispatchKeyEvent" ||
-      requested.method === "Input.dispatchMouseEvent"
-        ? { dispatchInput }
-        : {}),
+      ...(requested.method.startsWith("Input.dispatch") ? { dispatchInput } : {}),
       ...(message.replyBudget ? { replyBudget: message.replyBudget } : {}),
       ...(message.scriptAttachmentId ? { scriptAttachmentId: message.scriptAttachmentId } : {}),
       ...(message.connection ? { connection: true as const } : {}),
