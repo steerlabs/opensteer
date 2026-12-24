@@ -22,11 +22,11 @@ import { attachmentIsBound, type AttachmentStore, type AttachmentRow } from "@op
 import sharp from "sharp";
 import type { RunToolTokenService } from "../agents/run-tool-tokens.js";
 interface AttachmentUpload {
-    readonly attachmentId: string;
-    readonly userId: UserId;
-    readonly body: AsyncIterable<Uint8Array>;
-    readonly signal?: AbortSignal;
-    readonly expectedSha256?: string;
+  readonly attachmentId: string;
+  readonly userId: UserId;
+  readonly body: AsyncIterable<Uint8Array>;
+  readonly signal?: AbortSignal;
+  readonly expectedSha256?: string;
 }
 function attachmentView(row: AttachmentRow): Attachment {
   return AttachmentSchema.parse({
