@@ -739,6 +739,26 @@ export class LocalRunnerService {
     );
   }
 
+  /**
+   * Of those, the ones whose sign-in here still stands, by the rule that admits a session
+   * (`assertSessionAllowed`): not one being removed, confirmed or waiting to sign in again.
+   */
+  async signedInDeploymentIds(): Promise<ReadonlySet<string>> {
+    const preference = await readMemberships(this.#preferencePath);
+    return new Set(
+      Object.entries(preference.runners)
+        .filter(
+          ([deploymentId, row]) =>
+            row.state === "active" &&
+            row.runnerId !== null &&
+            !row.needsSignIn &&
+            !row.confirmingSession &&
+            !this.#fenced.has(DeploymentIdSchema.parse(deploymentId)),
+        )
+        .map(([deploymentId]) => deploymentId),
+    );
+  }
+
   async #startNow(parsed: DesktopStartLocalRunnerInput): Promise<DesktopLocalExecutionStatus> {
     await this.#finishLegacyLeaves(parsed.deploymentId);
     const membership = (await readMemberships(this.#preferencePath)).runners[parsed.deploymentId];

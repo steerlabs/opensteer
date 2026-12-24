@@ -64,6 +64,8 @@ interface AccountPort {
   /** Opens the waiting sign-in in the browser again. */
   reopenSignIn?(): Promise<void>;
   currentState(): Promise<DesktopAccountAuthState>;
+  /** This sign-in, apart from any before it by the same person; null while nobody is signed in. */
+  loginId?(): string | null;
   signOut(): Promise<DesktopAccountAuthState>;
   /**
    * Whether the last sign-out left the account's saved credential on disk, so a relaunch
@@ -132,6 +134,8 @@ export type DeploymentProbeOutcome =
 interface DevicesPort {
   /** Opensteers this computer has joined as a device and not left. */
   joinedDeploymentIds(): Promise<ReadonlySet<string>>;
+  /** Of those, the ones this computer's own sign-in still stands for. */
+  signedInDeploymentIds?(): Promise<ReadonlySet<string>>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -249,6 +253,8 @@ export class DeploymentAccessService {
   #catalogFailure: string | null = null;
   #directoryCheck: Promise<void> | null = null;
   #joined: ReadonlySet<string> = new Set();
+  /** Of those, the ones whose sign-in stands; none while that can't be read. */
+  #signedIn: ReadonlySet<string> = new Set();
   /** Why this computer's memberships are unknown; null once any read has succeeded. */
   #joinedFailure: string | null = null;
   #joinedKnown = false;
@@ -579,12 +585,14 @@ export class DeploymentAccessService {
             accountOwner: _accountOwner,
             hasAccountConnectRoute: _hasAccountConnectRoute,
             hasVerifiedAccountRoute: _hasVerifiedAccountRoute,
+            hostLogin: _hostLogin,
             key: _key,
             ...publicDeployment
           } = deployment;
           return {
             ...publicDeployment,
             attachmentKey: deployment.key,
+            heldLogin: this.#heldLogin(deployment),
             availableActions: this.#connectionActions(deployment.id, info),
             failure: connection.failure,
             status: connection.status,
@@ -1808,6 +1816,39 @@ export class DeploymentAccessService {
   };
 
   /**
+   * The login this computer holds for the Opensteer it has open. A window shows what it saved
+   * before that Opensteer answers only while this vouches for it, so anything short of certain is
+   * null: nobody signed in, a Sign out not finished, an Opensteer that isn't the signed-in
+   * account's or is moving, and a computer removed from it or asked to sign in to it again. Each
+   * sign-in is another login, so what an earlier one saved is never shown under a later one.
+   */
+  #heldLogin(deployment: DeploymentAccessCatalogDeployment): string | null {
+    if (deployment.id !== this.#selectedDeployment()?.id) return null;
+    if (
+      this.#operation?.kind === "sign-out-of-app" ||
+      this.#signOutIncomplete ||
+      this.#signOutInterrupted() ||
+      this.#ports.moves?.move()
+    )
+      return null;
+    // Only a development build has no account to sign in to.
+    const needsAccount = this.#ports.account.available;
+    const who = accountIdentity(this.#account);
+    const account = who ? (this.#ports.account.loginId?.() ?? null) : null;
+    if (needsAccount && !account) return null;
+    if (deployment.onThisComputer) {
+      const ours = !needsAccount || mainComputerStanding(this.#mainComputerFacts()).here === "main";
+      return ours ? JSON.stringify(["here", account]) : null;
+    }
+    if (!this.#signedIn.has(deployment.id)) return null;
+    const owner = deployment.accountOwner;
+    if (owner && !(who && sameIdentity(owner, who))) return null;
+    const host = deployment.hostLogin?.() ?? null;
+    if (deployment.hostLogin && !host) return null;
+    return JSON.stringify(["device", account, host]);
+  }
+
+  /**
    * The one writer of this computer's memberships; the latest read wins. A
    * failed read keeps the last good answer, and with none yet it is reported,
    * because a computer that can't tell what it joined must not offer to start
@@ -1817,19 +1858,25 @@ export class DeploymentAccessService {
     const read = ++this.#joinedRead;
     let joined: ReadonlySet<string> | null = null;
     let failure: string | null = null;
+    let signedIn: ReadonlySet<string> = new Set();
     try {
-      joined = await this.#ports.devices.joinedDeploymentIds();
+      [joined, signedIn] = await Promise.all([
+        this.#ports.devices.joinedDeploymentIds(),
+        this.#ports.devices.signedInDeploymentIds?.() ?? signedIn,
+      ]);
     } catch (error) {
       failure = classifyPortFailure("devices", error).detail;
     }
     if (this.#disposed || read !== this.#joinedRead) return;
+    const sameSignIns = sameIds(signedIn, this.#signedIn);
+    this.#signedIn = signedIn;
     if (joined) {
-      if (this.#joinedKnown && sameIds(joined, this.#joined)) return;
+      if (this.#joinedKnown && sameIds(joined, this.#joined) && sameSignIns) return;
       this.#joined = joined;
       this.#joinedKnown = true;
       this.#joinedFailure = null;
     } else if (this.#joinedKnown || failure === this.#joinedFailure) {
-      return;
+      if (sameSignIns) return;
     } else {
       this.#joinedFailure = failure;
     }

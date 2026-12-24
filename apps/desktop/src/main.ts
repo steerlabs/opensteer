@@ -1343,6 +1343,7 @@ async function runDesktop(
   });
   const accessProjection = new DesktopAccessProjection({
     catalog: deploymentCatalog,
+    hostLogin: (connection) => nativeAuth.hostViewLoginId(connection) ?? null,
     localRuntime: personal,
     supervisedDeploymentId: async () => (await personalFiles.load())?.deploymentId ?? null,
   });
@@ -2203,6 +2204,7 @@ async function runDesktop(
       signInUrl: () => nativeAuth.accountSignInUrl(),
       reopenSignIn: () => nativeAuth.reopenAccountSignIn(),
       currentState: () => nativeAuth.state(),
+      loginId: () => nativeAuth.accountViewLoginId() ?? null,
       signOut: () => nativeAuth.signOutAccount(),
       credentialRetained: () => nativeAuth.accountCredentialRetained,
       subscribe: (listener) => nativeAuth.subscribe(listener),
@@ -2217,6 +2219,7 @@ async function runDesktop(
     },
     devices: {
       joinedDeploymentIds: () => localRunner.joinedDeploymentIds(),
+      signedInDeploymentIds: () => localRunner.signedInDeploymentIds(),
       subscribe: (listener) => localRunner.subscribe(listener),
     },
     direct: {

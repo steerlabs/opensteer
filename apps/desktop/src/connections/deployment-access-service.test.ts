@@ -2978,6 +2978,9 @@ function fakePorts(
   } = {},
 ) {
   let joined: ReadonlySet<string> = new Set(options.joined ?? []);
+  /** Joined, and its sign-in on this Mac still stands; every joined one unless a test says less. */
+  let signedIn: ReadonlySet<string> | null = null;
+  const login = { id: "login-1" };
   const devicesListeners = new Set<() => void>();
   const clock = { now: Date.parse("2026-10-20T20:00:00.000Z") };
   const network = { online: true };
@@ -3039,6 +3042,7 @@ function fakePorts(
       beginReauthorization: vi.fn(async () => authorizing),
       beginSignIn,
       currentState,
+      loginId: () => login.id,
       signOut,
       subscribe: (listener) => {
         accountListeners.add(listener);
@@ -3055,6 +3059,7 @@ function fakePorts(
     },
     devices: {
       joinedDeploymentIds: async () => joined,
+      signedInDeploymentIds: async () => signedIn ?? joined,
       subscribe: (listener) => {
         devicesListeners.add(listener);
         return () => devicesListeners.delete(listener);
@@ -3129,6 +3134,11 @@ function fakePorts(
       joined = new Set(ids);
       for (const listener of devicesListeners) listener();
     },
+    emitSignedIn(ids: readonly string[]) {
+      signedIn = new Set(ids);
+      for (const listener of devicesListeners) listener();
+    },
+    login,
     emitHostSession(observation: HostSessionObservation) {
       for (const listener of hostSessionListeners) listener(observation);
     },
@@ -3413,6 +3423,196 @@ describe("the main computer", () => {
       ...overrides,
     };
   }
+
+  describe("the login a window may show saved state under", () => {
+    const here = readyPersonalStatus.deploymentId;
+    const row = (overrides: Parameters<typeof deployment>[0] = {}) =>
+      deployment({
+        id: here,
+        lastUsedAt: "2026-08-20T10:00:00.000Z",
+        onThisComputer: true,
+        source: "this-device",
+        ...overrides,
+      });
+    const starting = { ...readyPersonalStatus, state: "starting", step: "starting-host" } as const;
+    /** A launch of a set-up main computer whose Host has not answered yet. */
+    const launch = (input: Parameters<typeof mainComputer>[0] = {}) => {
+      const mac = mainComputer({
+        marks: marksFor(here, { owner: { email: null, ...ada } }),
+        personal: starting,
+        ...input,
+      });
+      // Its Host isn't up, so nothing but its marks says whose it is.
+      mac.fixture.personalAccountStatus.mockResolvedValue(personalLinkStatus);
+      mac.fixture.replaceCatalog({ deployments: [row()], selectedDeploymentId: here });
+      return mac;
+    };
+    const heldOf = (service: DeploymentAccessService, id = here) =>
+      service.snapshot().deployments.find((each) => each.id === id)?.heldLogin ?? null;
+
+    it("is there from the first snapshot of a launch, before the Host answers", async () => {
+      const mac = launch();
+      const seen: (string | null)[] = [];
+      mac.service.subscribe(() => seen.push(heldOf(mac.service)));
+      await mac.start();
+      expect(mac.fixture.establish).not.toHaveBeenCalled();
+      expect(heldOf(mac.service)).toContain("login-1");
+      expect(new Set(seen).size).toBe(1);
+      mac.service.dispose();
+    });
+
+    it("is gone from the first word of a Sign out, and another sign-in is another login", async () => {
+      const mac = launch();
+      await mac.start();
+      const before = heldOf(mac.service);
+      const during: (string | null)[] = [];
+      const stop = mac.service.subscribe(() => during.push(heldOf(mac.service)));
+      await mac.service.signOut();
+      stop();
+      expect(during.length).toBeGreaterThan(0);
+      expect(during.every((login) => login === null)).toBe(true);
+      expect(heldOf(mac.service)).toBeNull();
+      // The same person signs in again: what the login before saved is not this one's.
+      mac.fixture.login.id = "login-2";
+      mac.fixture.emitAccount(signedInAccount(ada));
+      await settle();
+      expect(heldOf(mac.service)).toContain("login-2");
+      expect(heldOf(mac.service)).not.toBe(before);
+      mac.service.dispose();
+    });
+
+    it("is not there for another account, whose Opensteer this one isn't", async () => {
+      const mac = launch({ signedIn: bea });
+      await mac.start();
+      expect(mac.service.snapshot().selectedDeploymentId).toBeNull();
+      expect(heldOf(mac.service)).toBeNull();
+      mac.service.dispose();
+    });
+
+    it.each([
+      ["nobody is signed in", { signedIn: null }],
+      ["nothing here says whose it is", { marks: null }],
+      ["what this Mac keeps about it can't be read", { marks: "unreadable" as const }],
+      [
+        "a Sign out here was cut short",
+        {
+          marks: marksFor(here, {
+            owner: { email: null, ...ada },
+            parked: { ...ada, signingOut: true as const },
+          }),
+        },
+      ],
+      [
+        "the account's Opensteer replaced it on another computer",
+        { marks: marksFor(here, { owner: { email: null, ...ada }, retired: true }) },
+      ],
+      [
+        "Opensteer is moving onto this Mac",
+        {
+          moves: {
+            startNewOffer: () => null,
+            move: () => ({
+              kind: "change" as const,
+              step: "fetching" as const,
+              until: null,
+              problem: null,
+              neededBytes: null,
+            }),
+            notice: () => null,
+            subscribe: () => () => undefined,
+          },
+        },
+      ],
+    ])("is not there when %s", async (_, input) => {
+      const mac = launch(input as Parameters<typeof mainComputer>[0]);
+      const seen: (string | null)[] = [];
+      mac.service.subscribe(() => seen.push(heldOf(mac.service)));
+      await mac.service.initialize();
+      expect(heldOf(mac.service)).toBeNull();
+      expect(seen.every((login) => login === null)).toBe(true);
+      mac.service.dispose();
+    });
+
+    it("ends with a sign-in that ended on its own", async () => {
+      const mac = launch();
+      await mac.start();
+      mac.fixture.emitAccount({
+        account: { available: true, detail: "Expired.", identity: null, status: "error" },
+        schemaVersion: 2,
+      });
+      expect(heldOf(mac.service)).toBeNull();
+      mac.service.dispose();
+    });
+
+    /** An Opensteer on another computer, open here. */
+    const remote = async (
+      overrides: Parameters<typeof deployment>[0] & { hostLogin?: () => string | null } = {},
+    ) => {
+      const { hostLogin, ...fields } = overrides;
+      const other = {
+        ...deployment({
+          lastUsedAt: "2026-08-20T10:00:00.000Z",
+          source: "account",
+          connect: { livenessExpiresAt: "2026-10-20T21:00:00.000Z" },
+          ...fields,
+        }),
+        ...(hostLogin ? { hostLogin } : {}),
+      };
+      const fixture = fakePorts({
+        deployments: [other],
+        joined: [other.id],
+        selectedDeploymentId: other.id,
+      });
+      fixture.currentState.mockResolvedValue(signedInAccount(ada));
+      const service = new DeploymentAccessService(fixture.ports, fixture.options);
+      await service.initialize();
+      await settle();
+      return { fixture, held: () => heldOf(service, other.id), id: other.id, service };
+    };
+
+    it("ends when this computer is removed, or must sign in to it again", async () => {
+      const removed = await remote();
+      expect(removed.held()).toContain("login-1");
+      removed.fixture.emitJoined([]);
+      await settle();
+      expect(removed.held()).toBeNull();
+      removed.service.dispose();
+
+      const again = await remote();
+      again.fixture.emitSignedIn([]);
+      await settle();
+      expect(again.held()).toBeNull();
+      again.service.dispose();
+    });
+
+    it("is not there for an Opensteer another account listed, or one not open", async () => {
+      const listed = await remote({ accountOwner: bea });
+      expect(listed.held()).toBeNull();
+      listed.service.dispose();
+      const open = await remote();
+      open.fixture.emitCatalog({
+        deployments: [deployment({ id: open.id })],
+        selectedDeploymentId: null,
+      });
+      await settle();
+      expect(open.held()).toBeNull();
+      open.service.dispose();
+    });
+
+    it("follows the sign-in of a Home that signs people in itself", async () => {
+      let host: string | null = "host-1";
+      const cloud = await remote({ connect: null, hostLogin: () => host });
+      const first = cloud.held();
+      expect(first).toContain("host-1");
+      expect(first).toContain("login-1");
+      host = null;
+      expect(cloud.held()).toBeNull();
+      host = "host-2";
+      expect(cloud.held()).not.toBe(first);
+      expect(cloud.service.snapshot().deployments[0]).not.toHaveProperty("hostLogin");
+      cloud.service.dispose();
+    });
+  });
 
   it("makes a signed-in Mac's own Opensteer the account's and reachable, once, whatever triggers it again", async () => {
     const mac = mainComputer();

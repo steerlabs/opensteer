@@ -1410,6 +1410,53 @@ describe("LocalRunnerService", () => {
     }
   });
 
+  it("counts an Opensteer as signed in here only while this Mac's own sign-in to it stands", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://signed-in.opensteer.test");
+    const running = fixture(config, targets);
+    const signedIn = async () => [...(await running.service.signedInDeploymentIds())];
+    const file = path.join(directory, "runner", "desktop-runner.json");
+    try {
+      await running.service.prepareDeviceSetup({
+        deploymentId: target.deploymentId,
+        runnerName: "Studio Mac",
+      });
+      const saved = JSON.parse(await readFile(file, "utf8")) as {
+        runners: Record<string, Record<string, unknown>>;
+      };
+      const write = (row: Record<string, unknown>) =>
+        writeFile(
+          file,
+          `${JSON.stringify({
+            ...saved,
+            runners: {
+              [target.deploymentId]: {
+                ...saved.runners[target.deploymentId],
+                runnerId: createId("runner"),
+                ...row,
+              },
+            },
+          })}\n`,
+          { mode: 0o600 },
+        );
+      await write({});
+      expect(await signedIn()).toEqual([target.deploymentId]);
+      for (const ended of [{ needsSignIn: true }, { confirmingSession: true }]) {
+        await write(ended);
+        expect(await signedIn()).toEqual([]);
+        expect([...(await running.service.joinedDeploymentIds())]).toEqual([target.deploymentId]);
+      }
+      await write({});
+      await running.service.markRemoved(target.deploymentId);
+      expect(await signedIn()).toEqual([]);
+    } finally {
+      await running.service.shutdown();
+      running.service.dispose();
+    }
+  });
+
   it("ends a device membership without erasing anything once a Change makes this Mac the main computer", async () => {
     const directory = await temporaryDirectory();
     const config = await configuration(directory);

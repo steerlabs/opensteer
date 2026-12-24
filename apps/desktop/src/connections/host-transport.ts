@@ -271,6 +271,7 @@ export class DesktopHostTransport extends HostTransport {
           accountLivenessExpiresAt: _accountLivenessExpiresAt,
           hasAccountConnectRoute: _hasAccountConnectRoute,
           hasVerifiedAccountRoute: _hasVerifiedAccountRoute,
+          hostLogin: _hostLogin,
           mainComputerAsleep: _mainComputerAsleep,
           mainComputerSignedOut: _mainComputerSignedOut,
           key: _key,

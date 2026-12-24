@@ -1179,6 +1179,12 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
   capabilities: z.array(HostCapabilitySchema).max(64).nullable().optional(),
   currentApiVersion: z.int().positive().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
+  /**
+   * The login this computer holds for the Deployment it has open. Saved state is kept under it, and
+   * a window may show that state before the Host answers only while it stands. Null when there is
+   * none: signed out, another account's, removed from it. It names a login and opens nothing.
+   */
+  heldLogin: z.string().min(1).max(1_000).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
   /** True when the Account listing says this routed Mac's liveness lapsed. */
   mainComputerAsleep: z.boolean().optional(),
