@@ -80,6 +80,12 @@ export const mainComputerCopy = {
   "move.held": "Sends when the move finishes",
   "move.heldDetail": "Sends when done",
   "moved.title": "Opensteer now runs on {target}. This computer is one of your devices.",
+  "stayed.disk-full":
+    "Opensteer didn’t move: the disk of the computer it runs on is full. Free up space there, then move it again.",
+  "stayed.write-failed":
+    "Opensteer didn’t move: its files couldn’t be copied. Check that your computers are on and connected, then move it again.",
+  "stayed.archive-refused":
+    "Opensteer didn’t move: your Opensteer account didn’t accept the copy. Move it again.",
   "paused.title": "Opensteer is paused",
   "paused.held": "Sends when Opensteer continues",
   "paused.detail":
@@ -231,6 +237,13 @@ export function waitingCloudComputer(
   status: MainComputerStatus | null | undefined,
 ): NonNullable<MainComputerStatus["waitingCloudComputer"]> | null {
   return status?.waitingCloudComputer ?? null;
+}
+
+/** Why the last move ended by itself; null after any other, and once a new one starts. */
+export function mainComputerStayedLine(
+  status: MainComputerStatus | null | undefined,
+): string | null {
+  return status?.stayed ? mainComputerWords(`stayed.${status.stayed.reason}`) : null;
 }
 
 /** Said once on the computer Opensteer moved away from; null anywhere else. */

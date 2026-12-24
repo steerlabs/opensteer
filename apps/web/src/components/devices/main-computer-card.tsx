@@ -7,6 +7,7 @@ import {
   mainComputerChoices,
   mainComputerHold,
   mainComputerMovedLine,
+  mainComputerStayedLine,
   mainComputerWords,
   waitingCloudComputer,
   type DeviceScreenRow,
@@ -63,6 +64,7 @@ export function MainComputerCard({
   // Only a main computer the Opensteer account manages can be changed: the Home says so by
   // publishing its status.
   const changeable = snapshot.mainComputer !== undefined;
+  const stayed = mainComputerStayedLine(snapshot.mainComputer);
   const body = <DeviceRowContents row={row} main={main} />;
   return (
     <section aria-labelledby="devices-main-lead devices-main-title" className="devices-main">
@@ -85,6 +87,11 @@ export function MainComputerCard({
         ) : null}
       </div>
       <CloudComputerReadyStatus />
+      {stayed ? (
+        <p className="settings-footnote" role="status">
+          {stayed}
+        </p>
+      ) : null}
       {changing ? (
         <ChangeMainComputerDialog
           from={main.name}

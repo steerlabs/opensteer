@@ -244,7 +244,7 @@ export class MainComputerChange {
       if (!row) throw refused("Moving Opensteer needs it to be signed in to an Opensteer account.");
       const standing = mainComputerStanding(row, new Date(this.#now()));
       if (standing === "moved") throw refused("Opensteer already moved to another computer.");
-      if (row.change || standing === "moving")
+      if ((await this.#read()) || standing === "moving")
         throw refused("Opensteer is already moving to another computer.");
       if (standing === "waiting-to-confirm")
         throw refused(
@@ -394,8 +394,9 @@ export class MainComputerChange {
   }
 
   async #read(): Promise<StoredChange | null> {
-    const row = await this.#ports.state.read();
-    return (row?.change as StoredChange | null | undefined) ?? null;
+    const change = (await this.#ports.state.read())?.change as StoredChange | null | undefined;
+    // Without a step it only says why the last move ended.
+    return change?.step ? change : null;
   }
 
   #interrupt(): void {
@@ -643,7 +644,11 @@ export class MainComputerChange {
       if (transferId) await this.#ports.seal.unseal(transferId);
       if (change.transferId && change.transferId !== transferId)
         await this.#ports.seal.unseal(change.transferId);
-      await this.#ports.state.writeChange(null);
+      await this.#ports.state.writeChange(
+        current.failure
+          ? { stayed: { reason: current.failure, at: new Date(this.#now()).toISOString() } }
+          : null,
+      );
       for (const id of new Set([transferId, change.transferId]))
         if (id) await this.#ports.archive.remove(id).catch(() => undefined);
     });

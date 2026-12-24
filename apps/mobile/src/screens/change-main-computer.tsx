@@ -3,6 +3,7 @@ import {
   mainComputerChangeConsequences,
   mainComputerChoiceName,
   mainComputerChoices,
+  mainComputerStayedLine,
   mainComputerWords,
   waitingCloudComputer,
   type MainComputerChoice,
@@ -65,8 +66,14 @@ export function ChangeMainComputer(props: {
       if (outcome.kind === "confirmed") props.onStarted();
     });
   };
+  const stayed = mainComputerStayedLine(snapshot.mainComputer);
   return (
     <View style={styles.sheet}>
+      {stayed ? (
+        <AppText role="secondary" tone="soft">
+          {stayed}
+        </AppText>
+      ) : null}
       <SectionLabel>{mainComputerWords("change.lead")}</SectionLabel>
       <RowGroup>
         {choices.map((candidate) => (

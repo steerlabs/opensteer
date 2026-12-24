@@ -63,6 +63,7 @@ export function mainComputerStatus(
     step?: MainComputerChangeStep;
     fraction?: number;
     target?: { kind?: string; name?: string };
+    stayed?: NonNullable<MainComputerStatus["stayed"]>;
   } | null;
   const target =
     change?.target?.kind === "cloud-computer"
@@ -96,6 +97,7 @@ export function mainComputerStatus(
               }
             : { step: "preparing" },
     target: change?.step ? target : null,
+    ...(change?.stayed && !change.step ? { stayed: change.stayed } : {}),
     ...(state === "ok" && !change?.step && row.waitingCloudComputerId
       ? {
           waitingCloudComputer: {
