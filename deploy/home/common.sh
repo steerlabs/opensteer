@@ -877,12 +877,16 @@ local_discovery() {
   '
 }
 
-# host_healthz: reads GET /healthz from the running Host over loopback without starting Node.
+# host_healthz [PID]: reads GET /healthz from the running Host over loopback without starting Node.
+# With the Host's PID it is asked in that process's network namespace, at a fraction of what Docker
+# spends to start a process in the container: a maintenance pass knows the PID and asks every 15 s.
+# A Host that takes the connection and never answers has not answered: the pass goes on to mend it.
 host_healthz() {
   local probe='exec 3<>/dev/tcp/127.0.0.1/4310 && printf "GET /healthz HTTP/1.0\r\nHost: 127.0.0.1:4310\r\nConnection: close\r\n\r\n" >&3 && cat <&3'
   local container='' raw status
-  container=$(host_container 2>/dev/null) || container=''
-  if [[ -n $container ]]; then
+  if [[ -n ${1:-} ]]; then
+    raw=$(timeout 10 nsenter -t "$1" -n bash -c "$probe") || return 1
+  elif container=$(host_container 2>/dev/null) && [[ -n $container ]]; then
     raw=$(docker exec "$container" bash -c "$probe") || return 1
   else
     raw=$(compose exec -T host bash -c "$probe") || return 1
@@ -892,9 +896,10 @@ host_healthz() {
   awk 'BEGIN{body=0} body{print} /^\r?$/{body=1}' <<< "$raw"
 }
 
+# host_is_superseded [PID]: whether the running Host says that Opensteer moved to another computer.
 host_is_superseded() {
   local health
-  health=$(host_healthz 2>/dev/null) || return 1
+  health=$(host_healthz "$@" 2>/dev/null) || return 1
   jq -e '.ok == true and .superseded == true' <<< "$health" >/dev/null 2>&1
 }
 

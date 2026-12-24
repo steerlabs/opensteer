@@ -137,7 +137,7 @@ case "${1:-}" in
     recover_home
     snapshot=$(pod_snapshot) || snapshot=''
     pid=$(snapshot_host_pid "$snapshot") || pid=''
-    if [[ -n $pid ]] && host_is_superseded; then
+    if [[ -n $pid ]] && host_is_superseded "$pid"; then
       durable_marker "$home_dir/superseded"
       compose down
       echo 'This Home moved to another computer; stopping it.'
