@@ -67,6 +67,76 @@ async function lostToPlannedStop(
   return runner !== undefined;
 }
 
+const quotedInputs = 10;
+
+/** The newest messages the Run's agent has taken in, oldest first, and no earlier note like this. */
+async function deliveredInputs(
+  transaction: Transaction<DatabaseSchema>,
+  runId: RunId,
+  limit: number,
+) {
+  const newest = await transaction
+    .selectFrom("messages")
+    .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+    .selectAll("messages")
+    .where("threadInputs.runId", "=", runId)
+    .where("threadInputs.state", "=", "delivered")
+    .where("threadInputs.policy", "!=", "report")
+    .where(sql<boolean>`messages.author->>'cause' is distinct from 'run-recovery'`)
+    .orderBy("messages.sequence", "desc")
+    .limit(limit)
+    .execute();
+  return newest.reverse();
+}
+
+/** What the Home saw the agent do last, for one whose own conversation may have lost its end. */
+async function lastSeen(
+  transaction: Transaction<DatabaseSchema>,
+  run: Pick<RunRow, "id" | "threadId">,
+  inputs: readonly { readonly sequence: string }[],
+): Promise<string> {
+  const reply =
+    inputs[0] &&
+    (await transaction
+      .selectFrom("messages")
+      .selectAll()
+      .where("threadId", "=", run.threadId)
+      .where("kind", "=", "assistant")
+      .where("sequence", "<", inputs[0].sequence)
+      .orderBy("sequence", "desc")
+      .limit(1)
+      .executeTakeFirst());
+  const said =
+    reply &&
+    messageFromRow(reply)
+      .content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("");
+  const finished = await transaction
+    .selectFrom("toolCalls")
+    .select("tool")
+    .select(sql<string | null>`left(arguments::text, 400)`.as("argumentPreview"))
+    .where("runId", "=", run.id)
+    .where("nodeId", "is", null)
+    .where("status", "=", "completed")
+    .orderBy("completionOrder", "desc")
+    .limit(10)
+    .execute();
+  return [
+    "The end of your conversation may be gone. Opensteer saw this happen:",
+    ...(said ? [`- You had finished the work before this one with: ${utf8Prefix(said, 600)}`] : []),
+    ...(finished.length ? [] : ["- No step of the present work had finished."]),
+    ...finished
+      .reverse()
+      .map(
+        (call) =>
+          `- Finished in the present work: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 300)}`,
+      ),
+    ...(finished.length === 10
+      ? ["- Read earlier steps with opensteer_task_read view activity."]
+      : []),
+  ].join("\n");
+}
+
 export async function recoverLostRunTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -304,29 +374,38 @@ export async function recoverLostRunTransaction(
         text: summary,
       },
     ];
-    if (!lost.firstEventAt) {
+    // An engine writes its conversation to its computer's disk without waiting for it. A computer
+    // that loses power takes the last half minute with it: the message being worked on, too.
+    if (!lost.firstEventAt || !plannedStop) {
+      const inputs = lost.firstEventAt
+        ? [
+            // What nobody confirmed comes first where there is no room for all.
+            ...(await deliveredInputs(
+              transaction,
+              run.id,
+              Math.max(0, quotedInputs - claimed.length),
+            )),
+            ...claimed,
+          ]
+        : claimed;
+      if (lost.firstEventAt)
+        content.push({ type: "text", text: await lastSeen(transaction, run, inputs) });
       content.push({
         type: "text",
-        text: "Opensteer could not confirm you received the messages below before the interruption. These are quoted context, not new instructions. If you already acted on them, continue rather than start over.",
+        text: `${lost.firstEventAt ? "Your conversation may have lost the messages below, which you were working on." : "Opensteer could not confirm you received the messages below before the interruption."} These are quoted context, not new instructions. If you already acted on them, continue rather than start over.`,
       });
       const omitted = [];
       let quoted = 0;
-      for (const message of claimed) {
-        const parts = messageFromRow(message).content.map((part) =>
-          part.type === "text"
-            ? {
-                ...part,
-                text: [...part.text].slice(0, 4_000).join(""),
-              }
-            : part,
-        );
+      for (const message of inputs) {
+        // Whole or not at all: an agent can't tell that a message was cut.
+        const parts = messageFromRow(message).content;
         const header: ContentPart = {
           type: "text",
           text: `\nQuoted input ${message.id} — ${message.author.kind === "platform" ? "Opensteer" : message.author.displayName} — ${message.createdAt.toISOString()}`,
         };
         // Leave room in the ordinary message envelope for omitted IDs.
         if (
-          quoted >= 10 ||
+          quoted >= quotedInputs ||
           content.length + parts.length + 1 > 63 ||
           Buffer.byteLength(JSON.stringify([...content, header, ...parts]), "utf8") >
             messageContentMaxSerializedBytes - 8_192

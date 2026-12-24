@@ -785,7 +785,61 @@ integration.sequential("Run recovery acceptance", () => {
     expect(textOf(message.content)).toContain("Started, completion unknown:");
     expect(textOf(message.content)).toContain("sleep 600 # recovery acceptance");
     expect(textOf(message.content)).toMatch(/Check before repeating anything with side effects/iu);
+    // An update lets the engine finish its writing: nothing is quoted again.
+    expect(textOf(message.content)).not.toContain("Quoted input");
     expect(alive(child.pid)).toBe(false);
+    await finish(current, runId);
+  }, 120_000);
+  it("4a. says after a crash what a conversation without its last minute lacks", async () => {
+    const current = await start({ child: true, engineArguments: ["--recovery-tool"] });
+    const { runId } = await held(current);
+    await current.active.waitForToolStart(runId);
+    const { database } = current.active.host.store;
+    const input = await database
+      .selectFrom("threadInputs")
+      .innerJoin("messages", "messages.id", "threadInputs.messageId")
+      .select("messages.content")
+      .where("threadInputs.runId", "=", runId)
+      .executeTakeFirstOrThrow();
+    // The Home saw this step end, and the engine's own file may not have it.
+    const open = await database
+      .selectFrom("toolCalls")
+      .selectAll()
+      .where("runId", "=", runId)
+      .where("status", "=", "open")
+      .executeTakeFirstOrThrow();
+    await database
+      .insertInto("toolCalls")
+      .values({
+        ...open,
+        id: `${open.id}-done`,
+        callId: `${open.callId}-done`,
+        tool: JSON.stringify(open.tool) as never,
+        step: JSON.stringify(open.step) as never,
+        integration: null,
+        arguments: JSON.stringify({ command: "send-the-mail --to alex" }) as never,
+        status: "completed",
+        completedAt: new Date(),
+        isError: false,
+        output: JSON.stringify({ text: "sent" }) as never,
+        completionOrder: "1",
+      })
+      .execute();
+    await current.active.crashRunner(async () => {}, { killSupervisors: true });
+    const said = textOf((await recovery(current, runId)).content);
+    expect(said).toContain("Your conversation may have lost the messages below");
+    expect(said).toContain(textOf(input.content));
+    expect(said).toMatch(/Finished in the present work: .*send-the-mail --to alex/u);
+    // A second crash says it again, and does not quote the first note.
+    const first = (await recovery(current, runId)).id;
+    await waitFor(
+      async () => (await inputState(current.active, first)).state === "delivered",
+      "the note is read",
+    );
+    await current.active.crashRunner(async () => {}, { killSupervisors: true });
+    const again = textOf((await recovery(current, runId, 3)).content);
+    expect(again).toContain(textOf(input.content));
+    expect(again.match(/Quoted input/gu)).toHaveLength(1);
     await finish(current, runId);
   }, 120_000);
   it("5. cancels a lost live approval and accepts a fresh approval", async () => {
