@@ -1,11 +1,14 @@
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { Duplex } from "node:stream";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { AgentConnectionStore } from "@opensteer/database";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { page } from "../browser/hosted-browser.test-support.js";
 import { HostedCatalog } from "../browser/hosted-catalog.js";
+import { HostedCdp } from "../browser/hosted-cdp.js";
 import { HostedAccount, HostedHome } from "../browser/hosted-home.js";
 import { commandHome } from "./command-home.test-support.js";
 
@@ -22,6 +25,8 @@ describe("An agent whose connection to a cloud browser ends", () => {
   let desk: string;
   let fleet: Server;
   let away = false;
+  /** Runs while a new connection is being made. */
+  let connecting: (() => Promise<unknown>) | undefined;
   /** Ends the connection at the step that names this, instead of answering it. */
   let breaksAt: string | undefined;
   let end = (socket: WebSocket) => socket.terminate();
@@ -29,8 +34,8 @@ describe("An agent whose connection to a cloud browser ends", () => {
   const unused = new Set<string>();
   const heard = { addresses: 0, refused: [] as string[], steps: [] as string[] };
 
-  const script = async (code: string) =>
-    (await f.call(agent, "browser_use", { profileId: work.profileId, code })) as {
+  const script = async (code: string, client = agent) =>
+    (await f.call(client, "browser_use", { profileId: work.profileId, code })) as {
       isError?: boolean;
       content: { text: string }[];
       structuredContent?: { status: string; error?: { code: string; next?: string } };
@@ -90,7 +95,7 @@ describe("An agent whose connection to a cloud browser ends", () => {
       return `ws://127.0.0.1:${port}/?door=${door}`;
     };
     let channels = 0;
-    fleet.on("upgrade", (request, socket, head) => {
+    const accept = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
       const door = new URL(request.url!, "http://fleet.test").searchParams.get("door")!;
       const status = !unused.delete(door) ? "409 Conflict" : away ? "503 Service Unavailable" : "";
       if (status) {
@@ -126,10 +131,14 @@ describe("An agent whose connection to a cloud browser ends", () => {
           return answer({ result: {} });
         });
       });
+    };
+    fleet.on("upgrade", (request, socket, head) => {
+      void Promise.resolve(connecting?.()).then(() => accept(request, socket, head));
     });
   }, 120_000);
   beforeEach(() => {
     away = false;
+    connecting = undefined;
     breaksAt = undefined;
     end = (socket) => socket.terminate();
     heard.addresses = 0;
@@ -207,5 +216,61 @@ describe("An agent whose connection to a cloud browser ends", () => {
     away = false;
     await opens();
     expect(heard.refused).not.toContain("409 Conflict");
+  });
+
+  it("tells an agent that loses its access while it connects nothing of the browser", async () => {
+    const narrowed = await f.connect({
+      scope: "selected",
+      tasks: false,
+      resources: [{ kind: "browser-profile", profileId: work.profileId }],
+    });
+    expect((await script('print("here")', narrowed.client)).isError).not.toBe(true);
+    away = true;
+    connecting = async () => {
+      connecting = undefined;
+      await new AgentConnectionStore(f.host.store.database).update(f.owner, {
+        connectionId: narrowed.id,
+        expectedRevision: 1,
+        grant: { scope: "selected", tasks: false, resources: [] },
+      });
+    };
+    const { isError, structuredContent } = await script(
+      `await newPage("https://example.test/", { profileId: ${JSON.stringify(work.profileId)} })`,
+      narrowed.client,
+    );
+    expect(heard.refused).toEqual(["503 Service Unavailable"]);
+    expect(isError).toBe(true);
+    // As for access lost at any other moment: not a word about whether the browser opened.
+    expect(structuredContent?.error).toMatchObject({
+      code: "conflict",
+      message: "The browser page attachment has ended.",
+    });
+  });
+
+  it("ends only what was open, and names no reason once it is closed", async () => {
+    const lost = vi.fn();
+    const connect = () =>
+      new HostedCdp({
+        catalog: work,
+        grant: () => home.ofBrowser("x-two")!.agent(),
+        authorize: async () => {},
+        onEvent: () => {},
+        targets: async () => {},
+        lost,
+      });
+    away = true;
+    await expect(connect().open()).rejects.toThrow("did not open in time");
+    const closing = connect();
+    connecting = async () => closing.close();
+    await expect(closing.open()).rejects.toThrow("Browser connection lost");
+    away = false;
+    connecting = undefined;
+    const own = connect();
+    await own.open();
+    own.close();
+    expect(lost).not.toHaveBeenCalled();
+    await connect().open();
+    for (const socket of connections.clients) socket.terminate();
+    await vi.waitFor(() => expect(lost).toHaveBeenCalledTimes(1));
   });
 });

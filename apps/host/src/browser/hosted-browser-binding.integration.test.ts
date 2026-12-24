@@ -808,6 +808,28 @@ describeStore("Hosted Home", (it) => {
       ).toBe(catalog.sessionId);
       script.close();
       runRelay.close();
+      // A program and an automation hear of it when the browser ends the connection by itself.
+      const again = { ...authority, sessionId: catalog.sessionId };
+      const next = await browser.issueStandardCdpTicket({
+        authority,
+        browserSessionId: catalog.sessionId,
+        mode: "session",
+      });
+      const program = await browser.attachStandardCdpForAgent(
+        browser.standardCdpTickets.consume(next.ticket)!,
+        new AbortController().signal,
+      );
+      const answered = Promise.withResolvers<Buffer>();
+      program.onFrame(answered.resolve);
+      await program.send(Buffer.from(JSON.stringify({ id: 1, method: "Target.getTargets" })));
+      await answered.promise;
+      const automation = vi.fn();
+      const held = await browser.attachCdpForAgent(again, () => {}, automation);
+      await held.request({ method: "Target.getTargets" });
+      expect([program.signal.aborted, automation.mock.calls.length]).toEqual([false, 0]);
+      for (const socket of door.clients) socket.terminate();
+      await vi.waitFor(() => expect(automation).toHaveBeenCalledTimes(1));
+      expect(program.signal.aborted).toBe(true);
     } finally {
       for (const socket of door.clients) socket.terminate();
       door.close();

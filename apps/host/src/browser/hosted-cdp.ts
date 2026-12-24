@@ -381,6 +381,11 @@ export class HostedCdp {
       socket.once("close", end);
       if (socket.readyState === WebSocket.OPEN) resolve();
       else socket.once("open", () => resolve());
+    }).catch(async (error: unknown) => {
+      // As for the address: whoever lost access meanwhile hears of that only.
+      if (this.#closed) throw lost();
+      await options.authorize();
+      throw error;
     });
     await this.#disposeAbandoned();
     let isolatedTarget: string | undefined;
