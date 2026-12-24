@@ -1657,9 +1657,11 @@ describeStore("shaped agent task tools", (it) => {
     );
   });
 
-  it("ends a wait without its result after authority is revoked", async ({ storeFixture }) => {
+  it("ends a wait at once, without its result, when authority is revoked", async ({
+    storeFixture,
+  }) => {
     const s = await waitingTask(storeFixture, "wait-authority");
-    const pending = s.wait();
+    const pending = s.wait(60_000);
     const rejected = expect(pending).rejects.toThrow("Run tool authority has ended");
     await s.afterRead(pending);
     await storeFixture.database
@@ -1667,9 +1669,10 @@ describeStore("shaped agent task tools", (it) => {
       .set({ status: "revoked", revokedAt: new Date(), revokedReason: "stopped" })
       .where("runId", "=", s.f.run.id)
       .execute();
-    await s.settle();
-    await s.wake();
+    // Nothing about either task changed: the authority's own notice has to be enough.
+    s.realtime.wake("0", new Set(["authority"]));
     await rejected;
+    await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     expect(await s.returns()).toHaveLength(1);
   });

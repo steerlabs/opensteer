@@ -2433,7 +2433,7 @@ export class ProductToolHandlers {
         subscribe: (wake) => {
           const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
           const unobserve = this.#realtime.observeScopes(
-            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : [])],
+            [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : []), "authority"],
             wake,
           );
           const unobserveNotices = this.#realtime.observe((change) => {
