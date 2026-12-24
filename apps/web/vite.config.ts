@@ -75,6 +75,12 @@ export default defineConfig(({ mode }) => {
           });
         },
         name: "opensteer-interface-stamp",
+        // A person's own build may have changed any background, so its stylesheet trusts none
+        // (`--solid-holds` in tokens.css).
+        transformIndexHtml: (html) =>
+          process.env.OPENSTEER_INTERFACE_BASE
+            ? html.replace("<html ", '<html data-interface="custom" ')
+            : html,
       },
       {
         configurePreviewServer(server) {

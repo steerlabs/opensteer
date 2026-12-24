@@ -212,46 +212,84 @@ a.trace-line__head:hover .trace-line__detail {
   filter: grayscale(1);
 }
 
-/* The work under way: a slow light passes across its words. The words stand still in the light's own
-   colour, and a shade in the ground's colour slides over them and dims them everywhere but where
-   the light is; over bare ground a shade of that ground is nothing to see. So one flat layer moves
-   and the compositor moves it alone. A gradient clipped to the words repaints them on every frame,
-   and a mask makes the whole window blend on the GPU. What holds live words sets `--ground`. */
+/* The work under way: a slow light passes across its words. */
 .trace-line__label--live,
 .work--live .work__label {
-  position: relative;
-  color: var(--text);
-}
-
-/* A label that wraps is one box, or the shade would end where its last line does. */
-.trace-line--wrap .trace-line__label--live {
-  display: inline-block;
-}
-
-.live-shade {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-/* At rest it dims --text to --trace-ink, and --text-soft to --muted. One pass of the light is 220%
-   of the words wide; the shade reaches past them by 120% before and 144% after, so its travel never
-   uncovers them. */
-.live-shade::before {
-  --shade: color-mix(in srgb, var(--ground) 34.5%, transparent);
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  left: -120%;
-  width: 364%;
-  background: linear-gradient(90deg, var(--shade), transparent 45%, var(--shade) 90%) 83.3333% 0 /
-    60.4396% 100%;
+  background: linear-gradient(90deg, var(--trace-ink) 0%, var(--text) 45%, var(--trace-ink) 90%) 0
+    0 / 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
   animation: work-shimmer 2.4s linear infinite;
 }
 
-/* From 144% of the words before them to 120% after, in the shade's own width. */
 @keyframes work-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/* The same light for less. In the words themselves it repaints them on every frame. On solid ground
+   the words stand still in the light's own colour, and a shade of the ground slides over them and
+   dims them all but where the light is: over bare ground it shows nothing, and it is one flat layer
+   the compositor moves alone. `<LiveShade />`, last among the words, is that shade. Words that wrap
+   keep the light in them: a shade is one box, and theirs are several. */
+.live-shade {
+  display: none;
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  @container style(--solid) and style(--solid-holds) {
+    :where(.trace-line__label--live, .work--live .work__label, .agent-step__live):has(
+        > .live-shade
+      ):not(.trace-line--wrap *) {
+      position: relative;
+      background: none;
+      color: var(--text);
+      animation: none;
+
+      > .live-shade {
+        display: block;
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        pointer-events: none;
+      }
+
+      /* At rest it dims --text to --trace-ink, and --text-soft to --muted. One pass of the light is
+         220% of the words wide; the shade reaches past them by 120% before and 144% after, so its
+         travel never uncovers them. */
+      > .live-shade::before {
+        --shade: color-mix(in srgb, var(--solid) 34.5%, transparent);
+        content: "";
+        position: absolute;
+        inset-block: 0;
+        left: -120%;
+        width: 364%;
+        background: linear-gradient(90deg, var(--shade), transparent 45%, var(--shade) 90%) 83.3333%
+          0 / 60.4396% 100%;
+        animation: live-shade-pass 2.4s linear infinite;
+      }
+    }
+
+    /* Reported progress (subagents.css): a step quieter and slower, and each report fades in. */
+    .agent-step__live:has(> .live-shade) {
+      color: var(--text-soft);
+      animation: fade-in var(--duration-med) var(--ease-out);
+
+      > .live-shade::before {
+        animation-duration: 2.8s;
+      }
+    }
+  }
+}
+
+/* As far as `work-shimmer` goes, in the shade's own width. */
+@keyframes live-shade-pass {
   from {
     transform: translateX(-39.5604%);
   }
@@ -592,11 +630,9 @@ button.trace__earlier:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .trace-line__label--live,
   .work--live .work__label {
+    background: none;
     color: var(--text-soft);
-  }
-
-  .live-shade {
-    display: none;
+    animation: none;
   }
 
   .trace-line__body,

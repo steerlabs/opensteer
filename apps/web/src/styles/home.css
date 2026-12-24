@@ -240,8 +240,7 @@
   padding: 0;
   overflow: hidden;
   border-radius: 18px;
-  --ground: var(--surface-elevated);
-  background: var(--sheen) var(--ground);
+  background: var(--sheen) var(--surface-elevated);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

@@ -26,6 +26,52 @@ const assigning = "thr_00000000-0000-4000-8000-000000000001";
 const grok = "mcn_00000000-0000-4000-8000-000000000001";
 // Claude, a connected agent at work in a tab (`mockAgentWorkAgents.working`).
 const claude = "mcn_00000000-0000-4000-8000-000000000002" as AgentConnectionId;
+/**
+ * Every mark drawn with its surface's promise (`--solid` in tokens.css), and how far that colour is
+ * from what its ancestors paint, in 255ths of a channel. Runs in the page.
+ */
+const solidMarks = () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext("2d", { willReadFrequently: true })!;
+  const paint = (colours: readonly string[]) => {
+    context.clearRect(0, 0, 1, 1);
+    for (const colour of colours) {
+      context.fillStyle = "transparent";
+      context.fillStyle = colour;
+      context.fillRect(0, 0, 1, 1);
+    }
+    return [...context.getImageData(0, 0, 1, 1).data];
+  };
+  const read = (mark: string, on: Element) => {
+    const behind: string[] = [];
+    for (let each: Element | null = on; each; each = each.parentElement)
+      behind.unshift(getComputedStyle(each).backgroundColor);
+    const promised = getComputedStyle(on).getPropertyValue("--solid");
+    const [wanted, painted] = [paint([promised]), paint(behind)];
+    return { mark, promised, off: Math.max(...wanted.map((c, i) => Math.abs(c - painted[i]!))) };
+  };
+  return [
+    ...[...document.querySelectorAll(".live-shade")]
+      .filter((shade) => getComputedStyle(shade).display !== "none")
+      .map((shade) => read("live words", shade.parentElement!)),
+    ...[...document.querySelectorAll(".working-ring")]
+      .filter((ring) => getComputedStyle(ring, "::after").content !== "none")
+      .map((ring) =>
+        read(
+          ring.closest(".conv-header")
+            ? "header ring"
+            : ring.closest(".side-tab")
+              ? "tab ring"
+              : "ring",
+          ring.parentElement!,
+        ),
+      ),
+    ...[...document.querySelectorAll(".thread__body")]
+      .filter((body) => getComputedStyle(body, "::after").content !== "none")
+      .map((body) => read("transcript fade", body)),
+  ];
+};
 const { checks, check, abort } = journeyChecks();
 await mkdir(directory, { recursive: true });
 const web = await openMockWeb("opensteer-task-marks");
@@ -43,6 +89,8 @@ try {
       deviceScaleFactor: density,
       viewport: { width: 1440, height: 1000 },
     });
+    // tsx names the functions inside `solidMarks`, which the page has no helper for.
+    await context.addInitScript("globalThis.__name = (value) => value;");
     await context.route(
       (url) => url.origin !== web.origin,
       (route) => route.fulfill({ status: 204, body: "" }),
@@ -96,6 +144,30 @@ try {
       await capture(page, "sidebar", density, ".sidebar");
       return observed;
     });
+    await check(
+      `${density}x · marks that stay for minutes stand on the ground promised`,
+      async () => {
+        const marks = await page.evaluate(solidMarks);
+        const row = page.locator(".side-tab:not(.is-active):has(.occupant-mark .working-ring)");
+        await row.first().hover();
+        const hovered = await row.first().evaluate((el) => {
+          const ring = el.querySelector(".occupant-mark .working-ring")!;
+          return getComputedStyle(ring, "::after").content;
+        });
+        await page.mouse.move(0, 0);
+        const kinds = new Set(marks.map(({ mark }) => mark));
+        expectThat(
+          { marks, hovered },
+          ["header ring", "tab ring", "live words", "transcript fade"].every((kind) =>
+            kinds.has(kind),
+          ) &&
+            marks.every(({ off }) => off <= 5) &&
+            hovered === "none",
+          "a mark is drawn for solid ground where there is none, or a lasting mark is not",
+        );
+        return { marks, hovered };
+      },
+    );
     await check(
       `${density}x · searchable task picker, keyboard choice, default and focus`,
       async () => {

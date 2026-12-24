@@ -85,6 +85,7 @@
   min-width: 0;
   min-height: 0;
   background: var(--ground);
+  --solid: var(--ground);
 }
 
 /* What a person is working in is the one sheet raised beside the sidebar:
@@ -381,6 +382,7 @@
   --ring-bg: var(--cutout-quiet);
   color: var(--text);
   background-color: var(--fill-quiet);
+  --solid: initial;
 }
 
 /* The tab in front is the sheet itself, come up into the strip: the sheet's
@@ -393,6 +395,7 @@
   border-color: var(--rim-sheet);
   color: var(--text);
   background: var(--fill-sheet);
+  --solid: var(--fill-sheet);
   box-shadow: var(--edge-sheet);
 }
 
@@ -938,7 +941,7 @@
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  box-shadow: 0 0 0 1.5px var(--ring-bg, var(--ground));
+  box-shadow: 0 0 0 1.5px var(--ring-bg, var(--bg));
 }
 .task-badge .task-state {
   width: 9px;
@@ -950,75 +953,49 @@
 }
 /* Work in progress, everywhere it shows: a slow arc with a fading tail that
    traces its mark's own outline, so it reads as that mark at work and never
-   as a control. Its steady pace lives for minutes beside other work, so all
-   that moves is one painted layer the compositor turns: a mask over a turning
-   layer would have the GPU blend the whole window on every frame. */
+   as a control. The arc travels and the outline stays put, so a tile's ring
+   keeps its corners. Its steady pace lives for minutes beside other work. */
 .working-ring {
   position: absolute;
   inset: -3.5px;
-  overflow: hidden;
-  pointer-events: none;
-  --working-hue: var(--ember);
-}
-/* A round ring is painted whole and turns whole: painted at twice its size and
-   shown at half (`will-change` keeps every pixel of it), so its edge stays
-   smooth at each angle. */
-.working-ring::before {
-  content: "";
-  position: absolute;
-  inset: -50%;
-  padding: 3px;
+  padding: 1.5px;
   border-radius: 50%;
-  background:
-    conic-gradient(
-      transparent 35%,
-      color-mix(in srgb, var(--working-hue) 25%, transparent) 60%,
-      var(--working-hue)
-    ),
-    var(--line);
+  overflow: hidden;
+  background: var(--line);
   mask:
     linear-gradient(var(--mask-ink) 0 0) content-box,
     linear-gradient(var(--mask-ink) 0 0);
   mask-composite: exclude;
-  scale: 0.5;
-  animation: working-turn 1.8s linear infinite;
-  will-change: transform;
+  pointer-events: none;
+  --working-hue: var(--ember);
+  --working-arc: conic-gradient(
+    transparent 35%,
+    color-mix(in srgb, var(--working-hue) 25%, transparent) 60%,
+    var(--working-hue)
+  );
 }
-/* Around a task's tile the arc travels and the outline stays put, so the ring
-   keeps the tile's corners, widened by its offset. It lies under the tile, and
-   the ground between the two (`--ring-bg`) is painted over the arc. */
-.working-ring:has(+ .task-mark) {
+.working-ring::before {
+  content: "";
+  position: absolute;
+  inset: -50%;
+  background: var(--working-arc);
+  animation: working-turn 1.8s linear infinite;
+}
+/* Around a task's tile: the tile's corner, widened by the ring's offset. */
+.task-mark--16 + .working-ring,
+.working-ring:has(+ .task-mark--16) {
+  border-radius: var(--ring-radius);
+  --ring-radius: 8.5px;
+}
+.task-mark--20 + .working-ring,
+.working-ring:has(+ .task-mark--20) {
   border-radius: var(--ring-radius);
   --ring-radius: 9.5px;
 }
-.working-ring:has(+ .task-mark--16) {
-  --ring-radius: 8.5px;
-}
+.task-mark--22 + .working-ring,
 .working-ring:has(+ .task-mark--22) {
-  --ring-radius: 10.5px;
-}
-.working-ring:has(+ .task-mark)::before {
-  border-radius: 0;
-  mask: none;
-  scale: none;
-}
-.working-ring:has(+ .task-mark)::after {
-  --cover: var(--ring-bg, var(--ground));
-  content: "";
-  position: absolute;
-  inset: 0;
-  padding: 1.5px;
   border-radius: var(--ring-radius);
-  /* An image, not a colour: under an opaque colour Chromium draws the shadow a pixel into the box. */
-  background: linear-gradient(var(--cover) 0 0) content-box;
-  box-shadow: 0 0 0 5px var(--cover);
-}
-/* A sheet clips what it holds to its own round corners, and one round clip
-   inside another has the GPU blend the whole sheet on every frame. On a bar of
-   the sheet's bare ground the ring's corners are painted (the shadow above)
-   instead of cut. */
-:is(.conv-header, .surface-row) .working-ring:has(+ .task-mark) {
-  border-radius: 0;
+  --ring-radius: 10.5px;
 }
 @keyframes working-turn {
   to {
@@ -1027,11 +1004,11 @@
 }
 /* The work stopped: the arc closes and fades over the mark's linger. */
 .working-ring[data-settling] {
+  background: var(--working-hue);
   animation: working-settle 2s ease-out forwards;
 }
 .working-ring[data-settling]::before {
-  background: var(--working-hue);
-  animation: none;
+  display: none;
 }
 @keyframes working-settle {
   from {
@@ -1042,9 +1019,65 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .working-ring:not([data-settling])::before {
+  .working-ring:not([data-settling]) {
     background: color-mix(in srgb, var(--working-hue) 70%, transparent);
-    animation: none;
+  }
+  .working-ring:not([data-settling])::before {
+    display: none;
+  }
+}
+
+/* The same ring for less. That mask lies over a layer that turns, so the GPU
+   blends the whole window on every frame while anything works. Where the
+   ring's shape or its ground is known, one painted layer turns instead. */
+@media screen and (prefers-reduced-motion: no-preference) {
+  /* A round ring is painted whole and turns whole: at twice its size, shown at
+     half (`will-change` keeps every pixel of it), so its edge stays smooth. */
+  :is(
+    .task-state > .working-ring,
+    .agent-mark + .working-ring,
+    .working-ring:has(+ .voice-mark)
+  ):not([data-settling]) {
+    background: none;
+    mask: none;
+
+    &::before {
+      padding: 3px;
+      border-radius: 50%;
+      background: var(--working-arc), var(--line);
+      mask:
+        linear-gradient(var(--mask-ink) 0 0) content-box,
+        linear-gradient(var(--mask-ink) 0 0);
+      mask-composite: exclude;
+      scale: 0.5;
+      will-change: transform;
+    }
+  }
+
+  /* Just before a task's tile, and so under it, only the arc moves; the ground
+     is painted over all of it but the outline. */
+  @container style(--solid) and style(--solid-holds) {
+    .working-ring:has(+ .task-mark):not([data-settling]) {
+      mask: none;
+
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        padding: 1.5px;
+        border-radius: var(--ring-radius);
+        /* An image, not a colour: under an opaque colour Chromium draws the shadow a pixel into
+           the box. */
+        background: linear-gradient(var(--solid) 0 0) content-box;
+        box-shadow: 0 0 0 5px var(--solid);
+      }
+    }
+
+    /* A sheet clips what it holds to its round corners, and a round clip inside another has the
+       GPU blend the sheet. In its bars the ring's corners are painted (that shadow), not cut. */
+    :is(.conv-header, .surface-row) .working-ring:has(+ .task-mark):not([data-settling]) {
+      border-radius: 0;
+    }
   }
 }
 
@@ -1063,6 +1096,7 @@
   width: var(--control-height-sm);
   height: var(--control-height-sm);
   border-radius: var(--radius-xs);
+  --ring-bg: var(--bg);
 }
 
 /* The ring and badge belong to the mark, whatever size the button is. */
@@ -1072,9 +1106,14 @@
   place-items: center;
 }
 
+.place .occupant-mark {
+  --ring-bg: var(--surface);
+}
+
 .occupant-mark:hover {
   --ring-bg: #1d1d1d;
   background-color: var(--fill-quiet);
+  --solid: initial;
 }
 
 .place .occupant-mark {
@@ -1102,6 +1141,7 @@
 
 .sidebar {
   background: var(--ground);
+  --solid: var(--ground);
   border-right: 0;
 }
 
@@ -1595,6 +1635,7 @@
   .side-group:hover {
     --ring-bg: var(--cutout-quiet);
     background-color: var(--fill-quiet);
+    --solid: initial;
   }
 }
 
@@ -1604,12 +1645,14 @@
 .side-result.is-selected {
   --ring-bg: var(--cutout-quiet);
   background-color: var(--fill-quiet);
+  --solid: initial;
 }
 
 .side-task.is-match,
 .side-tab.is-match {
   --ring-bg: var(--cutout-match);
   background-color: var(--fill-match);
+  --solid: initial;
 }
 .side-task.is-filled,
 .side-tab.is-active,
@@ -1617,6 +1660,8 @@
   --ring-bg: var(--cutout-selected);
   border-color: var(--rim-selected);
   background: var(--sheen) var(--fill-plate-hover);
+  /* What the two come to at the row's middle: a mark there is within 5 of 255 at its edges. */
+  --solid: color-mix(in srgb, var(--ground), rgb(var(--light)) 9%);
   box-shadow: var(--edge-plate);
 }
 
@@ -1634,6 +1679,7 @@
   --ring-bg: var(--cutout-quiet);
   border-color: var(--rim-selected);
   background: var(--sheen) var(--fill-quiet);
+  --solid: initial;
   box-shadow: var(--edge-plate);
 }
 
@@ -1643,6 +1689,7 @@
   .side-task.is-open:not(:active),
   .side-task.is-filled:not(:active) {
     background: transparent;
+    --solid: inherit;
     border-color: transparent;
     box-shadow: none;
   }
@@ -1904,6 +1951,7 @@
 .side-group[data-sort="target"] {
   border-color: var(--rim-selected);
   background: var(--sheen) var(--fill-plate-hover);
+  --solid: initial;
   box-shadow: var(--edge-plate);
 }
 
@@ -2410,6 +2458,7 @@
   border-color: var(--rim-selected);
   background:
     var(--sheen), linear-gradient(var(--fill-plate-hover), var(--fill-plate-hover)), var(--ground);
+  --solid: initial;
   box-shadow: var(--edge-plate);
 }
 
@@ -3120,6 +3169,7 @@
   padding-inline: var(--space-16) var(--space-8);
   border-bottom: 1px solid transparent;
   background: var(--ground);
+  --solid: var(--ground);
 }
 
 .conv-header__bar {
@@ -3144,7 +3194,7 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  --ring-bg: var(--ground);
+  --ring-bg: var(--bg);
 }
 
 .conv-header__mark > .task-badge {
@@ -3374,14 +3424,10 @@
 }
 
 .task-switcher__mark {
-  --ring-bg: var(--fill-float);
+  --ring-bg: var(--fill-glass);
   position: relative;
   display: inline-grid;
   flex: none;
-}
-
-.task-switcher__row:is(:hover, [aria-current="true"]) .task-switcher__mark {
-  --ring-bg: var(--fill-float-hover);
 }
 
 .task-switcher .task-switcher__new {
@@ -4859,6 +4905,7 @@
     border-radius: 0;
     box-shadow: none;
     background: transparent;
+    --solid: inherit;
   }
 
   .workspace--phone-stage .thread--sheet > .conv-header {
@@ -4968,6 +5015,7 @@
 :is(.side-list, .side-pins)[data-sorting] > [data-sort="away"] {
   z-index: 2;
   background: var(--sheen) var(--surface-elevated);
+  --solid: initial;
   box-shadow: var(--edge-plate), var(--lift-float);
   transition:
     margin-left var(--duration-fast) var(--ease-out),
@@ -4992,6 +5040,7 @@
 /* A collapsed group a tab would drop into takes the group's colour. */
 .side-tab-group[data-sort="target"] {
   background: var(--sheen) var(--fill-plate-hover);
+  --solid: initial;
   box-shadow: var(--edge-plate);
   border-color: var(--tab-group-color);
 }
