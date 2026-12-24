@@ -243,24 +243,26 @@ it("refuses the removed hidden target argument without sending a command", async
   expect(client.calls).toEqual([]);
 });
 
-it("binds a hosted tab without splitting its guest ID or allowing a path", async () => {
-  const tabId = "hbt:browser-1:guest:42";
-  const post = vi.fn(async () =>
-    Response.json({ tabId, sessionId: "session", backend: "cdp", reloaded: false }),
-  );
-  vi.spyOn(CdpClient, "connect").mockResolvedValue(new Client("one"));
-  const { facade, bindInitial, close } = createFacade("ws://127.0.0.1/relay", post);
-  try {
-    for (const invalid of ["hbt::guest", "hbt:b:", "hbt:b:../x", "x:y"]) {
-      await expect(facade.openPage(invalid)).rejects.toThrow("tabId");
+it.each(["hbt:browser-1:guest:42", "hbt::x-browser-2:guest:42"])(
+  "binds a hosted tab without splitting its guest ID or allowing a path: %s",
+  async (tabId) => {
+    const post = vi.fn(async () =>
+      Response.json({ tabId, sessionId: "session", backend: "cdp", reloaded: false }),
+    );
+    vi.spyOn(CdpClient, "connect").mockResolvedValue(new Client("one"));
+    const { facade, bindInitial, close } = createFacade("ws://127.0.0.1/relay", post);
+    try {
+      for (const invalid of ["hbt::guest", "hbt:b:", "hbt:b:../x", "x:y"]) {
+        await expect(facade.openPage(invalid)).rejects.toThrow("tabId");
+      }
+      expect(post).not.toHaveBeenCalled();
+      await bindInitial(tabId);
+      expect(facade.page.tabId).toBe(tabId);
+    } finally {
+      await close();
     }
-    expect(post).not.toHaveBeenCalled();
-    await bindInitial(tabId);
-    expect(facade.page.tabId).toBe(tabId);
-  } finally {
-    await close();
-  }
-});
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "runs when started through a file symlink or a symlinked directory, not silently exiting 0",

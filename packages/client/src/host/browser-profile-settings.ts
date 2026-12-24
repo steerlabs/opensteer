@@ -7,6 +7,7 @@ import {
   type ComputerGlyph,
   type DeviceElsewhere,
 } from "../computers/computers.js";
+import { hostedMissingWords, hostedPlaces } from "./browser-controller.js";
 import type { BrowserProfileSummary, HostSnapshot } from "./client.js";
 
 import { placeList, type PlaceListSource } from "./places.js";
@@ -20,12 +21,17 @@ export interface BrowserProfileSettingsRow {
   readonly tabs: number;
   /** The device it lives on, named only when that is not the one the reader is at. */
   readonly device: DeviceElsewhere | null;
+  /** Why its cloud browser cannot open, while it cannot. */
+  readonly missing: string | null;
   /** An old profile with no device yet: the first open chooses one. */
   readonly unopened: boolean;
 }
 
 export type BrowserProfileSettingsSource = PlaceListSource &
-  Pick<HostSnapshot, "browserProfileHomes" | "engineSignInProfiles" | "machines">;
+  Pick<
+    HostSnapshot,
+    "browserPlacements" | "browserProfileHomes" | "engineSignInProfiles" | "machines"
+  >;
 
 function buildSettingsRow(
   profile: BrowserProfileSummary,
@@ -35,6 +41,8 @@ function buildSettingsRow(
   hereId: string | null,
   unopened: boolean,
 ): BrowserProfileSettingsRow {
+  const { missing } =
+    hostedPlaces(snapshot.browserPlacements).find((p) => p.profileId === profile.id) ?? {};
   return {
     profile,
     identity: browserIdentity(profile.id, catalog),
@@ -46,6 +54,7 @@ function buildSettingsRow(
       )?.id ?? null,
       hereId,
     ),
+    missing: missing ? hostedMissingWords(missing) : null,
     unopened,
     tabs: places.filter(
       (place) => place.identity?.kind === "profile" && place.identity.profileId === profile.id,
@@ -109,19 +118,46 @@ export interface ProfileHomeChoice {
   readonly options: readonly ProfileHomeOption[];
 }
 
+/** The Cloud Computers without room: each profile there is a browser of its own. */
+function fullComputers(placements: HostSnapshot["browserPlacements"] | undefined) {
+  return hostedPlaces(placements).filter(({ placement }) => !placement.hostedRoom);
+}
+
+/**
+ * Why nobody can make a profile now: the only devices that keep profiles are Cloud Computers without
+ * room. Null while there is a place for one, or while the Host says of none.
+ */
+export function profileRoomRefusal(
+  snapshot: Pick<HostSnapshot, "browserProfileHomes"> &
+    Partial<Pick<HostSnapshot, "browserPlacements">>,
+): string | null {
+  const homes = snapshot.browserProfileHomes ?? [];
+  const full = fullComputers(snapshot.browserPlacements);
+  if (!homes.length || homes.some((id) => !full.some((p) => p.placement.runnerId === id)))
+    return null;
+  const count = full.filter(({ missing }) => !missing).length;
+  return count > 1
+    ? `This Cloud Computer has room for ${count} browser profiles.`
+    : "This Cloud Computer has room for one browser profile.";
+}
+
 /**
  * The devices a new profile can be kept on, in the one device order, or null
- * when there is nothing to choose: one device, or a Host that does not say.
+ * when there is nothing to choose: one device, a Host that does not say, or
+ * no room anywhere, which `profileRoomRefusal` tells apart.
  * It starts on the device the reader is at, else the Deployment's main
  * computer, else the first. One an agent asked for starts where the Host
  * would put it instead: the computer that agent works on, else the main one.
  */
 export function profileHomeChoice(
-  snapshot: Pick<HostSnapshot, "browserProfileHomes" | "machines">,
+  snapshot: Pick<HostSnapshot, "browserProfileHomes" | "machines"> &
+    Partial<Pick<HostSnapshot, "browserPlacements">>,
   hereId: string | null,
   asking?: { readonly runnerId: string | null },
 ): ProfileHomeChoice | null {
-  const homes = snapshot.browserProfileHomes ?? [];
+  const eligible = snapshot.browserProfileHomes ?? [];
+  const full = fullComputers(snapshot.browserPlacements).map((p) => p.placement.runnerId);
+  const homes = eligible.filter((runnerId) => !full.includes(runnerId));
   const hereMachine = snapshot.machines.find(({ id }) => id === hereId);
   const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;
   const options = orderDevices(
@@ -141,7 +177,8 @@ export function profileHomeChoice(
     }),
     hereRunnerId,
   );
-  if (options.length < 2) return null;
+  // One device is no choice, unless the Host would take the full one by itself.
+  if (options.length < (homes.length < eligible.length ? 1 : 2)) return null;
   const initial =
     (asking
       ? options.find(({ id }) => id === asking.runnerId)
@@ -156,7 +193,9 @@ export function profileHomeChoice(
 
 /** What deleting a profile takes with it, beyond its sign-ins and site data. */
 export function browserProfileDeleteConsequence(row: BrowserProfileSettingsRow): string {
-  const sentences = ["Its sign-ins and site data are erased from this Opensteer."];
+  // Of a cloud browser that cannot be reached nobody can say here what becomes of its data.
+  const what = row.missing ? "Its history is" : "Its sign-ins and site data are";
+  const sentences = [what + " erased from this Opensteer."];
   if (row.tabs > 0) {
     sentences.push(
       row.tabs === 1 ? "The tab using it closes." : `The ${row.tabs} tabs using it close.`,

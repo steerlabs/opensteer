@@ -119,6 +119,25 @@ describe("start page projection", () => {
         rows(null, { ...hosted, browserPlacements: [{ ...placement, available: false }] }).Travel
           ?.available,
       ).toBe(false);
+      // A second cloud browser of a computer says why it cannot open.
+      const main = { ...placement.hosted, browserId: "e0", profileId: "bpr_main" };
+      const beside = (missing?: "unlisted" | "erased") =>
+        rows(null, {
+          ...hosted,
+          browserPlacements: [
+            { ...placement, hosted: main, hostedOthers: [{ ...placement.hosted, missing }] },
+          ],
+        }).Travel;
+      expect(beside()).toEqual({ device: "Studio iMac", available: true, refusal: null });
+      expect(beside("unlisted")).toEqual({
+        device: "Studio iMac",
+        available: false,
+        refusal: "This cloud browser isn’t available right now.",
+      });
+      expect(beside("erased")).toMatchObject({
+        available: false,
+        refusal: "This cloud browser was erased. Delete its profile to remove its tabs.",
+      });
       // A browser tab is at no device, so it names every one.
       expect(rows(null).Work?.device).toBe("Mac mini");
       // A profile from before homes names nothing until its first open chooses.

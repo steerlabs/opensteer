@@ -31,6 +31,8 @@ export const accountEvents = {
   "account.pool.low": "warn",
   /** Removing a deleted computer's stored backups is not finished; it is retried. */
   "account.backup.erasure_pending": "error",
+  /** The settings of an instance leave out a native browser app that is registered. */
+  "account.browser_apps.paused": "warn",
   /** A heartbeat request was not answered with success. */
   "account.heartbeat.failed": "warn",
 } as const satisfies Record<string, "error" | "warn" | "info">;

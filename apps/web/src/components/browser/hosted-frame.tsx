@@ -61,6 +61,14 @@ export function Frame({
       desktop: !!desktop,
       watch: browser.frame.watch,
       presence: desktop?.browserPresentation?.personPresent,
+      passkeys:
+        !browser.frame.watch && desktop?.passkeys?.performHosted && desktop.passkeys.cancelHosted
+          ? {
+              available: desktop.passkeys.available,
+              perform: desktop.passkeys.performHosted,
+              cancel: desktop.passkeys.cancelHosted,
+            }
+          : undefined,
     });
     const detach = browser.mount({
       ...host,

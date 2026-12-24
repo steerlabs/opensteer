@@ -293,6 +293,75 @@ it("presents each browser only after selection and never reparents the other one
   expect(wire.clear).not.toHaveBeenCalled();
 });
 
+it("says why a cloud browser cannot open, and offers to try again only while that can help", async () => {
+  const { tabId, page, browser, open } = await hostedWorkspace();
+  const source = client.getSnapshot();
+  const placement = source.browserPlacements.find(({ hosted }) => hosted)!;
+  const main = { ...placement.hosted!, browserId: "main", profileId: createId("browserProfile") };
+  const say = async (missing?: "unlisted" | "erased") => {
+    vi.mocked(client.getSnapshot).mockReturnValue({
+      ...source,
+      browserPlacements: [
+        { ...placement, hosted: main, hostedOthers: [{ ...browser.placement, missing }] },
+      ],
+    });
+    const state = missing ? "asleep" : "open";
+    await act(async () => client.patchLocalTab(tabId, { state, title: String(missing) }));
+    await settle();
+  };
+  const panel = () => page.querySelector(".browser-stage .place-state");
+  await say("unlisted");
+  expect(panel()?.textContent).toBe("This cloud browser isn’t available right now.Try again");
+  // It is tried, and still not there.
+  open.mockResolvedValueOnce({
+    ok: false,
+    error: { code: "runner_offline", message: "Cloud browser unavailable." },
+  });
+  await act(async () => receive({ t: "open", reason: "session" }));
+  await click(element(".browser-stage .place-state button"));
+  await settle(50);
+  expect(page.textContent).toContain("This cloud browser isn’t available right now.Try again");
+  expect(page.textContent).not.toContain("Can’t reach your browser.");
+  expect(open).toHaveBeenCalledTimes(2);
+  await act(async () => browser.cancel());
+  await act(async () => browser.frame.retry());
+  await settle(50);
+  await say("erased");
+  expect(panel()?.textContent).toBe(
+    "This cloud browser was erased. Delete its profile to remove its tabs.",
+  );
+  expect(browser.frame.visible).toBe(false);
+  await say();
+  expect(panel()).toBeNull();
+});
+
+it("says nothing of the main browser's connection on another browser's page", async () => {
+  const { page, browser } = await hostedWorkspace();
+  const deviceId = createId("device");
+  const words = "Your computer is offline.";
+  const source = client.getSnapshot();
+  const show = async (browserId: string) => {
+    vi.mocked(client.getSnapshot).mockReturnValue({
+      ...source,
+      browserExit: {
+        browserId,
+        version: 1,
+        appliedVersion: 1,
+        mutable: true,
+        health: "offline",
+        selected: { kind: "device", deviceId, revision: 1 },
+        devices: [{ deviceId, revision: 1, enabled: true, online: false, up: false }],
+      },
+    });
+    await act(async () => client.patchLocalTab(browser.id("one"), { title: browserId }));
+    await settle();
+  };
+  await show(browser.placement.browserId);
+  expect(page.textContent).toContain(words);
+  await show("main");
+  expect(page.textContent).not.toContain(words);
+});
+
 it("returns to the launcher after cancellation and releases no other frame's commands", async () => {
   const { open, browser } = await hostedWorkspace();
   await click(element(".side-new__main"));

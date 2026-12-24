@@ -524,6 +524,7 @@ describe("Host signing keys", () => {
           "tab-reopen-v1",
           "tab-pins-v1",
           "tab-close-generation-v1",
+          "page-by-tab-v1",
           "browser-profile-manage-v1",
         ],
       });
@@ -688,6 +689,7 @@ describe("Host signing keys", () => {
           "tab-reopen-v1",
           "tab-pins-v1",
           "tab-close-generation-v1",
+          "page-by-tab-v1",
           "browser-profile-manage-v1",
           "native-oauth",
           "personal-session-header",

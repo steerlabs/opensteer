@@ -116,7 +116,7 @@ export class ThreadService {
     > &
       Partial<Pick<RunnerRegistry, "recheckThreadStop" | "readBackgroundWork">>;
     readonly placeContext: Pick<PlaceContextService, "assertIncludable">;
-    readonly browser: Pick<BrowserService, "announceUsage" | "assertPagesUsable">;
+    readonly browser: Pick<BrowserService, "announceUsage" | "assertPagesIncludable">;
     readonly onIntegrationContinuation?: () => void;
   };
   constructor(options: ThreadService["options"]) {
@@ -232,7 +232,7 @@ export class ThreadService {
         ...(pages.length
           ? {
               validatePages: (transaction, threadId) =>
-                this.options.browser.assertPagesUsable(
+                this.options.browser.assertPagesIncludable(
                   { ownerId: actor.userId, threadId, pages },
                   transaction,
                 ),

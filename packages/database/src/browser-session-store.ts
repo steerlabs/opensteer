@@ -20,6 +20,7 @@ import {
   type AgentConnectionId,
   type BrowserProfileId,
   BrowserProfileIdSchema,
+  type BrowserPageContentPart,
   type TabId,
   type ContentPart,
   OpensteerError,
@@ -31,6 +32,7 @@ import {
   type UserId,
   type WorkOwner,
   createId,
+  noBrowserSessionId,
   nonTerminalRunStatuses,
   utf8Prefix,
   workOwnerKey,
@@ -62,6 +64,7 @@ import {
   profileStorage,
   publicProfileDeletion,
   recordBrowserProfileDeletion,
+  recordHostedBrowserProfileDeletion,
 } from "./browser-profile-storage-store.js";
 
 import { databaseOperationOptions, withoutDatabaseOperationSignal } from "./operation-budget.js";
@@ -465,6 +468,79 @@ export async function renameBrowserProfile(
   );
 }
 
+/**
+ * The profile of a cloud browser that has one here. An earlier version put a profile away as soon as
+ * the Account named another browser: named again, it comes back. Never one that the person deleted.
+ */
+export async function returnHostedBrowserProfile(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly browserId: string;
+    readonly ownerId: UserId;
+    readonly runnerId: RunnerId;
+  },
+): Promise<BrowserProfileRecord | "deleted" | undefined> {
+  return commitPersonalMutation(database, async (transaction, mutation) => {
+    const row = await transaction
+      .selectFrom("browserProfiles")
+      .select(["id", "name", "ownerId", "homeRunnerId", "purpose", "archivedAt"])
+      .where("hostedBrowserId", "=", input.browserId)
+      .where("ownerId", "=", input.ownerId)
+      .where("homeRunnerId", "=", input.runnerId)
+      .forNoKeyUpdate()
+      .executeTakeFirst(databaseOperationOptions());
+    if (!row) return;
+    const { archivedAt, ...profile } = row;
+    if (archivedAt) {
+      const deletion = await transaction
+        .selectFrom("browserProfileDeletions")
+        .select("deletionId")
+        .where("profileId", "=", row.id)
+        .executeTakeFirst(databaseOperationOptions());
+      if (deletion) return "deleted";
+      await transaction
+        .updateTable("browserProfiles")
+        .set({ archivedAt: null, updatedAt: new Date() })
+        .where("id", "=", row.id)
+        .execute(databaseOperationOptions());
+      mutation.bumpResource("browser-profile");
+    }
+    return profile;
+  });
+}
+
+/**
+ * Puts away the profile of a cloud browser the Account no longer names, if no page was ever in it
+ * and it still has the name it was given here. Any other stays until the person deletes it.
+ */
+export async function putAwayEmptyHostedBrowserProfile(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly browserId: string;
+    readonly ownerId: UserId;
+    /** The name a profile gets when nobody names it. */
+    readonly givenName: string;
+  },
+): Promise<boolean> {
+  return commitPersonalMutation(database, async (transaction, mutation) => {
+    const row = await transaction
+      .updateTable("browserProfiles")
+      .set({ archivedAt: new Date(), updatedAt: new Date() })
+      .where("hostedBrowserId", "=", input.browserId)
+      .where("ownerId", "=", input.ownerId)
+      .where("name", "=", input.givenName)
+      .where("archivedAt", "is", null)
+      // Every page it ever had leaves a row here, closed ones too.
+      .where(
+        sql<boolean>`not exists (select from hosted_browser_tabs t where t.browser_id = hosted_browser_id)`,
+      )
+      .returning("id")
+      .executeTakeFirst(databaseOperationOptions());
+    if (row) mutation.bumpResource("browser-profile");
+    return !!row;
+  });
+}
+
 /** Archived identities remain named by session history until native erasure is confirmed. */
 export async function deleteBrowserProfile(
   database: Kysely<DatabaseSchema>,
@@ -549,6 +625,7 @@ export async function deleteBrowserProfileInTransaction(
     .deleteFrom("browserHistoryIcons")
     .where("profileId", "=", input.profileId)
     .execute(databaseOperationOptions());
+  if (owned.hostedBrowserId) await recordHostedBrowserProfileDeletion(transaction, owned);
   const storage = profileStorage(owned);
   const binding = input.binding ?? (storage.kind === "unbound" ? undefined : storage.binding);
   const deletion = binding
@@ -1597,10 +1674,65 @@ async function personBrowserThread(
 }
 
 /**
+ * The owner's session a page included in a message is in: the one it names or, named by its tab
+ * alone, the one the tab is bound to. Null for a page no session holds, such as one a phone shows
+ * by itself, and for one that is not the owner's.
+ */
+export async function includedPageSession(
+  database: Kysely<DatabaseSchema>,
+  page: Pick<BrowserPageContentPart, "sessionId" | "tabId">,
+  ownerId: UserId,
+): Promise<BrowserSessionRecord | null> {
+  if (page.sessionId !== noBrowserSessionId)
+    return getBrowserSessionForOwner(database, page.sessionId, ownerId);
+  const tab = await database
+    .selectFrom("personalTabs")
+    .select("pageBinding")
+    .where("ownerId", "=", ownerId)
+    .where("id", "=", page.tabId)
+    .where("kind", "=", "page")
+    .where("closedAt", "is", null)
+    .executeTakeFirst(databaseOperationOptions());
+  return tab?.pageBinding
+    ? getBrowserSessionForOwner(database, tab.pageBinding.sessionId, ownerId)
+    : null;
+}
+
+/**
+ * The profile of each of these that is a page tab, open or closed: null for Guest. One whose
+ * profile is no longer the person's to browse in is left out, as is one of another `ownerId`.
+ */
+export async function pageTabProfiles(
+  database: Kysely<DatabaseSchema>,
+  tabIds: readonly TabId[],
+  ownerId?: UserId,
+): Promise<ReadonlyMap<string, BrowserProfileId | null>> {
+  if (tabIds.length === 0) return new Map();
+  const rows = await database
+    .selectFrom("personalTabs")
+    .leftJoin("browserProfiles", "browserProfiles.id", "personalTabs.profileId")
+    .select(["personalTabs.id", "personalTabs.profileId"])
+    .where("personalTabs.kind", "=", "page")
+    .where("personalTabs.id", "in", [...new Set(tabIds)])
+    .$if(ownerId !== undefined, (query) => query.where("personalTabs.ownerId", "=", ownerId!))
+    .where((or) =>
+      or.or([
+        or("personalTabs.profileId", "is", null),
+        or.and([
+          or("browserProfiles.archivedAt", "is", null),
+          or("browserProfiles.purpose", "=", "person"),
+        ]),
+      ]),
+    )
+    .execute(databaseOperationOptions());
+  return new Map(rows.map(({ id, profileId }) => [id, profileId]));
+}
+
+/**
  * Credits a conversation with the pages a person included in a message, in
  * the transaction that keeps the message, so the message never exists without
  * its pages counting as used there. A page of a session the sender can no
- * longer see refuses the message.
+ * longer see refuses the message; one named by its tab alone credits nothing.
  */
 export async function recordIncludedBrowserPages(
   transaction: Transaction<DatabaseSchema>,
@@ -1610,7 +1742,9 @@ export async function recordIncludedBrowserPages(
     readonly threadId: ThreadId;
   },
 ): Promise<readonly BrowserUsageCredit[]> {
-  const pages = input.content.flatMap((part) => (part.type === "browser-page" ? [part] : []));
+  const pages = input.content.flatMap((part) =>
+    part.type === "browser-page" && part.sessionId !== noBrowserSessionId ? [part] : [],
+  );
   if (pages.length === 0) return [];
   const threadId = await personBrowserThread(transaction, input);
   if (!threadId) throw new OpensteerError({ code: "not_found", message: "Task not found" });
@@ -2084,7 +2218,8 @@ export async function listActiveBrowserSessionsForAgent(
 export async function failActiveBrowserSessions(
   database: Kysely<DatabaseSchema>,
   placementKey?: string,
-  hostedBrowserId?: string,
+  /** Leaves the cloud browsers' alone: they run on without this Home. */
+  keepHosted = false,
 ): Promise<{
   readonly failed: number;
 }> {
@@ -2103,8 +2238,13 @@ export async function failActiveBrowserSessions(
         "browserProfiles.archivedAt as profileArchivedAt",
       ])
       .where("browserSessions.state", "in", ["starting", "ready", "closing"])
-      .$if(!!hostedBrowserId, (q) =>
-        q.where("browserSessions.placementKey", "!=", "hosted:" + hostedBrowserId),
+      .$if(keepHosted, (q) =>
+        q.where((eb) =>
+          eb.or([
+            eb("browserProfiles.hostedBrowserId", "is", null),
+            eb("browserProfiles.archivedAt", "is not", null),
+          ]),
+        ),
       )
       .$if(placementKey !== undefined, (query) =>
         query.where("browserSessions.placementKey", "=", placementKey!),

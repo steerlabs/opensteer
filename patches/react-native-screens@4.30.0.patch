@@ -14,6 +14,33 @@ index 3f20bfee9bed3e96275be0d5ecb04596c66966ef..f5c297cbe9e3cf2a204127051464de1f
    else
      s.exclude_files = "ios/stubs/**/*.#{source_files_exts}"
      Pod::UI.puts "[RNScreens] Gamma project enabled. Including source files."
+diff --git a/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetDelegate.kt b/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetDelegate.kt
+index 800407998ed12d559a6fde732dde1a6ae8b3f172..24d3ddb6423a132fd0bfc8138d0669297da00b94 100644
+--- a/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetDelegate.kt
++++ b/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetDelegate.kt
+@@ -20,6 +20,7 @@ import com.swmansion.rnscreens.KeyboardState
+ import com.swmansion.rnscreens.KeyboardVisible
+ import com.swmansion.rnscreens.Screen
+ import com.swmansion.rnscreens.ScreenStackFragment
++import com.swmansion.rnscreens.utils.getDecorViewTopInset
+ import com.swmansion.rnscreens.utils.isSoftKeyboardVisibleOrNull
+ 
+ class SheetDelegate(
+@@ -29,7 +30,13 @@ class SheetDelegate(
+     private var isKeyboardVisible: Boolean = false
+     private var keyboardState: KeyboardState = KeyboardNotVisible
+ 
+-    private var lastTopInset: Int = 0
++    // Known from the start: the first insets event comes only after the sheet has been sized, and
++    // without a keyboard nothing sizes it again, so a full-height sheet stood under the status bar.
++    private var lastTopInset: Int =
++        screen.reactContext.currentActivity
++            ?.window
++            ?.decorView
++            ?.let { getDecorViewTopInset(it) } ?: 0
+ 
+     var lastStableDetentIndex: Int = screen.sheetInitialDetentIndex
+         private set
 diff --git a/ios/RNSScreen.mm b/ios/RNSScreen.mm
 index 049fd22427b2bde17fd7ca59b8de65d0ee07b4b5..402811e6aad273cb7191c8408466208dbf392a81 100644
 --- a/ios/RNSScreen.mm

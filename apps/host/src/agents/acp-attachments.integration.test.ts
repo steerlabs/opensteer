@@ -118,12 +118,12 @@ describe.skipIf(!databaseUrl || process.platform === "win32")(
         const turn = await active.sendMessage({ threadId, text: "Run the fixture" });
         expect(turn.status).toBe("failed");
         const database = active.host.store.database;
-        const { failure } = await database
+        const run = await database
           .selectFrom("runs")
-          .select("failure")
+          .select(["failure", "startedAt"])
           .where("id", "=", turn.runId)
           .executeTakeFirstOrThrow();
-        expect(failure).toMatchObject({ code: "unauthorized" });
+        expect(run).toMatchObject({ failure: { code: "unauthorized" }, startedAt: null });
         await vi.waitFor(
           async () => {
             const stored = await database
@@ -183,10 +183,11 @@ describe.skipIf(!databaseUrl || process.platform === "win32")(
         expect(JSON.parse(turn.assistantText)).toEqual({ engine, file: text, previousReference });
         const run = await active.host.store.database
           .selectFrom("runs")
-          .select("providerSessionId")
-          .where("id", "=", turn.runId)
+          .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+          .select(["runs.providerSessionId", "providerSessions.contextSnapshot"])
+          .where("runs.id", "=", turn.runId)
           .executeTakeFirstOrThrow();
-        expect(run.providerSessionId).toBeTruthy();
+        expect(run.contextSnapshot).toMatchObject({ sourceRunId: turn.runId, usedTokens: 1_234 });
         return { sessionId: run.providerSessionId, reference };
       };
       const [kiro, fx] = active.additionalHarnessInstanceIds;

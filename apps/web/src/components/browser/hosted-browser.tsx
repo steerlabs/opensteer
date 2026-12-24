@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { HostClient, HostedBrowser } from "@opensteer/client/host";
+import type { HostClient, HostedBrowser, HostedBrowserPasskeyState } from "@opensteer/client/host";
 import { Link } from "react-router";
-import { exitOptions, hostedRetryMessage } from "@opensteer/client/host";
+import { hostedRetryMessage } from "@opensteer/client/host";
 import {
-  useBrowserExit,
+  useHostedExit,
+  useHostedMissing,
   useHostedState,
   useHostedRestore,
   useHostedWatch,
@@ -16,6 +17,46 @@ import { useBrowserCommandKeys } from "./browser-command-keys.js";
 import { Frame } from "./hosted-frame.js";
 import { Icon } from "../icon.js";
 import { type ReportFailure } from "../use-action.js";
+
+function HostedPasskeyBar({
+  passkey,
+  onContinue,
+}: {
+  readonly passkey: NonNullable<HostedBrowserPasskeyState>;
+  readonly onContinue: () => Promise<void>;
+}) {
+  const [continuing, setContinuing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="browser-passkey-bar" role="status">
+      {passkey.kind === "notice" ? (
+        <span>{passkey.message}</span>
+      ) : (
+        <>
+          <span>
+            <strong>{passkey.rpId}</strong> wants to use a passkey
+            {error ? <small>{error}</small> : null}
+          </span>
+          <button
+            className="btn"
+            type="button"
+            disabled={continuing}
+            onClick={() => {
+              setContinuing(true);
+              setError(null);
+              void onContinue().catch(() => {
+                setError("The passkey request ended. Try again on the page.");
+                setContinuing(false);
+              });
+            }}
+          >
+            Continue
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
 
 export function HostedWatch({
   person,
@@ -102,8 +143,8 @@ export function HostedBrowserView({
   const { asleep, restore, opening } = useHostedRestore(client, tabId, visible, (id) =>
     nav.showPlace({ kind: "tab", tabId: id }),
   );
-  const view = useBrowserExit(client);
-  const exit = view && exitOptions(view, client.getSnapshot().machines);
+  const exit = useHostedExit(client, browser);
+  const missing = useHostedMissing(client, browser);
   const state = useHostedState(browser);
   const stageRef = useRef<HTMLDivElement>(null);
   const [finding, setFinding] = useState(false);
@@ -193,14 +234,17 @@ export function HostedBrowserView({
     [browser, id, nav, visible],
   );
   const retryMessage = hostedRetryMessage(state.phase);
+  // Selecting a sleeping page opens it at once, so a browser that is not there fails to open first.
   const failure =
-    state.phase === "signedOut"
-      ? "Sign in to use this browser."
-      : state.phase === "closed"
-        ? "This browser has closed."
-        : state.phase === "capacity"
-          ? "Waiting for a browser…"
-          : retryMessage;
+    missing.words && (missing.erased || state.phase === "offline")
+      ? missing.words
+      : state.phase === "signedOut"
+        ? "Sign in to use this browser."
+        : state.phase === "closed"
+          ? "This browser has closed."
+          : state.phase === "capacity"
+            ? "Waiting for a browser…"
+            : retryMessage;
   const notice =
     tab?.loadError?.name ??
     state.error ??
@@ -280,26 +324,40 @@ export function HostedBrowserView({
             {exit.description} <Link to="/settings/sign-ins/browsers">Review connection</Link>
           </div>
         ) : null}
+        {selected && state.passkey && state.passkey.tabId === id ? (
+          <HostedPasskeyBar
+            key={state.passkey.kind === "offer" ? state.passkey.id : state.passkey.reason}
+            passkey={state.passkey}
+            onContinue={() =>
+              state.passkey?.kind === "offer"
+                ? browser.claimPasskey(state.passkey.tabId, state.passkey.id)
+                : Promise.resolve()
+            }
+          />
+        ) : null}
         <div ref={stageRef} className="browser-stage">
-          <div hidden={asleep && !opening} style={asleep ? { visibility: "hidden" } : undefined}>
+          <div
+            hidden={(asleep && !opening) || missing.erased}
+            style={asleep ? { visibility: "hidden" } : undefined}
+          >
             <Frame
               browser={browser}
               tabId={asleep ? undefined : (tabId ?? undefined)}
-              shown={visible && (!asleep || opening)}
+              shown={visible && !missing.erased && (!asleep || opening)}
               wasChosen={nav.wasChosen}
             />
           </div>
-          {asleep && !opening ? (
+          {asleep && !opening && !missing.erased ? (
             <div role="status" className="place-state">
-              <span>This page has closed.</span>
+              <span>{missing.words ?? "This page has closed."}</span>
               <button className="btn btn--small" type="button" onClick={restore}>
-                Open page
+                {missing.words ? "Try again" : "Open page"}
               </button>
             </div>
           ) : failure || opening || (!tabId && browser.creating) || !browser.listed ? (
             <div role="status" className="place-state">
               <span>{failure ?? "Opening your browser…"}</span>
-              {retryMessage ? (
+              {retryMessage && !missing.erased ? (
                 <button
                   type="button"
                   className="btn btn--small"

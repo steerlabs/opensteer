@@ -16,6 +16,8 @@ const createLabel = `Create a profile on this ${
   Platform.OS === "ios" && Platform.isPad ? "iPad" : "phone"
 }`;
 
+const optionalDetail = (detail: string | null) => (detail === null ? {} : { detail });
+
 /**
  * The profile a site opens with, quietly at the end of search's first heading: its mark and name.
  * A tap opens the profiles to choose from, Guest last; the choice is kept for the next new tab.
@@ -30,7 +32,7 @@ export function BrowseWith(props: {
   const { presentation } = props.selected;
   const { create, creating } = props.localProfile;
   const profiles: readonly NativeMenuOption[] = props.profiles.map((profile) => ({
-    ...(profile.away === null ? {} : { detail: profileAwayWords(profile)! }),
+    ...optionalDetail(profileAwayWords(profile)),
     disabled: !profile.available,
     id: profile.identity.kind === "guest" ? "guest" : profile.identity.profileId,
     label:

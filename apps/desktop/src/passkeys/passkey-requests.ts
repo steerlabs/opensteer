@@ -1,21 +1,37 @@
 import type { DesktopBrowserPresentationManager } from "../browser/browser-presentation.js";
 import type { BaseWindow, WebContents } from "electron";
-import { browserSiteFromUrl } from "@opensteer/browser-profile/source-state";
+import { browserSiteDomain, browserSiteFromUrl } from "@opensteer/browser-profile/source-state";
+import type {
+  DesktopHostedPasskeyAnswer,
+  DesktopHostedPasskeyCancel,
+  DesktopHostedPasskeyRequest,
+} from "@opensteer/protocol/desktop";
 import {
   NormalizedPasskeyCreationOptionsJSONSchema,
   NormalizedPasskeyRequestOptionsJSONSchema,
   PasskeyOutcomeSchema,
+  PublicKeyCredentialCreationOptionsJSONSchema,
+  PublicKeyCredentialRequestOptionsJSONSchema,
   passkeyBytesToJSON,
   type BrowserPasskeyRequest,
   type BrowserPasskeyMessage,
 } from "@opensteer/protocol/passkeys";
-import { resolveRpId } from "@opensteer/browser-runtime-core/passkeys";
+import {
+  buildAuthenticationResponseJSON,
+  buildRegistrationResponseJSON,
+  resolveRpId,
+} from "@opensteer/browser-runtime-core/passkeys";
 import { passkeyClientDataMatches } from "@opensteer/browser-runtime-core/passkey-relay";
 import type {
   DesktopBrowserControlObservation,
   DesktopHostTransport,
 } from "../connections/host-transport.js";
 import type { NativePasskeys } from "./native-passkeys.js";
+
+const hostedPasskeyMaxBytes = 65_536;
+const hostedPasskeyMinTimeoutMs = 1_000;
+const hostedPasskeyMaxTimeoutMs = 300_000;
+
 interface Socket {
   readonly ownerId: number;
   readonly sessionId: DesktopBrowserControlObservation["sessionId"];
@@ -36,6 +52,17 @@ interface Pending {
   readonly timer: ReturnType<typeof setTimeout>;
   readonly controller: AbortController;
 }
+interface HostedActive {
+  readonly ownerId: number;
+  readonly frameId: string;
+  readonly requestId: string;
+  readonly controller: AbortController;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+type ActiveNativeOperation =
+  | { readonly kind: "local"; readonly pending: Pending }
+  | { readonly kind: "hosted"; readonly hosted: HostedActive };
+
 interface Options {
   readonly presentations: Pick<
     DesktopBrowserPresentationManager,
@@ -44,15 +71,69 @@ interface Options {
   readonly native: NativePasskeys;
   readonly ownOrigins: () => readonly string[];
   readonly refreshOwnOrigins?: () => Promise<void>;
+  readonly hasBrowserFrame?: (windowId: number, frameId: string) => boolean;
+  readonly browserFrameOrigin?: (windowId: number, frameId: string) => string | null;
   readonly windowForContents: (contents: WebContents) => BaseWindow | null;
   readonly transport: Pick<DesktopHostTransport, "observeBrowserControl" | "sendBrowserControl">;
 }
+
+function isKeyWindow(window: BaseWindow): boolean {
+  if (window.isDestroyed()) return false;
+  if (typeof window.isVisible === "function" && !window.isVisible()) return false;
+  if (typeof window.isMinimized === "function" && window.isMinimized()) return false;
+  return typeof window.isFocused === "function" && window.isFocused();
+}
+
+function committedOriginMatches(committedUrl: string, origin: string): boolean {
+  try {
+    const committed = new URL(committedUrl);
+    return (
+      committed.protocol === "https:" &&
+      !committed.username &&
+      !committed.password &&
+      committed.origin === origin
+    );
+  } catch {
+    return false;
+  }
+}
+
+function ownOriginSiteKey(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    return browserSiteDomain(browserSiteFromUrl(trimmed)).toLowerCase();
+  } catch {
+    try {
+      const parsed = new URL(
+        /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`,
+      );
+      if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname) {
+        return null;
+      }
+      return parsed.hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+}
+
+function matchesOwnOrigin(own: string, targetOrigin: string): boolean {
+  const targetKey = ownOriginSiteKey(targetOrigin);
+  if (!targetKey) return true;
+  const ownKey = ownOriginSiteKey(own);
+  return ownKey !== null && ownKey === targetKey;
+}
+
 /** Main owns every request before the renderer sees it, on its admitted control socket. */
 export class DesktopPasskeyRequests {
   readonly #options: Options;
   readonly #sockets = new Map<string, Socket>();
   readonly #windows = new Map<number, { contents: WebContents; dispose(): void }>();
   readonly #pending = new Map<string, Pending>();
+  // One in-flight native passkey authorization across the whole app (all local
+  // and hosted tabs, sessions, and windows).
+  #activeNative: ActiveNativeOperation | null = null;
   readonly #unsubscribe: () => void;
   readonly #unsubscribePresentation: () => void;
   constructor(options: Options) {
@@ -67,7 +148,11 @@ export class DesktopPasskeyRequests {
   }
   attachWindow(window: BaseWindow & { readonly webContents: WebContents }): void {
     const contents = window.webContents;
+    const cancelHosted = () => {
+      this.#cancelHostedForOwner(contents.id);
+    };
     const cancel = () => {
+      cancelHosted();
       for (const pending of this.#pending.values())
         if (pending.ownerId === contents.id) this.#cancel(pending);
       for (const socket of this.#sockets.values())
@@ -81,6 +166,8 @@ export class DesktopPasskeyRequests {
       contents.off("did-start-navigation", navigation);
       contents.off("render-process-gone", cancel);
       contents.off("destroyed", dispose);
+      window.off("hide", cancelHosted);
+      window.off("minimize", cancelHosted);
       window.off("closed", dispose);
       this.#windows.delete(contents.id);
     };
@@ -88,7 +175,171 @@ export class DesktopPasskeyRequests {
     contents.on("did-start-navigation", navigation);
     contents.on("render-process-gone", cancel);
     contents.once("destroyed", dispose);
+    // Cancel hosted ceremonies if the window hides or minimizes; do NOT cancel
+    // on blur because macOS's Touch ID sheet takes key focus while open.
+    window.on("hide", cancelHosted);
+    window.on("minimize", cancelHosted);
     window.once("closed", dispose);
+  }
+  async performHosted(
+    contents: WebContents,
+    input: DesktopHostedPasskeyRequest,
+  ): Promise<DesktopHostedPasskeyAnswer> {
+    if (!this.available()) return { errorName: "NotAllowedError" };
+    if (this.#windows.get(contents.id)?.contents !== contents)
+      return { errorName: "NotAllowedError" };
+    if (!this.#hasBrowserFrame(contents.id, input.frameId)) return { errorName: "NotAllowedError" };
+    const window = this.#window(contents);
+    if (!window || !isKeyWindow(window)) return { errorName: "NotAllowedError" };
+    if (!committedOriginMatches(input.committedUrl, input.origin))
+      return { errorName: "NotAllowedError" };
+    const resolved = resolveRpId(input.origin, input.rpId);
+    if ("error" in resolved || resolved.rpId !== input.rpId) return { errorName: "SecurityError" };
+    if (this.#activeNative !== null) return { errorName: "NotAllowedError" };
+
+    // Bound options payload size before schema parsing.
+    try {
+      if (Buffer.byteLength(JSON.stringify(input.options), "utf8") > hostedPasskeyMaxBytes)
+        return { errorName: "NotAllowedError" };
+    } catch {
+      return { errorName: "NotAllowedError" };
+    }
+
+    const timeoutMs = Math.max(
+      hostedPasskeyMinTimeoutMs,
+      Math.min(hostedPasskeyMaxTimeoutMs, Math.round(input.timeoutMs)),
+    );
+    const deadline = Date.now() + timeoutMs;
+    const controller = new AbortController();
+    const hosted: HostedActive = {
+      ownerId: contents.id,
+      frameId: input.frameId,
+      requestId: input.requestId,
+      controller,
+      timer: setTimeout(() => {
+        if (this.#activeNative?.kind === "hosted" && this.#activeNative.hosted === hosted)
+          this.#cancelHosted(hosted);
+      }, timeoutMs),
+    };
+    hosted.timer.unref();
+    // Claim the global one-at-a-time lock synchronously before any await.
+    this.#activeNative = { kind: "hosted", hosted };
+
+    try {
+      if (this.#options.refreshOwnOrigins) await this.#options.refreshOwnOrigins();
+      if (
+        this.#activeNative?.kind !== "hosted" ||
+        this.#activeNative.hosted !== hosted ||
+        controller.signal.aborted
+      )
+        return { errorName: "AbortError" };
+      const liveWindow = this.#window(contents);
+      const liveFrameOrigin =
+        this.#options.browserFrameOrigin?.(contents.id, input.frameId) ?? null;
+      if (
+        !liveWindow ||
+        !isKeyWindow(liveWindow) ||
+        !this.#hasBrowserFrame(contents.id, input.frameId)
+      )
+        return { errorName: "NotAllowedError" };
+      if (
+        (liveFrameOrigin !== null && matchesOwnOrigin(liveFrameOrigin, input.origin)) ||
+        this.#options.ownOrigins().some((own) => matchesOwnOrigin(own, input.origin))
+      )
+        return { errorName: "NotAllowedError" };
+
+      const common = {
+        operationId: `hosted:${input.frameId}:${input.requestId}`,
+        rpId: input.rpId,
+        origin: input.origin,
+        deadline,
+        window: liveWindow,
+      };
+      let nativeInput: Parameters<NativePasskeys["perform"]>[0];
+      let credPropsRequested = false;
+      let requiredAttachment: "platform" | "cross-platform" | undefined;
+      if (input.op === "create") {
+        const parsed = PublicKeyCredentialCreationOptionsJSONSchema.parse(input.options);
+        credPropsRequested = Boolean(parsed.extensions.credProps);
+        requiredAttachment = parsed.authenticatorSelection.authenticatorAttachment;
+        nativeInput = {
+          ...common,
+          op: "create",
+          options: { ...parsed, attestation: "none" },
+        };
+      } else {
+        const parsed = PublicKeyCredentialRequestOptionsJSONSchema.parse(input.options);
+        nativeInput = { ...common, op: "get", options: parsed };
+      }
+
+      const outcome = await this.#options.native.perform(nativeInput, controller.signal);
+      if (
+        this.#activeNative?.kind !== "hosted" ||
+        this.#activeNative.hosted !== hosted ||
+        controller.signal.aborted ||
+        Date.now() > deadline ||
+        !this.#window(contents) ||
+        !this.#hasBrowserFrame(contents.id, input.frameId) ||
+        (this.#options.browserFrameOrigin &&
+          this.#options.browserFrameOrigin(contents.id, input.frameId) !== liveFrameOrigin)
+      )
+        return { errorName: "AbortError" };
+
+      if (outcome.kind === "refused") return { errorName: outcome.error };
+      if (!passkeyClientDataMatches(nativeInput, outcome)) return { errorName: "NotAllowedError" };
+      if (
+        input.op === "create" &&
+        requiredAttachment !== undefined &&
+        outcome.authenticatorAttachment !== requiredAttachment
+      )
+        return { errorName: "NotAllowedError" };
+
+      const payload =
+        outcome.kind === "created"
+          ? buildRegistrationResponseJSON(outcome, { credProps: credPropsRequested })
+          : buildAuthenticationResponseJSON(outcome);
+      const responseJson = JSON.stringify(payload);
+      if (Buffer.byteLength(responseJson, "utf8") > hostedPasskeyMaxBytes)
+        return { errorName: "NotAllowedError" };
+      return { responseJson };
+    } catch {
+      return { errorName: "NotAllowedError" };
+    } finally {
+      clearTimeout(hosted.timer);
+      if (this.#activeNative?.kind === "hosted" && this.#activeNative.hosted === hosted)
+        this.#activeNative = null;
+    }
+  }
+  cancelHosted(contents: WebContents, input: DesktopHostedPasskeyCancel): void {
+    if (this.#activeNative?.kind !== "hosted") return;
+    const hosted = this.#activeNative.hosted;
+    if (
+      hosted.ownerId === contents.id &&
+      hosted.frameId === input.frameId &&
+      (input.requestId === undefined || hosted.requestId === input.requestId)
+    )
+      this.#cancelHosted(hosted);
+  }
+  cancelHostedFrame(windowId: number, frameId: string): void {
+    if (this.#activeNative?.kind !== "hosted") return;
+    const hosted = this.#activeNative.hosted;
+    if (hosted.ownerId === windowId && hosted.frameId === frameId) this.#cancelHosted(hosted);
+  }
+  #cancelHostedForOwner(ownerId: number): void {
+    if (this.#activeNative?.kind === "hosted" && this.#activeNative.hosted.ownerId === ownerId)
+      this.#cancelHosted(this.#activeNative.hosted);
+  }
+  #hasBrowserFrame(windowId: number, frameId: string): boolean {
+    if (this.#options.browserFrameOrigin) {
+      return this.#options.browserFrameOrigin(windowId, frameId) !== null;
+    }
+    return Boolean(this.#options.hasBrowserFrame?.(windowId, frameId));
+  }
+  #cancelHosted(hosted: HostedActive): void {
+    clearTimeout(hosted.timer);
+    if (this.#activeNative?.kind === "hosted" && this.#activeNative.hosted === hosted)
+      this.#activeNative = null;
+    hosted.controller.abort();
   }
   #observe(event: DesktopBrowserControlObservation): void {
     if (event.type === "admitted") {
@@ -238,6 +489,11 @@ export class DesktopPasskeyRequests {
     );
   }
   async #perform(pending: Pending, request: BrowserPasskeyRequest): Promise<void> {
+    if (this.#activeNative !== null) {
+      this.#cancel(pending);
+      return;
+    }
+    this.#activeNative = { kind: "local", pending };
     try {
       if (this.#options.refreshOwnOrigins) await this.#options.refreshOwnOrigins();
       const contents = this.#windows.get(pending.ownerId)?.contents;
@@ -245,9 +501,7 @@ export class DesktopPasskeyRequests {
       if (
         !window ||
         !this.#live(pending) ||
-        this.#options
-          .ownOrigins()
-          .some((own) => browserSiteFromUrl(own) === browserSiteFromUrl(request.origin))
+        this.#options.ownOrigins().some((own) => matchesOwnOrigin(own, request.origin))
       ) {
         this.#cancel(pending);
         return;
@@ -293,6 +547,9 @@ export class DesktopPasskeyRequests {
       });
     } catch {
       this.#cancel(pending);
+    } finally {
+      if (this.#activeNative?.kind === "local" && this.#activeNative.pending === pending)
+        this.#activeNative = null;
     }
   }
   #send(
@@ -311,6 +568,8 @@ export class DesktopPasskeyRequests {
     if (this.#pending.get(this.#key(pending.connectionId, pending.request.requestId)) !== pending)
       return;
     this.#pending.delete(this.#key(pending.connectionId, pending.request.requestId));
+    if (this.#activeNative?.kind === "local" && this.#activeNative.pending === pending)
+      this.#activeNative = null;
     clearTimeout(pending.timer);
     pending.controller.abort();
   }
@@ -325,6 +584,7 @@ export class DesktopPasskeyRequests {
   dispose(): void {
     this.#unsubscribe();
     this.#unsubscribePresentation();
+    if (this.#activeNative?.kind === "hosted") this.#cancelHosted(this.#activeNative.hosted);
     for (const pending of this.#pending.values()) this.#cancel(pending);
     for (const window of this.#windows.values()) window.dispose();
     this.#sockets.clear();

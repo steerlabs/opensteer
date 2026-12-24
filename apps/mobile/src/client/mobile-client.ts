@@ -241,6 +241,8 @@ export interface MobileClientOptions {
   readonly draftsFilePath: string;
   /** Removes a new-task draft's local attachment copies once the draft is gone. */
   readonly forgetDraftFiles?: Parameters<typeof createThreadDraftStore>[0]["forgetDraftFiles"];
+  /** Where a file's private copy, saved with a draft or a message, is now. */
+  readonly currentCopy?: (saved: string) => string;
   readonly usageNoticesFilePath: string;
   readonly fetch: HostFetch;
   /** Everything that reaches a Host: what to present, what to attach, what epoch. */
@@ -469,25 +471,29 @@ export class MobileClient {
       },
     });
     const outboxDirectory = `${options.draftsFilePath.slice(0, options.draftsFilePath.lastIndexOf("/"))}/message-outbox`;
-    this.#messageStorage = createMessageOutboxStorage({
-      read: async (key) => {
-        const bytes = await options.privateFiles.readFile(
-          `${outboxDirectory}/${key}.json`,
-          20 * 1024 * 1024,
-        );
-        return bytes === null ? null : new TextDecoder().decode(bytes);
+    this.#messageStorage = createMessageOutboxStorage(
+      {
+        read: async (key) => {
+          const bytes = await options.privateFiles.readFile(
+            `${outboxDirectory}/${key}.json`,
+            20 * 1024 * 1024,
+          );
+          return bytes === null ? null : new TextDecoder().decode(bytes);
+        },
+        write: async (key, value) => {
+          await options.privateFiles.ensureDirectory(outboxDirectory);
+          await options.privateFiles.writeFileAtomic(`${outboxDirectory}/${key}.json`, value);
+        },
+        remove: async (key) => {
+          await options.privateFiles.removeFile(`${outboxDirectory}/${key}.json`);
+        },
       },
-      write: async (key, value) => {
-        await options.privateFiles.ensureDirectory(outboxDirectory);
-        await options.privateFiles.writeFileAtomic(`${outboxDirectory}/${key}.json`, value);
-      },
-      remove: async (key) => {
-        await options.privateFiles.removeFile(`${outboxDirectory}/${key}.json`);
-      },
-    });
+      options.currentCopy,
+    );
     this.drafts = createThreadDraftStore({
       filePath: options.draftsFilePath,
       ...(options.forgetDraftFiles ? { forgetDraftFiles: options.forgetDraftFiles } : {}),
+      ...(options.currentCopy ? { currentCopy: options.currentCopy } : {}),
       now: options.now ?? (() => new Date()),
       privateFiles: options.privateFiles,
     });

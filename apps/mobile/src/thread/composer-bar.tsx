@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import Animated, { LinearTransition, useReducedMotion } from "react-native-reanimated";
 import { bottomBarGlyph } from "../shell/bottom-bar-glyph.js";
-import { barRadius, color, radius, space, touchTarget } from "../theme.js";
+import { barRadius, color, space, touchTarget } from "../theme.js";
 import { GlassSurface } from "../ui/glass.js";
 import { appear, duration, exit } from "../ui/motion.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
@@ -26,11 +26,9 @@ import type { ComposerShape } from "./composer-model.js";
  * there; open, it sits below.
  *
  * What the message carries beside its words — the message it answers, the
- * places and files on it — is the shelf, inside the glass above the words
- * while the bar is open. At rest the capsule keeps its one line: a page the
- * bar picked up by itself is only its mark in the lane, before the words. So a
- * shelf with something to say (a file uploading, an upload that failed) is
- * reason for the composer to hand the bar its open shape, focused or not.
+ * places and files on it — is the shelf, inside the glass above the words at
+ * all times. At rest it stands over the capsule's one line, so the bar is a
+ * rounded panel for as long as there is something on it.
  *
  * It is glass because it floats over the foot of the transcript, which scrolls
  * on under it to the pane's bottom edge (`composer-dock.tsx`). Where there is no Liquid Glass the same shape is the opaque
@@ -62,13 +60,8 @@ export function ComposerBar(props: {
   readonly field: ReactNode;
   /** The `+` and its menu. */
   readonly leading?: ReactNode;
-  /**
-   * At rest only, in the capsule's lane before the words: the mark of a page
-   * the bar picked up by itself, so "Ask about this page…" says which page.
-   */
-  readonly restLeading?: ReactNode;
   readonly shape: ComposerShape;
-  /** What the message carries beside its words, inside the glass above them while open. */
+  /** What the message carries beside its words, inside the glass above them. It draws nothing when empty. */
   readonly shelf?: ReactNode;
 }): ReactNode {
   const reduceMotion = useReducedMotion();
@@ -86,8 +79,8 @@ export function ComposerBar(props: {
   return (
     <Animated.View {...motion} style={styles.frame} testID="composer-bar">
       <GlassSurface radius={composerBarRadius} style={styles.bar} tint={color.floatTint}>
-        {/* Each slot stays where it is whether filled or not, so the field after them never remounts. */}
-        {open && props.shelf != null ? <View>{props.shelf}</View> : null}
+        {/* The slot stays where it is whether filled or not, so the field after it never remounts. */}
+        <View>{props.shelf}</View>
         <Animated.View
           {...motion}
           style={
@@ -96,9 +89,6 @@ export function ComposerBar(props: {
               : [styles.fieldRest, { paddingLeft: leadingWidth, paddingRight: actionWidth }]
           }
         >
-          {!open && props.restLeading != null ? (
-            <View style={styles.restLeading}>{props.restLeading}</View>
-          ) : null}
           {props.field}
         </Animated.View>
         {/* The toolbar stays on the bottom edge. Animating its local origin independently
@@ -135,16 +125,8 @@ export function ComposerBar(props: {
  * A control's glyph, bare in its 44-point target the way the system draws a
  * toolbar's: the glass around it is already the button's ground. It is the
  * bottom row's one glyph size and stroke, the tab dock's too.
- *
- * `count` is how many things the control holds that are out of sight, such as
- * the files and places on a draft while the bar rests as its one line: a small
- * figure on the glyph's corner, said by the control's own name.
  */
-export function ComposerGlyph(props: {
-  readonly count?: number;
-  readonly icon: SFSymbolName;
-}): ReactNode {
-  const count = props.count ?? 0;
+export function ComposerGlyph(props: { readonly icon: SFSymbolName }): ReactNode {
   return (
     <View style={styles.glyph}>
       <Symbol
@@ -153,13 +135,6 @@ export function ComposerGlyph(props: {
         tint={color.text}
         weight={bottomBarGlyph.weight}
       />
-      {count === 0 ? null : (
-        <View pointerEvents="none" style={styles.count} testID="composer-glyph-count">
-          <Text allowFontScaling={false} style={styles.countText}>
-            {count > 9 ? "9+" : String(count)}
-          </Text>
-        </View>
-      )}
     </View>
   );
 }
@@ -179,25 +154,6 @@ const styles = StyleSheet.create({
     minHeight: restHeight,
     paddingVertical: inset,
   },
-  // Over the glyph's top trailing corner, clear of its strokes.
-  count: {
-    alignItems: "center",
-    backgroundColor: color.textSoft,
-    borderRadius: radius.full,
-    end: space[4],
-    height: 15,
-    justifyContent: "center",
-    minWidth: 15,
-    paddingHorizontal: 3,
-    position: "absolute",
-    top: space[6],
-  },
-  countText: {
-    color: color.background,
-    fontSize: 10,
-    fontVariant: ["tabular-nums"],
-    fontWeight: "700",
-  },
   frame: { borderRadius: composerBarRadius },
   glyph: {
     alignItems: "center",
@@ -205,8 +161,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: touchTarget,
   },
-  // Clear of the `+` before it, a gap from the words after it.
-  restLeading: { marginLeft: space[2], marginRight: space[6] },
   // Between the ends at rest nothing is drawn, and a touch there reaches the field. What the
   // middle holds never reaches under the controls at either end.
   middle: { flex: 1, justifyContent: "center", minWidth: 0, overflow: "hidden" },

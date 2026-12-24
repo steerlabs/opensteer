@@ -650,7 +650,7 @@ export function BrowserPage(props: {
   const viewed =
     props.hosted || tab === undefined || sessionId === undefined
       ? null
-      : viewedPage({ id: sessionId }, { ...tab, navigationFailed: navigationFailed === true });
+      : viewedPage({ ...tab, navigationFailed: navigationFailed === true });
   const viewedKey =
     viewed === null
       ? null

@@ -88,6 +88,7 @@ import {
   type Thread,
   type ThreadAccessMode,
   type ThreadExecutionBinding,
+  type TabId,
   type ThreadId,
   type TriggerId,
   type UserId,
@@ -986,6 +987,18 @@ export class OpensteerStore {
       options,
     );
   }
+  includedPageSession(
+    page: Parameters<typeof browserSessionStore.includedPageSession>[1],
+    ownerId: UserId,
+  ): Promise<BrowserSessionRecord | null> {
+    return browserSessionStore.includedPageSession(this.#database, page, ownerId);
+  }
+  pageTabProfiles(
+    ownerId: UserId,
+    tabIds: readonly TabId[],
+  ): ReturnType<typeof browserSessionStore.pageTabProfiles> {
+    return browserSessionStore.pageTabProfiles(this.#database, tabIds, ownerId);
+  }
   async listBrowserSessions(
     ownerId: UserId,
     options?: Parameters<typeof browserSessionStore.listBrowserSessions>[2],
@@ -1003,12 +1016,18 @@ export class OpensteerStore {
   }): Promise<readonly BrowserSessionWithAttachmentCountRecord[]> {
     return browserSessionStore.listActiveBrowserSessionsForAgent(this.#database, input);
   }
-  async failActiveBrowserSessions(placementKey?: string, hostedBrowserId?: string) {
-    return browserSessionStore.failActiveBrowserSessions(
-      this.#database,
-      placementKey,
-      hostedBrowserId,
-    );
+  async failActiveBrowserSessions(placementKey?: string, keepHosted = false) {
+    return browserSessionStore.failActiveBrowserSessions(this.#database, placementKey, keepHosted);
+  }
+  returnHostedBrowserProfile(
+    input: Parameters<typeof browserSessionStore.returnHostedBrowserProfile>[1],
+  ) {
+    return browserSessionStore.returnHostedBrowserProfile(this.#database, input);
+  }
+  putAwayEmptyHostedBrowserProfile(
+    input: Parameters<typeof browserSessionStore.putAwayEmptyHostedBrowserProfile>[1],
+  ) {
+    return browserSessionStore.putAwayEmptyHostedBrowserProfile(this.#database, input);
   }
   async transitionBrowserSession(input: {
     readonly from?: readonly HostedBrowserSessionState[];

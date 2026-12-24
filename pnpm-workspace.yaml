@@ -78,6 +78,7 @@ patchedDependencies:
   playwright-core@1.66.0: patches/playwright-core@1.66.0.patch
   react-native-screens@4.30.0: patches/react-native-screens@4.30.0.patch
   react-native-webrtc@155.0.1: patches/react-native-webrtc@155.0.1.patch
+  react-native-webview@14.0.1: patches/react-native-webview@14.0.1.patch
 
 overrides:
   effect: 4.1.4

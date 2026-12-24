@@ -36,6 +36,7 @@ export const HostedBrowserCapabilitiesSchema = z
     screenAwake: z.boolean(),
     presented: z.boolean(),
     frontTab: z.boolean(),
+    passkeys: z.boolean(),
     notify: z.literal(false),
   })
   .partial();
@@ -81,6 +82,7 @@ export const HostedBrowserCommandSchema = z.discriminatedUnion("t", [
       presence: z.boolean(),
       screenAwake: z.boolean().optional(),
       frontTab: z.literal(true).optional(),
+      passkeys: z.literal(true).optional(),
     }),
     keys,
     ...visibility,
@@ -119,6 +121,16 @@ export const HostedBrowserCommandSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("print") }),
   z.object({ t: z.literal("exit-fullscreen") }),
   z.object({ t: z.literal("sign-out") }),
+  z.object({ t: z.literal("passkey-claim"), tabId: id, id: z.string().min(1).max(128) }),
+  z.object({
+    t: z.literal("passkey-answer"),
+    tabId: id,
+    id: z.string().min(1).max(128),
+    responseJson: z.string().max(65_536).optional(),
+    errorName: z.string().max(64).optional(),
+    errorMessage: z.string().max(512).optional(),
+  }),
+  z.object({ t: z.literal("passkey-cancel"), tabId: id, id: z.string().min(1).max(128) }),
 ]);
 export type HostedBrowserCommand = z.infer<typeof HostedBrowserCommandSchema>;
 
@@ -183,6 +195,38 @@ export const HostedBrowserEventSchema = z.union([
     z.object({ t: z.literal("fullscreen"), on: z.boolean() }),
     z.object({ t: z.literal("presented"), tabId: id }),
     z.object({ t: z.literal("video-playing"), on: z.boolean(), tabId: id }),
+    z.object({
+      t: z.literal("passkey-offer"),
+      tabId: id,
+      id: z.string().min(1).max(128),
+      op: z.enum(["create", "get"]),
+      origin: z.string().min(1).max(512),
+      rpId: z.string().min(1).max(253),
+      timeoutMs: z.number().finite().positive(),
+    }),
+    z.object({
+      t: z.literal("passkey-request"),
+      tabId: id,
+      id: z.string().min(1).max(128),
+      op: z.enum(["create", "get"]),
+      origin: z.string().min(1).max(512),
+      rpId: z.string().min(1).max(253),
+      options: z.record(z.string(), z.unknown()),
+      timeoutMs: z.number().finite().positive(),
+    }),
+    z.object({
+      t: z.literal("passkey-withdrawn"),
+      tabId: id,
+      id: z.string().min(1).max(128),
+    }),
+    z.object({
+      t: z.literal("passkey-notice"),
+      tabId: id,
+      reason: z.enum(["agent-script", "unsupported"]),
+      rpId: z.string().max(253),
+      op: z.enum(["create", "get"]),
+      message: z.string().max(512).optional(),
+    }),
     // A sleeping Watch can report this on the window before the port exists.
     z.object({ os: z.literal("browser"), t: z.literal("asleep") }),
     z.object({ os: z.literal("browser").optional(), t: z.literal("start_failed") }),

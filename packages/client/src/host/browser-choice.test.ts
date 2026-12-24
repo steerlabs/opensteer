@@ -407,6 +407,51 @@ describe("resolveBrowserChoice (3-rule model)", () => {
     });
   });
 
+  it("offers every cloud browser that can open, the main one first", () => {
+    const cloud = "rnr_00000000-0000-4000-8000-000000000099";
+    const [mail, desk] = [personalId, workId];
+    const hosted = { browserId: "one", profileId: desk, computerId: cloud };
+    const other = { ...hosted, browserId: "two", profileId: mail };
+    const snapshot = (missing?: "unlisted" | "erased") =>
+      makeSnapshot({
+        browserProfiles: [
+          { id: mail, name: "Mail", homeRunnerId: cloud },
+          { id: desk, name: "Work", homeRunnerId: cloud },
+        ],
+        browserPlacements: [
+          { ...makePlacement(cloud, "Cloud"), hosted, hostedOthers: [{ ...other, missing }] },
+        ],
+        machines: [makeMachine(cloud, "dev_00000000-0000-4000-8000-000000000099", "Cloud")],
+      });
+    const here = { runnerId: null, local: false };
+    const offered = (from: BrowserChoiceSnapshot) =>
+      browserChoices(from, here).flatMap(({ identity, available, missing }) =>
+        identity.kind === "profile" ? [[identity.profileId, available, missing]] : [],
+      );
+    expect(offered(snapshot())).toEqual([
+      [mail, true, undefined],
+      [desk, true, undefined],
+    ]);
+    // "Work" is the main one, though "Mail" comes first by name.
+    const opened = (from: BrowserChoiceSnapshot, preference: string | null) =>
+      resolveBrowserChoice({
+        snapshot: from,
+        here,
+        preference: preference === null ? null : { kind: "profile", profileId: preference },
+      });
+    expect(opened(snapshot(), null)).toEqual({ identity: { kind: "profile", profileId: desk } });
+    expect(opened(snapshot(), mail)).toEqual({ identity: { kind: "profile", profileId: mail } });
+    for (const missing of ["unlisted", "erased"] as const) {
+      expect(offered(snapshot(missing))).toEqual([
+        [mail, false, missing],
+        [desk, true, undefined],
+      ]);
+      expect(opened(snapshot(missing), null)).toEqual({
+        identity: { kind: "profile", profileId: desk },
+      });
+    }
+  });
+
   it("matches RunnerId distinctly from DeviceId when computing deviceElsewhere labels", () => {
     const snapshot = makeSnapshot({
       browserProfiles: [

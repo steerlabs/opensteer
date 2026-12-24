@@ -2186,8 +2186,8 @@ export async function createHostServer(
       await requirePersonalOwner(dependencies.store.database, ownerId);
       const hosted = dependencies.browser.hosted;
       if (!hosted) throw new OpensteerError({ code: "not_found", message: "Browser unavailable." });
-      hosted.check(ownerId, input.browserId);
-      const { tabIds, layout, closeTabIds } = await hosted.catalog.hint(input);
+      const { catalog } = hosted.check(ownerId, input.browserId);
+      const { tabIds, layout, closeTabIds } = await catalog.hint(input);
       const tabs = await Promise.all(tabIds.map((id) => dependencies.tabs.get(ownerId, id)));
       return rpcSuccess({ tabs, layout, closeTabIds });
     },
@@ -4407,6 +4407,7 @@ export function advertisedCapabilities(
     "tab-reopen-v1",
     "tab-pins-v1",
     "tab-close-generation-v1",
+    "page-by-tab-v1",
     "browser-profile-manage-v1",
     ...(dependencies.assets ? (["agent-images-v1", "transcript-media-v1"] as const) : []),
     ...(dependencies.authenticator.identity.nativeOpenIdConfiguration()

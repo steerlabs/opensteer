@@ -131,7 +131,11 @@ export function enqueueDraft(
   );
 }
 
-export function createMessageOutboxStorage(records: MessageRecordStorage): MessageOutboxStorage {
+export function createMessageOutboxStorage(
+  records: MessageRecordStorage,
+  /** Where a private copy saved under this address is now, on a device that moves its files. */
+  currentCopy: (saved: string) => string = (saved) => saved,
+): MessageOutboxStorage {
   const key = (scope: ClientScope) =>
     `message-outbox-v1-${messageStorageFingerprint(clientScopeKey(scope)!)}`;
   const maxBytes = 10 * 1024 * 1024;
@@ -161,6 +165,13 @@ export function createMessageOutboxStorage(records: MessageRecordStorage): Messa
         if (entry.attempted && entry.phase === "waiting") entry.uncertain = true;
         return {
           ...entry,
+          ...(entry.localAttachmentUris
+            ? {
+                localAttachmentUris: entry.localAttachmentUris.map((uri) =>
+                  uri === null ? null : currentCopy(uri),
+                ),
+              }
+            : {}),
           ...(rejection
             ? {
                 rejection: {

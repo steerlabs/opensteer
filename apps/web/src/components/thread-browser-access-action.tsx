@@ -4,6 +4,7 @@ import {
   browserAccessChoices,
   browserAccessGrantable,
   browserAccessHomeChoice,
+  profileRoomRefusal,
   browserAccessInitialName,
   browserAccessInitialSelection,
   browserAccessResponse,
@@ -102,6 +103,7 @@ export function ThreadBrowserRequestAction({
       <BrowserAccessBody
         home={home}
         homes={homes}
+        noRoom={profileRoomRefusal(snapshot)}
         name={name}
         onChangeName={setRenamed}
         onDecline={() => void resolve(null)}
@@ -120,6 +122,7 @@ export function BrowserAccessBody({
   choices,
   home = null,
   homes = null,
+  noRoom = null,
   name,
   onChangeName,
   onChooseHome,
@@ -133,6 +136,8 @@ export function BrowserAccessBody({
   /** Where a new profile will keep its sign-ins; null when there is nothing to choose. */
   readonly home?: string | null;
   readonly homes?: ProfileHomeChoice | null;
+  /** Why no new profile can be made, while there is room nowhere. */
+  readonly noRoom?: string | null;
   readonly name: string;
   readonly onChangeName: (name: string) => void;
   readonly onChooseHome?: (id: string) => void;
@@ -145,7 +150,7 @@ export function BrowserAccessBody({
   const groupId = useId();
   const nameId = `${groupId}-name`;
   const nameRef = useRef<HTMLInputElement>(null);
-  const grantable = browserAccessGrantable(selection, name, choices.profiles);
+  const grantable = browserAccessGrantable(selection, name, choices.profiles, noRoom);
 
   return (
     <>
@@ -225,6 +230,7 @@ export function BrowserAccessBody({
               value={name}
             />
           )}
+          {noRoom ? <p role="status">{noRoom}</p> : null}
           {choices.nameSuggestions.length > 0 ? (
             <div aria-label="Suggested names" className="action-field__suggestions" role="group">
               {choices.nameSuggestions.map((suggestion) => (

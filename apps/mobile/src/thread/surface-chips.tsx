@@ -42,8 +42,8 @@ import { traceRow } from "./trace-styles.js";
  */
 export interface TranscriptSurfaces {
   readonly hostClient: HostClient;
-  /** The conversation on screen, whose agent a page's live dot is for. */
-  readonly threadId: string;
+  /** The conversation on screen, whose agent a page's live dot is for; null before there is one. */
+  readonly threadId: string | null;
   /** Each stretch's turn key finds the gathered work of its owning reply. */
   readonly turns?: ReadonlyMap<string, ReplyTurn>;
   /** Opens exactly this page or app; nothing stands in for one that has gone. */

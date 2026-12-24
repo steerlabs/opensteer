@@ -12,7 +12,12 @@ it("round trips a hosted tab from pages through open and the bound handle", () =
       target: null,
       args: { tabId },
     });
-  for (const tabId of ["tab-1", "hbt:browser-1:guest:42", "hbt:b:" + "x".repeat(256)]) {
+  for (const tabId of [
+    "tab-1",
+    "hbt:browser-1:guest:42",
+    "hbt::x-2:guest:42",
+    "hbt:b:" + "x".repeat(256),
+  ]) {
     expect(browserPageSchema.parse({ tabId, url: "", title: "", profile: "" }).tabId).toBe(tabId);
     expect(request(tabId).success).toBe(true);
     expect(browserTargetSchema.parse({ tabId, targetId: "t", sessionId: "s" }).tabId).toBe(tabId);

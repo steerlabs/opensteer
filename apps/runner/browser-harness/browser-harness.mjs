@@ -6,8 +6,8 @@ import { CdpClient, createBrowserHarness } from "./cdp.mjs";
 import { postJson } from "./http.mjs";
 import { ActionsClient, createActionsHarness } from "./actions.mjs";
 
-// Local IDs or Home catalog keys (hbt:<browser>:<guest>). The guest ID may contain colons.
-const tabIdPattern = /^(?:[A-Za-z0-9_-]{1,256}|hbt:[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_:-]{1,256})$/u;
+// Local IDs or Home catalog keys (`hostedTabId` in the protocol). The guest ID may contain colons.
+const tabIdPattern = /^(?:[A-Za-z0-9_-]{1,256}|hbt::?[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_:-]{1,256})$/u;
 const VERSION = "0.5.0-opensteer";
 const USAGE = "usage: browser-harness [--tab <tabId>] < JavaScript on stdin";
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;

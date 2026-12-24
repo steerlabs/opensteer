@@ -1,5 +1,5 @@
 import { lazy, Suspense, useContext, useRef, useState } from "react";
-import { Image, Modal, Pressable, SafeAreaView, Text, View } from "react-native";
+import { Image, Pressable, SafeAreaView, Text, View } from "react-native";
 
 import type { WebView as NativeWebView } from "react-native-webview";
 import { useAssetImage } from "@opensteer/client/react";
@@ -7,6 +7,7 @@ import type { FileSource } from "@opensteer/protocol";
 import { AddressText, AddressSentence } from "../ui/address-text.js";
 import { color } from "../theme.js";
 import { ReferenceVisibility } from "./reference-context.js";
+import { Modal } from "../ui/modal.js";
 const WebView = lazy(async () => ({ default: (await import("react-native-webview")).WebView }));
 
 export function TranscriptMedia({
@@ -73,6 +74,7 @@ export function TranscriptMedia({
             allowUniversalAccessFromFileURLs={false}
             sharedCookiesEnabled={false}
             thirdPartyCookiesEnabled={false}
+            mediaCapturePermissionGrantType="deny"
             ref={player}
             javaScriptEnabled={playable}
             onLoad={() => {

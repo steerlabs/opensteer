@@ -13,6 +13,7 @@ import { HostTransportError } from "../connections/host-transport-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { HttpHostClient, type WebSocketClient } from "./host-session-client.js";
+import { browserPagePart } from "./pending-send.js";
 
 it("does not reopen conversation readers for a late screen event after switching Homes", () => {
   const client = new HttpHostClient({ baseUrl: "http://scoped-host" });
@@ -1471,6 +1472,48 @@ describe("mutation session fencing", () => {
         { expectedLogin: scope },
       );
       expect(sent).toEqual([{ type: "thread.icon.set", session: hostSessionId }]);
+    } finally {
+      client.dispose();
+      host.dispose();
+    }
+  });
+
+  it.each([
+    { home: "a Home that knows a page by its tab", knows: true },
+    { home: "an older Home, which would refuse the whole message", knows: false },
+  ])("sends a page named by its tab to $home", async ({ knows }) => {
+    const host = new MockPersonalHost();
+    const sent: { readonly type: string; readonly content?: unknown }[] = [];
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      capabilities: ["message-execution-v1", ...(knows ? (["page-by-tab-v1"] as const) : [])],
+      fetch: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname.endsWith("/commands.dispatch") && typeof init?.body === "string")
+          sent.push(JSON.parse(init.body) as (typeof sent)[number]);
+        return host.fetch(input, init);
+      },
+      webSocketFactory: () => host.connect() as unknown as WebSocketClient,
+    });
+    try {
+      await client.load();
+      const page = browserPagePart({
+        auto: false,
+        tabId: createId("tab"),
+        title: "Boiler",
+        url: "https://example.com/boiler",
+      });
+      const ask = { type: "text" as const, text: "Is it safe?" };
+      await client.dispatch({
+        type: "thread.sendMessage",
+        content: [page, ask],
+        delivery: "auto",
+        idempotencyKey: crypto.randomUUID(),
+        threadId: host.client.getSnapshot().threads[0]!.id,
+      });
+      expect(sent.find(({ type }) => type === "thread.sendMessage")?.content).toEqual(
+        knows ? [page, ask] : [ask, { type: "text", text: "Boiler\nhttps://example.com/boiler" }],
+      );
     } finally {
       client.dispose();
       host.dispose();

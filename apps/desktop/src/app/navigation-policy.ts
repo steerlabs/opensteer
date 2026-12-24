@@ -52,8 +52,11 @@ export class DesktopAppOriginPolicy {
     entries.set(id, origin);
     this.#browsers.set(windowId, entries);
   }
+  browserFrameOrigin(windowId: number, id: string): string | null {
+    return this.#browsers.get(windowId)?.get(id) ?? null;
+  }
   hasBrowserFrame(windowId: number, id: string) {
-    return !!this.#browsers.get(windowId)?.has(id);
+    return this.browserFrameOrigin(windowId, id) !== null;
   }
   clearBrowserOrigins(windowId: number) {
     this.#browsers.delete(windowId);

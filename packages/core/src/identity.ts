@@ -377,7 +377,15 @@ export const opensteerHostOAuthScopes = [
   "host:access",
 ] as const;
 
-/** The Opensteer applications that may hold a native OAuth client registration. */
+/**
+ * The Opensteer applications that may hold a native OAuth client registration.
+ *
+ * Adding one here can stop an Account from starting. An Account from before the addition, back
+ * after a rollback, retires the new client and, not knowing its application, writes it down as
+ * `desktop` (`officialNativeRegistration`); the next release then finds a client ID registered to
+ * another application and refuses to start. So the older Account must already know the new value.
+ * An app that is not Opensteer's own is registered apart from these (`ensureBrowserApps`).
+ */
 export const NativeOAuthApplicationSchema = z.enum(["desktop", "mobile"]);
 export type NativeOAuthApplication = z.infer<typeof NativeOAuthApplicationSchema>;
 

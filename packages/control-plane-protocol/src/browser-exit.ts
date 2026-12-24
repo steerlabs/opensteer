@@ -3,6 +3,21 @@
 import { DeviceIdSchema } from "@opensteer/core";
 import { z } from "zod";
 
+/**
+ * "1" beside a Home's `placement` request: this Home keeps a list of cloud browsers. Any other keeps
+ * one, and puts away the profile and the tabs of every browser it is not told of, so the Account
+ * names it the main one only. Not in the body, where an earlier Account would refuse the request.
+ * A list in the answer (`browsers`, the main one first) says that this Account keeps one too.
+ */
+export const homeKeepsBrowsersHeader = "x-opensteer-keeps-browsers";
+
+/**
+ * How the Account begins the ID of every cloud browser it makes beside a computer's main one, and
+ * never a main one's. The Home names the pages of such a browser so that apps up to 0.2.97 do not
+ * take them for the main browser's (`hostedTabId` in @opensteer/protocol).
+ */
+export const furtherBrowserMark = "x-";
+
 export const ExitRevision = z.int().nonnegative();
 export const ExitKey = z.string().regex(/^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/u);
 export const BrowserExitSettingSchema = z.discriminatedUnion("kind", [

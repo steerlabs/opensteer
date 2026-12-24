@@ -779,6 +779,18 @@ const migrationProvider = {
           `.execute(db);
         },
       },
+      // Which browser a Home means when it names none. `cloud_browser_current` still allows a
+      // computer no second one, and an Account of before leans on that index and opens whichever it
+      // finds. It may go only when no such Account can answer any more, and then an index on the
+      // main browser takes its place.
+      "0080_main_cloud_browser": {
+        up: async (db) => {
+          await sql`
+            set local lock_timeout = '10s';
+            alter table cloud_computer_browsers add column main boolean not null default true
+          `.execute(db);
+        },
+      },
     };
   },
 };

@@ -35,7 +35,6 @@ function trial(root: string, environment: NodeJS.ProcessEnv = {}, packaged = fal
     appDataDirectory: appData,
     defaultMode: packaged ? "production" : "development",
     environment: {
-      OPENSTEER_DESKTOP_BROWSER_ENABLED: "false",
       OPENSTEER_DESKTOP_TRIAL_ROOT: root,
       ...(!packaged && platform() === "win32"
         ? { OPENSTEER_DESKTOP_NATIVE_FS_HELPER: unpackagedNativeFsHelper }

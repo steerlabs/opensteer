@@ -38,6 +38,7 @@ export type NativeMenuIcon =
   | "arrow.uturn.backward"
   | "bubble.left"
   | "bubble.left.and.bubble.right"
+  | "camera"
   | "checkmark"
   | "chevron.backward"
   | "chevron.forward"
@@ -66,6 +67,7 @@ export type NativeMenuIcon =
   | "square.and.arrow.up"
   | "square.and.pencil"
   | "square.grid.2x2"
+  | "square.on.square"
   | "stop"
   | "stop.circle"
   | "stop.fill"
@@ -110,6 +112,11 @@ export function NativeMenu(props: {
    * it holds, and no style can squeeze it.
    */
   readonly fill?: boolean;
+  /**
+   * Reads top to bottom as listed, wherever the menu opens. Without it iOS turns a menu that opens
+   * upwards around, so its first choice stays nearest the finger.
+   */
+  readonly inOrder?: boolean;
   /** The menu is about to take over: hold the row this trigger stands in. */
   readonly onPresent?: () => void;
   /** The menu is gone, by a choice or by a dismissal. */
@@ -143,6 +150,7 @@ export function NativeMenu(props: {
   return (
     <MenuView
       fill={props.fill === true}
+      inOrder={props.inOrder === true}
       // Android's menu is a controlled Compose dropdown, and this is the only
       // handle that opens it without a touch.
       menuRef={menu}

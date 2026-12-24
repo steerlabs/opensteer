@@ -1,4 +1,4 @@
-import type { HostedFrameHost } from "@opensteer/client/host";
+import type { HostedFrameHost, HostedPasskeysAdapter } from "@opensteer/client/host";
 import type { HostedBrowserShortcut } from "@opensteer/protocol/hosted-browser";
 
 const permissions = [
@@ -43,6 +43,7 @@ export function webFrameHost(
     setFrameOrigin?: ((id: string, origin: string | null) => Promise<void>) | undefined;
     setFrameScreenAwake?: ((id: string, on: boolean) => Promise<void>) | undefined;
     presence?: (() => Promise<boolean>) | undefined;
+    passkeys?: HostedPasskeysAdapter | undefined;
   },
 ): HostedFrameHost {
   // Paint the panel during admission. A Watch shows its last still underneath.
@@ -79,6 +80,7 @@ export function webFrameHost(
             // The caller installs this permit only if the load still wins.
             // A pending replacement cannot change the live frame's lease.
             return {
+              id,
               release() {
                 void permit(id, null).catch(() => undefined);
               },
@@ -97,6 +99,9 @@ export function webFrameHost(
         }
       : {}),
     ...(options.desktop && options.presence ? { presence: options.presence } : {}),
+    ...(options.desktop && !options.watch && options.passkeys
+      ? { passkeys: options.passkeys }
+      : {}),
     keys: frameShortcuts(options.desktop, /Mac/.test(navigator.platform)),
     clear,
     load(address, receive, recovered) {

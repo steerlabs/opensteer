@@ -1,20 +1,20 @@
 import {
-  exitOptions,
   hostedRetryMessage,
   type HostedBrowser,
   type HostedFrameHost,
   type HostClient,
 } from "@opensteer/client/host";
 import {
-  useBrowserExit,
+  useHostedExit,
   useHostedLaunch,
+  useHostedMissing,
   useHostedState,
   useHostedRestore,
   useHostedWatch,
 } from "@opensteer/client/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
-import { Button, Image, Modal, StyleSheet, View, TextInput } from "react-native";
+import { Button, Image, StyleSheet, View, TextInput } from "react-native";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { WebView } from "react-native-webview";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -23,6 +23,7 @@ import { AppText } from "../ui/primitives.js";
 import { color } from "../theme.js";
 import { usePageChrome } from "./floating-page.js";
 import { BrowserPage } from "./browser-page.js";
+import { Modal } from "../ui/modal.js";
 
 // A delayed release must never cancel another frame, voice, or a later playback.
 let nextVideo = 0;
@@ -54,12 +55,15 @@ export function NativeFrame({
   focused,
   tabId,
   frontTab = false,
+  missing = null,
 }: {
   browser: HostedBrowser;
   shown: boolean;
   focused: boolean;
   tabId?: string;
   frontTab?: boolean;
+  /** Why the browser is not there, while it is not. */
+  missing?: string | null;
 }) {
   const view = useRef<WebView<object>>(null);
   const active = useRef<Load | null>(null);
@@ -107,6 +111,7 @@ export function NativeFrame({
           incognito
           cacheEnabled={false}
           sharedCookiesEnabled={false}
+          mediaCapturePermissionGrantType="deny"
           allowsInlineMediaPlayback
           mediaPlaybackRequiresUserAction={false}
           setSupportMultipleWindows={false}
@@ -144,7 +149,7 @@ export function NativeFrame({
               ? "This browser has closed."
               : phase === "signedOut"
                 ? "Sign in to use this browser."
-                : (retryMessage ?? "Opening your browser…")}
+                : (phase === "offline" && missing) || retryMessage || "Opening your browser…"}
           </AppText>
           {retryMessage ? <Button title="Try again" onPress={() => browser.frame.retry()} /> : null}
         </View>
@@ -158,17 +163,26 @@ function PageContent({
   tabId,
   shown,
   focused,
+  missing,
 }: {
   browser: HostedBrowser;
   tabId: string;
   shown: boolean;
   focused: boolean;
+  missing: string | null;
 }) {
   const insets = usePageChrome()?.barInsets;
   return (
     <View style={[styles.fill, { paddingTop: insets?.top, paddingBottom: insets?.bottom }]}>
       {shown ? (
-        <NativeFrame browser={browser} tabId={tabId} shown focused={focused} frontTab />
+        <NativeFrame
+          browser={browser}
+          tabId={tabId}
+          shown
+          focused={focused}
+          frontTab
+          missing={missing}
+        />
       ) : null}
     </View>
   );
@@ -233,8 +247,8 @@ export function HostedMobilePage({
       });
     }
   }
-  const exitView = useBrowserExit(props.hostClient);
-  const exit = exitView && exitOptions(exitView, props.hostClient.getSnapshot().machines);
+  const exit = useHostedExit(props.hostClient, browser);
+  const missing = useHostedMissing(props.hostClient, browser);
   const waiting = exit?.notice ? exit.description : undefined;
   const notice = state.error ?? tab?.loadError?.name ?? waiting;
   const notices =
@@ -278,10 +292,14 @@ export function HostedMobilePage({
       notices={notices}
       hosted={{ state, tab, menu }}
       nativeContent={
-        asleep ? (
+        asleep || missing.erased ? (
           <View style={styles.message}>
-            <AppText>{opening ? "Opening…" : "This page has closed."}</AppText>
-            {!opening ? <Button title="Open page" onPress={restore} /> : null}
+            <AppText>
+              {opening && !missing.erased ? "Opening…" : (missing.words ?? "This page has closed.")}
+            </AppText>
+            {!opening && !missing.erased ? (
+              <Button title={missing.words ? "Try again" : "Open page"} onPress={restore} />
+            ) : null}
           </View>
         ) : (
           <PageContent
@@ -289,6 +307,7 @@ export function HostedMobilePage({
             tabId={tabId}
             shown={presence.shown}
             focused={presence.interactive}
+            missing={missing.words}
           />
         )
       }
@@ -298,12 +317,19 @@ export function HostedMobilePage({
 
 export function HostedLaunch({ client }: { client: HostClient }) {
   const browser = useHostedLaunch(client);
+  const missing = useHostedMissing(client, browser);
   if (!browser) return null;
   return (
     <Modal visible onRequestClose={() => browser.cancel()}>
       <SafeAreaView style={styles.fill}>
         <Button title="Cancel" onPress={() => browser.cancel()} />
-        <NativeFrame key={browser.placement.browserId} browser={browser} shown focused />
+        <NativeFrame
+          key={browser.placement.browserId}
+          browser={browser}
+          shown
+          focused
+          missing={missing.words}
+        />
       </SafeAreaView>
     </Modal>
   );

@@ -1,3 +1,7 @@
+import type { Kysely } from "kysely";
+import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
+import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
+import { registerBrowserAppRoutes, type BrowserApp } from "./browser-app.js";
 import { browserOpenInput } from "./cloud-browser.js";
 import {
   accountCloudComputerBillingPortalPath,
@@ -68,6 +72,11 @@ export interface CloudComputerRouteOptions {
   readonly stripeWebhookSecret: string;
   /** How a booted Home gets its owner. */
   readonly claims?: CloudComputerClaims;
+  /** Set while the service's owner has native apps that open a person's own cloud browser. */
+  readonly browserApps?: {
+    readonly apps: readonly BrowserApp[];
+    readonly database: Kysely<ControlPlaneDatabaseSchema>;
+  };
   /** Asks the billing pass to run now rather than at its next turn, best effort. */
   readonly kickBilling?: () => void;
   /** The Opensteer website, the one origin allowed to read the public offer from a page. */
@@ -416,7 +425,13 @@ export function registerCloudComputerRoutes(
       if (action === "placement") {
         z.strictObject({}).parse(request.body);
         const hosted = await store.browsers.placement(deploymentId);
-        return { hosted, ...(hosted && store.browsers.devices ? { deviceExit: true } : {}) };
+        return {
+          hosted,
+          ...(hosted && store.browsers.devices ? { deviceExit: true } : {}),
+          ...(request.headers[homeKeepsBrowsersHeader] === "1"
+            ? { browsers: await store.browsers.list(deploymentId) }
+            : {}),
+        };
       }
       if (action === "end") {
         const { deviceSessionId } = z
@@ -425,14 +440,28 @@ export function registerCloudComputerRoutes(
         await store.browsers.end(deploymentId, deviceSessionId);
         return { queued: true };
       }
-      if (action === "agent") z.strictObject({}).parse(request.body);
+      const { browserId, ...input } = z
+        .looseObject({ browserId: z.string().min(1).max(255).optional() })
+        .parse(request.body);
+      if (action === "agent") z.strictObject({}).parse(input);
       const answer = await store.browsers.open(
         deploymentId,
-        action === "agent" ? null : browserOpenInput.parse(request.body),
+        action === "agent" ? null : browserOpenInput.parse(input),
+        browserId,
       );
       await requireHomeHost(request);
       if ("waiting" in answer) void reply.header("retry-after", "1");
       return answer;
+    });
+  }
+
+  if (options.browserApps) {
+    const limit = new BootRateLimit(120);
+    registerBrowserAppRoutes(app, {
+      authenticator,
+      browsers: store.browsers,
+      ...options.browserApps,
+      allow: (accountId, request) => limit.allow(accountId, request),
     });
   }
 
