@@ -6,6 +6,8 @@ import {
   type UsageModelScope,
 } from "./connection-usage.js";
 import type { ThreadSummary } from "./client.js";
+import type { MessageOutbox } from "./message-outbox.js";
+import { mutationIdempotencyKey } from "./rpc-result.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
 
 /** How close to full: `low` is worth planning around, `out` is about to stop the work. */
@@ -43,7 +45,7 @@ export function planLimits(
   });
 }
 
-/** What stands by a task's message box: how full its conversation is, and its account's plan. */
+/** How full a task's conversation is, and its account's plan. */
 export interface ConversationMeter {
   readonly context: {
     /** Null when the engine never said how much the model holds. */
@@ -109,14 +111,29 @@ export function conversationMeter(input: {
   };
 }
 
+/** Asks the engine to summarize the conversation, once it is done with any reply. */
+export async function compactConversation(outbox: MessageOutbox, threadId: string): Promise<void> {
+  await outbox.enqueue({
+    type: "thread.sendMessage",
+    threadId,
+    content: [{ type: "text", text: "/compact" }],
+    delivery: "queue",
+    idempotencyKey: mutationIdempotencyKey("message"),
+  });
+}
+
+/** "Conversation 27% full", or its tokens where the engine never said how much the model holds. */
+export function conversationFullness({
+  percent,
+  words,
+}: NonNullable<ConversationMeter["context"]>): string {
+  return percent === null ? `Conversation: ${words}` : `Conversation ${percent}% full`;
+}
+
 /** The meter's control in words, as a screen reader says it. */
 export function conversationMeterName({ context, near }: ConversationMeter): string {
   return [
-    context
-      ? context.percent === null
-        ? `Conversation: ${context.words}`
-        : `Conversation ${context.percent}% full`
-      : null,
+    context ? conversationFullness(context) : null,
     near ? `${near.label} limit ${near.percent}% used` : null,
   ]
     .filter(Boolean)
