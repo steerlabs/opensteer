@@ -33,6 +33,7 @@ import { ExecutionControls, useModelPickerActions } from "../execution-controls.
 import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { UsageNotice } from "../usage-notice.js";
 import { SignInInvite } from "../sign-in-invite.js";
+import { cloudComputerStarting } from "@opensteer/client/computers";
 import { hostMessageOutbox, rememberFreePick } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { ActionNotDone } from "../use-action.js";
@@ -162,8 +163,13 @@ function HomeDraft(props: HomeDraftProps) {
           <AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />
         )
       }
-      // Unknown until the first accounts read lands; none connected only after it says so.
-      needsAccount={snapshot.loadedResources.includes("harness") && snapshot.harnesses.length === 0}
+      // Unknown until the first accounts read lands; none connected only after it says so. A Cloud
+      // Computer that is still starting brings its own.
+      needsAccount={
+        snapshot.loadedResources.includes("harness") &&
+        snapshot.harnesses.length === 0 &&
+        !cloudComputerStarting(snapshot)
+      }
       onConnectAccount={() => void navigate("/settings/ai")}
       onDismiss={dismiss}
       onSuggestion={(starter) => {
