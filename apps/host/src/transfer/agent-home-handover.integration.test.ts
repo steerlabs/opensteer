@@ -1,6 +1,16 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -381,6 +391,7 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
     await mkdir(join(macHome, "memory"), { recursive: true });
     await writeFile(join(macHome, "AGENTS.md"), "from the Mac\n", { mode: 0o640 });
     await writeFile(join(macHome, "memory", "MEMORY.md"), "remember the Mac\n");
+    await symlink("AGENTS.md", join(macHome, "CLAUDE.md"));
     const ownerId = (await findPersonalSettings(initial.host.store.database))!.ownerId;
     const store = initial.host.store;
     const originalEnvironment = source.personal!.environmentId;
@@ -484,25 +495,30 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       { timeout: 20_000, interval: 50 },
     );
     expect(await readFile(join(linuxHome, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
+    expect(await readlink(join(linuxHome, "CLAUDE.md"))).toBe("AGENTS.md");
     await checkLinks("from the Mac\n");
     expect(await readFile(join(linuxHome, "memory", "MEMORY.md"), "utf8")).toBe(
       "remember the Mac\n",
     );
-    expect((await readdir(linuxHome)).sort()).toEqual(["AGENTS.md", "memory"]);
+    expect((await readdir(linuxHome)).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "memory"]);
     // The Linux computer remembers it placed this handover, so a retry never places it again.
     expect(await readdir(join(runnerDataDir, "agent-home-handovers"))).toEqual([
       expect.stringMatching(/^ahs_[A-Za-z0-9_-]+\.placed$/),
     ]);
     // Agent home is served from the Linux computer.
     const page = await host.files.list({ parentKey: "", limit: 50 });
-    expect(page.entries.map((entry) => entry.name).sort()).toEqual(["AGENTS.md", "memory"]);
+    expect(page.entries.map((entry) => entry.name).sort()).toEqual([
+      "AGENTS.md",
+      "CLAUDE.md",
+      "memory",
+    ]);
 
     // The Host offers nothing more: a reconnect binds as any established Agent home does.
     await runner.stop();
     runner = await startRunner();
     await vi.waitFor(
       async () =>
-        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2),
+        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(3),
       {
         timeout: 20_000,
         interval: 50,
@@ -575,7 +591,7 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
     runner = await startRunner();
     await vi.waitFor(
       async () => {
-        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2);
+        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(3);
       },
       { timeout: 20_000, interval: 50 },
     );
@@ -611,11 +627,12 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
         expect((await findPersonalSettings(back.host.store.database))?.agentHome.computerId).toBe(
           mac,
         );
-        expect((await back.host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2);
+        expect((await back.host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(3);
       },
       { timeout: 15_000, interval: 100 },
     );
     expect(await readFile(join(localHome, "AGENTS.md"), "utf8")).toBe("survived sleep\n");
+    expect(await readlink(join(localHome, "CLAUDE.md"))).toBe("AGENTS.md");
     await checkLinks("survived sleep\n");
     expect(await readFile(join(localHome, "memory", "MEMORY.md"), "utf8")).toBe(
       "remember the Mac\n",
