@@ -1288,7 +1288,7 @@ it("takes another Linux machine in the place of its main computer, and hears the
         modules: {
           agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
         },
-        name: "Cloud Computer",
+        name: "A name of its own",
         runnerId,
         runnerKind: "main",
         runtimeVersion: "integration",
@@ -1299,6 +1299,15 @@ it("takes another Linux machine in the place of its main computer, and hears the
     const runnerId = createId("runner");
     const one = await connectPrimary(port, descriptor(runnerId), { token: first.token });
     sockets.push(one.socket);
+    // Called what its person knows it as, on every screen and by agents.
+    for (const table of ["runners", "executionEnvironments"] as const)
+      expect(
+        await host.store.database
+          .selectFrom(table)
+          .select("name")
+          .where("kind", "=", "main")
+          .execute(),
+      ).toEqual([{ name: "Cloud Computer" }]);
 
     permit = newPermit();
     const second = await join();
