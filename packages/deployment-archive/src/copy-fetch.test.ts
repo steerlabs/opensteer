@@ -1,0 +1,219 @@
+import { randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  CopyEndedError,
+  CopyLostError,
+  TreeCopyReceiver,
+  TreeCopySender,
+  copyAnswerHeader,
+  receiveCopy,
+  type ReceiveCopyOptions,
+} from "./index.js";
+
+const copy = {
+  archiveId: "arc_00000000-0000-4000-8000-000000000002",
+  deploymentId: "dep_00000000-0000-4000-8000-000000000001",
+  name: "agent-home",
+  dataKey: randomBytes(32),
+};
+
+let root: string;
+let home: string;
+let there: string;
+let from: TreeCopySender;
+let server: Server;
+let url: string;
+let sealed: boolean;
+/** What the line does to the next answers: cuts one after so many bytes, or refuses it. */
+let line: ("cut" | "refuse" | "alter" | "empty")[];
+let served: { part: number; from: number }[];
+let ended: boolean;
+let cuts: number;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "copy-fetch-"));
+  home = join(root, "home");
+  there = join(root, "there");
+  await mkdir(home);
+  for (let i = 0; i < 12; i += 1) await writeFile(join(home, `f${i}`), randomBytes(200_000));
+  from = await TreeCopySender.open({
+    ...copy,
+    trees: [{ root: "agent-home", directory: home }],
+    stateDirectory: join(root, "sender"),
+    partBytes: 500_000,
+    restMs: () => 0,
+  });
+  sealed = true;
+  line = [];
+  served = [];
+  ended = false;
+  cuts = 0;
+  server = createServer((request, response) => {
+    void (async () => {
+      const query = new URL(request.url!, "http://source").searchParams;
+      const trouble = line.shift();
+      const answer = (status: number, headers = {}) =>
+        void response.writeHead(status, headers).end();
+      if (ended || request.headers.authorization !== "Bearer the-token") return answer(404);
+      if (trouble === "refuse") return answer(502);
+      const next = await from
+        .next({ part: Number(query.get("part")), chain: query.get("chain")! }, { sealed })
+        .catch((error: unknown) => {
+          if (error instanceof CopyLostError) return null;
+          throw error;
+        });
+      if (!next) return answer(409);
+      if (next.kind !== "part") return answer(204, { [copyAnswerHeader]: next.kind });
+      const etag = `"${next.digest}"`;
+      if (trouble === "empty")
+        return answer(200, { etag, [copyAnswerHeader]: "part", "content-length": 0 });
+      const range = /^bytes=(\d+)-$/u.exec(request.headers.range ?? "")?.[1];
+      const start = range && request.headers["if-range"] === etag ? Number(range) : 0;
+      served.push({ part: next.part, from: start });
+      response.writeHead(start ? 206 : 200, {
+        [copyAnswerHeader]: next.final ? "last-part" : "part",
+        etag,
+        "content-length": next.sizeBytes - start,
+        ...(start
+          ? { "content-range": `bytes ${start}-${next.sizeBytes - 1}/${next.sizeBytes}` }
+          : {}),
+      });
+      if (trouble === "cut") {
+        response.write((await readFile(next.file)).subarray(start, start + 150_000));
+        await vi.waitFor(async () => expect(await halfArrived()).toBe(start + 150_000));
+        response.destroy();
+        cuts += 1;
+      } else if (trouble === "alter") {
+        const bytes = await readFile(next.file);
+        bytes[bytes.length - 100]! ^= 1;
+        response.end(bytes.subarray(start));
+      } else createReadStream(next.file, { start }).pipe(response);
+    })().catch(() => response.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/copy`;
+});
+afterEach(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  await from.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+/** How much of a part lies on the target's disk that is not whole yet. */
+async function halfArrived(): Promise<number> {
+  const names = await readdir(join(root, "receiver"));
+  const half = names.find((name) => /^part-\d+\./u.test(name));
+  return half ? (await stat(join(root, "receiver", half))).size : 0;
+}
+
+const receiver = () =>
+  TreeCopyReceiver.open({
+    ...copy,
+    directories: { "agent-home": there },
+    stateDirectory: join(root, "receiver"),
+  });
+const receive = async (options: Partial<ReceiveCopyOptions> = {}) =>
+  receiveCopy({
+    url,
+    downloadToken: "the-token",
+    receiver: await receiver(),
+    pauseMs: () => 5,
+    ...options,
+  });
+const arrived = async () => {
+  for (let i = 0; i < 12; i += 1)
+    if (!(await readFile(join(there, `f${i}`))).equals(await readFile(join(home, `f${i}`))))
+      return false;
+  return true;
+};
+
+it("brings everything over a line that breaks again and again, going on inside a part", async () => {
+  line = ["cut", "refuse", "cut", "cut", "refuse"];
+  await receive();
+  expect(await arrived()).toBe(true);
+  // The first part was cut three times, and each time taken up where it broke.
+  expect(served.filter((answer) => answer.part === 1).map((answer) => answer.from)).toEqual([
+    0, 150_000, 300_000, 450_000,
+  ]);
+  expect(served.filter((answer) => answer.from === 0).map((answer) => answer.part)).toEqual([
+    ...new Set(served.map((answer) => answer.part)),
+  ]);
+});
+
+it("never joins two sealings of a part, and takes nothing altered or empty", async () => {
+  // Half of the first part arrives; then the source loses its folder and seals the part anew.
+  line = ["cut"];
+  const stop = new AbortController();
+  const stopping = receive({ signal: stop.signal, pauseMs: () => 60_000 });
+  await vi.waitFor(() => expect(cuts).toBe(1));
+  stop.abort(new Error("Stopped"));
+  await expect(stopping).rejects.toThrow();
+  const half = (await (await receiver()).begun())!;
+  await from.close();
+  await rm(join(root, "sender"), { recursive: true });
+  from = await TreeCopySender.open({
+    ...copy,
+    trees: [{ root: "agent-home", directory: home }],
+    stateDirectory: join(root, "sender"),
+    partBytes: 500_000,
+    restMs: () => 0,
+  });
+  served = [];
+  line = ["empty", "alter", "alter"];
+  await receive();
+  expect(await arrived()).toBe(true);
+  expect(half.bytes).toBe(150_000);
+  expect(served.every((answer) => answer.from === 0)).toBe(true);
+});
+
+it("goes on after it was stopped in the middle, without asking for what it has", async () => {
+  const stop = new AbortController();
+  const stopping = receive({ signal: stop.signal });
+  await vi.waitFor(() => expect(served.length).toBeGreaterThan(2), { interval: 1 });
+  stop.abort(new Error("The computer restarts"));
+  await expect(stopping).rejects.toThrow("The computer restarts");
+  const had = (await receiver()).position.part;
+  expect(had).toBeGreaterThan(0);
+  served = [];
+  await receive();
+  expect(served[0]!.part).toBe(had + 1);
+  expect(await arrived()).toBe(true);
+});
+
+it("waits for the seal, and takes what changed until then", async () => {
+  sealed = false;
+  const receiving = receive();
+  await vi.waitFor(async () => expect(await arrived()).toBe(true), { interval: 10 });
+  await writeFile(join(home, "f3"), "changed while everybody worked");
+  sealed = true;
+  await receiving;
+  expect(await arrived()).toBe(true);
+});
+
+it("starts over when the source no longer knows where it was", async () => {
+  await receive();
+  await from.close();
+  await rm(join(root, "sender"), { recursive: true });
+  from = await TreeCopySender.open({
+    ...copy,
+    trees: [{ root: "agent-home", directory: home }],
+    stateDirectory: join(root, "sender"),
+    partBytes: 500_000,
+    restMs: () => 0,
+  });
+  await writeFile(join(home, "f3"), "newer");
+  await receive();
+  expect(await arrived()).toBe(true);
+});
+
+it("ends when the source no longer offers the copy, or never did", async () => {
+  await expect(receive({ downloadToken: "another" })).rejects.toBeInstanceOf(CopyEndedError);
+  ended = true;
+  await expect(receive()).rejects.toBeInstanceOf(CopyEndedError);
+});
