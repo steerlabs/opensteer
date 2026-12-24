@@ -63,7 +63,10 @@ beforeEach(async () => {
       if (ended || request.headers.authorization !== "Bearer the-token") return answer(404);
       if (trouble === "refuse") return answer(502);
       const next = await from
-        .next({ part: Number(query.get("part")), chain: query.get("chain")! }, { sealed })
+        .next(
+          { part: Number(query.get("part")), chain: query.get("chain")! },
+          { seal: sealed ? "first" : null },
+        )
         .catch((error: unknown) => {
           if (error instanceof CopyLostError) return null;
           throw error;

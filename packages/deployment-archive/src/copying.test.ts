@@ -81,9 +81,14 @@ async function take(to: TreeCopyReceiver, bytes: Buffer): Promise<void> {
 }
 
 /** Every part there is now, applied; how many there were. */
-async function pass(from: TreeCopySender, to: TreeCopyReceiver, sealed = false): Promise<number> {
+async function pass(
+  from: TreeCopySender,
+  to: TreeCopyReceiver,
+  sealed: boolean | string = false,
+): Promise<number> {
+  const seal = sealed === true ? "first" : sealed || null;
   for (let parts = 0; ;) {
-    const next = await from.next(to.position, { sealed });
+    const next = await from.next(to.position, { seal });
     if (next.kind !== "part") return parts;
     await take(to, await readFile(next.file));
     parts += 1;
@@ -125,7 +130,7 @@ describe("a tree copied while it is in use", () => {
     await rm(join(home, "old"), { recursive: true });
     await rm(join(home, "CLAUDE.md"));
     await symlink("new.md", join(home, "CLAUDE.md"));
-    const next = await from.next(to.position, { sealed: false });
+    const next = await from.next(to.position, { seal: null });
     expect(next).toMatchObject({ kind: "part", files: 3 });
     expect(await pass(from, to)).toBe(1);
     expect(await listing(there)).toEqual(await listing(home));
@@ -173,9 +178,9 @@ describe("a tree copied while it is in use", () => {
     await writeFile(join(home, "last.md"), "the last word\n");
     await pass(from, to, true);
     expect(to.complete).toBe(true);
-    expect(from.completedAt).toEqual(to.position);
+    expect(from.completed).toBe("first");
     expect(await listing(there)).toEqual(await listing(home));
-    expect(await from.next(to.position, { sealed: true })).toEqual({ kind: "complete" });
+    expect(await from.next(to.position, { seal: "first" })).toEqual({ kind: "complete" });
   });
 
   it("leaves the disk alone for a while after a look, but not once the source is sealed", async () => {
@@ -224,18 +229,58 @@ describe("a tree copied while it is in use", () => {
     expect(to.complete).toBe(true);
   });
 
+  it("goes on when the seal is lifted, and ends anew under the next one", async () => {
+    let from = await sender();
+    const to = await receiver();
+    await pass(from, to, "first");
+    expect(from.completed).toBe("first");
+    // Work went on in between, and nobody looked before the next seal.
+    await writeFile(join(home, "later.md"), "work went on\n");
+    await from.close();
+    from = await sender();
+    expect(from.completed).toBe("first");
+    expect(await pass(from, to, "second")).toBe(1);
+    expect(from.completed).toBe("second");
+    expect(to.complete).toBe(true);
+    expect(await listing(there)).toEqual(await listing(home));
+    // And a look between the seals leaves the target open again.
+    await writeFile(join(home, "more.md"), "more\n");
+    await pass(from, to);
+    expect(to.complete).toBe(false);
+    expect(from.completed).toBe(null);
+    await pass(from, to, "third");
+    expect(to.complete).toBe(true);
+  });
+
+  it("knows how much the target has, and when little is left", async () => {
+    await writeFile(join(home, "large"), Buffer.alloc(3_000));
+    const from = await sender(1_000);
+    const to = await receiver();
+    const small = Buffer.byteLength("be kind\n" + "remember\n");
+    await pass(from, to);
+    expect(from.sentBytes).toBe(3_000 + small);
+    // That look sent more than a part, and so did the time it took: one more has to say so.
+    expect(from.lastLook!.bytes).toBe(0);
+    expect(from.caughtUp).toBe(true);
+    await rm(join(home, "large"));
+    await pass(from, to);
+    expect(from.sentBytes).toBe(small);
+    await from.close();
+    expect((await sender()).sentBytes).toBe(small);
+  });
+
   it("cuts a large tree into parts and goes on where it stopped after either side restarts", async () => {
     for (let i = 0; i < 40; i += 1)
       await writeFile(join(home, `f${i}`), randomBytes(8 * 1024).toString("base64"));
     let from = await sender(32 * 1024);
     let to = await receiver();
     for (let part = 0; part < 4; part += 1) {
-      const next = await from.next(to.position, { sealed: false });
+      const next = await from.next(to.position, { seal: null });
       if (next.kind !== "part") throw new Error("There is more");
       await take(to, await readFile(next.file));
     }
     // The source restarts not knowing whether its last part arrived, the target half through one.
-    const next = await from.next(to.position, { sealed: false });
+    const next = await from.next(to.position, { seal: null });
     if (next.kind !== "part") throw new Error("There is more");
     await arrive(to, await readFile(next.file));
     await from.close();
@@ -263,7 +308,7 @@ describe("a tree copied while it is in use", () => {
     expect(await pass(from, to)).toBe(1);
     expect(await listing(there)).toEqual(await listing(home));
     await expect(
-      from.next({ part: 7, chain: "0".repeat(64) }, { sealed: false }),
+      from.next({ part: 7, chain: "0".repeat(64) }, { seal: null }),
     ).rejects.toBeInstanceOf(CopyLostError);
   });
 
@@ -424,7 +469,7 @@ describe("what a target takes", () => {
   it("only parts sealed with its key, whole, unaltered and in their order", async () => {
     const from = await sender();
     let to = await receiver();
-    const first = await from.next(to.position, { sealed: false });
+    const first = await from.next(to.position, { seal: null });
     if (first.kind !== "part") throw new Error("There is more");
     const bytes = await readFile(first.file);
     await expect(take(await receiver(randomBytes(32)), bytes)).rejects.toThrow(SealedArchiveError);
@@ -440,7 +485,7 @@ describe("what a target takes", () => {
     expect(to.position.part).toBe(0);
     await take(to, bytes);
     await writeFile(join(home, "second.md"), "2");
-    const second = await from.next(to.position, { sealed: false });
+    const second = await from.next(to.position, { seal: null });
     if (second.kind !== "part") throw new Error("There is more");
     const next = await readFile(second.file);
     // The same part again is no longer the next one.

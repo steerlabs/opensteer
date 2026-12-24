@@ -695,11 +695,8 @@ async function* fileEntry(
       return;
     }
     if (!(await stillInPlace(directory))) throw moved(entry);
-    const age = Date.now() - Number(stat.ctimeMs);
-    if (context.look && age >= 0 && age < settledMs)
-      await new Promise((resolve) => setTimeout(resolve, settledMs - age));
     if (Number(stat.size) <= inMemoryFileBytes) {
-      const { bytes, version } = await steadily(entry, handle, (size) =>
+      const { bytes, version } = await steadily(entry, handle, context.look !== undefined, (size) =>
         readWhole(entry, handle, size),
       );
       context.report.files += 1;
@@ -722,7 +719,7 @@ async function* fileEntry(
     // is one version of it, read at one moment.
     spooled = join(context.spool, `${context.report.files}-${Date.now()}`);
     const target = spooled;
-    const { version } = await steadily(entry, handle, async (size) => {
+    const { version } = await steadily(entry, handle, context.look !== undefined, async (size) => {
       await rm(target, { force: true });
       await copyHandle(entry, handle, size, target);
       return null;
@@ -754,10 +751,18 @@ async function* fileEntry(
 async function steadily<Value>(
   entry: string,
   handle: FileHandle,
+  /** Only a version that no later change can leave looking the same (`settledMs`). */
+  settled: boolean,
   read: (size: number) => Promise<Value>,
 ): Promise<{ readonly bytes: Value; readonly version: BigIntStats }> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const before = await handle.stat({ bigint: true });
+    let before = await handle.stat({ bigint: true });
+    if (settled && Math.abs(Date.now() - Number(before.ctimeMs)) < settledMs) {
+      await new Promise((resolve) => setTimeout(resolve, settledMs));
+      const later = await handle.stat({ bigint: true });
+      if (later.ctimeNs !== before.ctimeNs) continue;
+      before = later;
+    }
     const bytes = await read(Number(before.size));
     const after = await handle.stat({ bigint: true });
     if (after.size !== before.size)
