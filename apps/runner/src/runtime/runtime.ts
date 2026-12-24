@@ -697,8 +697,8 @@ export class RunnerRuntime {
     { readonly driverKind: HarnessId; readonly at: number }
   >();
   /**
-   * Since when each account is known to work, or in doubt. Only a completed Run proves an account:
-   * an engine can call a sign-in ready that its provider refuses.
+   * Whether each account's sign-in works, by the last thing that proved it either way. Only a
+   * completed Run proves that it does: an engine can call a sign-in ready that its provider refuses.
    */
   readonly #accountProofs = new Map<
     HarnessInstanceId,
@@ -2539,7 +2539,6 @@ export class RunnerRuntime {
     // With no session, registration will read the sign-in age. Replaying
     // an old notification would discard that fresh observation.
     if (state.status === "ready") {
-      this.#accountProofs.set(harnessInstanceId, { at: Date.now(), works: false });
       this.#engineChecks?.signedIn(harnessInstanceId);
       for (const notify of this.#signInListeners) notify(harnessInstanceId);
     }
@@ -5600,7 +5599,6 @@ export class RunnerRuntime {
             proxied,
             scope: warmScope,
             session: active.session,
-            startedAt: active.admittedAt,
             threadId: context.threadId,
           };
           if (releaseRunPlugins) {
@@ -6003,15 +6001,7 @@ export class RunnerRuntime {
             engineLastResort,
           );
         } else this.#endedAttempts.set(`${context.runId}:${context.bindingGeneration}`, "ended");
-        const account = { ...context.harness, id: context.harnessInstanceId };
-        if (terminal.type === "run.completed")
-          this.#proveAccount(account.id, warmEngine?.startedAt ?? active.admittedAt);
-        // Not every engine names a refused sign-in, so any other failure leaves it in doubt.
-        else if (
-          terminal.type === "run.failed" &&
-          terminal.data.code !== harnessUsageLimitFailureCode
-        )
-          this.#doubtAccount(account);
+        this.#proveAccount(active, terminal);
         if (terminal.type === "run.failed") {
           // The logger names the line `message`; the reason is `detail`.
           this.#logger?.error("run.failed", {
@@ -6938,28 +6928,35 @@ export class RunnerRuntime {
     );
   }
 
-  /** A Run completed on an engine started then. One from before a doubt may hold another sign-in. */
-  #proveAccount(id: HarnessInstanceId, engineStartedAt: number): void {
-    const last = this.#accountProofs.get(id);
-    if (!last || last.works || last.at < engineStartedAt)
-      this.#accountProofs.set(id, { at: Date.now(), works: true });
-  }
-
-  /** A Run or a look at the account failed: a rewrite passed over until now may be a new sign-in. */
+  /** An engine did not find its account ready. */
   #doubtAccount({
     driverKind,
     id,
     stateKind,
   }: Pick<HarnessInstanceDefinition, "driverKind" | "id" | "stateKind">): void {
-    if (stateKind !== "ambient") return;
+    const worked = this.#accountProofs.get(id)?.works === true;
     this.#accountProofs.set(id, { at: Date.now(), works: false });
-    if (this.#credentialWatcher?.takePassedOver(driverKind as HarnessKind))
-      void this.#invalidateAmbientDriver(driverKind, "passed-over");
+    if (worked && stateKind === "ambient")
+      this.#credentialWatcher?.recheck(driverKind as HarnessKind);
+  }
+
+  /** What a Run's end says about its account's sign-in, if anything. */
+  #proveAccount({ admittedAt, command: { context } }: ActiveRun, end: HarnessDurableEvent): void {
+    const id = context.harnessInstanceId;
+    if (end.type === "run.completed") {
+      // A Run that began before a failure says nothing about the sign-in since.
+      const last = this.#accountProofs.get(id);
+      if (!last || last.works || last.at < admittedAt)
+        this.#accountProofs.set(id, { at: Date.now(), works: true });
+    } else if (end.type === "run.failed" && end.data.code !== harnessUsageLimitFailureCode) {
+      // Not every engine names a refused sign-in, so any other failure leaves it in doubt.
+      this.#accountProofs.set(id, { at: Date.now(), works: false });
+    }
   }
 
   async #invalidateAmbientDriver(
     driverKind: string,
-    kind: "credential" | "install" | "passed-over" = "credential",
+    kind: "credential" | "install" = "credential",
   ): Promise<void> {
     if (this.#draining || this.#installationLifetime.signal.aborted) return;
     await this.#recheckExternalDriverAvailability(driverKind as HarnessId);
@@ -6973,7 +6970,6 @@ export class RunnerRuntime {
           at: observedAt,
           driverKind: definition.driverKind,
         });
-        this.#accountProofs.set(definition.id, { at: observedAt, works: false });
       }
       this.#harnesses.recycle(definition.id);
       this.#pendingHarnessCatalogInvalidations.add(definition.id);

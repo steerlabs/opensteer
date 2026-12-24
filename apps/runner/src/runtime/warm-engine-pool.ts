@@ -38,8 +38,6 @@ export interface WarmEngine {
   /** The containment scope of every process the engine started. */
   readonly scope: string;
   readonly session: HarnessSession;
-  /** No later than when the engine read its sign-in. */
-  readonly startedAt: number;
   readonly threadId: ThreadId;
 }
 

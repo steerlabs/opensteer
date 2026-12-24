@@ -247,7 +247,6 @@ export class AmbientCredentialWatcher {
   readonly #targetsByDirectory = new Map<string, WatchedTarget[]>();
   readonly #targetsByDriver = new Map<HarnessKind, WatchedTarget[]>();
   readonly #acknowledgedFingerprints = new Map<WatchedTarget, TargetFingerprint>();
-  readonly #passedOver = new Set<HarnessKind>();
   #startupReconcileTimer: ReturnType<typeof setTimeout> | null = null;
   #closed = false;
 
@@ -406,9 +405,14 @@ export class AmbientCredentialWatcher {
     }
   }
 
-  /** Whether a rewrite was passed over because the account worked. Asking forgets it. */
-  takePassedOver(driverKind: HarnessKind): boolean {
-    return this.#passedOver.delete(driverKind);
+  /**
+   * Looks at what this engine's files hold now. An answer that its account is signed out can be
+   * older than a sign-in whose rewrite was passed over while the account still counted as working.
+   */
+  recheck(driverKind: HarnessKind): void {
+    for (const target of this.#targetsByDriver.get(driverKind) ?? []) {
+      if (target.fileName !== null) this.#handleTargetEvent(target);
+    }
   }
 
   #handleTargetEvent(target: WatchedTarget): void {
@@ -438,11 +442,9 @@ export class AmbientCredentialWatcher {
         if (fingerprint === null) continue;
         const known = this.#acknowledgedFingerprints.get(target);
         if (known?.content === fingerprint.content) continue;
+        // Passed over, not acknowledged: it still counts once the account stops working.
+        if (known?.account === fingerprint.account && this.#accountWorks(driverKind)) continue;
         this.#acknowledgedFingerprints.set(target, fingerprint);
-        if (known?.account === fingerprint.account && this.#accountWorks(driverKind)) {
-          this.#passedOver.add(driverKind);
-          continue;
-        }
         if (target.kind === "credential") credentialChanged = true;
         else installChanged = true;
       }

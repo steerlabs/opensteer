@@ -263,14 +263,15 @@ describe("AmbientCredentialWatcher", () => {
       }
     });
 
-    it("remembers once that it passed over a rewrite", async () => {
-      const { accountWorks, watcher, write } = await claudeHome(true);
+    it("counts a rewrite it passed over once the account stops working", async () => {
+      const { accountWorks, seen, watcher, write } = await claudeHome(true);
       try {
-        expect(watcher.takePassedOver("claude")).toBe(false);
         await write({ ...signedIn, numStartups: 2 });
         await vi.waitFor(() => expect(accountWorks).toHaveBeenCalled(), { timeout: 2_000 });
-        expect(watcher.takePassedOver("claude")).toBe(true);
-        expect(watcher.takePassedOver("claude")).toBe(false);
+        expect(seen).toEqual([]);
+        accountWorks.mockReturnValue(false);
+        watcher.recheck("claude");
+        await vi.waitFor(() => expect(seen).toEqual(["claude"]), { timeout: 2_000 });
       } finally {
         watcher.close();
       }

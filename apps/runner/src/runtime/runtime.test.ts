@@ -91,7 +91,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { z } from "zod";
 import WebSocket from "ws";
 import { delay } from "@opensteer/shared/delay";
-import { afterAll, beforeAll, describe, expect, it, vi, type Mock } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getCurrentTest } from "vitest/suite";
 import {
   AgentHomeManager,
@@ -127,23 +127,25 @@ import {
   RunnerConnectionFenceLedger,
 } from "@opensteer/runner-client";
 
-/** Each watcher's question whether an account works: it asks only to pass over a rewrite. */
-const accountQuestions = vi.hoisted(
-  () => [] as Mock<NonNullable<AmbientCredentialWatcherOptions["accountWorks"]>>[],
+const credentialWatchers = vi.hoisted(
+  () =>
+    [] as {
+      readonly options: AmbientCredentialWatcherOptions;
+      readonly recheck: ReturnType<typeof vi.fn>;
+    }[],
 );
-vi.mock("../harness/credential-watcher.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../harness/credential-watcher.js")>();
-  return {
-    ...actual,
-    AmbientCredentialWatcher: class extends actual.AmbientCredentialWatcher {
-      constructor(options: AmbientCredentialWatcherOptions) {
-        const accountWorks = vi.fn(options.accountWorks);
-        accountQuestions.push(accountWorks);
-        super({ ...options, accountWorks, debounceMs: 40 });
-      }
-    },
-  };
-});
+vi.mock("../harness/credential-watcher.js", () => ({
+  AmbientCredentialWatcher: class {
+    readonly recheck = vi.fn();
+    readonly options: AmbientCredentialWatcherOptions;
+    constructor(options: AmbientCredentialWatcherOptions) {
+      this.options = options;
+      credentialWatchers.push(this);
+    }
+    syncWatchers(): void {}
+    close(): void {}
+  },
+}));
 
 const testNativeFsHelperBinary = fileURLToPath(
   new URL(
@@ -8261,67 +8263,85 @@ describe("RunnerRuntime", () => {
     }
   });
 
-  it("re-checks Claude's account when a Run fails after a rewrite was passed over", async () => {
-    const { account, notices, passedOver, runtime, start, ...fixture } =
-      await claudeAccountRuntime();
+  it("knows an account works only from a Run that completed since it was last in doubt", async () => {
+    // The Runner watches no sign-in files in tests.
+    vi.stubEnv("VITEST", "false");
+    const environmentId = createId("environment");
+    const registry = new HarnessRegistry();
+    const sessions: HeldHarnessSession[] = [];
+    registry.registerDriver(
+      Object.assign(
+        new FakeHarnessDriver("claude", () => {
+          const session = new HeldHarnessSession();
+          sessions.push(session);
+          return session;
+        }),
+        {
+          inspect: async () => ({ detail: "Sign in", status: "authentication-required" as const }),
+        },
+      ),
+    );
+    const account = executeCommand(environmentId, "claude").context;
+    await registry.reconcileInstances([{ ...account.harness, id: account.harnessInstanceId }]);
+    const runtime = configuredRuntime({ environmentId, registry });
+    const sink: RunnerMessageSink = { send: async () => undefined };
+    const start = async () => {
+      const command = executeCommand(environmentId, "claude");
+      const { harness, harnessInstanceId } = account;
+      const execute = { ...command, context: { ...command.context, harness, harnessInstanceId } };
+      const session = sessions.length;
+      await expect(runtime.handleCommand(execute, sink)).resolves.toEqual({ status: "accepted" });
+      await waitUntil(() => sessions.length > session);
+      return async (end: HarnessEvent) => {
+        sessions[session]!.publish(end);
+        await waitUntil(() => !runtime.activeRunIds().includes(execute.context.runId));
+      };
+    };
+    const completed: HarnessEvent = { type: "run.completed", data: { status: "completed" } };
+    const failed = (code: string): HarnessEvent => ({
+      type: "run.failed",
+      data: { code, message: "Failed", retryable: false, status: "failed" },
+    });
     try {
-      await (await start()).end(claudeCompleted);
-      await passedOver();
-      await (await start()).end(claudeFailed(harnessUsageLimitFailureCode));
-      expect(notices()).toBe(0);
+      await runtime.attach(
+        { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
+        sink,
+      );
+      const watcher = credentialWatchers.at(-1)!;
+      const works = () => watcher.options.accountWorks?.("claude");
+      expect(works()).toBe(false);
+      await (
+        await start()
+      )(completed);
+      expect(works()).toBe(true);
+      expect(watcher.options.accountWorks?.("codex")).toBe(false);
+      await (
+        await start()
+      )(failed(harnessUsageLimitFailureCode));
+      expect(works()).toBe(true);
 
-      await (await start()).end(claudeFailed("authentication_failed"));
-      await waitUntil(() => notices() === 1);
-      // The rewrite came before the refusal, so it is no proof of a sign-in after it.
-      expect(runtime.signInAgeMs(account.id, account.driverKind)).toBeUndefined();
-      await (await start()).end(claudeFailed("authentication_failed"));
-      expect(notices()).toBe(1);
+      const endOlder = await start();
+      await (
+        await start()
+      )(failed("authentication_failed"));
+      expect(works()).toBe(false);
+      await endOlder(completed);
+      expect(works()).toBe(false);
+      await (
+        await start()
+      )(completed);
+      expect(works()).toBe(true);
+      expect(watcher.recheck).not.toHaveBeenCalled();
+
+      await runtime.inspectHarnesses(
+        [{ ...account.harness, id: account.harnessInstanceId, name: "Claude" }],
+        new AbortController().signal,
+      );
+      expect(works()).toBe(false);
+      expect(watcher.recheck.mock.calls).toEqual([["claude"]]);
     } finally {
-      await fixture.close();
-    }
-  });
-
-  it("re-checks Claude's account when a look at it fails after a rewrite was passed over", async () => {
-    const { account, notices, passedOver, runtime, start, ...fixture } =
-      await claudeAccountRuntime();
-    try {
-      await (await start()).end(claudeCompleted);
-      await passedOver();
-      await runtime.inspectHarnesses([account], new AbortController().signal);
-      await waitUntil(() => notices() === 1);
-      await runtime.inspectHarnesses([account], new AbortController().signal);
-      expect(notices()).toBe(1);
-    } finally {
-      await fixture.close();
-    }
-  });
-
-  it("does not take a new Claude account for the one a Run proved", async () => {
-    const { notices, passedOver, rewrite, start, ...fixture } = await claudeAccountRuntime();
-    try {
-      const first = await start();
-      await first.end(claudeCompleted);
-      const older = await start();
-      await rewrite("two");
-      await waitUntil(() => notices() === 1);
-      // Nothing has run as the new account.
-      await rewrite("two");
-      await waitUntil(() => notices() === 2);
-      // A Run from before the change completes, then one on an engine from before it.
-      await older.end(claudeCompleted);
-      await rewrite("two");
-      await waitUntil(() => notices() === 3);
-      const warm = await start(first.execute);
-      expect(fixture.engines()).toBe(2);
-      await warm.end(claudeCompleted);
-      await rewrite("two");
-      await waitUntil(() => notices() === 4);
-
-      await (await start()).end(claudeCompleted);
-      await passedOver("two");
-      expect(notices()).toBe(4);
-    } finally {
-      await fixture.close();
+      await runtime.close();
+      vi.unstubAllEnvs();
     }
   });
 
@@ -11340,116 +11360,6 @@ async function journalRuntime(executionClock?: ManualClock, options?: JournalRun
   };
 }
 
-const claudeCompleted: HarnessEvent = { type: "run.completed", data: { status: "completed" } };
-const claudeFailed = (code: string): HarnessEvent => ({
-  type: "run.failed",
-  data: { code, message: "Failed", retryable: false, status: "failed" },
-});
-
-/** A Runner with one Claude account, signed in to a home folder of its own. */
-async function claudeAccountRuntime() {
-  const home = await mkdtemp(join(tmpdir(), "opensteer-claude-home-"));
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
-  vi.stubEnv("CLAUDE_CONFIG_DIR", "");
-  // The Runner watches no sign-in files in tests.
-  vi.stubEnv("VITEST", "false");
-  let numStartups = 0;
-  const rewrite = async (accountUuid = "one") => {
-    const temporary = join(home, ".claude.json.tmp");
-    numStartups += 1;
-    await writeFile(temporary, JSON.stringify({ numStartups, oauthAccount: { accountUuid } }));
-    await rename(temporary, join(home, ".claude.json"));
-  };
-  await rewrite();
-  let sessions = 0;
-  const turns: ((end: HarnessEvent) => void)[] = [];
-  const driver = new FakeHarnessDriver("claude", () => {
-    const events = new BoundedEventStream<HarnessEvent>({ maxBytes: 100_000, maxItems: 100 });
-    sessions += 1;
-    return {
-      engineProcess: "shared",
-      events,
-      execute: async () => {
-        publish(events, { type: "run.started", data: { status: "running" } });
-        const turn = Promise.withResolvers<HarnessEvent>();
-        turns.push(turn.resolve);
-        publish(events, await turn.promise);
-      },
-      interrupt: async () => undefined,
-      providerSessionReference: "claude-session",
-      releaseForReuse: async () => true,
-      resolveRequest: async () => undefined,
-      stop: async () => events.close(),
-    } satisfies HarnessSession;
-  });
-  const registry = new HarnessRegistry();
-  registry.registerDriver({
-    ...catalogDriver(driver.kind),
-    create: async (context) => ({
-      ...(await driver.create(context)),
-      capabilities: { ...driver.capabilities, warmReuse: true },
-    }),
-    inspect: async () => ({ detail: "Sign in", status: "authentication-required" }),
-  });
-  const environmentId = createId("environment");
-  const { harness, harnessInstanceId } = executeCommand(environmentId, "claude").context;
-  const account = { ...harness, id: harnessInstanceId, name: "Claude" };
-  await registry.reconcileInstances([account]);
-  const runtime = configuredRuntime({ environmentId, registry });
-  const messages: RunnerOperationalReport[] = [];
-  const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
-  await runtime.attach(
-    { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
-    sink,
-  );
-  const accountWorks = accountQuestions.at(-1)!;
-  return {
-    account,
-    engines: () => sessions,
-    notices: () =>
-      messages.filter((message) => message.type === "runner.harness-catalog-invalidated").length,
-    /** Rewrites the account's file with only a counter changed, and waits until that is ignored. */
-    passedOver: async (accountUuid?: string) => {
-      accountWorks.mockClear();
-      await rewrite(accountUuid);
-      await vi.waitFor(() => expect(accountWorks).toHaveReturnedWith(true), { timeout: 2_000 });
-    },
-    rewrite,
-    runtime,
-    /** Starts a Run, in the conversation of an earlier one when given. */
-    start: async (earlier?: ReturnType<typeof executeCommand>) => {
-      const command = earlier ?? executeCommand(environmentId, "claude");
-      const execute = {
-        ...command,
-        commandId: createId("command"),
-        context: {
-          ...command.context,
-          harness,
-          harnessInstanceId,
-          runId: createId("run"),
-          ...(earlier ? { providerSessionReference: "claude-session" } : {}),
-        },
-      };
-      const turn = turns.length;
-      await expect(runtime.handleCommand(execute, sink)).resolves.toEqual({ status: "accepted" });
-      await waitUntil(() => turns.length > turn);
-      return {
-        end: async (event: HarnessEvent) => {
-          turns[turn]!(event);
-          await waitUntil(() => !runtime.activeRunIds().includes(execute.context.runId));
-        },
-        execute,
-      };
-    },
-    close: async () => {
-      await runtime.close();
-      vi.unstubAllEnvs();
-      await rm(home, { force: true, recursive: true });
-    },
-  };
-}
-
 function journalHostSession(
   runtime: RunnerRuntime,
   sink: CausallyOrderedRunnerSink,
@@ -11513,16 +11423,7 @@ function deferred<Value>(): {
 }
 import { mkdtempSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
