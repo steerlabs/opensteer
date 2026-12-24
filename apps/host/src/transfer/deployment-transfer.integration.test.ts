@@ -174,6 +174,7 @@ it(
       const bin = await postgresTools(scratch);
       const { run, occurrence, source, credentialKey, hostKeys } = await seedSource(bin, "change");
       const interfaceFile = "a".repeat(64);
+      await mkdir(join(source.config.dataDirectory, "ui-builds"));
       await writeFile(
         join(source.config.dataDirectory, "ui-builds", interfaceFile),
         "<title>Mine</title>\n",
