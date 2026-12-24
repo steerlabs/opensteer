@@ -90,7 +90,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     capabilities: options.capabilities ?? null,
     ...(options.currentApiVersion ? { currentApiVersion: options.currentApiVersion } : {}),
     baseUrl,
-    ...(streamCache ? { streamCache } : {}),
+    ...(streamCache ? { streamCache, savedStart: "immediate" as const } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.pacedUploads ? { pacedUploads: true } : {}),
     ...(options.realtimeLiveness ? { realtimeLiveness: options.realtimeLiveness } : {}),
