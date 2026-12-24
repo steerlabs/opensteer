@@ -196,15 +196,17 @@ integration("the pass over browsers each second", () => {
       const { id, browser } = await signedIn();
       const all = [
         ...(await devices(browser, 110, "pending")),
-        ...(await devices(browser, 10, "enabled")),
+        ...(await devices(browser, 40, "enabled")),
       ];
       await close(id);
       const calls = await tick();
       const { enabled = 0, pending = 0 } = await states();
-      expect(enabled + pending).toBe(20);
-      for (let pass = 0; pass < 20 && (await states()).removed !== 120; pass++)
+      // Over the batch of 100, less those the same pass came to: it lists 32.
+      expect(enabled + pending).toBeGreaterThanOrEqual(18);
+      expect(enabled + pending).toBeLessThanOrEqual(50);
+      for (let pass = 0; pass < 20 && (await states()).removed !== 150; pass++)
         calls.push(...(await tick()));
-      expect(await states()).toEqual({ removed: 120 });
+      expect(await states()).toEqual({ removed: 150 });
       expect(new Set(calls.map(({ path }) => path))).toEqual(new Set(["/device/remove"]));
       expect(calls.map(({ body }) => "device" in body && body.device).toSorted()).toEqual(
         all.toSorted(),
@@ -214,17 +216,18 @@ integration("the pass over browsers each second", () => {
 
   it("takes back, and does not enrol, a device whose browser closed after the pass listed it", async () => {
     const { id, browser } = await signedIn();
-    const [first, second] = await devices(browser, 2, "pending");
-    const sent = Promise.withResolvers<void>();
+    const both = await devices(browser, 2, "pending");
+    const sent = Promise.withResolvers<string>();
     const gate = Promise.withResolvers<void>();
     told.mockImplementation(async (call) => {
       if (call.path !== "/device") return answer(call);
-      sent.resolve();
+      sent.resolve(call.body.device);
       await gate.promise;
       return { device: call.body.device };
     });
     const pass = tick();
-    await sent.promise;
+    const first = await sent.promise;
+    const second = both.find((device) => device !== first);
     await close(id);
     gate.resolve();
     expect(await pass).toMatchObject([
@@ -236,15 +239,103 @@ integration("the pass over browsers each second", () => {
     expect(await states()).toEqual({ removed: 2 });
   });
 
-  it("comes to every device in turn, though those before it always fail", async () => {
+  it("removes what it can of one browser, though half of its devices always fail", async () => {
     const { browser } = await signedIn();
-    const all = await devices(browser, 40, "removing");
-    const stuck = new Set(all.slice(0, 20));
+    const stuck = new Set((await devices(browser, 40, "removing")).slice(0, 20));
     told.mockImplementation(async (call) =>
       call.path === "/device/remove" && stuck.has(call.body.device) ? {} : answer(call),
     );
-    const calls = [...(await tick()), ...(await tick()), ...(await tick())];
-    expect(calls.slice(0, 40).map(({ body }) => "device" in body && body.device)).toEqual(all);
+    for (let pass = 0; pass < 100 && (await states()).removed !== 20; pass++) await tick();
     expect(await states()).toEqual({ removing: 20, removed: 20 });
+  });
+
+  /** Further browsers of the computer, their names after its main one's. */
+  const further = (id: Awaited<ReturnType<typeof f.buy>>["id"], browsers: readonly string[]) =>
+    db
+      .insertInto("cloudComputerBrowsers")
+      .values(
+        browsers.map((browser) => ({
+          browser,
+          allocation: randomUUID(),
+          computerId: id,
+          deploymentId,
+          main: false,
+          state: "open" as const,
+          startAttempted: true,
+        })),
+      )
+      .execute();
+  /**
+   * What was dispatched, in order, until each of these was, or 200 were. Every try fails, and lasts
+   * past the next poll: the pass lists its work again while both slots of the lane are taken.
+   */
+  async function dispatched(names: ReadonlyMap<string, string>) {
+    const order: string[] = [];
+    const running: (() => void)[] = [];
+    told.mockImplementation((call) => {
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      const { body } = call;
+      order.push(
+        names.get("device" in body ? body.device : "browser" in body ? body.browser : "")!,
+      );
+      running.push(() => resolve({}));
+      return promise;
+    });
+    const poll = async () => {
+      f.now = new Date();
+      await replica.poll(vi.fn());
+    };
+    try {
+      await poll();
+      while (order.length < 200 && new Set(order).size < names.size) {
+        await vi.waitFor(() => expect(running).toHaveLength(2), { interval: 1 });
+        await poll();
+        running.shift()!();
+      }
+    } finally {
+      const ended = replica.shutdown();
+      told.mockImplementation(async () => ({}));
+      for (const end of running) end();
+      await ended;
+    }
+    return new Set(order);
+  }
+
+  it("comes to every device while each try outlasts a poll, though its browser is busy at its turn", async () => {
+    const { id, browser } = await signedIn();
+    await further(id, ["x-b", "x-c", "x-d"]);
+    const names = new Map<string, string>();
+    for (const [letter, of, count] of [
+      ["A", browser, 2],
+      ["B", "x-b", 1],
+      ["C", "x-c", 1],
+      ["D", "x-d", 1],
+    ] as const)
+      for (const [n, device] of (await devices(of, count, "removing")).entries())
+        names.set(device, `${letter}${n + 1}`);
+    expect(await dispatched(names)).toEqual(new Set(["A1", "A2", "B1", "C1", "D1"]));
+  });
+
+  it("comes to a device though other browsers wait for ever for a change of exit", async () => {
+    const { id, browser } = await signedIn();
+    await further(id, ["x-b", "x-c"]);
+    await db
+      .updateTable("cloudComputerBrowsers")
+      .set({
+        exitChange: {
+          binding: { kind: "device", deviceId: "d" },
+          ifVersion: 0,
+          acceptedVersion: 1,
+        },
+      })
+      .where("browser", "in", ["x-b", "x-c"])
+      .execute();
+    const [device] = await devices(browser, 1, "removing");
+    const names = new Map([
+      [device!, "removal"],
+      ["x-b", "change B"],
+      ["x-c", "change C"],
+    ]);
+    expect(await dispatched(names)).toEqual(new Set(names.values()));
   });
 });

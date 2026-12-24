@@ -24,8 +24,6 @@ export class DeviceExits {
   private readonly now: () => Date;
   private readonly live: AppliedExits;
   private readonly managed: Managed;
-  /** The device `jobs` last came to. The next is the one after it, and after the last the first. */
-  #reached = { browser: "", deviceId: "" };
   constructor(db: Database, now: () => Date, managed: Managed) {
     this.live = new AppliedExits(db, managed);
     this.managed = managed;
@@ -410,7 +408,6 @@ export class DeviceExits {
       .select("d.registration");
   }
   async jobs(queue: BrowserJob[]) {
-    await this.live.jobs(queue);
     // A local change may briefly lock a device row. Pick that one up on
     // the next scan rather than delaying unrelated stops. What is over a
     // batch waits for the next scans, and leaves in this order.
@@ -428,21 +425,30 @@ export class DeviceExits {
           .skipLocked(),
       )
       .execute();
-    // In turn, so that one the browser service never answers for holds up no other.
-    const { browser, deviceId } = this.#reached;
-    const jobs = await this.#unsettled()
-      .orderBy(sql`(browser, device_id) <= (${browser}, ${deviceId})`)
-      .orderBy("browser")
-      .orderBy("deviceId")
-      .limit(16)
+    // All this lane owes, in one list: a change of exit has no device. The first of each browser
+    // comes before the second of any, and chance decides between equals. A pass forgets what the
+    // last one listed and did not come to, so under a rule of its own the one whose browser is
+    // busy at each of its turns would never have one, however often it was listed.
+    const jobs = await this.db
+      .selectFrom(
+        this.live
+          .changing()
+          .select(sql<string | null>`null`.as("deviceId"))
+          .unionAll(this.#unsettled())
+          .as("owed"),
+      )
+      .select(["browser", "deviceId"])
+      .orderBy(sql`row_number() over (partition by browser order by random())`)
+      .orderBy(sql`random()`)
+      .limit(32)
       .execute();
-    for (const job of jobs)
+    for (const { browser, deviceId } of jobs)
       queue.push({
         lane: "exit",
-        browser: job.browser,
+        browser,
         run: async (operation) => {
-          this.#reached = job;
-          await this.reconcile(operation, job.browser, job.deviceId).catch(() => undefined);
+          if (deviceId === null) return this.live.reconcile(operation, browser);
+          await this.reconcile(operation, browser, deviceId).catch(() => undefined);
         },
       });
   }
