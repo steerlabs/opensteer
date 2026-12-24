@@ -176,6 +176,8 @@ export class OpencodeHarnessSession implements HarnessSession {
   #stopPromise: Promise<void> | undefined;
   #writtenProfileConfig: Record<string, unknown> | undefined;
   #mcpServerName: string;
+  /** Every server this conversation's OpenCode knows, the person's among them. */
+  #mcpServers: readonly string[] = [];
   #registeredMcp: RegisteredDynamicMcp | undefined;
   #useStaticMcpFallback = false;
   #fallbackInstructionsFile: string | undefined;
@@ -499,6 +501,7 @@ export class OpencodeHarnessSession implements HarnessSession {
       const entries = await bounded.mcp();
       const entry = entries.find((candidate) => candidate.name === serverName);
       if (!entry || entry.status.status !== "pending") {
+        this.#mcpServers = entries.map(({ name }) => name);
         // This server was already running when the person signed in to one of theirs.
         await Promise.allSettled(
           entries
@@ -542,14 +545,13 @@ export class OpencodeHarnessSession implements HarnessSession {
       .withSignal(signal);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     const bounded = api.withSignal(deadline);
-    while (
-      !(await bounded.mcp()).some(
-        (entry) => entry.name === opencodeAgentToolsServer && entry.status.status === "connected",
-      )
-    ) {
+    while (true) {
+      const entries = await bounded.mcp();
+      this.#mcpServers = entries.map(({ name }) => name);
+      const own = entries.find(({ name }) => name === opencodeAgentToolsServer);
+      if (own?.status.status === "connected") return lease.server;
       await delay(250, undefined, { signal: deadline });
     }
-    return lease.server;
   }
 
   async #validatedModel(api: OpencodeApi, signal: AbortSignal): Promise<ModelRef> {
@@ -2123,7 +2125,11 @@ export class OpencodeHarnessSession implements HarnessSession {
         opencodeOpensteerToolIds(this.context.agentTools.tools, this.#mcpServerName),
         this.#mcpServerName,
       ),
-      ...leaveOutOpencodeMcpServers(this.context.mcpServersOff),
+      ...leaveOutOpencodeMcpServers(
+        this.context.mcpServersOff ?? [],
+        this.#mcpServers,
+        this.context.accessMode === "full-access" ? "allow" : "ask",
+      ),
     ];
   }
 

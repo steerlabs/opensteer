@@ -122,13 +122,24 @@ export async function signInToOpencodeMcpServer(
 /**
  * Hides servers from one conversation, as another conversation's Opensteer tools are hidden from
  * it: every task of an account shares one OpenCode, which keeps them running. OpenCode names a
- * tool after its server, with every character it can't use there as an underscore.
+ * tool after its server, with every character it can't use there as an underscore, and goes by
+ * the last rule that fits. So a server whose name goes on from a hidden one's is let back in.
  */
-export const leaveOutOpencodeMcpServers = (
-  names: readonly string[] = [],
-): OpencodePermissionRule[] =>
-  names.map((name) => ({
-    action: `${name.replace(/[^a-zA-Z0-9_-]/gu, "_")}_*`,
-    effect: "deny",
-    resource: "*",
-  }));
+export function leaveOutOpencodeMcpServers(
+  off: readonly string[],
+  servers: readonly string[],
+  otherwise: OpencodePermissionRule["effect"],
+): OpencodePermissionRule[] {
+  const tools = (name: string) => `${name.replace(/[^a-zA-Z0-9_-]/gu, "_")}_`;
+  const hidden = off.map(tools);
+  const kept = servers
+    .filter((name) => !off.includes(name))
+    .map(tools)
+    .filter((name) => hidden.some((other) => name !== other && name.startsWith(other)));
+  return [
+    ...hidden.map((name) => ({ effect: "deny" as const, name })),
+    ...kept.map((name) => ({ effect: otherwise, name })),
+  ]
+    .toSorted((a, b) => a.name.length - b.name.length)
+    .map(({ effect, name }) => ({ action: `${name}*`, effect, resource: "*" }));
+}

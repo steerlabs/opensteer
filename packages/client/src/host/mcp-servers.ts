@@ -91,7 +91,7 @@ function createMcpServers(
   let view: McpServersView = { error: null, reading: false, saving: new Set(), servers: null };
   let reading: Promise<void> | undefined;
   let readAt = Number.NEGATIVE_INFINITY;
-  /** What was chosen here, and when: a reading begun earlier doesn't know of it. */
+  /** What was chosen here, and when it was saved: a reading begun earlier doesn't know of it. */
   const chosen = new Map<string, { readonly at: number; readonly status: "off" | "on" }>();
   let step = 0;
   const listeners = new Set<() => void>();
@@ -118,7 +118,9 @@ function createMcpServers(
         const answer = unwrapRpcResult(await client.rpc["harness.mcpServers.list"](account));
         const servers = answer.servers.map((server) => {
           const later = chosen.get(server.name);
-          return later && later.at > began ? { ...server, status: later.status } : server;
+          return later && (later.at > began || view.saving.has(server.name))
+            ? { ...server, status: later.status }
+            : server;
         });
         const places = new Map(view.servers?.map(({ name }, place) => [name, place]));
         const last = places.size;
@@ -161,6 +163,7 @@ function createMcpServers(
         });
         if (result.type !== "harness.mcpServer.set")
           throw new Error("MCP server command mismatch.");
+        chosen.set(name, { at: ++step, status: enabled ? "on" : "off" });
       } catch (error) {
         choose(name, enabled ? "off" : "on");
         throw new Error(

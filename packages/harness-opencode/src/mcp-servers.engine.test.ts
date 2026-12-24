@@ -90,6 +90,7 @@ async function setup() {
         servers: {
           broken: program("process.exit(1)"),
           "my notes.v2": program(notes),
+          "my notes.v2 archive": program(notes),
           "off-in-opencode": { ...program(notes), disabled: true },
           service: { type: "remote", url: service.url },
         },
@@ -156,6 +157,7 @@ it("lists every server with what it needs, but none OpenCode itself turns off", 
   expect(await list(["my notes.v2", "gone-from-the-configuration"])).toEqual({
     broken: "failed",
     "my notes.v2": "off",
+    "my notes.v2 archive": "on",
     service: "sign-in",
   });
 }, 240_000);
@@ -255,7 +257,9 @@ it("gives a task's next message the servers chosen and signed in to since, on th
     await session.stop();
     await observed;
     const tools = test.model.found.at(-1)!;
-    return { notes: tools.includes("my_notes_v2"), service: tools.includes("service") };
+    // Its name goes on from the other's, and it stays whatever becomes of that one.
+    expect(tools).toMatch(/\bmy_notes_v2_archive\b/u);
+    return { notes: /\bmy_notes_v2\b/u.test(tools), service: tools.includes("service") };
   };
   // OpenCode takes a first message while it still connects to the servers.
   await vi.waitFor(async () => expect(await ask()).toEqual({ notes: true, service: false }), {

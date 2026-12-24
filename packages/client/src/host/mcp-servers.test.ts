@@ -140,6 +140,33 @@ describe("an account's MCP servers", () => {
     expect(shown()).toEqual(["alpha: off", "beta: on"]);
   });
 
+  it.each(["before", "after"] as const)(
+    "keeps a choice still being saved, though a reading begun since comes back %s it is",
+    async (order) => {
+      const { answers, dispatch, hold, mcp, shown } = computer([
+        server("alpha", "on"),
+        server("beta", "failed"),
+      ]);
+      await mcp.read();
+      const save = Promise.withResolvers<HostApiCommandOutput>();
+      dispatch.mockReturnValueOnce(save.promise);
+      const switching = mcp.setEnabled("alpha", false);
+      hold();
+      // Asked before the choice reached the computer, which still says what was.
+      const reading = mcp.read();
+      const saved = async () => {
+        save.resolve({ enabled: false, type: "harness.mcpServer.set" });
+        await switching;
+      };
+      const read = async () => {
+        answers[0]!.resolve();
+        await reading;
+      };
+      for (const step of order === "before" ? [read, saved] : [saved, read]) await step();
+      expect(shown()).toEqual(["beta: failed", "alpha: off"]);
+    },
+  );
+
   it("keeps what it found when a later reading fails", async () => {
     const { list, mcp, shown } = computer([server("alpha", "on")]);
     await mcp.read();
