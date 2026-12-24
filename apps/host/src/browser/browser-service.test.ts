@@ -1,4 +1,4 @@
-import { checkAttachment } from "./attachment-contract.test-support.js";
+import { checkAttachment, checkDepartedInput } from "./attachment-contract.test-support.js";
 import { MediaHub } from "../media/media-hub.js";
 import { mediaRouter } from "../media/media-service.js";
 import { TabStills } from "./tab-stills.js";
@@ -3609,6 +3609,7 @@ describe("BrowserService", () => {
     options: {
       readonly holdAnswers?: boolean;
       readonly holdCreates?: boolean;
+      readonly departedInput?: boolean;
       readonly onError?: (error: unknown) => void;
       readonly activityClock?: Clock;
     } = {},
@@ -3616,6 +3617,7 @@ describe("BrowserService", () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
       targetedStreaming: true,
+      cdpReplyBudget: !!options.departedInput,
     });
     const ownerId = createId("user");
 
@@ -3663,6 +3665,18 @@ describe("BrowserService", () => {
         typeof command.parameters?.targetId === "string"
           ? command.parameters.targetId
           : null;
+      if (options.departedInput && command.method === "Input.dispatchKeyEvent") {
+        runtime.sendServer({
+          type: "cdp.error",
+          requestId: parsed.data.requestId,
+          error: {
+            code: "conflict",
+            message: "The page went on before the browser confirmed the key.",
+            retryable: false,
+          },
+        });
+        return;
+      }
       if (options.holdCreates) {
         if (command.method === "Target.getTargets")
           runtime.sendServer({
@@ -4141,6 +4155,17 @@ describe("BrowserService", () => {
       await withTimeout(Promise.all([detaching, closing, service.close()]), 1_000, {
         timeoutError: () => new Error("Browser detachment cleanup did not settle"),
       });
+    }
+  });
+
+  it("keeps the attachment contract for departed input on a Runner", async () => {
+    const f = await actorAdmissionFixture({ departedInput: true });
+    vi.useRealTimers();
+    try {
+      await checkDepartedInput(f.cdp, "page-1");
+      expect(f.forwarded).toHaveLength(3);
+    } finally {
+      await f.service.close();
     }
   });
 
