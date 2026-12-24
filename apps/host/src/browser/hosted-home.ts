@@ -494,9 +494,6 @@ export class HostedHome {
         throw error;
       });
     if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.(person);
-    // Not for one still asleep or waiting: a Watch asks for those again every second.
-    if (browser === this.#main && z.object({ url: z.string() }).safeParse(answer).success)
-      this.exits?.noteMainBrowserOpened();
     return answer;
   }
   // Wakes on sign-out, open, LISTEN notifications and reconnects, and arms

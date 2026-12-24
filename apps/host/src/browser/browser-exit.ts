@@ -34,8 +34,6 @@ const unavailable = () =>
     code: "conflict",
     message: "Check the computer’s approval and current Cloud Browser exit.",
   });
-const refreshMs = 20_000;
-const proofLeadMs = 5_000;
 
 // Account owns the durable setting. Local approval is good for one request on
 // one live Runner connection. No target or key enters the cache or the client.
@@ -51,11 +49,9 @@ export class BrowserExits {
     string,
     { id: string; connection: string; revision: number; expires: number }
   >();
-  #refreshTimer: ReturnType<typeof setTimeout> | undefined;
-  #pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #timer: ReturnType<typeof setInterval>;
   #view: BrowserExitView | undefined;
   #expiry: ReturnType<typeof setTimeout> | undefined;
-  #attemptedAt = 0;
   #reading = false;
   #closed = false;
   #epoch = 0;
@@ -69,96 +65,22 @@ export class BrowserExits {
     this.#catalog = catalog;
     this.#runners = runners;
     this.#changed = changed;
+    this.#timer = setInterval(() => void this.refresh(), 20000);
+    this.#timer.unref();
     void this.refresh();
   }
   close() {
     this.#closed = true;
-    clearTimeout(this.#refreshTimer);
-    clearTimeout(this.#pendingTimer);
+    clearInterval(this.#timer);
     clearTimeout(this.#expiry);
-    this.#refreshTimer = undefined;
-    this.#pendingTimer = undefined;
-    this.#expiry = undefined;
     this.#pending.clear();
     this.#epoch++;
   }
-  // Account has no push signal for exit changes from another device or the
-  // browser controller. Keep the 20 s refresh only while a device exit is
-  // enabled, enrolling, selected, switching, pending approval, carrying a
-  // verified proof, or not yet loaded; when idle, refresh on use after 20 s.
-  #needsPolling() {
-    if (this.#closed) return false;
-    if (!this.#view || this.#pending.size > 0) return true;
-    const { selected, devices, switching, observation } = this.#view;
-    return (
-      selected.kind === "device" ||
-      switching === true ||
-      observation?.verified === true ||
-      observation?.unconfirmed === true ||
-      devices.some((d) => d.enabled || d.enrolling)
-    );
-  }
-  #scheduleRefresh() {
-    clearTimeout(this.#refreshTimer);
-    this.#refreshTimer = undefined;
-    if (!this.#needsPolling()) return;
-    let delayMs = refreshMs;
-    const proof = this.#view?.observation;
-    if (proof?.verified && proof.expiresAt) {
-      const until = proof.expiresAt - Date.now();
-      if (until > 0) delayMs = Math.min(delayMs, Math.max(1_000, until - proofLeadMs));
-    }
-    this.#refreshTimer = setTimeout(() => {
-      this.#refreshTimer = undefined;
-      void this.refresh();
-    }, delayMs);
-    this.#refreshTimer.unref();
-  }
-  #schedulePendingExpiry() {
-    clearTimeout(this.#pendingTimer);
-    this.#pendingTimer = undefined;
-    if (this.#closed || !this.#pending.size) return;
-    let earliest = Infinity;
-    for (const p of this.#pending.values()) earliest = Math.min(earliest, p.expires);
-    this.#pendingTimer = setTimeout(
-      () => {
-        this.#pendingTimer = undefined;
-        if (this.#closed) return;
-        const now = Date.now();
-        let expired = false;
-        for (const [id, p] of this.#pending)
-          if (p.expires <= now) {
-            this.#pending.delete(id);
-            expired = true;
-          }
-        if (expired) this.#changed();
-        this.#schedulePendingExpiry();
-        this.#scheduleRefresh();
-      },
-      Math.max(0, earliest - Date.now()),
-    );
-    this.#pendingTimer.unref();
-  }
-  #refreshIfStale() {
-    if (
-      this.#closed ||
-      this.#reading ||
-      !this.#attemptedAt ||
-      Date.now() - this.#attemptedAt < refreshMs
-    )
-      return;
-    void this.refresh();
-  }
-  noteMainBrowserOpened() {
-    if (!this.#closed && this.#view?.mutable) void this.refresh();
-  }
   get view() {
-    this.#refreshIfStale();
     return this.#view && currentBrowserExit(this.#view, Date.now());
   }
   #publish(view: BrowserExitView) {
     clearTimeout(this.#expiry);
-    this.#expiry = undefined;
     this.#view = currentBrowserExit(view, Date.now());
     const proof = this.#view.observation;
     if (proof?.verified && proof.expiresAt) {
@@ -173,11 +95,8 @@ export class BrowserExits {
     this.#changed();
   }
   async refresh() {
-    if (this.#reading || this.#closed) return;
+    if (this.#reading) return;
     this.#reading = true;
-    this.#attemptedAt = Date.now();
-    clearTimeout(this.#refreshTimer);
-    this.#refreshTimer = undefined;
     const epoch = this.#epoch;
     try {
       const view = BrowserExitViewSchema.parse(
@@ -189,7 +108,6 @@ export class BrowserExits {
           this.#pending.delete(id);
           this.#changed();
         }
-      this.#schedulePendingExpiry();
       for (const d of view.devices) {
         const runnerId = await this.#catalog.store.getDeviceSelfRunnerId(d.deviceId);
         if (!runnerId) {
@@ -219,9 +137,7 @@ export class BrowserExits {
         this.#publish({ ...this.#view, health: "waiting" });
     } finally {
       this.#reading = false;
-      this.#attemptedAt = Date.now();
       if (epoch !== this.#epoch && !this.#closed) void this.refresh();
-      else this.#scheduleRefresh();
     }
   }
   #invalidate() {
@@ -233,7 +149,6 @@ export class BrowserExits {
   project<T extends Pick<MachineListSummary, "id" | "selfRunnerId" | "capabilities">>(
     machine: T,
   ): T {
-    this.#refreshIfStale();
     const id = machine.selfRunnerId;
     if (!id || id === this.#catalog.runnerId) return machine;
     const runner = this.#runners.identityForRunner(id);
@@ -267,17 +182,12 @@ export class BrowserExits {
     if (command.browserId !== browserId) throw unavailable();
     if (command.type === "browser.exit.set") {
       const { expectedVersion, setting } = command;
-      try {
-        await this.#account.call("exit/set", {
-          browserId,
-          expectedVersion,
-          setting,
-          ...(command.applyNow ? { applyNow: true } : {}),
-        });
-      } finally {
-        this.#invalidate();
-      }
-      return;
+      await this.#account.call("exit/set", {
+        browserId,
+        expectedVersion,
+        setting,
+        ...(command.applyNow ? { applyNow: true } : {}),
+      });
     } else {
       const { deviceId, expectedRevision } = command;
       const runnerId = await this.#catalog.store.getDeviceSelfRunnerId(deviceId);
@@ -300,7 +210,6 @@ export class BrowserExits {
           expires: Date.now() + 120000,
         };
         this.#pending.set(deviceId, pending);
-        this.#schedulePendingExpiry();
         if (
           !(await this.#runners.sendBrowserExit(runner, {
             op: "enable",
@@ -309,12 +218,10 @@ export class BrowserExits {
           }))
         ) {
           this.#pending.delete(deviceId);
-          this.#schedulePendingExpiry();
           throw unavailable();
         }
       } else {
         this.#pending.delete(deviceId);
-        this.#schedulePendingExpiry();
         try {
           await this.#account.call("device/remove", { browserId, deviceId, expectedRevision });
         } finally {
@@ -355,7 +262,6 @@ export class BrowserExits {
       )
         return;
       this.#pending.delete(deviceId);
-      this.#schedulePendingExpiry();
       try {
         if (report.op === "enrol")
           await this.#account.call("device", {

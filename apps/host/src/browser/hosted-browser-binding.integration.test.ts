@@ -1037,20 +1037,6 @@ it("catches an unannounced deletion within 30 s on a silenced LISTEN socket and 
     // endAgents() must propagate Account failures so BrowserService reports them to onError.
     f.call.mockRejectedValueOnce(new Error("account down"));
     await expect(f.home.endAgents()).rejects.toThrow("account down");
-
-    // Agent opens must notify BrowserExits so mutable state refreshes.
-    const noteMainBrowserOpened = vi.fn();
-    f.home.exits = {
-      noteMainBrowserOpened,
-      close: () => {},
-    } as unknown as NonNullable<HostedHome["exits"]>;
-    // One still asleep opened nothing, however often a Watch asks.
-    f.call.mockResolvedValueOnce({ asleep: true });
-    expect(await f.open()).toEqual({ asleep: true });
-    expect(noteMainBrowserOpened).not.toHaveBeenCalled();
-    f.call.mockResolvedValueOnce({ url: "wss://browser.example.test/agent" });
-    expect(await f.home.main.agent()).toBe("wss://browser.example.test/agent");
-    expect(noteMainBrowserOpened).toHaveBeenCalledTimes(1);
   } finally {
     await f.close();
   }
