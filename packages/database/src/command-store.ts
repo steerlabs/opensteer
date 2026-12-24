@@ -1406,10 +1406,8 @@ export async function pauseThreadQueueForStop(
     .updateTable("threads")
     .set({
       inputQueuePaused: true,
-      inputQueuePausedBy: sql<UserId>`case
-          when input_queue_paused then input_queue_paused_by
-          else ${requestedBy}
-        end`,
+      // A hold the Home put there, such as after a usage limit, becomes the Stop's.
+      inputQueuePausedBy: sql<UserId>`coalesce(input_queue_paused_by, ${requestedBy})`,
       updatedAt: new Date(),
     })
     .where("id", "=", threadId)

@@ -29,6 +29,8 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { threadPathLinks } from "./store-primitives.js";
+import { stopTask, taskStopScope } from "./task-stop.js";
+import { TriggerStore } from "./trigger-store.js";
 import {
   describeStore,
   testContinuationIdentity,
@@ -48,9 +50,28 @@ const hour = 60 * 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** A task, and Runs on it that meet their account's usage limit. */
-async function limitedTask(fixture: StoreFixture, name = "usage-limit") {
+async function limitedTask(fixture: StoreFixture, name = "usage-limit", ownTask = false) {
   const { database, store, createRunFixture, enqueueHumanTrigger } = fixture;
-  const { thread, userId, environmentId, harnessInstance } = await createRunFixture(name);
+  const { thread: base, userId, environmentId, harnessInstance } = await createRunFixture(name);
+  // An automation's own task: under the task that made it, woken by the automation.
+  const monitor = ownTask
+    ? (
+        await new TriggerStore(database).create({
+          actorThreadId: null,
+          anchorThreadId: base.id,
+          createdBy: userId,
+          idempotencyKey: `${name}-monitor`,
+          name: "Customer mail",
+          ownTask: true,
+          script: { interpreter: null, text: "console.log('ok')" },
+          source: {
+            kind: "schedule",
+            schedule: { kind: "cron", expression: "*/30 * * * *", timezone: "UTC" },
+          },
+        })
+      ).trigger
+    : null;
+  const thread = monitor ? { ...base, id: monitor.anchorThreadId } : base;
   let sends = 0;
   /** Sends a message and starts its Run, as a claim does. */
   const send = async (text: string) => {
@@ -129,6 +150,8 @@ async function limitedTask(fixture: StoreFixture, name = "usage-limit") {
     environmentId,
     fail,
     harnessInstance,
+    monitor,
+    parentThreadId: base.id,
     queue,
     read,
     runs,
@@ -145,9 +168,13 @@ async function limitedTask(fixture: StoreFixture, name = "usage-limit") {
 async function stoppedTask(
   fixture: StoreFixture,
   resetMs: number,
-  options: { readonly name?: string; readonly held?: readonly string[] } = {},
+  options: {
+    readonly name?: string;
+    readonly held?: readonly string[];
+    readonly ownTask?: boolean;
+  } = {},
 ) {
-  const task = await limitedTask(fixture, options.name);
+  const task = await limitedTask(fixture, options.name, options.ownTask);
   const { run } = await task.send("Build it");
   const startedAt = new Date(Date.now() - hour);
   await task.database
@@ -180,6 +207,20 @@ async function stoppedTask(
     });
   return { ...task, admit, held, resetAt, run, set };
 }
+
+/** The person's Stop on the task. */
+const stop = async (task: Awaited<ReturnType<typeof stoppedTask>>) => {
+  const input = {
+    type: "thread.stop",
+    threadId: task.thread.id,
+    idempotencyKey: `stop-${task.thread.id}`,
+    requestedBy: task.userId,
+    subject: { kind: "person" },
+    authoritySource: { kind: "user-session", userId: task.userId },
+  } as const;
+  const { threadIds } = await taskStopScope(task.database, input);
+  return stopTask(task.database, threadPathLinks, input, new Set(threadIds));
+};
 
 /** Moves the reset into the past, as time would. */
 async function passReset(task: Awaited<ReturnType<typeof stoppedTask>>) {
@@ -468,6 +509,7 @@ describeStore("the schedule after a usage limit", (it) => {
         usageLimitResetAt: new Date(task.resetAt),
         limitRecovery: null,
         parentThreadId: null,
+        wakesItself: false,
       },
     ]);
     const arm = (resetAt = task.resetAt) =>
@@ -530,6 +572,120 @@ describeStore("the schedule after a usage limit", (it) => {
     expect((await listLimitRecoveryCandidates(task.database)).policy).toEqual({
       autoResume: false,
     });
+  });
+
+  it("lets an automation's own task go on at the reset, whatever the standing choice", async ({
+    storeFixture,
+  }) => {
+    // The automation is the go-ahead: it would have woken the task again anyway, but for the hold
+    // the limit put on what waited behind the Run.
+    const area = await stoppedTask(storeFixture, Date.now() + hour, {
+      held: ["The next mail"],
+      ownTask: true,
+    });
+    expect(await area.read()).toMatchObject({ inputQueuePaused: true, limitRecovery: null });
+    const { candidates, policy } = await listLimitRecoveryCandidates(area.database);
+    expect(policy).toEqual({ autoResume: false });
+    expect(candidates).toEqual([
+      expect.objectContaining({
+        threadId: area.thread.id,
+        parentThreadId: area.parentThreadId,
+        wakesItself: true,
+      }),
+    ]);
+    const target = { threadId: area.thread.id, runId: area.run.id };
+    const arm = () =>
+      autoArmUsageLimitRecovery(area.database, { ...target, resetAt: area.resetAt });
+    expect(await arm()).toBe(true);
+    // Turning the standing choice off is about the person's own tasks.
+    expect(await autoDisarmUsageLimitRecovery(area.database, target)).toBe(false);
+    const resetAt = await passReset(area);
+    const admit = () =>
+      admitUsageLimitResume(area.database, { ...target, requestedBy: area.userId, resetAt });
+    expect(await admit()).toBe(true);
+    expect(await area.read()).toMatchObject({ inputQueuePaused: false, limitRecovery: null });
+    expect((await area.runs()).map(({ status }) => status)).toEqual(["failed", "queued"]);
+  });
+
+  it("leaves an automation's own task stopped when the person stopped it meanwhile", async ({
+    storeFixture,
+  }) => {
+    const area = await stoppedTask(storeFixture, Date.now() + hour, {
+      held: ["The next mail"],
+      ownTask: true,
+    });
+    const target = { threadId: area.thread.id, runId: area.run.id };
+    const arm = () =>
+      autoArmUsageLimitRecovery(area.database, { ...target, resetAt: area.resetAt });
+    expect(await arm()).toBe(true);
+    // The limit already holds its queue. The person's Stop makes that hold theirs.
+    await stop(area);
+    const resetAt = await passReset(area);
+    expect(
+      await admitUsageLimitResume(area.database, {
+        ...target,
+        requestedBy: area.userId,
+        resetAt,
+      }),
+    ).toBe(false);
+    expect(await area.read()).toMatchObject({
+      inputQueuePaused: true,
+      inputQueuePausedBy: area.userId,
+      limitRecovery: null,
+    });
+    expect(await arm()).toBe(false);
+    // Asking for the reset themselves is their go-ahead.
+    await area.set(true, "resume-at-reset", { resetAt });
+    expect((await area.runs()).map(({ status }) => status)).toEqual(["failed", "queued"]);
+  });
+
+  it("holds the person's Stop on a task of their own under the standing choice too", async ({
+    storeFixture,
+  }) => {
+    const task = await stoppedTask(storeFixture, Date.now() + hour);
+    await storeFixture.store.notificationState.setUsageLimitRecoveryPolicy({
+      userId: task.userId,
+      policy: { autoResume: true },
+    });
+    const target = { threadId: task.thread.id, runId: task.run.id };
+    expect(
+      await autoArmUsageLimitRecovery(task.database, { ...target, resetAt: task.resetAt }),
+    ).toBe(true);
+    await stop(task);
+    const resetAt = await passReset(task);
+    expect(
+      await admitUsageLimitResume(task.database, { ...target, requestedBy: task.userId, resetAt }),
+    ).toBe(false);
+    expect((await task.runs()).map(({ status }) => status)).toEqual(["failed"]);
+  });
+
+  it("leaves an automation's own task stopped once the automation is paused", async ({
+    storeFixture,
+  }) => {
+    const area = await stoppedTask(storeFixture, Date.now() + hour, {
+      held: ["The next mail"],
+      ownTask: true,
+    });
+    const target = { threadId: area.thread.id, runId: area.run.id };
+    const arm = () =>
+      autoArmUsageLimitRecovery(area.database, { ...target, resetAt: area.resetAt });
+    expect(await arm()).toBe(true);
+    await new TriggerStore(area.database).setStatus({
+      actorThreadId: null,
+      ownerId: area.userId,
+      status: "paused",
+      triggerId: area.monitor!.id,
+    });
+    const resetAt = await passReset(area);
+    expect(
+      await admitUsageLimitResume(area.database, {
+        ...target,
+        requestedBy: area.userId,
+        resetAt,
+      }),
+    ).toBe(false);
+    expect(await area.read()).toMatchObject({ inputQueuePaused: true, limitRecovery: null });
+    expect(await arm()).toBe(false);
   });
 
   it("resumes at the reset, once, however many ask", async ({ storeFixture }) => {

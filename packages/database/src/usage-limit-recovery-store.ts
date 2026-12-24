@@ -17,7 +17,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { usageLimitResumesAt, type HarnessObservedUsage } from "@opensteer/protocol";
-import type { Kysely, Transaction } from "kysely";
+import { sql, type Expression, type Kysely, type Transaction } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import { getHarnessCatalog } from "./harness-store.js";
 import type { DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
@@ -52,6 +52,7 @@ import {
   publishRunQueue,
   threadMutationHead,
 } from "./thread-status.js";
+import { standingAutomationOf } from "./standing-automation.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
 
 /** A task stopped on a usage limit with a known reset. */
@@ -63,6 +64,8 @@ export interface LimitRecoveryCandidate {
   readonly usageLimitResetAt: Date;
   readonly limitRecovery: ThreadLimitRecovery | null;
   readonly parentThreadId: ThreadId | null;
+  /** An automation's own task, which that automation wakes with nobody asking (`wakesItself`). */
+  readonly wakesItself: boolean;
 }
 
 export interface LimitRecoveryCandidatesSnapshot {
@@ -77,6 +80,19 @@ export const usageLimitResumeKey = (runId: RunId) => `usage-limit-resume:${runId
 
 /** Marks schedules armed by the standing preference so turning it off disarms only those. */
 export const autoUsageLimitRecoveryRequestId = "auto";
+
+/**
+ * Marks the schedule of an automation's own task. The automation is the go-ahead, so the standing
+ * preference about the person's own tasks neither makes nor undoes it.
+ */
+export const automationUsageLimitRecoveryRequestId = "automation";
+
+/** Under another task, and woken by an automation of its own that is active. */
+const wakesItself = (threadId: Expression<ThreadId> | ThreadId) =>
+  sql<boolean>`exists (
+    select 1 from threads own join triggers on triggers.anchor_thread_id = own.id
+    where own.id = ${threadId} and own.parent_thread_id is not null
+      and ${standingAutomationOf(sql.ref("own.id"))})`;
 
 async function readUsageLimitRecoveryPolicy(
   database: Kysely<DatabaseSchema> | Tx,
@@ -417,7 +433,17 @@ export async function setThreadLimitRecovery(
   });
 }
 
-/** Schedules a task under the person's standing choice, unless they already chose for this Run. */
+async function isOwnTask(tx: Tx, input: { readonly threadId: ThreadId }): Promise<boolean> {
+  const { rows } = await sql<{
+    own: boolean;
+  }>`select ${wakesItself(input.threadId)} as own`.execute(tx);
+  return rows[0]?.own === true;
+}
+
+/**
+ * Schedules a task under the person's standing choice, or an automation's own task without it,
+ * unless they already chose for this Run.
+ */
 export async function autoArmUsageLimitRecovery(
   database: Kysely<DatabaseSchema>,
   input: { readonly threadId: ThreadId; readonly runId: RunId; readonly resetAt: string },
@@ -426,10 +452,13 @@ export async function autoArmUsageLimitRecovery(
     // Re-read the standing preference under a shared lock (`personal_settings` ranks before `runs`)
     // so turning automatic recovery off serializes cleanly against an in-flight pass.
     const policy = await readUsageLimitRecoveryPolicy(tx, { lock: "share" });
-    if (!policy.autoResume) return false;
     const limited = await lockLimitedThread(tx, input);
+    const own = limited !== null && !limited.run.assignmentId && (await isOwnTask(tx, input));
     if (
       !limited ||
+      (!policy.autoResume && !own) ||
+      // Someone stopped it: it waits until the person writes or schedules it themselves.
+      limited.thread.inputQueuePausedBy !== null ||
       limited.thread.limitRecovery !== null ||
       limited.thread.usageLimitResetAt?.toISOString() !== input.resetAt
     )
@@ -441,7 +470,7 @@ export async function autoArmUsageLimitRecovery(
           runId: input.runId,
           resetAt: input.resetAt,
           autoResume: true,
-          requestId: autoUsageLimitRecoveryRequestId,
+          requestId: own ? automationUsageLimitRecoveryRequestId : autoUsageLimitRecoveryRequestId,
         }),
       })
       .where("id", "=", input.threadId)
@@ -488,7 +517,7 @@ export async function listLimitRecoveryCandidates(
       (eb) =>
         eb
           .selectFrom("runs")
-          .select(["runs.id", "runs.createdAt"])
+          .select(["runs.id", "runs.createdAt", "runs.assignmentId"])
           .whereRef("runs.threadId", "=", "threads.id")
           .orderBy("runs.runOrdinal", "desc")
           .limit(1)
@@ -496,6 +525,9 @@ export async function listLimitRecoveryCandidates(
       (join) => join.onTrue(),
     )
     .select((eb) => [
+      sql<boolean>`latest.assignment_id is null and ${wakesItself(eb.ref("threads.id"))}`.as(
+        "wakesItself",
+      ),
       "threads.id as threadId",
       "threads.createdBy as requestedBy",
       "threads.usageLimitResetAt",
@@ -553,7 +585,15 @@ export async function admitUsageLimitResume(
       return false;
     // Turning automatic recovery off after the pass listed candidates must stop an auto-armed
     // resume before it starts work; manual schedules remain independent of the standing preference.
-    if (recovery.requestId === autoUsageLimitRecoveryRequestId && !policy.autoResume) {
+    // An automation paused meanwhile is no go-ahead for its own task any more, and a Stop holds
+    // against both.
+    const automatic = recovery.requestId === autoUsageLimitRecoveryRequestId;
+    const own = recovery.requestId === automationUsageLimitRecoveryRequestId;
+    if (
+      ((automatic || own) && limited.thread.inputQueuePausedBy !== null) ||
+      (automatic && !policy.autoResume) ||
+      (own && !(await isOwnTask(tx, input)))
+    ) {
       await settleCancelledRecovery(tx, limited);
       await tx
         .updateTable("threads")

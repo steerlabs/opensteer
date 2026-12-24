@@ -180,7 +180,7 @@ export function stopTask(
       if (execution?.threadId) lockedThreadIds.add(execution.threadId);
       const threads = await tx
         .selectFrom("threads")
-        .select(["id", "purpose", "inputQueuePaused"])
+        .select(["id", "purpose", "inputQueuePausedBy"])
         .where("id", "in", [...lockedThreadIds])
         .where("removedAt", "is", null)
         .orderBy("id")
@@ -231,7 +231,7 @@ export function stopTask(
         if (
           !scope.threadIds.includes(thread.id) ||
           thread.purpose === "voice" ||
-          thread.inputQueuePaused
+          thread.inputQueuePausedBy !== null
         )
           continue;
         await pauseThreadQueueForStop(tx, thread.id, input.requestedBy);
