@@ -267,12 +267,17 @@ export class BrowserExits {
     if (command.browserId !== browserId) throw unavailable();
     if (command.type === "browser.exit.set") {
       const { expectedVersion, setting } = command;
-      await this.#account.call("exit/set", {
-        browserId,
-        expectedVersion,
-        setting,
-        ...(command.applyNow ? { applyNow: true } : {}),
-      });
+      try {
+        await this.#account.call("exit/set", {
+          browserId,
+          expectedVersion,
+          setting,
+          ...(command.applyNow ? { applyNow: true } : {}),
+        });
+      } finally {
+        this.#invalidate();
+      }
+      return;
     } else {
       const { deviceId, expectedRevision } = command;
       const runnerId = await this.#catalog.store.getDeviceSelfRunnerId(deviceId);

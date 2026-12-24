@@ -334,3 +334,49 @@ it("retries initial failure until loaded and stops polling once idle", async () 
     vi.useRealTimers();
   }
 });
+
+it("invalidates and refreshes after a refused exit/set", async () => {
+  vi.useFakeTimers();
+  const state: BrowserExitView = {
+    browserId: "browser",
+    version: 0,
+    appliedVersion: null,
+    mutable: true,
+    selected: { kind: "proxy", source: "managed" },
+    health: "managed",
+    devices: [],
+  };
+  const call = vi.fn(async (action: string) => {
+    if (action === "exit/set") {
+      state.version = 1;
+      state.mutable = false;
+      throw new Error("conflict");
+    }
+    return state;
+  });
+  const service = new BrowserExits(
+    { call },
+    { browserId: "browser", runnerId: createId("runner"), store: {} as never },
+    {} as never,
+    vi.fn(),
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(service.view).toMatchObject({ version: 0, mutable: true });
+    await expect(
+      service.command({
+        type: "browser.exit.set",
+        browserId: "browser",
+        expectedVersion: 0,
+        setting: { kind: "proxy", source: "managed" },
+        idempotencyKey: "refused",
+      }),
+    ).rejects.toThrow("conflict");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call.mock.calls.filter(([action]) => action === "exit/read")).toHaveLength(2);
+    expect(service.view).toMatchObject({ version: 1, mutable: false });
+  } finally {
+    service.close();
+    vi.useRealTimers();
+  }
+});
