@@ -4,11 +4,15 @@ import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import type { TreeCopyReceiver } from "./copying.js";
+import type { CopyPosition, TreeCopyReceiver } from "./copying.js";
 
 /** What the source says when it has no part to give, in `copyAnswerHeader`. */
 export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete";
 export const copyAnswerHeader = "x-opensteer-copy";
+
+/** The query that asks for the part after `position`. */
+export const copyQuery = (position: CopyPosition) =>
+  `part=${position.part}&chain=${position.chain}`;
 
 /** The source no longer offers this copy: its move ended, or it was never this target's. */
 export class CopyEndedError extends Error {
@@ -109,8 +113,7 @@ async function fetchPart(
   const silent = new AbortController();
   const timer = setTimeout(() => silent.abort(new Error("The source fell silent")), silentMs);
   try {
-    const { part, chain } = receiver.position;
-    const response = await request(`${url}?part=${part}&chain=${chain}`, {
+    const response = await request(`${url}?${copyQuery(receiver.position)}`, {
       redirect: "manual",
       signal: AbortSignal.any([signal, silent.signal]),
       headers: {

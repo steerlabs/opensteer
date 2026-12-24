@@ -20,12 +20,14 @@ import { buffer } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import { Header } from "tar";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { restAfterLook } from "./copying.js";
 import {
   ArchiveFormatError,
   CopyLostError,
   SealedArchiveError,
   TreeCopyReceiver,
   TreeCopySender,
+  arrivedCopy,
   sealArchive,
 } from "./index.js";
 
@@ -95,6 +97,14 @@ async function pass(
     if (parts > 200) throw new Error("The copy never ends");
   }
 }
+
+const arrivedModes = async () =>
+  (
+    await arrivedCopy({
+      directories: { "agent-home": there },
+      stateDirectory: join(root, "receiver"),
+    })
+  )?.directoryModes;
 
 /** Every path with what it is, as `find` would say it. */
 async function listing(directory: string, prefix = ""): Promise<Record<string, string>> {
@@ -174,6 +184,7 @@ describe("a tree copied while it is in use", () => {
     const to = await receiver();
     await pass(from, to);
     expect(to.complete).toBe(false);
+    expect(await arrivedModes()).toBeUndefined();
     // Written while the last look before the seal was already over.
     await writeFile(join(home, "last.md"), "the last word\n");
     await pass(from, to, true);
@@ -197,6 +208,10 @@ describe("a tree copied while it is in use", () => {
     expect(await pass(from, to)).toBe(0);
     expect(await pass(from, to, true)).toBe(1);
     expect(await listing(there)).toEqual(await listing(home));
+  });
+
+  it("looks again soon, however long the first look took", () => {
+    expect([100, 10_000, 15 * 60_000].map(restAfterLook)).toEqual([5_000, 40_000, 60_000]);
   });
 
   it("follows a whole folder of the Home's own that comes and goes", async () => {
@@ -362,8 +377,11 @@ describe("a tree copied while it is in use", () => {
       await chmod(join(home, "memory"), 0o500);
       await pass(from, to, true);
       expect((await stat(join(there, "AGENTS.md"))).mtimeMs).toBe(1_700_000_000_000);
-      const modes = await to.directoryModes();
-      expect(modes).toContainEqual({ root: "agent-home", segments: ["memory"], mode: 0o500 });
+      expect(await arrivedModes()).toContainEqual({
+        root: "agent-home",
+        segments: ["memory"],
+        mode: 0o500,
+      });
       expect(await listing(there)).toEqual(await listing(home));
     } finally {
       await chmod(join(home, "memory"), 0o700);
@@ -379,7 +397,7 @@ describe("a tree copied while it is in use", () => {
     await symlink(join(root, "outside"), join(home, "memory"));
     await mkdir(join(root, "outside", "deep"), { recursive: true });
     await pass(from, to, true);
-    expect((await to.directoryModes()).map((mode) => mode.segments)).toEqual([[]]);
+    expect((await arrivedModes())?.map((mode) => mode.segments)).toEqual([[]]);
   });
 
   it("moves a large folder that was only renamed, without losing or keeping anything", async () => {

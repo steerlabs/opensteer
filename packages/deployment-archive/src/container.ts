@@ -1023,14 +1023,14 @@ async function unpackEntries(
   }
   if (!manifest || stage !== "end" || !credentialKey)
     throw new ArchiveFormatError("The archive ended before its credential key");
+  // Nothing may follow the end marker, not even a further gzip member.
+  if ((await reader.readOrEnd(1)) !== null)
+    throw new ArchiveFormatError("The archive continues past its end marker");
   await links.place();
   // Every file was synced as it was written; each directory holds its entries durably too.
   for (const directory of created) await syncDirectory(directory);
   await syncDirectory(dirname(staging!.databaseDumpPath));
   for (const tree of Object.values(staging!.trees)) await syncDirectory(dirname(tree));
-  // Nothing may follow the end marker, not even a further gzip member.
-  if ((await reader.readOrEnd(1)) !== null)
-    throw new ArchiveFormatError("The archive continues past its end marker");
   const orderedDirectoryModes = [...directoryModes.entries()].sort(
     ([, a], [, b]) => b.segments.length - a.segments.length,
   );

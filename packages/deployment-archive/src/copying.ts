@@ -201,8 +201,11 @@ export interface TreeCopySenderOptions extends CopyIdentity {
   readonly restMs?: (lookMs: number) => number;
 }
 
-/** A look costs the person's computer something: at most a fifth of the time goes into looking. */
-const defaultRest = (lookMs: number) => Math.max(5_000, 4 * lookMs);
+/**
+ * A look costs the person's computer something: about a fifth of the time goes into looking. Never
+ * longer than a minute, since the first look takes as long as everything takes to travel.
+ */
+export const restAfterLook = (lookMs: number) => Math.min(60_000, Math.max(5_000, 4 * lookMs));
 
 /** The source's side of a copy. */
 export class TreeCopySender {
@@ -219,6 +222,7 @@ export class TreeCopySender {
   #serial: Promise<unknown> = Promise.resolve();
   /** The last look that reached the end: how long it took and how much it sent. */
   lastLook: { readonly milliseconds: number; readonly bytes: number } | undefined;
+  #looks = 0;
   #restUntil = 0;
   #sentBytes = 0;
 
@@ -241,11 +245,14 @@ export class TreeCopySender {
     return this.#completed;
   }
 
-  /** Whether the target has everything the last whole look found, and that look sent little. */
+  /**
+   * Whether the target has everything the last whole look found, and that look sent little; or
+   * enough looks have shown that a file always in use will not let them send less.
+   */
   get caughtUp(): boolean {
     return (
       this.lastLook !== undefined &&
-      this.lastLook.bytes < this.#partBytes &&
+      (this.lastLook.bytes < this.#partBytes || this.#looks >= looksWithoutRest) &&
       this.#look === undefined &&
       this.#pending === undefined
     );
@@ -320,7 +327,7 @@ export class TreeCopySender {
         digest: part.digest,
         sizeBytes: part.sizeBytes,
         files: part.files,
-        final: part.endsSeal !== null,
+        final: seal !== null && part.endsSeal === seal,
       };
     } catch (error) {
       if (error instanceof CopyLostError) throw error;
@@ -472,7 +479,8 @@ export class TreeCopySender {
       this.#look = undefined;
       const milliseconds = Date.now() - look.startedAt;
       this.lastLook = { milliseconds, bytes: look.bytes };
-      this.#restUntil = Date.now() + (this.#options.restMs ?? defaultRest)(milliseconds);
+      this.#looks += 1;
+      this.#restUntil = Date.now() + (this.#options.restMs ?? restAfterLook)(milliseconds);
       if (look.seal !== null && look.missed) {
         // Something still changes what should stand still: its name goes with the refusal.
         if ((this.#sealedLooks += 1) >= sealedLooks) throw look.missed;
@@ -579,6 +587,8 @@ function printedBytes(print: string | null | undefined): number {
   return print?.[0] === "f" ? Number(print.split(":", 2)[1]) : 0;
 }
 
+/** After so many looks another one is not worth waiting for. */
+const looksWithoutRest = 4;
 /** How many looks after the seal may find something still changing. */
 const sealedLooks = 5;
 
@@ -607,6 +617,43 @@ interface ReceiverState {
   readonly held: readonly CopyPosition[];
   /** The last applied part ended a look at the sealed source. */
   readonly complete: boolean;
+}
+
+const stateFile = (stateDirectory: string) => join(stateDirectory, "position.json");
+const modesFile = (stateDirectory: string) => join(stateDirectory, "modes.jsonl");
+
+export interface ArrivedCopy {
+  /** The folders' own modes, deepest first; the trees stay writable to their owner until then. */
+  readonly directoryModes: readonly ArchiveDirectoryMode[];
+}
+
+/**
+ * What a target needs to put a copy in its place once everything of the sealed source is there;
+ * null before that. It takes no key: what is there was proved as it was applied.
+ */
+export async function arrivedCopy(
+  target: Pick<TreeCopyReceiverOptions, "directories" | "stateDirectory">,
+): Promise<ArrivedCopy | null> {
+  const state = await readOptional(stateFile(target.stateDirectory));
+  if (state === null) return null;
+  const { complete, held } = JSON.parse(state) as ReceiverState;
+  if (!complete || held.length > 0) return null;
+  const modes = new Map<string, ArchiveDirectoryMode>();
+  for (const line of ((await readOptional(modesFile(target.stateDirectory))) ?? "").split("\n"))
+    if (line) {
+      const mode = JSON.parse(line) as ArchiveDirectoryMode;
+      modes.set(`${mode.root}/${mode.segments.join("/")}`, mode);
+    }
+  const known = new Set<string>();
+  const directoryModes: ArchiveDirectoryMode[] = [];
+  for (const mode of modes.values()) {
+    const directory = target.directories[mode.root];
+    // Only of what is a folder now, reached through folders: never of a link in one's place.
+    if (directory && (await isInFolders(directory, [...mode.segments, "."], known)))
+      directoryModes.push(mode);
+  }
+  directoryModes.sort((a, b) => b.segments.length - a.segments.length);
+  return { directoryModes };
 }
 
 interface PlacedPart {
@@ -712,29 +759,8 @@ export class TreeCopyReceiver {
     return true;
   }
 
-  /**
-   * The folders' own modes, deepest first; the trees stay writable to their owner until then. Only
-   * of what is a folder now, reached through folders: never of a link that took one's place.
-   */
-  async directoryModes(): Promise<ArchiveDirectoryMode[]> {
-    const modes = new Map<string, ArchiveDirectoryMode>();
-    for (const line of ((await readOptional(this.#modes)) ?? "").split("\n"))
-      if (line) {
-        const mode = JSON.parse(line) as ArchiveDirectoryMode;
-        modes.set(`${mode.root}/${mode.segments.join("/")}`, mode);
-      }
-    const known = new Set<string>();
-    const present: ArchiveDirectoryMode[] = [];
-    for (const mode of modes.values()) {
-      const directory = this.#options.directories[mode.root];
-      if (directory && (await isInFolders(directory, [...mode.segments, "."], known)))
-        present.push(mode);
-    }
-    return present.sort((a, b) => b.segments.length - a.segments.length);
-  }
-
   get #stateFile(): string {
-    return join(this.#options.stateDirectory, "position.json");
+    return stateFile(this.#options.stateDirectory);
   }
   #part(part: number): string {
     return join(this.#options.stateDirectory, `part-${part}`);
@@ -750,7 +776,7 @@ export class TreeCopyReceiver {
     return saving;
   }
   get #modes(): string {
-    return join(this.#options.stateDirectory, "modes.jsonl");
+    return modesFile(this.#options.stateDirectory);
   }
   get #arriving(): string {
     return join(this.#options.stateDirectory, "arriving");
@@ -987,4 +1013,25 @@ function isNames(value: unknown): value is string[] {
 
 function isEnd(value: unknown): value is { final: boolean } {
   return typeof (value as { final?: unknown } | null)?.final === "boolean";
+}
+
+/** The bytes of the files a copy of these trees brings: a look that reads nothing. */
+export async function treesBytes(trees: TreeCopySenderOptions["trees"]): Promise<number> {
+  let bytes = 0;
+  const look: TreeLook = {
+    has: (_entry, print) => {
+      bytes += printedBytes(print);
+      return true;
+    },
+    before: () => undefined,
+    given: () => undefined,
+    missed: () => undefined,
+  };
+  const report = { skipped: [], left: [], files: 0, bytes: 0 };
+  for (const tree of trees) {
+    if (tree.optional && !(await lstat(tree.directory).catch(absent))) continue;
+    // Nothing is yielded: every entry counts as there already.
+    for await (const _ of treeEntries(tree, "", report, look));
+  }
+  return bytes;
 }

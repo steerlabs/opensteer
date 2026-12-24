@@ -31,9 +31,12 @@ export {
   type PostgresConnection,
 } from "./postgres-tools.js";
 export {
+  arrivedCopy,
   CopyLostError,
   TreeCopyReceiver,
   TreeCopySender,
+  treesBytes,
+  type ArrivedCopy,
   type CopyIdentity,
   type CopyPosition,
   type NextPart,

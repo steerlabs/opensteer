@@ -8,6 +8,9 @@ ops wrapper to run `deployment-transfer adopt` and start the Host, waits until
 the Host confirms completion at the Account, and then removes the downloaded
 archive and secrets.
 
+While the computer Opensteer moves from still works, it may offer this Home's own files: they are
+brought over in the background (`receive`), and the archive that follows carries what is left.
+
 Every phase transition is persisted atomically under `<home-dir>/boot/adopt/` so
 reboots or crashes resume safely without ever wiping a Home whose transfer
 completion at the Account may already have succeeded.
@@ -65,6 +68,9 @@ MAX_CLAIM_RESPONSE_BYTES = 131_072
 DOWNLOAD_CHUNK_BYTES = 256 * 1024
 CLAIM_REQUEST_TIMEOUT_SECONDS = 30
 DOWNLOAD_TIMEOUT_SECONDS = 60
+# While files arrive the archive may follow any moment, and people wait for it.
+RECEIVING_POLL_SECONDS = 4.0
+RECEIVED_AGAIN_SECONDS = 20.0
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -277,6 +283,18 @@ def validate_claim(raw: Any, expected_deployment_id: str) -> dict[str, Any]:
     }
 
 
+def validate_copy(raw: Any, expected_deployment_id: str) -> dict[str, Any] | None:
+    """The offer of this Home's own files; its last reader checks the rest (`receive`)."""
+    if not isinstance(raw, dict) or raw.get("deploymentId") != expected_deployment_id:
+        return None
+    copies = raw.get("copies")
+    if not isinstance(raw.get("transferId"), str) or not isinstance(copies, list) or not copies:
+        return None
+    for copy in copies:
+        validate_https_url(copy.get("url") if isinstance(copy, dict) else None, "copy.url")
+    return raw
+
+
 def make_ssl_context() -> ssl.SSLContext:
     ca_bundle = os.environ.get("CURL_CA_BUNDLE") or None
     context = ssl.create_default_context(cafile=ca_bundle)
@@ -305,6 +323,8 @@ class AdoptionController:
         self.download_token_path = self.adopt_dir / "download.token"
         self.archive_path = self.adopt_dir / "archive.sealed"
         self.archive_part_path = self.adopt_dir / "archive.sealed.part"
+        # The Home's files a move brought before its archive (managed-adopt.sh's arrived_dir).
+        self.arrived_dir = self.home_dir / "boot" / "arrived"
         # Where managed-adopt.sh puts the Host user's copies of the data key and completion token
         # while the adopt tool runs; removed after every adopt, on resume and on completion.
         self.run_copies_dir = self.adopt_dir / "run"
@@ -333,6 +353,12 @@ class AdoptionController:
         self.host_poll_interval = float(args.host_poll_interval_seconds)
         self.expiry_margin = float(args.expiry_margin_seconds)
         self.max_backoff = float(args.max_backoff_seconds)
+        # The files that arrive before the archive: the running `receive` and the transfer it is for.
+        self.receiving: subprocess.Popen[str] | None = None
+        self.receiving_transfer: str | None = None
+        self.receive_failures = 0
+        self.next_receive = 0.0
+        self.asks_for_copies = True
         self.ssl_context = make_ssl_context()
         # Neither the Account's answers nor the archive download follow a redirect: the download
         # token must never leave the address the claim named.
@@ -350,14 +376,18 @@ class AdoptionController:
 
         Returns one of:
           ("claim", validated_claim_dict)
-          ("none", None)
+          ("none", offered_copy_or_none)
           ("called_off", http_status)
           ("retry", retry_after_seconds_or_none)
         """
         url = f"{self.account_origin}/v1/cloud-computers/{self.cloud_computer_id}/transfer/claim"
         request = urllib.request.Request(
             url,
-            data=b'{"archive":"source"}',
+            data=(
+                b'{"archive":"source","copies":true}'
+                if self.asks_for_copies
+                else b'{"archive":"source"}'
+            ),
             method="POST",
             headers={
                 "Authorization": self._basic_auth_header(),
@@ -386,6 +416,10 @@ class AdoptionController:
             if status in (401, 403, 404):
                 log(f"Account refused transfer/claim with HTTP {status}; adoption called off.")
                 return ("called_off", status)
+            if status == 400 and self.asks_for_copies:
+                # An Account from before copies refuses the question.
+                self.asks_for_copies = False
+                return ("retry", 1.0)
             if status == 429:
                 log(f"Account rate-limited transfer/claim (HTTP 429); waiting.")
                 return ("retry", retry_after or min(60.0, self.max_backoff))
@@ -399,7 +433,11 @@ class AdoptionController:
             log("Account transfer/claim response was malformed; retrying.")
             return ("retry", None)
         if payload["claim"] is None:
-            return ("none", None)
+            try:
+                return ("none", validate_copy(payload.get("copy"), self.adopts_deployment_id))
+            except AdoptValidationError as error:
+                log(f"Account offered files at an invalid address ({error}).")
+                return ("none", None)
         try:
             validated = validate_claim(payload["claim"], self.adopts_deployment_id)
         except AdoptValidationError as error:
@@ -876,6 +914,46 @@ class AdoptionController:
             self._clear_run_copies()
         return result.returncode
 
+    def _receive(self, offer: dict[str, Any] | None) -> None:
+        """Keeps `receive` running for the offered files, and ends it when nothing is offered."""
+        transfer_id = offer["transferId"] if offer else None
+        if self.receiving is not None and (code := self.receiving.poll()) is not None:
+            self.receiving = None
+            if code == 0:
+                log("The Home's files have arrived.")
+                self.receive_failures = 0
+                # Still offered: its agents may go on working if the rest takes too long.
+                self.next_receive = time.monotonic() + RECEIVED_AGAIN_SECONDS
+            else:
+                # 5: no longer offered; 6: the disk is full; else whatever may pass by itself.
+                self.receive_failures += 1
+                delay = min(2.0 ** self.receive_failures, self.max_backoff)
+                self.next_receive = time.monotonic() + delay
+                log(f"Receiving the Home's files ended with status {code}; again in {delay:.0f}s.")
+        if self.receiving_transfer != transfer_id:
+            self._stop_receiving()
+            self.receiving_transfer = transfer_id
+            self.next_receive = 0.0
+        if offer is None or self.receiving is not None or time.monotonic() < self.next_receive:
+            return
+        # The offer holds the key: it goes in by standard input and never rests on this disk.
+        self.receiving = subprocess.Popen(
+            [self.ops_cmd, "receive"], stdin=subprocess.PIPE, text=True
+        )
+        try:
+            assert self.receiving.stdin is not None
+            self.receiving.stdin.write(json.dumps(offer))
+            self.receiving.stdin.close()
+        except BrokenPipeError:
+            pass
+
+    def _stop_receiving(self) -> None:
+        if self.receiving is None:
+            return
+        self._run_ops("receive-stop")
+        self.receiving.wait()
+        self.receiving = None
+
     def _poll_interval_with_jitter(self) -> float:
         jitter = random.uniform(0.0, self.poll_jitter) if self.poll_jitter > 0 else 0.0
         return self.poll_interval + jitter
@@ -951,6 +1029,7 @@ class AdoptionController:
             if status == "ok":
                 log("Adopted Host is healthy and confirmed as the main computer.")
                 self._clear_attempt_secrets_and_archive()
+                shutil.rmtree(self.arrived_dir, ignore_errors=True)
                 self._save_state("completed", transfer_id)
                 return ("completed", None)
             if status == "superseded":
@@ -1025,6 +1104,7 @@ class AdoptionController:
 
             if phase == "completed":
                 self._clear_attempt_secrets_and_archive()
+                shutil.rmtree(self.arrived_dir, ignore_errors=True)
                 return EXIT_OK
 
             if phase == "not_holding":
@@ -1042,6 +1122,7 @@ class AdoptionController:
                     log("Keeping the not-holding report to send again.")
                     return EXIT_ERROR
                 self._clear_attempt_dir()
+                shutil.rmtree(self.arrived_dir, ignore_errors=True)
                 if answer == "waiting":
                     download_failures = 0
                     claim_failures = 0
@@ -1164,18 +1245,25 @@ class AdoptionController:
 
             # Waiting for a claim (no active attempt on disk).
             outcome, value = self._poll_claim()
+            if outcome in ("none", "called_off"):
+                self._receive(value if outcome == "none" else None)
             if outcome == "called_off":
                 self._clear_attempt_dir()
                 return EXIT_CALLED_OFF
             if outcome == "claim":
                 claim_failures = 0
+                self._stop_receiving()
                 self._save_claim_files(value)
                 self._save_state("claimed", value["transferId"])
                 log(f"Claimed transfer {value['transferId']} ({value['sizeBytes']} bytes).")
                 continue
             if outcome == "none":
                 claim_failures = 0
-                sleep_interruptible(self._poll_interval_with_jitter())
+                sleep_interruptible(
+                    min(RECEIVING_POLL_SECONDS, self.poll_interval)
+                    if self.receiving is not None
+                    else self._poll_interval_with_jitter()
+                )
                 continue
             # outcome == "retry"
             claim_failures += 1
@@ -1213,7 +1301,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parse_args(sys.argv[1:] if argv is None else argv)
         controller = AdoptionController(args)
-        return controller.run()
+        try:
+            return controller.run()
+        finally:
+            controller._stop_receiving()
     except ShutdownRequested:
         log("Received shutdown signal; exiting cleanly.")
         return 143

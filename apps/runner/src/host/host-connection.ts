@@ -2964,6 +2964,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       agentHome,
       dataDirectory: files.dataDirectory,
       seedId: offer.seedId,
+      arrivedBy: offer.arrivedBy,
       signal: this.#signal,
       fetch: async (signal) => {
         const response = await this.#options.hostTransport.request(
