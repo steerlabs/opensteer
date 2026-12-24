@@ -1,5 +1,6 @@
 import { createDatabase } from "@opensteer/database";
 import { createId, type AuthSessionId } from "@opensteer/core";
+import { sql } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import { HostedAccount, HostedHome } from "./hosted-home.js";
 import { hostedFixture } from "./hosted-browser.test-support.js";
@@ -12,6 +13,7 @@ import { hostedFixture } from "./hosted-browser.test-support.js";
 const promptMs = 3_000;
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const close of cleanups.splice(0).reverse()) await close();
 });
 
@@ -21,6 +23,10 @@ async function home(end: End = async () => ({ queued: true })) {
   const fixture = await hostedFixture();
   const { catalog } = fixture;
   const db = catalog.store.database;
+  // The Home's own timers and clock are the test's to move; the database answers for real.
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   const ends: { readonly sessionId: string | null; readonly at: number }[] = [];
   const make = () => {
     const account = new HostedAccount(catalog.store, new URL("https://account.test"), vi.fn());
@@ -69,16 +75,22 @@ async function home(end: End = async () => ({ queued: true })) {
         (row) => row.sessionId,
       ),
     ended: (id: string) => ends.filter((entry) => entry.sessionId === id),
+    /** Time in which nothing happens but what the Home does by itself, each query answered. */
+    async quiet(ms: number) {
+      for (let spent = 0; spent < ms; spent += 250) {
+        await vi.advanceTimersByTimeAsync(250);
+        for (let turn = 0; turn < 3; turn++) await sql`select 1`.execute(db);
+      }
+    },
   };
 }
-const idle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 it("tells the Account of a sign-out another process made while the Home was idle", async () => {
   const f = await home();
   const on = f.make();
   const id = await f.signIn();
   await f.open(on, id);
-  await idle(2_500);
+  await f.quiet(10_000);
   expect(f.ends).toEqual([]);
   // A connection of its own: nothing in this Home wrote, committed or announced it.
   const other = createDatabase({ connectionString: f.url, maxConnections: 1 });
@@ -94,20 +106,24 @@ it("tells the Account of a sign-out another process made while the Home was idle
 it("ends a sign-in when it expires, and not at a time it was extended past", async () => {
   const f = await home();
   const on = f.make();
-  const [expiring, extended] = [await f.signIn(2_000), await f.signIn(2_000)];
+  const [expiring, extended] = [await f.signIn(60_000), await f.signIn(60_000)];
   await f.open(on, expiring);
   await f.open(on, extended);
-  const until = Date.now() + 6_000;
+  const start = Date.now();
   // An ordinary request extends the sign-in without opening the browser again.
   await f.db
     .updateTable("authSessions")
-    .set({ expiresAt: new Date(until) })
+    .set({ expiresAt: new Date(start + 120_000) })
     .where("id", "=", extended)
     .execute();
-  await vi.waitFor(() => expect(f.ended(expiring)).toHaveLength(1), { timeout: 2_000 + promptMs });
+  await f.quiet(58_000);
+  expect(f.ends).toEqual([]);
+  await f.quiet(2_000 + promptMs);
+  expect(f.ended(expiring)).toHaveLength(1);
   expect(f.ended(extended)).toEqual([]);
-  await vi.waitFor(() => expect(f.ended(extended)).toHaveLength(1), { timeout: 6_000 + promptMs });
-  expect(f.ended(extended)[0]!.at).toBeGreaterThanOrEqual(until);
+  await f.quiet(60_000);
+  expect(f.ended(extended)).toHaveLength(1);
+  expect(f.ended(extended)[0]!.at).toBeGreaterThanOrEqual(start + 120_000);
 });
 
 it("keeps trying while the Account is unreachable, and one that never answers holds up no other", async () => {
@@ -147,7 +163,7 @@ it("sends what an earlier run of the Home could not, as soon as it starts again"
   await f.open(before, id);
   before.close();
   await f.db.deleteFrom("authSessions").where("id", "=", id).execute();
-  await idle(1_500);
+  await f.quiet(5_000);
   expect(f.ends).toEqual([]);
   f.make();
   await vi.waitFor(() => expect(f.ended(id)).toHaveLength(1), { timeout: promptMs });
@@ -162,7 +178,7 @@ it("ends every sign-in of a sign-out everywhere, among many that stay", async ()
     .values(ids.map((sessionId) => ({ sessionId, expiresAt: new Date(Date.now() + 3_600_000) })))
     .execute();
   on.wake();
-  await idle(1_500);
+  await f.quiet(5_000);
   const gone = ids.slice(0, 50);
   await f.db.deleteFrom("authSessions").where("id", "in", gone).execute();
   await vi.waitFor(
