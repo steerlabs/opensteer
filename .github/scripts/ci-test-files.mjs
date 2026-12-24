@@ -75,6 +75,8 @@ export const darwinOnlyTests = [
   "apps/desktop/src/browser-exit/macos.test.ts",
   "apps/desktop/src/computer-use/computer-use-service.test.ts",
   "apps/desktop/src/passwords/broker-client.test.ts",
+  "apps/desktop/src/plugin-apps/plugin-apps.test.ts",
+  "apps/desktop/src/plugin-apps/takeover.test.ts",
   "apps/desktop/scripts/codesign-requirement.test.ts",
   "apps/host/src/plugins/parts/builtin-mcp-wire.test.ts",
 ];
