@@ -253,6 +253,29 @@ it.each(["sessionId", "deploymentId", "user"] as const)(
     expect(store.read(id)).toEqual({ state: "unresolved" });
   },
 );
+it("tells a reader that reads back at once, whatever changes about the session", () => {
+  const thread = base.threads[0]!;
+  const id = ThreadIdSchema.parse(thread.id);
+  const held = { threads: [thread], user: base.user };
+  for (const change of [
+    { session: "checking" },
+    { sessionId: createId("authSession") },
+    { user: { ...base.user!, id: createId("user") } },
+  ] as Partial<TranscriptFixtureSnapshot>[]) {
+    const { store, update } = setup();
+    update(held);
+    // As `useSyncExternalStore` does: what is told reads the store before the telling returns.
+    let reads = 0;
+    const read = () => {
+      if (++reads > 100) throw new Error("The store told its reader again for every read.");
+      store.read(id);
+    };
+    store.subscribe(id, read);
+    update(change);
+    expect(store.read(id)).toMatchObject({ state: "available" });
+  }
+});
+
 it("bounds idle metadata to 1024, keeps retained entries, and settles disposal", async () => {
   const { store, calls } = setup();
   const id = createId("thread");
