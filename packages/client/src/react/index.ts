@@ -78,6 +78,7 @@ export * from "./use-plugin-workflow-runs.js";
 export * from "./use-plugin-schedule-runs.js";
 export * from "./use-debounced-value.js";
 export * from "./use-client-connection.js";
+export * from "./use-cloud-ai-away.js";
 export * from "./use-client-read.js";
 export * from "./use-client-action.js";
 export * from "./use-message-outbox.js";

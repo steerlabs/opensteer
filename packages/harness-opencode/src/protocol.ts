@@ -37,6 +37,7 @@ export const modelInfo = modelRef.extend({
   enabled: z.boolean().optional(),
   status: z.string().optional(),
   time: z.looseObject({ released: z.number().optional() }).optional(),
+  cost: z.array(z.looseObject({ input: z.number(), output: z.number() })).optional(),
   variants: z.array(z.looseObject({ id })).optional(),
   capabilities: z.looseObject({ input: z.array(z.string()).optional() }).optional(),
   limit: z

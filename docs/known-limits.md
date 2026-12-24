@@ -12,6 +12,10 @@ need updating if Opensteer did not record the original location. Other folders
 stay on the computer where the task ran. The computer holding the file must be
 online and the file must still be inside an authorized folder.
 
+A message carries files up to 25 MB each. A larger one added in the web or desktop app goes
+to the folder `Uploads` in the task's working folder instead, on the computer that works on the
+task, and the message names it there. The phone app refuses larger files.
+
 Published HTML visuals and the local images they include are saved with the
 conversation. They can be viewed while the task computer is offline, as long
 as Home is reachable. They use inline scripts and styles. External images in
@@ -52,6 +56,9 @@ release its Opensteer account names.
 
 ## Devices and sign-ins
 
+- The web and desktop apps, like the phone app, show the tasks they last saved before the Home
+  answers. A browser you signed out from another device clears them once it reaches the Home;
+  without a connection it still shows them, for up to 7 days after its last contact.
 - Agents using the same browser profile share its sign-ins. The [Chrome extension](../apps/browser-extension/README.md)
   can transfer a site's sign-in from a Chrome profile. Your Chrome tabs stay in Chrome.
 - [Saved logins and cards](passwords.md) stay on the Mac that saved them. That Mac

@@ -172,7 +172,7 @@ async function mcpRequest(url, token, sessionId, payload, options = {}) {
       parsedError = null;
     }
     const refusedBeforeEffect =
-      [400, 401, 403, 404].includes(response.status) &&
+      [400, 401, 403, 404, 429].includes(response.status) &&
       !isOutcomeUnknownPayload(parsedError) &&
       !isOutcomeUnknownText(text);
     throw new CliExitError(

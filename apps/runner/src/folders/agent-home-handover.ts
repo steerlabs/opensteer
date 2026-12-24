@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, rename, rm, rmdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { packTree, unpackTree, type ArchiveDirectoryMode } from "@opensteer/deployment-archive";
 import {
   agentHomePackPartBytes,
+  AgentHomeSeedIdSchema,
   type AgentHomeSeedId,
   type HostHomeFileRequest,
   type RunFileTransfer,
@@ -23,7 +24,8 @@ import { z } from "zod";
  * Agent home's handover to this computer, when Opensteer moved to a Home whose Agent home lives
  * on another machine: the Host keeps the archive's Agent home until its main Runner has it.
  *
- * The handover is placed once and only into an Agent home with nothing in it, never over a file.
+ * The handover is placed once and only into an Agent home with nothing in it, never over a file. An
+ * Agent home already here, from when Opensteer last ran on this computer, is set aside beside it.
  * Everything waits in a staging folder inside Agent home (one filesystem, so each top-level entry
  * moves by rename) until the whole tree arrived and proved itself. A journal in this Runner's own
  * data names what moves, so an interrupted placement resumes without ever taking a file it did not
@@ -99,6 +101,32 @@ function notEmpty(agentHome: string, name: string): AgentHomeHandoverError {
   );
 }
 
+/**
+ * Renames an Agent home that is in the way to `<Agent home>.before-<handover>`, as a Mac does. Only
+ * the last one is kept: Opensteer took the content of each along when it moved away, and this
+ * computer's disk has to hold the copy that comes too. An older one is known by its marker, the
+ * handover it made room for was placed here; any other folder with such a name is not ours.
+ */
+async function setAside(
+  agentHome: string,
+  seedId: AgentHomeSeedId,
+  dataDirectory: string,
+): Promise<void> {
+  const parent = dirname(agentHome);
+  const label = `${basename(agentHome)}.before-`;
+  const aside = join(parent, label + seedId);
+  if (await exists(aside)) throw notEmpty(agentHome, (await readdir(agentHome))[0] ?? "");
+  for (const name of await readdir(parent)) {
+    if (!name.startsWith(label)) continue;
+    const earlier = AgentHomeSeedIdSchema.safeParse(name.slice(label.length));
+    if (earlier.success && (await exists(markerPath(dataDirectory, earlier.data))))
+      await rm(join(parent, name), { recursive: true, force: true });
+  }
+  await rename(agentHome, aside);
+  await ensurePrivateDirectory(agentHome);
+  await syncDirectory(parent);
+}
+
 export interface AgentHomeHandoverInput {
   /** The canonical Agent home on this computer, already created. */
   readonly agentHome: string;
@@ -134,8 +162,8 @@ export async function applyAgentHomeHandover(
   const others = (await readdir(agentHome)).filter((name) => name !== stagingName(seedId));
   if (!journal) {
     // Nothing of this handover was placed: whatever staging is left is an unfinished fetch.
-    for (const name of others) throw notEmpty(agentHome, name);
     await rm(staging, { recursive: true, force: true });
+    if (others.length > 0) await setAside(agentHome, seedId, dataDirectory);
     signal.throwIfAborted();
     const tree = await input.fetch(signal);
     let unpacked: Awaited<ReturnType<typeof unpackTree>>;

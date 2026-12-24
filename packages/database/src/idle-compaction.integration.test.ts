@@ -154,6 +154,7 @@ describeStore("Claude compaction persistence", (it) => {
       sourceRunId: turn.run.id,
       bindingGeneration: binding.bindingGeneration,
       ordinal: 1,
+      sequence: expect.any(String),
     });
     await store.commitRunnerEvent({
       environmentId,
@@ -855,6 +856,11 @@ async function compactionFixture(storeFixture: StoreFixture, staleMs = 400_000) 
     .updateTable("runs")
     .set({ status: "completed", completedAt: new Date() })
     .where("id", "=", source.run.id)
+    .execute();
+  await database
+    .updateTable("threads")
+    .set({ status: "idle" })
+    .where("id", "=", thread.id)
     .execute();
   await database
     .updateTable("threadInputs")

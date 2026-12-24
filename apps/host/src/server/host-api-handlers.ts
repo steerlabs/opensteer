@@ -92,6 +92,7 @@ export function createHostApiHandlers(
     | "asset.urls"
     | "file.open"
     | "file.search"
+    | "file.put"
     | "file.content"
     | "thread.messages.list"
     | "thread.inputQueue.get"

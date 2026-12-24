@@ -9,7 +9,9 @@ import type { MachineSummary } from "@opensteer/protocol";
 import type { FollowingWork, MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { accessList } from "../access/copy.js";
 import { clientDisplayName } from "../feedback/client-issue.js";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, resolveHostHomeKind } from "@opensteer/core";
+import type { HostSnapshot } from "../host/client.js";
+import { hostsDeployment } from "./computers.js";
 import { mainComputerDevices } from "@opensteer/protocol/personal-sync";
 import { mutationIdempotencyKey } from "../host/rpc-result.js";
 
@@ -58,6 +60,8 @@ export const mainComputerCopy = {
     "Nothing runs on it until you move Opensteer there. Your tasks and automations move along.",
   "ready.move": "Move Opensteer…",
   "ready.later": "Not now",
+  "starting.title": "Your Cloud Computer is starting",
+  "starting.detail": "You can start tasks when it’s ready. This goes away by itself.",
   "continue.action": "Continue on {main}",
   "continue.detail": "It goes on there with its messages so far.",
   "continue.detailFolder":
@@ -184,6 +188,14 @@ export interface MainComputerPausedView {
 /** Opensteer is moving or paused: what replaces the card and sits where tasks start. */
 export type MainComputerHoldView = MainComputerMoveView | MainComputerPausedView;
 
+const backupTime = (at: string) =>
+  new Date(at).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
 export function mainComputerHold(
   status: MainComputerStatus | null | undefined,
 ): MainComputerHoldView | null {
@@ -193,8 +205,7 @@ export function mainComputerHold(
       kind: "paused",
       restoreId: status.restoreId,
       title: "Restored from a backup",
-      detail:
-        "Resume starts queued tasks, future schedules and new messages. Review queued tasks first. Agents and devices must reconnect separately.",
+      detail: `${status.restoredFrom ? `This backup is from about ${backupTime(status.restoredFrom)}. Anything newer is missing. ` : ""}Resume starts queued tasks, future schedules and new messages. Review queued tasks first. Agents and devices must reconnect separately.`,
       held: "Opensteer is paused after a restore. Resume in Devices when you’re ready.",
     };
   if (status.state === "waiting-to-confirm")
@@ -230,6 +241,22 @@ export function mainComputerHold(
     canStop: change !== null && change.step !== "stopping",
     held: mainComputerWords("move.held"),
   };
+}
+
+/**
+ * Opensteer on a Cloud Computer whose own computer hasn't come yet, as in its first minute or right
+ * after a move: everything can be read, and nothing can run. False once it came, asleep or not.
+ */
+export function cloudComputerStarting(
+  snapshot: Pick<HostSnapshot, "identityConfig" | "loadedResources" | "machines" | "mainComputer">,
+): boolean {
+  return (
+    resolveHostHomeKind(snapshot.identityConfig) === "cloud-computer" &&
+    snapshot.loadedResources.includes("machine") &&
+    !snapshot.machines.some(hostsDeployment) &&
+    snapshot.mainComputer?.state !== "moved" &&
+    mainComputerHold(snapshot.mainComputer) === null
+  );
 }
 
 /** The Cloud Computer that waits for this Opensteer; null while none does, or it is moving. */

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -50,7 +51,8 @@ async function writeRecord(file: string, record: unknown) {
 
 /**
  * This computer's one automatic-updates preference, off until the person turns
- * it on. It covers every installation a package manager can move to an exact
+ * it on, or on until they turn it off (`onByDefault`) where nobody else keeps
+ * the computer current. It covers every installation a package manager can move to an exact
  * version. Each of those keeps its own schedule, persisted from when its
  * release was first observed so a daily restart cannot put an update off
  * forever. Only a locally resolved plan can supply a command.
@@ -59,8 +61,10 @@ export class AutomaticEngineUpdates {
   readonly #changes = new MutationQueue();
   readonly #preference: string;
   readonly #schedules: string;
+  readonly #onByDefault: boolean;
   #enabled: boolean | undefined;
-  constructor(directory: string) {
+  constructor(directory: string, onByDefault = false) {
+    this.#onByDefault = onByDefault;
     this.#preference = join(directory, "engine-updates.json");
     this.#schedules = join(directory, "engine-updates");
   }
@@ -70,7 +74,10 @@ export class AutomaticEngineUpdates {
   }
 
   async #isEnabled(): Promise<boolean> {
-    this.#enabled ??= (await readRecord(this.#preference, preference))?.enabled === true;
+    // A preference that is there and can't be read may have said no.
+    this.#enabled ??=
+      (await readRecord(this.#preference, preference))?.enabled ??
+      (this.#onByDefault && !existsSync(this.#preference));
     return this.#enabled;
   }
 
@@ -119,6 +126,22 @@ export class AutomaticEngineUpdates {
       return { enabled: true, due };
     });
   }
+}
+
+/** The same installer with the version from before, where the plan names an exact one. */
+export function previousVersionPlan(
+  plan: EngineUpdatePlan,
+  version: string,
+): EngineUpdatePlan | undefined {
+  const target = plan.targetVersion && `@${plan.targetVersion}`;
+  if (!target || !plan.args.some((argument) => argument.endsWith(target))) return undefined;
+  return {
+    ...plan,
+    args: plan.args.map((argument) =>
+      argument.endsWith(target) ? `${argument.slice(0, -target.length)}@${version}` : argument,
+    ),
+    targetVersion: version,
+  };
 }
 
 /** Exit code zero only says the installer finished. Verify the CLI the Runner will actually use. */

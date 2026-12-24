@@ -25,6 +25,7 @@ import {
 import {
   isConstraintViolation,
   isTransactionConflict,
+  namingFrequentStatements,
   withDatabaseTransaction,
 } from "./connection.js";
 import { databaseOperation, withoutDatabaseOperationSignal } from "./operation-budget.js";
@@ -401,6 +402,7 @@ class Mutation {
   readonly #scopes = new Map<PersonalScopeKey, Map<string, Change>>();
   readonly #scopeByteTotals = new Map<PersonalScopeKey, number>();
   readonly #resetScopes = new Set<PersonalScopeKey>();
+  readonly #derivedScopes = new Set<PersonalScopeKey>();
   readonly #reactions = new Set<() => void | Promise<unknown>>();
   readonly #ownerReactions: PersonalCommitReaction[] = [];
   readonly #transcript = new Map<
@@ -442,6 +444,7 @@ class Mutation {
       this.#privacyPurge ||
       this.#pendingRequestsChanged ||
       this.#scopeChanges > 0 ||
+      this.#derivedScopes.size > 0 ||
       this.resourceKinds.size > 0
     );
   }
@@ -576,6 +579,14 @@ class Mutation {
     this.resourceKinds.add(kind);
   }
 
+  /**
+   * A value this scope shows changed, and its readers derive it in their own cut: they are woken,
+   * and nothing is written to the feed. `resumedThreadValue` knows which such values moved.
+   */
+  derivedChanged(scope: PersonalScopeKey) {
+    this.#derivedScopes.add(scope);
+  }
+
   readonly changedTabs = new Set<string>();
   /** These catalog tabs changed in this commit. */
   changeTabs(tabIds: Iterable<string>) {
@@ -668,9 +679,16 @@ class Mutation {
     return this.#transcript.get(id)?.placement;
   }
 
-  stageTranscript(id: string, placement: TranscriptPlacement | undefined, write: ProjectionWrite) {
+  /** `whole`: the write carries all an earlier one of this commit would leave, so it stands alone. */
+  stageTranscript(
+    id: string,
+    placement: TranscriptPlacement | undefined,
+    write: ProjectionWrite,
+    whole = false,
+  ) {
     const staged = this.#transcript.get(id) ?? { writes: [] };
     if (placement) staged.placement = placement;
+    if (whole) staged.writes.length = 0;
     staged.writes.push(write);
     this.#transcript.set(id, staged);
   }
@@ -802,6 +820,7 @@ class Mutation {
       changedTabs: this.changedTabs,
       changedScopes: new Set([
         ...this.#scopes.keys(),
+        ...this.#derivedScopes,
         ...[...this.changedTabs].map((id) => `tab:${id}`),
         ...(this.#pendingRequestsChanged ? ["requests"] : []),
         ...(Object.values(this.#counters).some(Boolean) || this.#pendingRequestsChanged
@@ -847,6 +866,7 @@ export type PersonalMutation = Pick<
   | "afterProjectionWrites"
   | "touchThread"
   | "deferSummary"
+  | "derivedChanged"
   | "ownWorkChanged"
   | "subtreeWorkChanged"
   | "deferQueue"
@@ -970,7 +990,9 @@ export async function commitPersonalMutation<Result>(
     inheritExecutionClock(database, tx);
     const state = await lockMutationState(tx);
     if (!state?.ready) throw new Error("Personal current state is unready");
-    const committed = await writePersonalMutation(tx, new Mutation(state), action);
+    const write = () => writePersonalMutation(tx, new Mutation(state), action);
+    // A kept plan can turn out outdated, which only running the write again cures.
+    const committed = await (mode === "non-retrying" ? write() : namingFrequentStatements(write));
     const { mutation } = committed;
     if (mutation.authorityScopes.size) {
       if (!listener?.suspend) throw new Error("Personal authority mutation has no dispatch fence");

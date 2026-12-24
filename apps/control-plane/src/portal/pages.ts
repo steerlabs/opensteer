@@ -377,11 +377,14 @@ const downloadLabels: Readonly<Record<BrowserPlatform, string>> = {
   android: "Download Opensteer",
   ipad: "Download Opensteer",
   iphone: "Download Opensteer",
-  linux: "Download for Linux",
+  linux: "Download Opensteer",
   mac: "Download for Mac",
   other: "Download Opensteer",
   windows: "Download for Windows",
 };
+
+/** Linux has a server install to run oneself, and no app to download. */
+const linuxServerGuide = "https://github.com/steerlabs/opensteer/blob/main/deploy/home/README.md";
 
 /** Moves the tab on once `/` would open Opensteer, asking every few seconds. */
 export const statePath = "/state";
@@ -391,8 +394,8 @@ function pollScript(): string {
 
 /**
  * Signed in with no Opensteer yet: your computer, free while it's awake, or a Cloud Computer
- * at the price checkout sells now, always on. On a phone, which can't run agents, the computer
- * choice says how to install it on one and waits for it.
+ * at the price checkout sells now, always on. On a phone, which can't run agents, and on Linux,
+ * which has no app to download, the computer choice says how to set it up elsewhere and waits.
  */
 export function whereBody(input: {
   readonly account: SignedInAccount;
@@ -403,7 +406,7 @@ export function whereBody(input: {
   readonly nonce: string;
   readonly platform: BrowserPlatform;
 }): string {
-  const phone = isHandheld(input.platform);
+  const linux = input.platform === "linux";
   const cloud = input.cloudPrice && input.checkoutHref ? input.cloudPrice : null;
   const choice = (inputs: {
     readonly id: "computer" | "cloud";
@@ -425,7 +428,7 @@ export function whereBody(input: {
     icon: "laptop",
     title: "Your computer",
     badge: "Recommended",
-    subtitle: "Mac, Windows or Linux",
+    subtitle: "Mac or Windows PC",
     facts: [
       ["Cost", '<span class="choice__price">Free</span>'],
       ["Runs", "While that computer is awake"],
@@ -454,16 +457,21 @@ export function whereBody(input: {
   const checkout = cloud
     ? `<a class="btn btn--primary" data-for="cloud" href="${escapeHtml(input.checkoutHref!)}">${escapeHtml(cloudWords("cloud.checkout"))}</a>`
     : "";
-  if (phone) {
+  if (linux || isHandheld(input.platform)) {
     const where = input.downloadUrl ? shortUrl(input.downloadUrl) : null;
-    const install = `<p class="lead" data-for-text="computer">A phone can’t run agents. On your Mac or PC, ${
+    const install = `<p class="lead" data-for-text="computer">${linux ? "The app is for Mac and Windows." : "A phone can’t run agents."} On your Mac or PC, ${
       where ? `open <strong>${escapeHtml(where)}</strong> and ` : ""
-    }sign in with ${escapeHtml(input.account.email)}.</p><p class="fine">This tab moves on by itself once it’s set up.</p>`;
+    }sign in with ${escapeHtml(input.account.email)}.${
+      linux
+        ? ` Or <a href="${linuxServerGuide}" target="_blank" rel="noopener">set it up on a Linux server</a>.`
+        : ""
+    }</p><p class="fine">This tab moves on by itself once it’s set up.</p>`;
     const copy = input.downloadUrl
       ? `<button class="btn btn--primary" data-for="computer" id="copy-link" type="button">Copy download link</button>`
       : "";
     return `${frame({
       step: 1,
+      ...(linux ? { width: "wide" as const } : {}),
       title: "Where should your agents run?",
       description: "You can reach them from this browser and your phone either way.",
       content: `${choices}${install}`,

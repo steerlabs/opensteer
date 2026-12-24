@@ -609,6 +609,21 @@ describe("automatic model resolver", () => {
     // `isDefault` is assigned to the first enabled account, so it is no explicit choice.
     expect(pick([{ ...endpoint, isDefault: true }])).toBeUndefined();
     expect(pick([{ ...endpoint, isDefault: true }, fallback])).toBe(fallback.harnessInstanceId);
+    // The free starter is its engine's default, and still comes after an account of one's own.
+    const free = ModelSelectionSchema.parse({
+      modelId: "hy4-flash-free",
+      options: {},
+      providerId: "opencode",
+    });
+    const starter = account("opencode", {
+      isDefault: true,
+      catalog: {
+        status: "ready",
+        models: [{ ...free, displayName: "Hy4.1 flash Free", isDefault: true, options: [] }],
+      },
+    });
+    expect(pick([starter])).toBe(starter.harnessInstanceId);
+    expect(pick([starter, fallback])).toBe(fallback.harnessInstanceId);
   });
 });
 it("accepts settings.json as written and rejects anything else", () => {

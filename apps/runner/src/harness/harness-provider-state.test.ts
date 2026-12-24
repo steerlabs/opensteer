@@ -195,10 +195,11 @@ describe("harness provider state", () => {
     // An older copy of the folder came back, with the key it had.
     expect((await under("first")).formerNames).toEqual([`second:${continuationKey}`]);
 
-    for (let index = 0; index < 40; index += 1) await under(`later-${index}`);
-    const last = (await under("last")).formerNames;
-    expect(last).toHaveLength(31);
-    expect(last.at(-1)).toBe(`later-39:${continuationKey}`);
+    // Of a store with as many names as it keeps, a new one drops the oldest.
+    const kept = Array.from({ length: 32 }, (_, index) => `later-${index}:${continuationKey}`);
+    const stored = JSON.parse(await readFile(join(root, metadata!), "utf8"));
+    await writeFile(join(root, metadata!), JSON.stringify({ ...stored, names: kept }));
+    expect((await under("last")).formerNames).toEqual(kept.slice(1));
   });
 
   it("keeps a legacy profile record until the store durably owns its key", async () => {

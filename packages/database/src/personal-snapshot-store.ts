@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { nextExecution } from "./thread-inbox.js";
 import type {
   IconName,
@@ -239,8 +240,9 @@ export function openTaskView(
 }
 
 /**
- * A resumed detail gets its current thread value when a return-hint input changed since its
- * cursor: the hint is derived, so no feed row of this scope carried the change.
+ * A resumed detail gets its current thread value when a return-hint input or how full the
+ * conversation is changed since its cursor: both are derived, so no feed row of this scope
+ * carried the change.
  */
 export async function resumedThreadValue(
   tx: Tx,
@@ -249,9 +251,19 @@ export async function resumedThreadValue(
   threadId: ThreadId,
   after: string,
 ) {
-  const changed = [...returnHintResources].some(
-    (kind) => BigInt(state.resourceRevisions[kind] ?? "0") > BigInt(after),
-  );
+  const moved = (sequence: string | null | undefined) => BigInt(sequence ?? "0") > BigInt(after);
+  const changed =
+    [...returnHintResources].some((kind) => moved(state.resourceRevisions[kind])) ||
+    moved(
+      (
+        await tx
+          .selectFrom("providerSessions")
+          .select(sql<string | null>`context_snapshot->>'sequence'`.as("sequence"))
+          .where("threadId", "=", threadId)
+          .where("active", "=", true)
+          .executeTakeFirst()
+      )?.sequence,
+    );
   const value = changed ? await detailThreadValue(tx, viewerId, threadId) : undefined;
   // The task row did not change, its derived hint did: stamp the cut so a reader holding the
   // row's own revision takes this value.

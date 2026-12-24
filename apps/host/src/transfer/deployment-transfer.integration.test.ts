@@ -26,10 +26,12 @@ import type { HostConfig } from "@opensteer/config";
 import {
   acquireDeploymentAuthorityLease,
   beginDeploymentAdoption,
+  buildMessageSearchIndex,
   databaseIsEmpty,
   deploymentAdoptionUnfinished,
   deploymentPredecessorPublicOrigins,
   deploymentPredecessorVerificationKeys,
+  messageSearchIndexName,
   DeploymentAdoptionUnfinishedError,
   ensureDeployment,
   ensureMainComputerRow,
@@ -66,6 +68,8 @@ import { PluginService } from "../plugins/plugin-service.js";
 import { PluginUpdater } from "../plugins/plugin-updater.js";
 import { ServerPart } from "../plugins/parts/server-part.js";
 import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-service.js";
+import { FollowingWork } from "../main-computer/following-work.js";
+import { UiBuildService } from "../ui/ui-build-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
@@ -174,7 +178,10 @@ it(
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-transfer-")));
     try {
       const bin = await postgresTools(scratch);
-      const { run, occurrence, source, credentialKey, hostKeys } = await seedSource(bin, "change");
+      const { fixture, run, occurrence, source, credentialKey, hostKeys } = await seedSource(
+        bin,
+        "change",
+      );
       const interfaceFile = "a".repeat(64);
       await mkdir(join(source.config.dataDirectory, "ui-builds"));
       await writeFile(
@@ -253,6 +260,22 @@ it(
           deploymentShape: destination.config.deploymentShape,
         }),
       ).resolves.toMatchObject({ id: run.deploymentId });
+
+      // Every index is there but the one that takes longest: a running Home builds it.
+      const indexes = (database: Kysely<DatabaseSchema>) =>
+        sql<{ definition: string }>`
+          select indexdef as definition from pg_indexes where schemaname = 'public' order by 1
+        `
+          .execute(database)
+          .then(({ rows }) => rows.map((row) => row.definition));
+      const before = await indexes(fixture.store.database);
+      const search = before.filter((definition) => definition.includes(messageSearchIndexName));
+      expect(search).toHaveLength(1);
+      expect(await indexes(target.database)).toEqual(
+        before.filter((definition) => definition !== search[0]),
+      );
+      await buildMessageSearchIndex(target.database).done;
+      expect(await indexes(target.database)).toEqual(before);
 
       // Credentials signed by the Host it moved from keep verifying; its private key never moved.
       expect(await deploymentPredecessorVerificationKeys(target.database)).toEqual([
@@ -1750,7 +1773,7 @@ it(
 );
 
 it(
-  "waits for the owner before starting plugins, their updates and removals, hosted jobs and usage-limit recovery",
+  "waits for the owner before starting plugins, their updates and removals, hosted jobs, usage-limit recovery, following tasks and interface updates",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "restore-background-"));
     const clone = await cloneTestDatabase("host");
@@ -1776,6 +1799,10 @@ it(
         vi.spyOn(PluginUpdater.prototype, "check").mockReturnValue(),
         vi.spyOn(PluginUpdater.prototype, "wake").mockReturnValue(),
       ];
+      const wakes = [
+        vi.spyOn(FollowingWork.prototype, "wake"),
+        vi.spyOn(UiBuildService.prototype, "wake"),
+      ];
       try {
         const runtime = await createHostRuntime(config, {
           logger: false,
@@ -1785,7 +1812,8 @@ it(
           const headers = await claimPrivateMachineOwner(runtime, config);
           const restoreId = (await readMainComputer(runtime.store.database))?.restoreId;
           expect(restoreId).toBeTruthy();
-          for (const start of [...starts, ...updates]) expect(start).not.toHaveBeenCalled();
+          for (const start of [...starts, ...updates, ...wakes])
+            expect(start).not.toHaveBeenCalled();
           const response = await runtime.app.inject({
             method: "POST",
             url: "/v1/rpc/commands.dispatch",
@@ -1800,7 +1828,7 @@ it(
           await vi.waitFor(
             () => {
               for (const start of starts) expect(start).toHaveBeenCalledOnce();
-              expect(updates[0]).toHaveBeenCalled();
+              for (const started of [updates[0], ...wakes]) expect(started).toHaveBeenCalled();
             },
             { timeout: 10000 },
           );
@@ -1808,7 +1836,7 @@ it(
           await runtime.close();
         }
       } finally {
-        for (const spy of [...starts, ...updates]) spy.mockRestore();
+        for (const spy of [...starts, ...updates, ...wakes]) spy.mockRestore();
       }
     } finally {
       await clone.drop();

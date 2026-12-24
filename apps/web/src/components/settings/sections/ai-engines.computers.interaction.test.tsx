@@ -213,6 +213,34 @@ describe("the computer Settings → AI opens on", () => {
     expect(page.container.textContent).toContain("Cloud Computer is offline");
   });
 
+  it("wakes a sleeping Cloud Computer from the page where its person signs in to an AI", async () => {
+    const page = await mount({
+      environment: (value) =>
+        value.id === mainId
+          ? {
+              ...value,
+              can: { executeTasks: true, wakeWorkspace: true },
+              connected: false,
+              managedWorkspace: true,
+              status: "disconnected",
+            }
+          : value,
+    });
+    expect(page.chosen()[0]).toMatch(/Asleep/);
+    const note = () => page.container.querySelector(".settings-footnote[role=status]");
+    expect(note()?.textContent).toContain("Your Cloud Computer is asleep. Wake it to sign in");
+    const wake = vi.fn(() => new Promise<never>(() => {}));
+    const client = clients.at(-1)!;
+    const rpc = new Proxy(client.rpc, {
+      get: (target, name) =>
+        name === "machines.wakeWorkspace" ? wake : (Reflect.get(target, name) as unknown),
+    });
+    Object.defineProperty(client, "rpc", { value: rpc });
+    await act(async () => note()?.querySelector("button")?.click());
+    expect(wake).toHaveBeenCalledWith({ environmentId: mainId });
+    expect(note()?.textContent).toContain("Waking your computer…");
+  });
+
   it("can be one whose tasks were turned off, which says so", async () => {
     const page = await mount({ ...tasksOff(studioId), link: studioId });
     expect(page.chosen()).toEqual(["Studio iMac · Tasks turned off"]);

@@ -113,13 +113,15 @@ account to see its engine's version. An update also shows in the list.
 
 **Update engines automatically** is one switch for the whole computer. It covers
 each engine that Opensteer can keep current there: copies from package managers
-that can install an exact release. The switch is off by default. When it is on,
-the computer waits until it has seen the same release for 24 hours and no agent
-is working. If an update fails, it tries once more after a day. Offline checks
-keep the wait and the retry count. You can still update manually. The switch
-appears only after that computer and your Home run a version of Opensteer with
-this setting. Earlier versions had a switch for each engine, and those settings
-don't carry over, so turn the new switch on again if you used them.
+that can install an exact release. The switch is off by default, and on from the
+start on a Cloud Computer. When it is on, the computer waits until it has seen
+the same release for 24 hours and no agent is working. If an update fails, or the
+new version does not start, the computer keeps the version from before and tries
+once more after a day. Offline checks keep the wait and the retry count. You can
+still update manually. The switch appears only after that computer and your Home
+run a version of Opensteer with this setting. Earlier versions had a switch for
+each engine, and those settings don't carry over, so turn the new switch on again
+if you used them.
 
 - Opensteer downloads Antigravity when you add the first account on a computer
   and checks for updates daily.

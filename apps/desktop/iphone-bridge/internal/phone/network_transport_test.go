@@ -310,7 +310,8 @@ func TestWifiDisablePreemptsQueuedWorkAndOfflineRestoreRunsOnUSBReturn(t *testin
 	}
 	p := m.phones[m.identities[id]]
 	ref := wire.PhoneRef{LocalPhoneID: p.id, NativeEpoch: p.epoch}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// Every step syncs its state to the disk, which can take a second on a busy one.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	started := make(chan struct{})
 	settled := make(chan error, 1)

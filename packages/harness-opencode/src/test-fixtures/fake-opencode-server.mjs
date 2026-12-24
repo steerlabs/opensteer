@@ -707,6 +707,15 @@ async function handle(request, response) {
         })),
       );
     }
+    if (scenario.startsWith("unread-free")) {
+      const free = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
+      return wrapped(response, [
+        { ...model, name: "Union Alpha", cost: free },
+        ...(scenario === "unread-free-only"
+          ? []
+          : [{ ...model, id: "hy4-flash-free", name: "Hy4.1 flash Free", cost: free }]),
+      ]);
+    }
     const configModel = existsSync(configPath)
       ? JSON.parse(readFileSync(configPath, "utf8")).model?.split("/")[1]
       : undefined;

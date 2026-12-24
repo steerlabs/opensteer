@@ -54,6 +54,8 @@ import {
 import {} from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
+  FilePutAnswerSchema,
+  FilePutInputSchema,
   FileSearchAnswerSchema,
   FileSearchInputSchema,
   TranscriptFileOpenInputSchema,
@@ -2478,6 +2480,8 @@ const hostApiGroup4 = defineRpc({
             messageId: MessageIdSchema,
             title: z.string(),
             excerpt: z.string(),
+            /** The task's name holds the words; this is its newest message. */
+            byTitle: z.literal(true).optional(),
           }),
         )
         .max(40),
@@ -2518,6 +2522,10 @@ const hostApiGroup4 = defineRpc({
   "asset.urls": declaration("POST", AssetUrlsInputSchema, AssetUrlsSchema),
   "file.open": declaration("POST", TranscriptFileOpenInputSchema, TranscriptFileOpenSchema),
   "file.search": declaration("POST", FileSearchInputSchema, FileSearchAnswerSchema),
+  "file.put": {
+    ...declaration("POST", FilePutInputSchema, FilePutAnswerSchema),
+    binaryRequest: true,
+  },
   "file.content": declaration(
     "GET",
     TranscriptFileContentInputSchema,
@@ -2876,6 +2884,7 @@ export const hostFeatureCapabilities: Readonly<
   "rpc thread.backgroundWork.get": "message-execution-v1",
   "rpc tasks.search": "message-execution-v1",
   "rpc file.search": "message-execution-v1",
+  "rpc file.put": "file-pieces-v1",
   "command harness.extraModels.set": "message-execution-v1",
 };
 

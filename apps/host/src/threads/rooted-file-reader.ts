@@ -1,6 +1,6 @@
 import { OpensteerError, type RunnerId } from "@opensteer/core";
 import type { RunnerRegistry } from "@opensteer/orchestration";
-import type { HomeFileRootKind, RunnerHomeFileResult } from "@opensteer/protocol";
+import type { FileRange, HomeFileRootKind, RunnerHomeFileResult } from "@opensteer/protocol";
 import type { RunFileRelay } from "../agents/run-file-relay.js";
 
 export interface HomeFilesTransport {
@@ -191,6 +191,7 @@ export class RootedFileReader {
     options: {
       readonly expectedRevision: string;
       readonly maxBytes: number;
+      readonly range?: FileRange;
       readonly root?: HomeFileRootKind;
       readonly computerId?: RunnerId;
     },
@@ -223,6 +224,7 @@ export class RootedFileReader {
         expectedRootScope: expected.rootScope,
         maxBytes: options.maxBytes,
         pathSegmentsBase64: segments,
+        ...(options.range ? { range: options.range } : {}),
         ...(root ? { root } : {}),
         transfer: transfer.upload,
         type: "host.home-files.download",

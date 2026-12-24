@@ -2065,6 +2065,15 @@ export class OpensteerStore {
   }): Promise<UserId | null> {
     return executionStore.runRequester(this.#database, input);
   }
+  /** Reports of one Run that waited together, in one commit. */
+  async commitRunnerEvents(inputs: Parameters<typeof runnerEventStore.commitRunnerEvents>[2]) {
+    return runnerEventStore.commitRunnerEvents(
+      this.#database,
+      this.#links,
+      inputs,
+      this.#executionNow,
+    );
+  }
   async commitRunnerEvent(input: Parameters<typeof runnerEventStore.commitRunnerEvent>[2]) {
     return this.#announceRevokedGrants(
       await runnerEventStore.commitRunnerEvent(

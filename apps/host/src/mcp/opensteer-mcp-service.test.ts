@@ -2415,7 +2415,9 @@ describe("stateless connected-agent calls", () => {
           }),
         );
       await vi.waitFor(() => expect(waiting).toBe(256), { timeout: 5000 });
-      expect((await openSession(f, "run")).status).toBe(503);
+      const refused = await post(f, "run", null, initialize);
+      expect(refused.status).toBe(429);
+      expect(await refused.text()).toContain("This one was not started; try it again");
       f.service.endRun(runId);
       answered.resolve();
       for (const response of await Promise.all(pending))

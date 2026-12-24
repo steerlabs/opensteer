@@ -4,7 +4,7 @@ import { TranscriptVisual } from "../markdown/transcript-visual.js";
 import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
 import type { HostClient, TranscriptFileState } from "@opensteer/client/host";
-import { TranscriptImageContext, useAssetImage } from "@opensteer/client/react";
+import { TranscriptImageContext, useAssetImage, useFileWakeNotice } from "@opensteer/client/react";
 import type { FileSource } from "@opensteer/protocol";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Image } from "expo-image";
@@ -101,6 +101,7 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
     );
     return () => controller.abort();
   }, [attempt, client, params.threadId, readyRevision, source]);
+  const waking = useFileWakeNotice(client, params.threadId, shown.status === "loading");
   const file = shownFile(shown);
   const path = source.kind === "path" ? source.path : null;
   const name = file?.name ?? baseName(path) ?? "Attachment";
@@ -185,7 +186,10 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
         </View>
       )}
       {shown.status === "loading" ? (
-        <Skeleton />
+        <>
+          {waking === null ? null : <Banner text={waking} />}
+          <Skeleton />
+        </>
       ) : shown.status === "unavailable" && shown.offline ? (
         <View style={styles.failed}>
           <Banner text="The computer that holds this file is offline." />

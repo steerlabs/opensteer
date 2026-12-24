@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createId,
@@ -25,6 +25,7 @@ import {
   machineAccessPolicyDefault,
   TranscriptFileOpenSchema,
   TranscriptFileContentSchema,
+  type FilePutInput,
   type FileSearchInput,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -152,6 +153,21 @@ it("starts a sleeping computer for a file the person opens, never for the transc
       f.actor,
     );
     expect(Buffer.from(content.bytes).toString()).toBe("ready");
+    // A file the person brings starts it as well, and arrives once.
+    computer.asleep = true;
+    const brought = Buffer.from("brought");
+    const piece = {
+      place: { threadId: f.task.threadId },
+      uploadId: randomUUID(),
+      name: "brought.txt",
+      sizeBytes: brought.byteLength,
+      offset: 0,
+    } as FilePutInput;
+    expect(await f.files.put(piece, brought, f.actor, AbortSignal.timeout(5_000))).toEqual({
+      status: "ok",
+      path: "Uploads/brought.txt",
+      received: brought.byteLength,
+    });
     // Access that ended while the computer was on its way up is refused, not remembered.
     f.admit.mockClear();
     f.admit.mockResolvedValueOnce(true).mockResolvedValue(false);
@@ -241,6 +257,56 @@ it("searches the folder a task works in, or a new one would, for its owner alone
     ] as const) {
       asked.mockRejectedValueOnce(new OpensteerError(error));
       await expect(search({ threadId })).resolves.toEqual({ status });
+    }
+  } finally {
+    await f.close();
+  }
+});
+it("brings a file to a task's folder in pieces and gives it back in pieces, to its owner alone", async () => {
+  const f = await fixture();
+  try {
+    const signal = new AbortController().signal;
+    const place = { threadId: f.task.thread.id };
+    const file = randomBytes(300_000);
+    const uploadId = randomUUID();
+    const put = (offset: number, end: number, actor = f.actor) =>
+      f.files.put(
+        { place, uploadId, name: "data.bin", sizeBytes: file.byteLength, offset },
+        file.subarray(offset, end),
+        actor,
+        signal,
+      );
+    expect(await put(0, 200_000)).toEqual({ status: "ok", path: null, received: 200_000 });
+    // A piece the computer has already is not fetched again, and nothing waits for it.
+    expect(await put(0, 200_000)).toMatchObject({ received: 200_000 });
+    expect(await put(0, 0)).toMatchObject({ received: 200_000 });
+    expect(await put(200_000, 300_000)).toEqual({
+      status: "ok",
+      path: "Uploads/data.bin",
+      received: 300_000,
+    });
+    expect(await readFile(join(f.homePath, "Uploads/data.bin"))).toEqual(file);
+    const stranger = { ...f.actor, userId: createId("user") };
+    expect(await put(0, 10, stranger)).toEqual({ status: "unavailable" });
+
+    const opened = await f.files.open(
+      { threadId: null, source: { kind: "path", path: join(f.homePath, "Uploads/data.bin") } },
+      f.actor,
+    );
+    if (opened.status !== "ok") throw Error("Expected file");
+    const part = await f.files.content(
+      { threadId: null, resource: opened.resource, range: { offset: 250_000, length: 50_000 } },
+      f.actor,
+    );
+    expect(Buffer.from(part.bytes)).toEqual(file.subarray(250_000));
+    expect(part.metadata.sizeBytes).toBe(50_000);
+    const asked = vi.spyOn(f.home, "put");
+    for (const [error, status] of [
+      [{ code: "runner_offline", reason: "device-asleep", message: "Asleep" }, "asleep"],
+      [{ code: "conflict", reason: "disk-full", message: "Full" }, "disk-full"],
+    ] as const) {
+      asked.mockRejectedValueOnce(new OpensteerError(error));
+      expect(await put(0, 10)).toEqual({ status });
     }
   } finally {
     await f.close();

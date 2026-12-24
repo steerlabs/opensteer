@@ -330,6 +330,11 @@ jobs:
           jq -r 'if .whole.integration then empty else .files.integration[] end' "$RUNNER_TEMP/plan/ci-plan.json" > "$RUNNER_TEMP/files"
         shell: bash
       - uses: ./.github/actions/ci-browser
+      # The old Home of plugin-accounts-carryover names this port for its provider. Without this,
+      # Linux may lend it to any outgoing connection of another test.
+      - run: |
+          kept=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports="${kept:+$kept,}48612"
       - name: Pull the integration PostgreSQL image
         # Hosted runners come logged in to Docker Hub, and Docker Hub can refuse that login
         # ("too many failed login attempts"); Google's Docker Hub mirror refuses it too. The image

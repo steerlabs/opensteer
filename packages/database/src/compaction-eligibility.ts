@@ -1,13 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   type CompactionReturnHint,
+  compactionMinTokens,
   compactionReturnEligibleAt,
   idleCompactionWindow,
+  type ProviderContextSnapshot,
   type RunId,
   type RunMaintenance,
   type ThreadId,
 } from "@opensteer/core";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Selectable } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { isSidebarTask, sidebarTaskSql } from "./sidebar-task.js";
 
@@ -89,7 +91,7 @@ export async function compactionIsEligible(
     .executeTakeFirst();
   if (nodes) return false;
   const snapshot = session.contextSnapshot;
-  if (snapshot.usedTokens < 200_000) return false;
+  if (snapshot.usedTokens < compactionMinTokens) return false;
   if (maintenance.reason === "idle") {
     const window = idleCompactionWindow(snapshot, nowMs);
     if (!window || nowMs < window.startMs) return false;
@@ -153,6 +155,38 @@ export async function compactionReturnHint(
   return (await compactionReturnHints(database, [threadId])).get(threadId) ?? null;
 }
 
+type HintedSession = Pick<Selectable<DatabaseSchema["providerSessions"]>, "id" | "contextSnapshot">;
+
+function returnHint(
+  session: HintedSession & { readonly contextSnapshot: ProviderContextSnapshot },
+  eligible: boolean,
+): CompactionReturnHint {
+  const { id, contextSnapshot: snapshot } = session;
+  return {
+    eligible,
+    eligibleAt: compactionReturnEligibleAt(snapshot),
+    sourceRunId: snapshot.sourceRunId,
+    sessionRevision: `${id}:${snapshot.bindingGeneration}:${snapshot.ordinal}`,
+  };
+}
+
+/**
+ * The hint of a task that cannot be compacted by what its own row says: it is at work, or its
+ * conversation is short. Null has no session to say it of; undefined has to be asked.
+ */
+export function plainReturnHint(
+  thread: { readonly status: string },
+  session: { readonly id: HintedSession["id"] | null } & Pick<HintedSession, "contextSnapshot">,
+): CompactionReturnHint | null | undefined {
+  const { id, contextSnapshot } = session;
+  if (id === null || contextSnapshot === null) return null;
+  return thread.status === "running" ||
+    thread.status === "waiting" ||
+    contextSnapshot.usedTokens < compactionMinTokens
+    ? returnHint({ id, contextSnapshot }, false)
+    : undefined;
+}
+
 export async function compactionReturnHints(
   database: Kysely<DatabaseSchema>,
   threadIds: readonly ThreadId[],
@@ -182,7 +216,7 @@ export async function compactionReturnHints(
         (d.parent_thread_id = thread.id or d.child_thread_id = thread.id) and d.status = 'open' limit 1)
       and not exists (select 1 from execution_nodes n join runs r on r.id = n.run_id
         where r.thread_id = thread.id and n.status = 'running' limit 1)
-      and (session.context_snapshot->>'usedTokens')::bigint >= 200000
+      and (session.context_snapshot->>'usedTokens')::bigint >= ${sql.lit(compactionMinTokens)}
       and source.thread_id = thread.id and source.status = 'completed'
       and source.harness_instance_id = thread.harness_instance_id
       and source.model_selection = thread.model_selection
@@ -202,19 +236,9 @@ export async function compactionReturnHints(
     .execute();
   return new Map(
     rows.flatMap((row) => {
-      const snapshot = row.contextSnapshot;
-      return snapshot
-        ? [
-            [
-              row.threadId,
-              {
-                eligible: row.eligible,
-                eligibleAt: compactionReturnEligibleAt(snapshot),
-                sourceRunId: snapshot.sourceRunId,
-                sessionRevision: `${row.id}:${snapshot.bindingGeneration}:${snapshot.ordinal}`,
-              },
-            ] as const,
-          ]
+      const { threadId, id, contextSnapshot } = row;
+      return contextSnapshot
+        ? [[threadId, returnHint({ id, contextSnapshot }, row.eligible)] as const]
         : [];
     }),
   );

@@ -1345,6 +1345,7 @@ describe("the usage limit a Thread waits on", () => {
     error: { code: "harness_usage_limit", message: "Limit reached.", retryable: true },
   };
   const setThreadLimitRecovery = vi.fn(async () => ({}));
+  const signIn = vi.fn();
   const switchAccount = { title: "Codex 2", disabled: false, run: vi.fn(async () => true) };
   function draw(limit: Partial<ActiveUsageLimit> = {}, conversation = false) {
     const container = document.createElement("div");
@@ -1354,7 +1355,9 @@ describe("the usage limit a Thread waits on", () => {
     act(() =>
       root.render(
         <MemoryRouter>
-          <ActiveUsageLimitContext value={{ canRespond: true, model, switchAccount, ...limit }}>
+          <ActiveUsageLimitContext
+            value={{ canRespond: true, model, signIn, switchAccount, ...limit }}
+          >
             <AgentTranscript
               attachmentReader={{ setThreadLimitRecovery } as unknown as HostClient}
               conversation={conversation}
@@ -1418,6 +1421,24 @@ describe("the usage limit a Thread waits on", () => {
       "ChatGPT usage limit reached · Resuming…",
     );
     expect(container.querySelector(".turn-notice__actions")).toBeNull();
+  });
+
+  it("opens the sign-in to one's own AI when the free model is used up", async () => {
+    const container = draw({
+      model: {
+        ...model,
+        chatGptKind: null,
+        detail: "Sign in to your own AI to go on.",
+        driverKind: null,
+        needsOwnAi: true,
+        resumeActionLabel: null,
+        timing: null,
+      },
+      switchAccount: null,
+    });
+    expect(offered(container)).toEqual([["Sign in to your AI", "plate"]]);
+    await press(container, "Sign in to your AI");
+    expect(signIn).toHaveBeenCalledOnce();
   });
 
   it("copies a workspace's request, says so, and says under the actions what failed", async () => {

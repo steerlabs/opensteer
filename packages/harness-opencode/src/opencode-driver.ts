@@ -4,6 +4,7 @@ import {
   attachmentNativeImageMediaTypes,
   canonicalModelReference,
   HarnessIdSchema,
+  isFreeModel,
   modelDisplayName,
   ModelIdSchema,
   ModelProviderIdSchema,
@@ -11,6 +12,7 @@ import {
   OpensteerError,
   type HarnessInstanceId,
   type ThreadAccessMode,
+  unreadFreeModelLine,
 } from "@opensteer/core";
 import {
   assertFreshProviderSessionContext,
@@ -659,6 +661,7 @@ function opencodeCatalogModels(
 ) {
   const ambient = sourceId === opencodeLocalSourceId;
   const descriptors: HarnessModelDescriptor[] = [];
+  const unread = new Set<string>();
   const canonicalIndexes = new Map<string, number>();
   for (const model of models) {
     if (model.enabled === false) continue;
@@ -671,6 +674,14 @@ function opencodeCatalogModels(
     const key = JSON.stringify([providerId.data, modelId.data]);
     const variants = model.variants?.map((variant) => variant.id) ?? [];
     const acceptsImages = model.capabilities?.input?.includes("image");
+    // OpenCode gives some free models a name that doesn't say so, and has made one the default.
+    // Nobody has read what its maker does with what people write, so it is only ever picked.
+    const unreadFree =
+      model.providerID === opencodeZenSourceId &&
+      !isFreeModel({ modelId: modelId.data }) &&
+      !!model.cost?.length &&
+      model.cost.every(({ input, output }) => input === 0 && output === 0);
+    if (unreadFree) unread.add(modelId.data);
     const descriptor = {
       // OpenCode's own capability is the only thing that knows, and it is
       // also what OpenCode checks before passing an image on; a model without
@@ -678,6 +689,7 @@ function opencodeCatalogModels(
       ...(acceptsImages === undefined ? {} : { acceptsImages }),
       ...(model.limit?.context === undefined ? {} : { contextWindow: model.limit.context }),
       ...(model.limit?.output === undefined ? {} : { maxOutputTokens: model.limit.output }),
+      ...(unreadFree ? { description: unreadFreeModelLine } : {}),
       displayName: model.name ?? modelDisplayName(reference.modelId),
       isDefault: model.id === defaultModelId && (!ambient || defaultProvider === model.providerID),
       modelId: modelId.data,
@@ -711,7 +723,7 @@ function opencodeCatalogModels(
       descriptors[existingIndex] = descriptor;
     }
   }
-  const withDefault = withOpencodeDefault(descriptors);
+  const withDefault = withOpencodeDefault(descriptors, unread);
   const grouped = attachLabSubProviders(withDefault);
   const normalized = normalizeReadyCatalogPayload({
     models: grouped.models,
@@ -719,7 +731,7 @@ function opencodeCatalogModels(
   });
   return {
     ...normalized,
-    models: withOpencodeDefault(normalized.models),
+    models: withOpencodeDefault(normalized.models, unread),
   };
 }
 
@@ -727,17 +739,17 @@ function opencodeCatalogModels(
  * A catalog always names one default. OpenCode's per-provider default can be a
  * model the list does not contain — an id that failed to canonicalize, or one
  * beyond the catalog cap — and a catalog where nothing is default leaves the
- * client with no model to open on.
+ * client with no model to open on. A model in `never` is no default, even when that leaves none.
  */
 function withOpencodeDefault(
   descriptors: readonly HarnessModelDescriptor[],
+  never: ReadonlySet<string> = new Set(),
 ): readonly HarnessModelDescriptor[] {
-  if (
-    descriptors.length === 0 ||
-    descriptors.some((model) => model.isDefault && !model.unavailableReason)
-  )
+  const eligible = (model: HarnessModelDescriptor) =>
+    !model.unavailableReason && !never.has(model.modelId);
+  if (descriptors.length === 0 || descriptors.some((model) => model.isDefault && eligible(model)))
     return descriptors;
-  const firstAvailable = descriptors.findIndex((model) => !model.unavailableReason);
+  const firstAvailable = descriptors.findIndex(eligible);
   return descriptors.map((model, index) => ({ ...model, isDefault: index === firstAvailable }));
 }
 

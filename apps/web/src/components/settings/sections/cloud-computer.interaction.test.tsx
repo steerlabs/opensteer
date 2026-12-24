@@ -178,6 +178,7 @@ async function mount(
     },
     snapshot: {
       ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
+      environments: [],
       machines: [],
       identityConfig: {
         portalOrigin:
@@ -765,7 +766,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
         desktopBridge: unopened,
         hostClient: host,
         deploymentAccess: { account: { status } },
-        snapshot: { machines: [] },
+        snapshot: { environments: [], machines: [] },
       } as unknown as ShellContext;
       await act(async () =>
         root!.render(
@@ -817,7 +818,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
           account: owner,
           deployments: issuer === first ? [{ id: cloudDeployment }] : [],
         },
-        snapshot: { machines: [] },
+        snapshot: { environments: [], machines: [] },
       } as unknown as ShellContext;
       const places = { bridge, snapshot: { account: owner } } as unknown as DesktopPlaces;
       return (

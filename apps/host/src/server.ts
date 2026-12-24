@@ -239,6 +239,7 @@ import {
   RunnerAuxiliaryModuleSchema,
   RunnerModuleNameSchema,
   RunnerToHostMessageSchema,
+  reportsWithOthers,
   RunnerWireProofSchema,
   ShellModuleToHostMessageSchema,
   agentPhoneOutdatedReason,
@@ -4326,6 +4327,7 @@ export function advertisedCapabilities(
     "restore-resume-v1",
     "message-execution-v1",
     "automation-reschedule-v1",
+    "file-pieces-v1",
     "work-follows-main-computer-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
@@ -4552,6 +4554,9 @@ export function attachRunnerSocket(
   // A sign of life names every Run the Runner holds, so the newest says all of it: one that still
   // waits for its turn gives way. Each start sends one, and a lease must never outwait them.
   let heartbeat: { newest: Message } | undefined;
+  // While one report of a Run is written, the next ones arrive. They wait as one and are written in
+  // one commit. Any other message of that Run closes the group, so each keeps its place.
+  const reports = new Map<string, Extract<Message, { type: "runner.event" }>[]>();
   const enqueue = (key: string, bytes: number, work: () => Promise<void>) => {
     const capacity = key.startsWith("receipt:")
       ? receipts
@@ -4646,8 +4651,29 @@ export function attachRunnerSocket(
       // A sleep notice ends the preceding batch. A wake heartbeat belongs after it.
       const batch = message.type === "runner.heartbeat" ? { newest: message } : undefined;
       if (batch || message.type === "runner.power.sleeping") heartbeat = batch;
+      const lane = runnerMessageLane(message);
+      const open = reports.get(lane);
+      if (message.type === "runner.event" && reportsWithOthers(message.event.type)) {
+        if (open && open.length < maxReportsInOneCommit) {
+          open.push(message);
+          // Its place in the line goes with the group; only its size still counts until then.
+          if (!enqueue(lane, item.frame.byteLength, async () => undefined)) return;
+          continue;
+        }
+        const group = [message];
+        reports.set(lane, group);
+        if (
+          !enqueue(lane, item.frame.byteLength, async () => {
+            if (reports.get(lane) === group) reports.delete(lane);
+            await runners.handleReports(peer, group);
+          })
+        )
+          return;
+        continue;
+      }
+      if (open) reports.delete(lane);
       if (
-        !enqueue(runnerMessageLane(message), item.frame.byteLength, async () => {
+        !enqueue(lane, item.frame.byteLength, async () => {
           if (closing && (batch || message.type === "runner.power.sleeping")) return;
           if (batch && heartbeat === batch) heartbeat = undefined;
           if (message === pendingSleep) pendingSleep = undefined;
@@ -4659,6 +4685,9 @@ export function attachRunnerSocket(
     }
   })().catch(fail);
 }
+
+/** Bounds how long one commit holds back every other write. */
+const maxReportsInOneCommit = 16;
 
 // This only identifies a refused phone proof; it never admits a partial descriptor.
 const androidPhoneProofSchema = z.object({

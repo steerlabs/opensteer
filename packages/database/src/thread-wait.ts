@@ -9,7 +9,7 @@ import {
   type Sequence,
   SequenceSchema,
 } from "@opensteer/core";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { runHoldsCompletion } from "./work-predicates.js";
 import "./connection.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -17,6 +17,29 @@ import { messagesFromRows } from "./thread-row-mappers.js";
 import { readPendingConnectionRequest } from "./request-agent-response.js";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
 import { boundedSerializedPrefix } from "./message-window.js";
+
+/**
+ * The latest message the person got to this Run. An engine reads it only between steps, so a wait of
+ * the Run ends when this changes.
+ */
+export async function lastPersonMessageInRun(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly threadId: ThreadId; readonly runId: RunId },
+): Promise<string | null> {
+  const row = await database
+    .selectFrom("threadInputs")
+    .innerJoin("messages", "messages.id", "threadInputs.messageId")
+    .select("threadInputs.messageId")
+    .where("threadInputs.threadId", "=", input.threadId)
+    .where("threadInputs.runId", "=", input.runId)
+    .where("threadInputs.state", "=", "delivered")
+    .where(sql<boolean>`messages.author->>'kind' = 'human'`)
+    .orderBy("threadInputs.deliveredAt", "desc")
+    .orderBy("threadInputs.messageId", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  return row?.messageId ?? null;
+}
 
 /** A repeatable snapshot so a completion and its reply cannot be observed apart. */
 export function readThreadWaitSnapshot(

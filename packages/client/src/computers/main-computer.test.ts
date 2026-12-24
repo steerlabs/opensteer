@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { mockMainComputerStatus } from "../mock/mock-host-client.js";
 import {
   cantOpenWords,
+  cloudComputerStarting,
   mainComputerChangeConsequences,
   mainComputerChoices,
   mainComputerChangeCommand,
@@ -49,6 +50,27 @@ describe("Opensteer moving or paused", () => {
     expect(mainComputerHold(undefined)).toBeNull();
   });
 
+  it("knows a Cloud Computer whose own computer hasn't come yet, and one that only sleeps", () => {
+    const snapshot = (patch: object) =>
+      ({
+        identityConfig: { homeKind: "cloud-computer" },
+        loadedResources: ["machine"],
+        machines: [],
+        mainComputer: status("ok"),
+        ...patch,
+      }) as unknown as Parameters<typeof cloudComputerStarting>[0];
+    expect(cloudComputerStarting(snapshot({}))).toBe(true);
+    // It came, whether it is awake now or not.
+    const own = machine("own", { kind: "home", status: "offline" });
+    expect(cloudComputerStarting(snapshot({ machines: [machine("mac"), own] }))).toBe(false);
+    expect(cloudComputerStarting(snapshot({ machines: [machine("mac")] }))).toBe(true);
+    // Not read yet, on the way elsewhere, or no Cloud Computer.
+    expect(cloudComputerStarting(snapshot({ loadedResources: [] }))).toBe(false);
+    expect(cloudComputerStarting(snapshot({ mainComputer: status("moving") }))).toBe(false);
+    expect(cloudComputerStarting(snapshot({ mainComputer: status("moved") }))).toBe(false);
+    expect(cloudComputerStarting(snapshot({ identityConfig: { homeKind: "server" } }))).toBe(false);
+  });
+
   it("says where it moves and the honest step, with Stop while it can stop", () => {
     expect(mainComputerHold(status("moving"))).toEqual({
       kind: "moving",
@@ -69,6 +91,20 @@ describe("Opensteer moving or paused", () => {
     expect(mainComputerHold(status("stopping"))).toMatchObject({
       step: "Stopping…",
       canStop: false,
+    });
+  });
+
+  it("says how old a restored backup is, where the Home knows", () => {
+    const restored = { ...status("paused"), restoreId: "2c602f91-4a2f-4f8f-b0f1-bf10bb0606cd" };
+    expect(mainComputerHold(restored)).toMatchObject({
+      detail: expect.stringMatching(/^Resume starts queued tasks/u),
+    });
+    expect(
+      mainComputerHold({ ...restored, restoredFrom: "2026-12-24T12:52:45.000Z" }),
+    ).toMatchObject({
+      detail: expect.stringMatching(
+        /^This backup is from about .*24.*:52.*\. Anything newer is missing\. Resume starts/u,
+      ),
     });
   });
 

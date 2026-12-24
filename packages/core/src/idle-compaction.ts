@@ -51,6 +51,9 @@ export const NativeCompactionActivitySchema = z.strictObject({
 
 export type NativeCompactionActivity = z.infer<typeof NativeCompactionActivitySchema>;
 
+/** A shorter conversation is never compacted while its task rests. */
+export const compactionMinTokens = 200_000;
+
 export function promptCacheExpiresAt(snapshot: ProviderContextMeasurement): number | null {
   return snapshot.requestStartedAt === null || snapshot.promptCacheTtlMs === null
     ? null
@@ -58,7 +61,7 @@ export function promptCacheExpiresAt(snapshot: ProviderContextMeasurement): numb
 }
 export function idleCompactionWindow(snapshot: ProviderContextMeasurement, nowMs: number) {
   const endMs = promptCacheExpiresAt(snapshot);
-  if (snapshot.usedTokens < 200_000 || endMs === null || nowMs >= endMs) return null;
+  if (snapshot.usedTokens < compactionMinTokens || endMs === null || nowMs >= endMs) return null;
   return { startMs: endMs - 120_000, endMs };
 }
 export function compactionReturnEligibleAt(snapshot: ProviderContextMeasurement): number {

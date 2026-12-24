@@ -5,7 +5,7 @@ import {
 } from "@opensteer/shared/test-support/serverProbes";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createId } from "@opensteer/core";
@@ -1509,6 +1509,180 @@ it("awaits async upstream token providers for browser-only renewals (Z6 / Findin
     await relay.close();
     http.closeAllConnections();
     await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+});
+
+it("answers every one of many tool calls a script starts at once, and frees those still waiting on Stop", async () => {
+  let open = 0;
+  let most = 0;
+  let hold = false;
+  const http = createServer((request, response) => {
+    most = Math.max(most, ++open);
+    response.once("close", () => open--);
+    request.resume();
+    if (!hold) setTimeout(() => response.end("{}"), 20);
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Tool relay fixture did not bind");
+  const relay = new BrowserCdpRelay({
+    mode: "run",
+    token: () => "current-run-token",
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
+  });
+  try {
+    const base = (await relay.start()).replace(/^ws/u, "http");
+    const call = async () => {
+      const response = await fetch(`${base}/tools/call`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          callId: crypto.randomUUID(),
+          name: "opensteer_task_delegate",
+          input: { message: "Port one file" },
+        }),
+      });
+      await response.body?.cancel();
+      return response.status;
+    };
+    const all = await Promise.all(Array.from({ length: 60 }, call));
+    expect(all.filter((status) => status !== 200)).toEqual([]);
+    expect(most).toBeLessThanOrEqual(16);
+    hold = true;
+    let refused = 0;
+    const held = Promise.all(
+      Array.from({ length: 300 }, async () => {
+        const status = await call();
+        if (status === 503) refused++;
+        return status;
+      }),
+    );
+    // Sixteen under way and 256 waiting; a loop that has lost its way is refused beyond that.
+    await vi.waitFor(() => expect([open, refused]).toEqual([16, 28]), { timeout: 5_000 });
+    relay.suspend();
+    const ended = await held;
+    expect(ended.filter((status) => status === 200)).toEqual([]);
+  } finally {
+    await relay.close();
+    http.closeAllConnections();
+    http.close();
+  }
+});
+
+/** A relay whose Host answers nothing until `release`, and the requests it holds. */
+async function heldRelay() {
+  const held = new Set<ServerResponse>();
+  let holding = true;
+  const http = createServer((request, response) => {
+    request.resume();
+    if (holding) held.add(response);
+    else response.end("{}");
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Tool relay fixture did not bind");
+  const relay = new BrowserCdpRelay({
+    mode: "run",
+    token: () => "current-run-token",
+    hostTransport: createHostTransport({
+      ...developmentTransport,
+      hostOrigin: new URL(`http://127.0.0.1:${address.port}`),
+    }),
+  });
+  const base = (await relay.start()).replace(/^ws/u, "http");
+  const call = (deadlineAt?: number) => {
+    const arrived = Promise.withResolvers<void>();
+    const status = Promise.withResolvers<number | undefined>();
+    const request = httpRequest(
+      `${base}/tools/call`,
+      {
+        method: "POST",
+        agent: false,
+        headers: {
+          "content-type": "application/json",
+          // The relay answers this as it begins with the request: from then on the call waits there.
+          expect: "100-continue",
+          ...(deadlineAt === undefined ? {} : { "x-opensteer-deadline": String(deadlineAt) }),
+        },
+      },
+      (response) => {
+        response.resume();
+        status.resolve(response.statusCode);
+      },
+    );
+    request.once("error", status.reject);
+    request.once("continue", () => {
+      arrived.resolve();
+      request.end(
+        JSON.stringify({
+          callId: crypto.randomUUID(),
+          name: "opensteer_task_delegate",
+          input: { message: "Port one file" },
+        }),
+      );
+    });
+    request.flushHeaders();
+    return { arrived: arrived.promise, status: status.promise };
+  };
+  return {
+    base,
+    call,
+    held,
+    release: () => {
+      holding = false;
+      for (const response of held) response.end("{}");
+    },
+    close: async () => {
+      await relay.close();
+      http.closeAllConnections();
+      http.close();
+    },
+  };
+}
+
+it("answers a waiting tool call though every one before it ran out of time while it waited", async () => {
+  const relay = await heldRelay();
+  try {
+    const running = Array.from({ length: 16 }, () => relay.call());
+    await vi.waitFor(() => expect(relay.held.size).toBe(16));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const late = Array.from({ length: 16 }, () => relay.call(Date.now() + 60_000));
+    await Promise.all(late.map(({ arrived }) => arrived));
+    const valid = relay.call();
+    await valid.arrived;
+    vi.setSystemTime(Date.now() + 60_001);
+    relay.release();
+    const answers = (calls: typeof late) => Promise.all(calls.map(({ status }) => status));
+    expect(await answers(running)).toEqual(Array.from({ length: 16 }, () => 200));
+    expect(await answers(late)).toEqual(Array.from({ length: 16 }, () => 400));
+    expect(await valid.status).toBe(200);
+  } finally {
+    vi.useRealTimers();
+    await relay.close();
+  }
+});
+
+it("answers a tool call that waited for browser questions only", async () => {
+  const relay = await heldRelay();
+  try {
+    const session = createBrowserSessionId();
+    const questions = Array.from({ length: 16 }, () =>
+      fetch(`${relay.base}/backend/${session}`).then((response) => response.body?.cancel()),
+    );
+    await vi.waitFor(() => expect(relay.held.size).toBe(16));
+    const waiting = relay.call();
+    await waiting.arrived;
+    expect(relay.held.size).toBe(16);
+    relay.release();
+    await Promise.all(questions);
+    expect(await waiting.status).toBe(200);
+  } finally {
+    await relay.close();
   }
 });
 

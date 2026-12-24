@@ -185,6 +185,7 @@ export * from "./asset-urls.js";
 
 export * from "./composer-references.js";
 export * from "./composer-commands.js";
+export * from "./brought-file.js";
 export * from "./file-mentions.js";
 export * from "./file-diff.js";
 export * from "./task-list-view.js";

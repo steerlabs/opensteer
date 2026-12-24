@@ -855,6 +855,7 @@ describe("what Claude asks and says", () => {
     expect(f.replies()).toEqual([
       expect.stringMatching(/"linear" needs you to sign in/u),
       expect.stringMatching(/"broken" could not start/u),
+      expect.stringMatching(/^Opensteer could not give this agent its tools/u),
       "A hook blocked this message.",
       "Switched to Opus.",
       "A subagent used Opus.",

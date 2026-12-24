@@ -1842,6 +1842,50 @@ describeStore("PostgreSQL store", (it) => {
     expect(overlapping).toHaveLength(1);
     expect(overlapping[0]?.id).not.toBe(queued.id);
   });
+  it("sends an Occurrence again that a stopped Host had claimed but not started", async ({
+    storeFixture,
+  }) => {
+    const { createRunFixture, triggers, database, store } = storeFixture;
+    const fixture = await createRunFixture("trigger-host-stop");
+    for (const name of ["claimed", "started"])
+      await triggers.create({
+        actorThreadId: null,
+        anchorThreadId: fixture.thread.id,
+        createdBy: fixture.userId,
+        idempotencyKey: `trigger-host-stop-${name}`,
+        name,
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: {
+          kind: "schedule",
+          schedule: { expression: "* * * * *", kind: "cron", timezone: "UTC" },
+        },
+      });
+    const due = await triggers.claimDueSchedules(new Date(Date.now() + 120_000));
+    const [claimed, started] = due.occurrences;
+    if (!claimed || !started) throw new Error("Expected two scheduled Occurrences");
+    for (const { commandId } of [claimed, started]) await store.claimCommand(commandId, "stopped");
+    await triggers.startExecution({
+      commandId: started.commandId,
+      runnerBootId: "boot-trigger-host-stop",
+      runnerId: fixture.runnerId,
+    });
+
+    await store.recoverCommandsAfterHostRestart();
+
+    const status = async (id: typeof claimed.commandId) =>
+      (
+        await database
+          .selectFrom("commands")
+          .select("status")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow()
+      ).status;
+    // Without this its automation never fires again: every later tick waits behind this one.
+    expect(await status(claimed.commandId)).toBe("pending");
+    expect(await store.claimCommand(claimed.commandId, "next")).not.toBeNull();
+    // The Runner may be running this one. Its attach settles it.
+    expect(await status(started.commandId)).toBe("dispatched");
+  });
   it("cancels pending Occurrences without disturbing work a Runner already claimed", async ({
     storeFixture,
   }) => {

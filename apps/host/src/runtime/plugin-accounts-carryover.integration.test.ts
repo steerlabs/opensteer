@@ -52,7 +52,7 @@ const HomeSchema = z.object({
   clientId: z.string(),
   clientSecret: z.string(),
 });
-/** The plugin names its provider, so the provider answers where it did then. */
+/** The plugin names its provider, so the provider answers where it did then. CI keeps the port free. */
 const providerPort = 48612;
 
 it("keeps every plugin, account, rule and grant of a Home from before the one plugin system", async ({

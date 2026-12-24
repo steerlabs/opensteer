@@ -134,6 +134,7 @@ export const hostApiScopes = {
   "asset.urls": "session",
   "file.open": "session",
   "file.search": "session",
+  "file.put": "mutation",
   "file.content": "session",
   "thread.assignments.list": "session",
   "thread.backgroundWork.get": "session",

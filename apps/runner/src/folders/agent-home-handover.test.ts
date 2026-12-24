@@ -84,20 +84,56 @@ describe("an Agent home handover", () => {
     expect(await readFile(join(agentHome, "AGENTS.md"), "utf8")).toBe("edited on Linux\n");
   });
 
-  it("never places anything into an Agent home that already holds files", async () => {
-    await writeFile(join(agentHome, "notes.md"), "mine\n");
-    const fetch = fetchOnce(await sourceTree());
-    await expect(
+  it("sets an Agent home that is already here aside, and keeps only the last one", async () => {
+    const place = async (seed: AgentHomeSeedId) =>
       applyAgentHomeHandover({
         agentHome,
         dataDirectory,
-        seedId,
-        fetch,
+        seedId: seed,
+        fetch: fetchOnce(await sourceTree()),
         signal: AbortSignal.timeout(10_000),
-      }),
+      });
+    await writeFile(join(agentHome, "AGENTS.md"), "from the first stay\n");
+    await writeFile(join(agentHome, "notes.md"), "mine\n");
+    await expect(place(seedId)).resolves.toBe("placed");
+    expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "memory"]);
+    expect(await readFile(join(agentHome, "AGENTS.md"), "utf8")).toBe("be kind\n");
+    const beside = join(root, "linux");
+    expect((await readdir(beside)).sort()).toEqual(["workspace", `workspace.before-${seedId}`]);
+    const aside = join(beside, `workspace.before-${seedId}`);
+    expect(await readFile(join(aside, "AGENTS.md"), "utf8")).toBe("from the first stay\n");
+    expect(await readFile(join(aside, "notes.md"), "utf8")).toBe("mine\n");
+
+    // Back once more. Folders of the person's own that only look alike are left alone.
+    const own = [
+      "workspace.before-ahs_ZYXWVUzyxwvu0123456789-_9876543b",
+      "workspace.before-ahs_notes",
+      "workspace.before-the-holidays",
+    ];
+    for (const name of own) await mkdir(join(beside, name));
+    const next = "ahs_abcdefABCDEF0123456789_-0123456a" as AgentHomeSeedId;
+    await expect(place(next)).resolves.toBe("placed");
+    expect((await readdir(beside)).sort()).toEqual(
+      ["workspace", `workspace.before-${next}`, ...own].sort(),
+    );
+  });
+
+  it("keeps what is in Agent home when the copy never comes", async () => {
+    await writeFile(join(agentHome, "notes.md"), "mine\n");
+    const input = { agentHome, dataDirectory, seedId, signal: AbortSignal.timeout(10_000) };
+    const lost = vi.fn(async () => {
+      throw new Error("The connection was lost");
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1)
+      await expect(applyAgentHomeHandover({ ...input, fetch: lost })).rejects.toThrow("lost");
+    const aside = `${agentHome}.before-${seedId}`;
+    expect(await readFile(join(aside, "notes.md"), "utf8")).toBe("mine\n");
+    // Somebody wrote here meanwhile: that is never deleted nor mixed with the copy.
+    await writeFile(join(agentHome, "later.md"), "also mine\n");
+    await expect(
+      applyAgentHomeHandover({ ...input, fetch: fetchOnce(await sourceTree()) }),
     ).rejects.toMatchObject({ code: "conflict" });
-    expect(fetch).not.toHaveBeenCalled();
-    expect(await readdir(agentHome)).toEqual(["notes.md"]);
+    expect(await readdir(agentHome)).toEqual(["later.md"]);
   });
 
   it("starts an interrupted fetch over and leaves nothing of a refused tree", async () => {

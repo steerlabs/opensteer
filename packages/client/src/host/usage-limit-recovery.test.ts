@@ -256,6 +256,47 @@ describe("usageLimitRecoveryModel", () => {
     expect(limited({ run })).toMatchObject({ detail, resumeActionLabel: "Resume at reset" });
   });
 
+  it("sends somebody whose free model is used up to sign in to their own AI", () => {
+    const free = ModelSelectionSchema.parse({
+      modelId: "hy4-flash-free",
+      options: {},
+      providerId: "opencode",
+    });
+    const starter = placement({
+      driverKind: "opencode",
+      engineName: "OpenCode",
+      modelSelection: free,
+      sourceId: "local",
+    });
+    const usedUp = {
+      placements: [starter],
+      resetAt: null,
+      run: claudeRun,
+      thread: { harnessLabel: "OpenCode", modelSelection: free },
+    };
+    const offers = (model: UsageLimitRecoveryModel | null, canRespond = true) =>
+      usageLimitActions(model!, { canRespond, copied: false, switchTo: null }).map(
+        ({ kind, label, primary }) => [kind, label, primary],
+      );
+    const first = limited(usedUp);
+    // Nobody chose OpenCode, so neither its name nor its mark is shown.
+    expect(first).toMatchObject({
+      title: "The free model is used up for now",
+      detail: "Sign in to your own AI to go on.",
+      driverKind: null,
+      timing: null,
+    });
+    expect(offers(first)).toEqual([["sign-in", "Sign in to your AI", true]]);
+    expect(offers(first, false)).toEqual([]);
+    // With one of their own, the message box already offers it.
+    const own = limited({
+      ...usedUp,
+      placements: [starter, placement({ harnessInstanceId: "harness-own" })],
+    });
+    expect(own?.detail).toBe("Pick your own AI below and send a message to go on.");
+    expect(offers(own)).toEqual([]);
+  });
+
   it("names the engine, or its label once its account is no longer listed", () => {
     expect(limited({ placements: [claude], run: claudeRun })?.title).toBe(
       "Claude usage limit reached",

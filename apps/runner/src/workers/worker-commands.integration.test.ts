@@ -108,8 +108,17 @@ it
         await vi.waitFor(() => expect(existsSync(join(root, "alive"))).toBe(true), {
           timeout: 10_000,
         });
-        control.track(token);
-        expect(await control.memoryBytes()).toBeGreaterThan(0);
+        const { memoryBytes } = control;
+        const memory = new GroupMemory();
+        control.track(token, undefined, memory);
+        // With many processors the kernel adds up a small group's memory only every two seconds.
+        await vi.waitFor(
+          async () => {
+            expect(await memoryBytes()).toBeGreaterThan(0);
+            expect(memory.peak?.anon).toBeGreaterThan(0);
+          },
+          { timeout: 10_000 },
+        );
         const start = Date.now();
         const result = await control.clean(token);
         expect(result).toMatchObject({ empty: true, oom: false });

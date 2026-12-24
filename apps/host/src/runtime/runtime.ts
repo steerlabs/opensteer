@@ -50,6 +50,7 @@ import {
   withDatabaseOperationSignal,
   endLostBackgroundWork,
   followEngineModel,
+  mainRunnerEnvironment,
   recordBackgroundWork,
 } from "@opensteer/database";
 import { shadowRunsTouched } from "../browser/shadow-host.js";
@@ -233,6 +234,7 @@ import {
 } from "@opensteer/core";
 import {
   acquireDeploymentAuthorityLease,
+  buildMessageSearchIndex,
   readHomeDatabaseBytes,
   readHomeWorkInFlight,
   readMainComputer,
@@ -789,7 +791,15 @@ export async function createHostRuntime(
       hostInstanceId: hostInstance.hostInstanceId,
       deploymentShape: config.deploymentShape,
     });
-    const personalConfig = config.personal!;
+    // A Cloud Computer's Linux machine that came back keeps the place it had in this Opensteer, not
+    // the one drawn for this new Home.
+    const mainEnvironment = config.managedHome?.personalLinux
+      ? await mainRunnerEnvironment(database)
+      : undefined;
+    const personalConfig = {
+      ...config.personal!,
+      ...(mainEnvironment ? { environmentId: mainEnvironment } : {}),
+    };
     let initializedPersonal: Awaited<ReturnType<typeof initializePersonalState>> = null;
     let initializingPersonal:
       Promise<Awaited<ReturnType<typeof initializePersonalState>>> | undefined;
@@ -883,6 +893,7 @@ export async function createHostRuntime(
       realtime,
       (runId) => runnerRegistry?.requestLiveProgress(runId),
       readLiveTail,
+      (read) => runnerRegistry?.setLiveReaders(read) ?? new Set(),
     );
     const trackLiveRun = async (runId: RunId, bindingGeneration: number) => {
       if (liveText.knows(runId, bindingGeneration)) return;
@@ -2388,17 +2399,18 @@ export async function createHostRuntime(
             request,
             signal,
             (binding, connectionSignal) => {
+              // Each of these carries bytes to or from that computer; `pack` binds its own.
               if (
-                request.type === "host.home-files.download" ||
-                request.type === "host.home-files.write"
-              ) {
+                "transfer" in request &&
+                request.transfer &&
+                request.type !== "host.home-files.pack"
+              )
                 runFileRelay.bind(
                   request.transfer,
                   request.type === "host.home-files.download" ? "PUT" : "GET",
                   binding,
                   connectionSignal,
                 );
-              }
             },
           ),
       },
@@ -2447,6 +2459,7 @@ export async function createHostRuntime(
         return { kind: "interface", reason: "The main computer couldn’t rebuild the interface." };
       },
       ...(options.uiRelease ? { release: options.uiRelease } : {}),
+      restorePending,
     });
     uiBuilds = ui;
     deferStartupTask("Interface build cleanup", () => ui.cleanup());
@@ -3549,6 +3562,20 @@ export async function createHostRuntime(
           }
           return committed.throughOrdinal;
         },
+        onEvents: async (identity, events) => {
+          const committed = await store.commitRunnerEvents(
+            events.map((event) => ({
+              environmentId: event.environmentId,
+              event,
+              verifiedContainment: identity.capabilities.includes(attemptStopStateCapability),
+              runnerBootId: identity.bootId,
+              runnerId: identity.runnerId,
+            })),
+          );
+          for (const [index, { duplicateRunUsage }] of committed.entries())
+            if (duplicateRunUsage) reportDuplicateRunUsage(events[index]!.runId);
+          return Math.max(...committed.map(({ throughOrdinal }) => throughOrdinal));
+        },
         onEventRefused: async (identity, event, refusal) => {
           // This may end the Run, and a place left pending would then be refused.
           await browser.drainRunPlaces(event.runId);
@@ -3898,6 +3925,7 @@ export async function createHostRuntime(
             : { browserCdp: null, mcp: null, reason: "Token renewal is unavailable." },
         onAttached: runnerAttachedReaction(
           (identity) => {
+            liveText.followReaders();
             void sendBackgroundWorkStops(database, runners).catch(reportMutationFailure);
             wakeExecutionCoordinator();
             reconcileNamingWhenReady(identity);
@@ -4133,7 +4161,7 @@ export async function createHostRuntime(
                   // re-inspecting remaining profiles through RunnerRegistry's shared
                   // per-connection concurrency limit.
                   backgroundRevalidationStarted = true;
-                  const revalidationTask = (async () => {
+                  const revalidate = async (): Promise<void> => {
                     await Promise.allSettled(
                       revalidations.map(async ({ environmentId, harnesses: startupHarnesses }) => {
                         if (!current()) return;
@@ -4227,11 +4255,37 @@ export async function createHostRuntime(
                         );
                       }),
                     );
-                  })().finally(() => {
-                    backgroundCatalogRevalidations.delete(revalidationTask);
-                    if (current()) catalogConvergence?.wake();
-                  });
-                  backgroundCatalogRevalidations.add(revalidationTask);
+                  };
+                  const startRevalidation = () => {
+                    const revalidationTask = revalidate().finally(() => {
+                      backgroundCatalogRevalidations.delete(revalidationTask);
+                      if (current()) catalogConvergence?.wake();
+                    });
+                    backgroundCatalogRevalidations.add(revalidationTask);
+                    return revalidationTask;
+                  };
+                  // Asking every engine keeps a small computer's processors busy for seconds.
+                  // After a sleep in memory the ready ones are known, and the task that woke
+                  // the computer starts first.
+                  const known = revalidations.some(({ environmentId, harnesses }) =>
+                    harnesses.some((harness) =>
+                      runners.cachedHarnessCatalog(
+                        environmentId,
+                        harnessInspectionDefinition(harness),
+                      ),
+                    ),
+                  );
+                  if (known && runners.sleptInMemory(identity.runnerId))
+                    startupCatalogRetries.schedule({
+                      afterMs: 10_000,
+                      attempt: 0,
+                      connectionGeneration: identity.connectionGeneration,
+                      isCurrent: current,
+                      onError: reportHarnessCatalogConvergenceError,
+                      run: startRevalidation,
+                      runnerId: identity.runnerId,
+                    });
+                  else void startRevalidation();
                 } else {
                   // Legacy Runner without selective reconciliation: capture synchronously
                   // through the same per-environment reconciliation owner so startup always
@@ -5970,11 +6024,14 @@ export async function createHostRuntime(
         })
       : undefined;
     memoryProvisioning = memoryPasses;
-    void ui.wake();
     memoryPasses.wake();
     await memoryPasses.idle();
-    followingWork = movedWork;
-    movedWork.wake();
+    // Before the owner's Resume nothing may wake it: it starts what it places.
+    void afterRestore(async () => {
+      followingWork = movedWork;
+      movedWork.wake();
+      await ui.wake();
+    });
     void naming.reconcile().catch(reportThreadNamingError);
     await taskQuestions.reconcile();
     // The main computer's lease: renewed before any loop below starts work. A Home on its own
@@ -6232,6 +6289,11 @@ export async function createHostRuntime(
     automationFailures.start();
     quietTasks.start();
     homeProblems.start();
+    // A Home that moved here opened without it (`adoptDeployment`).
+    const messageSearch = buildMessageSearchIndex(database);
+    void messageSearch.done.catch((error: unknown) =>
+      app.log.warn({ err: error }, "Building the index for searching messages failed"),
+    );
     let closed = false;
     let closingStep: string | undefined;
     if (hostAuthorityPublisher && !leaseKeeper?.superseded) {
@@ -6400,6 +6462,7 @@ export async function createHostRuntime(
         await step("temporary computers", () => temporaryComputers.close());
         await step("execution lease loop", () => executionLeases.close());
         await step("problem reports", () => homeProblems.close());
+        await step("message search", () => messageSearch.stop());
         await step("idle compaction", async () => {
           await idleCompactionService?.close();
         });

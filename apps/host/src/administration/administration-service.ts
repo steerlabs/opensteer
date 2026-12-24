@@ -459,6 +459,7 @@ export class AdministrationService {
             ...(selection === undefined
               ? {}
               : {
+                  picked: true,
                   selection,
                 }),
           },

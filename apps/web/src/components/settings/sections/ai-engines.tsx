@@ -16,7 +16,6 @@ import {
   aiComputers,
   aiEngineAccountRow,
   aiEngineActions,
-  cloudAiOffline,
   automaticUpdatesRequest,
   automaticUpdatesView,
   backgroundModelRows,
@@ -73,6 +72,7 @@ import {
 } from "./ai-account-detail.js";
 import { ComputerSwitcher } from "./ai-computer-switcher.js";
 import { EngineStepSummary, StatusWord, type StatusWords } from "./ai-engine-version.js";
+import { CloudAiAway } from "./cloud-ai-away.js";
 import { AiRow, EngineMark } from "./ai-row.js";
 import { UsageSummary } from "./ai-usage.js";
 import { ModelSettingsDialog } from "./model-settings-dialog.js";
@@ -1365,11 +1365,7 @@ export function AiEngineSettings({
           />
         </div>
       </div>
-      {environment.kind === "main" && environment.managedWorkspace && !environment.connected ? (
-        <p className="settings-footnote" role="status">
-          {cloudAiOffline}
-        </p>
-      ) : null}
+      <CloudAiAway client={client} environment={environment} />
       {installed.length === 0 && serverProfiles.length === 0 && installable.length === 0 ? (
         <div className="card">
           <p className="card__empty">

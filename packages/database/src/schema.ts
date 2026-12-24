@@ -1439,7 +1439,10 @@ export interface TriggerOccurrenceAttemptTable {
 }
 
 export interface ProviderSessionTable {
-  contextSnapshot: Generated<import("@opensteer/core").ProviderContextSnapshot | null>;
+  /** `sequence`: the commit that stored it. */
+  contextSnapshot: Generated<
+    (import("@opensteer/core").ProviderContextSnapshot & { readonly sequence?: string }) | null
+  >;
   personalContext: Generated<boolean>;
   personLineage: Generated<boolean>;
   active: boolean;
